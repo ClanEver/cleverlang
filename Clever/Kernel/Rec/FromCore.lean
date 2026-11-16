@@ -894,13 +894,25 @@ def readLocals (e : Expr) : List String :=
     | .sliceOp _ _ _ ps _ _ => ps.map (·.root) ++ acc
     | _ => acc) [] e).eraseDups
 
-def writeRoots (body : List Stmt) : List String :=
+/-- The locals `body` stores to: by assignments, `&mut` arguments and the slice operations
+`keeps` does not say leave their places as they are (every one, for `writeRoots`). -/
+def writeRootsExcept (keeps : SliceOp → Bool) (body : List Stmt) : List String :=
   let hit (acc : List String) : Expr → List String
     | .block _ ss _ => acc ++ ss.flatMap stmtAssigns
     | .call _ _ _ args => acc ++ args.filterMap fun | .refMut pl => some pl.root | _ => none
-    | .sliceOp _ _ _ ps _ _ => acc ++ ps.map (·.root)
+    | .sliceOp _ _ op ps _ _ => if keeps op then acc else acc ++ ps.map (·.root)
     | _ => acc
   (body.flatMap stmtAssigns ++ body.foldl (foldStmt hit) []).eraseDups
+
+def writeRoots (body : List Stmt) : List String := writeRootsExcept (fun _ => false) body
+
+/-- The locals an expression stores to: by an assignment in a block, a `&mut` argument or a
+slice operation that writes (`len`, the loads, `share`, `toBuf` and the overlap check do
+not). -/
+def exprWrites (e : Expr) : List String :=
+  writeRootsExcept (fun
+    | .len | .load .. | .vload .. | .disjoint | .bufShare | .bufOfSlice => true
+    | _ => false) [.expr {} e]
 
 /-- The invariant of the loop at `pos` of the function being translated, with its number. -/
 def invAt (cx : Ctx) (pos : Pos) : Option (LoopInv × Nat) :=
@@ -1885,17 +1897,28 @@ partial def loopInvK (cx : Ctx) (k : K) (li : LoopInv) (ix : Nat) (forB : Option
   let hFirst := s!"$loop{id}.first"; let hPrev := s!"$loop{id}.prev"
   let hidden := [hI, hHi, hFirst, hPrev]
   let isFor := forB.isSome
+  -- the laws translate the condition, the measure and the claim as terms of the locals at the
+  -- start of a pass and drop whatever they store (`term` restores the environment), and a pass
+  -- starts from the locals before the condition: a condition (measure, claim) that assigns a
+  -- local, such as `while ({ j = j + 1; j < n })` or `while (bump(&mut j))`, would be a loop
+  -- whose `j` never changes, so such a loop is not translated with its invariant
+  for (what, e?) in [("condition", cond), ("measure", measure), ("invariant", some li.claim)] do
+    if let some e := e? then
+      if !(exprWrites e).isEmpty then
+        refuse s!"a loop invariant on a loop whose {what} assigns a local ({", ".intercalate (exprWrites e)})"
   -- which locals a pass can change: those it stores to (`writeRoots`)
   let changed := writeRoots body
   -- a `for`'s bound that reads only locals no pass changes is the same at every pass: the loop
   -- function computes it from them (evaluating it again is evaluating the same term at the
   -- same values: it neither traps nor changes), and the laws state `i < bound` with it
+  -- (and that stores nothing: it is evaluated once, before the loop, and the laws evaluate it
+  -- again at the start of each pass)
   let stableHi := match hiE with
-    | some e => (readLocals e).all (!changed.contains ·)
+    | some e => (readLocals e).all (!changed.contains ·) && (exprWrites e).isEmpty
     | none => false
   -- likewise its start: then `lo <= i` holds at every pass, and the laws say so
   let stableLo := match loE with
-    | some e => (readLocals e).all (!changed.contains ·)
+    | some e => (readLocals e).all (!changed.contains ·) && (exprWrites e).isEmpty
     | none => false
   let w ← match forB, measure with
     | some (_, w, a, b), _ => do
@@ -1964,7 +1987,8 @@ partial def loopInvK (cx : Ctx) (k : K) (li : LoopInv) (ix : Nat) (forB : Option
     | _, _ => pure []
   -- the function's `ensures` at a `return` (the result is variable `n`)
   let retFact ← if hasRet && cx.muts.isEmpty && !self.ensures.isEmpty &&
-      self.params.all (fun q => ro.any (·.1 == q.name)) then
+      self.params.all (fun q => ro.any (·.1 == q.name)) &&
+      self.ensures.all (fun e => (exprWrites e.claim).isEmpty) then
       tryCatch (do
         let cs ← self.ensures.mapM fun e => term e.claim [("result", ⟨.var n, cx.finalTy⟩)]
         pure (some (cs.foldr (fun c acc => if acc == .tt then c else Tm.band c acc) .tt)))

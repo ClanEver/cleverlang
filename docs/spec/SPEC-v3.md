@@ -4558,6 +4558,15 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     returning at `Ret`; the rest of the function is a join point of `ro` at entry and the
     loop's answer. A bound (or start) that reads only `ro` is the same term at every pass: the
     loop function computes it from `ro` and the laws state `i < b.len`, not `i < hi`.
+    The laws read the condition, the measure and the claim as terms of the locals at the
+    start of a pass, so a loop whose condition (measure, claim) assigns a local
+    (`while ({ j = j +% 1u64; j < n })`, `while (bump(j) && ..)` with `bump(n: &mut U64)`)
+    is refused (`not in the kernel fragment: a loop invariant on a loop whose condition
+    assigns a local (j)`): a pass would start from the locals before the condition ran, and
+    the kernel would prove laws about a loop whose `j` never changes (review finding,
+    2026-11-16; `tests/cases/loop_inv_cond_assign.clv`, checked by `tests/kernel/run.sh`
+    with `--use-proofs`). A bound or start that assigns is evaluated once, before the loop,
+    and is not taken as the same term at every pass.
   - **The goals.** Two laws per invariant, over one variable per local (`InvGen`):
     - **step** (`f.invariant.k.step`): hypotheses the invariant, the test (`i < hi`, or
       `c`) and `lo <= i` (a `for` from a fixed start); claim: the pass answers `Next(rw')`

@@ -1,0 +1,61 @@
+// A `while` whose condition assigns a local, under an `invariant` (SPEC-v3 §9.7): the kernel
+// must not translate the loop as if `j` never changed. `lastJ` returns how often the
+// condition ran, which is `n` (not below it) when `x >= n - 1`, so its `ensures` is false and
+// `clever prove` must not prove it; with --use-proofs `at` keeps its bounds check and traps.
+// `sumBumped` assigns `j` through a `&mut` call in the condition: it reads one past the end.
+
+fun lastJ(n: U64, x: U64): U64
+  requires n > 0u64
+  ensures result < n
+    proof by simp
+{
+  var j = 0u64
+  var i = 0u64
+  while ({ j = j +% 1u64; i + 1u64 < n } && i < x)
+    invariant (i < n)
+    decreases (n - i)
+  {
+    i = i + 1u64
+  }
+  j
+}
+
+fun at(b: &Buf<U64>, x: U64): U64 {
+  val k = lastJ(b.len, x)
+  b[k]
+}
+
+export fun g(m: U64, x: U64): U64 {
+  var b = Buf<U64>()
+  for (i in 0u64 until m) { b.push(i +% 10u64) }
+  at(b, x)
+}
+
+export fun h(m: U64, x: U64): U64 = lastJ(m, x)
+
+fun bump(n: &mut U64): Bool {
+  n = n +% 1u64
+  return true
+}
+
+fun sumBumped(b: &Buf<U64>): U64
+  requires b.len > 0u64
+{
+  var j = 0u64
+  var t = 0u64
+  var s = 0u64
+  while (bump(j) && t < b.len)
+    invariant (j < b.len)
+    decreases (b.len - t)
+  {
+    s = s +% b[j]
+    t = t + 1u64
+  }
+  s
+}
+
+export fun f(m: U64): U64 {
+  var b = Buf<U64>()
+  for (i in 0u64 until m) { b.push(i +% 10u64) }
+  sumBumped(b)
+}

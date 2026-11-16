@@ -159,6 +159,25 @@ elif grep -q "Sanitizer" <<<"$sout"; then echo "$sout"; ffail=1; fi
 if [[ $ffail -ne 0 ]]; then echo "FAIL: kernel facts"; fail=1
 else echo "ok (bounds checks 4 without, 2 with the facts, 4 with another source's manifest)"; fi
 
+echo "== a loop condition that assigns a local is not translated with its invariant"
+# `while ({ j = j + 1; ... })` and `while (bump(&mut j) && ...)`: the laws used to see a loop
+# whose `j` never changed and proved a false `ensures`, which then removed a bounds check
+CF=tests/cases/loop_inv_cond_assign.clv
+CM="$OUT/cond_assign.proofs.json"
+pout=$("$CLEVER" prove "$CF" -o "$CM" --cache "$OUT/cache" || true)
+cfail=0
+if grep -q '^proven' <<<"$pout" || [[ $(grep -c '^FAILED' <<<"$pout" || true) -ne 3 ]]; then
+  echo "$pout"; cfail=1; fi
+"$CLEVER" c "$CF" -o "$OUT/cond0.c"
+"$CLEVER" c "$CF" --use-proofs "$CM" -o "$OUT/cond1.c"
+[[ "$(nb "$OUT/cond0.c")" == "$(nb "$OUT/cond1.c")" ]] || { echo "bounds checks without / with the manifest: $(nb "$OUT/cond0.c") $(nb "$OUT/cond1.c")"; cfail=1; }
+for t in c wasm js; do
+  have=$("$CLEVER" run "$CF" g 3 5 --target $t --use-proofs "$CM" 2>&1 | head -1 || true)
+  [[ "$have" == "trap: index out of bounds" ]] || { echo "g 3 5: $t with the manifest gives $have"; cfail=1; }
+done
+if [[ $cfail -ne 0 ]]; then echo "FAIL: condition assigns a local"; fail=1
+else echo "ok (3 refused, bounds checks kept, every target traps)"; fi
+
 echo "== certificates are checked"
 cadical=$(lean --print-prefix)/bin/cadical
 "$CLEVER" kernel cnf examples/goldilocks.clv add_comm -o "$OUT/add_comm.cnf"

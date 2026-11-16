@@ -439,3 +439,37 @@ def register(m):
         ("shrinking", lbl_shrinking, [[5, 9, 0], [5, 0, 0], [5, 1, 0], [5, 3, 0], [5, 3, 1],
                                       [5, 3, 2], [5, 0, 2], [0, 0, 0]]),
     ]
+
+    # loop_inv_cond_assign: a `while` condition that assigns a local, under an invariant
+    def lica_lastJ(n, x):
+        j, i = 0, 0
+        while True:
+            j = (j + 1) & M64
+            if not (i + 1 < n and i < x):
+                return j
+            i += 1
+
+    def lica_g(m, x):
+        b = [(i + 10) & M64 for i in range(m)]
+        k = lica_lastJ(m, x)
+        if k >= len(b):
+            raise Trap(OOB)
+        return b[k]
+
+    def lica_f(m):
+        b = [(i + 10) & M64 for i in range(m)]
+        j, t, s = 0, 0, 0
+        while True:
+            j = (j + 1) & M64
+            if not t < len(b):
+                return s
+            if j >= len(b):
+                raise Trap(OOB)
+            s = (s + b[j]) & M64
+            t += 1
+
+    CASE["loop_inv_cond_assign"] = [
+        ("h", lica_lastJ, [[1, 0], [3, 0], [3, 1], [3, 5], [8, 4]]),
+        ("g", lica_g, [[1, 0], [3, 1], [3, 5], [4, 100], [8, 4], [16, 3]]),
+        ("f", lica_f, [[1], [4]]),
+    ]
