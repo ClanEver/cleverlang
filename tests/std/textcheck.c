@@ -1,0 +1,47 @@
+/* tests/std/textcheck.clv's exports, run natively: `textcheck quick` (tests/std/run.sh) or
+ * `textcheck all` (adds every positive F32 and every 8-digit block). Prints each check with
+ * the number of inputs that disagree with the reference; exits 1 if any does. */
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+uint64_t fmt64Random(uint64_t seed, uint64_t n);
+uint64_t fmt64Edges(uint64_t n);
+uint64_t fmt32Range(uint64_t lo, uint64_t hi);
+uint64_t parseRandom(uint64_t seed, uint64_t n);
+uint64_t parseTies(uint64_t seed, uint64_t n);
+uint64_t utf8Random(uint64_t seed, uint64_t n);
+uint64_t parseTexts(uint64_t seed, uint64_t n);
+uint64_t parseInts(uint64_t seed, uint64_t n);
+uint64_t decRange(uint64_t lo, uint64_t hi);
+uint64_t decRandom(uint64_t seed, uint64_t n);
+uint64_t piecesRandom(uint64_t seed, uint64_t n);
+
+static int fails = 0;
+static void report(const char *what, uint64_t n, uint64_t bad) {
+  printf("%-28s %12" PRIu64 " inputs, %" PRIu64 " differ\n", what, n, bad);
+  if (bad) fails = 1;
+}
+
+int main(int argc, char **argv) {
+  int all = argc > 1 && !strcmp(argv[1], "all");
+  uint64_t scale = argc > 2 ? strtoull(argv[2], 0, 10) : 1;
+  uint64_t n = 200000 * scale;
+  report("fmt64 random", n, fmt64Random(1, n));
+  report("fmt64 edges (x 2 x 16)", 2 * 16 * (2047 + 308), fmt64Edges(16));
+  report("fmt32 subnormals + low", 1 << 24, fmt32Range(0, 1 << 24));
+  report("parse random", n, parseRandom(2, n));
+  report("parse ties", n, parseTies(3, n));
+  report("utf8 random", n, utf8Random(4, n));
+  report("parse texts", n, parseTexts(5, n));
+  report("parse ints", n, parseInts(6, n));
+  report("decimal random", 2 * n, decRandom(7, n));
+  report("decimal 0 .. 10^6", 1000000, decRange(0, 1000000));
+  report("replace / split / lines", n, piecesRandom(8, n));
+  if (all) {
+    report("decimal every x < 10^8", 100000000, decRange(0, 100000000));
+    report("fmt32 every positive", 0x7f800000ull, fmt32Range(0, 0x7f800000ull));
+  }
+  return fails;
+}

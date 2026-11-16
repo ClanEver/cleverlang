@@ -53,6 +53,16 @@ for f in lib/std/hash.clv lib/std/hashmap.clv; do
       echo "FAIL $f: $l not proven"; grep " $l " <<<"$out" | head -2; fail=1; fi
   done
 done
+# strings.clv / floattext.clv (SPEC-v3 §17.2): the power-of-ten tables and the prelude's UTF-8
+# state machine match their generators, and the fast paths (Schubfach, Eisel-Lemire, the
+# eight-digit blocks, the validator, the parsers) agree with their references on many inputs,
+# compiled natively (tests/std/textcheck; `textcheck all` adds the exhaustive sweeps)
+python3 tests/models/floattext_tables.py check || fail=1
+python3 tests/models/utf8_dfa.py check || fail=1
+mkdir -p out/textcheck
+if "$CLEVER" c tests/std/textcheck.clv -o out/textcheck/textcheck.c && \
+   ${CC:-clang} -O2 -w out/textcheck/textcheck.c tests/std/textcheck.c -o out/textcheck/textcheck && \
+   out/textcheck/textcheck quick; then echo "ok   tests/std/textcheck"; else echo "FAIL tests/std/textcheck"; fail=1; fi
 # math.clv: the 2/pi table, and every function within its documented bound on random inputs
 python3 tests/models/mathref.py check || fail=1
 python3 tests/models/mathref.py bound 300 || fail=1
