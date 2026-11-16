@@ -176,7 +176,7 @@ export fun mixPush(n: U64): U64 {
   b.len +% b[n / 2u64]
 }
 
-// a sorted buffer of n values (step 3), then n binary searches, about 1 in 3 hits
+// a sorted buffer of n values (step 3), then n binarySearch and n upperBound, about 1 in 3 hits
 export fun binSearch(n: U64): U64 {
   var b = Buf<U64>()
   for (i in 0u64 until n) { b.push(3u64 * i) }
@@ -185,7 +185,7 @@ export fun binSearch(n: U64): U64 {
     val x = mix(i *% golden) % (3u64 * n)
     val f = b.binarySearch(x)
     if (f != null) { s = s +% f } else { s = s +% 1u64 }
-    s = s +% b.lowerBound(x)
+    s = s +% b.upperBound(x)
   }
   s
 }

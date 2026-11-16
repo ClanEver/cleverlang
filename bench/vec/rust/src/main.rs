@@ -159,7 +159,7 @@ fn run(op: &str, n: u64) -> u64 {
                 // binarySearch gives the first equal element: partition_point, then a compare
                 let lo = b.partition_point(|&y| y < x);
                 if lo < b.len() && b[lo] == x { s = s.wrapping_add(lo as u64) } else { s = s.wrapping_add(1) }
-                s = s.wrapping_add(b.partition_point(|&y| y < x) as u64);
+                s = s.wrapping_add(b.partition_point(|&y| y <= x) as u64);
             }
             s
         }
