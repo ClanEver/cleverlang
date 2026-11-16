@@ -1249,6 +1249,130 @@ def register(m):
         ("shared", mt_shared, [[0], [1], [1000]]),
     ]
 
+    # ------------------------------------------------------------- heap_map_edges
+    # The B+tree at its edges (SPEC-v3 §17.1): the greatest key of each key type (equal to the
+    # pad of the unused key slots) in deep trees, and the rebuild followed by more work.
+
+    TOP = M64
+    M8, M16 = 0xFF, 0xFFFF
+
+    def me_digest(d):
+        h = len(d)
+        for k in sorted(d):
+            h = (h * 1000003 + k * 65537 + d[k]) & M64
+        return h
+
+    def me_top64(n, step):
+        d = {}
+        for i in range(n):
+            d[(TOP - i * step) & M64] = i
+            d[(i * step) & M64] = (i + 1) & M64
+        h = me_digest(d)
+        h = (h * 31 + (1 if TOP in d else 0)) & M64
+        h = (h * 31 + d.get(TOP, 777)) & M64
+        h = (h * 31 + d.get(TOP - 1, 777)) & M64
+        h = (h * 31 + (max(d) if d else 5) + (min(d) if d else 5)) & M64
+        lo = (TOP - 10 * step) & M64
+        c = 0
+        for k in sorted(d):
+            if lo <= k < TOP:
+                c = (c * 7 + k + d[k]) & M64
+        h = (h * 31 + c) & M64
+        i = 0
+        while i < n:
+            h = (h * 31 + d.pop((TOP - i * step) & M64, 3)) & M64
+            i += 2
+        h = (h * 31 + (1 if TOP in d else 0) + (max(d) if d else 5)) & M64
+        h = (h * 31 + me_digest(d)) & M64
+        for j in range(n):
+            d.pop((j * step) & M64, None)
+        d[TOP] = 99
+        return (h * 31 + me_digest(d)) & M64
+
+    def me_tops(n):
+        a, b, c, d = {}, set(), {}, set()
+        for i in range(n):
+            a[(M32 - i * 3) & M32] = i & M16
+            b.add((M16 - ((i * 7) & M16)) & M16)
+        for i in range(256):
+            c[(255 - i) & M8] = i
+        d.add(True)
+        d.add(False)
+
+        def probes(h):
+            h = (h * 31 + a.get(M32, 9) + (2 if M16 in b else 0)) & M64
+            h = (h * 31 + c.get(M8, 9) + (4 if True in d else 0)) & M64
+            return h
+
+        h = (len(a) * 7 + len(b) * 11 + len(c) * 13 + len(d)) & M64
+        h = probes(h)
+        h = (h * 31 + (max(a) if a else 1) + (max(c) if c else 1)) & M64
+        for k in sorted(a):
+            h = (h * 31 + k * 3 + a[k]) & M64
+        for k in sorted(b):
+            h = (h * 31 + k) & M64
+        a.pop(M32, None)
+        b.discard(M16)
+        c.pop(M8, None)
+        d.discard(True)
+        h = probes(h)
+        h = (h * 31 + (max(a) if a else 1) + (max(c) if c else 1)
+             + len(a) + len(b) + len(c) + len(d)) & M64
+        for k in sorted(c):
+            h = (h * 31 + k + c[k]) & M64
+        for k in sorted(d):
+            h = (h * 31 + (2 if k else 1)) & M64
+        return h
+
+    def me_rebuild(n, left):
+        m_, s = {}, set()
+        for i in range(n):
+            m_[(i * 2654435761) & M32] = i & M8
+            s.add((i * 11400714819323198485) & M64)
+        for i in range(n - left):
+            m_.pop((i * 2654435761) & M32, None)
+            s.discard((i * 11400714819323198485) & M64)
+        for i in range(n // 2):
+            m_[(i * 40503 + 7) & M32] = (i * 3) & M8
+            s.add(i * 3)
+        for i in range(n // 2):
+            if i % 3 == 0:
+                m_.pop((i * 40503 + 7) & M32, None)
+                s.discard(i * 3)
+        h = (len(m_) * 1000003 + len(s)) & M64
+        for k in sorted(m_):
+            h = (h * 31 + k * 5 + m_[k]) & M64
+        for k in sorted(s):
+            h = (h * 31 + k) & M64
+        for i in range(n):
+            if (i * 2654435761) & M32 in m_:
+                h = (h * 7 + i) & M64
+        return h
+
+    def me_rebuild_bytes(n, left):
+        d = {}
+        for i in range(n):
+            d[b"k%d" % (i * 7919 % n)] = i
+        for i in range(n - left):
+            d.pop(b"k%d" % i, None)
+        for i in range(n // 2):
+            d[b"k%d" % (i * 2)] = (i + 100) & M32
+        h = len(d)
+        for k in sorted(d):
+            for ch in k:
+                h = (h * 31 + ch) & M64
+            h = (h * 7 + d[k]) & M64
+        for i in range(n):
+            h = (h * 3 + d.get(b"k%d" % i, 5)) & M64
+        return h
+
+    CASE["heap_map_edges"] = [
+        ("top64", me_top64, [[0, 1], [1, 1], [40, 5], [3000, 1], [3000, 977]]),
+        ("tops", me_tops, [[0], [1], [40], [3000]]),
+        ("rebuild", me_rebuild, [[0, 0], [100, 5], [6000, 20], [6000, 3000], [2000, 0]]),
+        ("rebuildBytes", me_rebuild_bytes, [[0, 0], [50, 3], [3000, 10], [3000, 1500]]),
+    ]
+
     # ------------------------------------------------------------- heap_map_laws
     # A map is a Python dict; iteration is in sorted key order (SPEC-v3 §2.2). The four
     # laws are evaluated on the dict directly, so they hold exactly when the statements of

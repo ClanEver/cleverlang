@@ -3,5 +3,16 @@ name = "map_btree"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# `--features mi`: the global allocator is mimalloc (the fastest allocator commonly deployed
+# with Rust); without it, the system allocator.
+mi = ["dep:mimalloc"]
+
+[dependencies]
+mimalloc = { version = "0.1.50", optional = true, default-features = false }
+
 [profile.release]
 opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
