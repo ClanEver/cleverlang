@@ -124,3 +124,39 @@ export fun laws(s: String): U8 {
   if (jsonStringRoundTrips(s)) { r = r | 2u8 }
   r
 }
+
+// a number printed by `stringify` (the Schubfach path, and `ftFormat` for 0 and the two least
+// subnormals), from its bits
+export fun numText(bits: U64): String = JsonValue.Num(F64.fromBits(bits)).stringify()
+
+// the bits of the number a text parses to (Eisel-Lemire, or `parseF64` past 19 digits and
+// beyond the doubles), or 1 for an error or another kind of value
+export fun numBits(s: String): U64 {
+  val r = parseJson(s)
+  when (r) {
+    is Ok -> {
+      val v = r.value.asF64() ?: return 1u64
+      v.toBits()
+    }
+    is Err -> 1u64
+  }
+}
+
+// the printer agrees with `F64.toStr` (Burger and Dybvig on big integers) on `n` doubles from
+// splitmix64 with seed `seed`, every exponent (finite, non-zero ones; NaN and infinities print
+// as null)
+export fun numAgrees(seed: U64, n: U64): Bool {
+  var s = seed
+  for (i in 0u64 until n) {
+    s = s +% 0x9E3779B97F4A7C15u64
+    var z = s
+    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9u64
+    z = (z ^ (z >> 27)) *% 0x94D049BB133111EBu64
+    z = z ^ (z >> 31)
+    val x = F64.fromBits(z)
+    if (x == x && x - x == 0.0f64) {
+      if (JsonValue.Num(x).stringify() != x.toStr()) { return false }
+    }
+  }
+  true
+}

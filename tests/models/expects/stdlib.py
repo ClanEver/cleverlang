@@ -1175,11 +1175,65 @@ def j_decode_point(s):
     return StrV(f"{x},{y} next {o}")
 
 
+def _num_bits():
+    """Doubles for the printer: every layout of Number::toString, integers around 2^53 and
+    2^63, powers of two and ten and their neighbours, subnormals, the extremes, and doubles
+    from a fixed generator (random bits and short decimals)."""
+    import random
+    import struct
+    rnd = random.Random(17)
+    xs = [1.0, -1.0, 0.1, 0.5, 1.5, 123.456, 1e21, 1e-7, 1e-6, 9.999999999999999e20, 1e22, 1e23,
+          5e-324, 1e-323, 1.5e-323, 2.2250738585072014e-308, 2.225073858507201e-308,
+          1.7976931348623157e308, 2.0 ** 53, 2.0 ** 53 + 2, 2.0 ** 53 - 1, 2.0 ** 63, 2.0 ** 64,
+          9007199254740993.0, 505874924095815681.0, 4.35, 0.3, 2.0 / 3, -65.613616999999977,
+          123e-20, 1e300, 0.000001234, 1234567890123456789.0, 100.0, 1e15, 1e16, 1e17]
+    for e in range(-1074, 1024, 37):
+        xs += [2.0 ** e]
+    for e in range(-323, 309, 13):
+        xs += [float(f"1e{e}"), float(f"7.25e{e}")]
+    for _ in range(80):
+        xs.append(struct.unpack("<d", struct.pack("<Q", rnd.getrandbits(64)))[0])
+        xs.append(float(f"{rnd.randint(1, 10 ** rnd.randint(1, 17))}e{rnd.randint(-330, 310)}"))
+    out = []
+    for x in xs:
+        if x != x or x in (float("inf"), float("-inf")):
+            continue
+        out.append(struct.unpack("<Q", struct.pack("<d", x))[0])
+    return out
+
+
+def _num_texts():
+    """Number texts for the parser: up to 19 significant digits (Eisel-Lemire), more (parseF64),
+    leading fraction zeros, exponents at and beyond the edges, halfway cases."""
+    import random
+    rnd = random.Random(23)
+    ts = ["0", "-0", "0.0", "1", "-1", "1.5", "0.1", "1e400", "-1e400", "1e-400", "4.9e-324",
+          "2.4703282292062327e-324", "2.4703282292062328e-324", "1.7976931348623157e308",
+          "1.7976931348623158e308", "1.7976931348623159e308", "9007199254740993",
+          "9007199254740993.0000000000000001", "0.000000000000000000000000000000001234",
+          "123456789012345678", "1234567890123456789", "12345678901234567890",
+          "1.2345678901234567890123e10", "0.1e1", "1E+2", "1e-0", "-65.613616999999977",
+          "2.2250738585072011e-308", "2.2250738585072012e-308", "0." + "0" * 300 + "1",
+          "1" + "0" * 30, "7e22", "7e23", "8.988465674311580536566680e307"]
+    for _ in range(80):
+        ts.append(f"{rnd.randint(0, 10 ** rnd.randint(1, 19))}e{rnd.randint(-340, 320)}")
+        ts.append(f"-{rnd.randint(0, 999999)}.{rnd.randint(0, 10 ** 12):012d}")
+    return ts
+
+
+def _num_parse_bits(t):
+    import struct
+    return struct.unpack("<Q", struct.pack("<d", float(json.loads(t))))[0]
+
+
 def register_json(m):
     texts = [' {"a": [1, 2.5e3, true, null, "x\\u00e9\\ud83d\\ude00"], "b":{}} ', "[]", "{}", "0", "-0", "1e400",
              '"\\/\\b\\f\\n\\r\\t"', '{"a":1,"a":2}', "[1,[2,[3,[4]]]]", "123456789012345678901234567890",
              "[1,2", "01", '{"a":1}x', "[1,]", '{"a"}', "nul", '"\\x"', "", " ", "1.", "-", ".5", "[1 2]",
-             '"\\ud800"', '"\\udc00x"', '"tab\there"', "1E+2", "0.1e-1", "[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]"]
+             '"\\ud800"', '"\\udc00x"', '"tab\there"', "1E+2", "0.1e-1", "[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]",
+             # long lists (the parser and the printer loop over elements, no recursion per element)
+             "[" + ",".join(str(i * 7 % 1000) for i in range(3000)) + "]",
+             "{" + ",".join('"k%d":[%d,{"x":null}]' % (i, i) for i in range(1500)) + "}"]
     errs = [("[1,2", "JsonError(4, JsonErrorKind.Eof)"), ("01", "JsonError(1, JsonErrorKind.Trailing)"),
             ('{"a":1}x', "JsonError(7, JsonErrorKind.Trailing)"), ("[1,]", "JsonError(3, JsonErrorKind.Unexpected)"),
             ('{"a"}', "JsonError(4, JsonErrorKind.Unexpected)"), ("nul", "JsonError(0, JsonErrorKind.Unexpected)"),
@@ -1204,6 +1258,9 @@ def register_json(m):
                             '{"x":-2147483648,"y":2147483647}', '{"x":-0,"y":0}', '{"x": 1,"y":2}', '{"x":1,"y":2',
                             '{"x":1,"y":2}tail', '{"x":"1","y":2}', "", '{"x":-,"y":1}']]),
         ("laws", lambda s: 3, [[js(t)] for t in ['[1,{"a":"\\n"}]', "x", "", " 1e5 ", '"\\u0000"', '{"a":[]}']]),
+        ("numText", lambda b: StrV(fmt(64, b)), [[b] for b in _num_bits()]),
+        ("numBits", lambda t: _num_parse_bits(t), [[js(t)] for t in _num_texts()]),
+        ("numAgrees", lambda seed, n: True, [[1, 300], [2, 300]]),
     ]
 
 

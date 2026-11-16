@@ -1,0 +1,146 @@
+// The standard library's JSON (SPEC-v3 §17.5) on the work of bench/jsonstd/rust (serde_json
+// and sonic-rs): `parse` reads a text into a `JsonValue`, `stringify` prints a parsed value,
+// `encode` / `decode` run `@derive(Codec<Json>)` on a batch of records of the shape of
+// bench/jsonstd/rust's `Person`. bench/jsonstd/run.py checks every result and times them.
+import std.*
+
+@limits(heap = 4096 MiB)
+
+// the value of the text `inp` (a copy of it, then `parseJson`): its size (members and
+// elements, recursively), or 0 if it is not JSON
+fun countOf(v: &JsonValue): U64 = when (v) {
+  is JsonValue.Arr -> 1u64 + countItems(v.items)
+  is JsonValue.Obj -> 1u64 + countMembers(v.members)
+  else -> 1u64
+}
+
+fun countItems(xs: &JsonItems): U64 = when (xs) {
+  JsonItems.End -> 0u64
+  is JsonItems.Item -> countOf(xs.head) + countItems(xs.tail)
+}
+
+fun countMembers(xs: &JsonMembers): U64 = when (xs) {
+  JsonMembers.End -> 0u64
+  is JsonMembers.Member -> countOf(xs.value) + countMembers(xs.tail)
+}
+
+fun textOf(inp: &Bytes): String? {
+  var b = Bytes.withCapacity(inp.len)
+  b.append(inp)
+  String.fromUtf8(b)
+}
+
+// parse `reps` times; the node count of the last parse (0 on an error)
+export fun parse(inp: &Bytes, reps: U64): U64 {
+  val s = textOf(inp) ?: return 0u64
+  var n = 0u64
+  for (r in 0u64 until reps) {
+    val v = parseJson(s)
+    n = when (v) {
+      is Ok -> countOf(v.value)
+      is Err -> 0u64
+    }
+  }
+  n
+}
+
+// parse once, then print `reps` times into `out`: the length printed (0 on an error or when
+// `out` is too short)
+export fun stringify(inp: &Bytes, reps: U64, out: &mut Slice<U8>): U64 {
+  val s = textOf(inp) ?: return 0u64
+  val v = parseJson(s)
+  when (v) {
+    is Ok -> {
+      var t = ""
+      for (r in 0u64 until reps) { t = v.value.stringify() }
+      val tb = t.utf8
+      if (tb.len > out.len) { return 0u64 }
+      for (i in 0u64 until tb.len) { out[i] = tb[i] }
+      tb.len
+    }
+    is Err -> 0u64
+  }
+}
+
+@derive(Codec<Json>)
+data Point(val x: I32, val y: I32)
+
+@derive(Codec<Json>)
+data Person(
+  val id: U64,
+  val name: String,
+  val email: String,
+  val age: U32,
+  val active: Bool,
+  val score: I64,
+  val tags: Buf<U16>,
+  val home: Point?
+)
+
+@derive(Codec<Json>)
+data People(val people: Buf<Person>)
+
+fun mix(s: U64): U64 {
+  var z = s
+  z = (z ^ (z >> 30)) *% 13787848793156543929u64
+  z = (z ^ (z >> 27)) *% 10723151780598845931u64
+  z ^ (z >> 31)
+}
+
+fun word(x: U64): String {
+  var b = Bytes()
+  val n = 3u64 + x % 10u64
+  for (i in 0u64 until n) { b.push(97u8 + ((x >> (5u64 * (i % 12u64))) % 26u64).truncU8()) }
+  if (x % 7u64 == 0u64) { b.append(b"\"\\\n") }
+  String(b)
+}
+
+// `n` people from the seed 1, as bench/jsonstd/rust's `people`
+fun people(n: U64): People {
+  var ps = Buf<Person>()
+  for (i in 0u64 until n) {
+    val r = mix(i +% 1u64)
+    var tags = Buf<U16>()
+    for (k in 0u64 until r % 6u64) { tags.push((r >> (8u64 * k)).truncU16()) }
+    val home: Point? = if (r % 3u64 == 0u64) { null } else {
+      Point((r >> 16).truncI32() >> 8, (r >> 40).truncI32() >> 8) }
+    ps.push(Person(r, word(r), "${word(r >> 7)}@${word(r >> 13)}.com", (r % 100u64).truncU32(),
+      r % 2u64 == 0u64, (r >> 3).truncI64() >> 20, tags, home))
+  }
+  People(ps)
+}
+
+// encode `n` people `reps` times into `out`: the length of the text
+export fun encode(n: U64, reps: U64, out: &mut Slice<U8>): U64 {
+  val ps = people(n)
+  var b = Bytes()
+  for (r in 0u64 until reps) {
+    b = Bytes()
+    ps.encode(b)
+  }
+  if (b.len > out.len) { return 0u64 }
+  for (i in 0u64 until b.len) { out[i] = b[i] }
+  b.len
+}
+
+// decode the text `inp` `reps` times: the number of people, and the text re-encoded into
+// `out` (its length in the result's high half; 0 on an error)
+export fun decode(inp: &Bytes, reps: U64, out: &mut Slice<U8>): U64 {
+  var b = Bytes.withCapacity(inp.len)
+  b.append(inp)
+  var count = 0u64
+  var again = Bytes()
+  for (r in 0u64 until reps) {
+    val d = People.decode(b, 0u64)
+    when (d) {
+      is Ok -> {
+        count = d.value.value.people.len
+        if (r == 0u64) { d.value.value.encode(again) }
+      }
+      is Err -> return 0u64
+    }
+  }
+  if (again.len > out.len) { return 0u64 }
+  for (i in 0u64 until again.len) { out[i] = again[i] }
+  count | (again.len << 32)
+}
