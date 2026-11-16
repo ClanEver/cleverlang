@@ -154,9 +154,10 @@ fun <T> Buf<T>.swapRemove(&mut this, i: U64): T? {
   x
 }
 
-// Append every element of `other`.
+// Append every element of `other` (the built-in `append`: one growth to the final length and
+// a block copy, heap elements shared; §2.2, §2.13).
 fun <T> Buf<T>.extend(&mut this, other: &Buf<T>) {
-  for (i in 0u64 until other.len) { this.push(other[i]) }
+  this.append(other)
 }
 
 // Keep only the elements for which `keep` holds, in order.
@@ -275,18 +276,25 @@ private fun <T> runAt(a: &mut Buf<T>, s: U64, n: U64, less: (&T, &T) -> Bool): U
   e - s
 }
 
-// sort [s, e) by insertion (stable): each element swapped down past the ones above it. Both
-// loops have fixed bounds (j = i - t >= s + 1), so the linear fact engine removes every
-// bounds and overflow check, and the block is made unique once.
+// sort [s, e) by insertion (stable): for each element, first the scan for its place (compares
+// only; it goes after every element not above it), then the swaps that move it there. All
+// loops have fixed bounds (j - 1 >= s, p <= i), so the linear fact engine removes every bounds
+// and overflow check; the block is made unique once. (Scanning first and then moving costs
+// about 20% less than a swap per comparison: the swaps run without a branch on the data.)
 private fun <T> insertionRange(a: &mut Buf<T>, s: U64, e: U64, less: (&T, &T) -> Bool)
   requires s <= e && e <= a.len
 {
   if (e - s < 2u64) { return }
   a.swap(s, s)
   for (i in s + 1u64 until e) {
+    var p = i
     for (t in 0u64 until i - s) {
       val j = i - t
-      if (!less(a[j], a[j - 1u64])) { break }
+      if (!less(a[i], a[j - 1u64])) { break }
+      p = j - 1u64
+    }
+    for (t in 0u64 until i - p) {
+      val j = i - t
       a.swap(j, j - 1u64)
     }
   }
@@ -338,24 +346,21 @@ private fun <T> partitionInto(
   src.swap(lo, lo)
   dst.swap(lo, lo)
   var l = lo
-  var r = hi
+  val top = hi - 1u64
   if (!rev) {
     for (k in lo until hi) {
+      // l - lo elements went left so far, k - l right: the right part's next slot is
+      // top - (k - l); the fact engine proves l <= k (a counter bumped at most once a pass)
       val left = goLeft(src[k], pivot)
-      val g = if (left) { 1u64 } else { 0u64 }
-      src.swapWith(k, dst, if (left) { l } else { r -% 1u64 })
-      l = l +% g
-      r = r -% (1u64 -% g)
+      src.swapWith(k, dst, if (left) { l } else { top - (k - l) })
+      if (left) { l = l + 1u64 }
     }
   } else {
-    val top = hi - 1u64
     for (i in lo until hi) {
       val k = top - (i - lo)
       val left = goLeft(src[k], pivot)
-      val g = if (left) { 1u64 } else { 0u64 }
-      src.swapWith(k, dst, if (left) { l } else { r -% 1u64 })
-      l = l +% g
-      r = r -% (1u64 -% g)
+      src.swapWith(k, dst, if (left) { l } else { top - (i - l) })
+      if (left) { l = l + 1u64 }
     }
   }
   l - lo
@@ -542,51 +547,45 @@ fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
     limit = limit + 2u64
     m = m / 2u64
   }
-  // ranges to sort: lo, hi, the bad-partition budget, and whether an element before lo
-  // exists that is at most every element of the range
-  var stack = Buf<U64>()
-  stack.push(0u64)
-  stack.push(n)
-  stack.push(limit)
-  stack.push(0u64)
-  var steps = 0u64
-  while (stack.len >= 4u64 && steps < 4u64 * n + 64u64) decreases (4u64 * n + 64u64 - steps) {
-    steps = steps + 1u64
-    val hasPred = stack.pop() ?: 0u64
-    val bad = stack.pop() ?: 0u64
-    val hi = stack.pop() ?: 0u64
-    val lo = stack.pop() ?: 0u64
+  pdqRange(this, 0u64, n, limit, false, less)
+}
+
+// pdqsort of a[lo, hi): `bad` unbalanced partitions left before heapsort; `hasPred`: a[lo - 1]
+// exists and is at most every element of the range. Recursion on the left part, a loop on the
+// right part.
+private fun <T> pdqRange(a: &mut Buf<T>, lo0: U64, hi: U64, bad0: U64, hasPred0: Bool, less: (&T, &T) -> Bool): Unit
+  requires lo0 < hi && hi <= a.len decreases (hi -% lo0)
+{
+  var lo = lo0
+  var bad = bad0
+  var hasPred = hasPred0
+  while (lo < hi) decreases (hi - lo) {
     val len = hi - lo
     if (len <= 20u64) {
-      insertionRange(this, lo, hi, less)
-    } else if (bad == 0u64) {
-      heapRange(this, lo, hi, less)
+      insertionRange(a, lo, hi, less)
+      return
+    }
+    if (bad == 0u64) {
+      heapRange(a, lo, hi, less)
+      return
+    }
+    // the pivot to lo
+    a.swap(lo, choosePivot(a, lo, hi, less))
+    if (hasPred && lo > 0u64 && !less(a[lo - 1u64], a[lo])) {
+      // the pivot equals the element before the range: everything equal to it goes left and
+      // is done
+      val p = lomuto(a, lo, hi, true, less)
+      lo = p + 1u64
+      hasPred = true
     } else {
-      // the pivot to lo
-      this.swap(lo, choosePivot(this, lo, hi, less))
-      if (hasPred == 1u64 && !less(this[lo - 1u64], this[lo])) {
-        // the pivot equals the element before the range: everything equal to it goes left
-        // and is done
-        val p = lomuto(this, lo, hi, true, less)
-        stack.push(p + 1u64)
-        stack.push(hi)
-        stack.push(bad)
-        stack.push(1u64)
-      } else {
-        val p = lomuto(this, lo, hi, false, less)
-        val l = p - lo
-        val r = hi - p - 1u64
-        // an unbalanced split uses up one unit of the budget
-        val nb = if (l < len / 8u64 || r < len / 8u64) { bad - 1u64 } else { bad }
-        stack.push(lo)
-        stack.push(p)
-        stack.push(nb)
-        stack.push(hasPred)
-        stack.push(p + 1u64)
-        stack.push(hi)
-        stack.push(nb)
-        stack.push(1u64)
-      }
+      val p = lomuto(a, lo, hi, false, less)
+      val l = p - lo
+      val r = hi - p - 1u64
+      // an unbalanced split uses up one unit of the budget
+      if (l < len / 8u64 || r < len / 8u64) { bad = bad - 1u64 }
+      if (l > 0u64) { pdqRange(a, lo, p, bad, hasPred, less) }
+      lo = p + 1u64
+      hasPred = true
     }
   }
 }
@@ -594,12 +593,26 @@ fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
 // Branch-free Lomuto partition of a[lo, hi) around the pivot a[lo]: the elements below it
 // (`eq`: at most it) to its left, the rest to its right; its final index. Each step swaps
 // a[k] with the first element of the right part and grows the left part by the comparison.
-private fun <T> lomuto(a: &mut Buf<T>, lo: U64, hi: U64, eq: Bool, less: (&T, &T) -> Bool): U64 {
+// The pivot is compared as a second reference (in a register for scalars); the block is made
+// unique once; the fact engine proves lo < l <= k, so no index is checked in the loop.
+private fun <T> lomuto(a: &mut Buf<T>, lo: U64, hi: U64, eq: Bool, less: (&T, &T) -> Bool): U64
+  requires lo < hi && hi <= a.len
+{
+  a.swap(lo, lo)
+  val pivot = a[lo]
   var l = lo + 1u64
-  for (k in lo + 1u64 until hi) {
-    val left = if (eq) { !less(a[lo], a[k]) } else { less(a[k], a[lo]) }
-    a.swap(l, k)
-    if (left) { l = l + 1u64 }
+  if (eq) {
+    for (k in lo + 1u64 until hi) {
+      val left = !less(pivot, a[k])
+      a.swap(l, k)
+      if (left) { l = l + 1u64 }
+    }
+  } else {
+    for (k in lo + 1u64 until hi) {
+      val left = less(a[k], pivot)
+      a.swap(l, k)
+      if (left) { l = l + 1u64 }
+    }
   }
   a.swap(lo, l - 1u64)
   l - 1u64
@@ -639,30 +652,47 @@ private fun <T> siftDown(a: &mut Buf<T>, base: U64, root: U64, n: U64, less: (&T
 
 // ---- Deque ---------------------------------------------------------------------------------
 
-// A double-ended queue: a ring over `slots` (its length is the capacity), `count` elements
-// from `head`. Amortised O(1) at both ends. (Record fields are immutable, so each change takes
-// the ring out of the record, changes it in place while it is unique, and puts it back.)
-data Deque<T>(val slots: Buf<T>, val head: U64, val count: U64)
+// A double-ended queue: a ring over `slots` (its length is the capacity) holding `meta[1]`
+// elements from index `meta[0]`. Amortised O(1) at both ends. Record fields are immutable, but
+// the buffers they hold are written in place (§2.13), so the head and the count live in the
+// two-word buffer `meta` (as `HashMap` keeps its counters in `ctrl`): an operation writes one
+// slot and one counter and rebuilds nothing; only growth makes a new record. An index wraps by
+// one conditional subtraction (h < cap and i < n <= cap, so h + i < 2 cap), not a division.
+data Deque<T>(val slots: Buf<T>, val meta: Buf<U64>)
 
-fun <T> dequeOf(): Deque<T> = Deque(Buf<T>(), 0u64, 0u64)
+private fun dequeMeta(h: U64, n: U64): Buf<U64> {
+  var m = Buf<U64>.withCapacity(2u64)
+  m.push(h)
+  m.push(n)
+  m
+}
 
-fun <T> Deque<T>.size(&this): U64 = this.count
+fun <T> dequeOf(): Deque<T> = Deque(Buf<T>(), dequeMeta(0u64, 0u64))
+
+fun <T> Deque<T>.size(&this): U64 = this.meta[1u64]
 
 // the element at position `i` from the front, null past the end
-fun <T> Deque<T>.get(&this, i: U64): T? =
-  if (i < this.count) { this.slots[(this.head + i) % this.slots.len] } else { null }
+fun <T> Deque<T>.get(&this, i: U64): T? {
+  if (i >= this.meta[1u64]) { return null }
+  val cap = this.slots.len
+  var k = this.meta[0u64] + i
+  if (k >= cap) { k = k - cap }
+  this.slots[k]
+}
 
 // the ring with room for one more and `x` added at the front or the back: its elements in
 // order from 0, the capacity 2n + 1 (the free slots hold copies of its first element)
 private fun <T> dequeGrown(s: &Buf<T>, head: U64, n: U64, x: T, front: Bool): Buf<T> {
   var nb = Buf<T>.withCapacity(2u64 * n + 1u64)
-  if (front) {
-    nb.push(x)
-    for (i in 0u64 until n) { nb.push(s[(head + i) % s.len]) }
-  } else {
-    for (i in 0u64 until n) { nb.push(s[(head + i) % s.len]) }
-    nb.push(x)
+  val cap = s.len
+  if (front) { nb.push(x) }
+  var k = head
+  for (i in 0u64 until n) {
+    nb.push(s[k])
+    k = k + 1u64
+    if (k == cap) { k = 0u64 }
   }
+  if (!front) { nb.push(x) }
   while (nb.len < 2u64 * n + 1u64) decreases (2u64 * n + 1u64 - nb.len) {
     val c = nb[0u64]
     nb.push(c)
@@ -671,51 +701,52 @@ private fun <T> dequeGrown(s: &Buf<T>, head: U64, n: U64, x: T, front: Bool): Bu
 }
 
 fun <T> Deque<T>.pushBack(&mut this, x: T) {
-  var s = this.slots.share()
-  var h = this.head
-  val n = this.count
-  this = Deque(Buf<T>(), 0u64, 0u64)
-  if (n == s.len) {
-    s = dequeGrown(s, h, n, x, false)
-    h = 0u64
-  } else {
-    s[(h + n) % s.len] = x
+  val h = this.meta[0u64]
+  val n = this.meta[1u64]
+  val cap = this.slots.len
+  if (n == cap) {
+    this = Deque(dequeGrown(this.slots, h, n, x, false), dequeMeta(0u64, n + 1u64))
+    return
   }
-  this = Deque(s, h, n + 1u64)
+  var k = h + n
+  if (k >= cap) { k = k - cap }
+  this.slots[k] = x
+  this.meta[1u64] = n + 1u64
 }
 
 fun <T> Deque<T>.pushFront(&mut this, x: T) {
-  var s = this.slots.share()
-  var h = this.head
-  val n = this.count
-  this = Deque(Buf<T>(), 0u64, 0u64)
-  if (n == s.len) {
-    s = dequeGrown(s, h, n, x, true)
-    h = 0u64
-  } else {
-    h = (h + s.len - 1u64) % s.len
-    s[h] = x
+  val h = this.meta[0u64]
+  val n = this.meta[1u64]
+  val cap = this.slots.len
+  if (n == cap) {
+    this = Deque(dequeGrown(this.slots, h, n, x, true), dequeMeta(0u64, n + 1u64))
+    return
   }
-  this = Deque(s, h, n + 1u64)
+  val nh = if (h == 0u64) { cap - 1u64 } else { h - 1u64 }
+  this.slots[nh] = x
+  this.meta[0u64] = nh
+  this.meta[1u64] = n + 1u64
 }
 
 fun <T> Deque<T>.popFront(&mut this): T? {
-  if (this.count == 0u64) { return null }
-  val x = this.slots[this.head]
-  val s = this.slots.share()
-  val h = (this.head + 1u64) % s.len
-  val n = this.count - 1u64
-  this = Deque(s, h, n)
+  val n = this.meta[1u64]
+  if (n == 0u64) { return null }
+  val h = this.meta[0u64]
+  val x = this.slots[h]
+  val nh = if (h + 1u64 == this.slots.len) { 0u64 } else { h + 1u64 }
+  this.meta[0u64] = nh
+  this.meta[1u64] = n - 1u64
   x
 }
 
 fun <T> Deque<T>.popBack(&mut this): T? {
-  if (this.count == 0u64) { return null }
-  val n = this.count - 1u64
-  val x = this.slots[(this.head + n) % this.slots.len]
-  val s = this.slots.share()
-  val h = this.head
-  this = Deque(s, h, n)
+  val n = this.meta[1u64]
+  if (n == 0u64) { return null }
+  val cap = this.slots.len
+  var k = this.meta[0u64] + (n - 1u64)
+  if (k >= cap) { k = k - cap }
+  val x = this.slots[k]
+  this.meta[1u64] = n - 1u64
   x
 }
 
