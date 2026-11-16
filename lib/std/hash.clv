@@ -144,7 +144,7 @@ const HASH_LANE_K4: U64 = 0x2ffd72dbd01adfb7u64
 const HASH_LANE_K5: U64 = 0xb8e1afed6a267e96u64
 
 // the 8 bytes at `i` (in range at every call), little-endian
-inline fun foldLd(b: &Bytes, i: U64): U64 = b.getLe64(i) ?: 0u64
+inline fun foldLd(b: &Bytes, i: U64): U64 = b.loadLe64(i)
 
 // A byte string into the state `a`, in foldhash's layout (Orson Peters, 2024): the state is
 // first rotated by the length; up to 16 bytes are two (overlapping) words folded by one
@@ -161,8 +161,8 @@ fun hashFoldBytes(a0: U64, b: &Bytes): U64 {
       lo = foldLd(b, 0u64)
       hi = foldLd(b, n - 8u64)
     } else if (n >= 4u64) {
-      lo = (b.getLe32(0u64) ?: 0u32).toU64()
-      hi = (b.getLe32(n - 4u64) ?: 0u32).toU64()
+      lo = b.loadLe32(0u64).toU64()
+      hi = b.loadLe32(n - 4u64).toU64()
     } else if (n > 0u64) {
       lo = b[0u64].toU64()
       hi = (b[n - 1u64].toU64() << 8) | b[n / 2u64].toU64()
@@ -320,8 +320,8 @@ inline fun sipTailWord(b: &Bytes, i: U64): U64 {
   val n = b.len
   val r = n - i
   if (r >= 4u64) {
-    val lo = (b.getLe32(i) ?: 0u32).toU64()
-    val hi = (b.getLe32(n - 4u64) ?: 0u32).toU64()
+    val lo = b.loadLe32(i).toU64()
+    val hi = b.loadLe32(n - 4u64).toU64()
     return lo | (hi << ((8u64 * (r - 4u64)) & 63u64))
   }
   if (r == 0u64) { return 0u64 }
@@ -370,7 +370,7 @@ impl Hasher for SipHasher {
     var v3 = this.v3
     val c = this.c
     while (n - i >= 8u64) decreases (n - i) {
-      val m = b.getLe64(i) ?: 0u64
+      val m = b.loadLe64(i)
       val (a, bb, cc, dd) = sipRounds(v0, v1, v2, v3 ^ m, c)
       v0 = a ^ m
       v1 = bb
@@ -401,7 +401,7 @@ fun sipHash(k0: U64, k1: U64, msg: &Bytes, c: U64, d: U64): U64 {
   val full = n - n % 8u64
   var i = 0u64
   while (i < full) decreases (full - i) {
-    val m = msg.getLe64(i) ?: 0u64
+    val m = msg.loadLe64(i)
     val (a, b, cc, dd) = sipRounds(v0, v1, v2, v3 ^ m, c)
     v0 = a ^ m
     v1 = b
