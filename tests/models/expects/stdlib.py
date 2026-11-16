@@ -365,6 +365,7 @@ def builder(n, x, fbits, c):
 
 
 def register(m):
+    register_base64(m)
     register_math(m)
     register_collections(m)
     register_json(m)
@@ -457,6 +458,33 @@ def register(m):
           [0, 0, 0x7FEFFFFFFFFFFFFF, js("xx"), js("x"), 0],
           [1 << 63, 34, 0x8000000000000001, js(" é\u3000"), js("é"), 0x10FFFF],
           [7, 1, 0x7FF0000000000000, js("aaa"), js("aa"), 0x110000]]),
+    ]
+
+
+def b64_dec(t):
+    """Strict Base64 (lib/std/base64.clv): valid exactly when `t` is the encoding of what it
+    decodes to."""
+    import base64
+    try:
+        d = base64.b64decode(t, validate=True)
+    except Exception:
+        return StrV("null")
+    return StrV("hex " + d.hex()) if base64.b64encode(d) == t else StrV("null")
+
+
+def register_base64(m):
+    import base64
+    rfc = [b"", b"f", b"fo", b"foo", b"foob", b"fooba", b"foobar"]
+    more = [bytes(range(256)), bytes([255, 254, 253]), bytes([0]), bytes([0, 0]), bytes([251, 255])]
+    texts = [b"", b"Zg==", b"Zm8=", b"Zm9v", b"Zm9vYmFy", b"Zg=", b"Zh==", b"Zm9=", b"Zm9v=", b"Zm=v",
+             b"====", b"Z===", b"Zm 9v", b"Zm9v\n", b"-_==", b"+/+/", b"AAAA", b"//8=", b"Zg==Zg==",
+             b"Zm\x809v", b"=Zm9", b"Zm9vYg", b"Zm9vYg=="]
+    m.CASE["std_base64"] = [
+        ("enc", lambda b: StrV(base64.b64encode(bytes(json.loads(b))).decode()),
+         [[bs(b)] for b in rfc + more]),
+        ("dec", lambda t: b64_dec(bytes(json.loads(t))), [[bs(t)] for t in texts]),
+        # every law holds of the model
+        ("laws", lambda b, t: 7, [[bs(b), bs(t)] for b, t in zip(rfc + more, texts)]),
     ]
 
 
