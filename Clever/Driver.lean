@@ -353,7 +353,7 @@ def withCodecPrelude (prog : Syntax.Program) (src : String)
   return ⟨prog.decls ++ pre.decls⟩
 
 /-- The text of `Clever/Prelude/json.clv`: `Json` and the helpers of `@derive(Codec<Json>)`
-(SPEC-v3 §17.5). (`include_str` is not a tracked input: edit this comment with the file, rev 1.) -/
+(SPEC-v3 §17.5). (`include_str` is not a tracked input: edit this comment with the file, rev 4.) -/
 def jsonPrelude : String := include_str "Prelude/json.clv"
 
 /-- `prog` with the json prelude appended when it names `Json` or derives `Codec<Json>` (and

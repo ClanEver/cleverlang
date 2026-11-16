@@ -17,20 +17,27 @@ fun jsonPutBool(
   v: Bool
 ) { if (v) { out.append(b"true") } else { out.append(b"false") } }
 
+// 10^k for k = 0 .. 19
+const JSON_PUT_POW10: Array<U64, 20> = [
+  1u64, 10u64, 100u64, 1000u64, 10000u64, 100000u64, 1000000u64, 10000000u64, 100000000u64,
+  1000000000u64, 10000000000u64, 100000000000u64, 1000000000000u64, 10000000000000u64,
+  100000000000000u64, 1000000000000000u64, 10000000000000000u64, 100000000000000000u64,
+  1000000000000000000u64, 10000000000000000000u64
+]
+
+// `v` in decimal: its digit count by comparisons, then the digits from the last, written into
+// the room made for them (a division by the constant 10 is a multiply)
 fun jsonPutU64(out: &mut Buf<U8>, v: U64) {
-  var p = 1u64
-  var k = 0u64
-  while (v / p >= 10u64) decreases (20u64 - k) {
-    p = p * 10u64
-    k = k + 1u64
-  }
+  var n = 1u64
+  while (n < 20u64 && v >= JSON_PUT_POW10[n]) decreases (20u64 - n) { n = n + 1u64 }
+  val base = out.len
+  out.resize(base + n, 48u8)
   var x = v
-  var r = k + 1u64
-  while (r > 0u64) decreases (r) {
-    out.push((x / p).truncU8() + 48u8)
-    x = x % p
-    p = p / 10u64
-    r = r - 1u64
+  var i = n
+  while (i > 0u64) decreases (i) {
+    i = i - 1u64
+    out[base + i] = 48u8 + (x % 10u64).truncU8()
+    x = x / 10u64
   }
 }
 
@@ -41,11 +48,40 @@ fun jsonPutI64(out: &mut Buf<U8>, v: I64) {
 
 fun jsonHexDigit(d: U8): U8 = if (d < 10u8) { d + 48u8 } else { d + 87u8 }
 
-// a JSON string of the UTF-8 bytes `b`
+// The end of the run of bytes from `j0` that a JSON string holds as they are (not `"`, `\`
+// or a control character): 8 bytes at a time, each such byte found by a borrow test (only
+// the lowest flagged byte of a word is used: it is exact), then byte by byte.
+fun jsonRunEnd(b: &Bytes, j0: U64): U64 {
+  val n = b.len
+  var j = j0
+  while (j <= n && n - j >= 8u64) decreases (n - j) {
+    val x = b.getLe64(j) ?: 0u64
+    val q = x ^ 0x2222_2222_2222_2222u64
+    val s = x ^ 0x5C5C_5C5C_5C5C_5C5Cu64
+    val m = (((q -% 0x0101_0101_0101_0101u64) & ~q) | ((s -% 0x0101_0101_0101_0101u64) & ~s) |
+      ((x -% 0x2020_2020_2020_2020u64) & ~x)) & 0x8080_8080_8080_8080u64
+    if (m != 0u64) { return j + (ctz(m).toU64() >> 3) }
+    j = j + 8u64
+  }
+  while (j < n && b[j] != 34u8 && b[j] != 92u8 && b[j] >= 32u8) decreases (n - j) {
+    j = j + 1u64
+  }
+  j
+}
+
+// a JSON string of the UTF-8 bytes `b`: runs that need no escape copied at once
 fun jsonPutStr(out: &mut Buf<U8>, b: &Bytes) {
   out.push(34u8)
-  for (i in 0u64 until b.len) {
+  var i = 0u64
+  while (i < b.len) decreases (b.len - i) {
+    val e = jsonRunEnd(b, i)
+    if (e > i && e <= b.len) {
+      out.append(b.sub(i, e - i))
+      i = e
+    }
+    if (i >= b.len) { break }
     val c = b[i]
+    i = i + 1u64
     if (c == 34u8 || c == 92u8) {
       out.push(92u8)
       out.push(c)
@@ -162,6 +198,12 @@ fun jsonGetStrBytes(b: &Bytes, o: U64): Result<Decoded<Bytes>, DecodeError> {
   var out = Bytes()
   var done = false
   while (!done) decreases (b.len +% 1u64 -% p) {
+    // a run of plain bytes, copied at once
+    val e = jsonRunEnd(b, p)
+    if (e > p && e <= b.len) {
+      out.append(b.sub(p, e - p))
+      p = e
+    }
     val c = b.get(p) ?: return Err(DecodeError.Eof)
     if (c == 34u8) {
       done = true

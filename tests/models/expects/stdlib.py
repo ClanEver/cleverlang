@@ -1264,6 +1264,10 @@ def register_json(m):
                             '{"x":-2147483648,"y":2147483647}', '{"x":-0,"y":0}', '{"x": 1,"y":2}', '{"x":1,"y":2',
                             '{"x":1,"y":2}tail', '{"x":"1","y":2}', "", '{"x":-,"y":1}']]),
         ("laws", lambda s: 3, [[js(t)] for t in ['[1,{"a":"\\n"}]', "x", "", " 1e5 ", '"\\u0000"', '{"a":[]}']]),
+        ("typedNum", lambda a, b, t: StrV('{"a":%d,"b":%d,"s":%s} true' % (a, b, _jq(json.loads(t)))),
+         [[10 ** k - 1, -(10 ** min(k, 18)), js("ab" * k + '"\\\n\x01' + "c" * (19 - k))] for k in range(1, 20)] +
+         [[10 ** k, 10 ** min(k, 18) + 7, js("x" * (3 * k))] for k in range(0, 20)] +
+         [[M64, -(1 << 63), js("")], [0, (1 << 63) - 1, js("é\t" * 9)]]),
         ("numText", lambda b: StrV(fmt(64, b)), [[b] for b in _num_bits()]),
         ("numBits", lambda t: _num_parse_bits(t), [[js(t)] for t in _num_texts()]),
         ("numAgrees", lambda seed, n: True, [[1, 300], [2, 300]]),

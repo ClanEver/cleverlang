@@ -160,3 +160,24 @@ export fun numAgrees(seed: U64, n: U64): Bool {
   }
   true
 }
+
+@derive(Codec<Json>)
+data Num3(val a: U64, val b: I64, val s: String)
+
+// a record of a U64, an I64 and a String encoded (every digit count, strings with escapes at
+// every offset of a word), decoded and encoded again
+export fun typedNum(a: U64, b: I64, s: String): String {
+  val x = Num3(a, b, s)
+  var out = Bytes()
+  x.encode(out)
+  val r = Num3.decode(out, 0u64)
+  val same = when (r) {
+    is Ok -> {
+      var again = Bytes()
+      r.value.value.encode(again)
+      again == out && r.value.next == out.len
+    }
+    is Err -> false
+  }
+  "${String(out)} $same"
+}
