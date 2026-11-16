@@ -71,7 +71,8 @@ export fun lookupFresh(n: U64, seed: U64): U64 {
   val m = build(n, seed)
   var hits = 0u64
   for (i in 0u64 until n) {
-    val k = if (i % 2u64 == 0u64) { mix(seed +% i *% golden) } else { mix(seed +% 7u64 +% i *% golden) }
+    val k =
+      if (i % 2u64 == 0u64) { mix(seed +% i *% golden) } else { mix(seed +% 7u64 +% i *% golden) }
     if (m.contains(k)) { hits = hits + 1u64 }
   }
   hits
