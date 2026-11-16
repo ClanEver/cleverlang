@@ -248,6 +248,7 @@ every impl. Which impls prove them:
 | `I8` .. `I128` | proven | proven | `clever_eq_laws` (`law .. proof by lean:` in the impl) |
 | derived (`@derive(Eq)`) on a non-generic record or enum whose fields are integers, `Bool` or such types | proven | proven | the impl's laws get `proof by lean: clever_eq_laws` from `Core.Derive` |
 | derived on a generic, recursive or other type; written by hand | not stated | tested (`clever test`) | |
+| `String`, `Bytes` (`Clever/Prelude/ord_text.clv`) | not stated | tested (`tests/std/run.sh`, 60 generated inputs each; `clever prove` reports them `unproven`) | none: their `eq` is the built-in `==`, a loop with no invariant the kernel could use |
 
 `Eq.lawful<T>` is stated by the Lean model, not in Clever: `∀ a b, Eq.eq<T>(a, b) = .ok (decide (a = b))`,
 i.e. `eq` does not trap and is equality (Lean's `LawfulBEq`). The model proves it by splitting
@@ -266,7 +267,12 @@ The `Ord` laws (`consistent`, `antisymmetric`, `leTransitive`, `Clever/Prelude/o
 prelude impls for `Bool`, `U8` .. `U128` and `I8` .. `I128` are **kernel** (`law .. proof by
 simp` in the impl, the data kernel: `compare` returns the enum `Ordering`; 33 laws, tested
 only before 2026-11-15). `clever prove` reports them `proven (clever kernel)` in every program
-that includes the prelude (`tests/kernel/data.clv` is one).
+that includes the prelude (`tests/kernel/data.clv` is one). The `Ord` laws of `String` and
+`Bytes` (`compare` over the built-in `compareTo`) are **not proven**: every program that names
+`String` or `Bytes` as a type argument includes them, and `clever prove` lists the six laws of
+each as `unproven` (12 in all, for example in `clever prove lib/std/hash.clv`); they and the
+three `Eq` laws are tested by `tests/std/run.sh` since 2026-11-17 (until then the prelude's
+comment called them tested, but no test named them).
 
 ## Imperative and heap code (`tests/kernel/imperative.clv`, data kernel, SPEC-v3 §9.7)
 
@@ -289,13 +295,158 @@ Planted and refused in the same file: `bumpForgot`, `clampLt`, `whileWrong`, `fi
 **Tested, not proven** (they translate: every `apps/kv` law and the heap laws of `lib/std`
 except the float ones): `apps/kv/cmd_laws.clv` (`starAll`, `escapedExact`, `questionOne`,
 `prefixStar`, `intRoundTrip`), `apps/kv/table_laws.clv` (`tableIsModel`, `getAfterSet`,
-`delRemoves`), `apps/kv/resp.clv` (7 laws), `lib/std/collections.clv` (4), `lib/std/strings.clv`
-(7 of 9; `f64_roundtrip`, `f32_roundtrip` read floats), `lib/std/time.clv`'s `iso_roundtrip`.
-Each runs a loop over a run-time bound, and a proof about a loop needs a lemma about its loop
-function, which a script cannot name yet (SPEC-v3 §9.7 Not built: the proposed loop
-`invariant`); `starAll` and `questionOne` also overflow `globMatch`'s checked guard
+`delRemoves`), `apps/kv/resp.clv` (7 laws), and the tested laws of `lib/std` (the section
+`lib/std` below has each one). Each runs a loop over a run-time bound; loop `invariant`s exist
+since 2026-11-15 (SPEC-v3 §9.7) and prove `lib/std`'s searches, but none has been written for
+these loops yet; `starAll` and `questionOne` also overflow `globMatch`'s checked guard
 `(pl + 2) * (sl + 2)` at lengths near `2^64`, which a list type allows. `lib/std/json.clv`'s
 laws read `F64`.
+
+## `lib/std` (the standard library, SPEC-v3 §17; laws in the source)
+
+Every law of every module, with the verdict `clever prove lib/std/<module>.clv` gives on this
+tree (2026-11-17), and the important properties that have no law yet. Status words:
+**kernel** = `proven (clever kernel)`; proven = Lean, against the model of this exact source;
+tested = `clever test` on generated inputs (`tests/std/run.sh`, 60 per law) and, for most,
+chosen inputs on every target (`tests/cases/std_*`); **unstated** = no law exists. `tests/std/run.sh`
+fails if a law of `hash`, `hashmap`, `collections` or `strings` that has a `proof by` is not
+reported proven. Like every row in this file, a proof is about the Lean model or the kernel's
+translation of the Core (the data kernel's translation is tested, `clever kernel rec-diff`);
+Lower and the C, wasm and JS backends are tested.
+
+Summary (laws in the module; the prelude's `Eq`/`Ord` laws and loop invariants not counted):
+
+| module | laws | kernel | Lean | tested | before 2026-11-17 |
+|---|---|---|---|---|---|
+| `hash.clv` | 11 | 9 | 2 | 0 | the same |
+| `hashmap.clv` | 18 (+5 in `tests/cases/std_hashmap.clv`) | 16 | 2 | 5 | 16 kernel, of which 3 checked the wrong table |
+| `collections.clv` | 7 | 2 | 0 | 5 | 4 tested |
+| `strings.clv` | 11 | 2 | 0 | 9 | 9 tested |
+| `time.clv` | 2 | 0 | 0 | 2 | the same |
+| `json.clv` | 2 (+4 derived `Codec<Json>` laws in `tests/cases/std_json.clv`) | 0 | 0 | 6 | the same |
+| `math.clv` | 4 | 0 | 0 | 4 | the same |
+| `path.clv` | 8 | 0 | 0 | 8 | the same |
+| `io.clv` | 5 | 0 | 0 | 5 | the same |
+| `log.clv` | 1 | 0 | 0 | 1 | the same |
+| `floattext.clv`, `bignum.clv`, `algebra.clv`, `unsafe_buf.clv` | 0 | | | | |
+
+### `hash.clv`
+
+| law | status | statement | method |
+|---|---|---|---|
+| `hash_xs32_inv`, `hash_xs29_inv`, `hash_xs29_inv2` | **kernel** | the xorshift steps of the finalizer and their inverses undo each other | `bv` |
+| `hash_mul_inv`, `hash_mul_inv2` | proven | `*% M` and `*% M⁻¹` undo each other | Lean: `UInt64.mul_assoc`, `M · M⁻¹ = 1` by `decide` |
+| `hash_fin_inv`, `hash_fin_inv2` | **kernel** | `hashUnfin ∘ hashFin = id = hashFin ∘ hashUnfin`: the finalizer is a bijection of `U64` | script: `rewrite` with the five laws above |
+| `sip_round_spec0` .. `sip_round_spec3` | **kernel** | the closed-form SipRound equals the paper's round, word by word | `bv` |
+
+Tested: SipHash-1-3 and -2-4 against the 64 published vectors each, streaming too; the byte
+stream of every `Hash` impl and of derived impls (`tests/cases/std_hash`, every target).
+**Unstated:** that `Hash` agrees with `Eq` (equal keys hash equally; for the built-in impls it
+holds by construction, a derived impl hashes the fields `Eq` compares), which `HashMap`'s
+correctness needs; SipHash's pseudorandomness (a cryptographic assumption, not a theorem);
+`FoldHasher`'s distribution.
+
+### `hashmap.clv`
+
+| law | status | statement | method |
+|---|---|---|---|
+| `match_byte_spec`, `match_empty_spec`, `match_empty_or_deleted_spec`, `match_full_spec` | **kernel** | each SWAR group match equals its bytewise specification (`match_empty_spec` for words of valid control bytes) | `bv` |
+| `hash_tag_full`, `hash_split`, `hash_group_range`, `hash_group_tag_free` | **kernel** | H2 is a full control byte; H2 and the low 57 bits give the hash back; H1 is in the table and independent of the tag for up to 2^57 groups | `bv` |
+| `set_ctrl_byte` | **kernel** | writing a control byte changes that byte only | `bv` |
+| `probe_covers_1`, `_2`, `_4`, `_8`, `_16`, `_32` | **kernel** | `probeNext` visits every group of a table of 1 .. 32 groups in that many steps, from every first group | `decide` (evaluation) |
+| `probe_closed` | proven | every k ≤ 57, g0, s ≥ 1: `probeNext` from (g0 + T(s-1)) mod 2^k at step s gives (g0 + T(s)) mod 2^k, T(s) = s(s+1)/2 | Lean: words to `Nat`, `Nat.mod_mul_right_div_self`, `omega` |
+| `probe_distinct` | proven | every k ≤ 57, g0 and i ≠ j < 2^k: (g0 + T(i)) mod 2^k ≠ (g0 + T(j)) mod 2^k | Lean: 2^(k+1) divides (i-j)(i+j+1), one factor is odd and below 2^(k+1) (`Nat.Coprime.dvd_of_dvd_mul_left`) |
+| `tri_distinct_16` | **kernel** | T(i) mod 2^16 distinct for i < 2^16 | `bv` (300 s budget); implied by `probe_distinct` |
+| `hm_model`, `hm_get_after_set`, `hm_get_after_remove`, `hm_len_new_key`, `hm_iter_once` | tested | the table built by sets and removes holds the `Map` built by the same operations; get after set/remove; len; iteration visits each key once (in `tests/cases/std_hashmap.clv`) | `clever test` |
+
+**Fixed 2026-11-17.** `probe_covers_1`, `_2` and `_4` evaluated `probeCovers(g0, 16)`, a table
+of 16 groups, so tables of 1, 2 and 4 groups were not checked although SPEC-v3 §17.11 said
+so; they now evaluate 1, 2 and 4 groups (still proven). Before `probe_closed` and
+`probe_distinct`, coverage was checked for tables up to 32 groups only (plus the bare
+triangular numbers for 2^16).
+
+**By hand (not checked):** from the two laws to "every probe loop visits every group": the
+loops start at `g0 = hashGroup(h, 2^k) < 2^k` and apply `probeNext` at step = 1, 2, .., so by
+induction on s with `probe_closed` the group after s steps is (g0 + T(s)) mod 2^k; by
+`probe_distinct` the first 2^k groups are distinct, so they are all of them (a finite set of
+2^k distinct values below 2^k). A mutant `probeNext` adding `step + 1` breaks `probe_closed`,
+and a mutant T(s) = s(s+2)/2 breaks both.
+**Unstated:** that a probe ends (an EMPTY slot exists: the 7/8 load bound) and that `grow`
+keeps every entry (both tested by `hm_model` across resizes).
+
+### `collections.clv`
+
+| law | status | statement | method |
+|---|---|---|---|
+| `lower_bound_spec` | **kernel** | every `b: Buf<U64>`, x: the element before `b.lowerBound(x)` is below x and the one at it is not (none before 0, none at `len`) | `simp`, with the loop's `invariant` (`Buf$lowerBound<U64>.invariant.0`, **kernel**) |
+| `upper_bound_spec` | **kernel** | the same for `upperBound`: the element before is not above x, the one at it is | `simp` with `Buf$upperBound<U64>.invariant.0` (**kernel**) |
+| `binary_search_spec` | tested | `binarySearch(x)` is the `lowerBound` index when the element there is x, else null | through `binarySearch` the kernel's `simp` unrolls `lowerBound`'s loop instead of using its exit law |
+| `sort_sorted_permutation`, `sort_unstable_sorted_permutation` | tested | both sorts give a sorted permutation (counted with a `Map`) | |
+| `dedup_strict` | tested | dedup of a sorted buffer is strictly increasing with the same values | |
+| `heap_order` | tested | popping a `MinHeap` gives the values in ascending order | |
+
+The two search proofs are about the `U64` instances; the generic code is the same for every
+`T: Ord`, but each instance is its own Core function and its own proof, and only `U64`'s is
+made. In a sorted buffer the two boundary facts are the usual definition of the bounds. The
+`invariant` annotations leave the emitted C byte-identical (checked with `clever c` on a
+program calling all three searches). `clever prove lib/std/collections.clv` now takes about
+160 s; before 2026-11-17 it did not finish in 600 s, because the data kernel translated the
+tested sort laws too (fixed in `Proof/Prove.lean`: the kernel's signature holds only the laws
+it can use).
+**Unstated:** sort stability (tested by `tests/cases/std_collections`'s stability witness,
+no law); the `Deque` (tested against Python's `deque`); `isSorted`, `contains`, `indexOf`,
+`reverse`, `retain`.
+
+### `strings.clv`
+
+| law | status | statement | method |
+|---|---|---|---|
+| `utf8_roundtrip` | **kernel** | every `U32` c: a scalar value encodes and `utf8DecodeAt` gives c and the sequence length back; a non-scalar is refused and nothing is written | `cases c < 128; cases c < 2048; cases c < 65536; simp` |
+| `utf8_encodes_table` | **kernel** | every c, bytes b0..b3, n: `utf8Encode` writes exactly b0..b(n-1) iff RFC 3629's table, written out in the law with no buffer, says so | the same script |
+| `utf8_decode_canonical` | tested | whatever `utf8DecodeAt` decodes from 4 bytes is the encoding of what it returns (it accepts no overlong form, surrogate or value above U+10FFFF) | the kernel's `simp` stops at the decoder's continuation-byte loop |
+| `radix_roundtrip`, `radix_roundtrip_signed` | tested | `parseU64(x.toStringRadix(b), b) == Ok(x)` for every base, and the signed one | |
+| `f64_roundtrip`, `f32_roundtrip` | tested | `parseF64(x.toStr())` gives x's bits (floats are outside the kernel fragment) | |
+| `split_join`, `trim_idempotent`, `replace_self`, `find_finds` | tested | `s.split(t).join(t) == s`, `trim` idempotent, `replace(a, a)` changes nothing, `find` finds the first occurrence | |
+
+What the UTF-8 proofs give: `utf8Encode` is the table of RFC 3629 §3 (the table in
+`utf8TableSays` is read against the RFC, not proven to be it), and decoding inverts it on
+every scalar value. **Not proven:** the converse (`utf8_decode_canonical`, tested), that
+`utf8ErrorAt` and the built-in validation of `String` (§2.2) accept exactly the concatenations
+of encodings, and `fromUtf8Lossy`'s maximal subparts (tested against Python's codec).
+
+### The other modules
+
+| module | laws | status | why not proven |
+|---|---|---|---|
+| `time.clv` | `unix_roundtrip` (seconds → calendar → seconds, fields in range), `iso_roundtrip` | tested | `unix_roundtrip` is linear arithmetic with constant divisions (`omega` territory) but about 40 checked `I64` operations would each need a no-overflow bridge to `Int`; not done |
+| `json.clv` | `json_normal_form`, `json_string_roundtrip`; derived `Codec<Json>.roundtrip`, `.canonical` for two records | tested | numbers are `F64`; the parser is recursive over text |
+| `math.clv` | `floor_bounds`, `round_nearest`, `sin_cos`, `atan2_quadrant` | tested | floats are outside the kernel fragment; the error bounds are measured (`tests/models/mathref.py`), not proven |
+| `path.clv` | 8 laws (`normalize` idempotent and clean, join/parent/name, stem/extension, components) | tested | loops over bytes without invariants |
+| `io.clv` | 5 laws (`io_lines_concat`, `io_exact_rest`, `io_writer_concat`, `io_write_all`, `io_lines_seeded`: buffered reading and writing in any chunking give the bytes back) | tested | over in-memory streams; loops without invariants |
+| `log.clv` | `log_crash_recovers` (a crash at every point recovers a prefix of the records) | tested at every crash point | |
+| `floattext.clv`, `bignum.clv` | none (tested through `strings.clv`'s float laws and `tests/cases/std_strings`) | | |
+| `unsafe_buf.clv` | none: the unsafe `Buf<U8>` module of SPEC-v3 §11.4, trusted, listed by `clever trust` | | |
+
+### Shared state (SPEC-v3 §10.12)
+
+`Locked<A>` and `Atomic<T>` have no laws of their own: a member is ordinary Clever and its
+laws hold per call; that a run is an interleaving of whole calls is the semantics. On a C
+build the trust report lists what this rests on as the row `assumed  shared state` (since
+2026-11-17): `clv$locked$lock`/`unlock` exclude and order (acquire/release), and the C
+compiler's `__atomic` builtins are sequentially consistent; both are tested (ThreadSanitizer,
+`tests/sim/run.sh`), not proven. `tests/trust/check.sh` pins the row for
+`tests/cases/shared_locked.clv` and `shared_atomic.clv`.
+
+## `lib/crypto/chacha20poly1305.clv` (laws in the source)
+
+| law | status | statement | method |
+|---|---|---|---|
+| `poly_fold` | **kernel** | the reduction step of `polyBlock`: (d >> 2) + (d & ~3) = 5 (d >> 2) for every d that does not wrap, so folding 2^130 ≡ 5 adds exactly 5q | `bv` |
+| `clamp_s1` | **kernel** | for a clamped r1, s1 = r1 + (r1 >> 2) = 5 r1 / 4 exactly | `bv` |
+| `rot8_is_rotl` | tested | the byte-shuffle `rot8` equals `rotl` by 8 in a lane | vectors are outside the kernel fragment |
+
+Not proven: Poly1305 and ChaCha20 as a whole, the AEAD construction; tested against RFC 8439's
+AEAD vectors (§2.8.2 and Appendix A.5, `tests/crypto/chacha20poly1305.expect`). These verdicts were not listed here before 2026-11-17.
 
 ## Other laws in the repository (not part of this track)
 

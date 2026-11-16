@@ -2231,6 +2231,18 @@ can reach (`allocates: yes/no`, `check points: n`, `host calls: n`), or
 to be zero, and only then is the report line plain `noabort: proven`. `clever c` with
 `--require-noabort` fails the build on a failed obligation.
 
+What `noabort: proven` rests on (2026-11-17, stream `std-proofs`; the word is the report's,
+the obligation is a check of the build, not a theorem of the Lean model): the obligation is
+evaluated on the optimized Flow (`Flow/NoAbort.lean`), so a site counts as gone when (a) Elab's
+range analysis never emitted its check (tested, not proven), (b) the linear engine removed
+it with a certificate its checker accepted (the checker is proven sound in Lean, SPEC-v2
+§1.6), (c) another optimizer pass removed it (interval analysis, constant folding, a proven
+`ensures` or loop invariant used as a fact), which the per-build translation validator
+checked (§6.12: its value rules are proven, its walker is trusted), or (d) a proof in the
+manifest removed it (proven by the kernel or Lean). Lower and the C/wasm backends are tested.
+So the line means: no trap site is left in what this build emits, as far as (a), (c)'s
+walker, Lower and the backends are right.
+
 ### 4.4 Capabilities
 
 - A **capability** is a value of a `cap class` type. User code can never construct one: a
@@ -2429,7 +2441,7 @@ against the runtime.
 | Host capability refines its model | **assumed**, listed per capability and per member |
 | `pure extern` equals its model / satisfies its `ensures` | **assumed**, listed; laws that use a guarded `extern.*` axiom are reported `proven (assuming …)` |
 | One model value per host resource (affinity of capabilities, consuming attenuations, one capability per class per export) | tested (typing rules); it is what makes the next row meaningful |
-| `@noabort` | proven when the obligation holds (it rests on the proofs that removed each site), excluding resource, boundary and host traps unless `strict` (§4.3) |
+| `@noabort` | checked on the optimized Flow of each build (the report says `proven`), excluding resource, boundary and host traps unless `strict`; it rests on the proofs and certificates that removed each site, and also on Elab's range analysis (tested), the translation validator's walker (trusted) and Lower (tested) (§4.3) |
 | Laws about STFs written with `&mut Storage` | proven about the model (state passing); hold for the deployed code modulo the assumed refinement and the Substrate adapter (tested) |
 
 ### 4.11 Required tests
@@ -5735,7 +5747,11 @@ history as a sequence of such calls.
 - **Trusted** (the assumptions the executor's lock, §10.11, already rests on): the C lock of
   `clv$locked$lock`/`unlock` excludes and orders (acquire/release), and the C compiler's
   `__atomic` builtins are sequentially consistent. Tested by ThreadSanitizer and on the
-  seeded scheduler (`tests/sim/run.sh`). The trust report does not list them yet.
+  seeded scheduler (`tests/sim/run.sh`). The trust report of a C build lists them (2026-11-17,
+  stream `std-proofs`): the row `assumed  shared state  N locked members, M atomic
+  operations: ...` appears when the module has a `clv$locked$A$m` or `clv$atomic$<op>$<bits>`
+  function, with their names as items (`tests/trust/check.sh`, goldens of `shared_locked` and
+  `shared_atomic`). Flow, wasm and JS builds run them as plain code on one thread: no row.
 - Not claimed: fairness (a lock may starve a thread), progress under a member that runs
   forever (members are total), anything about lock-free structures (not offered).
 
@@ -6465,6 +6481,23 @@ in the commit.
   standard library's laws run in parallel (`tools/par.py`), and what changed in the tree
   no longer selects what runs. The land and quick tiers are gone.
 
+- 2026-11-17 (`std-proofs`): proofs and trust of `lib/std` (docs/guides/PROOF_STATUS.md,
+  section `lib/std`, has every law's verdict). Overclaims fixed: §17.11 `probe_covers_1/2/4`
+  evaluated a table of 16 groups (now 1, 2, 4); §4.3 says what `noabort: proven` rests on;
+  §10.12's lock and `__atomic` assumptions are a trust-report row; the prelude's `String`
+  and `Bytes` `Eq`/`Ord` laws, called tested, were run by no test (now `tests/std/run.sh`).
+  New proofs: probe coverage of every table (`probe_closed`, `probe_distinct`, Lean, k <= 57);
+  UTF-8
+  (`utf8_roundtrip`, `utf8_encodes_table`, kernel). `clever prove` (`Proof/Prove.lean`): the
+  data kernel's signature holds only the laws it can use (a Clever proof, named by a script,
+  or a derived instance's), so a tested law no longer makes the translation run for hours
+  (`collections.clv`: over 600 s, now about 160 s); the expressions of `cases`/`use` are
+  elaborated inside the entry file of a package build (they were appended after the combined
+  source's entry marker and failed in every `lib/std` module).
+  The branch's `lower_bound_spec` / `upper_bound_spec` proofs were of the old `lo`/`hi`
+  loop and are not carried over: main's branch-free searches keep their own proven bounds
+  invariant (§17.4), and their result is tested by `bounds_split` and `binary_search_spec`.
+
 ## 16. curvekit: fields and curves
 
 Owner key `curvekit` (user decision 2026-11-11: "write and test almost any crypto curve").
@@ -6871,7 +6904,9 @@ Owner: `stdlib` (2026-11-13). What ordinary programs need beyond the language: c
 text, math, encodings, time. Each module is a subsection with its surface, its laws (stated as
 Clever `law`s where a law makes sense, tested by `clever test` and by the differential run)
 and the targets it runs on. The rule of §0.3 holds: every module works on interp, C, wasm-c,
-JS and the Lean model, or says here why not.
+JS and the Lean model, or says here why not. Which laws are proven (by Clever's kernel or by
+Lean), which are tested and which properties have no law yet is in
+`docs/guides/PROOF_STATUS.md`, section `lib/std`, from `clever prove` on each module.
 
 ### 17.1 `Map` and `Set` as a B+tree
 
@@ -7039,7 +7074,11 @@ against `tests/models/expects/stdlib.py`, an independent Python model: Python's 
 | lists | `data StringList` (the strings' bytes one after another and their ends: `Buf` holds no heap elements yet, §2.12): `stringList()`, `size()`, `at(i)`, `add(&String)`, `join(sep)`; `s.split(sep)` (n occurrences give n + 1 pieces, empty ones included; an empty separator gives the characters), `s.lines()` (`\n`, a `\r` before it dropped, no empty line after a final `\n`) |
 
 Laws (in `strings.clv`, tested by `clever test` in the `tests/std` section and on chosen
-inputs by `std_strings.laws` on every target): `parseU64(x.toStringRadix(b), b) == Ok(x)` and
+inputs by `std_strings.laws` on every target; **proven** by Clever's kernel (2026-11-17):
+`utf8_roundtrip`, for every `U32`, by a case per sequence length, and `utf8_encodes_table`:
+the bytes `utf8Encode` writes are RFC 3629's table, written out in the law without a buffer;
+the converse, `utf8_decode_canonical` (what `utf8DecodeAt` accepts is an encoding), is
+tested: the kernel's `simp` does not unfold the decoder's continuation-byte loop): `parseU64(x.toStringRadix(b), b) == Ok(x)` and
 the signed one for every base; `parseF64(x.toStr())` gives `x`'s bits for every `F64` and
 `parseF32(x.toStr())` for every `F32` (NaN: the canonical NaN); `s.split(t).join(t) == s` for a
 non-empty `t`; `trim` idempotent; `s.replace(a, a) == s`; `find` finds the first occurrence;
@@ -7544,16 +7583,28 @@ type a `Buf` holds (§2.13: records, `String`, `Bytes`, buffers).
 | `hash_tag_full`, `hash_split`, `hash_group_range`, `hash_group_tag_free`: H2 is a full control byte, H2 and the low 57 bits give the hash back, H1 is in the table and independent of the tag bits for up to 2^57 groups | hashmap.clv | proven (kernel, `bv`) |
 | `set_ctrl_byte`: writing a control byte changes that byte only | hashmap.clv | proven (kernel, `bv`) |
 | `probe_covers_1..32`: the step function `probeNext` visits every group of a table of 1, 2, 4, .., 32 groups in that many steps, from each first group | hashmap.clv | proven (kernel, `decide`; larger tables unroll past the 100,000-node limit). **Corrected 2026-11-17:** until then `probe_covers_1`, `_2` and `_4` evaluated a table of 16 groups (a copy error the proof audit found), so nothing was proven about 1, 2 or 4 groups; each now evaluates its own size and is proven |
+| `probe_closed`: for every table of 2^k groups (k <= 57) the group after step s is (g0 + s(s+1)/2) mod 2^k, given the group before it in that form | hashmap.clv | proven (Lean: `toNat`, `Nat.mod_mul_right_div_self`, `omega`) |
+| `probe_distinct`: for every k <= 57, every start g0 and i != j < 2^k, (g0 + i(i+1)/2) mod 2^k differ, so 2^k probes visit all 2^k groups | hashmap.clv | proven (Lean: 2^(k+1) divides (i-j)(i+j+1), one factor is odd, `Nat.Coprime.dvd_of_dvd_mul_left`) |
 | `tri_distinct_pow2`: for every table of 2^k groups, k ≤ 16, the first 2^k triangular numbers are distinct modulo 2^k (so the probe sequence of every table up to 2^16 groups visits every group; `tri_distinct_16` was the case k = 16 alone) | hashmap.clv | proven (kernel, `bv`, 2026-11-17) |
-| `tri_distinct_pow2_18`: the same for every table of 2^k groups, k ≤ 18, with the products in 64 bits (the 10^6-key benchmark tables have 2^18 groups). Larger tables (up to the 2^57 groups `hash_group_range` allows) are not covered: k ≤ 20 gave no answer in 12 minutes. This is number theory about the probe step; that `findSlot`, `findOrFree`, `freeSlot` and the rebuild follow that step is tested, not proven | hashmap.clv | proven (kernel, `bv`, about 4 minutes, 2026-11-17) |
+| `tri_distinct_pow2_18`: the same for every table of 2^k groups, k ≤ 18, with the products in 64 bits (the 10^6-key benchmark tables have 2^18 groups). Larger tables (up to the 2^57 groups `hash_group_range` allows) are covered by `probe_distinct` above, not by `bv`: k ≤ 20 gave no answer in 12 minutes. This is number theory about the probe step; that `findSlot`, `findOrFree`, `freeSlot` and the rebuild follow that step is tested, not proven | hashmap.clv | proven (kernel, `bv`, about 4 minutes, 2026-11-17) |
 | `ctrl_byte_read`: `ctrlByte(w, j)`, the control-byte read of the probe and insertion paths, is byte `j` of the word | hashmap.clv | proven (kernel, `bv`, 2026-11-17) |
 | no slot that is not full is read (the unwritten slots above) | hashmap.clv | tested (heap poison, §2.4), not proven |
-| `tri_distinct_16`: the triangular numbers i(i+1)/2 for i < 2^16 are distinct modulo 2^16 (the number theory behind coverage of 2^16 groups) | hashmap.clv | proven (kernel, `bv`) |
+| `tri_distinct_16`: the triangular numbers i(i+1)/2 for i < 2^16 are distinct modulo 2^16 (the number theory behind coverage of 2^16 groups) | hashmap.clv | proven (kernel, `bv`); `probe_distinct` covers it |
 | `hm_model`: the table built by a sequence of sets and removes holds the items of the `Map` built by the same operations | tests/cases/std_hashmap.clv | tested (`clever test`, tests/std) |
 | `hm_get_after_set`, `hm_get_after_remove`, `hm_len_new_key`, `hm_iter_once` (iteration visits each key exactly once) | tests/cases/std_hashmap.clv | tested |
 
-The whole-table laws wait for loop invariants (§9, stream `kernel-invariant`): the per-step
-pieces they need are separate functions already (`findSlot`, `findOrFree`, `freeSlot`,
+The probe sequence covers every table the map can build (2^k groups, k <= 57, since H1 has
+57 bits, `hash_group_range`): `findSlot`, `findOrFree` and `freeSlot` start at `g0 < 2^k` and
+take `probeNext` for step = 1, 2, ..; by induction on the step with `probe_closed` the group
+after s steps is (g0 + s(s+1)/2) mod 2^k, and by `probe_distinct` the first 2^k of them are
+2^k distinct groups, that is all of them. The induction and the counting are by hand (not
+checked); the two laws are checked (2026-11-17, stream `std-proofs`; before, only tables of 8,
+16 and 32 groups were checked, and 2^16 groups for the bare triangular numbers).
+
+The whole-table laws are still tested. Loop invariants exist now (§9.7), but the table's
+shape (`ctrl.len == 6 + groups`, `ents.len == 8 · groups`) is no invariant of the type (the
+fields are public), and the kernel's `simp` does not yet see through the generic table code;
+the per-step pieces they need are separate functions already (`findSlot`, `findOrFree`, `freeSlot`,
 `putAt`, `eraseAt`, `probeNext`, the matches). The tested laws are stated in the test
 program, not in `hashmap.clv`: there their functions joined the data kernel's signature of
 `clever prove lib/std/hashmap.clv`, whose translation of them (`Kernel/Rec`, `Tm.size`) did
