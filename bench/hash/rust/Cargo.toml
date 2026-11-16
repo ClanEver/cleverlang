@@ -1,0 +1,16 @@
+[package]
+name = "hash_bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+foldhash = "0.2.0"
+ahash = "0.8.12"
+siphasher = "1"
+rapidhash = "4"
+rustc-hash = "2"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"

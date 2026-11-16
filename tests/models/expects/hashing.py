@@ -141,8 +141,65 @@ def unfin(z):
     return x ^ (x >> 32)
 
 
+# the keys of the byte path (`hashFoldBytes`): K[0] the multiplier key, K[1..5] the lane keys
+FOLD_LANE_K = [0xB7E151628AED2A6B, 0xBF7158809CF4F3C7, 0x62E7160F38B4DA56, 0xA784D9045190CFEF,
+               0x324E7738926CFBE5, 0xF4BF8D8D8C31D763]
+
+
+def rotr(x, r):
+    r %= 64
+    return ((x >> r) | (x << (64 - r))) & M64
+
+
+def fold_bytes_core(a, b, K=FOLD_LANE_K):
+    """foldhash's byte layout (foldhash 0.2 `write` = rotate, then hash_bytes_short or
+    hash_bytes_long), with the keys K: written from foldhash's description; with foldhash's own
+    keys it reproduces foldhash's outputs (checked by bench/hash/check_model.py)."""
+    n = len(b)
+    a = rotr(a, n)
+
+    def ld(i):
+        return int.from_bytes(b[i:i + 8], "little")
+
+    if n <= 16:
+        lo = hi = 0
+        if n >= 8:
+            lo, hi = ld(0), ld(n - 8)
+        elif n >= 4:
+            lo, hi = int.from_bytes(b[0:4], "little"), int.from_bytes(b[n - 4:n], "little")
+        elif n > 0:
+            lo, hi = b[0], (b[n - 1] << 8) | b[n // 2]
+        return fold_mul(a ^ lo, hi ^ K[1])
+    s = [a, (a + K[1]) & M64]
+    o = 0
+    if n > 128:
+        s += [(a + K[2]) & M64, (a + K[3]) & M64]
+        if n > 256:
+            s += [(a + K[4]) & M64, (a + K[5]) & M64]
+            while n - o > 256:
+                for j in range(6):
+                    s[j] = fold_mul(ld(o + 8 * j) ^ s[j], ld(o + 48 + 8 * j) ^ K[0])
+                o += 96
+            s[0] ^= s[4]
+            s[1] ^= s[5]
+        while n - o > 128:
+            for j in range(4):
+                s[j] = fold_mul(ld(o + 8 * j) ^ s[j], ld(o + 32 + 8 * j) ^ K[0])
+            o += 64
+        s[0] ^= s[2]
+        s[1] ^= s[3]
+    r = n - o
+    for k, need in enumerate([0, 32, 64, 96]):
+        if r < need:
+            break
+        s[0] = fold_mul(ld(o + 16 * k) ^ s[0], ld(n - 16 - 16 * k) ^ K[0])
+        s[1] = fold_mul(ld(o + 8 + 16 * k) ^ s[1], ld(n - 8 - 16 * k) ^ K[0])
+    return s[0] ^ s[1]
+
+
 class Fold:
-    """FoldHasher: every written word folded in (its width is not mixed), bytes 8 at a time."""
+    """FoldHasher: every written word folded in (its width is not mixed); a byte string by
+    `fold_bytes_core`."""
 
     def __init__(self, seed):
         self.acc = seed
@@ -151,15 +208,16 @@ class Fold:
         self.acc = fold_step(self.acc, x & M64)
 
     def bytes(self, b):
-        n = len(b)
-        full = n - n % 8
-        for i in range(0, full, 8):
-            self.acc = fold_step(self.acc, int.from_bytes(b[i:i + 8], "little"))
-        if full < n:
-            self.acc = fold_step(self.acc, int.from_bytes(b[full:], "little") ^ ((n - full) << 56))
+        self.acc = fold_bytes_core(self.acc, b)
 
     def finish(self):
         return fin(self.acc)
+
+
+# every path of `fold_bytes_core`: 0..16 bytes (the three short forms), 17..128 (2, 4, 6 and
+# 8 words), 129..256 (four lanes, 1 or 2 rounds), past 256 (six lanes) and the borders
+FOLD_LENS = [1, 2, 3, 4, 7, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 96, 97, 127, 128, 129,
+             192, 193, 255, 256, 257, 352, 353, 449, 1000]
 
 
 def fold_u64(x, seed):
@@ -216,7 +274,8 @@ def register_hash(m):
         ("hashShape", lambda k, a, b: sip13(le(k, 8) + (b"" if k == 0 else le(a * 300, 2) if k == 1 else le(a, 1) + le(b, 1))),
          [[0, 0, 0], [1, 2, 3], [1, 200, 0], [2, 7, 9], [2, 9, 7]]),
         ("foldU64", fold_u64, [[0, 0], [5, 1], [M64, DEFAULT_SEED], [12345, 99]]),
-        ("foldBytes", lambda n, s: fold_bytes(msg(n), s), [[0, 1], [5, 1], [8, 7], [23, DEFAULT_SEED]]),
+        ("foldBytes", lambda n, s: fold_bytes(msg(n), s), [[0, 1], [5, 1], [8, 7], [23, DEFAULT_SEED]] +
+         [[n, 3] for n in FOLD_LENS]),
         ("foldU128", fold_u128, [[0, 3], [(1 << 128) - 1, 3]]),
         ("foldString", lambda n, s: fold_bytes(text(n), s), [[0, 2], [11, 2]]),
         ("fin", fin, [[0], [1], [M64], [0x8000000000000000], [0x0123456789ABCDEF]]),

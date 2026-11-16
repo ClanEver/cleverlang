@@ -1,0 +1,77 @@
+// Hashing benchmark (SPEC-v3 §17.11): std's FoldHasher and SipHasher on the work of
+// bench/hash/rust (foldhash, ahash, rapidhash, FxHash, std's and the siphasher crate's
+// SipHash). `*Bytes(inp, len, count)` hashes `count` windows of `len` bytes of `inp` (window
+// i at (i * 61) & 4095) as a `Bytes` key: the length as a word, then the bytes, as
+// `Hash for Bytes` and Rust's `Hash for [u8]` write them. `*U64(count)` hashes the keys
+// i * golden. Every hash is summed. bench/hash/run.sh times them against Rust.
+import std.*
+
+const golden: U64 = 0x9E3779B97F4A7C15u64
+
+export fun foldBytes(inp: &Bytes, len: U64, count: U64): U64 {
+  if (len > 1048576u64 || inp.len < 4096u64 + len) { return 0u64 }
+  var acc = 0u64
+  for (i in 0u64 until count) {
+    val off = (i *% 61u64) & 4095u64
+    var h = foldHasherOf(1u64)
+    h.writeWord(len, 8u64)
+    h.writeBytes(inp.sub(off, len))
+    acc = acc +% h.finish()
+  }
+  acc
+}
+
+export fun foldU64(count: U64): U64 {
+  var acc = 0u64
+  for (i in 0u64 until count) {
+    val k = i *% golden
+    acc = acc +% foldHash(k, 1u64)
+  }
+  acc
+}
+
+export fun sip13Bytes(inp: &Bytes, len: U64, count: U64): U64 {
+  if (len > 1048576u64 || inp.len < 4096u64 + len) { return 0u64 }
+  var acc = 0u64
+  for (i in 0u64 until count) {
+    val off = (i *% 61u64) & 4095u64
+    var h = sipHasher13(1u64, 2u64)
+    h.writeWord(len, 8u64)
+    h.writeBytes(inp.sub(off, len))
+    acc = acc +% h.finish()
+  }
+  acc
+}
+
+export fun sip24Bytes(inp: &Bytes, len: U64, count: U64): U64 {
+  if (len > 1048576u64 || inp.len < 4096u64 + len) { return 0u64 }
+  var acc = 0u64
+  for (i in 0u64 until count) {
+    val off = (i *% 61u64) & 4095u64
+    var h = sipHasher24(1u64, 2u64)
+    h.writeWord(len, 8u64)
+    h.writeBytes(inp.sub(off, len))
+    acc = acc +% h.finish()
+  }
+  acc
+}
+
+export fun sip13U64(count: U64): U64 {
+  var acc = 0u64
+  for (i in 0u64 until count) {
+    val k = i *% golden
+    acc = acc +% sipHashOf(k, 1u64, 2u64)
+  }
+  acc
+}
+
+export fun sip24U64(count: U64): U64 {
+  var acc = 0u64
+  for (i in 0u64 until count) {
+    val k = i *% golden
+    var h = sipHasher24(1u64, 2u64)
+    k.hash(h)
+    acc = acc +% h.finish()
+  }
+  acc
+}

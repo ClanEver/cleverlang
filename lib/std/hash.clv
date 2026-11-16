@@ -124,28 +124,93 @@ data FoldHasher(val acc: U64)
 
 fun foldHasherOf(seed: U64): FoldHasher = FoldHasher(seed)
 
+// the lane keys of `hashFoldBytes`: digits of e (any odd constants with mixed bits would do)
+const HASH_LANE_K0: U64 = 0xB7E151628AED2A6Bu64
+const HASH_LANE_K1: U64 = 0xBF7158809CF4F3C7u64
+const HASH_LANE_K2: U64 = 0x62E7160F38B4DA56u64
+const HASH_LANE_K3: U64 = 0xA784D9045190CFEFu64
+const HASH_LANE_K4: U64 = 0x324E7738926CFBE5u64
+const HASH_LANE_K5: U64 = 0xF4BF8D8D8C31D763u64
+
+// the 8 bytes at `i` (in range at every call), little-endian
+inline fun foldLd(b: &Bytes, i: U64): U64 = b.getLe64(i) ?: 0u64
+
+// A byte string into the state `a`, in foldhash's layout (Orson Peters, 2024): the state is
+// first rotated by the length; up to 16 bytes are two (overlapping) words folded by one
+// multiply; longer strings fold pairs of words (one from the front, one from the back) into
+// two lanes, and past 128 bytes into four lanes 64 bytes at a time, past 256 six lanes 96
+// bytes at a time. Every byte is read by some word, so the result depends on all of them.
+fun hashFoldBytes(a0: U64, b: &Bytes): U64 {
+  val n = b.len
+  val a = rotr(a0, (n & 63u64).truncU32())
+  if (n <= 16u64) {
+    var lo = 0u64
+    var hi = 0u64
+    if (n >= 8u64) {
+      lo = foldLd(b, 0u64)
+      hi = foldLd(b, n - 8u64)
+    } else if (n >= 4u64) {
+      lo = (b.getLe32(0u64) ?: 0u32).toU64()
+      hi = (b.getLe32(n - 4u64) ?: 0u32).toU64()
+    } else if (n > 0u64) {
+      lo = b[0u64].toU64()
+      hi = (b[n - 1u64].toU64() << 8) | b[n / 2u64].toU64()
+    }
+    return foldMul(a ^ lo, hi ^ HASH_LANE_K1)
+  }
+  var s0 = a
+  var s1 = a +% HASH_LANE_K1
+  var o = 0u64
+  if (n > 128u64) {
+    var s2 = a +% HASH_LANE_K2
+    var s3 = a +% HASH_LANE_K3
+    if (n > 256u64) {
+      var s4 = a +% HASH_LANE_K4
+      var s5 = a +% HASH_LANE_K5
+      while (n - o > 256u64) decreases (n - o) {
+        s0 = foldMul(foldLd(b, o) ^ s0, foldLd(b, o + 48u64) ^ HASH_LANE_K0)
+        s1 = foldMul(foldLd(b, o + 8u64) ^ s1, foldLd(b, o + 56u64) ^ HASH_LANE_K0)
+        s2 = foldMul(foldLd(b, o + 16u64) ^ s2, foldLd(b, o + 64u64) ^ HASH_LANE_K0)
+        s3 = foldMul(foldLd(b, o + 24u64) ^ s3, foldLd(b, o + 72u64) ^ HASH_LANE_K0)
+        s4 = foldMul(foldLd(b, o + 32u64) ^ s4, foldLd(b, o + 80u64) ^ HASH_LANE_K0)
+        s5 = foldMul(foldLd(b, o + 40u64) ^ s5, foldLd(b, o + 88u64) ^ HASH_LANE_K0)
+        o = o + 96u64
+      }
+      s0 = s0 ^ s4
+      s1 = s1 ^ s5
+    }
+    while (n - o > 128u64) decreases (n - o) {
+      s0 = foldMul(foldLd(b, o) ^ s0, foldLd(b, o + 32u64) ^ HASH_LANE_K0)
+      s1 = foldMul(foldLd(b, o + 8u64) ^ s1, foldLd(b, o + 40u64) ^ HASH_LANE_K0)
+      s2 = foldMul(foldLd(b, o + 16u64) ^ s2, foldLd(b, o + 48u64) ^ HASH_LANE_K0)
+      s3 = foldMul(foldLd(b, o + 24u64) ^ s3, foldLd(b, o + 56u64) ^ HASH_LANE_K0)
+      o = o + 64u64
+    }
+    s0 = s0 ^ s2
+    s1 = s1 ^ s3
+  }
+  // the last 17 to 128 bytes: words from the front of the rest and from the end
+  val r = n - o
+  s0 = foldMul(foldLd(b, o) ^ s0, foldLd(b, n - 16u64) ^ HASH_LANE_K0)
+  s1 = foldMul(foldLd(b, o + 8u64) ^ s1, foldLd(b, n - 8u64) ^ HASH_LANE_K0)
+  if (r >= 32u64) {
+    s0 = foldMul(foldLd(b, o + 16u64) ^ s0, foldLd(b, n - 32u64) ^ HASH_LANE_K0)
+    s1 = foldMul(foldLd(b, o + 24u64) ^ s1, foldLd(b, n - 24u64) ^ HASH_LANE_K0)
+    if (r >= 64u64) {
+      s0 = foldMul(foldLd(b, o + 32u64) ^ s0, foldLd(b, n - 48u64) ^ HASH_LANE_K0)
+      s1 = foldMul(foldLd(b, o + 40u64) ^ s1, foldLd(b, n - 40u64) ^ HASH_LANE_K0)
+      if (r >= 96u64) {
+        s0 = foldMul(foldLd(b, o + 48u64) ^ s0, foldLd(b, n - 64u64) ^ HASH_LANE_K0)
+        s1 = foldMul(foldLd(b, o + 56u64) ^ s1, foldLd(b, n - 56u64) ^ HASH_LANE_K0)
+      }
+    }
+  }
+  s0 ^ s1
+}
+
 impl Hasher for FoldHasher {
   fun writeWord(&mut this, x: U64, n: U64) { this = FoldHasher(foldStep(this.acc, x)) }
-  fun writeBytes(&mut this, b: &Bytes) {
-    var a = this.acc
-    val n = b.len
-    val full = n - n % 8u64
-    var i = 0u64
-    while (i < full) decreases (full - i) {
-      a = foldStep(a, b.getLe64(i) ?: 0u64)
-      i = i + 8u64
-    }
-    if (i < n) {
-      var t = 0u64
-      var j = n
-      while (j > i) decreases (j) {
-        j = j - 1u64
-        t = (t << 8) | b[j].toU64()
-      }
-      a = foldStep(a, t ^ ((n - i) << 56))
-    }
-    this = FoldHasher(a)
-  }
+  fun writeBytes(&mut this, b: &Bytes) { this = FoldHasher(hashFoldBytes(this.acc, b)) }
   fun finish(&this): U64 = hashFin(this.acc)
 }
 
