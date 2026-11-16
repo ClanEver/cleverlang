@@ -443,12 +443,20 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
       match Kernel.route e.proof with
       | .ok (.clever _) => true
       | _ => false).map fun (_, k) => (f.name, k)
-  -- (only the laws the kernel can use: those with a Clever proof, those a script names, and
+  -- (only the laws the kernel can use: those with a Clever proof, those a script names (as a
+  -- lemma or as an induction's companion), and
   -- the derived instances' laws it proves automatically; a law with no proof, or a Lean one
   -- no script names, would only add its functions to the signature: a law tested by
   -- `clever test` over a whole sort or hash table made the translation run for hours)
+  -- (the claims `induction x with L, ..` names for the other enums of a mutual induction)
+  let companions := scripts.flatMap fun (_, ts) => ts.flatMap fun
+    | .induction x => match x.splitOn " with " with
+      | [_, ls] => (ls.splitOn ",").map (·.trim)
+      | _ => []
+    | _ => []
   let kernelUses (l : Core.Law) : Bool :=
-    names.contains l.name || used.contains l.name || l.name.contains '<'
+    names.contains l.name || used.contains l.name || companions.contains l.name ||
+      l.name.contains '<'
   let (recSig, recRes, recFns, recExprRes, recInvs, invRefused, recMeasures) := Kernel.Rec.FromCore.lawsAndExprsInv core'
     (core'.laws.filter fun l => !l.name.startsWith recExprPrefix && kernelUses l)
     (helpers.filterMap fun (_, _, h) => core'.findLaw? h) recEns
