@@ -4,16 +4,17 @@
 # tests/cases/std_* (the differential run, with the same laws on chosen inputs).
 #
 #   tests/std/run.sh [N]        (N generated inputs per law, default 60; needs lake build)
-#   tests/std/run.sh --proofs   only `clever prove` of hash.clv and hashmap.clv (minutes; the
+#   tests/std/run.sh --proofs   only `clever prove` of the modules with proofs (minutes; the
 #                               full tier's section)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 CLEVER=.lake/build/bin/clever
 fail=0
 if [[ ${1:-} == --proofs ]]; then
-  # hash.clv and hashmap.clv (SPEC-v3 §17.11): every law with a proof is proven, by Clever's
-  # kernel or by Lean (`clever prove`); the others are the tested whole-table laws above
-  for f in lib/std/hash.clv lib/std/hashmap.clv; do
+  # every law of lib/std with a proof is proven, by Clever's kernel or by Lean (`clever prove`;
+  # docs/guides/PROOF_STATUS.md lists them): hash.clv and hashmap.clv (SPEC-v3 §17.11), the
+  # searches of collections.clv (§17.4), UTF-8 in strings.clv (§17.2); the others are tested
+  for f in lib/std/hash.clv lib/std/hashmap.clv lib/std/collections.clv lib/std/strings.clv; do
     out=$("$CLEVER" prove "$f" 2>&1) || true
     rm -f "${f%.clv}.proofs.json"
     for l in $(awk '/^law /{n=$2; sub(/\(.*/, "", n)} /^  proof by/{if (n != "") print n; n=""}' "$f"); do
@@ -45,6 +46,13 @@ export CLEVER N
   # @derive(Codec<Json>) (SPEC-v3 §17.5): the Codec laws of the derived impls of std_json's records
   for l in 'Codec<Json>.roundtrip<Point>' 'Codec<Json>.canonical<Point>' 'Codec<Json>.roundtrip<User>' \
     'Codec<Json>.canonical<User>'; do echo "law tests/cases/std_json.clv '$l'"; done
+  # the Eq and Ord laws of String and Bytes (Clever/Prelude/ord_text.clv, SPEC-v3 §2.13): not
+  # proven (`clever prove` reports them unproven: the built-in `==` and `compareTo` are loops
+  # without invariants), tested here on a program that sorts strings
+  for T in String Bytes; do
+    for l in "Eq.reflexive<$T>" "Eq.symmetric<$T>" "Eq.transitive<$T>" "Ord.consistent<$T>" \
+      "Ord.antisymmetric<$T>" "Ord.leTransitive<$T>"; do echo "law tests/cases/std_collections.clv '$l'"; done
+  done
   # HashMap's whole-table laws (SPEC-v3 §17.11), stated in tests/cases/std_hashmap.clv
   for l in hm_model hm_get_after_set hm_get_after_remove hm_len_new_key hm_iter_once; do
     echo "law tests/cases/std_hashmap.clv $l"

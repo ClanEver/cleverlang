@@ -1120,6 +1120,17 @@ fun sortByKeyLaw(b: &Buf<U64>, m: U64): Bool {
   s == t
 }
 
+// binarySearch finds `x` at the first index not below it, or answers null when that element
+// is not `x` (in a sorted buffer: when `x` does not occur)
+fun binarySearchLaw(b: &Buf<U64>, x: U64): Bool {
+  val r = b.binarySearch(x)
+  val i = b.lowerBound(x)
+  if (r == null) { i == b.len || b[i] != x } else { r == i && i < b.len && b[i] == x }
+}
+
+// (tested, with bounds_split below for the searches themselves)
+law binary_search_spec(b: Buf<U64>, x: U64): binarySearchLaw(b, x)
+
 law sort_sorted_permutation(b: Buf<U64>): sortLaw(b)
 law sort_by_key_matches_sort_by(b: Buf<U64>, m: U64): sortByKeyLaw(b, m)
 law sort_by_stable(b: Buf<U64>): stableLaw(b)

@@ -2,7 +2,8 @@
 // for UTF-8 (§2.2), so a `Buf<String>` sorts and searches through `lib/std/collections.clv`.
 // Appended after `Clever/Prelude/ord.clv` (`Driver.withOrdPrelude`) to a program that names
 // `String` or `Bytes` as a type argument (`Buf<String>`, `MinHeap<Bytes>`, ...). The trait
-// laws of these impls are tested by `clever test`, not proven.
+// laws of these impls are tested by `clever test` (tests/std/run.sh), not proven
+// (docs/guides/PROOF_STATUS.md).
 impl Eq for String {
   fun eq(&this, other: &String): Bool = this == other
 }
