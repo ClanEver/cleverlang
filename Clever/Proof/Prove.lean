@@ -347,13 +347,21 @@ def recScriptExprs (src : String) (core : Core.Program) (scripts : List (String 
       let h := s!"{recExprPrefix}{reqs.length}"
       reqs := reqs ++ [(n, e, h, s!"\nlaw {h}({ps}): \{ val clever_e = ({e}); true }\n")]
   if reqs.isEmpty then return (core, [])
-  let all := src ++ String.join (reqs.map (·.2.2.2))
+  -- the helpers go at the end of the entry file's own text: in the combined source of a
+  -- package build (`Pkg.combine`) the entry file comes first, then the other files and the
+  -- entry marker, after which a declaration would belong to no file
+  let withHelpers (add : String) : String :=
+    let mark := "\n" ++ Pkg.markerPrefix
+    match src.splitOn mark with
+    | first :: rest@(_ :: _) => first ++ add ++ mark ++ mark.intercalate rest
+    | _ => src ++ add
+  let all := withHelpers (String.join (reqs.map (·.2.2.2)))
   match Driver.frontend all with
   | .ok c => return (c, reqs.map fun (n, e, h, _) => (n, e, h))
   | .error _ =>
     -- keep the ones that elaborate on their own
-    let good := reqs.filter fun (_, _, _, txt) => (Driver.frontend (src ++ txt)).toOption.isSome
-    match Driver.frontend (src ++ String.join (good.map (·.2.2.2))) with
+    let good := reqs.filter fun (_, _, _, txt) => (Driver.frontend (withHelpers txt)).toOption.isSome
+    match Driver.frontend (withHelpers (String.join (good.map (·.2.2.2)))) with
     | .ok c => return (c, good.map fun (n, e, h, _) => (n, e, h))
     | .error _ => return (core, [])
 
@@ -435,8 +443,14 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
       match Kernel.route e.proof with
       | .ok (.clever _) => true
       | _ => false).map fun (_, k) => (f.name, k)
+  -- (only the laws the kernel can use: those with a Clever proof, those a script names, and
+  -- the derived instances' laws it proves automatically; a law with no proof, or a Lean one
+  -- no script names, would only add its functions to the signature: a law tested by
+  -- `clever test` over a whole sort or hash table made the translation run for hours)
+  let kernelUses (l : Core.Law) : Bool :=
+    names.contains l.name || used.contains l.name || l.name.contains '<'
   let (recSig, recRes, recFns, recExprRes, recInvs, invRefused, recMeasures) := Kernel.Rec.FromCore.lawsAndExprsInv core'
-    (core'.laws.filter fun l => !l.name.startsWith recExprPrefix)
+    (core'.laws.filter fun l => !l.name.startsWith recExprPrefix && kernelUses l)
     (helpers.filterMap fun (_, _, h) => core'.findLaw? h) recEns
   let recExprsOf (n : String) : List (String × Kernel.Rec.Tm) :=
     helpers.filterMap fun (ln, e, h) =>
