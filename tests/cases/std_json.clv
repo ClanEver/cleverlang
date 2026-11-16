@@ -181,3 +181,16 @@ export fun typedNum(a: U64, b: I64, s: String): String {
   }
   "${String(out)} $same"
 }
+
+// `parseJsonBytes` on bytes that need not be UTF-8: the error, or the compact text
+export fun parseBytes(b: &Bytes): String {
+  val r = parseJsonBytes(b)
+  when (r) {
+    is Ok -> {
+      var out = Bytes()
+      r.value.writeTo(out)
+      String.fromUtf8(out) ?: "not UTF-8"
+    }
+    is Err -> "${r.error}"
+  }
+}

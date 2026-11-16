@@ -6,8 +6,7 @@ import std.*
 
 @limits(heap = 4096 MiB)
 
-// the value of the text `inp` (a copy of it, then `parseJson`): its size (members and
-// elements, recursively), or 0 if it is not JSON
+// the size of a value: its members and elements, recursively
 fun countOf(v: &JsonValue): U64 = when (v) {
   is JsonValue.Arr -> 1u64 + countItems(v.items)
   is JsonValue.Obj -> 1u64 + countMembers(v.members)
@@ -24,18 +23,12 @@ fun countMembers(xs: &JsonMembers): U64 = when (xs) {
   is JsonMembers.Member -> countOf(xs.value) + countMembers(xs.tail)
 }
 
-fun textOf(inp: &Bytes): String? {
-  var b = Bytes.withCapacity(inp.len)
-  b.append(inp)
-  String.fromUtf8(b)
-}
-
-// parse `reps` times; the node count of the last parse (0 on an error)
+// parse `reps` times (`parseJsonBytes`: the bytes as they are, as serde's `from_slice`); the
+// node count of the last parse (0 on an error)
 export fun parse(inp: &Bytes, reps: U64): U64 {
-  val s = textOf(inp) ?: return 0u64
   var n = 0u64
   for (r in 0u64 until reps) {
-    val v = parseJson(s)
+    val v = parseJsonBytes(inp)
     n = when (v) {
       is Ok -> countOf(v.value)
       is Err -> 0u64
@@ -44,19 +37,20 @@ export fun parse(inp: &Bytes, reps: U64): U64 {
   n
 }
 
-// parse once, then print `reps` times into `out`: the length printed (0 on an error or when
-// `out` is too short)
+// parse once, then print `reps` times into a byte buffer (`writeTo`, as serde's `to_vec`), the
+// last copied to `out`: the length printed (0 on an error or when `out` is too short)
 export fun stringify(inp: &Bytes, reps: U64, out: &mut Slice<U8>): U64 {
-  val s = textOf(inp) ?: return 0u64
-  val v = parseJson(s)
+  val v = parseJsonBytes(inp)
   when (v) {
     is Ok -> {
-      var t = ""
-      for (r in 0u64 until reps) { t = v.value.stringify() }
-      val tb = t.utf8
-      if (tb.len > out.len) { return 0u64 }
-      for (i in 0u64 until tb.len) { out[i] = tb[i] }
-      tb.len
+      var t = Bytes()
+      for (r in 0u64 until reps) {
+        t = Bytes()
+        v.value.writeTo(t)
+      }
+      if (t.len > out.len) { return 0u64 }
+      for (i in 0u64 until t.len) { out[i] = t[i] }
+      t.len
     }
     is Err -> 0u64
   }

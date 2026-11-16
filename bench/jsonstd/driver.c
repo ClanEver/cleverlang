@@ -44,8 +44,7 @@ int main(int argc, char **argv) {
   uint64_t n = 0, cap = 64u << 20;
   uint8_t *in = 0, *out = malloc(cap);
   if (strcmp(op, "encode")) in = slurp(arg, &n);
-  /* parse: one call per rep (it copies the text and checks its UTF-8 first, as serde's
-   * from_slice checks it). stringify, encode, decode: the export parses, builds or copies once
+  /* parse: one call per rep (`parseJsonBytes` on the text as it is). stringify, encode, decode: the export parses, builds or copies once
    * and then repeats the measured work `reps` times, so one rep's time is
    * (best T(1 + N) - best T(1)) / N, N = 10. */
   const uint64_t N = 10;

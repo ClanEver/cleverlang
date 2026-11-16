@@ -804,8 +804,13 @@ private fun jsonValue(
 }
 
 // The value of the JSON text `s` (whitespace around it allowed, nothing else after it).
-fun parseJson(s: &String): Result<JsonValue, JsonError> {
-  val b = s.utf8
+fun parseJson(s: &String): Result<JsonValue, JsonError> = parseJsonBytes(s.utf8)
+
+// The same for a text given as bytes (RFC 8259 texts are UTF-8): structure, numbers and
+// literals are ASCII, so any other byte outside a string is `Unexpected`; each string's bytes
+// are checked to be UTF-8 (`BadString` at its opening quote otherwise). No copy or check of
+// the whole text first (serde_json's `from_slice` likewise).
+fun parseJsonBytes(b: &Bytes): Result<JsonValue, JsonError> {
   var vs = Buf<JsonValue>()
   var ks = Buf<String>()
   val r = jsonValue(b, 0u64, 128u64, vs, ks)
@@ -1401,6 +1406,10 @@ fun JsonValue.stringify(&this): String {
   jsonWrite(out, this, 0x8000_0000_0000_0000u64)
   String(out)
 }
+
+// The text of `stringify` appended to `out` as bytes (serde_json's `to_writer` / `to_vec`):
+// no `String` is made, so its UTF-8 is not checked again.
+fun JsonValue.writeTo(&this, out: &mut Buf<U8>) { jsonWrite(out, this, 0x8000_0000_0000_0000u64) }
 
 // ---- reading ---------------------------------------------------------------------------------
 

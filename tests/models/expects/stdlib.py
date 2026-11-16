@@ -1221,6 +1221,17 @@ def _num_texts():
     return ts
 
 
+def _parse_bytes_cases():
+    """`parseJsonBytes`: valid UTF-8 texts print as `stringify` does; bad UTF-8 in a string is
+    BadString at its opening quote, any other non-ASCII byte outside strings Unexpected."""
+    return [(b'{"a":[1,"\xc3\xa9"]}', '{"a":[1,"\u00e9"]}'),
+            (b'["ok","\xff"]', "JsonError(6, JsonErrorKind.BadString)"),
+            (b'["\xed\xa0\x80"]', "JsonError(1, JsonErrorKind.BadString)"),
+            (b'[1,\xc3\xa9]', "JsonError(3, JsonErrorKind.Unexpected)"),
+            (b'\xef\xbb\xbf[1]', "JsonError(0, JsonErrorKind.Unexpected)"),
+            (b' "' + b"\xf0\x9f\x98\x80" * 3 + b'" ', '"' + "\U0001F600" * 3 + '"')]
+
+
 def _num_parse_bits(t):
     import struct
     return struct.unpack("<Q", struct.pack("<d", float(json.loads(t))))[0]
@@ -1268,6 +1279,8 @@ def register_json(m):
          [[10 ** k - 1, -(10 ** min(k, 18)), js("ab" * k + '"\\\n\x01' + "c" * (19 - k))] for k in range(1, 20)] +
          [[10 ** k, 10 ** min(k, 18) + 7, js("x" * (3 * k))] for k in range(0, 20)] +
          [[M64, -(1 << 63), js("")], [0, (1 << 63) - 1, js("é\t" * 9)]]),
+        ("parseBytes", lambda b: StrV(dict(_parse_bytes_cases())[bytes(b)]),
+         [[list(t)] for t, _ in _parse_bytes_cases()]),
         ("numText", lambda b: StrV(fmt(64, b)), [[b] for b in _num_bits()]),
         ("numBits", lambda t: _num_parse_bits(t), [[js(t)] for t in _num_texts()]),
         ("numAgrees", lambda seed, n: True, [[1, 300], [2, 300]]),
