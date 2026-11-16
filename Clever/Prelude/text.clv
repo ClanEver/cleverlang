@@ -4,22 +4,50 @@
 
 // ---- template formatters: append the text of a value to `out` ----------------------------
 
-// decimal, most significant digit first
+// the 8 decimal digits of x < 10^8 as ASCII, the first in the low byte: 4-digit halves in the
+// 32-bit halves, 2-digit quarters in the 16-bit lanes, then digits in the bytes, each step a
+// multiply by a reciprocal (lib/std's ftDigits8; tests/std/textcheck checks every x)
+fun strDigits8(x: U64): U64 {
+  val hi = x / 10000u64
+  val lo = x - hi * 10000u64
+  val merged = hi | (lo << 32)
+  val top = ((merged * 10486u64) >> 20) & 0x0000007f0000007fu64
+  val hundreds = ((merged - 100u64 * top) << 16) + top
+  val tens = ((hundreds * 103u64) >> 10) & 0x000f000f000f000fu64
+  tens + ((hundreds - 10u64 * tens) << 8) + 0x3030303030303030u64
+}
+
+// the number of decimal digits of x < 10^8 (1 for 0)
+fun strLen8(x: U64): U64 =
+  if (x < 10000u64) {
+    if (x < 100u64) { if (x < 10u64) { 1u64 } else { 2u64 } } else { if (x < 1000u64) { 3u64 } else { 4u64 } }
+  } else {
+    if (x < 1000000u64) { if (x < 100000u64) { 5u64 } else { 6u64 } } else { if (x < 10000000u64) { 7u64 } else { 8u64 } }
+  }
+
+// x < 10^n as exactly n (1 .. 8) digits
+fun strPushPart(out: &mut Buf<U8>, x: U64, n: U64) {
+  val at = out.len
+  out.pushLe64(strDigits8(x) >> (64u64 - 8u64 * n))
+  out.truncate(at + n)
+}
+
+// decimal, most significant digit first: at most three blocks of 8 digits
 fun strFmtU64(out: &mut Buf<U8>, v: U64) {
-  var p = 1u64
-  var k = 0u64
-  while (v / p >= 10u64) decreases (20u64 - k) {
-    p = p * 10u64
-    k = k + 1u64
+  if (v < 100000000u64) {
+    strPushPart(out, v, strLen8(v))
+    return
   }
-  var x = v
-  var r = k + 1u64
-  while (r > 0u64) decreases (r) {
-    out.push((x / p).truncU8() + 48u8)
-    x = x % p
-    p = p / 10u64
-    r = r - 1u64
+  val hi = v / 100000000u64
+  val lo = v - hi * 100000000u64
+  if (hi < 100000000u64) {
+    strPushPart(out, hi, strLen8(hi))
+  } else {
+    val top = hi / 100000000u64
+    strPushPart(out, top, strLen8(top))
+    strPushPart(out, hi - top * 100000000u64, 8u64)
   }
+  strPushPart(out, lo, 8u64)
 }
 
 fun strFmtU128(out: &mut Buf<U8>, v: U128) {
@@ -107,34 +135,133 @@ fun strFmtJson(out: &mut Buf<U8>, b: &Bytes) {
   out.push(34u8)
 }
 
-fun strByteIn(b: &Bytes, j: U64, lo: U8, hi: U8): Bool = j < b.len && b[j] >= lo && b[j] <= hi
+// UTF-8 as a shift-based state machine (tests/models/utf8_dfa.py builds and checks it): the
+// state is a bit offset (0 accept, 6 error, the others part of a character), and
+// (STR_UTF8_DFA[byte] >> state) & 63 the next one
+const STR_UTF8_DFA: Array<U64, 256> = [
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64, 0x06186186186180u64,
+  0x1218c192300186u64, 0x1218c192300186u64, 0x1218c192300186u64, 0x1218c192300186u64,
+  0x1218c192300186u64, 0x1218c192300186u64, 0x1218c192300186u64, 0x1218c192300186u64,
+  0x1218c192300186u64, 0x1218c192300186u64, 0x1218c192300186u64, 0x1218c192300186u64,
+  0x1218c192300186u64, 0x1218c192300186u64, 0x1218c192300186u64, 0x1218c192300186u64,
+  0x0648c192300186u64, 0x0648c192300186u64, 0x0648c192300186u64, 0x0648c192300186u64,
+  0x0648c192300186u64, 0x0648c192300186u64, 0x0648c192300186u64, 0x0648c192300186u64,
+  0x0648c192300186u64, 0x0648c192300186u64, 0x0648c192300186u64, 0x0648c192300186u64,
+  0x0648c192300186u64, 0x0648c192300186u64, 0x0648c192300186u64, 0x0648c192300186u64,
+  0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64,
+  0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64,
+  0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64,
+  0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64,
+  0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64,
+  0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64,
+  0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64,
+  0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64, 0x06486312300186u64,
+  0x06186186186186u64, 0x06186186186186u64, 0x0618618618618cu64, 0x0618618618618cu64,
+  0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64,
+  0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64,
+  0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64,
+  0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64,
+  0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64,
+  0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64,
+  0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64, 0x0618618618618cu64,
+  0x0618618618619eu64, 0x06186186186192u64, 0x06186186186192u64, 0x06186186186192u64,
+  0x06186186186192u64, 0x06186186186192u64, 0x06186186186192u64, 0x06186186186192u64,
+  0x06186186186192u64, 0x06186186186192u64, 0x06186186186192u64, 0x06186186186192u64,
+  0x06186186186192u64, 0x061861861861a4u64, 0x06186186186192u64, 0x06186186186192u64,
+  0x061861861861aau64, 0x06186186186198u64, 0x06186186186198u64, 0x06186186186198u64,
+  0x061861861861b0u64, 0x06186186186186u64, 0x06186186186186u64, 0x06186186186186u64,
+  0x06186186186186u64, 0x06186186186186u64, 0x06186186186186u64, 0x06186186186186u64,
+  0x06186186186186u64, 0x06186186186186u64, 0x06186186186186u64, 0x06186186186186u64
+]
 
-fun strIsUtf8(b: &Bytes): Bool {
-  var i = 0u64
-  var ok = true
-  while (ok && i < b.len) decreases (b.len - i) {
-    val c = b[i]
-    if (c < 0x80u8) {
-      i = i + 1u64
-    } else if (c >= 0xc2u8 && c <= 0xdfu8) {
-      ok = strByteIn(b, i + 1u64, 0x80u8, 0xbfu8)
-      if (ok) { i = i + 2u64 }
-    } else if (c >= 0xe0u8 && c <= 0xefu8) {
-      val lo = if (c == 0xe0u8) { 0xa0u8 } else { 0x80u8 }
-      val hi = if (c == 0xedu8) { 0x9fu8 } else { 0xbfu8 }
-      ok = strByteIn(b, i + 1u64, lo, hi) && strByteIn(b, i + 2u64, 0x80u8, 0xbfu8)
-      if (ok) { i = i + 3u64 }
-    } else if (c >= 0xf0u8 && c <= 0xf4u8) {
-      val lo = if (c == 0xf0u8) { 0x90u8 } else { 0x80u8 }
-      val hi = if (c == 0xf4u8) { 0x8fu8 } else { 0xbfu8 }
-      ok = strByteIn(b, i + 1u64, lo, hi) && strByteIn(b, i + 2u64, 0x80u8, 0xbfu8) &&
-        strByteIn(b, i + 3u64, 0x80u8, 0xbfu8)
-      if (ok) { i = i + 4u64 }
+// the state after b[from, to) from state `st`: 32 bytes at a time while they are ASCII
+// between characters (four words or-ed, one test), else the next 32 through the machine
+fun strUtf8Run(b: &Bytes, from: U64, to: U64, st0: U64): U64
+  requires from <= to && to <= b.len
+{
+  var i = from
+  var st = st0
+  while (i < to) decreases (to - i) {
+    if (st == 0u64 && to - i >= 32u64 && (b.loadLe64(i) | b.loadLe64(i + 8u64) | b.loadLe64(i + 16u64) |
+        b.loadLe64(i + 24u64)) & 0x8080808080808080u64 == 0u64) {
+      i = i + 32u64
     } else {
-      ok = false
+      val stop = if (to - i >= 32u64) { i + 32u64 } else { to }
+      while (i < stop) decreases (stop - i) {
+        st = (STR_UTF8_DFA[b[i].toU64()] >> st) & 63u64
+        i = i + 1u64
+      }
+      if (st == 6u64) { return st }
     }
   }
-  ok
+  st
+}
+
+// Is `b` UTF-8? The two halves at once, so the machine's two chains of dependent steps
+// overlap: the second half starts at the first byte from the middle on that is not a
+// continuation byte (four in a row cannot be UTF-8), and two UTF-8 texts one after the
+// other are UTF-8, so `b` is UTF-8 exactly when both halves are. 16 bytes of each at a time
+// (skipped when both are ASCII between characters), then the rest of each by strUtf8Run.
+fun strIsUtf8(b: &Bytes): Bool {
+  val n = b.len
+  var mid = n / 2u64
+  var k = 0u64
+  while (k < 4u64 && mid < n && b[mid] & 0xc0u8 == 0x80u8) decreases (4u64 - k) {
+    mid = mid + 1u64
+    k = k + 1u64
+  }
+  if (k == 4u64) { return false }
+  var i = 0u64
+  var j = mid
+  var sa = 0u64
+  var sb = 0u64
+  while (mid - i >= 16u64 && n - j >= 16u64) decreases (mid - i) {
+    if (sa | sb == 0u64 && (b.loadLe64(i) | b.loadLe64(i + 8u64) | b.loadLe64(j) | b.loadLe64(j + 8u64)) &
+        0x8080808080808080u64 == 0u64) {
+      i = i + 16u64
+      j = j + 16u64
+    } else {
+      for (t in 0u64 until 16u64) {
+        sa = (STR_UTF8_DFA[b[i + t].toU64()] >> sa) & 63u64
+        sb = (STR_UTF8_DFA[b[j + t].toU64()] >> sb) & 63u64
+      }
+      i = i + 16u64
+      j = j + 16u64
+      if (sa == 6u64 || sb == 6u64) { return false }
+    }
+  }
+  strUtf8Run(b, i, mid, sa) == 0u64 && strUtf8Run(b, j, n, sb) == 0u64
 }
 
 // `String(b)`: the precondition of the value class (SPEC-v3 §2.2)
