@@ -249,6 +249,81 @@ fun <T> Buf<T>.sortBy(&mut this, less: (&T, &T) -> Bool) {
   }
 }
 
+// ---- stable sort by an integer key: LSD radix sort --------------------------------------------
+
+// Sort in ascending order of `key(x)` (an unsigned 64-bit key), equal keys keeping their
+// order: exactly what `sortBy { a, b -> key(a) < key(b) }` gives (a stable sort's result is
+// unique given the keys), in O(n) instead of O(n log n). Up to 64 elements: `sortBy`. Above,
+// an LSD radix sort: one pass counts the 8 bytes of every key (2048 counters), then one
+// scatter pass per byte from the lowest (a pass is skipped when every key has the same byte
+// there), each element moved by one swap between the buffer and a scratch of n second
+// references (as `sortBy`'s), so the memory needed is the buffer plus n elements. `key` is
+// called 1 + (passes) times per element. (Rust's std has no radix sort; `sort_by_key` is a
+// comparison sort.)
+fun <T> Buf<T>.sortByKey(&mut this, key: (&T) -> U64) {
+  val n = this.len
+  if (n < 2u64) { return }
+  if (n <= 64u64) {
+    this.sortBy { a, b -> key(a) < key(b) }
+    return
+  }
+  var cnt = Buf<U64>.zeros(2048u64)
+  radixCount(this, cnt, key)
+  var tmp = this.copyRange(0u64, n) ?: Buf<T>()
+  var inTmp = false
+  var off = Buf<U64>.zeros(256u64)
+  val k0 = key(this[0u64])
+  for (d in 0u64 until 8u64) {
+    val sh = 8u64 * d
+    // every key has the same byte here: nothing moves
+    if (cnt[d * 256u64 + ((k0 >> sh) & 255u64)] != n) {
+      var acc = 0u64
+      for (v in 0u64 until 256u64) {
+        off[v] = acc
+        acc = acc + cnt[d * 256u64 + v]
+      }
+      if (inTmp) {
+        radixScatter(tmp, this, off, sh, key)
+      } else {
+        radixScatter(this, tmp, off, sh, key)
+      }
+      inTmp = !inTmp
+    }
+  }
+  if (inTmp) {
+    for (i in 0u64 until n) { this.swapWith(i, tmp, i) }
+  }
+}
+
+// the counts of each byte value of every key, byte d's in cnt[256 d, 256 d + 256)
+private fun <T> radixCount(src: &Buf<T>, cnt: &mut Buf<U64>, key: (&T) -> U64)
+  requires 2048u64 <= cnt.len
+{
+  cnt.swap(0u64, 0u64)
+  for (i in 0u64 until src.len) {
+    val k = key(src[i])
+    for (d in 0u64 until 8u64) {
+      val c = d * 256u64 + ((k >> (8u64 * d)) & 255u64)
+      cnt[c] = cnt[c] + 1u64
+    }
+  }
+}
+
+// one radix pass: every element of src, in order, to dst[off[its byte]] (then the next slot)
+private fun <T> radixScatter(src: &mut Buf<T>, dst: &mut Buf<T>, off: &mut Buf<U64>, sh: U64, key: (&T) -> U64)
+  requires src.len <= dst.len && 256u64 <= off.len
+{
+  src.swap(0u64, 0u64)
+  dst.swap(0u64, 0u64)
+  off.swap(0u64, 0u64)
+  for (i in 0u64 until src.len) {
+    val b = (key(src[i]) >> sh) & 255u64
+    val o = off[b]
+    src.swapWith(i, dst, o)
+    off[b] = o + 1u64
+  }
+}
+
 // about sqrt(n) (at least 64), for n > 4096
 private fun sqrtApprox(n: U64): U64 {
   var r = 64u64
@@ -986,7 +1061,22 @@ fun dequeLaw(b: &Buf<U64>): Bool {
   true
 }
 
+// sortByKey gives exactly sortBy's result by the same key; the input is stretched past 64
+// elements (each value mixed with its position), so the radix path runs, and the key keeps a
+// few bits of the value at both ends of the word, so passes are taken and skipped
+fun sortByKeyLaw(b: &Buf<U64>, m: U64): Bool {
+  var s = Buf<U64>()
+  val n = if (b.len == 0u64) { 0u64 } else { 65u64 + m % 200u64 }
+  for (i in 0u64 until n) { s.push(b[i % b.len] ^ (i *% 11400714819323198485u64)) }
+  var t = Buf<U64>()
+  for (i in 0u64 until n) { t.push(s[i]) }
+  s.sortByKey { x -> x & 0xF00000000000000Fu64 }
+  t.sortBy { x, y -> (x & 0xF00000000000000Fu64) < (y & 0xF00000000000000Fu64) }
+  s == t
+}
+
 law sort_sorted_permutation(b: Buf<U64>): sortLaw(b)
+law sort_by_key_matches_sort_by(b: Buf<U64>, m: U64): sortByKeyLaw(b, m)
 law sort_by_stable(b: Buf<U64>): stableLaw(b)
 law sort_unstable_matches_sort(b: Buf<U64>): unstableMatchesLaw(b)
 law bounds_split(b: Buf<U64>, x: U64): boundsLaw(b, x)

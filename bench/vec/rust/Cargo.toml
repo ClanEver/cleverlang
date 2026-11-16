@@ -10,6 +10,9 @@ mi = ["dep:mimalloc"]
 
 [dependencies]
 mimalloc = { version = "0.1.50", optional = true, default-features = false }
+# the radix sorts that Clever's sortByKey (an LSD radix sort) is measured against
+radsort = "=0.1.1"
+voracious_radix_sort = { version = "=1.2.1", default-features = false }
 
 # Rust's fastest deployed configuration: fat LTO, one codegen unit, panic=abort, and
 # target-cpu=native (.cargo/config.toml)

@@ -6,8 +6,10 @@ Rows (`--list` prints them): SHA-256, SHA-512, BLAKE2b-512 and SHA3-256 at 64 B,
 verification; ML-KEM-768 keygen, encaps and decaps; Poseidon2
 (canonical and lazy); the Pasta Fp / Fq multiply and square latencies and multiply
 throughput; the Vesta MSM at 256, 2,048 and 16,384 terms, one thread; secp256k1 and P-256
-ECDH and the BLS12-381 pairing (the curve kit, SPEC-v3 §16). Each row runs the
-same C driver as bench/crypto/{sha2,x25519,pasta} (or bench/scoreboard/{aead,mlkem,perm,curve}.c), with
+ECDH and the BLS12-381 pairing (the curve kit, SPEC-v3 §16); the collections of
+lib/std/collections.clv on 10^5 elements (sorts, binary search, Deque, MinHeap; SPEC-v3 §17.4;
+their Rust side is bench/vec/run.sh). Each row runs the
+same C driver as bench/crypto/{sha2,x25519,pasta} (or bench/scoreboard/{aead,mlkem,perm,curve,vecops}.c), with
 the implementation chosen at link time, and every implementation of a row must print the
 same checksum.
 
@@ -188,6 +190,26 @@ ROWS = hash_rows() + [
         2, [("Zakura prepared", "zakura", "prepared")] if n < 16384 else [], unit="us",
         carg="fixed", needs="vesta_msm_fixed")
     for n, c in FIXED_C.items()
+]
+
+
+# the collections (SPEC-v3 §17.4): exports of bench/vec/vec.clv over 10^5 elements, ns per
+# element (input building included, as in bench/vec/run.sh, whose Rust twin is the competitor)
+VEC_OPS = [
+    ("sort-u64", "u64Sort", "Buf<U64>.sort() (stable), random"),
+    ("sort-unstable-u64", "u64SortU", "Buf<U64>.sortUnstable(), random"),
+    ("sort-records", "recSort", "sortBy key of a 24-byte record (stable)"),
+    ("sort-unstable-records", "recSortU", "sortUnstableBy key of a 24-byte record"),
+    ("sort-dups-u64", "dupSort", "Buf<U64>.sort(), n/16 distinct keys"),
+    ("sort-strings", "strSort", "Buf<String>.sort()"),
+    ("binary-search", "binSearch", "binarySearch + upperBound, n queries"),
+    ("deque", "deque", "Deque: 2 pushBack + popFront per step, a pushFront + popBack every 8th"),
+    ("min-heap", "heap", "MinHeap: n push, n pop"),
+]
+ROWS += [
+    Row(f"vec-{key}", "vec", f"{title}, 10^5", "bench/vec/vec.clv", "vec", sym,
+        lambda it: ["100000", str(it)], 3, (), per_iter=1)
+    for key, sym, title in VEC_OPS
 ]
 
 
@@ -378,6 +400,8 @@ def build(o, rows, man, comp_libs):
             return link(f"{kind}-{tag}", cc + pair + [f"-DFN={sym}", os.path.join(SB, "curve.c"), *inputs, *LINUX_LIBS])
         if kind == "perm":
             return link(f"perm-{tag}", cc + [f"-DFN={sym}", os.path.join(SB, "perm.c"), *inputs, *LINUX_LIBS])
+        if kind == "vec":
+            return link(f"vec-{tag}", cc + [f"-DFN={sym}", os.path.join(SB, "vecops.c"), *inputs, *LINUX_LIBS])
         if kind == "pasta":
             rt = os.path.join(rt_tree or ROOT, "runtime", "clever_rt.c")
             return link(f"one-{tag}", cc + ["-DCLEVER_RT_FORCE_PTHREAD", os.path.join(PASTA, "one.c"), *inputs,

@@ -834,6 +834,12 @@ def c_stability(n, m, seed):
     return c_digest(b)
 
 
+def c_sort_key(n, m, pat, seed, sh):
+    g = c_gen(n, m, pat, seed)
+    b = sorted(((g[i] << 32) | i for i in range(n)), key=lambda v: ((v >> 32) << sh) & M64)
+    return c_digest(b)
+
+
 def c_floats(n, seed):
     x, vals = seed, []
     for _ in range(n):
@@ -908,6 +914,10 @@ def register_collections(m):
         ("sortStable", lambda n, mm, p, s: c_digest(sorted(c_gen(n, mm, p, s))), [list(t) for t in pats]),
         ("sortUnstable", lambda n, mm, p, s: c_digest(sorted(c_gen(n, mm, p, s))), [list(t) for t in pats]),
         ("stability", c_stability, [[0, 1, 1], [100, 5, 2], [1000, 30, 3], [77, 1, 4]]),
+        ("sortKey", c_sort_key, [[0, 1, 0, 1, 0], [1, 1, 0, 1, 0], [64, 1000, 0, 2, 0], [65, 1000, 0, 2, 0],
+                                 [300, 7, 0, 3, 0], [300, 7, 2, 4, 24], [1000, 1000000, 0, 5, 0],
+                                 [1000, 1000000, 0, 6, 32], [2000, 4, 0, 7, 40], [1500, 33, 4, 8, 8],
+                                 [1500, 1000, 5, 9, 16], [700, 1, 3, 10, 0]]),
         ("descending", lambda n, mm, s: (c_digest(sorted(c_gen(n, mm, 0, s), reverse=True)) * 4) & M64,
          [[0, 1, 1], [50, 10, 2], [600, 1000, 3]]),
         ("floats", c_floats, [[0, 1], [10, 2], [500, 3]]),

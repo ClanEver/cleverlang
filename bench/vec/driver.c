@@ -10,8 +10,9 @@
 #include <sys/resource.h>
 
 #define OPS(X) X(recPush) X(recIter) X(recSort) X(recSortU) X(strPush) X(strSort) X(strSortU) \
-  X(u64Push) X(bytePush) X(capPush) X(mixPush) X(u64Sort) X(u64SortU) X(dupSort) X(binSearch) X(extend) X(retain) X(dedup)        \
-  X(insRem) X(deque) X(heap) X(mapInsert) X(mapLookup)
+  X(u64Push) X(bytePush) X(capPush) X(mixPush) X(u64Sort) X(u64SortU) X(dupSort) X(binSearch) \
+  X(extend) X(retain) X(dedup) X(insRem) X(deque) X(heap) X(mapInsert) X(mapLookup) X(recSortKey) \
+  X(u64SortKey)
 #define DECL(f) uint64_t f(uint64_t n);
 OPS(DECL)
 #define ENTRY(f) {#f, f},

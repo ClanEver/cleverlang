@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use std::hint::black_box;
 use std::time::Instant;
+use voracious_radix_sort::{RadixSort, Radixable};
 
 #[cfg(feature = "mi")]
 #[global_allocator]
@@ -18,10 +19,30 @@ fn mix(s: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+#[derive(Copy, Clone, Debug)]
 struct Rec {
     k: u64,
     v: u64,
     w: u32,
+}
+
+// voracious_radix_sort sorts a struct by the key its Radixable impl names
+impl PartialOrd for Rec {
+    fn partial_cmp(&self, other: &Rec) -> Option<std::cmp::Ordering> {
+        self.k.partial_cmp(&other.k)
+    }
+}
+impl PartialEq for Rec {
+    fn eq(&self, other: &Self) -> bool {
+        self.k == other.k
+    }
+}
+impl Radixable<u64> for Rec {
+    type Key = u64;
+    #[inline]
+    fn key(&self) -> Self::Key {
+        self.k
+    }
 }
 
 fn recs(n: u64) -> Vec<Rec> {
@@ -223,6 +244,26 @@ fn run(op: &str, n: u64) -> u64 {
                 s = s.wrapping_add(x.wrapping_mul(k));
             }
             s
+        }
+        // the radix sorts: RADIX=radsort | voracious | std (sort_by_key / sort, driftsort); the
+        // default is the fastest measured on the M5 Max (bench/vec/run.sh)
+        "recSortKey" => {
+            let mut b = recs(n);
+            match std::env::var("RADIX").as_deref() {
+                Ok("std") => b.sort_by_key(|x| x.k),
+                Ok("voracious") => b.voracious_stable_sort(),
+                _ => radsort::sort_by_key(&mut b, |x| x.k),
+            }
+            b[0].v.wrapping_add(b[(n / 2) as usize].v.wrapping_mul(3)).wrapping_add(b[(n - 1) as usize].v.wrapping_mul(7))
+        }
+        "u64SortKey" => {
+            let mut b = u64s(n);
+            match std::env::var("RADIX").as_deref() {
+                Ok("std") => b.sort(),
+                Ok("radsort") => radsort::sort(&mut b),
+                _ => b.voracious_stable_sort(),
+            }
+            b[0].wrapping_add(b[(n / 2) as usize].wrapping_mul(3)).wrapping_add(b[(n - 1) as usize].wrapping_mul(7))
         }
         _ => panic!("unknown op {op}"),
     }

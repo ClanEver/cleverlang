@@ -239,3 +239,14 @@ export fun badStrings(n: U64, which: U64): U64 {
   for (i in 0u64 until b.len) { h = h *% 31u64 +% b[i].len }
   h
 }
+
+// sortByKey (the radix sort): values below m with their index in the low 32 bits, sorted by
+// the value shifted left by sh (so the key's bytes sit in different radix passes); stable, so
+// the indices of equal keys stay increasing
+export fun sortKey(n: U64, m: U64, pat: U64, seed: U64, sh: U64): U64 {
+  val g = gen(n, m, pat, seed)
+  var b = Buf<U64>()
+  for (i in 0u64 until n) { b.push((g[i] << 32) | i) }
+  b.sortByKey { x -> (x >> 32) << sh }
+  digest(b)
+}

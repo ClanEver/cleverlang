@@ -250,3 +250,17 @@ export fun heap(n: U64): U64 {
   }
   s
 }
+
+// n records, then a stable sort by key with the radix sort (sortByKey; Rust: radsort)
+export fun recSortKey(n: U64): U64 {
+  var b = recs(n)
+  b.sortByKey { x -> x.k }
+  recSum(b, n)
+}
+
+// n random U64, the radix sort (sortByKey; Rust: the fastest radix crate)
+export fun u64SortKey(n: U64): U64 {
+  var b = u64s(n)
+  b.sortByKey { x -> x }
+  b[0u64] +% b[n / 2u64] *% 3u64 +% b[n - 1u64] *% 7u64
+}
