@@ -1231,6 +1231,10 @@ def register_json(m):
              '"\\/\\b\\f\\n\\r\\t"', '{"a":1,"a":2}', "[1,[2,[3,[4]]]]", "123456789012345678901234567890",
              "[1,2", "01", '{"a":1}x', "[1,]", '{"a"}', "nul", '"\\x"', "", " ", "1.", "-", ".5", "[1 2]",
              '"\\ud800"', '"\\udc00x"', '"tab\there"', "1E+2", "0.1e-1", "[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]",
+             # strings past 8 bytes (the word-at-a-time scan) with escapes at every offset of a word
+             *['"' + "abcdefghijklmnop"[:k] + '\\"' + "q" * (17 - k) + '\\\\' + "é" * 3 + '\\n' + "z" * k + '"'
+               for k in range(0, 17)],
+             '["' + "x" * 40 + '","' + "\\u00e9" * 5 + "y" * 9 + '"]',
              # long lists (the parser and the printer loop over elements, no recursion per element)
              "[" + ",".join(str(i * 7 % 1000) for i in range(3000)) + "]",
              "{" + ",".join('"k%d":[%d,{"x":null}]' % (i, i) for i in range(1500)) + "}"]
@@ -1241,7 +1245,9 @@ def register_json(m):
             ("1.", "JsonError(2, JsonErrorKind.BadNumber)"), ("-", "JsonError(1, JsonErrorKind.Eof)"),
             ('"\\ud800"', "JsonError(1, JsonErrorKind.BadEscape)"), ('"tab\there"', "JsonError(4, JsonErrorKind.BadString)"),
             ("[" * 300, "JsonError(128, JsonErrorKind.TooDeep)"), ("[" * 128 + "]" * 128, "ok"), ("[1 2]", "JsonError(3, JsonErrorKind.Unexpected)"),
-            ("{}", "ok")]
+            ("{}", "ok"), ('"abcdefghijk\tl"', "JsonError(12, JsonErrorKind.BadString)"),
+            ('"abcdefgh\x01"', "JsonError(9, JsonErrorKind.BadString)"),
+            ('"abcdefghijklmnopqrstu', "JsonError(22, JsonErrorKind.Eof)")]
     m.CASE["std_json"] = [
         ("compact", lambda s: j_compact(s), [[js(t)] for t in texts]),
         ("errorOf", lambda s: StrV(dict(errs)[json.loads(s)]), [[js(t)] for t, _ in errs]),
