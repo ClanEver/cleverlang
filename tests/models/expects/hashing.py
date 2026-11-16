@@ -388,6 +388,42 @@ def register_map(m):
     ]
 
 
+def slots_digest(d):
+    a = 0
+    for k, v in d.items():
+        a = (a + (((k * 1000003) & M64) ^ v)) & M64
+    return (a + (len(d) << 48)) & M64
+
+
+def peek_slots(n):
+    return slots_digest({7: 5})
+
+
+def peek_fresh(k):
+    return slots_digest({k: 9})
+
+
+def peek_grown(n):
+    d = {(i * 7) & M64: i for i in range(n)}
+    for i in range(n // 2):
+        d.pop((i * 7) & M64, None)
+    return slots_digest(d)
+
+
+def peek_cleared(n):
+    return slots_digest({(i + 100) & M64: (i * 3) & M64 for i in range(n)})
+
+
+def register_slots(m):
+    m.CASE["hashmap_slots_hidden"] = [
+        ("peekSlots", peek_slots, [[0], [6], [40]]),
+        ("peekFresh", peek_fresh, [[0], [3], [12345]]),
+        ("peekGrown", peek_grown, [[30], [200], [3000]]),
+        ("peekCleared", peek_cleared, [[0], [9], [700]]),
+    ]
+
+
 def register(m):
     register_hash(m)
     register_map(m)
+    register_slots(m)

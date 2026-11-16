@@ -1,0 +1,1 @@
+field `ents` of `HashMap` is private to the file that declares `HashMap`

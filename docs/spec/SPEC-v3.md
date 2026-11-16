@@ -7047,15 +7047,25 @@ type a `Buf` holds (§2.13: records, `String`, `Bytes`, buffers).
 | set | `add(k): Bool` (new?), `contains`, `remove(&k): Bool`, `len`, `isEmpty`, `clear`, `reserve`, `forEach`, `toBuf`, `retain`, `sameAs`, `impl Eq` |
 | iteration | slot order, group by group: unspecified, deterministic for the same seed, hasher and history |
 
-- **Layout.** Two buffers. `ctrl: Buf<U64>`: 6 header words (tombstones, growth left,
-  groups, the two hash keys, the hasher), then one word per group of 8 slots, byte `j` of
-  word `g` the control byte of slot `8g + j`: `EMPTY` 0xFF, `DELETED` 0x80 or the tag
-  (H2: the top 7 bits of the hash). `ents: Buf<HEntry<K, V>>`: key and value side by side,
-  as hashbrown's buckets, one per slot after the first insertion (`Buf` has no
-  uninitialised slots, so the first insertion fills every slot with shares of its entry; a
-  removed entry stays referenced until its slot is reused or the table rebuilt). The
-  items are `7 · groups − growth − tombstones`, so an insertion or removal writes one
-  header word. The empty map is two empty buffers and allocates nothing.
+- **Layout** (2026-11-17). A record of private fields (§8.1): `ctrl: Buf<U64>` (2 header
+  words, tombstones and growth left, then one word per group of 8 slots, byte `j` of word
+  `g` the control byte of slot `8g + j`: `EMPTY` 0xFF, `DELETED` 0x80 or the tag, H2: the
+  top 7 bits of the hash), `ents: Buf<HEntry<K, V>>` (key and value side by side, as
+  hashbrown's buckets, one element per slot after the first insertion), and the scalars
+  `mask` (groups − 1), `k0`, `k1` and `mode` (the hash keys and the hasher), fixed for a
+  table: a rebuild makes a new record, so hashing and probing read no header word and pay
+  no bounds check for them. The items are `7 · groups − growth − tombstones`, so an
+  insertion or removal writes one header word. The empty map is two empty buffers and
+  allocates nothing. **Unwritten slots.** Only full slots are read; since no other file
+  can name `ents`, compiled code leaves the other slots unwritten when `K` and `V` hold no
+  heap values (`unsafe { resizeUninit }`, §2.2: their contents are unspecified; the
+  reference semantics fills them with the first entry); with heap values every slot holds
+  shares of an entry, as before. That no unfilled slot is read is **tested, not proven**:
+  the heap-poison run of §2.4 runs `std_hashmap` and `hashmap_slots_hidden` (clear then
+  insert, a first insertion, growth after removals, `reserve` after `clear`) on c, wasm and
+  js with unwritten bytes 0xA5 against the interpreter, and `keyAt`/`valueAt` (public cursor
+  reads) carry `requires this.isFull(s)`, so a slot that is not full fails the
+  precondition instead of showing its entry.
 - **Probing.** H1 = the low bits of the hash pick the first group; groups are probed with
   SWAR word operations, 8 slots per step (`matchByte`: `zeroBytes(g ^ repeatByte(tag))`,
   exact, no false positives; `matchEmpty`, `matchEmptyOrDeleted`, `matchFull`), the same
@@ -7082,7 +7092,10 @@ type a `Buf` holds (§2.13: records, `String`, `Bytes`, buffers).
 | `match_byte_spec`, `match_empty_spec` (for words of valid control bytes), `match_empty_or_deleted_spec`, `match_full_spec`: each group match equals its bytewise specification | hashmap.clv | proven (kernel, `bv`) |
 | `hash_tag_full`, `hash_split`, `hash_group_range`, `hash_group_tag_free`: H2 is a full control byte, H2 and the low 57 bits give the hash back, H1 is in the table and independent of the tag bits for up to 2^57 groups | hashmap.clv | proven (kernel, `bv`) |
 | `set_ctrl_byte`: writing a control byte changes that byte only | hashmap.clv | proven (kernel, `bv`) |
-| `probe_covers_1..32`: the step function `probeNext` visits every group of a table of 1, 2, 4, .., 32 groups in that many steps, from each first group | hashmap.clv | proven (kernel, `decide`; larger tables unroll past the 100,000-node limit) |
+| `probe_covers_1..32`: the step function `probeNext` visits every group of a table of 1, 2, 4, .., 32 groups in that many steps, from each first group | hashmap.clv | proven (kernel, `decide`; larger tables unroll past the 100,000-node limit). **Corrected 2026-11-17:** until then `probe_covers_1`, `_2` and `_4` evaluated a table of 16 groups (a copy error the proof audit found), so nothing was proven about 1, 2 or 4 groups; each now evaluates its own size and is proven |
+| `tri_distinct_pow2`: for every table of 2^k groups, k ≤ 16, the first 2^k triangular numbers are distinct modulo 2^k (so the probe sequence of every table up to 2^16 groups visits every group; `tri_distinct_16` was the case k = 16 alone) | hashmap.clv | proven (kernel, `bv`, 2026-11-17) |
+| `ctrl_byte_read`: `ctrlByte(w, j)`, the control-byte read of the probe and insertion paths, is byte `j` of the word | hashmap.clv | proven (kernel, `bv`, 2026-11-17) |
+| no slot that is not full is read (the unwritten slots above) | hashmap.clv | tested (heap poison, §2.4), not proven |
 | `tri_distinct_16`: the triangular numbers i(i+1)/2 for i < 2^16 are distinct modulo 2^16 (the number theory behind coverage of 2^16 groups) | hashmap.clv | proven (kernel, `bv`) |
 | `hm_model`: the table built by a sequence of sets and removes holds the items of the `Map` built by the same operations | tests/cases/std_hashmap.clv | tested (`clever test`, tests/std) |
 | `hm_get_after_set`, `hm_get_after_remove`, `hm_len_new_key`, `hm_iter_once` (iteration visits each key exactly once) | tests/cases/std_hashmap.clv | tested |
@@ -7158,7 +7171,8 @@ code can read `m.ents[s]` for every slot; the interpreter and the Lean model fil
 slots with the first entry while compiled code left zeros, or entries from before a
 `clear` (removed data), so safe code got different results per target
 (`tests/cases/hashmap_slots_public`). Doing it soundly needs the slots out of safe reach:
-field visibility (`private val`) or a slot type that safe code cannot read.
+field visibility (`private val`) or a slot type that safe code cannot read. Done
+2026-11-17: the fields are private (§8.1) and the slots are unwritten again (Layout above).
 
 The bounds checks the table's shape implies stay (2026-11-16, stream `perf-containers`),
 although kernel-proven invariants and `ensures` now reach the fact engine (§9.7, *Kernel
@@ -7202,6 +7216,54 @@ most 5–12%, measured with every bounds trap made unreachable), the filled slot
 by allocate-copy-free instead of `realloc`. `bench/scoreboard.py --guard` on the SHA-2,
 BLAKE2b, SHA3 and ML-KEM rows shows no change (0.986–1.004×, all ties, load 1.2–1.9).
 
+**Benchmark after private fields and the rebuild** (2026-11-17, stream `std-alloc-hashmap`).
+Changes: the private-field layout above (no header loads or bounds checks to hash and
+probe), unwritten entry slots, a rebuild that probes the new table in local buffers
+(no per-item first-entry test, one copy-on-write check per buffer), an insertion that reads
+the control word once and touches the growth counter only when the slot was EMPTY,
+`eraseAt` reading and writing the control word once, `Buf` growth by `hrealloc` (§2.4) and
+8-byte key comparison (§2.2). Host Apple M5 Max, 1 thread, the bench lock held, load 17–32
+(other streams building; above 10 throughout, so measured anyway: absolute times are
+inflated about 1.8× against the quiet table above, ratios less so). Competitors: Rust
+1.98.1 `std::collections::HashMap` with SipHash-1-3, foldhash, ahash and FxHash, and the
+hashbrown 0.16 crate with foldhash and FxHash, all with fat LTO and one codegen unit;
+`best` is the fastest fast-hasher configuration of each row.
+
+Same-session A/B (`HashMap<U64, U64>` FoldHasher; before = main 2187d47's compiler and
+`lib/std`; best of 7 per run, 4 alternating rounds, against hashbrown + FxHash):
+
+| op | 10^4 after / before | 10^5 | 10^6 | after / hashbrown-fx 10^4 / 10^5 / 10^6 |
+|---|---|---|---|---|
+| insert | 0.73 | 0.69 | 0.72 | 1.25 / 1.17 / 1.16 |
+| lookup | 0.70 | 0.76 | 0.70 | 1.24 / 1.22 / 1.23 |
+| remove | 0.84 | 0.88 | 0.74 | 1.48 / 1.59 / 1.26 |
+| iterate | 0.73 | 0.76 | 0.80 | 0.78 / 0.70 / 0.95 |
+| bytes (16-byte keys) | 0.84 | 0.80 | 0.87 | 1.08 / 1.22 / 1.39 |
+| reserved (no growth) | 0.76 | 0.79 | 0.84 | 1.82 / 1.83 / 1.65 |
+
+`bench/hashmap/run.sh 7` in the same session, Clever FoldHasher over the best Rust
+configuration (fold / best) and both SipHash-1-3 (sip / Rust sip):
+
+| op | fold / best 10^3 / 10^4 / 10^5 / 10^6 | sip / Rust sip 10^4 / 10^5 / 10^6 |
+|---|---|---|
+| insert | 1.31 / 1.20 / 1.20 / 1.07 | 0.93 / 0.69 / 0.79 |
+| lookup | 1.14 / 1.21 / 1.43 / 1.46 | 0.87 / 0.66 / (a load spike) |
+| remove | 1.38 / 1.66 / 1.55 / 1.56 | 0.83 / 0.92 / 0.84 |
+| iterate | 1.38 / 0.73 / 0.76 / 1.01 | 0.74 / 0.59 / 0.97 |
+| bytes | 0.82 / 1.08 / 1.56 / 1.76 | 0.77 / 1.02 / 1.93 |
+| reserved | 1.67 / 1.79 / 1.78 / 1.28 | 0.67 / 0.66 / 0.57 |
+
+Instructions retired at 10^6 (`/usr/bin/time -l`, 5 runs, load-independent): insert 2.07 G
+→ 1.35 G (Rust foldhash 0.79 G), lookup 2.39 G → 1.64 G (1.01 G), remove 2.55 G → 1.85 G
+(1.12 G), reserved 0.92 G → 0.73 G (0.40 G). What is left: every `ctrl[..]` and `ents[..]`
+access keeps its bounds check and every write its copy-on-write check (removing every
+check in the generated C cuts instructions by 11% and cycles by less than 5%: the table is
+memory-bound); the 32-byte header and the 32-byte minimum capacity of each `Bytes` key
+(64-byte blocks against Rust's 16-byte `Vec` allocations, so 4× the key memory at 10^6);
+FoldHasher's finalizer (a multiply and two xor-shifts more than foldhash; its outputs are
+pinned by `tests/cases/std_hash`); and the two buffers (hashbrown's buckets and control bytes
+are one allocation). Raw tables: `docs/perf/HASHMAP.md`.
+
 **Compiler changes made for this section** (each with its tests, all targets):
 
 - **`r.f[i] = v`** (`Elab.elabBufFieldLValue`): an element of a `Buf` field of a record
@@ -7240,6 +7302,14 @@ tables proven (tested, above).
 **Change log.**
 - 2026-11-15: §17.11 added (stream `std-hash`): `hash.clv`, `hashmap.clv`, the four
   compiler changes above, `bench/hashmap`.
+- 2026-11-17 (stream `std-alloc-hashmap`): private fields (§8.1) and the layout above;
+  unwritten entry slots; the rebuild, insertion and removal paths; `keyAt`/`valueAt`
+  require a full slot; `probe_covers_1/2/4` corrected (they evaluated 16 groups) and
+  `tri_distinct_pow2`, `ctrl_byte_read` added (proven); the benchmark above (0.69–0.88× of
+  before on every row; 1.07–1.8× the best Rust configuration except iteration);
+  `tests/cases/hashmap_slots_public` replaced by `hashmap_slots_hidden` (the same scenarios
+  through the public surface, expected values from `tests/models/expects/hashing.py`) and
+  `err_hashmap_private`, since no other file can read the slots now.
 
 ### 17.12 System I/O: `lib/std/io.clv`, `path.clv`, `log.clv`
 

@@ -1,0 +1,7 @@
+import std.*
+
+// a record with a private field is built only in its own file (SPEC-v3 §8.1)
+export fun build(): U64 {
+  val m = HashMap<U64, U64>(Buf<U64>(), Buf<HEntry<U64, U64>>(), 0u64, 0u64, 0u64, 0u64)
+  m.len()
+}

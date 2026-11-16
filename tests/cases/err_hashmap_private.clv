@@ -1,0 +1,9 @@
+import std.*
+
+// `HashMap`'s fields are private to lib/std/hashmap.clv (SPEC-v3 §8.1): no other file reads
+// its slots (unwritten ones are unspecified in compiled code, §17.11)
+export fun peek(): U64 {
+  var m = hashMapOf<U64, U64>()
+  m.set(1u64, 2u64)
+  m.ents.len
+}

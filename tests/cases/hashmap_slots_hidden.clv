@@ -1,0 +1,59 @@
+import std.*
+
+// A review finding (2026-11-16): `HashMap`'s fields were public `val`s, so safe code could read
+// every entry slot, including slots whose control byte is not a tag, and those differed
+// between targets once `fillSlots` left them unfilled. The fields are private now (SPEC-v3
+// §8.1; `err_hashmap_private` pins that no other file names them), compiled code leaves the
+// slots unwritten again, and the scenarios of that finding go through the public surface
+// only: the items, never a stale or unwritten slot, on every target and under the heap
+// poison of tests/run.sh (unwritten bytes 0xA5). Expected values: tests/models/expects/hashing.py.
+
+// the items through `forEach` and through the cursor (`nextFull`, `keyAt`, `valueAt`), which
+// must agree; then the length
+fun digest(m: &HashMap<U64, U64>): U64 {
+  var a = 0u64
+  m.forEach { k, v -> a = a +% (k *% 1000003u64 ^ v) }
+  var b = 0u64
+  val n = m.slotCount()
+  var s = m.nextFull(0u64)
+  while (s < n) decreases (n - s) {
+    b = b +% (m.keyAt(s) *% 1000003u64 ^ m.valueAt(s))
+    s = m.nextFull(s + 1u64)
+  }
+  if (a != b) { return 0u64 }
+  a +% (m.len() << 48)
+}
+
+// after `clear` the block keeps its capacity; the stale entries must not show
+export fun peekSlots(n: U64): U64 {
+  var m = hashMapOf<U64, U64>()
+  for (i in 0u64 until n) { m.set(i, 1000u64 + i) }
+  m.clear()
+  m.set(7u64, 5u64)
+  digest(m)
+}
+
+// the first insertion into a fresh map
+export fun peekFresh(k: U64): U64 {
+  var m = hashMapOf<U64, U64>()
+  m.set(k, 9u64)
+  digest(m)
+}
+
+// a rebuild by growth, after removals
+export fun peekGrown(n: U64): U64 {
+  var m = hashMapOf<U64, U64>()
+  for (i in 0u64 until n) { m.set(i *% 7u64, i) }
+  for (i in 0u64 until n / 2u64) { m.remove(i *% 7u64) }
+  digest(m)
+}
+
+// growth after `clear` (a table that kept its block, then rebuilt) and after `reserve`
+export fun peekCleared(n: U64): U64 {
+  var m = hashMapOf<U64, U64>()
+  for (i in 0u64 until n) { m.set(i, i) }
+  m.clear()
+  m.reserve(n)
+  for (i in 0u64 until n) { m.set(i +% 100u64, i *% 3u64) }
+  digest(m)
+}
