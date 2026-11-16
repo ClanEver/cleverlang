@@ -68,6 +68,8 @@ fun utf8Encode(out: &mut Buf<U8>, c: U32): Bool {
 // The offset of the first byte that does not start a valid UTF-8 sequence; null when all of
 // `b` is UTF-8.
 fun utf8ErrorAt(b: &Bytes): U64? {
+  // the prelude's state machine first: most texts are valid
+  if (b.isUtf8()) { return null }
   var i = 0u64
   while (i < b.len) decreases (b.len - i) {
     val d = utf8DecodeAt(b, i) ?: return i
@@ -141,30 +143,27 @@ fun StringBuilder.add(&mut this, s: &String) { this.bytes.append(s.utf8) }
 
 // a character; U+FFFD when `c` is not a scalar value
 fun StringBuilder.addChar(&mut this, c: U32) {
-  var t = Bytes()
-  if (!utf8Encode(t, c)) { utf8Encode(t, 0xfffdu32) }
-  this.bytes.append(t)
+  if (!utf8Encode(this.bytes, c)) { utf8Encode(this.bytes, 0xfffdu32) }
 }
 
-fun StringBuilder.addU64(&mut this, v: U64) {
-  var t = Bytes()
-  sbRadix(t, v, 10u32)
-  this.bytes.append(t)
-}
+fun StringBuilder.addU64(&mut this, v: U64) { ftPushDec(this.bytes, v) }
 
 fun StringBuilder.addI64(&mut this, v: I64) {
-  var t = Bytes()
-  if (v < 0i64) { t.push(45u8) }
-  sbRadix(t, uabs(v), 10u32)
-  this.bytes.append(t)
+  if (v < 0i64) { this.bytes.push(45u8) }
+  ftPushDec(this.bytes, uabs(v))
 }
 
 // the shortest text of `x` (F64.toStr)
-fun StringBuilder.addF64(&mut this, x: F64) {
-  var t = Bytes()
-  ftFormat(t, x.toBits(), 64u64, 53u64, -1074i64)
-  this.bytes.append(t)
-}
+fun StringBuilder.addF64(&mut this, x: F64) { ftFormat(
+  this.bytes,
+  x.toBits(),
+  64u64,
+  53u64,
+  -1074i64
+) }
+
+// empty again, keeping the room it has
+fun StringBuilder.clear(&mut this) { this.bytes.clear() }
 
 // the length in bytes so far
 fun StringBuilder.size(&this): U64 = this.bytes.len
@@ -175,6 +174,11 @@ fun StringBuilder.build(&this): String = String(this.bytes.share())
 
 // digits of `v` in `base` (2..36, lowercase letters), most significant first
 private fun sbRadix(out: &mut Buf<U8>, v: U64, base: U32) {
+  if (base == 10u32) { ftPushDec(out, v) } else { sbRadixGen(out, v, base) }
+}
+
+// the same one digit at a time, by divisions (the reference of `dec_ref` for base 10)
+private fun sbRadixGen(out: &mut Buf<U8>, v: U64, base: U32) {
   val b = base.toU64()
   var p = 1u64
   var k = 0u64
@@ -219,13 +223,53 @@ private fun digitValue(c: U8): U64 =
     99u64
   }
 
-// the magnitude in `b` from `start` on, at most `max`
-private fun parseMag(b: &Bytes, start: U64, base: U32, max: U64): Result<U64, ParseError> {
+// the magnitude in b[start, to), at most `max` (which is at least 10^18): the same errors at
+// the same offsets as a digit-by-digit check of `v * base + d <= max`, from one division
+private fun parseMag(b: &Bytes, start: U64, to: U64, base: U32, max: U64): Result<U64, ParseError>
+  requires start <= to && to <= b.len
+{
   if (base < 2u32 || base > 36u32) { return Err(ParseError.BadBase) }
-  if (start >= b.len) { return Err(ParseError.Empty) }
+  if (start >= to) { return Err(ParseError.Empty) }
   val bs = base.toU64()
   var v = 0u64
-  for (i in start until b.len) {
+  var i = start
+  if (bs == 10u64) {
+    // 18 digits stay below 10^18 <= max: no overflow test
+    val safe = if (to - start > 18u64) { start + 18u64 } else { to }
+    while (i < safe) decreases (safe - i) {
+      val d = (b[i] -% 48u8).toU64()
+      if (d >= 10u64) { return Err(ParseError.InvalidDigit(i)) }
+      v = v * 10u64 + d
+      i = i + 1u64
+    }
+  }
+  // v * bs + d > max exactly when v > cut, or v == cut and d > cutd
+  val cut = max / bs
+  val cutd = max - cut * bs
+  while (i < to) decreases (to - i) {
+    val d = digitValue(b[i])
+    if (d >= bs) { return Err(ParseError.InvalidDigit(i)) }
+    if (v > cut || (v == cut && d > cutd)) { return Err(ParseError.Overflow) }
+    v = v * bs + d
+    i = i + 1u64
+  }
+  Ok(v)
+}
+
+// the magnitude in b[start, to) digit by digit, each step checked by a division: the
+// reference of the law `int_parse_ref`
+private fun parseMagRef(
+  b: &Bytes,
+  start: U64,
+  to: U64,
+  base: U32,
+  max: U64
+): Result<U64, ParseError> {
+  if (base < 2u32 || base > 36u32) { return Err(ParseError.BadBase) }
+  if (start >= to) { return Err(ParseError.Empty) }
+  val bs = base.toU64()
+  var v = 0u64
+  for (i in start until to) {
     val d = digitValue(b[i])
     if (d >= bs) { return Err(ParseError.InvalidDigit(i)) }
     if (v > (max - d) / bs) { return Err(ParseError.Overflow) }
@@ -234,21 +278,51 @@ private fun parseMag(b: &Bytes, start: U64, base: U32, max: U64): Result<U64, Pa
   Ok(v)
 }
 
-// An unsigned integer in `base` (2..36, letters in either case), an optional `+` first; no
-// spaces, prefixes or separators.
-fun parseU64(s: &String, base: U32): Result<U64, ParseError> {
-  val b = s.utf8
-  val start = if (b.len > 0u64 && b[0u64] == 43u8) { 1u64 } else { 0u64 }
-  parseMag(b, start, base, 0xffffffffffffffffu64)
+// the decimal text of x from the eight-digit blocks (addU64, toStringRadix(10), F64 text)
+// is the digit-by-digit reference's (tests/std/textcheck also compares the templates')
+fun decAsRef(x: U64): Bool {
+  var a = Bytes()
+  var r = Bytes()
+  ftPushDec(a, x)
+  sbRadixGen(r, x, 10u32)
+  a == r
 }
 
-// A signed integer in `base`, an optional `+` or `-` first.
-fun parseI64(s: &String, base: U32): Result<I64, ParseError> {
+// parseU64 and parseI64 give what the reference gives (the same value or the same error)
+fun intParsesAsRef(s: &String, base: U32): Bool {
   val b = s.utf8
+  val su = if (b.len > 0u64 && b[0u64] == 43u8) { 1u64 } else { 0u64 }
   val neg = b.len > 0u64 && b[0u64] == 45u8
-  val start = if (b.len > 0u64 && (b[0u64] == 43u8 || neg)) { 1u64 } else { 0u64 }
+  val ss = if (b.len > 0u64 && (b[0u64] == 43u8 || neg)) { 1u64 } else { 0u64 }
   val max = if (neg) { 0x8000000000000000u64 } else { 0x7fffffffffffffffu64 }
-  val m = parseMag(b, start, base, max)?
+  parseU64(s, base) == parseMagRef(b, su, b.len, base, 0xffffffffffffffffu64) &&
+    parseMag(b, ss, b.len, base, max) == parseMagRef(b, ss, b.len, base, max)
+}
+
+// An unsigned integer in `base` (2..36, letters in either case), an optional `+` first; no
+// spaces, prefixes or separators.
+fun parseU64(s: &String, base: U32): Result<U64, ParseError> =
+  parseU64In(s.utf8, 0u64, s.utf8.len, base)
+
+// A signed integer in `base`, an optional `+` or `-` first.
+fun parseI64(s: &String, base: U32): Result<I64, ParseError> =
+  parseI64In(s.utf8, 0u64, s.utf8.len, base)
+
+// parseU64 / parseI64 of the bytes b[from, to); an `InvalidDigit` offset is an offset into `b`.
+fun parseU64In(b: &Bytes, from: U64, to: U64, base: U32): Result<U64, ParseError>
+  requires from <= to && to <= b.len
+{
+  val start = if (from < to && b[from] == 43u8) { from + 1u64 } else { from }
+  parseMag(b, start, to, base, 0xffffffffffffffffu64)
+}
+
+fun parseI64In(b: &Bytes, from: U64, to: U64, base: U32): Result<I64, ParseError>
+  requires from <= to && to <= b.len
+{
+  val neg = from < to && b[from] == 45u8
+  val start = if (from < to && (b[from] == 43u8 || neg)) { from + 1u64 } else { from }
+  val max = if (neg) { 0x8000000000000000u64 } else { 0x7fffffffffffffffu64 }
+  val m = parseMag(b, start, to, base, max)?
   if (neg) { Ok((0u64 -% m).truncI64()) } else { Ok(m.truncI64()) }
 }
 
@@ -258,14 +332,14 @@ fun parseI64(s: &String, base: U32): Result<I64, ParseError> {
 // special values (2: infinity, 3: NaN in the first component)
 private data DecNum(val kind: U64, val neg: Bool, val digits: Buf<U64>, val exp: I64)
 
-private fun parseDecimal(b: &Bytes): Result<DecNum, ParseError> {
-  if (b.len == 0u64) { return Err(ParseError.Empty) }
-  var i = 0u64
-  val neg = b[0u64] == 45u8
-  if (b[0u64] == 43u8 || neg) { i = 1u64 }
+private fun parseDecimal(b: &Bytes, from: U64, to: U64): Result<DecNum, ParseError> {
+  if (from >= to) { return Err(ParseError.Empty) }
+  var i = from
+  val neg = b[from] == 45u8
+  if (b[from] == 43u8 || neg) { i = from + 1u64 }
   // inf, infinity, nan (any case)
   var low = Bytes()
-  for (j in i until b.len) {
+  for (j in i until to) {
     val c = b[j]
     low.push(if (c >= 65u8 && c <= 90u8) { c + 32u8 } else { c })
   }
@@ -280,7 +354,7 @@ private fun parseDecimal(b: &Bytes): Result<DecNum, ParseError> {
   // integer part, then fraction; each digit after a leading run of zeros joins `d`
   var point = false
   var stop = false
-  while (i < b.len && !stop) decreases (b.len - i) {
+  while (i < to && !stop) decreases (to - i) {
     val c = b[i]
     if (c >= 48u8 && c <= 57u8) {
       seen = true
@@ -306,18 +380,18 @@ private fun parseDecimal(b: &Bytes): Result<DecNum, ParseError> {
   }
   bnMulPow10(d, chunkLen)
   bnAddSmall(d, chunk)
-  if (!seen) { return Err(if (i >= b.len) { ParseError.Empty } else { ParseError.InvalidDigit(i) }) }
-  if (i < b.len) {
+  if (!seen) { return Err(if (i >= to) { ParseError.Empty } else { ParseError.InvalidDigit(i) }) }
+  if (i < to) {
     if (b[i] != 101u8 && b[i] != 69u8) { return Err(ParseError.InvalidDigit(i)) }
     i = i + 1u64
     var eneg = false
-    if (i < b.len && (b[i] == 43u8 || b[i] == 45u8)) {
+    if (i < to && (b[i] == 43u8 || b[i] == 45u8)) {
       eneg = b[i] == 45u8
       i = i + 1u64
     }
-    if (i >= b.len) { return Err(ParseError.Empty) }
+    if (i >= to) { return Err(ParseError.Empty) }
     var e = 0i64
-    while (i < b.len) decreases (b.len - i) {
+    while (i < to) decreases (to - i) {
       val c = b[i]
       if (c < 48u8 || c > 57u8) { return Err(ParseError.InvalidDigit(i)) }
       // saturate: any exponent beyond 10^6 decides the result alone
@@ -333,20 +407,152 @@ private fun parseDecimal(b: &Bytes): Result<DecNum, ParseError> {
   Ok(DecNum(1u64, neg, d, exp))
 }
 
+// are the 8 bytes of `x` ASCII digits?
+private fun isEightDigits(x: U64): Bool =
+  (x & 0xf0f0f0f0f0f0f0f0u64) | (((x +% 0x0606060606060606u64) & 0xf0f0f0f0f0f0f0f0u64) >> 4) ==
+  0x3333333333333333u64
+
+// the value of 8 ASCII digits, the first in the low byte (pairs, then quads, then the eight)
+private fun eightDigits(x: U64): U64 {
+  val d = x -% 0x3030303030303030u64
+  val pairs = (d *% 10u64 +% (d >> 8)) & 0x00ff00ff00ff00ffu64
+  val quads = (pairs *% 100u64 +% (pairs >> 16)) & 0x0000ffff0000ffffu64
+  (quads *% 10000u64 +% (quads >> 32)) & 0xffffffffu64
+}
+
+// is b[i ..] the lowercase ASCII word `t`, letters in either case?
+private fun asciiWordIs(b: &Bytes, i: U64, to: U64, t: &Bytes): Bool {
+  if (to - i != t.len) { return false }
+  for (j in 0u64 until t.len) {
+    if (b[i + j] | 0x20u8 != t[j]) { return false }
+  }
+  true
+}
+
+// The bits of the float nearest the decimal text b[from, to) (the syntax of parseF64) in the format
+// of precision p (53 or 24, `w` bits wide). Up to 19 significant digits: Eisel-Lemire on the
+// digits as one U64; more: big integers (parseDecimal, ftFromDecimal). Both round correctly,
+// so the result is the same (the law `f64_parse_ref`).
+private fun parseFloatBits(b: &Bytes, from: U64, to: U64, p: U64, w: U64): Result<U64, ParseError>
+  requires from <= to && to <= b.len
+{
+  val n = to
+  if (from == n) { return Err(ParseError.Empty) }
+  var i = from
+  val neg = b[from] == 45u8
+  if (b[from] == 43u8 || neg) { i = from + 1u64 }
+  val sign = if (neg) { 1u64 << (w - 1u64) } else { 0u64 }
+  val inf = ((1u64 << (w - p)) - 1u64) << (p - 1u64)
+  if (asciiWordIs(b, i, n, b"inf") || asciiWordIs(b, i, n, b"infinity")) { return Ok(sign | inf) }
+  if (asciiWordIs(b, i, n, b"nan")) { return Ok(inf | (1u64 << (p - 2u64))) }
+  // the digits before and after an optional point, eight at a time while eight are digits;
+  // `v` their value mod 2^64 (exact when at most 19 of them follow the leading zeros)
+  var v = 0u64
+  val intStart = i
+  while (n - i >= 8u64 && isEightDigits(b.loadLe64(i))) decreases (n - i) {
+    v = v *% 100000000u64 +% eightDigits(b.loadLe64(i))
+    i = i + 8u64
+  }
+  while (i < n && b[i] -% 48u8 < 10u8) decreases (n - i) {
+    v = v *% 10u64 +% (b[i] - 48u8).toU64()
+    i = i + 1u64
+  }
+  val intEnd = i
+  var fracDigits = 0u64
+  if (i < n && b[i] == 46u8) {
+    i = i + 1u64
+    val fracStart = i
+    while (n - i >= 8u64 && isEightDigits(b.loadLe64(i))) decreases (n - i) {
+      v = v *% 100000000u64 +% eightDigits(b.loadLe64(i))
+      i = i + 8u64
+    }
+    while (i < n && b[i] -% 48u8 < 10u8) decreases (n - i) {
+      v = v *% 10u64 +% (b[i] - 48u8).toU64()
+      i = i + 1u64
+    }
+    fracDigits = i - fracStart
+  }
+  val total = (intEnd - intStart) + fracDigits
+  val seen = total > 0u64
+  var exp = 0i64 - fracDigits.truncI64()
+  if (!seen) { return Err(if (i >= n) { ParseError.Empty } else { ParseError.InvalidDigit(i) }) }
+  if (i < n) {
+    if (b[i] != 101u8 && b[i] != 69u8) { return Err(ParseError.InvalidDigit(i)) }
+    i = i + 1u64
+    var eneg = false
+    if (i < n && (b[i] == 43u8 || b[i] == 45u8)) {
+      eneg = b[i] == 45u8
+      i = i + 1u64
+    }
+    if (i >= n) { return Err(ParseError.Empty) }
+    var e = 0i64
+    while (i < n) decreases (n - i) {
+      val c = b[i]
+      if (c < 48u8 || c > 57u8) { return Err(ParseError.InvalidDigit(i)) }
+      // saturate: any exponent beyond 10^6 decides the result alone
+      if (e < 1000000i64) { e = e * 10i64 + (c - 48u8).toI64() }
+      i = i + 1u64
+    }
+    exp = if (eneg) { exp - e } else { exp + e }
+  }
+  // at most 19 digits: v is exact, and Eisel-Lemire also gives the 0 and the infinity
+  if (total <= 19u64) { return Ok(sign | (if (v == 0u64) { 0u64 } else { ftEiselLemire(
+    v,
+    exp,
+    p
+  ) })) }
+  // the significant digits: without the leading zeros (and the point among them)
+  var j = intStart
+  var lead = 0u64
+  while (j < i && (b[j] == 48u8 || b[j] == 46u8)) decreases (i - j) {
+    if (b[j] == 48u8) { lead = lead + 1u64 }
+    j = j + 1u64
+  }
+  val nd = total - lead
+  // clamp: beyond these the value is 0 or infinite in every format
+  val mag = exp + nd.truncI64()
+  if (nd == 0u64 || mag < -400i64) { return Ok(sign) }
+  if (mag > 400i64) { return Ok(sign | inf) }
+  if (nd <= 19u64) { return Ok(sign | ftEiselLemire(v, exp, p)) }
+  val (kind, ng, d, x) = parseDecimal(b, from, to)?
+  Ok(sign | ftFromDecimal(d, x, p, if (p == 53u64) { -1074i64 } else { -149i64 }))
+}
+
 // The float nearest the decimal number in `s` (ties to even): an optional sign, digits with
 // an optional `.` (at least one digit), an optional exponent `e`/`E` with optional sign;
 // or `inf`, `infinity`, `nan` in any case. No spaces.
-fun parseF64(s: &String): Result<F64, ParseError> {
-  val (kind, neg, d, x) = parseDecimal(s.utf8)?
+fun parseF64(s: &String): Result<F64, ParseError> = parseF64In(s.utf8, 0u64, s.utf8.len)
+
+// The F32 nearest the decimal number in `s`, rounded once (not through F64).
+fun parseF32(s: &String): Result<F32, ParseError> = parseF32In(s.utf8, 0u64, s.utf8.len)
+
+// parseF64 of the bytes b[from, to) (a number inside a larger text, without copying it out);
+// an `InvalidDigit` offset is an offset into `b`. `from <= to <= b.len` is required.
+fun parseF64In(b: &Bytes, from: U64, to: U64): Result<F64, ParseError>
+  requires from <= to && to <= b.len
+{
+  val r = parseFloatBits(b, from, to, 53u64, 64u64)?
+  Ok(F64.fromBits(r))
+}
+
+fun parseF32In(b: &Bytes, from: U64, to: U64): Result<F32, ParseError>
+  requires from <= to && to <= b.len
+{
+  val r = parseFloatBits(b, from, to, 24u64, 32u64)?
+  Ok(F32.fromBits(r.truncU32()))
+}
+
+// parseF64 by big integers alone (parseDecimal, ftFromDecimal): the reference of the laws
+internal fun parseF64Ref(s: &String): Result<F64, ParseError> {
+  val (kind, neg, d, x) = parseDecimal(s.utf8, 0u64, s.utf8.len)?
   val sign = if (neg) { 0x8000000000000000u64 } else { 0u64 }
   if (kind == 3u64) { return Ok(F64.fromBits(0x7ff8000000000000u64)) }
   if (kind == 2u64) { return Ok(F64.fromBits(sign | 0x7ff0000000000000u64)) }
   Ok(F64.fromBits(sign | ftFromDecimal(d, x, 53u64, -1074i64)))
 }
 
-// The F32 nearest the decimal number in `s`, rounded once (not through F64).
-fun parseF32(s: &String): Result<F32, ParseError> {
-  val (kind, neg, d, x) = parseDecimal(s.utf8)?
+internal fun parseF32Ref(s: &String): Result<F32, ParseError> {
+  val (kind, neg, d, x) = parseDecimal(s.utf8, 0u64, s.utf8.len)?
   val sign = if (neg) { 0x80000000u32 } else { 0u32 }
   if (kind == 3u64) { return Ok(F32.fromBits(0x7fc00000u32)) }
   if (kind == 2u64) { return Ok(F32.fromBits(sign | 0x7f800000u32)) }
@@ -364,14 +570,47 @@ private fun bytesAt(h: &Bytes, i: U64, n: &Bytes): Bool {
   true
 }
 
-// the first occurrence of `n` in `h` at or after `from`
+// the first occurrence of `n` in `h` at or after `from`. Eight starting offsets at a time:
+// the words at i and at i + n.len - 1 compared with the needle's first and last byte
+// repeated, and only the offsets where both match checked in full (a SWAR form of Muła's
+// first-and-last-byte filter; `zeroBytes` is hashmap.clv's, exact); 32 offsets at once while
+// none matches; the last few offsets one at a time.
 private fun bytesFind(h: &Bytes, n: &Bytes, from: U64): U64? {
   if (n.len == 0u64) { return if (from <= h.len) { from } else { null } }
-  if (n.len > h.len) { return null }
-  val first = n[0u64]
+  if (n.len > h.len || from > h.len - n.len) { return null }
+  val last = n.len - 1u64
+  val p1 = 0u64
+  val p2 = last
+  val b1 = n[p1].toU64() * 0x0101010101010101u64
+  val b2 = n[p2].toU64() * 0x0101010101010101u64
   var i = from
+  // offsets i .. i + 7 need the words at i + p1 and i + p2 in range
+  while (h.len - i >= last + 8u64) decreases (h.len - i) {
+    var skip = false
+    if (h.len - i >= last + 32u64) {
+      val k1 = i + p1
+      val k2 = i + p2
+      val m0 = zeroBytes(h.loadLe64(k1) ^ b1) & zeroBytes(h.loadLe64(k2) ^ b2)
+      val m1 = zeroBytes(h.loadLe64(k1 + 8u64) ^ b1) & zeroBytes(h.loadLe64(k2 + 8u64) ^ b2)
+      val m2 = zeroBytes(h.loadLe64(k1 + 16u64) ^ b1) & zeroBytes(h.loadLe64(k2 + 16u64) ^ b2)
+      val m3 = zeroBytes(h.loadLe64(k1 + 24u64) ^ b1) & zeroBytes(h.loadLe64(k2 + 24u64) ^ b2)
+      skip = m0 | m1 | m2 | m3 == 0u64
+    }
+    if (skip) {
+      i = i + 32u64
+    } else {
+      var m = zeroBytes(h.loadLe64(i + p1) ^ b1) & zeroBytes(h.loadLe64(i + p2) ^ b2)
+      while (m != 0u64) decreases (m) {
+        val j = i + (ctz(m).toU64() >> 3)
+        if (bytesAt(h, j, n)) { return j }
+        m = m & (m - 1u64)
+      }
+      i = i + 8u64
+    }
+  }
+  val c1 = n[p1]
   while (i + n.len <= h.len) decreases (h.len - i) {
-    if (h[i] == first && bytesAt(h, i, n)) { return i }
+    if (h[i + p1] == c1 && bytesAt(h, i, n)) { return i }
     i = i + 1u64
   }
   null
@@ -411,7 +650,7 @@ fun String.endsWith(&this, p: &String): Bool {
 // the bytes [from, to) of `b`
 private fun bytesRange(b: &Bytes, from: U64, to: U64): Bytes {
   var o = Bytes.withCapacity(to - from)
-  for (j in from until to) { o.push(b[j]) }
+  o.append(b.sub(from, to - from))
   o
 }
 
@@ -466,22 +705,24 @@ fun String.trimStart(&this): String = String(bytesRange(this.utf8, wsEnd(this.ut
 fun String.trimEnd(&this): String = String(bytesRange(this.utf8, 0u64, wsStart(this.utf8)))
 
 // Every occurrence of `from` (left to right, not overlapping) replaced by `to`; an empty
-// `from` changes nothing.
+// `from` changes nothing. (Each occurrence found by bytesFind, the text between copied
+// whole.)
 fun String.replace(&this, from: &String, to: &String): String {
   val h = this.utf8
   val f = from.utf8
   if (f.len == 0u64) { return String(h.share()) }
   var out = Bytes.withCapacity(h.len)
   var i = 0u64
-  while (i < h.len) decreases (h.len - i) {
-    if (h[i] == f[0u64] && bytesAt(h, i, f)) {
+  var go = true
+  while (go) decreases (h.len + 1u64 - i) {
+    val j = bytesFind(h, f, i)
+    if (j == null) { go = false } else {
+      out.append(h.sub(i, j - i))
       out.append(to.utf8)
-      i = i + f.len
-    } else {
-      out.push(h[i])
-      i = i + 1u64
+      i = j + f.len
     }
   }
+  out.append(h.sub(i, h.len - i))
   String(out)
 }
 
@@ -551,8 +792,9 @@ fun StringList.join(&this, sep: &String): String {
   var start = 0u64
   for (i in 0u64 until this.ends.len) {
     if (i > 0u64) { out.append(sep.utf8) }
-    for (j in start until this.ends[i]) { out.push(this.bytes[j]) }
-    start = this.ends[i]
+    val end = this.ends[i]
+    out.append(this.bytes.sub(start, end - start))
+    start = end
   }
   String(out)
 }
@@ -568,46 +810,119 @@ fun String.split(&this, sep: &String): StringList {
     while (i < h.len) decreases (h.len - i) {
       var j = i + 1u64
       while (j < h.len && h[j] & 0xc0u8 == 0x80u8) decreases (h.len - j) { j = j + 1u64 }
-      for (k in i until j) { l.bytes.push(h[k]) }
+      l.bytes.append(h.sub(i, j - i))
       l.ends.push(l.bytes.len)
       i = j
     }
     return l
   }
+  // the separators dropped: the text without them, an end after each piece
+  var out = Bytes.withCapacity(h.len)
+  var ends = Buf<U64>()
   var i = 0u64
-  var start = 0u64
-  while (i < h.len) decreases (h.len - i) {
-    if (h[i] == sb[0u64] && bytesAt(h, i, sb)) {
-      l.ends.push(l.bytes.len)
-      i = i + sb.len
-      start = i
-    } else {
-      l.bytes.push(h[i])
-      i = i + 1u64
+  var go = true
+  while (go) decreases (h.len + 1u64 - i) {
+    val j = bytesFind(h, sb, i)
+    if (j == null) { go = false } else {
+      out.append(h.sub(i, j - i))
+      ends.push(out.len)
+      i = j + sb.len
     }
   }
-  l.ends.push(l.bytes.len)
-  l
+  out.append(h.sub(i, h.len - i))
+  ends.push(out.len)
+  StringList(out, ends)
 }
 
 // The lines: pieces between `\n`, each without a final `\r`; a final `\n` ends the last line
 // instead of starting an empty one.
 fun String.lines(&this): StringList {
   val h = this.utf8
-  var l = stringList()
+  var out = Bytes.withCapacity(h.len)
+  var ends = Buf<U64>()
+  var start = 0u64
+  var go = start < h.len
+  while (go) decreases (h.len + 1u64 - start) {
+    val nl = bytesFind(h, b"\n", start)
+    val end = if (nl == null) { h.len } else { nl }
+    var stop = end
+    if (stop > start && h[stop - 1u64] == 13u8) { stop = stop - 1u64 }
+    out.append(h.sub(start, stop - start))
+    ends.push(out.len)
+    start = end + 1u64
+    go = nl != null && start < h.len
+  }
+  StringList(out, ends)
+}
+
+// ---- references: the byte-at-a-time forms the laws compare the fast ones with --------------
+
+private fun replaceRef(h: &Bytes, f: &Bytes, to: &Bytes): Bytes {
+  if (f.len == 0u64) { return h.copyRange(0u64, h.len) ?: Bytes() }
+  var out = Bytes()
+  var i = 0u64
+  while (i < h.len) decreases (h.len - i) {
+    if (bytesAt(h, i, f)) {
+      out.append(to)
+      i = i + f.len
+    } else {
+      out.push(h[i])
+      i = i + 1u64
+    }
+  }
+  out
+}
+
+// the pieces of split / lines one after another, each followed by a 0xff byte (not UTF-8)
+private fun splitRef(h: &Bytes, sb: &Bytes): Bytes {
+  var out = Bytes()
+  var i = 0u64
+  while (i < h.len) decreases (h.len - i) {
+    if (sb.len > 0u64 && bytesAt(h, i, sb)) {
+      out.push(0xffu8)
+      i = i + sb.len
+    } else {
+      out.push(h[i])
+      i = i + 1u64
+    }
+  }
+  out.push(0xffu8)
+  out
+}
+
+private fun linesRef(h: &Bytes): Bytes {
+  var out = Bytes()
   var start = 0u64
   for (i in 0u64 until h.len + 1u64) {
     if (i == h.len && start == h.len) {
-      // nothing after the last line break
     } else if (i == h.len || h[i] == 10u8) {
       var stop = i
       if (stop > start && h[stop - 1u64] == 13u8) { stop = stop - 1u64 }
-      for (k in start until stop) { l.bytes.push(h[k]) }
-      l.ends.push(l.bytes.len)
+      for (k in start until stop) { out.push(h[k]) }
+      out.push(0xffu8)
       start = i + 1u64
     }
   }
-  l
+  out
+}
+
+private fun listBytes(l: &StringList): Bytes {
+  var out = Bytes()
+  for (i in 0u64 until l.size()) {
+    val p = l.at(i)
+    out.append(p.utf8)
+    out.push(0xffu8)
+  }
+  out
+}
+
+// replace, split (a non-empty separator) and lines give what the references give
+fun piecesAsRef(s: &String, a: &String, b: &String): Bool {
+  val h = s.utf8
+  val r = s.replace(a, b)
+  r.utf8 == replaceRef(h, a.utf8, b.utf8) &&
+    (a.utf8.len == 0u64 || listBytes(s.split(a)) == splitRef(h, a.utf8)) &&
+    listBytes(s.lines()) == linesRef(h)
 }
 
 // ---- laws ---------------------------------------------------------------------------------
@@ -627,6 +942,101 @@ law trim_idempotent(s: String): s.trim().trim() == s.trim()
 law replace_self(s: String, a: String): s.replace(a, a) == s
 law find_finds(s: String, n: String): findFinds(s, n)
 law utf8_roundtrip(c: U32): utf8RoundTrips(c)
+law utf8_valid_ref(b: Bytes): utf8ValidAsRef(b)
+law f64_shortest_ref(bits: U64): f64FormatsAsRef(bits)
+law f32_shortest_ref(bits: U32): f32FormatsAsRef(bits)
+law f64_parse_ref(m: U64, e: I16): parsesAsRef(m, e)
+law f64_parse_text_ref(s: String): parseTextAsRef(s)
+law int_parse_ref(s: String, b: U8): intParsesAsRef(s, b.toU32() % 38u32)
+law dec_ref(x: U64): decAsRef(x)
+law pieces_ref(s: String, a: String, b: String): piecesAsRef(s, a, b)
+
+// the prelude's validator (String(b), String.fromUtf8, b.isUtf8(): a state machine on two
+// halves at once) accepts exactly what utf8DecodeAt decodes one character after another
+fun utf8ValidAsRef(b: &Bytes): Bool {
+  var i = 0u64
+  var ok = true
+  while (ok && i < b.len) decreases (b.len - i) {
+    val d = utf8DecodeAt(b, i)
+    if (d == null) { ok = false } else { i = i + d.len }
+  }
+  b.isUtf8() == ok
+}
+
+// Schubfach's text (toStr) is the big-integer reference's (ftShortest)
+fun f64FormatsAsRef(bits: U64): Bool {
+  var a = Bytes()
+  var b = Bytes()
+  ftFormat(a, bits, 64u64, 53u64, -1074i64)
+  ftFormatRef(b, bits, 64u64, 53u64, -1074i64)
+  a == b
+}
+
+fun f32FormatsAsRef(bits: U32): Bool {
+  var a = Bytes()
+  var b = Bytes()
+  ftFormat(a, bits.toU64(), 32u64, 24u64, -149i64)
+  ftFormatRef(b, bits.toU64(), 32u64, 24u64, -149i64)
+  a == b
+}
+
+// parseF64 and parseF32 give what the big-integer reference gives on the text `s`: the same
+// bits, or the same error at the same offset
+fun parseTextAsRef(s: &String): Bool {
+  val a = parseF64(s)
+  val b = parseF64Ref(s)
+  val c = parseF32(s)
+  val d = parseF32Ref(s)
+  val ok64 = when (a) {
+    is Ok -> when (b) {
+      is Ok -> a.value.toBits() == b.value.toBits()
+      is Err -> false
+    }
+    is Err -> when (b) {
+      is Ok -> false
+      is Err -> a.error == b.error
+    }
+  }
+  val ok32 = when (c) {
+    is Ok -> when (d) {
+      is Ok -> c.value.toBits() == d.value.toBits()
+      is Err -> false
+    }
+    is Err -> when (d) {
+      is Ok -> false
+      is Err -> c.error == d.error
+    }
+  }
+  ok64 && ok32
+}
+
+// Eisel-Lemire (parseF64, parseF32) rounds `m` e`e` as the big integers do (parseF64Ref)
+fun parsesAsRef(m: U64, e: I16): Bool {
+  var sb = stringBuilder()
+  sb.addU64(m)
+  sb.addChar(101u32)
+  sb.addI64(e.toI64())
+  val s = sb.build()
+  val a = parseF64(s)
+  val b = parseF64Ref(s)
+  val c = parseF32(s)
+  val d = parseF32Ref(s)
+  val ok64 = when (a) {
+    is Ok -> when (b) {
+      is Ok -> a.value.toBits() == b.value.toBits()
+      is Err -> false
+    }
+    is Err -> false
+  }
+  val ok32 = when (c) {
+    is Ok -> when (d) {
+      is Ok -> c.value.toBits() == d.value.toBits()
+      is Err -> false
+    }
+    is Err -> false
+  }
+  ok64 && ok32
+}
 
 // toStr then parseF64 gives the same bits (NaN: a NaN)
 fun f64RoundTrips(bits: U64): Bool {
@@ -667,3 +1077,32 @@ fun utf8RoundTrips(c: U32): Bool {
   val d = utf8DecodeAt(b, 0u64) ?: return false
   d.c == c && d.len == b.len
 }
+
+fun dbgA64(bits: U64): String { var a = Bytes(); ftFormat(
+  a,
+  bits,
+  64u64,
+  53u64,
+  -1074i64
+); String(a) }
+fun dbgR64(bits: U64): String { var a = Bytes(); ftFormatRef(
+  a,
+  bits,
+  64u64,
+  53u64,
+  -1074i64
+); String(a) }
+fun dbgA32(bits: U64): String { var a = Bytes(); ftFormat(
+  a,
+  bits,
+  32u64,
+  24u64,
+  -149i64
+); String(a) }
+fun dbgR32(bits: U64): String { var a = Bytes(); ftFormatRef(
+  a,
+  bits,
+  32u64,
+  24u64,
+  -149i64
+); String(a) }
