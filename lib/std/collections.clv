@@ -392,79 +392,113 @@ private fun <T> homeRange(a: &mut Buf<T>, s: &mut Buf<T>, lo: U64, hi: U64, inS:
 }
 
 // Rust's stable quicksort (driftsort's) of a[lo, hi), scratch s[lo, hi), each partition a
-// ping-pong between the two buffers (`partitionInto`): `qsRange` sorts the sequence of
-// [lo, hi) wherever it is into a[lo, hi). A range carries its partition budget (2 log2 len at
-// the top; at 0 a merge sort) and a left ancestor pivot (`has`, `anc`: a second reference to
-// an element at most every element of the range); a range whose pivot is not above it
-// partitions off the elements equal to the pivot (done), so many duplicates cost linear time.
-// Up to 20 elements: insertion sort.
+// ping-pong between the two buffers (`partitionInto`). A range of the work stack is in `s` or
+// in `a`, read forward or backward (flags 1 and 2), and carries its partition budget (2 log2 len
+// at the top; at 0 a merge sort) and, with flag 4, a left ancestor pivot: a second reference
+// to an element at most every element of the range, on the stack `ancs` (one entry per range
+// that has one, in the same order). A range whose pivot is not above its ancestor partitions off
+// the elements equal to the pivot (done), so many duplicates cost linear time. Up to 20
+// elements: insertion sort. Each range ends in a[lo, hi), in order. (A loop with explicit
+// stacks rather than recursion: the Lean model proves its instances equal to the generic code
+// by unfolding, which a recursive function this size does not finish in its budget.)
 private fun <T> stableQuicksort(
   a: &mut Buf<T>,
   s: &mut Buf<T>,
-  lo: U64,
-  hi: U64,
+  lo0: U64,
+  hi0: U64,
   less: (&T, &T) -> Bool
-) requires lo <= hi && hi <= a.len && hi <= s.len {
-  if (hi - lo < 2u64) { return }
+) requires lo0 <= hi0 && hi0 <= a.len && hi0 <= s.len {
+  if (hi0 - lo0 < 2u64) { return }
   var limit = 0u64
-  var m = (hi - lo) | 1u64
+  var m = (hi0 - lo0) | 1u64
   while (m > 1u64) decreases (m) {
     limit = limit + 2u64
     m = m / 2u64
   }
-  // no ancestor: a second reference stands in for it, unread
-  val none = a[lo]
-  qsRange(a, s, lo, hi, false, false, limit, false, none, less)
+  var work = Buf<U64>()
+  var ancs = Buf<T>()
+  work.push(lo0)
+  work.push(hi0)
+  work.push(limit)
+  work.push(0u64)
+  val budget = 4u64 * (hi0 - lo0) + 64u64
+  var steps = 0u64
+  while (work.len >= 4u64 && steps < budget) decreases (budget - steps) {
+    steps = steps + 1u64
+    val fl = work.pop() ?: 0u64
+    val lim = work.pop() ?: 0u64
+    val hi = work.pop() ?: 0u64
+    val lo = work.pop() ?: 0u64
+    val inS = (fl & 1u64) != 0u64
+    val rev = (fl & 2u64) != 0u64
+    val has = (fl & 4u64) != 0u64
+    // the ancestor (a stand-in when there is none, never read)
+    val anc = if (has) { ancs.pop() ?: a[lo] } else { a[lo] }
+    val len = hi - lo
+    if (len <= 20u64 || lim == 0u64) {
+      homeRange(a, s, lo, hi, inS, rev)
+      if (len <= 20u64) { insertionRange(a, lo, hi, less) } else { mergeSortRange(a, s, lo, hi, less) }
+    } else {
+      // the pivot: a second reference, so it may move
+      val pivot = if (inS) { val i = choosePivot(s, lo, hi, less); s[i] } else { val i = choosePivot(a, lo, hi, less); a[i] }
+      if (has && !less(anc, pivot)) {
+        splitEqual(a, s, work, lo, hi, inS, rev, lim, pivot, less)
+      } else {
+        // after a partition the range is in the other buffer: the left part in order, the
+        // right part backward
+        val nl = if (inS) { partitionInto(s, a, lo, hi, rev, pivot, less) } else { partitionInto(a, s, lo, hi, rev, pivot, less) }
+        val f2 = if (inS) { 0u64 } else { 1u64 }
+        if (nl == 0u64) {
+          // nothing below the pivot: everything went right, backward; split off what equals it
+          splitEqual(a, s, work, lo, hi, !inS, true, lim, pivot, less)
+        } else if (nl == len) {
+          // (only a comparator that is no strict weak order puts the pivot left)
+          work.push(lo)
+          work.push(hi)
+          work.push(lim - 1u64)
+          work.push(if (has) { f2 | 4u64 } else { f2 })
+          if (has) { ancs.push(anc) }
+        } else {
+          work.push(lo + nl)
+          work.push(hi)
+          work.push(lim - 1u64)
+          work.push(f2 | 6u64)
+          ancs.push(pivot)
+          work.push(lo)
+          work.push(lo + nl)
+          work.push(lim - 1u64)
+          work.push(if (has) { f2 | 4u64 } else { f2 })
+          if (has) { ancs.push(anc) }
+        }
+      }
+    }
+  }
 }
 
-private fun <T> qsRange(
+// The range [lo, hi) of stableQuicksort (where `inS`, `rev` say) split by `pivot`: everything
+// at most it goes left, in order, and is done (to a); the rest is pushed, backward, with no
+// ancestor.
+private fun <T> splitEqual(
   a: &mut Buf<T>,
   s: &mut Buf<T>,
+  work: &mut Buf<U64>,
   lo: U64,
   hi: U64,
   inS: Bool,
   rev: Bool,
   lim: U64,
-  has: Bool,
-  anc: &T,
+  pivot: &T,
   less: (&T, &T) -> Bool
-): Unit requires lo < hi && hi <= a.len && hi <= s.len decreases (lim) {
-  val len = hi - lo
-  if (len <= 20u64 || lim == 0u64) {
-    homeRange(a, s, lo, hi, inS, rev)
-    if (len <= 20u64) { insertionRange(a, lo, hi, less) } else { mergeSortRange(a, s, lo, hi, less) }
-    return
+) requires lo < hi && hi <= a.len && hi <= s.len {
+  val ne = if (inS) { partitionInto(s, a, lo, hi, rev, pivot, { x, y -> !less(y, x) }) } else { partitionInto(a, s, lo, hi, rev, pivot, { x, y -> !less(y, x) }) }
+  // the parts are in the other buffer now
+  if (ne > 0u64) { homeRange(a, s, lo, lo + ne, !inS, false) }
+  if (ne < hi - lo) {
+    work.push(lo + ne)
+    work.push(hi)
+    work.push(lim -% 1u64)
+    work.push(if (inS) { 2u64 } else { 3u64 })
   }
-  // the pivot: a second reference, so it may move
-  val pivot = if (inS) { val i = choosePivot(s, lo, hi, less); s[i] } else { val i = choosePivot(a, lo, hi, less); a[i] }
-  var eq = has && !less(anc, pivot)
-  // after a partition the range is in the other buffer: the left part in order, the right
-  // part backward
-  var inS2 = !inS
-  var rev2 = true
-  if (!eq) {
-    val nl = if (inS) { partitionInto(s, a, lo, hi, rev, pivot, less) } else { partitionInto(a, s, lo, hi, rev, pivot, less) }
-    if (nl > 0u64 && nl < len) {
-      qsRange(a, s, lo, lo + nl, inS2, false, lim - 1u64, has, anc, less)
-      qsRange(a, s, lo + nl, hi, inS2, true, lim - 1u64, true, pivot, less)
-      return
-    }
-    if (nl == len) {
-      // (only a comparator that is no strict weak order puts the pivot left)
-      qsRange(a, s, lo, hi, inS2, false, lim - 1u64, has, anc, less)
-      return
-    }
-    // nothing below the pivot: everything went right, backward; split off what equals it
-    eq = true
-  } else {
-    inS2 = inS
-    rev2 = rev
-  }
-  // everything at most the pivot goes left and is done
-  val ne = if (inS2) { partitionInto(s, a, lo, hi, rev2, pivot, { x, y -> !less(y, x) }) } else { partitionInto(a, s, lo, hi, rev2, pivot, { x, y -> !less(y, x) }) }
-  val inS3 = !inS2
-  if (ne > 0u64) { homeRange(a, s, lo, lo + ne, inS3, false) }
-  if (ne < len) { qsRange(a, s, lo + ne, hi, inS3, true, lim - 1u64, false, anc, less) }
 }
 
 // merge the sorted runs a[lo, mid) and a[mid, hi) (stable: the left run first among equals):
@@ -547,45 +581,53 @@ fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
     limit = limit + 2u64
     m = m / 2u64
   }
-  pdqRange(this, 0u64, n, limit, false, less)
-}
-
-// pdqsort of a[lo, hi): `bad` unbalanced partitions left before heapsort; `hasPred`: a[lo - 1]
-// exists and is at most every element of the range. Recursion on the left part, a loop on the
-// right part.
-private fun <T> pdqRange(a: &mut Buf<T>, lo0: U64, hi: U64, bad0: U64, hasPred0: Bool, less: (&T, &T) -> Bool): Unit
-  requires lo0 < hi && hi <= a.len decreases (hi -% lo0)
-{
-  var lo = lo0
-  var bad = bad0
-  var hasPred = hasPred0
-  while (lo < hi) decreases (hi - lo) {
+  // ranges to sort: lo, hi, the bad-partition budget, and whether an element before lo
+  // exists that is at most every element of the range; the right part of a partition is
+  // looped on, the left part pushed
+  var stack = Buf<U64>()
+  stack.push(0u64)
+  stack.push(n)
+  stack.push(limit)
+  stack.push(0u64)
+  val budget = 4u64 * n + 64u64
+  var steps = 0u64
+  while (stack.len >= 4u64 && steps < budget) decreases (budget - steps) {
+    steps = steps + 1u64
+    val hasPred = stack.pop() ?: 0u64
+    val bad = stack.pop() ?: 0u64
+    val hi = stack.pop() ?: 0u64
+    val lo = stack.pop() ?: 0u64
     val len = hi - lo
     if (len <= 20u64) {
-      insertionRange(a, lo, hi, less)
-      return
-    }
-    if (bad == 0u64) {
-      heapRange(a, lo, hi, less)
-      return
-    }
-    // the pivot to lo
-    a.swap(lo, choosePivot(a, lo, hi, less))
-    if (hasPred && lo > 0u64 && !less(a[lo - 1u64], a[lo])) {
-      // the pivot equals the element before the range: everything equal to it goes left and
-      // is done
-      val p = lomuto(a, lo, hi, true, less)
-      lo = p + 1u64
-      hasPred = true
+      insertionRange(this, lo, hi, less)
+    } else if (bad == 0u64) {
+      heapRange(this, lo, hi, less)
     } else {
-      val p = lomuto(a, lo, hi, false, less)
-      val l = p - lo
-      val r = hi - p - 1u64
-      // an unbalanced split uses up one unit of the budget
-      if (l < len / 8u64 || r < len / 8u64) { bad = bad - 1u64 }
-      if (l > 0u64) { pdqRange(a, lo, p, bad, hasPred, less) }
-      lo = p + 1u64
-      hasPred = true
+      // the pivot to lo
+      this.swap(lo, choosePivot(this, lo, hi, less))
+      if (hasPred == 1u64 && lo > 0u64 && !less(this[lo - 1u64], this[lo])) {
+        // the pivot equals the element before the range: everything equal to it goes left
+        // and is done
+        val p = lomuto(this, lo, hi, true, less)
+        stack.push(p + 1u64)
+        stack.push(hi)
+        stack.push(bad)
+        stack.push(1u64)
+      } else {
+        val p = lomuto(this, lo, hi, false, less)
+        val l = p - lo
+        val r = hi - p - 1u64
+        // an unbalanced split uses up one unit of the budget
+        val nb = if (l < len / 8u64 || r < len / 8u64) { bad - 1u64 } else { bad }
+        stack.push(p + 1u64)
+        stack.push(hi)
+        stack.push(nb)
+        stack.push(1u64)
+        stack.push(lo)
+        stack.push(p)
+        stack.push(nb)
+        stack.push(hasPred)
+      }
     }
   }
 }
@@ -870,7 +912,85 @@ fun heapLaw(b: &Buf<U64>): Bool {
   out.isSorted() && isPermutation(out, b)
 }
 
+// sortBy is stable: each value's key (b[i] % 8) tagged with its index below it; sorted by
+// the key alone, equal keys keep their index order, so the tagged values come out strictly
+// increasing
+fun stableLaw(b: &Buf<U64>): Bool {
+  var s = Buf<U64>()
+  for (i in 0u64 until b.len) { s.push(((b[i] % 8u64) << 32) | (i & 0xFFFFFFFFu64)) }
+  s.sortBy { x, y -> (x >> 32) < (y >> 32) }
+  for (i in 1u64 until s.len) {
+    if (s[i] <= s[i - 1u64]) { return false }
+  }
+  s.len == b.len
+}
+
+// on integers (a total order) the unstable sort gives exactly the stable sort's result
+fun unstableMatchesLaw(b: &Buf<U64>): Bool {
+  var s = Buf<U64>()
+  var t = Buf<U64>()
+  for (i in 0u64 until b.len) {
+    s.push(b[i])
+    t.push(b[i])
+  }
+  s.sort()
+  t.sortUnstable()
+  s == t
+}
+
+// on a sorted buffer lowerBound and upperBound split it around x (before lowerBound: below
+// x; from it on: not; before upperBound: at most x; from it on: above), and binarySearch finds
+// the first occurrence of x exactly when there is one (x is one of the values half the time)
+fun boundsLaw(b: &Buf<U64>, x0: U64): Bool {
+  var s = Buf<U64>()
+  for (i in 0u64 until b.len) { s.push(b[i] % 64u64) }
+  s.sort()
+  val x = if (s.len > 0u64 && (x0 & 1u64) == 1u64) { s[x0 % s.len] } else { x0 % 64u64 }
+  val lo = s.lowerBound(x)
+  val hi = s.upperBound(x)
+  if (lo > hi || hi > s.len) { return false }
+  for (i in 0u64 until s.len) {
+    if ((i < lo) != (s[i] < x)) { return false }
+    if ((i < hi) != (s[i] <= x)) { return false }
+  }
+  val none = 18446744073709551615u64
+  val f = s.binarySearch(x) ?: none
+  if (lo < hi) { f == lo } else { f == none }
+}
+
+// a Deque driven by the values (v % 4: push back, push front, pop front, pop back) agrees with
+// a plain Buf doing the same at its ends, after every operation
+fun dequeLaw(b: &Buf<U64>): Bool {
+  var d = dequeOf<U64>()
+  var m = Buf<U64>()
+  val none = 18446744073709551615u64
+  for (i in 0u64 until b.len) {
+    val v = b[i] % 1000u64
+    val op = b[i] % 4u64
+    if (op == 0u64) {
+      d.pushBack(v)
+      m.push(v)
+    } else if (op == 1u64) {
+      d.pushFront(v)
+      m.insertAt(0u64, v)
+    } else if (op == 2u64) {
+      if ((d.popFront() ?: none) != (m.removeAt(0u64) ?: none)) { return false }
+    } else {
+      if ((d.popBack() ?: none) != (m.pop() ?: none)) { return false }
+    }
+    if (d.size() != m.len) { return false }
+    for (k in 0u64 until m.len) {
+      if ((d.get(k) ?: none) != m[k]) { return false }
+    }
+  }
+  true
+}
+
 law sort_sorted_permutation(b: Buf<U64>): sortLaw(b)
+law sort_by_stable(b: Buf<U64>): stableLaw(b)
+law sort_unstable_matches_sort(b: Buf<U64>): unstableMatchesLaw(b)
+law bounds_split(b: Buf<U64>, x: U64): boundsLaw(b, x)
+law deque_matches_buf(b: Buf<U64>): dequeLaw(b)
 law sort_unstable_sorted_permutation(b: Buf<U64>): sortUnstableLaw(b)
 law dedup_strict(b: Buf<U64>): dedupLaw(b)
 law heap_order(b: Buf<U64>): heapLaw(b)
