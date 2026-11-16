@@ -59,14 +59,20 @@ for src in examples/goldilocks_contracts.clv tests/cases/eff_stf.clv examples/u1
   golden "$name.trust.json" "$OUT/$name.trust.json"
   n=$((n + 2))
 done
-# programs without laws to prove: Mono instances (poly), externs with models (effects)
-for src in tests/cases/poly_generic_fun.clv tests/cases/eff_extern_models.clv tests/cases/adt_result.clv; do
+# programs without laws to prove: Mono instances (poly), externs with models (effects), the
+# assumed lock and atomics of shared state (SPEC-v3 §10.12)
+for src in tests/cases/poly_generic_fun.clv tests/cases/eff_extern_models.clv tests/cases/adt_result.clv \
+    tests/cases/shared_locked.clv tests/cases/shared_atomic.clv; do
   name=$(basename "$src" .clv)
   "$CLEVER" trust "$src" --no-env > "$OUT/$name.trust.txt"
   golden "$name.trust.txt" "$OUT/$name.trust.txt"
   n=$((n + 1))
 done
 [[ $update == 1 ]] && { echo "updated $n golden reports"; exit 0; }
+for name in shared_locked shared_atomic; do
+  grep -q "shared state  *[0-9]* locked members, [0-9]* atomic operations" "$OUT/$name.trust.txt" \
+    || { echo "$name: no 'assumed shared state' row in its trust report"; bad=1; }
+done
 echo "golden trust reports: $n compared"
 
 # environment rows

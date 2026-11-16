@@ -529,6 +529,18 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
       rs := add { sec := "assumed", label := "intrinsics",
                   text := s!"{hw.length}: the instruction computes its reference body (tests/hw)",
                   items := hw.map fun h => .str (Prim.Hw.trustLine h) } rs
+    -- shared state (SPEC-v3 §10.12): in Flow the lock and the atomics are plain code on one
+    -- thread; in C they are a spin lock and `__atomic` builtins, which nothing proves
+    let lockedFns := m.funcs.filter fun f =>
+      f.name.startsWith "clv$locked$" && f.name != "clv$locked$lock" && f.name != "clv$locked$unlock"
+    let atomicFns := m.funcs.filter fun f => f.name.startsWith "clv$atomic$"
+    unless lockedFns.isEmpty && atomicFns.isEmpty do
+      rs := add { sec := "assumed", label := "shared state",
+                  text := s!"{lockedFns.length} locked members, {atomicFns.length} atomic operations: " ++
+                    "clv$locked$lock/unlock exclude and order (acquire/release), the C compiler's " ++
+                    "__atomic builtins are sequentially consistent (SPEC-v3 §10.12; tested: " ++
+                    "ThreadSanitizer, tests/sim)",
+                  items := (lockedFns ++ atomicFns).map fun f => .str f.name } rs
   -- trusted
   let mut tr : List (String × String) := []
   let kernelLaws := proven.filter (·.2.1 == "proven (clever kernel)")

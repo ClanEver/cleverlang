@@ -1,0 +1,22 @@
+build      program                  sha256:d07a10551df86f425c4b1f39fbdf125d72baf9ca5305920b20a54be8806c88be  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+target     route                    c (native; C printed for the host's C compiler)
+           limits                   heap 64 MiB (SPEC-v3 §2.5)
+checked    trap sites               4 (out of memory 2, deadlock 1, unreachable 1)
+           scheduled order          22 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           optimizer                47 of 47 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 47 of 47; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
+           heap runtime             refines the model (Flow helpers and allocator; differential and sanitizer builds)
+assumed    extern contracts         6: clv$scopeBegin, clv$scopeEnd, clv$await$Unit, tasks$task0$spawn, tasks$task1$spawn, tasks$task2$spawn
+           shared state             0 locked members, 11 atomic operations: clv$locked$lock/unlock exclude and order (acquire/release), the C compiler's __atomic builtins are sequentially consistent (SPEC-v3 §10.12; tested: ThreadSanitizer, tests/sim)
+trusted    C compiler               the host's C compiler (identity left out: --no-env)
+           C semantics              signed conversion and `>>` are two's complement (clang)
+           runtimes                 clever_heap.h
+           libc                     calloc, free, mmap and mprotect
+           CPU                      executes the instructions as documented
+
+function ops64  (tests/cases/shared_atomic.clv:4)
+  checks      remaining      none
+  schedule    reordered      2 regions (60 items), validated
+function ops32  (tests/cases/shared_atomic.clv:18)
+  checks      remaining      none
+  schedule    reordered      1 regions (65 items), validated
