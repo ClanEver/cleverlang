@@ -141,9 +141,10 @@ def unfin(z):
     return x ^ (x >> 32)
 
 
-# the keys of the byte path (`hashFoldBytes`): K[0] the multiplier key, K[1..5] the lane keys
-FOLD_LANE_K = [0xB7E151628AED2A6B, 0xBF7158809CF4F3C7, 0x62E7160F38B4DA56, 0xA784D9045190CFEF,
-               0x324E7738926CFBE5, 0xF4BF8D8D8C31D763]
+# the keys of the byte path and the sponge (`HASH_LANE_K0..5`): foldhash 0.2's fixed shared
+# seeds; K[0] the multiplier key, K[1..5] the lane keys
+FOLD_LANE_K = [0xc0ac29b7c97c50dd, 0x3f84d5b5b5470917, 0x9216d5d98979fb1b, 0xd1310ba698dfb5ac,
+               0x2ffd72dbd01adfb7, 0xb8e1afed6a267e96]
 
 
 def rotr(x, r):
@@ -198,20 +199,30 @@ def fold_bytes_core(a, b, K=FOLD_LANE_K):
 
 
 class Fold:
-    """FoldHasher: every written word folded in (its width is not mixed); a byte string by
-    `fold_bytes_core`."""
+    """FoldHasher, as foldhash 0.2's fast hasher: integer words packed into a 128-bit sponge
+    (folded into the accumulator by one multiply when the next word would not fit, and by
+    `finish`); a byte string by `fold_bytes_core`; no finalizer beyond the sponge."""
 
-    def __init__(self, seed):
-        self.acc = seed
+    def __init__(self, seed, keys=FOLD_LANE_K):
+        self.acc, self.sponge, self.bits, self.keys = seed, 0, 0, keys
 
-    def word(self, x):
-        self.acc = fold_step(self.acc, x & M64)
+    def fold_sponge(self):
+        return fold_mul((self.sponge & M64) ^ self.acc, (self.sponge >> 64) ^ self.keys[0])
+
+    def word(self, x, n=8):
+        w = 8 * min(n, 8)
+        v = x & ((1 << w) - 1)
+        if self.bits + w > 128:
+            self.acc, self.sponge, self.bits = self.fold_sponge(), v, w
+        else:
+            self.sponge |= v << self.bits
+            self.bits += w
 
     def bytes(self, b):
-        self.acc = fold_bytes_core(self.acc, b)
+        self.acc = fold_bytes_core(self.acc, b, self.keys)
 
     def finish(self):
-        return fin(self.acc)
+        return self.fold_sponge() if self.bits else self.acc
 
 
 # every path of `fold_bytes_core`: 0..16 bytes (the three short forms), 17..128 (2, 4, 6 and
@@ -230,6 +241,16 @@ def fold_bytes(b, seed):
     h = Fold(seed)
     h.word(len(b))
     h.bytes(b)
+    return h.finish()
+
+
+def fold_point(x, y, n, on, seed):
+    h = Fold(seed)
+    h.word(x, 4)
+    h.word(y, 8)
+    h.word(n, 8)
+    h.bytes(text(n))
+    h.word(int(on), 1)
     return h.finish()
 
 
@@ -263,7 +284,8 @@ def register_hash(m):
     calls = [("sip24", lambda n: vec(SIP24_VECTORS[n]), [[n] for n in range(64)]),
              ("sip13", lambda n: vec(SIP13_VECTORS[n]), [[n] for n in range(64)]),
              ("sipStream", sip_stream,
-              [[0, 4, 13], [1, 8, 13], [9, 8, 13], [20, 4, 13], [33, 2, 24], [63, 8, 24], [7, 1, 24]])]
+              [[0, 4, 13], [1, 8, 13], [9, 8, 13], [20, 4, 13], [33, 2, 24], [63, 8, 24], [7, 1, 24]] +
+              [[n, w, r] for n in (4, 6, 12, 15, 40, 101) for w in (1, 2, 4) for r in (13, 24)])]
     for fn, (args, f) in vals.items():
         calls.append((fn, f, args))
     calls += [
@@ -273,6 +295,8 @@ def register_hash(m):
          [[1, -2, 3, True], [0, 0, 0, False], [4000000000, -(1 << 63), 12, True]]),
         ("hashShape", lambda k, a, b: sip13(le(k, 8) + (b"" if k == 0 else le(a * 300, 2) if k == 1 else le(a, 1) + le(b, 1))),
          [[0, 0, 0], [1, 2, 3], [1, 200, 0], [2, 7, 9], [2, 9, 7]]),
+        ("foldPoint", fold_point, [[1, -2, 3, True, 5], [0, 0, 0, False, DEFAULT_SEED],
+                                   [4000000000, -(1 << 63), 12, True, 7], [7, 9, 40, False, 7]]),
         ("foldU64", fold_u64, [[0, 0], [5, 1], [M64, DEFAULT_SEED], [12345, 99]]),
         ("foldBytes", lambda n, s: fold_bytes(msg(n), s), [[0, 1], [5, 1], [8, 7], [23, DEFAULT_SEED]] +
          [[n, 3] for n in FOLD_LENS]),

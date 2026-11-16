@@ -3,10 +3,13 @@ package std
 // Hashing (SPEC-v3 §17.11): the `Hash` trait feeds a value into a `Hasher`, as Rust's
 // `Hash::hash<H: Hasher>` does; one impl per type serves every hasher. Two hashers:
 //
-// * `FoldHasher`, the fast default (foldhash/wyhash style): each word is folded into the
-//   state by a 64x64->128 multiply whose halves are xor-ed; `finish` applies `fin`, a
-//   bijection of `U64` (its inverse `unfin` is exhibited and both directions are proven).
-//   Keyed by a seed: a fixed one for determinism or one from `io.rng.nextU64()`.
+// * `FoldHasher`, the fast default: foldhash 0.2's fast hasher (Orson Peters), with the same
+//   keys, so it computes foldhash's hashes (bench/hash checks it): integer words are packed
+//   into a 128-bit sponge folded into the accumulator by one 64x64->128 multiply whose halves
+//   are xor-ed; byte strings by `hashFoldBytes` (two overlapping words up to 16 bytes, then
+//   two, four or six independent lanes). Keyed by a seed: a fixed one for determinism or one
+//   from `io.rng.nextU64()`. `hashFin`, a bijection of `U64` with its proven inverse
+//   `hashUnfin`, is kept for callers that want a finalizer; `finish` does not apply it.
 // * `SipHasher`, SipHash-1-3 (Rust's default) or SipHash-2-4 (the reference), for keys an
 //   adversary chooses. `sipHash13` / `sipHash24` hash a byte string directly (the published
 //   vectors are tests/models/expects/hashing.py's).
@@ -120,17 +123,25 @@ fun hashFin(x: U64): U64 = xorShift29(mulFin(xorShift32(x)))
 // Its inverse.
 fun hashUnfin(x: U64): U64 = xorShift32(unMulFin(unXorShift29(x)))
 
-data FoldHasher(val acc: U64)
+// The fold hasher's state: the accumulator, and up to 128 bits of words not folded in yet
+// (the sponge, `bits` of it used), as foldhash's: integers are packed two `U64`s to a multiply.
+data FoldHasher(val acc: U64, val sponge: U128, val bits: U64)
 
-fun foldHasherOf(seed: U64): FoldHasher = FoldHasher(seed)
+fun foldHasherOf(seed: U64): FoldHasher = FoldHasher(seed, 0u128, 0u64)
 
-// the lane keys of `hashFoldBytes`: digits of e (any odd constants with mixed bits would do)
-const HASH_LANE_K0: U64 = 0xB7E151628AED2A6Bu64
-const HASH_LANE_K1: U64 = 0xBF7158809CF4F3C7u64
-const HASH_LANE_K2: U64 = 0x62E7160F38B4DA56u64
-const HASH_LANE_K3: U64 = 0xA784D9045190CFEFu64
-const HASH_LANE_K4: U64 = 0x324E7738926CFBE5u64
-const HASH_LANE_K5: U64 = 0xF4BF8D8D8C31D763u64
+// the sponge folded into the accumulator (one multiply), as `finish` and a full sponge do
+inline fun foldSponge(acc: U64, sponge: U128): U64 =
+  foldMul(sponge.truncU64() ^ acc, (sponge >> 64).truncU64() ^ HASH_LANE_K0)
+
+// The keys of the byte path and the sponge: foldhash 0.2's fixed shared seeds (digits of pi),
+// so `foldHasherOf(s ^ 0x082efa98ec4e6c89)` computes what foldhash's
+// `fast::FixedState::with_seed(s)` does (bench/hash checks it on every row).
+const HASH_LANE_K0: U64 = 0xc0ac29b7c97c50ddu64
+const HASH_LANE_K1: U64 = 0x3f84d5b5b5470917u64
+const HASH_LANE_K2: U64 = 0x9216d5d98979fb1bu64
+const HASH_LANE_K3: U64 = 0xd1310ba698dfb5acu64
+const HASH_LANE_K4: U64 = 0x2ffd72dbd01adfb7u64
+const HASH_LANE_K5: U64 = 0xb8e1afed6a267e96u64
 
 // the 8 bytes at `i` (in range at every call), little-endian
 inline fun foldLd(b: &Bytes, i: U64): U64 = b.getLe64(i) ?: 0u64
@@ -209,14 +220,27 @@ fun hashFoldBytes(a0: U64, b: &Bytes): U64 {
 }
 
 impl Hasher for FoldHasher {
-  fun writeWord(&mut this, x: U64, n: U64) { this = FoldHasher(foldStep(this.acc, x)) }
-  fun writeBytes(&mut this, b: &Bytes) { this = FoldHasher(hashFoldBytes(this.acc, b)) }
-  fun finish(&this): U64 = hashFin(this.acc)
+  // the word joins the sponge; a sponge that would overflow is folded in first
+  fun writeWord(&mut this, x: U64, n: U64) {
+    val w = if (n >= 8u64) { 64u64 } else { 8u64 * n }
+    val v = if (w == 64u64) { x } else { x & ((1u64 << w) -% 1u64) }
+    if (this.bits + w > 128u64) {
+      this = FoldHasher(foldSponge(this.acc, this.sponge), v.toU128(), w)
+    } else {
+      this = FoldHasher(this.acc, this.sponge | (v.toU128() << (this.bits & 127u64)), this.bits + w)
+    }
+  }
+  fun writeBytes(&mut this, b: &Bytes) {
+    this = FoldHasher(hashFoldBytes(this.acc, b), this.sponge, this.bits)
+  }
+  // foldhash's finish: the sponge folded in, if it holds anything
+  fun finish(&this): U64 =
+    if (this.bits == 0u64) { this.acc } else { foldSponge(this.acc, this.sponge) }
 }
 
 // The fold hash of a value under a seed.
 fun <T: Hash> foldHash(x: &T, seed: U64): U64 {
-  var h = FoldHasher(seed)
+  var h = foldHasherOf(seed)
   x.hash(h)
   h.finish()
 }
@@ -289,6 +313,23 @@ inline fun sipRounds(v0: U64, v1: U64, v2: U64, v3: U64, r: U64): (U64, U64, U64
   (a, b, c, d)
 }
 
+// The last n - i bytes of `b` (fewer than 8) as a little-endian word: two overlapping 4-byte
+// loads from 4 bytes on, the first, middle and last byte below that (overlapping bytes are
+// equal, so or-ing them is exact), as the siphasher crate's `u8to64_le`.
+inline fun sipTailWord(b: &Bytes, i: U64): U64 {
+  val n = b.len
+  val r = n - i
+  if (r >= 4u64) {
+    val lo = (b.getLe32(i) ?: 0u32).toU64()
+    val hi = (b.getLe32(n - 4u64) ?: 0u32).toU64()
+    return lo | (hi << ((8u64 * (r - 4u64)) & 63u64))
+  }
+  if (r == 0u64) { return 0u64 }
+  val m = i + r / 2u64
+  b[i].toU64() | (b[m].toU64() << ((8u64 * (r / 2u64)) & 63u64)) |
+    (b[n - 1u64].toU64() << ((8u64 * (r - 1u64)) & 63u64))
+}
+
 // one message word into the state
 fun SipHasher.compress(&mut this, m: U64) {
   val (a, b, c, d) = sipRounds(this.v0, this.v1, this.v2, this.v3 ^ m, this.c)
@@ -319,15 +360,26 @@ impl Hasher for SipHasher {
       this.writeWord(b[i].toU64(), 1u64)
       i = i + 1u64
     }
-    while (i + 8u64 <= n) decreases (n - i) {
-      this.compress(b.getLe64(i) ?: 0u64)
-      this = this.copy(len = this.len + 8u64)
+    if (i == n) { return }
+    // the tail is empty here: whole words straight into the state, held in locals (the
+    // bytes from `i0` on are counted at the end; those before it were by `writeWord`)
+    val i0 = i
+    var v0 = this.v0
+    var v1 = this.v1
+    var v2 = this.v2
+    var v3 = this.v3
+    val c = this.c
+    while (n - i >= 8u64) decreases (n - i) {
+      val m = b.getLe64(i) ?: 0u64
+      val (a, bb, cc, dd) = sipRounds(v0, v1, v2, v3 ^ m, c)
+      v0 = a ^ m
+      v1 = bb
+      v2 = cc
+      v3 = dd
       i = i + 8u64
     }
-    while (i < n) decreases (n - i) {
-      this.writeWord(b[i].toU64(), 1u64)
-      i = i + 1u64
-    }
+    // the last 0 to 7 bytes become the tail
+    this = SipHasher(v0, v1, v2, v3, sipTailWord(b, i), n - i, this.len + (n - i0), c, this.d)
   }
 
   fun finish(&this): U64 {
@@ -357,12 +409,7 @@ fun sipHash(k0: U64, k1: U64, msg: &Bytes, c: U64, d: U64): U64 {
     v3 = dd
     i = i + 8u64
   }
-  var t = (n & 0xFFu64) << 56
-  var j = n
-  while (j > full) decreases (j) {
-    j = j - 1u64
-    t = t | (msg[j].toU64() << (8u64 * (j - full)))
-  }
+  val t = ((n & 0xFFu64) << 56) | sipTailWord(msg, full)
   val (a, b, cc, dd) = sipRounds(v0, v1, v2, v3 ^ t, c)
   val (a2, b2, c2, d2) = sipRounds(a ^ t, b, cc ^ 0xFFu64, dd, d)
   a2 ^ b2 ^ c2 ^ d2

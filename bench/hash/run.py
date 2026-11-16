@@ -3,7 +3,8 @@
 
 Builds hash.clv (`clever c`, clang -O3 -mcpu=native) and bench/hash/rust (cargo --release,
 -C target-cpu=native, fat LTO), checks that Clever's SipHash-1-3 and SipHash-2-4 sums equal the
-siphasher crate's on every row (the same byte stream, so the same hashes), then times each row:
+siphasher crate's and FoldHasher's foldhash's (fast, FixedState) on every row (the same byte
+stream and keys, so the same hashes), then times each row:
 `rounds` rounds, the implementations in alternating order, each sample a fresh process taking
 the best of 3 calls; a row's time is the best sample. Holds the host bench lock while timing.
 
@@ -29,6 +30,8 @@ def main():
     p.add_argument("--lock", type=Path)
     p.add_argument("--out", type=Path, default=ROOT / "out/hash")
     p.add_argument("--lens", default=",".join(map(str, LENS)))
+    p.add_argument("--base-std", type=Path,
+                   help="also time hash.clv built against this lib/std (e.g. main's) as base:*")
     o = p.parse_args()
     o.out.mkdir(parents=True, exist_ok=True)
     sh(o.compiler, "c", HERE / "hash.clv", "-o", o.out / "hash.c")
@@ -36,6 +39,16 @@ def main():
        "-o", o.out / "hash")
     subprocess.check_call(["cargo", "build", "--release", "-q"], cwd=HERE / "rust")
     cl, rs = o.out / "hash", HERE / "rust/target/release/hash_bench"
+    base = None
+    if o.base_std:
+        bd = o.out / "base"
+        bd.mkdir(exist_ok=True)
+        (bd / "hash.clv").write_text((HERE / "hash.clv").read_text())
+        (bd / "clever.toml").write_text(f'[deps]\nstd = {{ path = "{o.base_std.resolve()}" }}\n')
+        sh(o.compiler, "c", bd / "hash.clv", "-o", bd / "hash.c")
+        sh("clang", "-std=c11", "-O3", "-mcpu=native", "-w", bd / "hash.c", HERE / "driver.c",
+           "-o", bd / "hash")
+        base = bd / "hash"
     rows = []
     for n in [int(x) for x in o.lens.split(",")]:
         rows.append(("bytes", n, max(2000, 40_000_000 // (n + 24))))
@@ -55,18 +68,20 @@ def main():
             args = ([op, n, count] if op == "bytes" else [op, count]) + [3]
             impls = [("clever", "fold"), ("clever", "sip13"), ("clever", "sip24")] + \
                 [("rust", r) for r in FOLD_RIVALS + ["siphasher13", "std-sip13", "siphasher24"]] + \
-                ([("rust", "fxhash")] if op == "u64" else [])
+                ([("rust", "fxhash")] if op == "u64" else []) + \
+                ([("base", "fold"), ("base", "sip13"), ("base", "sip24")] if base else [])
             best, sums = {}, {}
             load = os.getloadavg()[0]
             for r in range(o.rounds):
                 order = impls if r % 2 == 0 else impls[::-1]
                 for side, name in order:
-                    exe = cl if side == "clever" else rs
+                    exe = {"clever": cl, "rust": rs, "base": base}[side]
                     out = sh(exe, *args, name).split()
                     key = f"{side}:{name}"
                     sums[key] = out[1]
                     best[key] = min(best.get(key, 1e9), float(out[2]))
-            for a, b in [("clever:sip13", "rust:siphasher13"), ("clever:sip24", "rust:siphasher24")]:
+            for a, b in [("clever:sip13", "rust:siphasher13"), ("clever:sip24", "rust:siphasher24"),
+                         ("clever:fold", "rust:foldhash-fast")]:
                 if sums[a] != sums[b]:
                     raise SystemExit(f"{op} {n}: {a} {sums[a]} != {b} {sums[b]}")
             ns = {k: v / count * 1e9 for k, v in best.items()}

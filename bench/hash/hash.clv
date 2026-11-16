@@ -8,12 +8,16 @@ import std.*
 
 const golden: U64 = 0x9E3779B97F4A7C15u64
 
+// foldhash's `FixedState::with_seed(1)` starts its accumulator at 1 ^ this; with the same
+// start, std's FoldHasher computes foldhash's hashes (run.py compares the sums)
+const foldSeed: U64 = 1u64 ^ 0x082efa98ec4e6c89u64
+
 export fun foldBytes(inp: &Bytes, len: U64, count: U64): U64 {
   if (len > 1048576u64 || inp.len < 4096u64 + len) { return 0u64 }
   var acc = 0u64
   for (i in 0u64 until count) {
     val off = (i *% 61u64) & 4095u64
-    var h = foldHasherOf(1u64)
+    var h = foldHasherOf(foldSeed)
     h.writeWord(len, 8u64)
     h.writeBytes(inp.sub(off, len))
     acc = acc +% h.finish()
@@ -25,7 +29,7 @@ export fun foldU64(count: U64): U64 {
   var acc = 0u64
   for (i in 0u64 until count) {
     val k = i *% golden
-    acc = acc +% foldHash(k, 1u64)
+    acc = acc +% foldHash(k, foldSeed)
   }
   acc
 }

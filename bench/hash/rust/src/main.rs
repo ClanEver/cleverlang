@@ -85,6 +85,16 @@ fn main() {
         }
         return;
     }
+    if op == "foldhash-full" {
+        // hash_one of a [u8] (length prefix, then the bytes) and of a u64: for check_model.py
+        let s = foldhash::fast::FixedState::with_seed(12345);
+        for n in 0..a[2].parse::<usize>().unwrap() {
+            let b: Vec<u8> = (0..n).map(|i| (i * 7 + 3) as u8).collect();
+            let x = (n as u64).wrapping_mul(GOLDEN);
+            println!("{} {} {}", n, s.hash_one(&b[..]), s.hash_one(x));
+        }
+        return;
+    }
     let reps: usize = a[a.len() - 2].parse().unwrap();
     let which = a[a.len() - 1].as_str();
     macro_rules! go {
