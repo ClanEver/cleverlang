@@ -1124,6 +1124,7 @@ def register_codec_heap(m, enc, dec, compact_enc, DecErr, B, S, U16, U32):
     STR, BYTES = "str", "bytes"
     PACKET = ("rec", [U32, BYTES, STR, ("opt", BYTES), ("buf", U16), ("res", STR, ("u", 8, "little"))])
     FRAME = ("enum", {0: [], 1: [PACKET], 2: [STR]})
+    BATCH = ("rec", [("u", 8, "little"), ("buf", PACKET), BYTES])
 
     def bytes_of(n, k):
         return bytes((i + k) % 256 for i in range(n))
@@ -1162,7 +1163,11 @@ def register_codec_heap(m, enc, dec, compact_enc, DecErr, B, S, U16, U32):
     def frames(n, k):
         return B(enc(FRAME, (0, [])) + enc(FRAME, (2, [b"t%d" % k])) + enc(FRAME, (1, [packet(n, k)])))
 
+    def batch(n, k):
+        return (k, [packet(i * 7, (k + i) % 256) for i in range(n)], bytes_of(n * 3, k))
+
     long_ = [0x01, 0x01] + [7] * 64
+    batch_enc = list(enc(BATCH, batch(3, 5)))
     CASE["derive_codec_heap"] = [
         ("encBytes", lambda n, k: B(enc(BYTES, bytes_of(n, k))), [[0, 0], [3, 250], [63, 1], [64, 2], [300, 7]]),
         ("encString", lambda n: B(enc(STR, ("s€%d" % n).encode())), [[0], [12345], [2**64 - 1]]),
@@ -1181,6 +1186,11 @@ def register_codec_heap(m, enc, dec, compact_enc, DecErr, B, S, U16, U32):
             [[1, 0, 0, 0, 0, 4, 0xc3, 0, 0, 0, 0]], [[1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0]]]),
         ("decFrame", decode_show(FRAME), [[[0]], [[3]], [[2, 12, 116, 0x35]], [[2, 8, 116, 0x35]],
                                            [list(frames(2, 7).b[1:])], [[1] + list(enc(PACKET, packet(9, 4)))]]),
+        ("encBatch", lambda n, k: B(enc(BATCH, batch(n, k))), [[0, 0], [1, 3], [4, 250], [30, 9]]),
+        ("roundtripBatch", lambda n, k, pre, post: roundtrips(BATCH, batch(n, k), pre, post),
+         [[0, 0, 0, 0], [2, 4, 5, 6], [7, 200, 255, 3]]),
+        ("decBatch", decode_show(BATCH), [[batch_enc], [batch_enc[:-1]], [batch_enc[:5]], [[1, 0xfe, 0xff, 0xff, 0xff]],
+                                           [batch_enc[:1] + [8] + batch_enc[2:]], [[7, 0, 0]]]),
     ]
 
 

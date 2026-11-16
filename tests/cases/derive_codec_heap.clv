@@ -15,6 +15,11 @@ data Name(val s: String)
 @derive(Codec<Scale>)
 enum Frame { Empty, Data(val p: Packet), Text(val s: String) }
 
+// a buffer of records with heap fields (the derive writes its loop out: the prelude's
+// `Buf<T>` impl takes scalar elements only)
+@derive(Codec<Scale>)
+data Batch(val n: U8, val items: Buf<Packet>, val raw: Buf<U8>)
+
 fun errCode(e: DecodeError): U8 = when (e) {
   DecodeError.Eof -> 1u8
   DecodeError.Invalid -> 2u8
@@ -90,3 +95,19 @@ export fun decString(b: &Bytes): String = decodeShow<Name>(b)
 export fun decBuf(b: &Bytes): String = decodeShow<Buf<U16>>(b)
 export fun decPacket(b: &Bytes): String = decodeShow<Packet>(b)
 export fun decFrame(b: &Bytes): String = decodeShow<Frame>(b)
+
+fun batch(n: U64, k: U8): Batch {
+  var items = Buf<Packet>()
+  for (i in 0u64 until n) { items.push(packet(i * 7u64, k +% i.truncU8())) }
+  Batch(k, items, bytesOf(n * 3u64, k))
+}
+
+export fun encBatch(n: U64, k: U8): Bytes {
+  var out = Bytes()
+  batch(n, k).encode(out)
+  out
+}
+
+export fun roundtripBatch(n: U64, k: U8, pre: U8, post: U8): Bool = batch(n, k).roundtrips(pre, post)
+
+export fun decBatch(b: &Bytes): String = decodeShow<Batch>(b)

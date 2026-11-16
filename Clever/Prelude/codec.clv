@@ -171,20 +171,14 @@ fun scaleCompactPut(out: &mut Buf<U8>, v: U128) {
   } else if (v < 1073741824u128) {
     out.pushLe32((v.truncU32() << 2) | 2u32)
   } else {
-    var n = 0u32
-    var t = v
-    for (i in 0u32 until 16u32) {
-      if (t != 0u128) {
-        n = n + 1u32
-        t = t >> 8
-      }
-    }
-    out.push(((n -% 4u32).truncU8() << 2) | 3u8)
-    var w = v
-    for (i in 0u32 until n) {
-      out.push(w.truncU8())
-      w = w >> 8
-    }
+    // n: the bytes that hold v (4 to 16), from its leading zero bits
+    val hi = (v >> 64).truncU64()
+    val lz = if (hi != 0u64) { clz(hi).toU64() } else { 64u64 + clz(v.truncU64()).toU64() }
+    val n = (128u64 - lz + 7u64) / 8u64
+    out.push(((n -% 4u64).truncU8() << 2) | 3u8)
+    // all 16 bytes of v, then the n - 16 zero bytes past its last dropped
+    out.pushLe128(v)
+    out.truncate(out.len - (16u64 - n))
   }
 }
 
@@ -296,9 +290,10 @@ impl<T: Codec<Scale>> Codec<Scale> for Buf<T> {
     var v = Buf<T>.withCapacity(n)
     var o = d.next
     for (i in 0u64 until n) {
-      val e = T.decode(b, o)?
-      v.push(e.value)
-      o = e.next
+      // destructured, so a heap element moves into the buffer (a field cannot be moved out)
+      val (x, next) = T.decode(b, o)?
+      v.push(x)
+      o = next
     }
     Ok(Decoded(v, o))
   }

@@ -331,7 +331,7 @@ def withShowPrelude (prog : Syntax.Program) (src : String)
 
 /-- The text of `Clever/Prelude/codec.clv`: `Codec<F>`, the format `Scale` and its impls,
 `Compact`, `Decoded` and `DecodeError` (SPEC-v3 §3.6), and the impls for heap values.
-Lake does not track `include_str`: change this comment when the prelude changes (rev 5). -/
+Lake does not track `include_str`: change this comment when the prelude changes (rev 7). -/
 def codecPrelude : String := include_str "Prelude/codec.clv"
 
 /-- `prog` with `Clever/Prelude/codec.clv` appended when it names one of its declarations (a

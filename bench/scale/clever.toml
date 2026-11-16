@@ -1,0 +1,3 @@
+# bench/scale imports the standard library (SPEC-v3 §8.1)
+[deps]
+std = { path = "../../lib/std" }

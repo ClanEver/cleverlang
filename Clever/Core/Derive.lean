@@ -174,6 +174,15 @@ private def isBoolTy : TypeExpr → Bool
 private partial def encValue (tr : String) (p : Pos) (k : Nat) (e : Expr) (t : TypeExpr) :
     Except String (List Stmt) := do
   match t with
+  | .array _ (.named _ "U8") _ =>
+    if tr == "Codec<Scale>" then
+      -- SCALE writes each byte as it is: the array appended at once
+      pure [.expr p (.methodCall p (I p "out") "append" [arg p e])]
+    else
+      let i := s!"cdc$i{k}"
+      let body ← encValue tr p (k * 10 + 1) (.index p e (I p i)) (.named p "U8")
+      pure [.forRange p i (some (.named p "U64")) (.intLit p 0 (some .u64)) (lenE p (match t with
+        | .array _ _ l => l | _ => .lit 0)) body]
   | .array _ et len =>
     let i := s!"cdc$i{k}"
     let body ← encValue tr p (k * 10 + 1) (.index p e (I p i)) et
@@ -203,6 +212,14 @@ private partial def encValue (tr : String) (p : Pos) (k : Nat) (e : Expr) (t : T
     let u := s!"cdc$u{k}"
     pure [.valDecl p u none (.field p e "utf8"),
       .expr p (.tyCall p s!"{tr}.encode" [.named p "Bytes"] [arg p (I p u), arg p (I p "out")])]
+  | .named _ "Bytes" | .app _ "Buf" [.named _ "U8"] =>
+    if tr == "Codec<Scale>" then
+      -- the Buf impl's bytes (a compact length, then the bytes), appended at once
+      pure [.expr p (.call p "scaleCompactPut"
+          [arg p (I p "out"), arg p (.methodCall p (.field p e "len") "toU128" [])]),
+        .expr p (.methodCall p (I p "out") "append" [arg p e])]
+    else
+      pure [.expr p (.call p s!"{tr}.encode" [arg p e, arg p (I p "out")])]
   | .named _ _ | .app .. =>
     pure [.expr p (.call p s!"{tr}.encode" [arg p e, arg p (I p "out")])]
   | t => errAt t.pos s!"`@derive({tr})`: a field of this type has no encoding"
@@ -218,6 +235,27 @@ private partial def decValue (tr : String) (p : Pos) (k : Nat) (t : TypeExpr) (d
      .assign p (.var p "o") none (.binary p .addWrap (I p "o") (.intLit p 1 (some .u64)))]
   let arm (n : Nat) (body : Expr) : WhenSArm := .mk p [.lit (u8Lit p n)] body
   match t with
+  | .array _ (.named _ "U8") len =>
+    if tr == "Codec<Scale>" then
+      -- the bytes as they are: `Eof` unless all are there, then copied
+      let i := s!"cdc$i{k}"
+      let n := lenE p len
+      pure [.expr p (.ifE p (.binary p .or (.binary p .gt (I p "o") (.field p (I p "b") "len"))
+            (.binary p .lt (.binary p .sub (.field p (I p "b") "len") (I p "o")) n)) (errE p "Eof") none),
+        .varDecl p dest none (.arrayRepeat p (u8Lit p 0) len),
+        .forRange p i (some (.named p "U64")) (.intLit p 0 (some .u64)) n
+          [.assign p (.index p (.var p dest) (I p i)) none
+            (.index p (I p "b") (.binary p .add (I p "o") (I p i)))],
+        .assign p (.var p "o") none (.binary p .addWrap (I p "o") n)]
+    else
+      let first := s!"cdc$f{k}"
+      let i := s!"cdc$i{k}"
+      let e := s!"cdc$e{k}"
+      let d0 ← decValue (k * 10 + 1) (.named p "U8") first
+      let d1 ← decValue (k * 10 + 2) (.named p "U8") e
+      pure (d0 ++ [.varDecl p dest none (.arrayRepeat p (I p first) len),
+        .forRange p i (some (.named p "U64")) (.intLit p 1 (some .u64)) (lenE p len)
+          (d1 ++ [.assign p (.index p (.var p dest) (I p i)) none (I p e)])])
   | .array _ et len =>
     let first := s!"cdc$f{k}"
     let i := s!"cdc$i{k}"
@@ -255,6 +293,47 @@ private partial def decValue (tr : String) (p : Pos) (k : Nat) (t : TypeExpr) (d
       .assign p (.var p "o") none (I p n),
       .valDecl p dest none
         (.elvis p (.methodCall p (I p "String") "fromUtf8" [arg p (I p u)]) (errE p "Invalid"))]
+  | .named _ "Bytes" | .app _ "Buf" _ =>
+    if tr != "Codec<Scale>" then
+      let n := s!"cdc$n{k}"
+      pure [.valTuple p [some dest, some n]
+          (.tryE p (.tyCall p s!"{tr}.decode" [t] [arg p (I p "b"), arg p (I p "o")])),
+        .assign p (.var p "o") none (I p n)]
+    else do
+      -- written out as the prelude's `impl Codec<Scale> for Buf<T>` (a compact count, `Eof`
+      -- before allocating when the count exceeds the bytes left, then each element): the
+      -- bytes of a `Bytes` copied at once, other elements decoded in a loop here, where their
+      -- type is concrete
+      let c := s!"cdc$c{k}"
+      let n := s!"cdc$n{k}"
+      let m := s!"cdc$m{k}"
+      let u64 : TypeExpr := .named p "U64"
+      let head : List Stmt :=
+        [.valTuple p [some c, some n]
+            (.tryE p (.call p "scaleCompactGet" [arg p (I p "b"), arg p (I p "o")])),
+          .assign p (.var p "o") none (I p n),
+          .expr p (.ifE p (.binary p .gt (I p "o") (.field p (I p "b") "len")) (errE p "Eof") none),
+          .expr p (.ifE p (.binary p .gt (I p c)
+              (.methodCall p (.binary p .sub (.field p (I p "b") "len") (I p "o")) "toU128" []))
+            (errE p "Eof") none),
+          .valDecl p m (some u64) (.methodCall p (I p c) "truncU64" [])]
+      let isU8 := match t with
+        | .named _ "Bytes" | .app _ "Buf" [.named _ "U8"] => true
+        | _ => false
+      if isU8 then
+        pure (head ++ [.valDecl p dest none
+            (.elvis p (.methodCall p (I p "b") "copyRange" [arg p (I p "o"), arg p (I p m)]) (errE p "Eof")),
+          .assign p (.var p "o") none (.binary p .addWrap (I p "o") (I p m))])
+      else
+        let et := match t with
+          | .app _ "Buf" [x] => x
+          | x => x
+        let i := s!"cdc$i{k}"
+        let e := s!"cdc$e{k}"
+        let d1 ← decValue (k * 10 + 1) et e
+        pure (head ++ [.varDecl p dest none (.bufCons p et none []),
+          .forRange p i (some u64) (.intLit p 0 (some .u64)) (I p m)
+            (d1 ++ [.expr p (.methodCall p (I p dest) "push" [arg p (I p e)])])])
   | .named _ _ | .app .. =>
     -- `Decoded(value, next)` destructured, so a heap value is moved out, not copied
     let n := s!"cdc$n{k}"

@@ -1,0 +1,12 @@
+[package]
+name = "scale_bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+parity-scale-codec = { version = "3.7.5", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"
