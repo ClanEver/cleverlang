@@ -377,6 +377,11 @@ structure FieldDef where
   stored as a heap cell (a reference-counted block holding the value at offset 32), so the
   field itself is one 8-byte pointer. Never set on a record field. -/
   boxed : Bool := false
+  /-- `private val` (SPEC-v3 §8.1, "Private fields"): Elab lets only code in the lines
+  `privLines` (the declaring file) name the field or build the record; `none` with `priv`:
+  a source of one file. -/
+  priv : Bool := false
+  privLines : Option (Nat × Nat) := none
   deriving Repr, BEq, Inhabited
 
 /-- One variant of an enum (SPEC-v3 §1.2): its fields in declaration order, and the

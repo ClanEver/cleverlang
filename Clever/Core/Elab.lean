@@ -1162,6 +1162,22 @@ def isCapBinding (t : Ty) : ElabM Bool := do
     else pure false
   | _ => pure false
 
+/-- `private val` fields (SPEC-v3 §8.1, "Private fields"): only code in the declaring file
+(the lines `privLines`) names field `n` of `dd`, or, with `n = none`, builds, copies or
+destructures the record. -/
+def checkPrivate (p : Pos) (dd : DataDef) (n : Option String) : ElabM Unit := do
+  let outside (f : FieldDef) : Bool := f.priv && match f.privLines with
+    | some (a, b) => !(a ≤ p.line && p.line < b)
+    | none => false
+  match n with
+  | some n =>
+    if let some f := dd.fields.find? (·.name == n) then
+      if outside f then
+        throwAt p s!"field `{n}` of `{dd.name}` is private to the file that declares `{dd.name}` (SPEC-v3 §8.1); use its functions"
+  | none =>
+    if let some f := dd.fields.find? outside then
+      throwAt p s!"cannot build, copy or destructure `{dd.name}` here: its field `{f.name}` is private to the file that declares `{dd.name}` (SPEC-v3 §8.1); use its functions"
+
 /-- A capability's fields are its model's, and nobody reads them (SPEC-v3 §4.4). -/
 def noCapFields (p : Pos) (rn : String) (f : String) : ElabM Unit := do
   if rn.startsWith "Locked$" then
@@ -2528,7 +2544,7 @@ partial def getData (p : Pos) (n : String) : ElabM DataDef := do
     let (t, labels) ← resolveTyAt .field f.ty
     if ← mentionsBusyEnum t then
       throwAt f.pos s!"not implemented yet: a record field (`{n}.{f.name}`) inside the definition of a recursive enum; hold the value in an enum variant instead"
-    fields := fields ++ [{ name := f.name, ty := t, labels }]
+    fields := fields ++ [{ name := f.name, ty := t, labels, priv := f.priv, privLines := f.privLines }]
   let dd : DataDef := { name := n, fields, tparams := d.tparams.map (·.2) }
   modify fun s => { s with datas := s.datas ++ [dd], dataBusy := s.dataBusy.erase n }
   return dd
@@ -3013,6 +3029,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
       -- a field of a generic record (SPEC-v3 §3.2): `Expr.field` names the generic; Mono
       -- renames it to the instance
       let some (i, ft) := dd.field? n | throwAt p (Diag.withHelp? s!"record `{dd.name}` has no field `{n}`" (Diag.didYouMean? n (dd.fields.map (·.name))))
+      checkPrivate p dd (some n)
       expectTy p exp ft
       noMoveOut ft
       return .field ft r' dd.name n i
@@ -3022,6 +3039,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
     noCapFields p rn n
     let dd ← getData p rn
     let some (i, ft) := dd.field? n | throwAt p (Diag.withHelp? s!"record `{rn}` has no field `{n}`" (Diag.didYouMean? n (dd.fields.map (·.name))))
+    checkPrivate p dd (some n)
     expectTy p exp ft
     noMoveOut ft
     pure (.field ft r' rn n i)
@@ -5568,11 +5586,13 @@ partial def elabPlaceExpr (e : Syntax.Expr) : ElabM (Place × Option LocalKind) 
           return (.variantField ft b' v i, k)
     if let some dd := RecordEnv.genericRecord? (← get).datas b'.ty then
       let some (idx, ft) := dd.field? f | throwAt p (Diag.withHelp? s!"record `{dd.name}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
+      checkPrivate p dd (some f)
       return (.field ft b' dd.name f idx, k)
     let .record rn := b'.ty | throwAt p s!"cannot read field `{f}` of a value of type {b'.ty}"
     noCapFields p rn f
     let dd ← getData p rn
     let some (idx, ft) := dd.field? f | throwAt p (Diag.withHelp? s!"record `{rn}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
+    checkPrivate p dd (some f)
     pure (.field ft b' rn f idx, k)
   | e => throwAt e.pos "internal error: not a place"
 
@@ -5583,6 +5603,7 @@ partial def elabRecordCons (p : Pos) (rn : String) (args : List Syntax.Arg) (exp
   if ((← capModelOf? rn).isSome && (← get).f.capMember != some rn && !minted) || (← holdsCap? rn).isSome then
     throwAt p s!"cannot construct capability `{rn}`: a capability enters a program only as a parameter of `main` or of an `export` (SPEC-v3 §4.4)"
   let dd ← getData p rn
+  checkPrivate p dd none
   unless dd.tparams.isEmpty do return ← elabGenericCons p dd none args exp tyArgs
   let t := Ty.record rn
   expectTy p exp t
@@ -5754,6 +5775,7 @@ partial def elabCopy (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (ex
       pure (rn, ← getData p rn)
   if (← capModelOf? rn).isSome || (← holdsCap? rn).isSome then
     throwAt p s!"cannot copy capability `{rn}`: a capability is affine (SPEC-v3 §4.4)"
+  checkPrivate p dd none
   let heapRec ← heapRecE r.ty
   expectTy p exp r.ty
   let mut idxs : List Nat := []
@@ -6303,6 +6325,35 @@ partial def bufCompareSyntax (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.
   let la : Syntax.Expr := .field p a' "len"
   let lb : Syntax.Expr := .field p b' "len"
   let elt (x : Syntax.Expr) : Syntax.Expr := .index p x (I "cmp$i")
+  -- byte sequences (`Buf<U8>`, `Bytes`, `String` bytes, byte views and arrays) compare 8
+  -- bytes at a time (2026-11-17, SPEC-v3 §2.2): `{ var r = a.len == b.len; if (r && a.len >= 8)
+  -- { for (w in 0 until a.len / 8) { if (a.loadLe64(8w) != b.loadLe64(8w)) { r = false;
+  -- break } }; r = r && a.loadLe64(a.len - 8) == b.loadLe64(a.len - 8) } else if (r) { (the
+  -- byte loop) }; r }`: the last word overlaps the one before it when the length is not a
+  -- multiple of 8, so no byte loop runs for 8 bytes or more. The same Boolean as the byte loop.
+  let isBytes (x : Syntax.Expr) : ElabM Bool := do
+    match ← peekTy? x with
+    | some (.buf .u8) | some (.slice .u8) | some (.array .u8 _) | some .str => pure true
+    | _ => pure false
+  if (op == some .eq || op == some .ne) && (← isBytes a) && (← isBytes b) then
+    let ld (x : Syntax.Expr) (o : Syntax.Expr) : Syntax.Expr := .methodCall p x "loadLe64" [.mk p none o]
+    let w8 : Syntax.Expr := .binary p .mul (I "cmp$w") (N 8)
+    let tail : Syntax.Expr := .binary p .sub la (N 8)
+    let r : Syntax.Expr := .block p (pre ++ [
+      .varDecl p "cmp$r" none (.binary p .eq la lb),
+      .expr p (.ifE p (.binary p .and (I "cmp$r") (.binary p .ge la (N 8))) (.block p [
+        .forRange p "cmp$w" (some (.named p "U64")) (N 0) (.binary p .div la (N 8)) [
+          .expr p (.ifE p (.binary p .ne (ld a' w8) (ld b' w8))
+            (.block p [.assign p (.var p "cmp$r") none (.boolLit p false), .brk p]) none)],
+        .assign p (.var p "cmp$r") none
+          (.binary p .and (I "cmp$r") (.binary p .eq (ld a' tail) (ld b' tail)))])
+        (some (.ifE p (I "cmp$r") (.block p [
+          .forRange p "cmp$i" (some (.named p "U64")) (N 0) la [
+            .expr p (.ifE p (.binary p .ne (elt a') (elt b'))
+              (.block p [.assign p (.var p "cmp$r") none (.boolLit p false), .brk p]) none)]])
+          none))),
+      .expr p (I "cmp$r")])
+    return if op == some .ne then .unary p .not r else r
   if op == some .eq || op == some .ne then
     -- `{ var r = a.len == b.len; if (r) { for (i ..) { if (a[i] != b[i]) { r = false; break } } }; r }`
     let r : Syntax.Expr := .block p (pre ++ [
@@ -7963,6 +8014,7 @@ partial def elabLValue : Syntax.LValue → ElabM Place
     let .record rn := b'.ty | throwAt p s!"cannot assign to field `{f}` of a value of type {b'.ty}"
     let dd ← getData p rn
     let some (idx, ft) := dd.field? f | throwAt p (Diag.withHelp? s!"record `{rn}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
+    checkPrivate p dd (some f)
     pure (.field ft b' rn f idx)
 
 /-- The record field `rb.f` as the base of an element write `rb.f[i] = v`: a `Buf` field of
@@ -7981,6 +8033,7 @@ partial def elabBufFieldLValue (p : Pos) (rb : Syntax.LValue) (f : String) : Ela
     | throwAt p s!"cannot assign to field `{f}` of a value of type {b'.ty}"
   let some (idx, ft) := dd.field? f
     | throwAt p (Diag.withHelp? s!"record `{dd.name}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
+  checkPrivate p dd (some f)
   match ft with
   | .buf _ | .record _ | .adt .. => pure (.field ft b' dd.name f idx)
   | _ => throwAt p s!"cannot assign to field `{f}`: record fields are immutable; build a new record with `.copy({f} = ...)`"
@@ -8042,6 +8095,7 @@ partial def elabValTuple (p : Pos) (pats : List (Option String)) (init : Syntax.
     if let some (rn, dd) := recDef? then
       if (← capModelOf? rn).isSome then
         throwAt p s!"cannot destructure capability `{rn}`"
+      checkPrivate p dd none
       if dd.fields.length != pats.length then
         throwAt p s!"the pattern has {pats.length} names but `{rn}` has {dd.fields.length} fields"
       let tmp ← freshTemp

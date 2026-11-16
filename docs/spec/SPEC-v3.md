@@ -1018,6 +1018,16 @@ size stays in its 16-byte class, else move it; larger native blocks use `realloc
 the JS runtime keep a block in place while it fits its power of two; `--heap=host` (no
 realloc import) allocates, copies and frees.
 
+**Byte equality** (2026-11-17). `a == b` and `a != b` on byte sequences (`Buf<U8>`, `Bytes`,
+`String`, byte views and byte arrays) compare 8 bytes at a time with `loadLe64`, the last
+word overlapping the one before it when the length is not a multiple of 8 (no byte loop
+for 8 bytes or more); shorter sequences keep the byte loop; other element types keep the
+element loop. It is a surface desugaring, so every pipeline (interpreter, Lean model,
+kernel, compiled code) runs the same loop; that its Boolean equals the byte loop's (two
+sequences of one length are equal iff their words and the overlapping last word are) is
+**tested, not proven**: `tests/cases/bytes_eq_words` (170 calls, lengths 0..100 around the word size, a difference
+in every position class, expected values from `tests/models/expects/bytes.py`).
+
 Buf growth after this change (`bench/vec/run.sh`'s `u64Push` (8-byte words), `recPush`
 (24-byte records), `bytePush`, `capPush` (`withCapacity(n)` then `n` pushes), `strPush`; host
 Apple M5 Max, 1 thread, `clever c` + clang -O3 against Rust 1.98.1 `Vec` (`cargo --release`),
@@ -3951,6 +3961,17 @@ Owner: `packages`.
   `import a.b.*` (a name visible from two wildcard imports is an error where used).
 - Visibility: declarations are public by default (Kotlin); `private` restricts to the
   file, `internal` to the package.
+- **Private fields** (2026-11-17, stream `std-alloc-hashmap`): `data R(private val f: T, ..)`.
+  Only code written in the file that declares `R` names `f` (reads it, borrows it, writes
+  `r.f[i]`, `r.f.push(..)`), and only that code builds, copies (`copy`) or destructures an
+  `R` with a private field, so every `R` value comes from that file's functions and an
+  invariant those functions keep holds for every value (no other file can break it).
+  Resolution records the declaring file's lines on the field (`FieldDecl.privLines`); Elab
+  checks each field access, construction, `copy` and destructuring against the position of
+  the code (`Elab.checkPrivate`); the error names the field and the record. A source of one
+  file has no other file, so the modifier changes nothing there. Generic records, derived
+  code (written at the declaration) and every target are unaffected: the check is in the
+  front end only. `tests/cases/err_hashmap_private`, `err_private_field_build`.
 - **Opacity** (DESIGN §10): across packages, a function's body is opaque to **proofs**:
   laws in another package see its signature, contracts and laws, not its definition, unless
   the function is declared `transparent fun`. `@[irreducible]` would not enforce this

@@ -553,7 +553,12 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
     | .typeAlias p n t => return .typeAlias p (gn n) (← env.ty t)
     | .const c => return .const { c with name := gn c.name, ty := ← env.ty c.ty, value := ← env.expr c.value }
     | .data dd => do
-      let fields ← dd.fields.mapM fun fd => return { fd with ty := ← env.ty fd.ty }
+      -- a private field is visible in the lines of this file only (SPEC-v3 §8.1)
+      let lines := (f.seg.text.splitOn "\n").length
+      let fields ← dd.fields.mapM fun fd => do
+        let ty ← env.ty fd.ty
+        let privLines := if fd.priv then some (f.seg.start, f.seg.start + lines) else none
+        return { fd with ty, privLines }
       let capModel ← dd.capModel.mapM fun (p, m) => return (p, ← env.name p m)
       let capMembers ← dd.capMembers.mapM fun m => env.func m m.name keepProofs
       -- the members of an actor or locked class (SPEC-v3 §10.2, §10.12) read the state by

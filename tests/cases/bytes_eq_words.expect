@@ -1,0 +1,340 @@
+>>> eqB 0 0
+true
+>>> eqB 0 3
+true
+>>> eqB 1 0
+false
+>>> eqB 1 4
+true
+>>> eqB 7 0
+false
+>>> eqB 7 3
+false
+>>> eqB 7 6
+false
+>>> eqB 7 10
+true
+>>> eqB 8 0
+false
+>>> eqB 8 4
+false
+>>> eqB 8 7
+false
+>>> eqB 8 11
+true
+>>> eqB 9 0
+false
+>>> eqB 9 4
+false
+>>> eqB 9 8
+false
+>>> eqB 9 12
+true
+>>> eqB 13 0
+false
+>>> eqB 13 4
+false
+>>> eqB 13 6
+false
+>>> eqB 13 12
+false
+>>> eqB 13 16
+true
+>>> eqB 15 0
+false
+>>> eqB 15 6
+false
+>>> eqB 15 7
+false
+>>> eqB 15 14
+false
+>>> eqB 15 18
+true
+>>> eqB 16 0
+false
+>>> eqB 16 7
+false
+>>> eqB 16 8
+false
+>>> eqB 16 15
+false
+>>> eqB 16 19
+true
+>>> eqB 17 0
+false
+>>> eqB 17 8
+false
+>>> eqB 17 16
+false
+>>> eqB 17 20
+true
+>>> eqB 100 0
+false
+>>> eqB 100 50
+false
+>>> eqB 100 91
+false
+>>> eqB 100 99
+false
+>>> eqB 100 103
+true
+>>> neB 0 0
+false
+>>> neB 0 3
+false
+>>> neB 1 0
+true
+>>> neB 1 4
+false
+>>> neB 7 0
+true
+>>> neB 7 3
+true
+>>> neB 7 6
+true
+>>> neB 7 10
+false
+>>> neB 8 0
+true
+>>> neB 8 4
+true
+>>> neB 8 7
+true
+>>> neB 8 11
+false
+>>> neB 9 0
+true
+>>> neB 9 4
+true
+>>> neB 9 8
+true
+>>> neB 9 12
+false
+>>> neB 13 0
+true
+>>> neB 13 4
+true
+>>> neB 13 6
+true
+>>> neB 13 12
+true
+>>> neB 13 16
+false
+>>> neB 15 0
+true
+>>> neB 15 6
+true
+>>> neB 15 7
+true
+>>> neB 15 14
+true
+>>> neB 15 18
+false
+>>> neB 16 0
+true
+>>> neB 16 7
+true
+>>> neB 16 8
+true
+>>> neB 16 15
+true
+>>> neB 16 19
+false
+>>> neB 17 0
+true
+>>> neB 17 8
+true
+>>> neB 17 16
+true
+>>> neB 17 20
+false
+>>> neB 100 0
+true
+>>> neB 100 50
+true
+>>> neB 100 91
+true
+>>> neB 100 99
+true
+>>> neB 100 103
+false
+>>> eqS 0 0
+true
+>>> eqS 0 3
+true
+>>> eqS 1 0
+false
+>>> eqS 1 4
+true
+>>> eqS 7 0
+false
+>>> eqS 7 3
+false
+>>> eqS 7 6
+false
+>>> eqS 7 10
+true
+>>> eqS 8 0
+false
+>>> eqS 8 4
+false
+>>> eqS 8 7
+false
+>>> eqS 8 11
+true
+>>> eqS 9 0
+false
+>>> eqS 9 4
+false
+>>> eqS 9 8
+false
+>>> eqS 9 12
+true
+>>> eqS 13 0
+false
+>>> eqS 13 4
+false
+>>> eqS 13 6
+false
+>>> eqS 13 12
+false
+>>> eqS 13 16
+true
+>>> eqS 15 0
+false
+>>> eqS 15 6
+false
+>>> eqS 15 7
+false
+>>> eqS 15 14
+false
+>>> eqS 15 18
+true
+>>> eqS 16 0
+false
+>>> eqS 16 7
+false
+>>> eqS 16 8
+false
+>>> eqS 16 15
+false
+>>> eqS 16 19
+true
+>>> eqS 17 0
+false
+>>> eqS 17 8
+false
+>>> eqS 17 16
+false
+>>> eqS 17 20
+true
+>>> eqS 100 0
+false
+>>> eqS 100 50
+false
+>>> eqS 100 91
+false
+>>> eqS 100 99
+false
+>>> eqS 100 103
+true
+>>> eqView 0 0
+true
+>>> eqView 0 3
+true
+>>> eqView 1 0
+false
+>>> eqView 1 4
+true
+>>> eqView 7 0
+false
+>>> eqView 7 3
+false
+>>> eqView 7 6
+false
+>>> eqView 7 10
+true
+>>> eqView 8 0
+false
+>>> eqView 8 4
+false
+>>> eqView 8 7
+false
+>>> eqView 8 11
+true
+>>> eqView 9 0
+false
+>>> eqView 9 4
+false
+>>> eqView 9 8
+false
+>>> eqView 9 12
+true
+>>> eqView 13 0
+false
+>>> eqView 13 4
+false
+>>> eqView 13 6
+false
+>>> eqView 13 12
+false
+>>> eqView 13 16
+true
+>>> eqView 15 0
+false
+>>> eqView 15 6
+false
+>>> eqView 15 7
+false
+>>> eqView 15 14
+false
+>>> eqView 15 18
+true
+>>> eqView 16 0
+false
+>>> eqView 16 7
+false
+>>> eqView 16 8
+false
+>>> eqView 16 15
+false
+>>> eqView 16 19
+true
+>>> eqView 17 0
+false
+>>> eqView 17 8
+false
+>>> eqView 17 16
+false
+>>> eqView 17 20
+true
+>>> eqView 100 0
+false
+>>> eqView 100 50
+false
+>>> eqView 100 91
+false
+>>> eqView 100 99
+false
+>>> eqView 100 103
+true
+>>> eqLen 0 0
+true
+>>> eqLen 8 9
+false
+>>> eqLen 9 8
+false
+>>> eqLen 16 16
+true
+>>> eqLen 7 15
+false
+>>> eqArr 0
+false
+>>> eqArr 3
+false
+>>> eqArr 8
+false
+>>> eqArr 11
+false
+>>> eqArr 20
+true

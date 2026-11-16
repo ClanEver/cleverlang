@@ -325,6 +325,12 @@ structure FieldDecl where
   mutable : Bool := false
   /-- `val f: T = e` (SPEC-v3 §1.2): the default value (constants and earlier fields). -/
   default : Option Expr := none
+  /-- `private val f: T` (SPEC-v3 §8.1, "Private fields"): only code of the declaring file
+  reads, writes or constructs it. -/
+  priv : Bool := false
+  /-- For a private field: the lines `[start, stop)` of the combined source that hold the
+  declaring file, set by `Pkg.Resolve`; `none` in a source of one file (no other file). -/
+  privLines : Option (Nat × Nat) := none
   deriving Repr, BEq, Inhabited
 
 /-- Function body forms. -/

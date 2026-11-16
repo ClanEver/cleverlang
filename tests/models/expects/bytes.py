@@ -23,6 +23,18 @@ def register(m):
     Trap = m.Trap
     CASE = m.CASE
 
+    # `==` on byte sequences: equal iff same length and every byte equal; the flipped byte
+    # (position `flip`) exists only when flip < n
+    eq_args = [[n, f] for n in (0, 1, 7, 8, 9, 13, 15, 16, 17, 100) for f in sorted({0, max(n - 9, 0), n // 2, max(n - 1, 0), n + 3})]
+    CASE["bytes_eq_words"] = [
+        ("eqB", lambda n, f: f >= n, eq_args),
+        ("neB", lambda n, f: f < n, eq_args),
+        ("eqS", lambda n, f: f >= n, eq_args),
+        ("eqView", lambda n, f: f >= n, eq_args),
+        ("eqLen", lambda n, k: n == k, [[0, 0], [8, 9], [9, 8], [16, 16], [7, 15]]),
+        ("eqArr", lambda x: x >= 12, [[0], [3], [8], [11], [20]]),
+    ]
+
     class Heap:
         def __init__(self, limit=64 << 20):
             self.limit, self.used = limit, 0

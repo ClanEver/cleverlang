@@ -1270,6 +1270,10 @@ def parseConst : P ConstDecl := do
   return { pos := t.pos, name, ty, value }
 
 def parseField : P FieldDecl := do
+  -- `private val f: T` (SPEC-v3 §8.1, "Private fields")
+  let priv ← match (← peek).tok with
+    | .ident "private" => do bump_; pure true
+    | _ => pure false
   let t ← peek
   let mutable ← match t.tok with
     | .kw .val => pure false
@@ -1282,7 +1286,7 @@ def parseField : P FieldDecl := do
   let ty ← parseType
   -- `val f: T = e` (SPEC-v3 §1.2)
   let default ← if (← peekTok) == .assign then do bump_; some <$> parseExpr else pure none
-  return { pos := t.pos, name, ty, mutable, default }
+  return { pos := t.pos, name, ty, mutable, default, priv }
 
 /-- `<A, B>` after the name of a `data` or `enum` (SPEC-v3 §3.2), if present. -/
 def parseTypeParams : P (List (Pos × String)) := do

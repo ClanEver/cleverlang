@@ -1,0 +1,27 @@
+// `==` and `!=` on byte sequences (`Bytes`, `String`, byte views, byte arrays) compare 8 bytes
+// at a time, the last word overlapping (SPEC-v3 §2.2, 2026-11-17): every length around the
+// word size, a difference in each position (first, middle, last, in the overlap), different
+// lengths. Expected values: tests/models/expects/bytes.py (`bytes_eq_words`).
+
+fun mk(n: U64, flip: U64): Bytes {
+  var b = Bytes()
+  for (i in 0u64 until n) { b.push((i *% 37u64).truncU8() ^ (if (i == flip) { 1u8 } else { 0u8 })) }
+  b
+}
+export fun eqB(n: U64, flip: U64): Bool = mk(n, n + 5u64) == mk(n, flip)
+export fun neB(n: U64, flip: U64): Bool = mk(n, n + 5u64) != mk(n, flip)
+fun str(n: U64, flip: U64): String {
+  var s = ""
+  for (i in 0u64 until n) { s = if (i == flip) { "${s}y" } else { "${s}x" } }
+  s
+}
+export fun eqS(n: U64, flip: U64): Bool = str(n, n + 5u64) == str(n, flip)
+export fun eqLen(n: U64, m: U64): Bool = mk(n, 999u64) == mk(m, 999u64)
+fun view(a: &Bytes, b: &Bytes): Bool = a == b
+export fun eqView(n: U64, flip: U64): Bool = view(mk(n, 999u64), mk(n, flip))
+export fun eqArr(x: U64): Bool {
+  val a: Array<U8, 12> = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8]
+  var b: Array<U8, 12> = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8]
+  if (x < 12u64) { b[x] = 0u8 }
+  a == b
+}
