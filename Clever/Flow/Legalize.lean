@@ -266,6 +266,10 @@ where
       unless (← dstTy d) == .ptr do vfail "halloc: dst not ptr"
       unless al ≥ 1 && al ≤ 16 do vfail "halloc: alignment must be 1..16"
     | .hfree p => expectTy p .ptr "hfree operand"
+    | .hrealloc d p n =>
+      if let some p := p then expectTy p .ptr "hrealloc operand"
+      expectTy n (.bv e.countW) "hrealloc size"
+      unless (← dstTy d) == .ptr do vfail "hrealloc: dst not ptr"
     | .trap .. => pure ()
     | .block l body => vInsts (l :: labels) body
     | .loop l body => vInsts (l :: labels) body
@@ -993,6 +997,22 @@ partial def legInst (i : Inst) : LM Unit := do
   | .hfree p =>
     let .ptr x ← rd p | lfail "hfree: operand is not a pointer"
     emitL (.hfree x)
+  | .hrealloc dst p n =>
+    let .ptr d ← repOf dst | lfail "hrealloc: dst"
+    let p' ← match p with
+      | some p => do
+        let .ptr x ← rd p | lfail "hrealloc: operand is not a pointer"
+        pure (some x)
+      | none => pure none
+    match ← rd n with
+    | .two lo hi =>
+      -- as `halloc`: a size of 2^32 or more traps `out of memory` exactly as before
+      let big ← bn .ne c.limb hi (imm c.limb 0)
+      let sz ← selL (.bv c.limb) big (imm c.limb c.limb.mask) lo
+      emitL (.hrealloc d p' sz)
+    | _ =>
+      let (n', _) ← rdOne n
+      emitL (.hrealloc d p' n')
   | .trap r k => emitL (.trap r k)
   | .block l body =>
     let (_, b) ← collectL (body.forM legInst)

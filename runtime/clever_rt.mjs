@@ -17,7 +17,11 @@
 // Heap accounting (SPEC-v3 §2.4, §2.5): a block of `s` bytes costs `alignUp(s, 16) + 16`
 // against the heap limit; an allocation above the limit is the trap `out of memory`.
 // Size-class free lists (powers of two from 32 bytes, a 16-byte prefix holding the class and
-// the size), zero-filled blocks, as on wasm32.
+// the size), as on wasm32: `halloc`'s blocks are zero-filled; `hrealloc(p, size)`
+// (`Inst.hrealloc`) keeps a block in place while it fits its power of two, else moves it
+// (`copyWithin`), and leaves the new bytes unspecified (never cleared). With the environment
+// variable CLEVER_HEAP_POISON=1 (Node) those bytes are 0xA5, as a `-DCLEVER_HEAP_POISON` C
+// build makes them, for the poison differential tests.
 
 /** A Clever trap: `reason` is the interpreter's text (e.g. "overflow"). */
 export class CleverTrap extends Error {
@@ -388,6 +392,8 @@ function clvInstanceTemplate(L) {
   let heapUsed = 0, heapTop = 0, heapEnd = 0;
   const heapFree = new Array(33).fill(0);
   const heapCost = (s) => Math.ceil(s / 16) * 16 + 16;
+  const poison = typeof process !== "undefined" && !!process.env &&
+    process.env.CLEVER_HEAP_POISON === "1";
 
   function halloc(size, align) {
     if (size > L.heapLimit || heapUsed + heapCost(size) > L.heapLimit) {
@@ -402,6 +408,28 @@ function clvInstanceTemplate(L) {
     blockFree(p);
   }
 
+  /** `Inst.hrealloc`: `p = 0` is a fresh block; the limit is checked with `p` counted. */
+  function hrealloc(p, size) {
+    if (size > L.heapLimit || heapUsed + heapCost(size) > L.heapLimit) {
+      throw new CleverTrap("out of memory");
+    }
+    if (p === 0) {
+      heapUsed += heapCost(size);
+      return blockAlloc(size, false);
+    }
+    const old = dv.getFloat64(p - 8, true);
+    heapUsed += heapCost(size) - heapCost(old);
+    if (size + 16 <= 2 ** dv.getUint32(p - 16, true)) {
+      dv.setFloat64(p - 8, size, true);
+      if (poison && size > old) u8.fill(0xa5, p + old, p + size);
+      return p;
+    }
+    const n = blockAlloc(size, false);
+    u8.copyWithin(n, p, p + Math.min(old, size));
+    blockFree(p);
+    return n;
+  }
+
   /** A host buffer holding `bytes` (the typed API's `&Bytes`): a block of the same
    * allocator, not counted against the program's heap limit. */
   function hostBytes(bytes) {
@@ -410,8 +438,9 @@ function clvInstanceTemplate(L) {
     return p;
   }
 
-  /** A zero-filled block of `size` bytes: size-class free lists, as on wasm32. */
-  function blockAlloc(size) {
+  /** A block of `size` bytes, zero-filled unless `zero` is false: size-class free lists,
+   * as on wasm32. */
+  function blockAlloc(size, zero = true) {
     const total = size + 16;
     let k = 5;
     while (2 ** k < total) k++;
@@ -419,7 +448,8 @@ function clvInstanceTemplate(L) {
     let blk = heapFree[k];
     if (blk !== 0) {
       heapFree[k] = dv.getUint32(blk + 16, true);
-      u8.fill(0, blk, blk + 2 ** k);
+      if (zero) u8.fill(0, blk, blk + 2 ** k);
+      else if (poison) u8.fill(0xa5, blk + 16, blk + 2 ** k);
     } else {
       if (heapTop === 0) heapTop = heapEnd = buf.byteLength;
       const need = 2 ** k;
@@ -430,6 +460,7 @@ function clvInstanceTemplate(L) {
       }
       blk = heapTop;
       heapTop += need;
+      if (!zero && poison) u8.fill(0xa5, blk + 16, blk + need);
     }
     dv.setUint32(blk, k, true);
     dv.setFloat64(blk + 8, size, true);
@@ -448,7 +479,7 @@ function clvInstanceTemplate(L) {
     grow(pages) { const old = buf.byteLength / 65536; grow(buf.byteLength + pages * 65536); return old; },
   };
   // END INSTANCE
-  return { memory, alloca, halloc, hfree, hostBytes, blockFree, SP };
+  return { memory, alloca, halloc, hfree, hrealloc, hostBytes, blockFree, SP };
 }
 
 export {

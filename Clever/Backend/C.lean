@@ -669,6 +669,13 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     if fc.trapRet then emit s!"{ind}if (CLV_TRAPPED) {zeroReturn fc.results}"
   | .hfree p => do
     emit s!"{ind}clv_hfree({← plain fc p});"
+  | .hrealloc dst p size => do
+    let d ← expectDst fc dst .ptr "hrealloc"
+    let q ← match p with
+      | some p => plain fc p
+      | none => pure "(uint8_t *)0"
+    emit s!"{ind}{d} = clv_hrealloc({q}, (uint64_t){← plain fc size});"
+    if fc.trapRet then emit s!"{ind}if (CLV_TRAPPED) {zeroReturn fc.results}"
   | .call kind dsts callee args => do
     let (cname, ps, rs) ← match kind with
       | .direct => match mc.funcs.get? callee with
@@ -802,6 +809,7 @@ partial def usesDefs : List Inst → List LocalId × List LocalId
       | .fillBytes d b n => (addrLocals d ++ opLocals b ++ opLocals n, [])
       | .halloc d n _ => (opLocals n, [d])
       | .hfree p => (opLocals p, [])
+      | .hrealloc d p n => ((p.map opLocals).getD [] ++ opLocals n, [d])
       | .call _ ds _ as_ => (as_.flatMap opLocals, ds)
       | .block _ b | .loop _ b => usesDefs b
       | .ite c t e => let (r1, w1) := usesDefs t; let (r2, w2) := usesDefs e
@@ -1267,7 +1275,7 @@ with a `trap` or a `halloc`, and their callers (direct calls and `par`). -/
 def trapClosure (m : Flow.Module) : Std.HashMap String Unit := Id.run do
   let calls := m.funcs.map fun f =>
     let is := flatInsts f.body
-    (f.name, is.any (fun | .trap .. | .halloc .. => true | _ => false),
+    (f.name, is.any (fun | .trap .. | .halloc .. | .hrealloc .. => true | _ => false),
       is.filterMap fun | .call .direct _ c _ => some c | .par c _ _ => some c | _ => none)
   let mut set : Std.HashMap String Unit :=
     calls.foldl (fun h (n, t, _) => if t then h.insert n () else h) {}
@@ -1511,7 +1519,7 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
         bodies := bodies ++ lines
         exportSigs := exportSigs ++ [sig ++ ";"]
     let heapReset := (flatInsts (m.funcs.flatMap (·.body))).any fun
-      | .halloc .. | .hfree .. => true | _ => false
+      | .halloc .. | .hfree .. | .hrealloc .. => true | _ => false
     let attr (e : String) := if wasm then s!"__attribute__((export_name(\"{e}\"))) " else ""
     bodies := bodies ++ [
       "/* --trap=return (SPEC-v3 §2.4): the status of the trapped call, 0 when none */",
@@ -1538,7 +1546,7 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
     (let p := Prim.cPrelude wasm prims; if p.isEmpty then [] else p ++ [""]) ++
     (if allInsts.any (· matches .assume ..) then assumePrelude ++ [""] else []) ++
     (if host.trapReturn then trapPrelude wasm else []) ++
-    (if allInsts.any (fun | .halloc .. | .hfree .. => true | _ => false) then
+    (if allInsts.any (fun | .halloc .. | .hfree .. | .hrealloc .. => true | _ => false) then
       if host.trapReturn || host.heapHost then heapHostPrelude m host
       else (if tasksPar then ["#define CLV_HEAP_TASKS 1"] else []) ++ heapPrelude m
      else []) ++

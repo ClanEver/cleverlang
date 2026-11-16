@@ -942,6 +942,7 @@ Flow gains (foundation F4), with these interpreter semantics:
 | pointers in memory | `store w64 a v` with `v : ptr` and `load dst w64 a` with `dst : ptr` are allowed anywhere (they were only allowed in `par` context blocks): an address occupies an 8-byte slot on every target (wasm stores the 32-bit address in the low half, zero high half), so layouts are target-independent |
 | `Inst.halloc dst size align` | `size : bv 64`. If `heapUsed + cost(size) > limits.heap`, trap `out of memory`. Else `heapUsed += cost(size)` and `dst : ptr` := a fresh zero-filled block of `size` bytes aligned to `align` (≤ 16). `cost(s) = alignUp(s, 16) + 16`. Inside an arena (below), the block belongs to the innermost arena |
 | `Inst.hfree p` | `p` must be the start of a live non-arena block (else interpreter **error**: compiler bug). `heapUsed -= cost(size)`; the block becomes inaccessible (later access is an error). On an arena block: no effect |
+| `Inst.hrealloc dst p? size` | (2026-11-17) Resize: `dst : ptr` := a block of `size : bv 64` bytes whose first `min(size, size(p))` bytes are those of the live block `p` and whose other bytes are **unspecified** (below), and `p` is released. With no `p`: a fresh block whose bytes are all unspecified. Traps `out of memory` iff `heapUsed + cost(size) > limits.heap` checked while `p` is still counted, exactly where `halloc(size)` followed by `hfree p` traps; else `heapUsed += cost(size) - cost(size(p))`. Backends may resize in place (`realloc`). The interpreter makes the unspecified bytes zero |
 | `Inst.arenaEnter dst` | push a new arena; `dst : bv 64` := its id |
 | `Inst.arenaExit a` | `a` must be the innermost arena (else error). Every block of the arena must have reference count 0 (else **error**: escape bug). `heapUsed -= Σ cost` of its blocks; pop |
 | `Func.stackCost c` (`c > 0`) | at entry: if `stackUsed + c > limits.stack`, trap `stack overflow`; else `stackUsed += c`; at return `stackUsed -= c` |
@@ -984,7 +985,10 @@ nothing beyond the four instructions. Exact rules:
   `rc = 1` and `need ≤ cap`, or when `len = 0` and `need = 0`; otherwise it allocates
   `newCap = cap` when `need ≤ cap` (**a copy made for uniqueness keeps the capacity**) or
   the growth capacity above, copies the `len` elements, then drops `h` (so the old and the
-  new block are both counted at the allocation). A write (element store, view, `fill`,
+  new block are both counted at the allocation). Growth of a unique block (`rc = 1`,
+  `need > cap`) is instead `hrealloc(h, 32 + newCap · size(T))` (2026-11-17): the same
+  capacity, the same trap point and the same `heapUsed` afterwards as the copy, and the
+  block stays where it is when the allocator has room after it. A write (element store, view, `fill`,
   `copyFrom`, …) is `reserve(h, len)` first; `push` is `reserve(h, len + 1)`, `pushLe32`
   `reserve(h, len + 4)`, `append(s)` `reserve(h, len + s.len)`; `truncate(n)` with `n ≥ len`
   and `resize(n, _)` with `n = len` do nothing at all.
@@ -994,6 +998,52 @@ nothing beyond the four instructions. Exact rules:
   flag of §2.3, and a value moved on some paths is dropped exactly when it was not moved. A
   `&Buf<T>` / `&mut Buf<T>` parameter is the address of the caller's slot, so growth
   through it replaces the caller's handle.
+
+**Uninitialized capacity** (2026-11-17, stream `std-alloc-hashmap`). Only the elements
+`0 .. len` of a `Buf` block are ever read: every reader (an index, a view, `==`, `compareTo`,
+hashing, `toBuf`, the drop and share of heap elements, a host's `clv_bytes_data`) is bounded
+by `len`, and every operation that raises `len` (`push`, `pushLe*`, `append`, `resize`, the
+copy in `reserve`) writes the new elements first. So `alloc(cap, len)` zero-fills (`halloc`,
+`calloc`) only when `len > 0` (`zeros(n)`, `toBuf()`, `clv_bytes_new`); a block whose elements
+are all spare capacity (`withCapacity(n)`, a copy made by `reserve` or a task move, whose
+caller writes the `len` elements, and growth) comes from `hrealloc` (`malloc`/`realloc`, never
+cleared). Unsafe `resizeUninit` (§2.2) and the private entry slots of `HashMap` (§17.11) rely
+on the same rule: no slot is read before it is written. This is **tested, not proven**: a
+`-DCLEVER_HEAP_POISON` build (C and wasm; `CLEVER_HEAP_POISON=1` for the JS runtime) fills
+every unspecified byte with `0xA5`, and `tests/run.sh` runs every heap, std, unsafe and
+HashMap program on c, wasm and js under it against the interpreter (whose unspecified bytes
+are zero), so a reader of unwritten memory prints something else (section "heap poison";
+`tools/difftest.py --poison`). Allocators: native slabs keep a block in place while the new
+size stays in its 16-byte class, else move it; larger native blocks use `realloc`; wasm32 and
+the JS runtime keep a block in place while it fits its power of two; `--heap=host` (no
+realloc import) allocates, copies and frees.
+
+Buf growth after this change (`bench/vec/run.sh`'s `u64Push` (8-byte words), `recPush`
+(24-byte records), `bytePush`, `capPush` (`withCapacity(n)` then `n` pushes), `strPush`; host
+Apple M5 Max, 1 thread, `clever c` + clang -O3 against Rust 1.98.1 `Vec` (`cargo --release`),
+2026-11-17, bench lock held, load 33–48 (other streams building; above 10 throughout, so
+measured anyway). Each cell: the best of 15 fresh processes of one run each (growth happens
+once per process, as in a program), alternating before (main, `alloc`-copy-`drop`), after and
+Rust:
+
+| op | n | before / Rust | after / Rust | after / before |
+|---|---|---|---|---|
+| u64Push | 10^5 | 2.06 | 1.42 | 0.69 |
+| u64Push | 10^6 | 1.42 | 1.01 | 0.71 |
+| u64Push | 10^7 | 2.19 | 1.03 | 0.47 |
+| recPush | 10^6 | 2.46 | 1.54 | 0.62 |
+| recPush | 10^7 | 3.11 | 1.50 | 0.48 |
+| bytePush | 10^6 | 1.73 | 1.45 | 0.83 |
+| bytePush | 10^7 | 1.34 | 1.11 | 0.83 |
+| capPush | 10^6 / 10^7 | 0.71 / 0.83 | 0.70 / 0.84 | 0.98 / 1.00 |
+| strPush | 10^6 / 10^7 | 0.63 / 0.68 | 0.62 / 0.65 | 0.99 / 0.96 |
+
+Within one process (best of 7 repetitions, `run.sh`) the large rows tie or lose: at 10^6
+`u64Push` takes 13% more cycles (`/usr/bin/time -l`), because macOS's `realloc` maps fresh
+pages where the copying version reused the pages the previous repetition freed (3,878
+page reclaims against 1,350 over 7 runs); at 10^7 it takes 3–7% fewer. The rows at 10^4 are
+dominated by the first allocations of a process (slab set-up) and are left out. What is left
+against `Vec` is the push itself (a copy-on-write check per push, `bytePush` 1.1–1.5×), not growth.
 
 **Host ABI for heap values** (exports): an owned heap parameter or result is a pointer to
 its block; the C header and wasm exports provide `clv_bytes_new(len) -> ptr`,

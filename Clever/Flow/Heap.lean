@@ -18,12 +18,17 @@ variable holds it too, so its drop at the end of its scope is a no-op.
 ## The rules (normative; `tests/models/expects/bytes.py` reimplements them)
 * `alloc(cap, len)`: `cap = 0` gives `clv$empty`; `cap ≥ 2^40` traps `out of memory`
   (no heap limit is that large, so `halloc` would trap too, and `cap · esz` cannot
-  overflow); otherwise one `halloc(32 + cap · esz)` with `rc = 1`.
+  overflow); otherwise one block of `32 + cap · esz` bytes with `rc = 1`: zero-filled
+  (`halloc`) when `len > 0`, its contents unspecified (`hrealloc` of nothing) when `len = 0`.
+  `allocu(cap, len)` is the same with unspecified contents whatever `len`; its caller
+  writes the `len` elements.
 * `reserve(h, need)` returns a unique block with room for `need` elements and the same
   contents: `h` itself if `rc = 1` and `need ≤ cap`, or if `len = 0` and `need = 0`;
-  otherwise `alloc(newCap, len)`, a copy of the `len` elements, then `drop(h)`, where
-  `newCap = cap` if `need ≤ cap` (a copy for uniqueness keeps the capacity) and
-  `max(need, 2 · cap, ⌈32 / esz⌉)` otherwise (growth).
+  otherwise, with `newCap = cap` if `need ≤ cap` (a copy for uniqueness keeps the
+  capacity) and `max(need, 2 · cap, ⌈32 / esz⌉)` otherwise (growth): when `rc = 1`,
+  `hrealloc(h, 32 + newCap · esz)` and `cap := newCap` (the block resized, in place when the
+  allocator can; counted and trapping exactly as the copy below); else `allocu(newCap, len)`,
+  a copy of the `len` elements, then `drop(h)`.
 * `drop(h)`: nothing if `rc ≥ 2^62`; `hfree` if `rc = 1`; else `rc - 1`.
 * `share(h)`: `rc + 1` unless `rc ≥ 2^62`.
 -/
@@ -45,6 +50,7 @@ def maxCap : Nat := 2 ^ 40
 /-- Names of the helper functions and of the shared empty block. -/
 def emptySeg : String := "clv$empty"
 def allocFn : String := "clv$buf$alloc"
+def allocUFn : String := "clv$buf$allocu"
 def reserveFn : String := "clv$buf$reserve"
 def dropFn : String := "clv$buf$drop"
 def shareFn : String := "clv$buf$share"
@@ -139,8 +145,21 @@ def shareFunc : Func := mkFunc shareFn [("h", .ptr)] [] fun
     emit (.ite imm [] inc)
   | _ => pure ()
 
-/-- `alloc(cap, len, esz) -> ptr`. `site` is the trap site of `cap ≥ 2^40`. -/
-def allocFunc (site : Nat) : Func := mkFunc allocFn
+/-- `alloc(cap, len, esz) -> ptr` (`zero = true`) and `allocu(cap, len, esz) -> ptr`
+(`zero = false`). `site` is the trap site of `cap ≥ 2^40`.
+
+**Zero-filling** (SPEC-v3 §2.4, "Uninitialized capacity"). Only the elements `0 .. len` of
+a `Buf` block are ever read: every reader (an index, a view, `==`/`compareTo`, hashing,
+`toBuf`, the drop and share of heap elements, a host's `clv_bytes_data`) is bounded by
+`len`, and every operation that raises `len` (`push`, `pushLe*`, `append`, `resize`,
+`reserve`'s copy) writes the new elements first. So `alloc` zero-fills a block only when
+`len > 0` (`zeros(n)`, `toBuf()`, `clv_bytes_new`: `halloc`, which is `calloc`), and a block
+whose elements are all spare capacity (`withCapacity(n)`, `allocu`, whose caller copies the
+`len` elements in, and growth) comes from `hrealloc` (`malloc`/`realloc`, never cleared).
+A `CLEVER_HEAP_POISON` build fills such bytes with `0xA5`; the differential tests run
+under it, so a reader of unwritten memory shows up as a difference. -/
+def allocFunc (site : Nat) (zero : Bool := true) : Func :=
+  mkFunc (if zero then allocFn else allocUFn)
     [("cap", .bv .w64), ("len", .bv .w64), ("esz", .bv .w64)] [.ptr] fun
   | [cap, len, esz] => do
     let isZero ← bin .eq .w64 cap (i64 0)
@@ -150,16 +169,23 @@ def allocFunc (site : Nat) : Func := mkFunc allocFn
     emit (.ite big [.trap .outOfMemory site] [])
     let bytes ← bin .mul .w64 cap esz
     let size ← bin .add .w64 bytes (i64 offData)
-    let p ← fresh .ptr "blk"
-    emit (.halloc p size 16)
+    let p ← fresh .ptr "blk" (mutable := true)
+    if zero then
+      let none_ ← bin .eq .w64 len (i64 0)
+      emit (.ite none_ [.hrealloc p none size] [.halloc p size 16])
+    else emit (.hrealloc p none size)
     st (.local p) offRc (i64 1)
     st (.local p) offLen len
     st (.local p) offCap cap
+    st (.local p) 24 (i64 0)
     emit (.ret [.local p])
   | _ => pure ()
 
-/-- `reserve(h, need, esz, minCap) -> ptr`. -/
-def reserveFunc : Func := mkFunc reserveFn
+/-- `reserve(h, need, esz, minCap) -> ptr`. Growth of a unique block (`rc = 1`, so not
+immortal) resizes it in place with `hrealloc`, which counts and traps exactly as the
+`alloc`, copy and `drop` it replaces (the new size is counted while the old block still
+is); a shared block is copied. `site` is `alloc`'s trap site. -/
+def reserveFunc (site : Nat) : Func := mkFunc reserveFn
     [("h", .ptr), ("need", .bv .w64), ("esz", .bv .w64), ("mincap", .bv .w64)] [.ptr] fun
   | [h, need, esz, mc] => do
     let rc ← ld h offRc "rc"
@@ -186,8 +212,19 @@ def reserveFunc : Func := mkFunc reserveFn
       emit (.select nc (.bv .w64) gt2 mc (.local a))
     let growing ← bin .ugt .w64 need cap
     emit (.ite growing grow [])
+    -- unique, so growing (`need > cap`): resize in place
+    let inplace ← collect do
+      let big ← bin .uge .w64 (.local nc) (i64 maxCap)
+      emit (.ite big [.trap .outOfMemory site] [])
+      let bytes ← bin .mul .w64 (.local nc) esz
+      let size ← bin .add .w64 bytes (i64 offData)
+      let r ← fresh .ptr "rb"
+      emit (.hrealloc r (some h) size)
+      st (.local r) offCap (.local nc)
+      emit (.ret [.local r])
+    emit (.ite uniq inplace [])
     let n ← fresh .ptr "nb"
-    emit (.call .direct [n] allocFn [.local nc, len, esz])
+    emit (.call .direct [n] allocUFn [.local nc, len, esz])
     let nbytes ← bin .mul .w64 len esz
     emit (.copyBytes { base := .local n, offset := offData } { base := h, offset := offData } nbytes)
     emit (.call .direct [] dropFn [h])
@@ -231,7 +268,7 @@ def cloneFunc : Func := mkFunc cloneFn [("h", .ptr), ("esz", .bv .w64)] [.ptr] f
     emit (.ite imm [.ret [h]] [])
     let len ← ld h offLen "len"
     let n ← fresh .ptr "nb"
-    emit (.call .direct [n] allocFn [len, len, esz])
+    emit (.call .direct [n] allocUFn [len, len, esz])
     let nbytes ← bin .mul .w64 len esz
     emit (.copyBytes { base := .local n, offset := offData } { base := h, offset := offData } nbytes)
     emit (.ret [.local n])
@@ -254,7 +291,8 @@ def uniqueFunc : Func := mkFunc uniqueFn [("h", .ptr), ("esz", .bv .w64)] [.ptr]
   | _ => pure ()
 
 /-- The helpers, given the trap site for `alloc`'s capacity check. -/
-def helpers (site : Nat) : List Func := [allocFunc site, reserveFunc, dropFunc, shareFunc]
+def helpers (site : Nat) : List Func :=
+  [allocFunc site, allocFunc site (zero := false), reserveFunc site, dropFunc, shareFunc]
 
 /-- The helpers that move heap values between tasks (SPEC-v3 §10.11). -/
 def taskHelpers : List Func := [cloneFunc, uniqueFunc]

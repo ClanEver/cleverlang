@@ -15,7 +15,7 @@ $CC -std=c11 -O3 -w "$OUT/vec.c" bench/vec/driver.c -o "$OUT/vec"
 (cd bench/vec/rust && cargo build --release --offline -q)
 RUST=bench/vec/rust/target/release/vec_bench
 printf '%-10s %8s | %12s %12s | %9s\n' op n clever rust clever/rust
-for op in recPush recIter recSort strPush strSort mapInsert mapLookup; do
+for op in ${OPS:-recPush recIter recSort strPush strSort mapInsert mapLookup u64Push bytePush capPush}; do
   for n in 10000 100000 1000000; do
     t=$("$OUT/vec" "$op" "$n" "$REPS")
     rs=$("$RUST" "$op" "$n" "$REPS")

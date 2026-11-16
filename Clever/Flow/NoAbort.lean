@@ -59,7 +59,7 @@ partial def scan (m : Module) (fn : String) (acc : Reach × List String) :
           let info := (m.sites[site]?).getD {}
           ({ r with sites := r.sites ++ [{ func := fn, reason, info }] }, seen, [])
       | .call .extern _ _ _ => ({ r with hostCalls := r.hostCalls + 1 }, seen, [])
-      | .halloc .. => ({ r with allocates := true }, seen, [])
+      | .halloc .. | .hrealloc .. => ({ r with allocates := true }, seen, [])
       | .call .direct _ callee _ => (r, seen, [callee])
       | .block _ b | .loop _ b =>
         let (r, seen, n) := scan m fn (r, seen) b

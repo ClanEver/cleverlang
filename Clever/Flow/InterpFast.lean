@@ -209,6 +209,8 @@ inductive FI where
   | trap (r : TrapReason)
   | halloc (d sz : USize)
   | hfree (p : USize)
+  /-- `hrealloc`: `fresh` means no old block (`p` is then unused). -/
+  | hrealloc (d p sz : USize) (fresh : Bool)
   -- checks: `ite c [trap r] []` (trap when `c ≠ 0`) or `ite c [] [trap r]` (`onZero`)
   | trapIf (c : FD) (onZero : Bool) (r : TrapReason)
   -- superinstructions (`peephole`): each stands for the instructions it replaces, which
@@ -613,6 +615,15 @@ private partial def tInst (ls : Labels) (ci : CInst) : TM Unit := do
     charge
     let fq ← opnd cq
     emit (.hfree fq.o)
+  | .hrealloc dst cq cs =>
+    charge
+    let fs ← opnd cs
+    let fq ← match cq with
+      | some cq => some <$> opnd cq
+      | none => pure none
+    let d ← dstOf dst
+    emit (.hrealloc d.o ((fq.map (·.o)).getD fs.o) fs.o fq.isNone)
+    wrote dst
   | .block body =>
     charge
     let l ← newLabel
@@ -1458,6 +1469,15 @@ partial def go (C : Ctx) (frs : Array Frame) (fi : Nat) (f : FFunc) (pc bp : USi
       match H.free? (rs R bp q).toNat with
       | some H => go C frs fi f (pc + 1) bp vbp R V B H X sp fuel
       | none => .bail
+    | .hrealloc d q cs fresh =>
+      let size := (rs R bp cs).toNat
+      if H.used + heapCost size > C.P.heapLimit then
+        .trap .outOfMemory B H X (refund C frs fi pc fuel)
+      else if size ≥ 2 ^ 32 then .bail
+      else
+        match H.realloc? (if fresh then none else some (rs R bp q).toNat) size with
+        | some (H, a) => go C frs fi f (pc + 1) bp vbp (wr64 R (bp + d) a.toUInt64) V B H X sp fuel
+        | none => .bail
     | .trapIf c z r =>
       if isTrueFD R bp c != z then
         let fuel := refund C frs fi pc fuel

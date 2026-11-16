@@ -100,3 +100,24 @@ export fun mapLookup(n: U64): U64 {
   }
   s
 }
+
+// Buf growth (SPEC-v3 §2.4): n pushes onto an empty buffer, which grows by doubling
+// (`hrealloc`, in place when the allocator can), of 8-byte words and of bytes; and n pushes
+// into a buffer made with room for them (its capacity never written first)
+export fun u64Push(n: U64): U64 {
+  var b = Buf<U64>()
+  for (i in 0u64 until n) { b.push(i *% golden) }
+  b.len +% b[n / 2u64]
+}
+
+export fun bytePush(n: U64): U64 {
+  var b = Buf<U8>()
+  for (i in 0u64 until n) { b.push(((i *% golden) >> 56).truncU8()) }
+  b.len +% b[n / 2u64].toU64()
+}
+
+export fun capPush(n: U64): U64 {
+  var b = Buf<U64>.withCapacity(n)
+  for (i in 0u64 until n) { b.push(i *% golden) }
+  b.len +% b[n / 2u64]
+}

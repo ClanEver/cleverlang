@@ -133,7 +133,7 @@ byte count; the two ranges of a `copyBytes` never overlap.
   `bv 64` pairs, then every `bv 64` into `(lo, hi) : bv 32` pairs (so a `bv 128` is four
   32-bit limbs, lowest first); `mulhiU 32` expanded through 16-bit halves; conditions and
   comparison results are `bv 32`; `par` becomes a plain call of its body over the whole
-  range; the byte counts of `copyBytes`/`fillBytes` and the size of `halloc` are `bv 32`
+  range; the byte counts of `copyBytes`/`fillBytes` and the size of `halloc`/`hrealloc` are `bv 32`
   (a size of 2^32 or more is clamped to `2^32 - 1`, which always exceeds the heap limit).
 * `interp` — everything; `legalize .interp` is the identity.
 -/
@@ -298,6 +298,16 @@ inductive Inst where
   `heapUsed -= cost(size)`, and the block becomes inaccessible. Anything else is an
   interpreter **error** (a compiler bug), never a trap. -/
   | hfree (p : Operand)
+  /-- Resize a heap block (SPEC-v3 §2.4): `dst : ptr` := a block of `size : bv 64` bytes
+  whose first `min(size, size(p))` bytes are those of the block at `p` and whose other bytes
+  are **unspecified** (no reader may depend on them; the interpreter makes them zero, a
+  `CLEVER_HEAP_POISON` build `0xA5`), and `p` is released. `p` must be a live block made
+  by `halloc` or `hrealloc`; `none` releases nothing (a fresh block whose contents are all
+  unspecified: `malloc`). Traps `outOfMemory` iff `heapUsed + cost(size) > limits.heap`,
+  checked while `p` is still counted: exactly where `halloc(size)` followed by `hfree p`
+  traps; otherwise `heapUsed += cost(size) - cost(size(p))`. Backends may resize in place
+  (`realloc`). -/
+  | hrealloc (dst : LocalId) (p : Option Operand) (size : Operand)
   deriving Repr, BEq, Inhabited
 
 /-- A Flow function. `params` are the ids of parameter locals, in order; every local

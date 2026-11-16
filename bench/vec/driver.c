@@ -13,6 +13,9 @@ uint64_t strPush(uint64_t n);
 uint64_t strSort(uint64_t n);
 uint64_t mapInsert(uint64_t n);
 uint64_t mapLookup(uint64_t n);
+uint64_t u64Push(uint64_t n);
+uint64_t bytePush(uint64_t n);
+uint64_t capPush(uint64_t n);
 
 static double now(void) {
   struct timespec ts;
@@ -36,6 +39,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(op, "strSort")) r = strSort(n);
     else if (!strcmp(op, "mapInsert")) r = mapInsert(n);
     else if (!strcmp(op, "mapLookup")) r = mapLookup(n);
+    else if (!strcmp(op, "u64Push")) r = u64Push(n);
+    else if (!strcmp(op, "bytePush")) r = bytePush(n);
+    else if (!strcmp(op, "capPush")) r = capPush(n);
     else return 2;
     double t = now() - t0;
     if (t < best) best = t;

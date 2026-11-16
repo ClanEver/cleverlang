@@ -695,7 +695,7 @@ partial def advance (side : Nat) (xs : List Inst) (s : Side) :
 
 partial def writesOf (xs : List Inst) : List LocalId := xs.flatMap fun i => match i with
   | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .select d .. | .mov d ..
-  | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. | .halloc d .. => [d]
+  | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. | .halloc d .. | .hrealloc d .. => [d]
   | .call _ ds .. | .prim ds .. => ds
   | .block _ b | .loop _ b => writesOf b
   | .ite _ t e => writesOf t ++ writesOf e
@@ -718,7 +718,7 @@ where
       match i with
       | .store _ a _ | .vstore _ _ a _ | .memset a .. | .fillBytes a .. | .memcpy a .. | .copyBytes a .. =>
         base a
-      | .call .. | .halloc .. | .hfree .. | .par .. => (gs, true)
+      | .call .. | .halloc .. | .hfree .. | .hrealloc .. | .par .. => (gs, true)
       -- an `alloca` inside the walk (an inlined callee's) makes its buffer zero again
       | .alloca d .. => match roots.get? d with
         | some g => (gs.push g, w)
@@ -809,6 +809,7 @@ def instName : Inst → String
   | .call _ _ n _ => s!"call {n}" | .ite .. => "ite" | .loop l _ => s!"loop {l}"
   | .block l _ => s!"block {l}" | .br l => s!"br {l}" | .brIf _ l => s!"brIf {l}"
   | .trap r _ => s!"trap {r}" | .ret _ => "ret" | .halloc .. => "halloc" | .hfree .. => "hfree"
+  | .hrealloc .. => "hrealloc"
   | .par .. => "par" | .assume .. => "assume" | _ => "an instruction"
 
 def describe (side : Nat) (s : Side) (i : Inst) : M String := do
@@ -993,6 +994,25 @@ partial def walk (xs ys : List Inst) (a b : Side) : M (Option (Side × Side)) :=
         a := { a with world := w }
         b := { b with world := w }
         xs := xs'; ys := ys'
+      | .hrealloc d p n, .hrealloc d' p' n' =>
+        let ta ← opnd 0 a n
+        unless ta == (← opnd 1 b n') do throw "heap reallocations differ"
+        let tp ← match p, p' with
+          | some p, some p' => do
+            let tp ← opnd 0 a p
+            noEscape a [tp] "a heap reallocation"
+            noEscape b [tp] "a heap reallocation"
+            unless tp == (← opnd 1 b p') do throw "heap reallocations differ"
+            pure [tp]
+          | none, none => pure []
+          | _, _ => throw "heap reallocations differ"
+        unless a.world == b.world do throw "memory differs at a heap reallocation"
+        let e ← mk (.op "hrealloc" ([ta] ++ tp ++ [a.world]) [tp.length]) anyRng
+        let q ← mk (.res e 0) anyRng
+        let w ← mk (.res e 1) anyRng
+        a := { bind a d q with world := w }
+        b := { bind b d' q with world := w }
+        xs := xs'; ys := ys'
       | .par g c n, .par g' c' n' =>
         let tc ← opnd 0 a c
         let tn ← opnd 0 a n
@@ -1132,6 +1152,7 @@ partial def readsOf (xs : List Inst) : List LocalId := xs.flatMap fun i =>
     | .fillBytes a b n => b :: n :: ad a
     | .halloc _ n _ => [n]
     | .hfree p => [p]
+    | .hrealloc _ p n => n :: p.toList
     | .call _ _ _ vs | .ret vs | .prim _ _ vs => vs
     | .par _ c n => [c, n]
     | .ite c .. | .brIf c _ | .assume c _ => [c]
@@ -1249,6 +1270,7 @@ partial def regionScan (f : Func) : Std.HashSet LocalId × Std.HashMap LocalId L
       | .fillBytes a b n => b :: n :: a.index.toList
       | .halloc _ n _ => [n]
       | .hfree p => [p]
+      | .hrealloc _ p n => n :: p.toList
       | .call _ _ _ vs | .ret vs | .prim _ _ vs => vs
       | .par _ c n => [c, n]
       | .ite c .. | .brIf c _ | .assume c _ => [c]
@@ -1315,6 +1337,7 @@ partial def renameCopy (base : Nat) (pfx : String) (exit : String) (ds : List Lo
   | .fillBytes a b n => [.fillBytes (ad a) (op b) (op n)]
   | .halloc d n a => [.halloc (id d) (op n) a]
   | .hfree p => [.hfree (op p)]
+  | .hrealloc d p n => [.hrealloc (id d) (p.map op) (op n)]
   | .call k ds' g vs => [.call k (ds'.map id) g (vs.map op)]
   | .block l b => [.block (lb l) (r b)]
   | .loop l b => [.loop (lb l) (r b)]

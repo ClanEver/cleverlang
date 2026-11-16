@@ -467,6 +467,7 @@ inductive CInst where
   | ret (vals : Array COp)
   | halloc (dst : Nat) (size : COp)
   | hfree (p : COp)
+  | hrealloc (dst : Nat) (p : Option COp) (size : COp)
   deriving Inhabited
 
 structure CFunc where
@@ -738,6 +739,17 @@ private partial def cinst (e : CEnv) (labels : List String) : Inst → CM CInst
     let (cq, tq) ← cop e q
     expectTy e "hfree operand" .ptr tq
     pure (.hfree cq)
+  | .hrealloc dst q size => do
+    let (cs, ts) ← cop e size
+    expectCount e "hrealloc size" ts
+    let cq ← match q with
+      | none => pure none
+      | some q => do
+        let (cq, tq) ← cop e q
+        expectTy e "hrealloc operand" .ptr tq
+        pure (some cq)
+    expectTy e "hrealloc result" .ptr (← defLocal e dst)
+    pure (.hrealloc dst cq cs)
   | .block l body => do
     newLabel e l
     pure (.block (← cbody e (l :: labels) body))
@@ -907,6 +919,21 @@ def write (H : Heap) (x : Nat) (bs : ByteArray) : Option Heap :=
       some { H with blocks := blocks.set! id (some (bs.copySlice 0 b off bs.size)) }
     else none
   | _ => none
+
+/-- `hrealloc` (SPEC-v3 §2.4): a new block of `size` bytes holding the first
+`min(size, size(x))` bytes of the live block at `x` (`none`: no old block), the rest zero
+(their contents are unspecified; zero is this interpreter's choice), and the old block
+freed; `none` when `x` is not a live block start. The caller checks the limit first. -/
+def realloc? (H : Heap) (x : Option Nat) (size : Nat) : Option (Heap × Nat) :=
+  match x with
+  | none => some (H.alloc size)
+  | some x => do
+    let (id, b) ← H.blockAt? x
+    let keep := min size b.size
+    let nb := (b.extract 0 keep) ++ zeroBytes (size - keep)
+    let nid := H.blocks.size
+    pure ({ blocks := (H.blocks.set! id none).push (some nb),
+            used := H.used - heapCost b.size + heapCost size }, blockAddr nid)
 
 /-- Ids of the live blocks. -/
 def live (H : Heap) : List Nat :=
@@ -1628,6 +1655,25 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
         | some h => exec P f depth body (i + 1) L { M with h } sp fuel
         | none => errR s!"Interp: in `{f.name}`: hfree of address {lo.toNat}, which is not a live heap block (double free or a compiler bug)" L M sp fuel
       | _ => errR (undefMsg f L [cq]) L M sp fuel
+    | .hrealloc dst cq cs =>
+      match rd L cs, cq.map (rd L) with
+      | .v lo _, q =>
+        let size := lo.toNat
+        let old : Option (Option Nat) := match q with
+          | none => some none
+          | some (.v a _) => some (some a.toNat)
+          | some _ => none
+        match old with
+        | none => errR (undefMsg f L (cq.toList)) L M sp fuel
+        | some old =>
+        if M.h.used + heapCost size > P.heapLimit then ⟨.trap .outOfMemory, L, M, sp, fuel⟩
+        else if size ≥ 2 ^ 32 then
+          errR s!"Interp: in `{f.name}`: heap block of {size} bytes (the interpreter's blocks are below 4 GiB)" L M sp fuel
+        else
+          match M.h.realloc? old size with
+          | some (h, a) => exec P f depth body (i + 1) (L.set! dst (RV.ofNat a)) { M with h } sp fuel
+          | none => errR s!"Interp: in `{f.name}`: hrealloc of address {old.getD 0}, which is not a live heap block (a compiler bug)" L M sp fuel
+      | _, _ => errR (undefMsg f L [cs]) L M sp fuel
     | .block b =>
       let r := exec P f depth b 0 L M sp fuel
       match r.sig with

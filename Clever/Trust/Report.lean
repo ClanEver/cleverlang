@@ -103,7 +103,7 @@ def Flow.Module.anyInst (m : Flow.Module) (p : Flow.Inst → Bool) : Bool :=
   m.funcs.any fun f => Clever.Trust.anyInst p f.body
 
 def usesHeap (m : Flow.Module) : Bool :=
-  Flow.Module.anyInst m fun | .halloc .. | .hfree .. => true | _ => false
+  Flow.Module.anyInst m fun | .halloc .. | .hfree .. | .hrealloc .. => true | _ => false
 
 def usesPar (m : Flow.Module) : Bool :=
   Flow.Module.anyInst m fun | .par .. => true | _ => false

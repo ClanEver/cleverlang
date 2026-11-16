@@ -25,6 +25,12 @@
  * - native C: calloc/free, with the same list.
  * A real allocation failure below the limit is a runtime abort (an undersized host), never a
  * trap.
+ *
+ * `clv_hrealloc(p, size)` (`Inst.hrealloc`) is the one of clever_heap.h: the block resized,
+ * its new bytes unspecified (0xA5 under `-DCLEVER_HEAP_POISON`), counted and trapping
+ * exactly as `halloc(size)` then `hfree(p)`; `p = 0` is a fresh block, nothing cleared. The
+ * builtin wasm32 heap keeps a block where it is while it fits its power of two; the native
+ * list reallocates and relinks; `--heap=host` (no realloc import) allocates, copies and frees.
  */
 #ifndef CLV_HEAP_LIMIT
 #define CLV_HEAP_LIMIT (UINT64_C(64) << 20)
@@ -34,6 +40,12 @@
 #define CLV_HEAP_OOM() do { clv_trap_set(CLV_STATUS_OUT_OF_MEMORY); return 0; } while (0)
 #else
 #define CLV_HEAP_OOM() __builtin_trap()
+#endif
+
+#ifdef CLEVER_HEAP_POISON
+#define CLV_POISON(p, n) __builtin_memset((p), 0xA5, (size_t)(n))
+#else
+#define CLV_POISON(p, n) ((void)0)
 #endif
 
 static uint64_t clv_heap_used;
@@ -49,11 +61,8 @@ static uint8_t *clv_heap_free[32];
 
 static __attribute__((noinline)) void clv_heap_abort(void) { __builtin_trap(); }
 
-static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align) {
-  (void)align;
-  if (size > CLV_HEAP_LIMIT || clv_heap_used + clv_heap_cost(size) > CLV_HEAP_LIMIT)
-    CLV_HEAP_OOM();
-  clv_heap_used += clv_heap_cost(size);
+/* A block of `size` bytes (not counted here): zero-filled when `zero`, else unspecified. */
+static uint8_t *clv_wblock(uint64_t size, int zero) {
   uint64_t total = size + 16u;
   unsigned k = 5;
   while (((uint64_t)1 << k) < total) k++;
@@ -61,7 +70,8 @@ static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align
   uint8_t *blk = clv_heap_free[k];
   if (blk) {
     clv_heap_free[k] = *(uint8_t **)(blk + 16);
-    __builtin_memset(blk, 0, (size_t)1 << k);
+    if (zero) __builtin_memset(blk, 0, (size_t)1 << k);
+    else CLV_POISON(blk + 16, ((size_t)1 << k) - 16u);
   } else {
     if (clv_heap_top == 0) {
       clv_heap_start = clv_heap_top = clv_heap_end =
@@ -76,11 +86,20 @@ static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align
     blk = (uint8_t *)clv_heap_top;
     clv_heap_top += need;
     /* memory reused after a reset is not fresh: clear it */
-    __builtin_memset(blk, 0, (size_t)need);
+    if (zero) __builtin_memset(blk, 0, (size_t)need);
+    else CLV_POISON(blk + 16, need - 16u);
   }
   *(uint32_t *)blk = k;
   __builtin_memcpy(blk + 8, &size, 8);
   return blk + 16;
+}
+
+static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align) {
+  (void)align;
+  if (size > CLV_HEAP_LIMIT || clv_heap_used + clv_heap_cost(size) > CLV_HEAP_LIMIT)
+    CLV_HEAP_OOM();
+  clv_heap_used += clv_heap_cost(size);
+  return clv_wblock(size, 1);
 }
 
 static __attribute__((unused)) void clv_hfree(uint8_t *p) {
@@ -91,6 +110,30 @@ static __attribute__((unused)) void clv_hfree(uint8_t *p) {
   clv_heap_used -= clv_heap_cost(size);
   *(uint8_t **)(blk + 16) = clv_heap_free[k];
   clv_heap_free[k] = blk;
+}
+
+static __attribute__((unused)) uint8_t *clv_hrealloc(uint8_t *p, uint64_t size) {
+  if (size > CLV_HEAP_LIMIT || clv_heap_used + clv_heap_cost(size) > CLV_HEAP_LIMIT)
+    CLV_HEAP_OOM();
+  if (!p) {
+    clv_heap_used += clv_heap_cost(size);
+    return clv_wblock(size, 0);
+  }
+  uint8_t *blk = p - 16;
+  unsigned k = *(uint32_t *)blk;
+  uint64_t old;
+  __builtin_memcpy(&old, blk + 8, 8);
+  clv_heap_used = clv_heap_used + clv_heap_cost(size) - clv_heap_cost(old);
+  if (size + 16u <= ((uint64_t)1 << k)) {
+    __builtin_memcpy(blk + 8, &size, 8);
+    if (size > old) CLV_POISON(p + old, size - old);
+    return p;
+  }
+  uint8_t *n = clv_wblock(size, 0);
+  __builtin_memcpy(n, p, (size_t)(old < size ? old : size));
+  *(uint8_t **)(blk + 16) = clv_heap_free[k];
+  clv_heap_free[k] = blk;
+  return n;
 }
 
 static __attribute__((unused)) void clv_heap_reset(void) {
@@ -109,17 +152,32 @@ __attribute__((import_module("env"), import_name("ext_allocator_malloc_version_1
 extern uint32_t clv_host_malloc(uint32_t size);
 __attribute__((import_module("env"), import_name("ext_allocator_free_version_1")))
 extern void clv_host_free(uint32_t ptr);
-static inline uint8_t *clv_raw_alloc(uint64_t n) {
+/* `n` bytes from the host: zero-filled when `zero` */
+static inline uint8_t *clv_raw_alloc(uint64_t n, int zero) {
   if (n > UINT32_MAX) return 0;
   uint8_t *p = (uint8_t *)(uintptr_t)clv_host_malloc((uint32_t)n);
-  if (p) __builtin_memset(p, 0, (size_t)n);
+  if (p && zero) __builtin_memset(p, 0, (size_t)n);
   return p;
 }
 static inline void clv_raw_free(uint8_t *p) { clv_host_free((uint32_t)(uintptr_t)p); }
+/* `n` bytes holding the first `keep` of `p` (freed): no realloc import, so a copy */
+static inline uint8_t *clv_raw_realloc(uint8_t *p, uint64_t keep, uint64_t n) {
+  uint8_t *q = clv_raw_alloc(n, 0);
+  if (!q) return 0;
+  __builtin_memcpy(q, p, (size_t)keep);
+  clv_raw_free(p);
+  return q;
+}
 #else
 #include <stdlib.h>
-static inline uint8_t *clv_raw_alloc(uint64_t n) { return (uint8_t *)calloc(1, (size_t)n); }
+static inline uint8_t *clv_raw_alloc(uint64_t n, int zero) {
+  return (uint8_t *)(zero ? calloc(1, (size_t)n) : malloc((size_t)n));
+}
 static inline void clv_raw_free(uint8_t *p) { free(p); }
+static inline uint8_t *clv_raw_realloc(uint8_t *p, uint64_t keep, uint64_t n) {
+  (void)keep;
+  return (uint8_t *)realloc(p, (size_t)n);
+}
 #endif
 
 /* The live blocks: a doubly linked list through the 32-byte prefix {size, prev, next, 0}. */
@@ -139,7 +197,7 @@ static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align
   (void)align;
   if (size > CLV_HEAP_LIMIT || clv_heap_used + clv_heap_cost(size) > CLV_HEAP_LIMIT)
     CLV_HEAP_OOM();
-  uint8_t *raw = clv_raw_alloc(size + 32u);
+  uint8_t *raw = clv_raw_alloc(size + 32u, 1);
   if (!raw) __builtin_trap();  /* a real allocation failure below the limit: undersized host */
   clv_heap_used += clv_heap_cost(size);
   __builtin_memcpy(raw, &size, 8);
@@ -159,6 +217,36 @@ static __attribute__((unused)) void clv_hfree(uint8_t *p) {
   if (prev) clv_blk_set(prev, 2, next); else clv_heap_live = next;
   if (next) clv_blk_set(next, 1, prev);
   clv_raw_free(raw);
+}
+
+static __attribute__((unused)) uint8_t *clv_hrealloc(uint8_t *p, uint64_t size) {
+  if (size > CLV_HEAP_LIMIT || clv_heap_used + clv_heap_cost(size) > CLV_HEAP_LIMIT)
+    CLV_HEAP_OOM();
+  if (!p) {
+    uint8_t *raw = clv_raw_alloc(size + 32u, 0);
+    if (!raw) __builtin_trap();  /* a real allocation failure below the limit */
+    clv_heap_used += clv_heap_cost(size);
+    __builtin_memcpy(raw, &size, 8);
+    clv_blk_set(raw, 1, 0);
+    clv_blk_set(raw, 2, clv_heap_live);
+    if (clv_heap_live) clv_blk_set(clv_heap_live, 1, raw);
+    clv_heap_live = raw;
+    CLV_POISON(raw + 32, size);
+    return raw + 32;
+  }
+  uint8_t *raw = p - 32;
+  uint64_t old;
+  __builtin_memcpy(&old, raw, 8);
+  uint8_t *nr = clv_raw_realloc(raw, (old < size ? old : size) + 32u, size + 32u);
+  if (!nr) __builtin_trap();
+  clv_heap_used = clv_heap_used + clv_heap_cost(size) - clv_heap_cost(old);
+  __builtin_memcpy(nr, &size, 8);
+  /* the block may have moved: its neighbours point at the new place */
+  uint8_t *prev = clv_blk_get(nr, 1), *next = clv_blk_get(nr, 2);
+  if (prev) clv_blk_set(prev, 2, nr); else clv_heap_live = nr;
+  if (next) clv_blk_set(next, 1, nr);
+  if (size > old) CLV_POISON(nr + 32 + old, size - old);
+  return nr + 32;
 }
 
 static __attribute__((unused)) void clv_heap_reset(void) {

@@ -35,6 +35,10 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
     ASan + UBSan, and programs with assumptions with `-DCLEVER_CHECK_ASSUMES`; programs
     with a guard the linear engine removed are also built with `clever c --check-elisions`
     (every such removal kept as a checked assumption, SPEC-v2 §1.7).
+`--poison` builds c and wasm with `-DCLEVER_HEAP_POISON` and runs js with
+CLEVER_HEAP_POISON=1 (SPEC-v3 §2.4, "Uninitialized capacity"): every heap byte the program
+never wrote is 0xA5 there and zero in the interpreter, so a program that reads one prints
+something else and fails.
 c and wasm are compiled with the Flow optimizer (the default); `--no-opt` passes
 `--no-opt` to `clever c` / `clever wasm` instead, so both pipelines can be checked against the same
 unoptimized interpreter. The interpreter and the Lean model are never optimized.
@@ -339,7 +343,7 @@ def cache_base_key(o):
     for var in ("CC", "CLEVER_CC", "CLEVER_TV", "CFLAGS", "CLEVER_THREADS"):
         h.update(f"{var}={os.environ.get(var, '')}\0".encode())
     h.update(json.dumps([o.no_opt, o.debug_info, o.interp_max_perms, o.batch, o.timeout,
-                         o.tier == "quick"]).encode())
+                         o.tier == "quick", o.poison]).encode())
     return h.hexdigest()
 
 
@@ -395,6 +399,8 @@ class Runner:
             opts.no_opt = True
         self.out = os.path.join(ROOT, "out", "difftest-g" if opts.debug_info else
                                 "difftest-noopt" if opts.no_opt else "difftest")
+        if opts.poison:
+            self.out += "-poison"
         self.flags = ["-g"] if opts.debug_info else ["--no-opt"] if opts.no_opt else []
         self.wasm_validate = shutil.which("wasm-validate")
         os.makedirs(self.out, exist_ok=True)
@@ -476,7 +482,8 @@ class Runner:
         # an export may share a C library function's name (`remainder`): that is the
         # program's choice, not the printer's
         warn = [] if self.o.no_opt else ["-Wall", "-Werror", "-Wno-incompatible-library-redeclaration"]
-        code, so, se = sh([self.o.cc, "-std=c11", "-O2", *warn, "-c", cfile, "-o", obj])
+        poison = ["-DCLEVER_HEAP_POISON"] if self.o.poison else []
+        code, so, se = sh([self.o.cc, "-std=c11", "-O2", *warn, *poison, "-c", cfile, "-o", obj])
         if code != 0:
             return cell.err(f"clang (emitted C): {short(se)}")
         exports = [s for s in sigs.values() if s.kind == "export" and s.native]
@@ -516,7 +523,8 @@ class Runner:
         for label, flags, suffix, *vsrc in variants:
             vexe = os.path.join(self.out, name + suffix)
             vc = vsrc[0] if vsrc else cfile
-            code, so, se = sh([self.o.cc, "-std=c11", "-O1", "-w", *flags, hfile, vc, *rt, "-o", vexe])
+            code, so, se = sh([self.o.cc, "-std=c11", "-O1", "-w", *flags, *poison, hfile, vc, *rt,
+                               "-o", vexe])
             if code != 0:
                 return cell.err(f"clang ({label}): {short(se)}")
             builds.append((label, vexe))
@@ -760,6 +768,9 @@ def main(argv):
                          "maps; unoptimized Flow)")
     ap.add_argument("--no-opt", action="store_true",
                     help="compile c / wasm with `--no-opt` (unoptimized Flow)")
+    ap.add_argument("--poison", action="store_true",
+                    help="fill unwritten heap bytes with 0xA5 on c / wasm / js "
+                         "(-DCLEVER_HEAP_POISON, CLEVER_HEAP_POISON=1)")
     ap.add_argument("--tier", choices=["full", "land", "quick"], default="full",
                     help="land: every program on interp and c, the other targets only where "
                          "the change since the merge-base with --base can reach them "
@@ -774,6 +785,11 @@ def main(argv):
                     help="run every program, ignoring results recorded in out/difftest-cache")
     o = ap.parse_args(argv)
     clvsig.CLEVER = o.clever
+    if o.poison:
+        # wasm: `clever wasm` compiles with CLEVER_WASM_CFLAGS; js: the runtime reads the
+        # variable; both are inherited by every child process
+        os.environ["CLEVER_WASM_CFLAGS"] = "-O3 -DCLEVER_HEAP_POISON"
+        os.environ["CLEVER_HEAP_POISON"] = "1"
     targets = [t for t in o.targets.split(",") if t]
     for t in targets:
         if t not in TARGETS + EXTRA_TARGETS:

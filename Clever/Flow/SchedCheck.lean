@@ -186,6 +186,8 @@ partial def info (env : Env) (i : Inst) : Info :=
   | .halloc d n _ => { reads := opLocals n, writes := #[d], barrier := true, trapper := true,
                        ordered := true }
   | .hfree p => { reads := opLocals p, barrier := true, ordered := true }
+  | .hrealloc d p n => { reads := (p.map opLocals).getD #[] ++ opLocals n, writes := #[d], barrier := true,
+                         trapper := true, ordered := true }
   | .trap .. => { trapper := true, ordered := true }
   | .ite c t e =>
     let inner := (t ++ e).foldl (fun (acc : Info) j => acc.union (info env j)) {}

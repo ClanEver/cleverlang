@@ -138,6 +138,7 @@ partial def usesDefs (is : List Inst) : List LocalId × List LocalId :=
       | .fillBytes d b n => (addrLocals d ++ opLocals b ++ opLocals n, [])
       | .halloc d n _ => (opLocals n, [d])
       | .hfree p => (opLocals p, [])
+      | .hrealloc d p n => ((p.map opLocals).getD [] ++ opLocals n, [d])
       | .call _ ds _ as_ => (as_.flatMap opLocals, ds)
       | .block _ b | .loop _ b => usesDefs b
       | .ite c t e => let (r1, w1) := usesDefs t; let (r2, w2) := usesDefs e
@@ -198,7 +199,7 @@ def checkProfile (pos : Pos) (m : Module) (who : String := "par(gpu)") : Except 
   let bad {α : Type} (f : Func) (what : String) : Except String α :=
     throw (pos.errorAt s!"{who}: {what} (in `{f.name}`); this is outside the GPU kernel profile (SPEC-v1 §10.5)")
   for f in m.funcs do
-    if (flat f.body).any (fun i => i matches .halloc .. | .hfree ..) then
+    if (flat f.body).any (fun i => i matches .halloc .. | .hfree .. | .hrealloc ..) then
       bad f "GPU code cannot allocate or free heap memory (SPEC-v3 §5.2)"
   for f in m.funcs do
     if let some h := f.hw then bad f s!"the hardware intrinsic `{h}` cannot run on the GPU"

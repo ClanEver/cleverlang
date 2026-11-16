@@ -353,6 +353,11 @@ where
       emit ind s!"return {x};"
   | .halloc d n al => do emit ind s!"{← lname fc d} = halloc({← uopnd fc n}, {al});"
   | .hfree p => do emit ind s!"hfree({← opnd fc p});"
+  | .hrealloc d p n => do
+    let q ← match p with
+      | some p => opnd fc p
+      | none => pure "0"
+    emit ind s!"{← lname fc d} = hrealloc({q}, {← uopnd fc n});"
 
 partial def hasAlloca (is : List Inst) : Bool := is.any fun
   | .alloca .. => true

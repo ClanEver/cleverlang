@@ -93,6 +93,21 @@ fn run(op: &str, n: u64) -> u64 {
             }
             s
         }
+        "u64Push" => {
+            let mut b: Vec<u64> = Vec::new();
+            for i in 0..n { b.push(i.wrapping_mul(GOLDEN)); }
+            (b.len() as u64).wrapping_add(b[(n / 2) as usize])
+        }
+        "bytePush" => {
+            let mut b: Vec<u8> = Vec::new();
+            for i in 0..n { b.push((i.wrapping_mul(GOLDEN) >> 56) as u8); }
+            (b.len() as u64).wrapping_add(b[(n / 2) as usize] as u64)
+        }
+        "capPush" => {
+            let mut b: Vec<u64> = Vec::with_capacity(n as usize);
+            for i in 0..n { b.push(i.wrapping_mul(GOLDEN)); }
+            (b.len() as u64).wrapping_add(b[(n / 2) as usize])
+        }
         _ => panic!("unknown op {op}"),
     }
 }

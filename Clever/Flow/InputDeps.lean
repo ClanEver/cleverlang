@@ -73,6 +73,7 @@ where
       | .fillBytes _ b n => if anyIn t (opLocals b ++ opLocals n) then mem := true
       | .prim ds _ vs => if anyIn t (vs.flatMap opLocals) then t := ds.foldl (·.insert ·) t
       | .halloc d n _ => if anyIn t (opLocals n) then t := t.insert d
+      | .hrealloc d _ n => if anyIn t (opLocals n) then t := t.insert d
       | .call _ ds callee vs =>
         let ins := vs.zipIdx.filterMap fun (v, k) =>
           if mem || anyIn t (opLocals v) then some k else none

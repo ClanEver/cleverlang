@@ -25,7 +25,7 @@ partial def cost (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i with
 
 partial def writes (xs : List Inst) : List LocalId := xs.flatMap fun i => match i with
   | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .select d .. | .mov d ..
-  | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. | .halloc d .. => [d]
+  | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. | .halloc d .. | .hrealloc d .. => [d]
   | .call _ ds .. | .prim ds .. => ds
   | .block _ b | .loop _ b => writes b
   | .ite _ t e => writes t ++ writes e
@@ -62,6 +62,7 @@ partial def rename (id : LocalId → LocalId) (label : String → String)
   | .fillBytes a b n => .fillBytes (ad a) (op b) (op n)
   | .halloc d n a => .halloc (id d) (op n) a
   | .hfree p => .hfree (op p)
+  | .hrealloc d p n => .hrealloc (id d) (p.map op) (op n)
   | .call k ds f vs => .call k (ds.map id) f (vs.map op)
   | .block l b => .block (label l) (rename id label b)
   | .loop l b => .loop (label l) (rename id label b)
@@ -611,6 +612,7 @@ partial def foldBody (f : LocalIx) (xs : List Inst) : StateM Facts (List Inst) :
     | .fillBytes a b n => emitted := [.fillBytes (ad a) (op b) (op n)]
     | .halloc d n a => emitted := [.halloc d (op n) a]; set (forget s [d])
     | .hfree p => emitted := [.hfree (op p)]
+    | .hrealloc d p n => emitted := [.hrealloc d (p.map op) (op n)]; set (forget s [d])
     | .select d ty c a b =>
       let c := op c
       if let .imm _ n := c then
@@ -694,6 +696,7 @@ partial def reads (xs : List Inst) : List LocalId := xs.flatMap fun i =>
     | .fillBytes a b n => b :: n :: addrReads a
     | .halloc _ n _ => [n]
     | .hfree p => [p]
+    | .hrealloc _ p n => n :: p.toList
     | .call _ _ _ vs | .ret vs | .prim _ _ vs => vs
     | .par _ c n => [c, n]
     | .ite c .. | .brIf c _ | .assume c _ => [c]
@@ -790,6 +793,7 @@ partial def accessesAll (isPtr : Operand → Bool) (size : Std.HashMap LocalId N
     | .fillBytes a b n => badAddr a; bad b; bad n
     | .halloc _ n _ => bad n
     | .hfree p => bad p
+    | .hrealloc _ p n => bad n; if let some p := p then bad p
     | .par _ c n => bad c; bad n
     | .assume c _ => bad c
     | .call _ _ _ vs | .ret vs | .prim _ _ vs => for v in vs do bad v

@@ -82,6 +82,14 @@ weight: 1000
 eval "set -- $DT_ARGS"
 python3 tools/difftest.py --slowest 15 "$@"
 
+@@ heap poison: no program reads heap bytes it never wrote (SPEC-v3 §2.4, "Uninitialized capacity")
+inputs: runtime/ Clever/Flow/Heap.lean Clever/Flow/Lower.lean Clever/Flow/Interp.lean Clever/Backend/C.lean Clever/Backend/Js.lean tools/difftest.py lib/std/ tests/cases/heap_* tests/cases/std_* tests/cases/unsafe_* tests/cases/hashmap_* tests/cases/mem_limit_* tests/cases/loop_buf_len.*
+weight: 300
+# every unwritten byte of a block from `hrealloc` (spare capacity, growth) is 0xA5 on c, wasm
+# and js, and zero in the interpreter: a program that reads one prints something else
+python3 tools/difftest.py --poison --targets interp,c,wasm,js \
+  heap_ std_ unsafe_ hashmap_ mem_limit_ loop_buf_len
+
 @@ consistency of generated test data
 inputs: tools/check_poseidon2_consts.py tools/gen_case_expects.py tools/gen_lean_keywords.lean tests/models/ examples/ tests/crypto/ lib/crypto/ tests/vectors/ tests/cases/
 python3 tools/check_poseidon2_consts.py
