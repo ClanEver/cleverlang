@@ -6277,7 +6277,7 @@ partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
   | "compareTo" =>
     let [o] := vals | throwAt p "`compareTo` takes 1 argument: `a.compareTo(b)`"
     expectTy p exp (.sint .w32)
-    some <$> elabExpr (← bufCompareSyntax p none recv o) (some (.sint .w32))
+    some <$> elabExpr (← bufCompareSyntax p none recv o (bytes := et == .u8)) (some (.sint .w32))
   | _ =>
     let some (be, w) := bufGetInt? m | return none
     let [o] := vals | throwAt p s!"`{m}` takes 1 argument: `b.{m}(off)`"
@@ -6303,8 +6303,8 @@ partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
 /-- The lexicographic comparison of two buffers or byte views as surface code: with
 `op = none` the `I32` `-1`, `0` or `1` of `a.compareTo(b)`, else the `Bool` of `a op b`
 (SPEC-v3 §2.2). An operand that is not a variable is bound to a temporary first. -/
-partial def bufCompareSyntax (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.Expr) :
-    ElabM Syntax.Expr := do
+partial def bufCompareSyntax (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.Expr)
+    (bytes : Bool := false) : ElabM Syntax.Expr := do
   let I (x : String) : Syntax.Expr := .ident p x
   let N (k : Nat) : Syntax.Expr := .intLit p k (some .u64)
   let S (k : Int) : Syntax.Expr :=
@@ -6335,7 +6335,9 @@ partial def bufCompareSyntax (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.
     match ← peekTy? x with
     | some (.buf .u8) | some (.slice .u8) | some (.array .u8 _) | some .str => pure true
     | _ => pure false
-  if (op == some .eq || op == some .ne) && (← isBytes a) && (← isBytes b) then
+  -- (`bytes`: the caller knows both are byte sequences; `<` and `compareTo` use the
+  -- big-endian word loop below)
+  if (op == some .eq || op == some .ne) && (bytes || ((← isBytes a) && (← isBytes b))) then
     let ld (x : Syntax.Expr) (o : Syntax.Expr) : Syntax.Expr := .methodCall p x "loadLe64" [.mk p none o]
     let w8 : Syntax.Expr := .binary p .mul (I "cmp$w") (N 8)
     let tail : Syntax.Expr := .binary p .sub la (N 8)
@@ -6354,6 +6356,20 @@ partial def bufCompareSyntax (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.
           none))),
       .expr p (I "cmp$r")])
     return if op == some .ne then .unary p .not r else r
+  -- ordering of byte buffers (`Bytes`, a `String`'s bytes, byte views): 8 bytes at a time
+  -- first, as big-endian words (a word order is the bytewise order of its bytes), then the
+  -- rest byte by byte from `cmp$s` (2026-11-17, stream `std-vec-sort`). The loops are bounded by
+  -- `n / 8` and `n <= len`, so the linear fact engine removes their checks.
+  let word (x : Syntax.Expr) : Syntax.Expr :=
+    .methodCall p x "loadBe64" [.mk p none (.binary p .mul (N 8) (I "cmp$k"))]
+  let wordLoop (n : Syntax.Expr) (onDiff : List Syntax.Stmt) : List Syntax.Stmt :=
+    if !bytes then [] else [
+      .forRange p "cmp$k" (some (.named p "U64")) (N 0) (.binary p .div n (N 8)) [
+        .valDecl p "cmp$x" none (word a'),
+        .valDecl p "cmp$y" none (word b'),
+        .expr p (.ifE p (.binary p .ne (I "cmp$x") (I "cmp$y")) (.block p (onDiff ++ [.brk p])) none),
+        .assign p (.var p "cmp$s") none (.binary p .add (I "cmp$s") (N 8))]]
+  let startVar : List Syntax.Stmt := [.varDecl p "cmp$s" (some (.named p "U64")) (N 0)]
   if op == some .eq || op == some .ne then
     -- `{ var r = a.len == b.len; if (r) { for (i ..) { if (a[i] != b[i]) { r = false; break } } }; r }`
     let r : Syntax.Expr := .block p (pre ++ [
@@ -6367,14 +6383,19 @@ partial def bufCompareSyntax (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.
     return if op == some .ne then .unary p .not r else r
   -- `{ val n = min(a.len, b.len); var r = 0; for (i in 0 until n) { if (a[i] != b[i]) {
   --   r = if (a[i] < b[i]) -1 else 1; break } }; if (r == 0) { r = sign(a.len - b.len) }; r }`
-  let c : Syntax.Expr := .block p (pre ++ [
-    .valDecl p "cmp$n" none (.ifE p (.binary p .lt la lb) la (some lb)),
-    .varDecl p "cmp$r" (some (.named p "I32")) (S 0),
-    .forRange p "cmp$i" (some (.named p "U64")) (N 0) (I "cmp$n") [
+  let byteLoop : Syntax.Stmt :=
+    .forRange p "cmp$i" (some (.named p "U64")) (if bytes then I "cmp$s" else N 0) (I "cmp$n") [
       .expr p (.ifE p (.binary p .ne (elt a') (elt b'))
         (.block p [
           .assign p (.var p "cmp$r") none (.ifE p (.binary p .lt (elt a') (elt b')) (S (-1)) (some (S 1))),
-          .brk p]) none)],
+          .brk p]) none)]
+  let c : Syntax.Expr := .block p (pre ++ (if bytes then startVar else []) ++ [
+    .valDecl p "cmp$n" none (.ifE p (.binary p .lt la lb) la (some lb)),
+    .varDecl p "cmp$r" (some (.named p "I32")) (S 0)] ++
+    wordLoop (I "cmp$n") [.assign p (.var p "cmp$r") none
+      (.ifE p (.binary p .lt (I "cmp$x") (I "cmp$y")) (S (-1)) (some (S 1)))] ++
+    (if bytes then [.expr p (.ifE p (.binary p .eq (I "cmp$r") (S 0)) (.block p [byteLoop]) none)]
+     else [byteLoop]) ++ [
     .expr p (.ifE p (.binary p .eq (I "cmp$r") (S 0)) (.block p [
       .assign p (.var p "cmp$r") none (.ifE p (.binary p .lt la lb) (S (-1))
         (some (.ifE p (.binary p .gt la lb) (S 1) (some (S 0)))))]) none),
@@ -6425,7 +6446,7 @@ partial def elabBufCompare? (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) :
     else implements el (if isEq then "Eq" else "Ord")
   unless el.isInt || (el.isBool && isEq) || byTrait do
     throwAt p s!"`{op.toString}` on buffers needs integer elements{if el.isBool then " (Bool elements have `==` and `!=` only)" else ""} or elements with {if isEq then "an `Eq`" else "an `Ord`"} impl, found {el}"
-  some <$> elabExpr (← bufCompareSyntax p (some op) l r) (some .bool)
+  some <$> elabExpr (← bufCompareSyntax p (some op) l r (bytes := el == .u8)) (some .bool)
 
 -- #### Strings (SPEC-v3 §2.2, §2.7)
 -- A `String` is typed `Ty.str` here and erased to `Bytes` after elaboration
@@ -6472,7 +6493,7 @@ partial def elabStrCompare (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.Ex
   pushScope
   let sa ← strOperand p a "cmp$sa"
   let sb ← strOperand p b "cmp$sb"
-  let s ← bufCompareSyntax p op (.ident p "cmp$sa") (.ident p "cmp$sb")
+  let s ← bufCompareSyntax p op (.ident p "cmp$sa") (.ident p "cmp$sb") (bytes := true)
   let ty : Ty := if op.isSome then .bool else .sint .w32
   let r ← elabExpr s (some ty)
   popScope
