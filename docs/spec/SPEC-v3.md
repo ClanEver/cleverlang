@@ -1442,6 +1442,46 @@ value out of its slot and puts it back (three counts and a record rebuilt), and 
 looked up in the tree and then its value in `v`. These are the first numbers; nothing here is
 tuned beyond the single lookup per `update`/`remove`.
 
+**After the container optimizations** (2026-11-16, stream `perf-containers`; `bench/vec/run.sh 7`,
+load 0.8–0.9, the bench lock held, times in ms):
+
+| op | n = 10^4 | 10^5 | 10^6 | Rust 10^6 | Clever / Rust at 10^4 / 10^5 / 10^6 (2026-11-15 → now, same-session A/B, load 1.3) |
+|---|---|---|---|---|---|
+| recPush | 0.078 | 0.408 | 2.19 | 1.62 | 2.48 / 2.98 / 1.18 → 2.09 / 2.59 / 1.18 |
+| recIter | 0.047 | 0.444 | 4.33 | 3.98 | 1.77 / 1.46 / 1.08 → 1.57 / 1.46 / 1.07 |
+| recSort | 0.266 | 3.99 | 44.1 | 22.9 | 3.11 / 3.40 / 2.93 → 2.36 / 2.35 / 1.93 |
+| strPush | 0.169 | 1.66 | 16.5 | 31.2 | 0.53 / 0.54 / 0.52 → 0.49 / 0.56 / 0.53 (`run.sh`) |
+| strSort | 0.974 | 13.5 | 181 | 92.1 | 1.89 / 2.26 / 2.62 → 1.87 / 2.06 / 2.01 |
+| mapInsert | 1.55 | 23.2 | 371 | 189 | 1.66 / 1.98 / 1.99 → 1.79 / 1.93 / 1.97 (`run.sh`, untouched) |
+| mapLookup | 2.58 | 39.4 | 664 | 359 | 1.55 / 1.75 / 1.98 → 1.46 / 1.72 / 1.85 (`run.sh`, untouched) |
+
+The A/B column times the generated C of `bb79b22` (the sources `main` still has for these
+programs) against this branch's, alternating, in one session. What changed and why it is sound:
+
+- **Sorting** (§17.4 sorting row): `sortBy` is driftsort-style (natural runs, a stable
+  quicksort with branch-free partitions through a separate `n`-element scratch, pairwise run
+  merges), `sortUnstableBy` is pdqsort. Every move is the built-in `swap` / `swapWith`
+  (§2.2), which checks both indices and makes the blocks unique and moves words without
+  reference counting, so a `Buf<String>` sort costs `n` shares and `n` drops once. Any
+  comparator (no strict weak order included) gives a permutation and no out-of-bounds access
+  (`badOrders`, `badStrings` under ASan). recSort is 1.9× `sort_by` at 10^6 (was 2.9×).
+- **Loop length facts** (`Lower.stableBufs`, SPEC-v1 §6.4 item 5): in a loop (or a body)
+  that cannot change a `Buf` variable's length, its length is one ghost value, so
+  `for (i in lo until b.len)`, `while (i < b.len)` and a `requires hi <= b.len` remove the
+  bounds checks of `b[i]`. Ghost code, accepted by the translation validator
+  (`--tv-strict`), deleted before emission; a syntactic argument, tested
+  (`tests/cases/loop_buf_len`), not proved.
+- **Copy-on-write facts** (above): one uniqueness check per buffer per function until a
+  share, read, assignment or unknown call; the check is `rc == 1` alone. The reference
+  interpreter keeps every check, so the differential runs compare the two. Tested
+  (`heap_cow_facts`), not proved.
+- **Kernel facts** (§9.7): with `--use-proofs`, kernel-proven loop invariants and `ensures`
+  of exactly the compiled source (`source_sha256`) reach the fact engine; the bench programs
+  carry none yet, so their C is unchanged by it.
+
+strSort is still twice `sort()`: the byte-at-a-time string compare dominates (a word-wise
+compare is the next step). recPush at 10^4–10^5 is the growth policy's copies (no `realloc`).
+
 
 Found and worked around, not fixed (other owners): `clever fmt` fails ("fmt changed the
 tokens") on a function whose result is a long sum of parenthesised `if` expressions broken
@@ -6244,6 +6284,13 @@ in the commit.
   loop invariants (start on every path) are ghost assumptions at each pass and kernel-proven
   `ensures` assumptions after each call; the manifest records `source_sha256`, and a kernel
   verdict counts only for exactly that source. §17.11: why the HashMap's shape checks stay.
+- 2026-11-16 (`perf-containers`, landing): §2.2 `swap`, `swapWith` (moves, no reference
+  counting) and unsafe `resizeUninit`; §2.13 loop length facts and copy-on-write facts in
+  Lower (ghost or syntactic arguments, tested differentially against the reference
+  interpreter, not proved) and the benchmark after them (recSort 2.9× → 1.9× Rust at 10^6,
+  strSort 2.6× → 2.0×); §17.4 driftsort-style `sortBy` and pdqsort `sortUnstableBy`;
+  §17.11 the HashMap benchmark after them (insert/lookup/remove 1.4–1.6× hashbrown with
+  foldhash, 2–6% better), `fillSlots` back to filled slots (public fields).
 
 ## 16. curvekit: fields and curves
 
@@ -7065,6 +7112,24 @@ facts*). Two things stand in the way, the first one of soundness:
   decided. With `ctz` in the slot index (`lowestSlot`) the same attempt ran out of memory (over
   4 GB in 17 s); `m & 7` stood in for it in these attempts. `lib/std/hashmap.clv` is
   unchanged.
+
+**Benchmark after the container optimizations** (2026-11-16, stream `perf-containers`):
+fold / Rust foldhash, `bench/hashmap/run.sh 7` at load 0.8–1.1, and a same-session A/B of
+the generated C of `bb79b22` against this branch (load 1.3, best of 7, alternating):
+
+| op | 10^3 (`run.sh`) | 10^4 | 10^5 | 10^6 | A/B 10^4 / 10^5 / 10^6, before → after |
+|---|---|---|---|---|---|
+| insert | 2.26 | 2.09 | 1.63 | 1.59 | 2.29 / 1.68 / 1.62 → 2.15 / 1.63 / 1.60 |
+| lookup | 1.75 | 1.84 | 1.49 | 1.57 | 1.74 / 1.58 / 1.59 → 1.74 / 1.49 / 1.58 |
+| remove | 1.57 | 1.58 | 1.39 | 1.39 | 1.70 / 1.47 / 1.52 → 1.59 / 1.40 / 1.43 |
+| iterate | 1.67 | 0.99 | 1.01 | 1.19 | 1.14 / 0.99 / 1.19 → 1.14 / 1.00 / 1.18 |
+
+The copy-on-write facts of §2.13 gain 2–6% on insertion, lookup and removal (removal most:
+one check instead of two); sip / Rust sip is 0.71–0.94 (bytes 1.35 at 10^6). The 1.4–1.6×
+gap to hashbrown stays: the shape bounds checks above (removing all of them would gain at
+most 5–12%, measured with every bounds trap made unreachable), the filled slots, and growth
+by allocate-copy-free instead of `realloc`. `bench/scoreboard.py --guard` on the SHA-2,
+BLAKE2b, SHA3 and ML-KEM rows shows no change (0.986–1.004×, all ties, load 1.2–1.9).
 
 **Compiler changes made for this section** (each with its tests, all targets):
 
