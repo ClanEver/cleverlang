@@ -1,6 +1,7 @@
 // bench/vec/run.sh: the work of bench/vec/vec.clv on Vec, String and BTreeMap.
-// Usage: vec_bench OP N REPS; prints `OP N result best_seconds`.
-use std::collections::BTreeMap;
+// Usage: vec_bench OP N REPS; prints `OP N result best_seconds best_cycles`.
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -35,6 +36,14 @@ fn strs(n: u64) -> Vec<String> {
     let mut b = Vec::new();
     for i in 0..n {
         b.push(format!("s{}", mix(i.wrapping_mul(GOLDEN)) % 1000000007));
+    }
+    b
+}
+
+fn u64s(n: u64) -> Vec<u64> {
+    let mut b = Vec::new();
+    for i in 0..n {
+        b.push(mix(i.wrapping_mul(GOLDEN)));
     }
     b
 }
@@ -97,6 +106,28 @@ fn run(op: &str, n: u64) -> u64 {
             }
             s
         }
+        "recSortU" => {
+            let mut b = recs(n);
+            b.sort_unstable_by(|x, y| x.k.cmp(&y.k));
+            b[0].v.wrapping_add(b[(n / 2) as usize].v.wrapping_mul(3)).wrapping_add(b[(n - 1) as usize].v.wrapping_mul(7))
+        }
+        "u64Sort" | "u64SortU" | "dupSort" => {
+            let mut b: Vec<u64> = if op == "dupSort" {
+                let m = n / 16 + 1;
+                (0..n).map(|i| mix(i.wrapping_mul(GOLDEN)) % m).collect::<Vec<_>>()
+            } else {
+                u64s(n)
+            };
+            if op == "u64SortU" { b.sort_unstable() } else { b.sort() }
+            b[0].wrapping_add(b[(n / 2) as usize].wrapping_mul(3)).wrapping_add(b[(n - 1) as usize].wrapping_mul(7))
+        }
+        "strSortU" => {
+            let mut b = strs(n);
+            b.sort_unstable();
+            (b[0].len() as u64)
+                .wrapping_add((b[(n / 2) as usize].len() as u64).wrapping_mul(3))
+                .wrapping_add(b[(n - 1) as usize].as_bytes()[1] as u64)
+        }
         "u64Push" => {
             let mut b: Vec<u64> = Vec::new();
             for i in 0..n { b.push(i.wrapping_mul(GOLDEN)); }
@@ -112,8 +143,108 @@ fn run(op: &str, n: u64) -> u64 {
             for i in 0..n { b.push(i.wrapping_mul(GOLDEN)); }
             (b.len() as u64).wrapping_add(b[(n / 2) as usize])
         }
+        "mixPush" => {
+            let b = u64s(n);
+            (b.len() as u64).wrapping_add(b[(n / 2) as usize])
+        }
+        "binSearch" => {
+            let mut b = Vec::new();
+            for i in 0..n {
+                b.push(3 * i);
+            }
+            let b = black_box(b);
+            let mut s = 0u64;
+            for i in 0..n {
+                let x = mix(i.wrapping_mul(GOLDEN)) % (3 * n);
+                // binarySearch gives the first equal element: partition_point, then a compare
+                let lo = b.partition_point(|&y| y < x);
+                if lo < b.len() && b[lo] == x { s = s.wrapping_add(lo as u64) } else { s = s.wrapping_add(1) }
+                s = s.wrapping_add(b.partition_point(|&y| y < x) as u64);
+            }
+            s
+        }
+        "extend" => {
+            let a = u64s(n);
+            let mut b = Vec::new();
+            for _ in 0..4 {
+                b.extend_from_slice(black_box(&a));
+            }
+            (b.len() as u64).wrapping_add(b[(n / 2) as usize]).wrapping_add(b[(4 * n - 1) as usize])
+        }
+        "retain" => {
+            let mut b = u64s(n);
+            b.retain(|&x| x % 2 == 0);
+            (b.len() as u64).wrapping_add(b[b.len() / 2])
+        }
+        "dedup" => {
+            let mut b = Vec::new();
+            for i in 0..n {
+                b.push(mix((i / 4).wrapping_mul(GOLDEN)));
+            }
+            b.dedup();
+            (b.len() as u64).wrapping_add(b[b.len() / 2])
+        }
+        "insRem" => {
+            let mut b = u64s(n);
+            let mut s = 0u64;
+            for i in 0..100u64 {
+                let p = mix(i) % (b.len() as u64 + 1);
+                b.insert(p as usize, i);
+            }
+            for i in 0..100u64 {
+                let p = mix(i.wrapping_add(1000)) % b.len() as u64;
+                s = s.wrapping_add(b.remove(p as usize));
+            }
+            s.wrapping_add(b.len() as u64).wrapping_add(b[(n / 2) as usize])
+        }
+        "deque" => {
+            let mut d = VecDeque::new();
+            let mut s = 0u64;
+            for i in 0..n {
+                d.push_back(i);
+                d.push_back(mix(i));
+                s = s.wrapping_add(d.pop_front().unwrap_or(0));
+                if i % 8 == 0 {
+                    d.push_front(i.wrapping_mul(3));
+                    s ^= d.pop_back().unwrap_or(0);
+                }
+            }
+            s.wrapping_add(d.len() as u64)
+        }
+        "heap" => {
+            let mut h = BinaryHeap::new();
+            for i in 0..n {
+                h.push(Reverse(mix(i.wrapping_mul(GOLDEN))));
+            }
+            let mut s = 0u64;
+            let mut k = 0u64;
+            while let Some(Reverse(x)) = h.pop() {
+                k += 1;
+                s = s.wrapping_add(x.wrapping_mul(k));
+            }
+            s
+        }
         _ => panic!("unknown op {op}"),
     }
+}
+
+// this process's own cycles (proc_pid_rusage, RUSAGE_INFO_V4: ri_cycles is the 31st u64
+// after the 16-byte uuid), as the C driver reads them
+#[repr(C)]
+struct RusageInfoV4 {
+    uuid: [u8; 16],
+    f: [u64; 40],
+}
+extern "C" {
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut RusageInfoV4) -> i32;
+    fn getpid() -> i32;
+}
+fn cycles() -> u64 {
+    let mut ri = RusageInfoV4 { uuid: [0; 16], f: [0; 40] };
+    if unsafe { proc_pid_rusage(getpid(), 4, &mut ri) } != 0 {
+        return 0;
+    }
+    ri.f[30]
 }
 
 fn main() {
@@ -122,14 +253,18 @@ fn main() {
     let n: u64 = a[2].parse().unwrap();
     let reps: u32 = a[3].parse().unwrap();
     let mut best = f64::MAX;
+    let mut bestc = u64::MAX;
     let mut r = 0;
     for _ in 0..reps {
+        let c0 = cycles();
         let t0 = Instant::now();
         r = black_box(run(op, black_box(n)));
         let t = t0.elapsed().as_secs_f64();
+        let c = cycles() - c0;
         if t < best {
             best = t;
         }
+        bestc = bestc.min(c);
     }
-    println!("{op} {n} {r} {best:.6}");
+    println!("{op} {n} {r} {best:.6} {bestc}");
 }

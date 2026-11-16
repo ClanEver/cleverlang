@@ -11,6 +11,8 @@ mi = ["dep:mimalloc"]
 [dependencies]
 mimalloc = { version = "0.1.50", optional = true, default-features = false }
 
+# Rust's fastest deployed configuration: fat LTO, one codegen unit, panic=abort, and
+# target-cpu=native (.cargo/config.toml)
 [profile.release]
 opt-level = 3
 codegen-units = 1

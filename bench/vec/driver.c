@@ -1,21 +1,29 @@
 /* bench/vec/run.sh: time one export of vec.clv. Usage: driver OP N REPS; prints
- * `OP N result best_seconds` (best of REPS runs). */
+ * `OP N result best_seconds best_cycles` (best of REPS runs each). */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+#include <libproc.h>
+#include <sys/resource.h>
 
-uint64_t recPush(uint64_t n);
-uint64_t recIter(uint64_t n);
-uint64_t recSort(uint64_t n);
-uint64_t strPush(uint64_t n);
-uint64_t strSort(uint64_t n);
-uint64_t mapInsert(uint64_t n);
-uint64_t mapLookup(uint64_t n);
-uint64_t u64Push(uint64_t n);
-uint64_t bytePush(uint64_t n);
-uint64_t capPush(uint64_t n);
+#define OPS(X) X(recPush) X(recIter) X(recSort) X(recSortU) X(strPush) X(strSort) X(strSortU) \
+  X(u64Push) X(bytePush) X(capPush) X(mixPush) X(u64Sort) X(u64SortU) X(dupSort) X(binSearch) X(extend) X(retain) X(dedup)        \
+  X(insRem) X(deque) X(heap) X(mapInsert) X(mapLookup)
+#define DECL(f) uint64_t f(uint64_t n);
+OPS(DECL)
+#define ENTRY(f) {#f, f},
+static const struct { const char *name; uint64_t (*fn)(uint64_t); } ops[] = {OPS(ENTRY)};
+
+/* this thread's own cycles (all threads of the process; the benchmark has one): far less
+ * disturbed by a loaded host than wall time */
+static uint64_t cycles(void) {
+  struct rusage_info_v4 ri;
+  if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&ri)) return 0;
+  return ri.ri_cycles;
+}
 
 static double now(void) {
   struct timespec ts;
@@ -28,24 +36,21 @@ int main(int argc, char **argv) {
   const char *op = argv[1];
   uint64_t n = strtoull(argv[2], 0, 10);
   int reps = atoi(argv[3]);
+  uint64_t (*fn)(uint64_t) = 0;
+  for (size_t i = 0; i < sizeof ops / sizeof ops[0]; i++)
+    if (!strcmp(op, ops[i].name)) fn = ops[i].fn;
+  if (!fn) return 2;
   double best = 1e9;
-  uint64_t r = 0;
+  uint64_t bestc = UINT64_MAX, r = 0;
   for (int k = 0; k < reps; k++) {
+    uint64_t c0 = cycles();
     double t0 = now();
-    if (!strcmp(op, "recPush")) r = recPush(n);
-    else if (!strcmp(op, "recIter")) r = recIter(n);
-    else if (!strcmp(op, "recSort")) r = recSort(n);
-    else if (!strcmp(op, "strPush")) r = strPush(n);
-    else if (!strcmp(op, "strSort")) r = strSort(n);
-    else if (!strcmp(op, "mapInsert")) r = mapInsert(n);
-    else if (!strcmp(op, "mapLookup")) r = mapLookup(n);
-    else if (!strcmp(op, "u64Push")) r = u64Push(n);
-    else if (!strcmp(op, "bytePush")) r = bytePush(n);
-    else if (!strcmp(op, "capPush")) r = capPush(n);
-    else return 2;
+    r = fn(n);
     double t = now() - t0;
+    uint64_t c = cycles() - c0;
     if (t < best) best = t;
+    if (c < bestc) bestc = c;
   }
-  printf("%s %" PRIu64 " %" PRIu64 " %.6f\n", op, n, r, best);
+  printf("%s %" PRIu64 " %" PRIu64 " %.6f %" PRIu64 "\n", op, n, r, best, bestc);
   return 0;
 }
