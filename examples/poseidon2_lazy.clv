@@ -1180,13 +1180,18 @@ law row_spec(t: Array<U64, 48>, r: U32, i: U32): r >= 4u32 || i >= 12u32 ||
       obtain ⟨hA, hK⟩ := plus (UInt32.ofNat j) (by rwa [hj'])
       have hk : r.toNat * 12 + j < 48 := by omega
       simp only [f, mul, hA, hK, hj', except_ok_bind, except_pure_ok, idxC, idxU, hk, dite_true]
+    have unroll (j n : Nat) (a : Vector UInt64 12) :
+        loopNat j (n + 1) a f = (do
+          match ← f j a with
+          | .done b => pure b
+          | .yield b => loopNat (j + 1) n b f) := rfl
     have writes (n j : Nat) (a : Vector UInt64 12) (hb : j + n ≤ 12) :
         ∃ b, loopNat j n a f = .ok b ∧ idxU b i.toNat =
           if j ≤ i.toNat ∧ i.toNat < j + n then idxU t (r.toNat * 12 + i.toNat) else idxU a i.toNat := by
       induction n generalizing j a with
       | zero => exact ⟨a, rfl, by rw [if_neg (by omega)]⟩
       | succ n ih =>
-        rw [loopNat, step j a (by omega), except_ok_bind]
+        rw [unroll, step j a (by omega), except_ok_bind]
         obtain ⟨b, h, hi'⟩ := ih (j + 1) _ (by omega)
         refine ⟨b, h, hi'.trans ?_⟩
         rw [idxU_vset]
