@@ -1,5 +1,5 @@
 /* bench/hash/run.sh: time one export of hash.clv. Usage:
- *   driver bytes LEN COUNT REPS IMPL     (IMPL: fold, sip13, sip24)
+ *   driver bytes LEN COUNT REPS IMPL     (IMPL: fold, fold-seeded, sip13, sip24)
  *   driver u64 COUNT REPS IMPL
  * prints `IMPL sum best_seconds` (best of REPS), as bench/hash/rust does. The input is the
  * splitmix64 byte stream of bench/hash/rust's `input`. */
@@ -13,6 +13,9 @@ uint64_t foldBytes(const uint8_t *inp, uint64_t inp_len, uint64_t len, uint64_t 
 uint64_t sip13Bytes(const uint8_t *inp, uint64_t inp_len, uint64_t len, uint64_t count);
 uint64_t sip24Bytes(const uint8_t *inp, uint64_t inp_len, uint64_t len, uint64_t count);
 uint64_t foldU64(uint64_t count);
+uint64_t foldSeededBytes(const uint8_t *inp, uint64_t inp_len, uint64_t len, uint64_t count,
+                         uint64_t seed);
+uint64_t foldSeededU64(uint64_t count, uint64_t seed);
 uint64_t sip13U64(uint64_t count);
 uint64_t sip24U64(uint64_t count);
 
@@ -40,14 +43,18 @@ int main(int argc, char **argv) {
     z ^= z >> 31;
     for (int k = 0; k < 8 && i + k < n; k++) buf[i + k] = (uint8_t)(z >> (8 * k));
   }
+  /* a seed the compiler cannot see: the process's own clock */
+  uint64_t seed = (uint64_t)now() * 0x9E3779B97F4A7C15ull ^ (uint64_t)(uintptr_t)buf;
   double best = 1e9;
   uint64_t r = 0;
   for (int k = 0; k < reps; k++) {
     double t0 = now();
     if (bytes && !strcmp(impl, "fold")) r = foldBytes(buf, n, len, count);
+    else if (bytes && !strcmp(impl, "fold-seeded")) r = foldSeededBytes(buf, n, len, count, seed);
     else if (bytes && !strcmp(impl, "sip13")) r = sip13Bytes(buf, n, len, count);
     else if (bytes && !strcmp(impl, "sip24")) r = sip24Bytes(buf, n, len, count);
     else if (!strcmp(impl, "fold")) r = foldU64(count);
+    else if (!strcmp(impl, "fold-seeded")) r = foldSeededU64(count, seed);
     else if (!strcmp(impl, "sip13")) r = sip13U64(count);
     else if (!strcmp(impl, "sip24")) r = sip24U64(count);
     else return 2;

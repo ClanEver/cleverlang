@@ -2,7 +2,9 @@
 // the same work as bench/hash/hash.clv: `bytes LEN COUNT` hashes COUNT windows of LEN bytes
 // of a 4 KiB + LEN buffer (window i at (i * 61) & 4095) as a `[u8]` key (the length prefix,
 // then the bytes, as `Hash for [u8]` writes them); `u64 COUNT` hashes the keys i * golden.
-// Every hash is summed (independent hashes: the throughput a hash table sees). Prints
+// Every hash is summed (independent hashes: the throughput a hash table sees). The keys are
+// not hidden behind `black_box` (hash.clv has no such barrier either: both compilers see the
+// same loop; the sums keep the work). Prints
 // `name sum best_seconds` per hasher (best of REPS).
 use std::hash::BuildHasher;
 use std::time::Instant;
@@ -31,7 +33,7 @@ fn run_bytes<S: BuildHasher>(s: &S, buf: &[u8], len: usize, count: u64) -> u64 {
     let mut acc = 0u64;
     for i in 0..count {
         let off = (i.wrapping_mul(61) & 4095) as usize;
-        acc = acc.wrapping_add(s.hash_one(std::hint::black_box(&buf[off..off + len])));
+        acc = acc.wrapping_add(s.hash_one(&buf[off..off + len]));
     }
     acc
 }
@@ -40,7 +42,7 @@ fn run_bytes<S: BuildHasher>(s: &S, buf: &[u8], len: usize, count: u64) -> u64 {
 fn run_u64<S: BuildHasher>(s: &S, count: u64) -> u64 {
     let mut acc = 0u64;
     for i in 0..count {
-        acc = acc.wrapping_add(s.hash_one(std::hint::black_box(i.wrapping_mul(GOLDEN))));
+        acc = acc.wrapping_add(s.hash_one(i.wrapping_mul(GOLDEN)));
     }
     acc
 }
@@ -118,6 +120,8 @@ fn main() {
         }};
     }
     go!("foldhash-fast", foldhash::fast::FixedState::with_seed(1));
+    // foldhash's default (foldhash::HashMap): per-process random shared keys and seed
+    go!("foldhash-random", foldhash::fast::RandomState::default());
     go!("foldhash-quality", foldhash::quality::FixedState::with_seed(1));
     go!("ahash", ahash::RandomState::with_seeds(1, 2, 3, 4));
     go!("rapidhash", rapidhash::fast::SeedableState::new(1));

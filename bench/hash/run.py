@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 LENS = [4, 8, 16, 32, 64, 256, 1024, 4096]
-FOLD_RIVALS = ["foldhash-fast", "foldhash-quality", "rapidhash", "ahash"]
+FOLD_RIVALS = ["foldhash-fast", "foldhash-random", "foldhash-quality", "rapidhash", "ahash"]
 
 
 def sh(*a, **k):
@@ -66,7 +66,8 @@ def main():
     try:
         for op, n, count in rows:
             args = ([op, n, count] if op == "bytes" else [op, count]) + [3]
-            impls = [("clever", "fold"), ("clever", "sip13"), ("clever", "sip24")] + \
+            impls = [("clever", "fold"), ("clever", "fold-seeded"), ("clever", "sip13"),
+                     ("clever", "sip24")] + \
                 [("rust", r) for r in FOLD_RIVALS + ["siphasher13", "std-sip13", "siphasher24"]] + \
                 ([("rust", "fxhash")] if op == "u64" else []) + \
                 ([("base", "fold"), ("base", "sip13"), ("base", "sip24")] if base else [])
@@ -91,6 +92,8 @@ def main():
             print(f"{op:5} {n:5}  fold {f:7.2f} ns  foldhash-fast {ns['rust:foldhash-fast']:7.2f}"
                   f" ({f / ns['rust:foldhash-fast']:.2f}x)  quality {ns['rust:foldhash-quality']:7.2f}"
                   f"  rapid {ns['rust:rapidhash']:7.2f}  ahash {ns['rust:ahash']:7.2f} |"
+                  f"  seeded {ns['clever:fold-seeded']:7.2f} vs random {ns['rust:foldhash-random']:7.2f}"
+                  f" ({ns['clever:fold-seeded'] / ns['rust:foldhash-random']:.2f}x) |"
                   f"  sip13 {ns['clever:sip13']:7.2f} vs {ns['rust:siphasher13']:7.2f}/{ns['rust:std-sip13']:7.2f}"
                   f" ({ns['clever:sip13'] / min(ns['rust:siphasher13'], ns['rust:std-sip13']):.2f}x)"
                   f"  sip24 {ns['clever:sip24']:7.2f} vs {ns['rust:siphasher24']:7.2f}"
