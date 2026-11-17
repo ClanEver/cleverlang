@@ -159,6 +159,65 @@ elif grep -q "Sanitizer" <<<"$sout"; then echo "$sout"; ffail=1; fi
 if [[ $ffail -ne 0 ]]; then echo "FAIL: kernel facts"; fail=1
 else echo "ok (bounds checks 4 without, 2 with the facts, 4 with another source's manifest)"; fi
 
+echo "== std's lowerBound / upperBound: proven invariants remove their checks (tests/kernel/std_bounds.clv)"
+SF=tests/kernel/std_bounds.clv
+SM="$OUT/std_bounds.proofs.json"
+# `simp` asks CaDiCaL its word-arithmetic questions with a 4 s limit (Prove.lean, recBV); the
+# step of these two invariants needs one that is proven at load 8 (3-4 s with the kernel's
+# check of the certificate, 2026-11-17) but misses the limit at load 40+. A refused step is tried again (at most 3 runs); if it is still refused
+# while the 1-minute load is above 16, the section says SKIPPED (not ok) and does not fail.
+sfail=0
+sskip=0
+for attempt in 1 2 3; do
+  pout=$("$CLEVER" prove "$SF" -o "$SM" --cache "$OUT/cache" || true)
+  grep -q '^FAILED .*Bound<U64>\.invariant' <<<"$pout" || break
+done
+load1=$(uptime | sed 's/.*load averages*: *//' | cut -d' ' -f1 | tr -d ',' | cut -d. -f1)
+for f in lowerBound upperBound; do
+  # proven with its start on every path (no `start where used`): usable as a fact
+  if ! grep -E "^proven \(clever kernel\)  Buf.$f<U64>\.invariant\.0 " <<<"$pout" | grep -q 'invariant (data)\]'; then
+    if (( load1 > 16 )) && grep -qE "^FAILED +Buf.$f<U64>\.invariant\.0 +step: simp cannot close" <<<"$pout"; then
+      sskip=1
+    else
+      echo "Buf.$f<U64>: invariant not proven on every path"; sfail=1
+    fi
+  fi
+done
+"$CLEVER" c "$SF" -o "$OUT/sb0.c"
+"$CLEVER" c "$SF" --use-proofs "$SM" -o "$OUT/sb1.c"
+counts="$(nb "$OUT/sb0.c") $(nb "$OUT/sb1.c")"
+if (( sskip == 0 )); then
+  [[ "$counts" == "4 2" ]] || { echo "bounds checks without / with the facts: $counts, expected 4 2"; sfail=1; }
+fi
+printf '%s\n' '#include <stdint.h>' '#include <stdio.h>' '#include <stdlib.h>' \
+  'uint64_t go(uint64_t, uint64_t);' \
+  'int main(int argc, char **argv) {' \
+  '  printf("%llu\n", (unsigned long long)go(strtoull(argv[1], 0, 10), strtoull(argv[2], 0, 10)));' \
+  '  return 0;' '}' > "$OUT/sb_main.c"
+"$CLEVER" c "$SF" --use-proofs "$SM" --check-elisions -o "$OUT/sb_eli.c"
+${CC:-clang} -std=c11 -O1 -w -DCLEVER_CHECK_ASSUMES -fsanitize=address,undefined -fno-sanitize-recover=all \
+  "$OUT/sb_eli.c" "$OUT/sb_main.c" -o "$OUT/sb_san" || sfail=1
+# expected values: Python's bisect on the same buffer
+for args in "0 0" "1 5" "7 9" "33 100" "1000 1499"; do
+  want=$(python3 -c "
+import bisect, sys
+n, x = map(int, sys.argv[1:]); u = [3 * i for i in range(n)]; s = 0
+for d in range(2):
+    s = (s * 1000003 + bisect.bisect_left(u, x + d) * 7 + bisect.bisect_right(u, x + d)) % 2**64
+print(s)" $args)
+  have=$("$CLEVER" run "$SF" go $args)
+  [[ "$have" == "$want" ]] || { echo "go $args: the interpreter gives $have, Python $want"; sfail=1; }
+  for t in c wasm js; do
+    have=$("$CLEVER" run "$SF" go $args --target $t --use-proofs "$SM" 2>&1)
+    [[ "$have" == "$want" ]] || { echo "go $args: $t with the facts gives $have, Python $want"; sfail=1; }
+  done
+  have=$("$OUT/sb_san" $args 2>&1) || true
+  [[ "$have" == "$want" ]] || { echo "go $args: ASan build with the facts gives $have, Python $want"; sfail=1; }
+done
+if [[ $sfail -ne 0 ]]; then echo "FAIL: std bounds facts"; fail=1
+elif [[ $sskip -ne 0 ]]; then echo "SKIPPED: std bounds invariants refused at load $load1 (solver limit); the targets agree with Python ($counts checks)"
+else echo "ok (both invariants proven; bounds checks 4 without, 2 with the facts)"; fi
+
 echo "== a loop condition that assigns a local is not translated with its invariant"
 # `while ({ j = j + 1; ... })` and `while (bump(&mut j) && ...)`: the laws used to see a loop
 # whose `j` never changed and proved a false `ensures`, which then removed a bounds check

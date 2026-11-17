@@ -27,36 +27,40 @@ fun <T> Buf<T>.isSortedBy(&this, less: (&T, &T) -> Bool): Bool {
 // The first index whose element is not below `x` (len if none) in a sorted buffer. As Rust's
 // `partition_point`: the window [base, base + size) holds the last element below `x`, if any;
 // each step halves it by a conditional move (clang emits `csel`, no branch to mispredict), so
-// the trip count is fixed (ceil(log2 len), at most 64) and every branch is predicted. The
-// index `this[mid]` stays checked (the linear fact engine does not find `base + size <= len`;
-// the check is one predicted branch off the dependency chain).
+// the trip count is ceil(log2 len) and every branch is predicted. The loop invariant
+// `base + size <= len` (written without overflow) is proven by the kernel (`clever prove`,
+// tests/kernel/run.sh); with `--use-proofs` the index `this[mid]` loses its check (mid = base +
+// size / 2 < base + size while size > 1). Without proofs the check stays: the linear fact
+// engine does not find the invariant, and the check is one predicted branch off the chain.
 fun <T: Ord> Buf<T>.lowerBound(&this, x: &T): U64 {
   var base = 0u64
   var size = this.len
-  if (size == 0u64) { return 0u64 }
-  for (k in 0u64 until 64u64) {
-    if (size <= 1u64) { break }
+  while (size > 1u64)
+    invariant (base <= this.len && size <= this.len - base)
+    decreases (size)
+  {
     val half = size / 2u64
     val mid = base +% half
     if (this[mid] < x) { base = mid }
     size = size - half
   }
-  if (this[base] < x) { base + 1u64 } else { base }
+  if (size == 1u64 && this[base] < x) { base + 1u64 } else { base }
 }
 
 // The first index whose element is above `x` (len if none) in a sorted buffer (as lowerBound).
 fun <T: Ord> Buf<T>.upperBound(&this, x: &T): U64 {
   var base = 0u64
   var size = this.len
-  if (size == 0u64) { return 0u64 }
-  for (k in 0u64 until 64u64) {
-    if (size <= 1u64) { break }
+  while (size > 1u64)
+    invariant (base <= this.len && size <= this.len - base)
+    decreases (size)
+  {
     val half = size / 2u64
     val mid = base +% half
     if (!(x < this[mid])) { base = mid }
     size = size - half
   }
-  if (x < this[base]) { base } else { base + 1u64 }
+  if (size == 1u64 && !(x < this[base])) { base + 1u64 } else { base }
 }
 
 // An index of `x` in a sorted buffer (the first one), or null.
