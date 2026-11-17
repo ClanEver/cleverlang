@@ -14,6 +14,8 @@ uint64_t parseTies(uint64_t seed, uint64_t n);
 uint64_t parseClinger(uint64_t seed, uint64_t n);
 uint64_t utf8Random(uint64_t seed, uint64_t n);
 uint64_t parseTexts(uint64_t seed, uint64_t n);
+uint64_t parseLong(uint64_t seed, uint64_t n);
+uint64_t b64Corrupt(uint64_t seed, uint64_t n);
 uint64_t parseInts(uint64_t seed, uint64_t n);
 uint64_t decRange(uint64_t lo, uint64_t hi);
 uint64_t decRandom(uint64_t seed, uint64_t n);
@@ -37,10 +39,12 @@ int main(int argc, char **argv) {
   report("parse Clinger range", n + 4 * 49, parseClinger(9, n));
   report("utf8 random", n, utf8Random(4, n));
   report("parse texts", n, parseTexts(5, n));
+  report("parse long D.000 vs D", n, parseLong(10, n));
   report("parse ints", n, parseInts(6, n));
   report("decimal random", 2 * n, decRandom(7, n));
   report("decimal 0 .. 10^6", 1000000, decRange(0, 1000000));
   report("replace / split / lines", n, piecesRandom(8, n));
+  report("base64 one byte changed", n, b64Corrupt(11, n));
   if (all) {
     report("decimal every x < 10^8", 100000000, decRange(0, 100000000));
     report("fmt32 every positive", 0x7f800000ull, fmt32Range(0, 0x7f800000ull));

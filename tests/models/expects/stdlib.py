@@ -364,6 +364,33 @@ def builder(n, x, fbits, c):
     return StrV(t + str(len(t.encode())))
 
 
+def long_decimals():
+    """Decimals of 20 to 60 significant digits with a point (the big-integer path of
+    parseF64 / parseF32; the quotient once overflowed 64 bits when the value was 2^64 or
+    more, as in 100000000000000000000.0), checked against the exact model above."""
+    import random
+    r = random.Random(20261117)
+    out = ["100000000000000000000.0", "18446744073709551616.0", "18446744073709551615.5",
+           "123456789012345678901.5", "1000000000000000000000000.00",
+           "340282366920938463463374607431768211456.0", "-99999999999999999999999.9",
+           "179769313486231580793728971405303415079934132710037826936173778980444968292764750"
+           "946649017977587207096330286416692887910946555547851940402630657488671505820681908"
+           "902000708383676273854845817711531764475730270069855571366959622842914819860834936"
+           "475292719074168444365510704342711559699508093042880177904174497792.0"]
+    for _ in range(40):
+        nd = r.randint(20, 60)
+        d = str(r.randint(1, 9)) + "".join(r.choice("0123456789") for _ in range(nd - 1))
+        pt = r.randint(1, nd - 1)
+        t = d[:pt] + "." + d[pt:]
+        if r.random() < 0.4:
+            t += "e" + str(r.randint(-330, 300))
+        out.append(t)
+    return out
+
+
+LONG_DECIMALS = long_decimals()
+
+
 def register(m):
     register_base64(m)
     register_math(m)
@@ -412,10 +439,11 @@ def register(m):
                             "179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792",
                             "9007199254740993", "9007199254740993.000000000000000000001",
                             "0.30000000000000004", "123456789012345678901234567890e-30", "1e400",
-                            "-0", "-0.0e7", "00012.5000", "1.2.3", "1e1000000000000"]]),
+                            "-0", "-0.0e7", "00012.5000", "1.2.3", "1e1000000000000"] + LONG_DECIMALS]),
         ("parse32", lambda s: StrV(parse_float(32, json.loads(s))),
          [[js(t)] for t in ["0.1", "3.4028235e38", "3.4028236e38", "3.40282357e38", "1e-45", "7e-46",
-                            "7.006492321624085e-46", "16777217", "16777219", "1.00000006", "-inf"]]),
+                            "7.006492321624085e-46", "16777217", "16777219", "1.00000006", "-inf"]
+                           + LONG_DECIMALS]),
         ("decode", lambda b: decode(json.loads(b)),
          [[bs(b)] for b in [[], [65, 195, 169, 226, 130, 172, 240, 159, 152, 128, 255],
                             [0xC0, 0x80], [0xED, 0xA0, 0x80], [0xF4, 0x90, 0x80, 0x80],
@@ -479,6 +507,13 @@ def register_base64(m):
     texts = [b"", b"Zg==", b"Zm8=", b"Zm9v", b"Zm9vYmFy", b"Zg=", b"Zh==", b"Zm9=", b"Zm9v=", b"Zm=v",
              b"====", b"Z===", b"Zm 9v", b"Zm9v\n", b"-_==", b"+/+/", b"AAAA", b"//8=", b"Zg==Zg==",
              b"Zm\x809v", b"=Zm9", b"Zm9vYg", b"Zm9vYg=="]
+    # an invalid byte at every offset of a group before the last, in the 8-character loop
+    # (3 and 4 groups) and the 4-character one (2 groups): its marker once lost its error
+    # bit to the shifts by 12 and 18, and the byte decoded as 0
+    for n in (8, 12, 16):
+        for k in range(n - 4):
+            for c in (b"!", b"\x80", b"\xff", b"="):
+                texts.append(b"A" * k + c + b"A" * (n - 1 - k))
     m.CASE["std_base64"] = [
         ("enc", lambda b: StrV(base64.b64encode(bytes(json.loads(b))).decode()),
          [[bs(b)] for b in rfc + more]),

@@ -207,6 +207,55 @@ export fun parseTexts(seed: U64, n: U64): U64 {
   bad
 }
 
+// parseF64 / parseF32 of `D.000` (k zeros: the big-integer quotient path, x = -k) against
+// `D` (x = 0: exact multiplication, no division) for n integers D of 1 to 45 digits: an
+// oracle independent of parseF64Ref for long decimals (the quotient once overflowed 64
+// bits for values of 2^64 or more, and the reference shared the bug)
+export fun parseLong(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    var b = Bytes()
+    b.push(49u8 + (r % 9u64).truncU8())
+    val len = (r >> 8) % 45u64
+    var x = mix(r +% 5u64)
+    for (j in 0u64 until len) {
+      if (j % 16u64 == 15u64) { x = mix(x) }
+      b.push(48u8 + (x % 10u64).truncU8())
+      x = x / 10u64
+    }
+    val d = String.fromUtf8(b.share()) ?: ""
+    b.push(46u8)
+    for (j in 0u64 until (r >> 16) % 30u64 + 1u64) { b.push(48u8) }
+    val z = String.fromUtf8(b) ?: ""
+    val a = parseF64(d).ok() ?: 0.0
+    val c = parseF64(z).ok() ?: 1.0
+    val a32 = parseF32(d).ok() ?: 0.0f32
+    val c32 = parseF32(z).ok() ?: 1.0f32
+    if (a.toBits() != c.toBits() || a32.toBits() != c32.toBits()) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// base64Decode's strictness (law base64_canonical: a text that decodes is the encoding of
+// what it decodes to) on n encodings of random bytes (0 to 40) with one byte replaced by a
+// random one: near-valid texts, which random Bytes almost never are
+export fun b64Corrupt(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    var b = Bytes()
+    for (j in 0u64 until r % 41u64) { b.push(mix(r +% j).truncU8()) }
+    val e = base64Encode(b)
+    var t = Bytes()
+    t.append(e.utf8)
+    r = mix(r)
+    if (t.len > 0u64) { t[r % t.len] = (r >> 16).truncU8() }
+    if (!base64Canonical(t)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
 // parseU64 / parseI64 against the digit-by-digit reference on n texts of digits (up to 25),
 // letters and signs, in every base 0 .. 37 (the bad ones included)
 export fun parseInts(seed: U64, n: U64): U64 {
