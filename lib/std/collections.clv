@@ -28,10 +28,11 @@ fun <T> Buf<T>.isSortedBy(&this, less: (&T, &T) -> Bool): Bool {
 // `partition_point`: the window [base, base + size) holds the last element below `x`, if any;
 // each step halves it by a conditional move (clang emits `csel`, no branch to mispredict), so
 // the trip count is ceil(log2 len) and every branch is predicted. The loop invariant
-// `base + size <= len` (written without overflow) is proven by the kernel (`clever prove`,
-// tests/kernel/run.sh); with `--use-proofs` the index `this[mid]` loses its check (mid = base +
-// size / 2 < base + size while size > 1). Without proofs the check stays: the linear fact
-// engine does not find the invariant, and the check is one predicted branch off the chain.
+// `base + size <= len` (written without overflow) is proven by the kernel for the `U64`
+// instance only (`clever prove`, tests/kernel/run.sh); with `--use-proofs` that instance's
+// `this[mid]` loses its check (mid = base + size / 2 < base + size while size > 1). Other
+// element types, and builds without proofs, keep the check: the linear fact engine does not
+// find the invariant, and the check is one predicted branch off the chain.
 fun <T: Ord> Buf<T>.lowerBound(&this, x: &T): U64 {
   var base = 0u64
   var size = this.len
@@ -573,6 +574,19 @@ private fun <T> stableQuicksort(
           if (has) { ancs.push(anc) }
         }
       }
+    }
+  }
+  // Only a comparator that is no strict weak order can exhaust the step budget (a valid one
+  // takes about 2n steps). The ranges still pending may sit in `s`: bring each home to `a`
+  // (unsorted), so the result is still a permutation.
+  val pending = work.len / 4u64
+  for (r in 0u64 until pending) {
+    val fl = work.pop() ?: 0u64
+    work.pop()
+    val hi = work.pop() ?: 0u64
+    val lo = work.pop() ?: 0u64
+    if (lo < hi && hi <= a.len && hi <= s.len) {
+      homeRange(a, s, lo, hi, (fl & 1u64) != 0u64, (fl & 2u64) != 0u64)
     }
   }
 }
