@@ -315,45 +315,29 @@ private fun ftWriteDigits(t: &mut Array<U8, 48>, p0: U64, x: U64, n: U64): U64
   p + m
 }
 
-// ftWriteDigits on a buffer (out.len >= p + 24 is required)
-private fun ftWriteDigitsBuf(out: &mut Buf<U8>, p0: U64, x: U64, n: U64): U64
-  requires n >= 1u64 && n <= 20u64
-{
-  var p = p0
-  var y = x
-  var m = n
-  if (m > 16u64) {
-    val top = y / 10000000000000000u64
-    out.storeLe64(p, ftDigits8(top) >> (192u64 - 8u64 * m))
-    p = p + (m - 16u64)
-    y = y - top * 10000000000000000u64
-    m = 16u64
-  }
-  if (m > 8u64) {
-    val top = y / 100000000u64
-    out.storeLe64(p, ftDigits8(top) >> (128u64 - 8u64 * m))
-    p = p + (m - 8u64)
-    y = y - top * 100000000u64
-    m = 8u64
-  }
-  out.storeLe64(p, ftDigits8(y) >> (64u64 - 8u64 * m))
-  p + m
-}
-
-// x < 10^n as exactly n (1 .. 20) decimal digits, zeros first: room for them and the stores'
-// spill, the digits in place, the length cut back (for integers this is faster than the
-// local array of ftLayoutDec, measured)
-internal fun ftPushDigits(out: &mut Buf<U8>, x: U64, n: U64) {
+// the decimal digits of x: its 20 digits with zeros first in a local array (4 of
+// x / 10^16, which is below 1845, then 16 from ftDigits16), the last n of them appended as 24
+// bytes at once and the length cut back, so the buffer is written once
+internal fun ftPushDec(out: &mut Buf<U8>, x: U64) {
+  // 20 less the number of digits (ftDecLen)
+  val y = x | 1u64
+  val k = ((64u64 - clz(y)) * 1233u64) >> 12
+  val skip = 19u64 - k + (y < FT_POW10[k]).toU64()
+  val top = x / 10000000000000000u64
+  val (w0, w1) = ftDigits16(x % 10000000000000000u64)
+  val a = top / 100u64
+  val c = top % 100u64
+  var t: Array<U8, 48> = [0u8; 48]
+  t.storeLe64(
+    0u64,
+    (a / 10u64 | (a % 10u64 << 8) | (c / 10u64 << 16) | (c % 10u64 << 24)) + 0x30303030u64
+  )
+  t.storeLe64(4u64, w0)
+  t.storeLe64(12u64, w1)
   val at = out.len
-  out.resize(at + 32u64, 0u8)
-  // the end first, in its own statement: `out.truncate(f(out))` with an `f` that writes `out`
-  // is translated by the data kernel with `out` read before the call (tests/kernel rec-diff)
-  val end = ftWriteDigitsBuf(out, at, x, n)
-  out.truncate(end)
+  out.append(t.sub(skip, 24u64))
+  out.truncate(at + (20u64 - skip))
 }
-
-// the decimal digits of x
-internal fun ftPushDec(out: &mut Buf<U8>, x: U64) { ftPushDigits(out, x, ftDecLen(x)) }
 
 // the text of f * 10^e (f > 0), negated when `neg`, as ftLayout lays it out: written in a
 // local array of 48 '0's (so the zeros of the layout need no writes), then appended at once
