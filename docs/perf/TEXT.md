@@ -102,11 +102,15 @@ in the first table is the full run's median.
 
 ## Open gaps
 
-- **SIMD.** simdutf8 (1.07–1.75x on ASCII, 2.65–2.82x otherwise at load 8.6), memchr's
-  memmem on a rare needle (3.8x), base64-simd (2.4–2.6x) and atoi_simd (1.2–1.4x) use NEON. `std` cannot: it must run on the JS target,
-  whose `w32` legalization has no vectors (SPEC-v3 §11.1). `bench/utf8` and
-  `bench/base64` already have Clever vector code at simdutf's speed for the C target; a
-  scalarization of `Vec` for `w32` would let `std` use it.
+- **SIMD** (updated 2026-11-17, evening). The reason given here before ("`std` cannot: the
+  JS target's `w32` legalization has no vectors") was out of date: `Flow/Scalarize.lean`
+  runs `Vec` code there lane by lane. `String.find` and `base64Encode` now use vectors:
+  search for a rare needle 3.7 -> 1.2 of memmem, a common one 0.77 -> 0.45; Base64 encode
+  2.43 -> 0.74 of base64-simd (pairs on one host, 5–7 rounds, load 8–12; SPEC-v3 §17.2.1,
+  §17.13). Still scalar: UTF-8 validation (1.07–2.8 of simdutf8; the vector code of
+  `bench/utf8` would slow `String(b)` on JS, so it needs a choice per target), Base64
+  decode (2.6–2.7 of base64-simd; needs `deinterleave4` / `interleave3`) and integer
+  parsing (1.2–1.4 of atoi_simd).
 - **Float text** 1.25x ryu and 1.63x zmij on random bits (cents: 0.78 of ryu, 2.07x zmij):
   Clever's checked arithmetic (about 15 overflow / bounds tests in Schubfach, each never
   taken) and the buffer's copy-on-write checks per store; zmij also writes its digits with

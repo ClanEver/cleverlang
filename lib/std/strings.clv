@@ -578,47 +578,44 @@ private fun bytesAt(h: &Bytes, i: U64, n: &Bytes): Bool {
   true
 }
 
-// the first occurrence of `n` in `h` at or after `from`. Eight starting offsets at a time:
-// the words at i and at i + n.len - 1 compared with the needle's first and last byte
-// repeated, and only the offsets where both match checked in full (a SWAR form of Muła's
-// first-and-last-byte filter; `zeroBytes` is hashmap.clv's, exact); 32 offsets at once while
-// none matches; the last few offsets one at a time.
+// the first occurrence of `n` in `h` at or after `from`: Muła's first-and-last-byte filter.
+// 64 starting offsets at a time, the 64 bytes at i and at i + n.len - 1 compared with the
+// needle's first and last byte (one bit per offset where both match, `maskBits`), and only
+// those offsets checked in full; then eight offsets at a time the same way in a word
+// (`zeroBytes` is hashmap.clv's, exact); the last few offsets one at a time.
 private fun bytesFind(h: &Bytes, n: &Bytes, from: U64): U64? {
   if (n.len == 0u64) { return if (from <= h.len) { from } else { null } }
   if (n.len > h.len || from > h.len - n.len) { return null }
   val last = n.len - 1u64
-  val p1 = 0u64
-  val p2 = last
-  val b1 = n[p1].toU64() * 0x0101010101010101u64
-  val b2 = n[p2].toU64() * 0x0101010101010101u64
+  val c1 = n[0u64]
+  val c2 = n[last]
   var i = from
-  // offsets i .. i + 7 need the words at i + p1 and i + p2 in range
-  while (h.len - i >= last + 8u64) decreases (h.len - i) {
-    var skip = false
-    if (h.len - i >= last + 32u64) {
-      val k1 = i + p1
-      val k2 = i + p2
-      val m0 = zeroBytes(h.loadLe64(k1) ^ b1) & zeroBytes(h.loadLe64(k2) ^ b2)
-      val m1 = zeroBytes(h.loadLe64(k1 + 8u64) ^ b1) & zeroBytes(h.loadLe64(k2 + 8u64) ^ b2)
-      val m2 = zeroBytes(h.loadLe64(k1 + 16u64) ^ b1) & zeroBytes(h.loadLe64(k2 + 16u64) ^ b2)
-      val m3 = zeroBytes(h.loadLe64(k1 + 24u64) ^ b1) & zeroBytes(h.loadLe64(k2 + 24u64) ^ b2)
-      skip = m0 | m1 | m2 | m3 == 0u64
+  // offsets i .. i + 63 need the 64 bytes at i and at i + last in range
+  val v1 = Vec<U8, 64>.splat(c1)
+  val v2 = Vec<U8, 64>.splat(c2)
+  while (h.len - i >= last + 64u64) decreases (h.len - i) {
+    var m = maskBits(Vec<U8, 64>.loadLe(h, i).eq(v1) & Vec<U8, 64>.loadLe(h, i + last).eq(v2))
+    while (m != 0u64) decreases (m) {
+      val j = i + ctz(m).toU64()
+      if (bytesAt(h, j, n)) { return j }
+      m = m & (m - 1u64)
     }
-    if (skip) {
-      i = i + 32u64
-    } else {
-      var m = zeroBytes(h.loadLe64(i + p1) ^ b1) & zeroBytes(h.loadLe64(i + p2) ^ b2)
-      while (m != 0u64) decreases (m) {
-        val j = i + (ctz(m).toU64() >> 3)
-        if (bytesAt(h, j, n)) { return j }
-        m = m & (m - 1u64)
-      }
-      i = i + 8u64
-    }
+    i = i + 64u64
   }
-  val c1 = n[p1]
+  // offsets i .. i + 7 need the words at i and at i + last in range
+  val b1 = c1.toU64() * 0x0101010101010101u64
+  val b2 = c2.toU64() * 0x0101010101010101u64
+  while (h.len - i >= last + 8u64) decreases (h.len - i) {
+    var m = zeroBytes(h.loadLe64(i) ^ b1) & zeroBytes(h.loadLe64(i + last) ^ b2)
+    while (m != 0u64) decreases (m) {
+      val j = i + (ctz(m).toU64() >> 3)
+      if (bytesAt(h, j, n)) { return j }
+      m = m & (m - 1u64)
+    }
+    i = i + 8u64
+  }
   while (i + n.len <= h.len) decreases (h.len - i) {
-    if (h[i + p1] == c1 && bytesAt(h, i, n)) { return i }
+    if (h[i] == c1 && bytesAt(h, i, n)) { return i }
     i = i + 1u64
   }
   null

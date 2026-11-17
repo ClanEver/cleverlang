@@ -814,31 +814,24 @@ private fun <T> siftDown(a: &mut Buf<T>, base: U64, root: U64, n: U64, less: (&T
 
 // ---- Deque ---------------------------------------------------------------------------------
 
-// A double-ended queue: a ring over `slots` (its length is the capacity) holding `meta[1]`
-// elements from index `meta[0]`. Amortised O(1) at both ends. Record fields are immutable, but
-// the buffers they hold are written in place (§2.13), so the head and the count live in the
-// two-word buffer `meta` (as `HashMap` keeps its counters in `ctrl`): an operation writes one
-// slot and one counter and rebuilds nothing; only growth makes a new record. An index wraps by
-// one conditional subtraction (h < cap and i < n <= cap, so h + i < 2 cap), not a division.
-data Deque<T>(val slots: Buf<T>, val meta: Buf<U64>)
+// A double-ended queue: a ring over `slots` (its length is the capacity) holding `n` elements
+// from index `head`. Amortised O(1) at both ends. An operation writes one slot and the two
+// counters in place: `this = this.copy(head = .., n = ..)` is a store per field (SPEC-v3
+// §2.13, "a record assigned a copy of itself"), so nothing is shared, dropped or rebuilt; only
+// growth makes a new buffer. An index wraps by one conditional subtraction (head < cap and
+// i < n <= cap, so head + i < 2 cap), not a division.
+data Deque<T>(val slots: Buf<T>, val head: U64, val n: U64)
 
-private fun dequeMeta(h: U64, n: U64): Buf<U64> {
-  var m = Buf<U64>.withCapacity(2u64)
-  m.push(h)
-  m.push(n)
-  m
-}
+fun <T> dequeOf(): Deque<T> = Deque(Buf<T>(), 0u64, 0u64)
 
-fun <T> dequeOf(): Deque<T> = Deque(Buf<T>(), dequeMeta(0u64, 0u64))
-
-fun <T> Deque<T>.size(&this): U64 = this.meta[1u64]
+fun <T> Deque<T>.size(&this): U64 = this.n
 
 // the element at position `i` from the front, null past the end
 fun <T> Deque<T>.get(&this, i: U64): T? {
-  if (i >= this.meta[1u64]) { return null }
+  if (i >= this.n) { return null }
   val cap = this.slots.len
-  var k = this.meta[0u64] + i
-  if (k >= cap) { k = k - cap }
+  var k = this.head +% i
+  if (k >= cap) { k = k -% cap }
   this.slots[k]
 }
 
@@ -862,53 +855,57 @@ private fun <T> dequeGrown(s: &Buf<T>, head: U64, n: U64, x: T, front: Bool): Bu
   nb
 }
 
+// a full ring grows, out of line: `pushBack` and `pushFront` stay small enough to inline
+fun <T> Deque<T>.growPush(&mut this, x: T, front: Bool) {
+  val n = this.n
+  this = Deque(dequeGrown(this.slots, this.head, n, x, front), 0u64, n + 1u64)
+}
+
 fun <T> Deque<T>.pushBack(&mut this, x: T) {
-  val h = this.meta[0u64]
-  val n = this.meta[1u64]
+  val h = this.head
+  val n = this.n
   val cap = this.slots.len
   if (n == cap) {
-    this = Deque(dequeGrown(this.slots, h, n, x, false), dequeMeta(0u64, n + 1u64))
+    this.growPush(x, false)
     return
   }
-  var k = h + n
-  if (k >= cap) { k = k - cap }
+  var k = h +% n
+  if (k >= cap) { k = k -% cap }
   this.slots[k] = x
-  this.meta[1u64] = n + 1u64
+  this = this.copy(n = n +% 1u64)
 }
 
 fun <T> Deque<T>.pushFront(&mut this, x: T) {
-  val h = this.meta[0u64]
-  val n = this.meta[1u64]
+  val h = this.head
+  val n = this.n
   val cap = this.slots.len
   if (n == cap) {
-    this = Deque(dequeGrown(this.slots, h, n, x, true), dequeMeta(0u64, n + 1u64))
+    this.growPush(x, true)
     return
   }
-  val nh = if (h == 0u64) { cap - 1u64 } else { h - 1u64 }
+  val nh = if (h == 0u64) { cap -% 1u64 } else { h -% 1u64 }
   this.slots[nh] = x
-  this.meta[0u64] = nh
-  this.meta[1u64] = n + 1u64
+  this = this.copy(head = nh, n = n +% 1u64)
 }
 
 fun <T> Deque<T>.popFront(&mut this): T? {
-  val n = this.meta[1u64]
+  val n = this.n
   if (n == 0u64) { return null }
-  val h = this.meta[0u64]
+  val h = this.head
   val x = this.slots[h]
-  val nh = if (h + 1u64 == this.slots.len) { 0u64 } else { h + 1u64 }
-  this.meta[0u64] = nh
-  this.meta[1u64] = n - 1u64
+  val nh = if (h +% 1u64 == this.slots.len) { 0u64 } else { h +% 1u64 }
+  this = this.copy(head = nh, n = n -% 1u64)
   x
 }
 
 fun <T> Deque<T>.popBack(&mut this): T? {
-  val n = this.meta[1u64]
+  val n = this.n
   if (n == 0u64) { return null }
   val cap = this.slots.len
-  var k = this.meta[0u64] + (n - 1u64)
-  if (k >= cap) { k = k - cap }
+  var k = this.head +% (n -% 1u64)
+  if (k >= cap) { k = k -% cap }
   val x = this.slots[k]
-  this.meta[1u64] = n - 1u64
+  this = this.copy(n = n -% 1u64)
   x
 }
 

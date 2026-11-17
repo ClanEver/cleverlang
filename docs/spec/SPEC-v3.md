@@ -1597,6 +1597,16 @@ programs) against this branch's, alternating, in one session. What changed and w
   share, read, assignment or unknown call; the check is `rc == 1` alone. The reference
   interpreter keeps every check, so the differential runs compare the two. Tested
   (`heap_cow_facts`), not proved.
+- **A record assigned a copy of itself** (`Lower.selfCopy?`, 2026-11-17): `r = r.copy(f = v,
+  ..)`, `r` a variable (a `var` or a `&mut` parameter) and every new value a scalar, writes
+  the fields in place: the new values are computed first, in field order, from the old
+  fields, then stored; no field moves and no block of `r` is shared or dropped (before, each
+  heap field was shared into a temporary record and the old one dropped), and the
+  copy-on-write facts of `r`'s buffers survive it. This is Lower, so every target and the
+  reference interpreter run it; the Lean model and the kernel see the ordinary `copy`. A
+  record can so keep counters as fields beside its buffers (`Deque`, §17.4).
+  `tests/cases/heap_self_copy` (a swap of two fields, a share taken before, a trapping new
+  value, a generic record; all targets and the Lean model).
 - **Kernel facts** (§9.7): with `--use-proofs`, kernel-proven loop invariants and `ensures`
   of exactly the compiled source (`source_sha256`) reach the fact engine; the bench programs
   carry none yet, so their C is unchanged by it.
@@ -7178,9 +7188,18 @@ fast-float2), was 48; U64 text 0.95 / 0.87 (itoa: a tie, a win), was 5.6; U64 pa
 (Rust std, a tie), was 3.4; UTF-8 ASCII 0.55 of Rust std (was 20) and 1.45–1.72 of simdutf8,
 non-ASCII 0.35–0.48 of Rust std (was 1.0–1.1) and 3.1–3.9 of simdutf8; search 0.56 of Rust `str::find` for a rare needle (memmem 3.7) and 0.60 of
 memmem for a common one; Base64 0.94 / 1.29 (base64 crate), 2.8 / 2.7 (base64-simd).
-The SIMD competitors stay ahead because `std` must run on the JS target, whose `w32`
-legalization has no vectors (§11.1): a portable scalarization of `Vec` there would let
-`std` use `bench/utf8`'s and `bench/base64`'s vector code.
+That paragraph's reason for the SIMD gap ("`w32` has no vectors") was out of date:
+`Flow/Scalarize.lean` has run `Vec` code on the JS target lane by lane since 2026-11-10, so
+`std` can use vectors and every target still computes the same result. **Since 2026-11-17
+(evening)** `String.find` filters 64 starting offsets at a time (`Vec<U8, 64>`, `maskBits`)
+and `base64Encode` runs `bench/base64`'s 48-byte vector block (§17.13). Same runner, 5–7
+rounds, load 8–12, the pair before/after on the same host: search for a rare needle 94.5 ->
+26–34 us, 3.7 -> **1.2** of memmem (0.17 of Rust `str::find`); a common needle 192 -> 110–131
+us, 0.77 -> **0.45** of memmem (a win). What is left to memmem on a rare needle: it picks the
+two rarest bytes of the needle, `std` its first and last. UTF-8 validation (the prelude's
+`strIsUtf8`) and Base64 decoding are still scalar: `bench/utf8`'s vector code would make
+`String(b)` slower on the JS target, where each lane is a scalar, so it needs a choice per
+target first.
 
 ### 17.3 Math: `lib/std/math.clv`
 
@@ -7230,7 +7249,7 @@ a method call on a `Bytes` receiver falls back to the `Buf<T>` extension of that
 | vector completeness | `Buf` already has `len`, `get`, `[]`, `push`, `pop`, `append`, `resize`, `truncate`, `clear`, `copyRange`, `share`, `withCapacity`, `swap` (built in since 2026-11-15: a move of both elements), `==`, `<`, `for (x in b)` (§2.2); added: `isEmpty`, `first`, `last` (`T?`), `contains`, `indexOf` (`T: Eq`), `insertAt(i, x)` (trap past `len`), `removeAt(i)` (both move the tail by one `swap` per element in a helper whose `requires` lets the fact engine remove every check of the loop, 2026-11-17), `swapRemove(i)` (`T?`, null past the end), `extend(&Buf<T>)`, `retain { x -> Bool }`, `reverse` |
 | sorting | `sort()` (`T: Ord`) and `sortBy { a, b -> a < b }`: **stable**, Rust's driftsort design (2026-11-15): natural runs of at least about sqrt(n) elements (64 up to 4096) are kept, a strictly descending one reversed; the stretches between them are sorted by a **stable quicksort** (median of three, a pseudo-median of nine from 64 elements; branch-free stable partitions into a separate scratch buffer of exactly `n` elements (`swapWith`: the left part from its start, the right part from its end; since 2026-11-17 the next level partitions back the other way instead of moving the parts back, see below), so a sort needs the buffer plus `n` elements and leaves the buffer's capacity unchanged (2026-11-16: a scratch pushed behind the buffer doubled its capacity, 3x the data live during the sort and 2x after it; `tests/cases/heap_sort_memory`); the elements equal to the pivot partitioned off when it is not above its left ancestor pivot; insertion sort up to 20 elements; a bottom-up merge sort after 2 log2(n) partitions), and then the runs are merged pairwise (both runs moved to the scratch, merged back); O(n log n). `sortUnstable()` / `sortUnstableBy`: in place, **pattern-defeating quicksort** (one natural run over everything kept; median of three, of three medians from 64 elements; branch-free Lomuto partitions; insertion sort up to 20; equal keys partitioned left when the pivot equals the element before the range, so many duplicates cost linear time; heapsort after 2 log2(n) unbalanced partitions, so O(n log n) worst case; an explicit stack instead of recursion). Every move in both is a `swap` (§2.2), so sorting heap elements costs no reference counting except the scratch's second references (`n` shares and `n` drops, once). `sortBy` takes a `less` lambda (floats, reversed and keyed orders); one that is no strict weak order gives some permutation and never an out-of-bounds access (`tests/cases/std_collections` `badOrders`, `badStrings`; both quicksorts stop after 4n + 64 steps, which only such a comparator can reach, and the stable one then moves every pending range back from the scratch, so the permutation holds there too: tested with the budget cut to 3 steps in a copy of `std`, not reachable in the shipped code by any comparator tried). Since 2026-11-17 (stream `std-vec-sort`): the stable quicksort partitions **ping-pong** between the buffer and the scratch (`partitionInto`: an element moves once per level, the right part written backward and read back in that direction), a range carries its left ancestor pivot as a second reference on a value stack, both quicksorts are loops over explicit work stacks (the Lean model's `.mono` theorems run out of heartbeats on recursive versions of this size), the insertion sort scans for the place first and then swaps down, and the helpers' `requires` let the fact engine remove every check of the partition, insertion and merge loops. **`sortByKey { x -> k }`** (`k: U64`): a stable LSD radix sort (one counting pass over the 8 key bytes, then a scatter pass per byte whose keys are not all equal there; each element moved by one `swap` between the buffer and an `n`-element scratch; up to 64 elements it is `sortBy`), O(n), the same result as `sortBy { a, b -> k(a) < k(b) }` when `k` is a function of the element (deterministic, no side effects). A key that returns different values for one element between the counting and scatter passes traps `index out of bounds` (the scatter's destination index stays checked, so memory stays safe) |
 | searching | on a sorted buffer: `lowerBound(x)`, `upperBound(x)` (indices; Rust's `partition_point`: a `[base, base + size)` window halved by a conditional move, no branch on the data; the loop invariant `base <= len && size <= len - base` is **proven by the kernel** at `U64`, so with `--use-proofs` `this[mid]` loses its check, see below), `binarySearch(x): U64?` (the first equal element); `isSorted()`, `isSortedBy(less)`; `dedup()` (`T: Eq`: consecutive equal elements kept once) |
-| `Deque<T>` | `dequeOf<T>()`, `pushBack`, `pushFront`, `popBack`, `popFront` (`T?`), `get(i): T?`, `size()`: a ring buffer, amortised O(1) at both ends. The head and count live in a two-word `Buf<U64>` field written in place (as `HashMap` keeps its counters), so an operation writes one slot and one counter and only growth (capacity `2n + 1`) builds a new record; an index wraps by one conditional subtraction (2026-11-17, stream `std-vec-sort`) |
+| `Deque<T>` | `dequeOf<T>()`, `pushBack`, `pushFront`, `popBack`, `popFront` (`T?`), `get(i): T?`, `size()`: a ring buffer, amortised O(1) at both ends. The head and count are fields, written in place by `this = this.copy(head = .., n = ..)` (§2.13, "a record assigned a copy of itself"; until 2026-11-17 they lived in a two-word `Buf<U64>`), so an operation writes one slot and the counters and only growth (capacity `2n + 1`, out of line so that the pushes inline) builds a new buffer; an index wraps by one conditional subtraction |
 | `MinHeap<T>` | `minHeapOf<T>()`, `push(x)`, `pop(): T?` (the least first), `peek()`, `size()` (`T: Ord`): a binary heap, O(log n) |
 
 Laws (in `collections.clv`, over generated `Buf<U64>` values by `clever test` in the
@@ -7293,7 +7312,7 @@ the fewest cycles agree within 0.1 except where stated):
 | retain | 0.83 / 1.22 / 1.00 | 0.90 / 1.21 / 0.96 (same code: noise) |
 | dedup | 1.30 / 1.37 / 0.88 | 1.41 / 1.48 / 0.84 (same code: noise) |
 | insRem (`insert` / `remove`, memmove) | 3.32 / 2.45 / 2.34 | 1.78 / 1.45 / 1.52 |
-| deque (`VecDeque`) | 4.59 / 4.46 / 3.85 | 3.39 / 3.26 / 2.62 (cycles 2.98) |
+| deque (`VecDeque`) | 4.59 / 4.46 / 3.85 | 3.39 / 3.26 / 2.62 (cycles 2.98); with the counters as fields (2026-11-17 evening, load 3.6, Rust with the system allocator, best of 3 × 9 alternating): 2.19 / 1.68 / 1.66 (cycles 1.95 / 1.69 / 1.67), the same binaries' "before" 3.04 / 2.57 / 2.79 |
 | heap (`BinaryHeap<Reverse>`) | 1.18 / 1.17 / 1.21 | 1.23 / 1.18 / 1.31 (same code: noise) |
 | mixPush (`push` of mixed words; `u64Push` before the merge with `e2423ff`) | 1.27 / 1.07 / 0.81 | 1.20 / 1.09 / 0.70 (same code: noise) |
 | recPush (`push` of 24-byte records) | 2.46 / 2.05 / 1.15 | 2.91 / 2.06 / 1.13 (same code: noise) |
@@ -7971,9 +7990,17 @@ marker fails 55,396).
 8.6): encode 200 us, decode 313 us: 0.82 (9/9, a win) and 1.29 of the `base64` crate 0.22.1
 (`STANDARD`), 2.42 and 2.64 of `base64-simd` 0.8.0 (NEON), for the reason at the end of
 §17.2.1. (The first run, load ~40: 0.94 and 1.29; decode 1.04 once at load ~31.)
+**Since 2026-11-17 (evening)** encoding takes 48 bytes to 64 characters at a time in vectors
+(`b64Encode48`: `deinterleave3`, four `lookup64`, `interleave4`, from `bench/base64`), the
+scalar loops finishing the rest: 189 -> 57 us (5 rounds, load 11), **0.25** of the `base64`
+crate and **0.74** of `base64-simd` (5/5, a win; was 2.43). Decoding is unchanged (1.29 and
+2.7): it needs the inverse primitives (`deinterleave4`, `interleave3`).
 
 **Change log.**
 - 2026-11-17: §17.2.1 and §17.13 added (stream `std-text`).
+- 2026-11-17 (evening, branch `perf/get-there`): `String.find` and `base64Encode` use
+  vectors (§17.2.1, §17.13); `Deque` keeps its head and count as fields (§17.4) through
+  §2.13's in-place `r = r.copy(..)`.
 - 2026-11-17: review fixes (stream `std-text`): strict Base64 decoding (the invalid-byte
   marker), long-decimal parsing (`ftFromDecimal`'s quotient), and the data kernel refuses a
   slice operation whose argument writes its place (§9, the loop-invariant notes).

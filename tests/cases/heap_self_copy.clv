@@ -1,0 +1,66 @@
+// `r = r.copy(f = v, ..)` with scalar new values writes the fields in place (SPEC-v3 §2.13):
+// every new value is computed from the old fields first, no buffer of `r` is shared or
+// dropped, and nothing else about `r` changes. The meaning is that of any other `copy`.
+
+data Q(val slots: Buf<U64>, val name: String, val head: U64, val n: U64, val on: Bool)
+data Gen<K>(val ks: Buf<K>, val a: U64, val b: U64)
+
+fun Q.bump(&mut this, x: U64) {
+  this = this.copy(head = this.head + 1u64, n = this.n + x)
+}
+
+// both new values read the old fields: a swap
+fun <K> Gen<K>.swapAB(&mut this) { this = this.copy(a = this.b, b = this.a) }
+
+fun q0(): Q = Q(Buf<U64>(), "ab", 0u64, 0u64, false)
+
+// through `&mut this` and on a local, with the buffer written before and after
+export fun bumps(k: U64): U64 {
+  var q = q0()
+  q.slots.push(k)
+  for (i in 0u64 until k) { q.bump(i) }
+  q.slots.push(7u64)
+  q = q.copy(n = q.n + 1u64, on = !q.on)
+  val flag = if (q.on) { 100000u64 } else { 0u64 }
+  q.head + q.n * 10u64 + q.slots[0u64] * 100u64 + q.slots[1u64] * 1000u64 +
+    q.name.utf8.len * 10000u64 + flag
+}
+
+export fun swaps(a: U64, b: U64): U64 {
+  var g = Gen(Buf<U8>(), a, b)
+  g.ks.push(3u8)
+  g.swapAB()
+  g = g.copy(a = g.b + g.a, b = g.a)
+  g.a * 1000u64 + g.b * 10u64 + g.ks[0u64].toU64()
+}
+
+// a share taken before the copy keeps its contents, and the record's buffer is written after
+export fun shared(k: U64): U64 {
+  var q = q0()
+  q.slots.push(k)
+  val old = q.slots.share()
+  q = q.copy(head = 4u64)
+  q.slots[0u64] = k + 1u64
+  q.bump(2u64)
+  q.slots.push(9u64)
+  old[0u64] + old.len * 10u64 + q.slots[0u64] * 100u64 + q.slots.len * 1000u64 +
+    q.head * 10000u64 + q.n * 100000u64
+}
+
+// a copy into another variable is a new record: the first is unchanged
+export fun other(k: U64): U64 {
+  var q = q0()
+  q.slots.push(k)
+  var p = q.copy(n = 7u64)
+  p = p.copy(head = q.n + 3u64)
+  p.slots.push(1u64)
+  q.n + p.n * 10u64 + p.head * 100u64 + q.slots.len * 1000u64 + p.slots.len * 10000u64
+}
+
+// a new value that traps
+export fun traps(x: U64): U64 {
+  var q = q0()
+  q.bump(18446744073709551615u64)
+  q.bump(x)
+  q.n
+}

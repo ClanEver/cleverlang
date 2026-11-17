@@ -462,7 +462,16 @@ def register(m):
                             [0xE000], [0xFFFF], [0x10000], [0x10FFFF], [0x110000], [M64 >> 32]]),
         ("search", lambda s, n: search(json.loads(s), json.loads(n)),
          [[js("abcabc"), js("bc")], [js("abcabc"), js("")], [js(""), js("")], [js("héllo"), js("l")],
-          [js("abc"), js("abcd")], [js("aaa"), js("aa")], [js("x"), js("y")]]),
+          [js("abc"), js("abcd")], [js("aaa"), js("aa")], [js("x"), js("y")],
+          # 64 starting offsets at a time (bytesFind): a match in the second block after
+          # offsets whose first and last byte match and the rest does not, no match, a match
+          # in the last bytes, one-byte and long needles, a match across two blocks
+          [js("n123e " * 20 + "needle" + "xy" * 40), js("needle")],
+          [js("n123e " * 40), js("needle")],
+          [js("ab" * 100 + "needle"), js("needle")],
+          [js("é" * 70 + "z" + "é" * 3), js("z")],
+          [js("ab" * 50 + "q" * 70 + "r" + "ab" * 40), js("q" * 70 + "r")],
+          [js("a" * 61 + "needle" + "a" * 70 + "needle"), js("needle")]]),
         ("slice", lambda s, a, b: slice_(json.loads(s), a, b),
          [[js("héllo"), 1, 3], [js("héllo"), 1, 2], [js("héllo"), 0, 6], [js("héllo"), 3, 7],
           [js("abc"), 2, 1], [js(""), 0, 0]]),

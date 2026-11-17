@@ -958,6 +958,31 @@ partial def cowChainP : Core.Place → Option CowKey
   | .field _ b _ name _ => (cowChainP b).map (· ++ [name])
   | _ => none
 
+/-- `r = r.copy(f = v, ..)`, `r` a variable of a record type (and the same record literal
+written out): the record's name and the fields given a new value, when each of those is a
+scalar and every other field is the old value's own (`r.g`, or a share of the heap field
+`r.g`). Such an assignment writes the new scalars in place (`assign`): no field moves, no
+block is shared or dropped, and a buffer field stays as unique as it was. -/
+def selfCopy? (p : Core.Place) (v : Core.Expr) : Option (String × List (Nat × Core.Expr)) :=
+  match p with
+  | .var (.record pr) pn pm =>
+    let body := match v with
+      | .block _ [] r => r
+      | e => e
+    match body with
+    | .record _ rname fields =>
+      if rname != pr then none else
+      let own (i : Nat) (e : Core.Expr) : Bool := match e with
+        | .field _ (.var _ n m) r _ k => n == pn && m == pm && r == rname && k == i
+        | .sliceOp _ _ .bufShare [.field _ (.var _ n m) r _ k] [] _ =>
+          n == pn && m == pm && r == rname && k == i
+        | _ => false
+      let news := (fields.zipIdx).filter fun (e, i) => !own i e
+      if news.all (fun (e, _) => e.ty.isScalar) then some (rname, news.map fun (e, i) => (i, e))
+      else none
+    | _ => none
+  | _ => none
+
 /-- Operations that neither share nor replace the blocks of their places (a write makes a
 block unique, growth replaces it by a unique one). -/
 def cowKeeps : Core.SliceOp → Bool
@@ -1041,6 +1066,8 @@ partial def cowS (look : CowLook) (acc : CowKill) : Core.Stmt → CowKill
       | some n => acc.add [n]
       | none => acc) acc) e
   | .assign _ p v =>
+    -- `r = r.copy(f = v)`: scalars written in place; the blocks of `r` are untouched
+    if let some (_, news) := selfCopy? p v then news.foldl (fun acc (_, e) => cowE look acc e) acc else
     let acc := cowPl look acc p
     -- a whole place replaced (an element written is not a new block)
     let acc := match cowChainP p with
@@ -2809,6 +2836,18 @@ partial def placeLoc (p : Core.Place) (write : Bool := false) : M Loc := do
     pure (.mem (← variantFieldAddr a base.ty v k))
 
 partial def assign (p : Core.Place) (v : Core.Expr) : M Unit := do
+  if let some (rname, news) := selfCopy? p v then
+    -- `r = r.copy(f = v, ..)`: every new value first, in field order (they may read the old
+    -- fields), then one store each; the other fields stay where they are
+    if let .mem a ← placeLoc p true then
+      let offs ← fieldOffs rname
+      let mut vals : Array (Ty × Nat × Option Operand) := #[]
+      for (i, e) in news do
+        let some off := offs[i]? | fail s!"record {rname} has no field number {i}"
+        vals := vals.push (e.ty, off, ← scalar e)
+      for (t, off, o) in vals do
+        unless t.isUnit do storeTy t (addOffset a off) o
+      return
   if p.ty.isHeap then
     -- a whole heap variable (SPEC-v3 §2.3): the new value, then the old one is dropped
     -- (an element of a `Buf` is written through a unique block, SPEC-v3 §2.13)

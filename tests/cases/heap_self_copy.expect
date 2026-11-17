@@ -1,0 +1,14 @@
+>>> bumps 5
+127615
+>>> bumps 0
+127010
+>>> swaps 2 9
+11093
+>>> shared 5
+252615
+>>> other 5
+21370
+>>> traps 0
+18446744073709551615
+>>> traps 1
+trap: overflow

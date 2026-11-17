@@ -1,20 +1,51 @@
 package std
 
 // Base64 (SPEC-v3 §17.13): RFC 4648 §4, the standard alphabet with `=` padding. Encoding
-// writes four characters per three bytes through a table of 4096 character pairs (two
-// lookups, one 32-bit store); decoding reads four characters through a table of their 6-bit
+// takes 48 bytes to 64 characters at a time in vectors, then writes four characters per
+// three bytes through a table of 4096 character pairs (two lookups, one 32-bit store); decoding reads four characters through a table of their 6-bit
 // values (an out-of-alphabet byte is all ones, so bits 24-31 stay set after its shift by 0,
 // 6, 12 or 18: one test at the end). Decoding is
 // strict, as the `base64` crate's STANDARD engine: the length a multiple of 4, `=` only as
 // the last one or two characters, no other bytes, and the unused bits of the last group 0,
 // so every byte string has exactly one encoding and decode(encode(b)) == b.
 
+// the characters of 16 six-bit values: one table lookup per lane
+private inline fun b64Chars(v: Vec<U8, 16>): Vec<U8, 16> {
+  val t = Vec<U8, 64>(
+    65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+    81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 97, 98, 99, 100, 101, 102,
+    103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118,
+    119, 120, 121, 122, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 43, 47)
+  lookup64(t, v)
+}
+
+// 48 bytes to 64 characters: the first, second and third bytes of the 16 groups as three
+// vectors, their four six-bit values each, the characters interleaved again
+private inline fun b64Encode48(out: &mut Array<U8, 64>, inp: &Array<U8, 48>) {
+  val (a, b, c) = deinterleave3(Vec<U8, 48>.loadLe(inp, 0))
+  val mask = Vec<U8, 16>.splat(63)
+  interleave4(
+    b64Chars(a >> 2),
+    b64Chars(((a << 4) | (b >> 4)) & mask),
+    b64Chars(((b << 2) | (c >> 6)) & mask),
+    b64Chars(c & mask)).storeLe(out, 0)
+}
+
 // The Base64 text of `b`.
 fun base64Encode(b: &Bytes): String {
   val n = b.len
   var out = Bytes.zeros((n + 2u64) / 3u64 * 4u64)
-  var i = 0u64
-  var j = 0u64
+  // 48 bytes to 64 characters at a time, in vectors
+  val blocks = n / 48u64
+  for (
+    k,
+    src in b.sub(0u64, blocks * 48u64).chunksExact(48),
+    dst in out.sub(0u64, blocks * 64u64).chunksExact(64)
+  ) {
+    b64Encode48(dst, src)
+  }
+  var i = blocks * 48u64
+  var j = blocks * 64u64
   // six bytes (from one 8-byte load) to eight characters (one 8-byte store) at a time
   while (n - i >= 8u64) decreases (n - i) {
     val w = b.loadLe64(i)
