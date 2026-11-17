@@ -272,7 +272,9 @@ templates and kept only if proven:
   inside a nested loop, executed at most once on every path from the head back to the head:
   candidate
   `x ≤ x₀ + k·(i − lo)`, and `x = x₀ + k·(i − lo)` when it is executed exactly once on every
-  such path; `x₀` is the version at entry.
+  such path; `x₀` is the version at entry. Executed at most `m` times on every such path,
+  `2 ≤ m ≤ 8` (a body that handles `m` elements a pass, each bumping the counter at most
+  once, as an `@unroll`ed inner loop does; 2026-11-17): candidate `x ≤ x₀ + m·k·(i − lo)`.
 
 A candidate is an invariant if the engine proves **initiation** (it holds at entry) and
 **consecution** (assuming all candidates and the loop test at the head, it holds at the end
@@ -1522,6 +1524,11 @@ a dated line here, as in SPEC-v1 §17.
   (`lib/crypto/chacha20poly1305.clv`) compiled in 3.3 s to 45k lines of C by default and ran
   at 2.0 GB/s, against 0.33 s, 7k lines and 3.1 GB/s with `--opt-off expand`: expanding its
   10-iteration round loops let LLVM sink the Poly1305 work interleaved with the rounds.
+
+- 2026-11-17 (`sort-plain`): §1.5 T2 proposes `x ≤ x₀ + m·k·(i − lo)` for a counter bumped
+  at most `m ≤ 8` times a pass (was: at most once). The candidate is proven like every
+  other, so nothing new is trusted. It lets the standard library's partitions handle two
+  elements a pass with every check still removed (SPEC-v3 §17.4).
 
 ---
 

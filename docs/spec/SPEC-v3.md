@@ -1710,6 +1710,32 @@ fun gcd(a: U64, b: U64): U64 decreases (b) = if (b == 0u64) a else gcd(b, a % b)
   values generic code holds (error at the call). `Slice<T>` with a type parameter `T` is not
   a type (slices keep their v1 element rule). A generic function cannot be `export`,
   `extern`, `const` or `@hw`; its arguments are positional.
+- **`isPlain<T>()`** (2026-11-17, stream `sort-plain`): a `Bool`, true when a value of `T`
+  holds no heap value, by the type's structure: `Bool`, integers, floats, `RawPtr` and `Vec`
+  are plain; an array and a tuple when their elements are; a record when every field is; an
+  enum (`Option` and `Result` among them) when no field is boxed and every field of every
+  variant is plain; `Buf` (so `Bytes`, `String`), `Map`, `Set`, a slice and everything
+  holding one are not. Generic code asks it to choose how it moves values: a plain `T` is
+  copied by one load and one store (`a[i] = b[j]`), where for any other `T` that assignment
+  is a share and a drop, so such code swaps instead (§17.4). It is `SliceOp.plainTy T` in
+  the generic body; Mono puts the literal there in each instance (`Mono.resolvePlain`,
+  after the generic types are instantiated; a `!` of it is folded too). The `if` stays, so
+  an instance has the shape of its generic, and Lower compiles only the branch a literal
+  condition takes: no target runs, checks or pays for the other branch. **Nothing is
+  assumed**: the interpreter, C, wasm and JS all run Mono's output, and the Lean model
+  gives the question a meaning of its own in the generic definition, `ElemPlain.plain T`
+  (a class with one `Bool`; instances for the scalar types, `Array` (not plain), `Vector`,
+  pairs, `Option`, `Result`, and one generated per record and enum from its fields; a type
+  with none is not plain). A generic function that asks, or calls one that does, takes
+  `[ElemPlain T]` for its type parameters, and each instance's `.mono` theorem (§3.8) then
+  proves Mono's literal equal to the model's answer, so a wrong literal is a Lean error,
+  not a different result. The trust report has no entry for it. A function the program
+  itself names `isPlain` is an ordinary function (the question is the call with a type
+  argument and no value argument; one type, else an error). Tests: `tests/cases/plain_sort`
+  (20 types asked in generic code, a generic function that copies plain elements and swaps
+  the others with the difference observed, on every target and in the Lean model),
+  `err_isplain_args`, `err_isplain_types`. Not built: the Lean model of a trait method
+  with type parameters of its own that asks (its class field has no `ElemPlain` binder).
 
 ### 3.3 Inference rule (local, no search)
 

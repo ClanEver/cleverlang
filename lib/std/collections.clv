@@ -326,7 +326,8 @@ private fun <T> copyBack(a: &mut Buf<T>, s: &Buf<T>, n: U64) requires n <= a.len
   for (i in 0u64 until n) { a[i] = s[i] }
 }
 
-// the counts of each byte value of every key, byte d's in cnt[256 d, 256 d + 256)
+// the counts of each byte value of every key, byte d's in cnt[256 d, 256 d + 256) (`+%`: a
+// counter gets at most src.len increments, so it cannot wrap)
 private fun <T> radixCount(src: &Buf<T>, cnt: &mut Buf<U64>, key: (&T) -> U64)
   requires 2048u64 <= cnt.len
 {
@@ -335,7 +336,7 @@ private fun <T> radixCount(src: &Buf<T>, cnt: &mut Buf<U64>, key: (&T) -> U64)
     val k = key(src[i])
     for (d in 0u64 until 8u64) {
       val c = d * 256u64 + ((k >> (8u64 * d)) & 255u64)
-      cnt[c] = cnt[c] + 1u64
+      cnt[c] = cnt[c] +% 1u64
     }
   }
 }

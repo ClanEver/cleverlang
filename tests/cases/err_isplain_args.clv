@@ -1,0 +1,2 @@
+// `isPlain<T>()` (SPEC-v3 §3.2) takes one type and no arguments
+export fun f(x: U32): Bool = isPlain<U32>(x)
