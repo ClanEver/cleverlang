@@ -3,8 +3,10 @@
 //   jsonstd_bench stringify FILE REPS IMPL    print a parsed value; writes it to FILE.out.IMPL
 //   jsonstd_bench encode N REPS IMPL          typed records to text; writes it to people-N.IMPL
 //   jsonstd_bench decode FILE REPS IMPL       typed records from text: the count
-// IMPL: serde (serde_json 1) or sonic (sonic-rs). Prints `IMPL result best_seconds`; each rep
-// is one call, best of REPS.
+// IMPL: serde (serde_json 1) or sonic (sonic-rs). Prints `IMPL result best_seconds`, timed as
+// bench/jsonstd/driver.c times Clever: parse is one call per rep, best of REPS; stringify,
+// encode and decode run the work 1 and 1 + N times per rep (N = 10) and one call's time is
+// (best T(1 + N) - best T(1)) / N.
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -74,6 +76,27 @@ fn time<F: FnMut() -> u64>(reps: usize, mut f: F) -> (u64, f64) {
     (r, best)
 }
 
+// driver.c's estimator: `f(m)` does the work m times
+fn time_diff<F: FnMut(u64) -> u64>(reps: usize, mut f: F) -> (u64, f64) {
+    const N: u64 = 10;
+    let (mut best1, mut best_n, mut r) = (f64::MAX, f64::MAX, 0);
+    for _ in 0..reps {
+        for (m, best) in [(1, &mut best1), (1 + N, &mut best_n)] {
+            let t = Instant::now();
+            r = std::hint::black_box(f(m));
+            *best = best.min(t.elapsed().as_secs_f64());
+        }
+    }
+    (r, (best_n - best1) / N as f64)
+}
+
+// `m` calls of `g`, the last one's result
+fn times<G: FnMut() -> u64>(m: u64, mut g: G) -> u64 {
+    let mut r = 0;
+    for _ in 0..m { r = g(); }
+    r
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (op, arg, reps, imp) = (a[1].as_str(), a[2].as_str(), a[3].parse::<usize>().unwrap(), a[4].as_str());
@@ -85,22 +108,22 @@ fn main() {
         ("stringify", "serde") => { let d = std::fs::read(arg).unwrap();
             let v: serde_json::Value = serde_json::from_slice(&d).unwrap();
             let mut out = Vec::new();
-            let r = time(reps, || { out = serde_json::to_vec(&v).unwrap(); out.len() as u64 });
+            let r = time_diff(reps, |m| times(m, || { out = serde_json::to_vec(&v).unwrap(); out.len() as u64 }));
             std::fs::write(format!("{arg}.out.serde"), &out).unwrap(); r }
         ("stringify", "sonic") => { let d = std::fs::read(arg).unwrap();
             let v: sonic_rs::Value = sonic_rs::from_slice(&d).unwrap();
             let mut out = Vec::new();
-            let r = time(reps, || { out = sonic_rs::to_vec(&v).unwrap(); out.len() as u64 });
+            let r = time_diff(reps, |m| times(m, || { out = sonic_rs::to_vec(&v).unwrap(); out.len() as u64 }));
             std::fs::write(format!("{arg}.out.sonic"), &out).unwrap(); r }
         ("encode", _) => { let n: u64 = arg.parse().unwrap(); let ps = people(n);
             let mut out = Vec::new();
-            let r = if imp == "serde" { time(reps, || { out = serde_json::to_vec(&ps).unwrap(); out.len() as u64 }) }
-                    else { time(reps, || { out = sonic_rs::to_vec(&ps).unwrap(); out.len() as u64 }) };
+            let r = if imp == "serde" { time_diff(reps, |m| times(m, || { out = serde_json::to_vec(&ps).unwrap(); out.len() as u64 })) }
+                    else { time_diff(reps, |m| times(m, || { out = sonic_rs::to_vec(&ps).unwrap(); out.len() as u64 })) };
             std::fs::write(format!("people-{n}.{imp}"), &out).unwrap(); r }
         ("decode", "serde") => { let d = std::fs::read(arg).unwrap();
-            time(reps, || serde_json::from_slice::<People>(&d).unwrap().people.len() as u64) }
+            time_diff(reps, |m| times(m, || serde_json::from_slice::<People>(&d).unwrap().people.len() as u64)) }
         ("decode", "sonic") => { let d = std::fs::read(arg).unwrap();
-            time(reps, || sonic_rs::from_slice::<People>(&d).unwrap().people.len() as u64) }
+            time_diff(reps, |m| times(m, || sonic_rs::from_slice::<People>(&d).unwrap().people.len() as u64)) }
         _ => panic!("usage"),
     };
     println!("{imp} {r} {t:.6}");
