@@ -256,6 +256,54 @@ export fun b64Corrupt(seed: U64, n: U64): U64 {
   bad
 }
 
+// parseU64In / parseI64In in base 10 against the digit-by-digit reference on n numbers inside
+// a buffer: 0 to 23 digits (the longest ones near 2^63 and 2^64, where overflow starts), a
+// sign one time in four, one byte in eight texts replaced by another, between 0 to 11 bytes
+// on either side that are digits half of the time (the word reads of the fast path see
+// them and must not use them)
+export fun parseIntsIn(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    var b = Bytes()
+    for (j in 0u64 until r % 12u64) {
+      r = mix(r)
+      b.push(if (r % 2u64 == 0u64) { 48u8 + (r >> 8).truncU8() % 10u8 } else { (r >> 8).truncU8() })
+    }
+    val from = b.len
+    r = mix(r)
+    if (r % 4u64 == 0u64) { b.push(if (r % 8u64 == 0u64) { 45u8 } else { 43u8 }) }
+    r = mix(r)
+    val kind = r % 4u64
+    if (kind == 0u64) {
+      // near the largest values: 2^63 or 2^64 plus or minus a little, or 20 random digits
+      r = mix(r)
+      val base = if (r % 2u64 == 0u64) { 0x8000000000000000u64 } else { 0xffffffffffffffffu64 }
+      val t = (base -% (r >> 8) % 40u64 +% (r >> 20) % 3u64 *% 20u64).toStringRadix(10u32)
+      b.append(t.utf8)
+      // the last digit changed: just above or below the limit
+      r = mix(r)
+      if (r % 2u64 == 0u64) { b[b.len - 1u64] = 48u8 + (r >> 8).truncU8() % 10u8 }
+    } else {
+      val len = (r >> 8) % 24u64
+      for (j in 0u64 until len) {
+        r = mix(r)
+        b.push(48u8 + (r >> 8).truncU8() % 10u8)
+      }
+    }
+    val to = b.len
+    r = mix(r)
+    if (r % 8u64 == 0u64 && to > from) { b[from + (r >> 8) % (to - from)] = (r >> 40).truncU8() }
+    r = mix(r)
+    for (j in 0u64 until r % 12u64) {
+      r = mix(r)
+      b.push(if (r % 2u64 == 0u64) { 48u8 + (r >> 8).truncU8() % 10u8 } else { (r >> 8).truncU8() })
+    }
+    if (!intParsesInAsRef(b, from, to)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
 // parseU64 / parseI64 against the digit-by-digit reference on n texts of digits (up to 25),
 // letters and signs, in every base 0 .. 37 (the bad ones included)
 export fun parseInts(seed: U64, n: U64): U64 {

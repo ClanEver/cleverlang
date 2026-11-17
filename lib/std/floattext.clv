@@ -797,7 +797,7 @@ internal fun ftFromDecimal(d: &Buf<U64>, x: I64, p: U64, minE: I64): U64 {
 // which Mushtak and Lemire ("Fast Number Parsing Without Fallback", 2023) show is exact
 // enough for every w below 2^64, so no fallback is needed. Tested, not proven, against
 // `ftFromDecimal` (big integers) by the law `f64_parse_ref` and tests/std/floattext.
-internal fun ftEiselLemire(w: U64, q: I64, p: U64): U64 {
+internal inline fun ftEiselLemire(w: U64, q: I64, p: U64): U64 {
   val dbl = p == 53u64
   val infExp = if (dbl) { 0x7ffu64 } else { 0xffu64 }
   val inf = infExp << (p - 1u64)

@@ -17,6 +17,7 @@ uint64_t parseTexts(uint64_t seed, uint64_t n);
 uint64_t parseLong(uint64_t seed, uint64_t n);
 uint64_t b64Corrupt(uint64_t seed, uint64_t n);
 uint64_t parseInts(uint64_t seed, uint64_t n);
+uint64_t parseIntsIn(uint64_t seed, uint64_t n);
 uint64_t decRange(uint64_t lo, uint64_t hi);
 uint64_t decRandom(uint64_t seed, uint64_t n);
 uint64_t piecesRandom(uint64_t seed, uint64_t n);
@@ -41,6 +42,7 @@ int main(int argc, char **argv) {
   report("parse texts", n, parseTexts(5, n));
   report("parse long D.000 vs D", n, parseLong(10, n));
   report("parse ints", n, parseInts(6, n));
+  report("parse ints in a buffer", 5 * n, parseIntsIn(12, 5 * n));
   report("decimal random", 2 * n, decRandom(7, n));
   report("decimal 0 .. 10^6", 1000000, decRange(0, 1000000));
   report("replace / split / lines", n, piecesRandom(8, n));
