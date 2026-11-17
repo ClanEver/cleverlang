@@ -38,12 +38,12 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
 
   // ---- coefficients ------------------------------------------------------------------
 
-  inline fun c0(a: Array<U64, W>): Array<U64, F.W> {
+  inline fun c0(a: &Array<U64, W>): Array<U64, F.W> {
     var x: Array<U64, F.W> = [0; F.W]
     for (i in 0u32 until F.W) { x[i] = a[i] }
     x
   }
-  inline fun c1(a: Array<U64, W>): Array<U64, F.W> {
+  inline fun c1(a: &Array<U64, W>): Array<U64, F.W> {
     var x: Array<U64, F.W> = [0; F.W]
     for (i in 0u32 until F.W) { x[i] = a[F.W + i] }
     x
@@ -69,21 +69,25 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
 
   // ---- arithmetic --------------------------------------------------------------------
 
-  inline fun mulBeta(x: Array<U64, F.W>): Array<U64, F.W> =
+  inline fun mulBeta(x: &Array<U64, F.W>): Array<U64, F.W> =
     if (BK == 1u32) { F.neg(x) } else if (BK == 2u32) { F.mulByGen(x) } else { F.mul(x, BETAM) }
 
-  inline fun add(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> =
+  inline fun add(a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, W> =
     join(F.add(c0(a), c0(b)), F.add(c1(a), c1(b)))
-  inline fun sub(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> =
+  inline fun sub(a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, W> =
     join(F.sub(c0(a), c0(b)), F.sub(c1(a), c1(b)))
-  inline fun neg(a: Array<U64, W>): Array<U64, W> = join(F.neg(c0(a)), F.neg(c1(a)))
-  inline fun dbl(a: Array<U64, W>): Array<U64, W> = add(a, a)
-  inline fun addLazy(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> = add(a, b)
+  inline fun neg(a: &Array<U64, W>): Array<U64, W> = join(F.neg(c0(a)), F.neg(c1(a)))
+  inline fun dbl(a: &Array<U64, W>): Array<U64, W> = add(a, a)
+  inline fun half(a: &Array<U64, W>): Array<U64, W> = join(F.half(c0(a)), F.half(c1(a)))
+  inline fun addLazy(a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, W> = add(a, b)
   // c0 - c1 u
-  inline fun conj(a: Array<U64, W>): Array<U64, W> = join(c0(a), F.neg(c1(a)))
+  inline fun conj(a: &Array<U64, W>): Array<U64, W> = join(c0(a), F.neg(c1(a)))
 
-  // Karatsuba: (a0 + a1 u)(b0 + b1 u) = a0 b0 + beta a1 b1 + ((a0 + a1)(b0 + b1) - a0 b0 - a1 b1) u
-  fun mul(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+  // Karatsuba: (a0 + a1 u)(b0 + b1 u) = a0 b0 + beta a1 b1 + ((a0 + a1)(b0 + b1) - a0 b0 - a1 b1) u.
+  // With a wide domain below (HASW) the three products stay unreduced and the two
+  // coefficients are reduced once each (`mulW`, `redc`).
+  fun mul(a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, W> {
+    if (HASW) { return redcI(mulWI(a, b)) }
     val a0 = c0(a)
     val a1 = c1(a)
     val b0 = c0(b)
@@ -97,7 +101,10 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
 
   // a0^2 + beta a1^2 + 2 a0 a1 u, by complex squaring (two products of F): for beta = -1,
   // (a0 + a1)(a0 - a1); otherwise (a0 + a1)(a0 + beta a1) - p - beta p with p = a0 a1.
-  fun sq(a: Array<U64, W>): Array<U64, W> {
+  fun sq(a: &Array<U64, W>): Array<U64, W> {
+    // over a prime field with a wide domain: both products unreduced in one function
+    // (`sqW`), then the two reductions
+    if (HASW && BK == 1u32) { return redcI(sqWI(a)) }
     val a0 = c0(a)
     val a1 = c1(a)
     val p = F.mul(a0, a1)
@@ -109,38 +116,106 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
     }
   }
 
+  // ---- unreduced products (the wide domain; lib/crypto/montfield.clv) --------------------
+  //
+  // A wide value of this field is the pair of its coefficients' wide values (c0 first):
+  // 2 F.WW words. The products below are Karatsuba's with every product of F unreduced;
+  // `addW` and `subW` work coefficient by coefficient modulo m R, `redc` reduces both
+  // coefficients. Offered for beta = -1 and beta = F's generator, where multiplying by
+  // beta is a negation or a shuffle of wide coefficients.
+  const WW: U32 = 2 * F.WW
+  const HASW: Bool = F.HASW && (BK == 1u32 || BK == 2u32)
+  inline fun w0(x: &Array<U64, WW>): Array<U64, F.WW> {
+    var r: Array<U64, F.WW> = [0; F.WW]
+    for (i in 0u32 until F.WW) { r[i] = x[i] }
+    r
+  }
+  inline fun w1(x: &Array<U64, WW>): Array<U64, F.WW> {
+    var r: Array<U64, F.WW> = [0; F.WW]
+    for (i in 0u32 until F.WW) { r[i] = x[F.WW + i] }
+    r
+  }
+  inline fun joinW(x: &Array<U64, F.WW>, y: &Array<U64, F.WW>): Array<U64, WW> {
+    var r: Array<U64, WW> = [0; WW]
+    for (i in 0u32 until F.WW) {
+      r[i] = x[i]
+      r[F.WW + i] = y[i]
+    }
+    r
+  }
+  // a b, unreduced. The sums of Karatsuba's middle product are lazy over a prime field
+  // (below 2 m each, so their product is below 4 m^2 < m R), reduced over a tower.
+  inline fun mulWI(a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, WW> {
+    val a0 = c0(a)
+    val a1 = c1(a)
+    val b0 = c0(b)
+    val b1 = c1(b)
+    val v0 = F.mulW(a0, b0)
+    val v1 = F.mulW(a1, b1)
+    val m = F.mulW(F.addLazy(a0, a1), F.addLazy(b0, b1))
+    val r0 = if (BK == 1u32) { F.subW(v0, v1) } else { F.addW(v0, F.mulByGenW(v1)) }
+    joinW(r0, F.subWK(F.subWK(m, v0), v1))
+  }
+  fun mulW(a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, WW> = mulWI(a, b)
+  // a^2, unreduced, for beta = -1: (a0 + a1)(a0 - a1) and (2 a0) a1 (the factors below
+  // 2 m and m: products below m R)
+  inline fun sqWI(a: &Array<U64, W>): Array<U64, WW> {
+    val a0 = c0(a)
+    val a1 = c1(a)
+    joinW(F.mulW(F.addLazy(a0, a1), F.sub(a0, a1)), F.mulW(F.addLazy(a0, a0), a1))
+  }
+  fun sqW(a: &Array<U64, W>): Array<U64, WW> = sqWI(a)
+  inline fun addW(x: &Array<U64, WW>, y: &Array<U64, WW>): Array<U64, WW> =
+    joinW(F.addW(w0(x), w0(y)), F.addW(w1(x), w1(y)))
+  inline fun subW(x: &Array<U64, WW>, y: &Array<U64, WW>): Array<U64, WW> =
+    joinW(F.subW(w0(x), w0(y)), F.subW(w1(x), w1(y)))
+  inline fun subWK(x: &Array<U64, WW>, y: &Array<U64, WW>): Array<U64, WW> = subW(x, y)
+  // (1 + u) x for a wide x
+  inline fun mulByOnePlusGenW(x: &Array<U64, WW>): Array<U64, WW> =
+    if (BK == 1u32) { joinW(F.subW(w0(x), w1(x)), F.addW(w0(x), w1(x))) } else {
+      joinW(F.addW(w0(x), F.mulByGenW(w1(x))), F.addW(w0(x), w1(x)))
+    }
+  inline fun redcI(x: &Array<U64, WW>): Array<U64, W> = join(F.redc(w0(x)), F.redc(w1(x)))
+  fun redc(x: &Array<U64, WW>): Array<U64, W> = redcI(x)
+
   // An element of F times an element of this field.
-  fun mulBase(x: Array<U64, F.W>, a: Array<U64, W>): Array<U64, W> =
+  fun mulBase(x: &Array<U64, F.W>, a: &Array<U64, W>): Array<U64, W> =
     join(F.mul(x, c0(a)), F.mul(x, c1(a)))
 
   // u (a0 + a1 u) = beta a1 + a0 u
-  inline fun mulByGen(a: Array<U64, W>): Array<U64, W> = join(mulBeta(c1(a)), c0(a))
+  inline fun mulByGen(a: &Array<U64, W>): Array<U64, W> = join(mulBeta(c1(a)), c0(a))
   // (1 + u)(a0 + a1 u) = (a0 + beta a1) + (a0 + a1) u
-  inline fun mulByOnePlusGen(a: Array<U64, W>): Array<U64, W> =
+  inline fun mulByOnePlusGen(a: &Array<U64, W>): Array<U64, W> =
     join(F.add(c0(a), mulBeta(c1(a))), F.add(c0(a), c1(a)))
 
   // 1 / a = (a0 - a1 u) / (a0^2 - beta a1^2); 0 for 0
-  fun inv(a: Array<U64, W>): Array<U64, W> {
+  fun inv(a: &Array<U64, W>): Array<U64, W> {
     val a0 = c0(a)
     val a1 = c1(a)
     val n = F.inv(F.sub(F.sq(a0), mulBeta(F.sq(a1))))
     join(F.mul(a0, n), F.neg(F.mul(a1, n)))
   }
 
-  fun frob(a: Array<U64, W>): Array<U64, W> = join(F.frob(c0(a)), F.mul(F.frob(c1(a)), FROB1))
-  fun fromMont(a: Array<U64, W>): Array<U64, W> = join(F.fromMont(c0(a)), F.fromMont(c1(a)))
-  fun toMont(a: Array<U64, W>): Array<U64, W> = join(F.toMont(c0(a)), F.toMont(c1(a)))
+  // for beta = F's generator the constant lies in F's base field: F multiplies by it there
+  fun frob(a: &Array<U64, W>): Array<U64, W> =
+    if (BK == 2u32) { join(F.frob(c0(a)), F.mulFrobGen(F.frob(c1(a)))) } else {
+      join(F.frob(c0(a)), F.mul(F.frob(c1(a)), FROB1))
+    }
+  // a times `cgenPowHalfChar()` (for a tower above this one)
+  fun mulFrobGen(a: &Array<U64, W>): Array<U64, W> = mul(a, cgenPowHalfChar())
+  fun fromMont(a: &Array<U64, W>): Array<U64, W> = join(F.fromMont(c0(a)), F.fromMont(c1(a)))
+  fun toMont(a: &Array<U64, W>): Array<U64, W> = join(F.toMont(c0(a)), F.toMont(c1(a)))
 
-  inline fun isZero(a: Array<U64, W>): Bool = F.isZero(c0(a)) && F.isZero(c1(a))
-  inline fun eq(a: Array<U64, W>, b: Array<U64, W>): Bool = F.eq(c0(a), c0(b)) && F.eq(c1(a), c1(b))
-  inline fun choose(c: Bool, a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+  inline fun isZero(a: &Array<U64, W>): Bool = F.isZero(c0(a)) && F.isZero(c1(a))
+  inline fun eq(a: &Array<U64, W>, b: &Array<U64, W>): Bool = F.eq(c0(a), c0(b)) && F.eq(c1(a), c1(b))
+  inline fun choose(c: Bool, a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, W> {
     var out: Array<U64, W> = [0; W]
     for (j in 0u32 until W) { out[j] = select(c, a[j], b[j]) }
     out
   }
 
   // a^e for a public exponent e < 2^(64 PW)
-  fun pow(a: Array<U64, W>, e: Array<U64, PW>): Array<U64, W> {
+  fun pow(a: &Array<U64, W>, e: &Array<U64, PW>): Array<U64, W> {
     var r = ONE
     for (i in 0u32 until 64 * PW) {
       val k = 64 * PW - 1 - i
@@ -157,7 +232,7 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
   // alpha = -1, else (1 + alpha)^((p-1)/2) x0. ok iff x^2 = a. Other fields: ok = false.
   const SQRT_E1: Array<U64, PW> = F.charDiv(4)          // (p-1)/4 = (p-3)/4 for p = 3 mod 4
   const SQRT_E2: Array<U64, PW> = F.charDiv(2)          // (p-1)/2
-  fun sqrt(a: Array<U64, W>): Checked {
+  fun sqrt(a: &Array<U64, W>): Checked {
     val a1 = pow(a, SQRT_E1)
     val alpha = mul(sq(a1), a)
     val x0 = mul(a1, a)
@@ -169,10 +244,10 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
   }
 
   // RFC 9380 §4.1 sgn0 for m = 2: sgn0(c0), or sgn0(c1) when c0 = 0
-  fun sgn0(a: Array<U64, W>): Bool = F.sgn0(c0(a)) || (F.isZero(c0(a)) && F.sgn0(c1(a)))
+  fun sgn0(a: &Array<U64, W>): Bool = F.sgn0(c0(a)) || (F.isZero(c0(a)) && F.sgn0(c1(a)))
 
   // c1 || c0, each in F's encoding (the order of the BLS12-381 serialisation)
-  fun toBytes(a: Array<U64, W>): Array<U8, BYTES> {
+  fun toBytes(a: &Array<U64, W>): Array<U8, BYTES> {
     val x = F.toBytes(c1(a))
     val y = F.toBytes(c0(a))
     var out: Array<U8, BYTES> = [0; BYTES]
@@ -220,6 +295,9 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
     r
   }
   const fun charDiv(d: U64): Array<U64, PW> = F.charDiv(d)
+  // The field interface's Hasse test (lib/crypto/montfield.clv), for prime fields only:
+  // a curve over an extension field is taken to have a cofactor.
+  const fun fullOrder(n: Array<U64, W>): Bool = false
   // u^((p-1)/2) (the generator's power for a tower above this one)
   const fun cgenPowHalfChar(): Array<U64, W> = join(F.cofU64(0), F.cofU64(0))
 }
@@ -237,7 +315,7 @@ module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
 
   data Checked(val ok: Bool, val v: Array<U64, W>)
 
-  inline fun part(a: Array<U64, W>, k: U32): Array<U64, F.W> {
+  inline fun part(a: &Array<U64, W>, k: U32): Array<U64, F.W> {
     var x: Array<U64, F.W> = [0; F.W]
     for (i in 0u32 until F.W) { x[i] = a[k * F.W + i] }
     x
@@ -257,30 +335,83 @@ module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
     a
   }
 
-  inline fun mulXi(x: Array<U64, F.W>): Array<U64, F.W> =
+  inline fun mulXi(x: &Array<U64, F.W>): Array<U64, F.W> =
     if (XK == 1u32) { F.mulByOnePlusGen(x) } else { F.mul(x, XIM) }
 
-  inline fun add(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> =
+  inline fun add(a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, W> =
     join3(
       F.add(part(a, 0), part(b, 0)),
       F.add(part(a, 1), part(b, 1)),
       F.add(part(a, 2), part(b, 2))
     )
-  inline fun sub(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> =
+  inline fun sub(a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, W> =
     join3(
       F.sub(part(a, 0), part(b, 0)),
       F.sub(part(a, 1), part(b, 1)),
       F.sub(part(a, 2), part(b, 2))
     )
-  inline fun neg(a: Array<U64, W>): Array<U64, W> =
+  inline fun neg(a: &Array<U64, W>): Array<U64, W> =
     join3(F.neg(part(a, 0)), F.neg(part(a, 1)), F.neg(part(a, 2)))
-  inline fun dbl(a: Array<U64, W>): Array<U64, W> = add(a, a)
-  inline fun addLazy(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> = add(a, b)
+  inline fun dbl(a: &Array<U64, W>): Array<U64, W> = add(a, a)
+  inline fun half(a: &Array<U64, W>): Array<U64, W> =
+    join3(F.half(part(a, 0)), F.half(part(a, 1)), F.half(part(a, 2)))
+  inline fun addLazy(a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, W> = add(a, b)
+
+  // ---- unreduced products (the wide domain; lib/crypto/montfield.clv) --------------------
+  //
+  // A wide value is the three coefficients' wide values, 3 F.WW words. `mulW` is the
+  // product below with its six products of F unreduced (blst's `mul_fp6x2`): three
+  // reductions of F for a product instead of six. Offered for xi = 1 + F's generator.
+  const WW: U32 = 3 * F.WW
+  const HASW: Bool = F.HASW && XK == 1u32
+  inline fun partW(x: &Array<U64, WW>, k: U32): Array<U64, F.WW> {
+    var r: Array<U64, F.WW> = [0; F.WW]
+    for (i in 0u32 until F.WW) { r[i] = x[k * F.WW + i] }
+    r
+  }
+  inline fun join3W(x: &Array<U64, F.WW>, y: &Array<U64, F.WW>, z: &Array<U64, F.WW>): Array<U64, WW> {
+    var r: Array<U64, WW> = [0; WW]
+    for (i in 0u32 until F.WW) {
+      r[i] = x[i]
+      r[F.WW + i] = y[i]
+      r[2 * F.WW + i] = z[i]
+    }
+    r
+  }
+  fun mulW(a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, WW> {
+    val a0 = part(a, 0)
+    val a1 = part(a, 1)
+    val a2 = part(a, 2)
+    val b0 = part(b, 0)
+    val b1 = part(b, 1)
+    val b2 = part(b, 2)
+    val v0 = F.mulW(a0, b0)
+    val v1 = F.mulW(a1, b1)
+    val v2 = F.mulW(a2, b2)
+    val t12 = F.subW(F.subW(F.mulW(F.add(a1, a2), F.add(b1, b2)), v1), v2)
+    val t01 = F.subW(F.subW(F.mulW(F.add(a0, a1), F.add(b0, b1)), v0), v1)
+    val t02 = F.subW(F.subW(F.mulW(F.add(a0, a2), F.add(b0, b2)), v0), v2)
+    join3W(F.addW(v0, F.mulByOnePlusGenW(t12)), F.addW(t01, F.mulByOnePlusGenW(v2)),
+      F.addW(t02, v1))
+  }
+  inline fun addW(x: &Array<U64, WW>, y: &Array<U64, WW>): Array<U64, WW> =
+    join3W(F.addW(partW(x, 0), partW(y, 0)), F.addW(partW(x, 1), partW(y, 1)),
+      F.addW(partW(x, 2), partW(y, 2)))
+  inline fun subW(x: &Array<U64, WW>, y: &Array<U64, WW>): Array<U64, WW> =
+    join3W(F.subW(partW(x, 0), partW(y, 0)), F.subW(partW(x, 1), partW(y, 1)),
+      F.subW(partW(x, 2), partW(y, 2)))
+  inline fun subWK(x: &Array<U64, WW>, y: &Array<U64, WW>): Array<U64, WW> = subW(x, y)
+  // v x for a wide x: xi x2 + x0 v + x1 v^2
+  inline fun mulByGenW(x: &Array<U64, WW>): Array<U64, WW> =
+    join3W(F.mulByOnePlusGenW(partW(x, 2)), partW(x, 0), partW(x, 1))
+  inline fun redc(x: &Array<U64, WW>): Array<U64, W> =
+    join3(F.redc(partW(x, 0)), F.redc(partW(x, 1)), F.redc(partW(x, 2)))
 
   // Karatsuba for three coefficients (Devegili, O hEigeartaigh, Scott, Dahab 2006):
   // v_i = a_i b_i; c0 = v0 + xi((a1 + a2)(b1 + b2) - v1 - v2),
   // c1 = (a0 + a1)(b0 + b1) - v0 - v1 + xi v2, c2 = (a0 + a2)(b0 + b2) - v0 - v2 + v1
-  fun mul(a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+  fun mul(a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, W> {
+    if (HASW) { return redc(mulW(a, b)) }
     val a0 = part(a, 0)
     val a1 = part(a, 1)
     val a2 = part(a, 2)
@@ -298,7 +429,7 @@ module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
   // Chung and Hasan's SQR2 (2007): s0 = a0^2, s1 = 2 a0 a1, s2 = (a0 - a1 + a2)^2,
   // s3 = 2 a1 a2, s4 = a2^2; c0 = s0 + xi s3, c1 = s1 + xi s4, c2 = s1 + s2 + s3 - s0 - s4
   // (two products and three squares of F instead of six products).
-  fun sq(a: Array<U64, W>): Array<U64, W> {
+  fun sq(a: &Array<U64, W>): Array<U64, W> {
     val a0 = part(a, 0)
     val a1 = part(a, 1)
     val a2 = part(a, 2)
@@ -312,17 +443,17 @@ module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
   }
 
   // An element of F times an element of this field.
-  fun mulBase(x: Array<U64, F.W>, a: Array<U64, W>): Array<U64, W> =
+  fun mulBase(x: &Array<U64, F.W>, a: &Array<U64, W>): Array<U64, W> =
     join3(F.mul(x, part(a, 0)), F.mul(x, part(a, 1)), F.mul(x, part(a, 2)))
 
   // v (c0 + c1 v + c2 v^2) = xi c2 + c0 v + c1 v^2
-  inline fun mulByGen(a: Array<U64, W>): Array<U64, W> =
+  inline fun mulByGen(a: &Array<U64, W>): Array<U64, W> =
     join3(mulXi(part(a, 2)), part(a, 0), part(a, 1))
-  inline fun mulByOnePlusGen(a: Array<U64, W>): Array<U64, W> = add(a, mulByGen(a))
+  inline fun mulByOnePlusGen(a: &Array<U64, W>): Array<U64, W> = add(a, mulByGen(a))
 
   // 1 / a: t0 = a0^2 - xi a1 a2, t1 = xi a2^2 - a0 a1, t2 = a1^2 - a0 a2,
   // d = a0 t0 + xi (a2 t1 + a1 t2), 1 / a = (t0, t1, t2) / d; 0 for 0
-  fun inv(a: Array<U64, W>): Array<U64, W> {
+  fun inv(a: &Array<U64, W>): Array<U64, W> {
     val a0 = part(a, 0)
     val a1 = part(a, 1)
     val a2 = part(a, 2)
@@ -334,18 +465,23 @@ module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
     join3(F.mul(t0, di), F.mul(t1, di), F.mul(t2, di))
   }
 
-  fun frob(a: Array<U64, W>): Array<U64, W> =
+  fun frob(a: &Array<U64, W>): Array<U64, W> =
     join3(F.frob(part(a, 0)), F.mul(F.frob(part(a, 1)), FROB1), F.mul(F.frob(part(a, 2)), FROB2))
-  fun fromMont(a: Array<U64, W>): Array<U64, W> =
+  // a v^((p-1)/2), the constant of the Frobenius map of a quadratic extension by v: it is
+  // xi^((p-1)/6) in F (valid when 6 divides p - 1, see `cgenPowHalfChar`), so three
+  // products of F instead of a product here.
+  const GPH: Array<U64, F.W> = F.cpow(F.cmont(XI), F.charDiv(6))
+  fun mulFrobGen(a: &Array<U64, W>): Array<U64, W> = mulBase(GPH, a)
+  fun fromMont(a: &Array<U64, W>): Array<U64, W> =
     join3(F.fromMont(part(a, 0)), F.fromMont(part(a, 1)), F.fromMont(part(a, 2)))
-  fun toMont(a: Array<U64, W>): Array<U64, W> =
+  fun toMont(a: &Array<U64, W>): Array<U64, W> =
     join3(F.toMont(part(a, 0)), F.toMont(part(a, 1)), F.toMont(part(a, 2)))
 
-  inline fun isZero(a: Array<U64, W>): Bool =
+  inline fun isZero(a: &Array<U64, W>): Bool =
     F.isZero(part(a, 0)) && F.isZero(part(a, 1)) && F.isZero(part(a, 2))
-  inline fun eq(a: Array<U64, W>, b: Array<U64, W>): Bool =
+  inline fun eq(a: &Array<U64, W>, b: &Array<U64, W>): Bool =
     F.eq(part(a, 0), part(b, 0)) && F.eq(part(a, 1), part(b, 1)) && F.eq(part(a, 2), part(b, 2))
-  inline fun choose(c: Bool, a: Array<U64, W>, b: Array<U64, W>): Array<U64, W> {
+  inline fun choose(c: Bool, a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, W> {
     var out: Array<U64, W> = [0; W]
     for (j in 0u32 until W) { out[j] = select(c, a[j], b[j]) }
     out
@@ -353,10 +489,10 @@ module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
 
   // The field interface's remaining members; a cubic extension here only carries
   // Fp12's tower, so these are the plain coefficient-wise versions (sqrt is not offered).
-  fun sgn0(a: Array<U64, W>): Bool =
+  fun sgn0(a: &Array<U64, W>): Bool =
     F.sgn0(part(a, 0)) || (F.isZero(part(a, 0)) && F.sgn0(part(a, 1)))
-  fun sqrt(a: Array<U64, W>): Checked = Checked(false, a)
-  fun toBytes(a: Array<U64, W>): Array<U8, BYTES> {
+  fun sqrt(a: &Array<U64, W>): Checked = Checked(false, a)
+  fun toBytes(a: &Array<U64, W>): Array<U8, BYTES> {
     var out: Array<U8, BYTES> = [0; BYTES]
     for (k in 0u32 until 3) {
       val x = F.toBytes(part(a, k))

@@ -304,7 +304,8 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
     x
   }
   // [d] p for the digit of the window bits x, from the table of p, constant time: every
-  // entry is read, the sign applied by a conditional negation.
+  // entry is read, the sign applied by a conditional negation. The table is projective or
+  // Jacobian: the negation is the same, and (0 : 1 : 0), for d = 0, is the identity in both.
   inline fun lookup(t: &Array<Point, 16>, x: U64): Point {
     val neg = (x >> 5) == 1u64
     val h = (x + 1) >> 1
@@ -313,49 +314,86 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
     for (i in 0u32 until 16) { r = choose((i + 1).toU64() == mag, t[i], r) }
     Point(r.x, F.choose(neg, F.neg(r.y), r.y), r.z)
   }
-  // [32] p: for a = 0 and a = -3 the five doublings run in Jacobian coordinates
-  // (x = X / Z^2, y = Y / Z^3; dbl-2009-l, 2M + 5S, and dbl-2001-b, 3M + 5S, of the
-  // Explicit-Formulas Database), entered by (X Z, Y Z^2, Z) and left by (X Z, Y, Z^3).
-  // Doubling never meets an exceptional case (no point of a prime-order group has
-  // y = 0); the identity becomes (0, 0, 0) there, so it is mapped back explicitly. The
-  // table additions stay the complete projective formulas.
+  // ---- Jacobian coordinates ---------------------------------------------------------------
+  //
+  // (X, Y, Z) with x = X / Z^2, y = Y / Z^3, the identity any triple with Z = 0, held in a
+  // `Point` like the projective ones. For a = 0 and a = -3 doubling is cheapest there
+  // (dbl-2009-l, 2M + 5S, and dbl-2001-b, here as 4M + 4S, of the Explicit-Formulas
+  // Database), and it has no exceptional case: no point of a group of odd order has y = 0, and the
+  // identity stays at Z = 0.
+
+  // projective (X : Y : Z) to Jacobian (X Z, Y Z^2, Z), and back by (X Z, Y, Z^3) with the
+  // identity mapped to (0 : 1 : 0)
+  inline fun toJac(p: Point): Point = Point(F.mul(p.x, p.z), F.mul(p.y, F.sq(p.z)), p.z)
+  inline fun fromJac(p: Point): Point {
+    val r = Point(F.mul(p.x, p.z), p.y, F.mul(F.sq(p.z), p.z))
+    choose(F.isZero(p.z), IDENTITY, r)
+  }
+  // 2 p, Jacobian (a = 0 or a = -3)
+  inline fun dblJ(p: Point): Point {
+    if (A_ZERO) {
+      val a = F.sq(p.x)
+      val b = F.sq(p.y)
+      val c = F.sq(b)
+      val d = F.dbl(F.sub(F.sub(F.sq(F.add(p.x, b)), a), c))
+      val e = F.add(F.dbl(a), a)
+      val f = F.sq(e)
+      val x3 = F.sub(f, F.dbl(d))
+      val c8 = F.dbl(F.dbl(F.dbl(c)))
+      Point(x3, F.sub(F.mul(e, F.sub(d, x3)), c8), F.dbl(F.mul(p.y, p.z)))
+    } else {
+      // dbl-2001-b arranged around 2 Y, in the order of OpenSSL's ecp_nistz256 (Gueron and
+      // Krasnov): 4M + 4S and ten additions, subtractions and halvings. The order matters:
+      // the chain through Y (the longest) and the chain through X alternate, so the
+      // out-of-order core runs them side by side (measured: 5% fewer cycles than the
+      // formula's textbook order under the scheduling pass).
+      val s = F.dbl(p.y)
+      val zz = F.sq(p.z)
+      val m = F.add(p.x, zz)
+      val d = F.sub(p.x, zz)
+      val s2 = F.sq(s)                                    // 4 Y^2
+      val z3 = F.mul(s, p.z)                              // 2 Y Z
+      val y8 = F.half(F.sq(s2))                           // 8 Y^4
+      val t = F.mul(m, d)
+      val alpha = F.add(F.dbl(t), t)                      // 3 (X - Z^2) (X + Z^2)
+      val b4 = F.mul(s2, p.x)                             // 4 X Y^2
+      val x3 = F.sub(F.sub(F.sq(alpha), b4), b4)
+      Point(x3, F.sub(F.mul(F.sub(b4, x3), alpha), y8), z3)
+    }
+  }
+  // [32] p, Jacobian
+  inline fun dbl5JJ(p: Point): Point {
+    var r = p
+    for (i in 0u32 until 5) { r = dblJ(r) }
+    r
+  }
+  // p + q, Jacobian (add-1998-cmo-2, 12M + 4S), for p != +-q; if one of them is the
+  // identity the other is selected. (For p = +-q the formula returns Z = 0: callers make
+  // sure it is not used there.)
+  fun addJ(p: Point, q: Point): Point {
+    val z1z1 = F.sq(p.z)
+    val z2z2 = F.sq(q.z)
+    val u1 = F.mul(p.x, z2z2)
+    val u2 = F.mul(q.x, z1z1)
+    val s1 = F.mul(F.mul(p.y, q.z), z2z2)
+    val s2 = F.mul(F.mul(q.y, p.z), z1z1)
+    val h = F.sub(u2, u1)
+    val r = F.sub(s2, s1)
+    val hh = F.sq(h)
+    val hhh = F.mul(h, hh)
+    val v = F.mul(u1, hh)
+    val x3 = F.sub(F.sub(F.sub(F.sq(r), hhh), v), v)
+    val y3 = F.sub(F.mul(r, F.sub(v, x3)), F.mul(s1, hhh))
+    val z3 = F.mul(F.mul(p.z, q.z), h)
+    choose(F.isZero(p.z), q, choose(F.isZero(q.z), p, Point(x3, y3, z3)))
+  }
+
+  // [32] p: for a = 0 and a = -3 the five doublings run in Jacobian coordinates, entered
+  // and left once; the table additions stay the complete projective formulas.
   inline fun dbl5(p: Point): Point = if (A_ZERO || A_MINUS3) { dbl5J(p) } else {
     dbl(dbl(dbl(dbl(dbl(p)))))
   }
-  fun dbl5J(p: Point): Point {
-    var x = F.mul(p.x, p.z)
-    var y = F.mul(p.y, F.sq(p.z))
-    var z = p.z
-    for (i in 0u32 until 5) {
-      if (A_ZERO) {
-        val a = F.sq(x)
-        val b = F.sq(y)
-        val c = F.sq(b)
-        val d = F.dbl(F.sub(F.sub(F.sq(F.add(x, b)), a), c))
-        val e = F.add(F.dbl(a), a)
-        val f = F.sq(e)
-        val x3 = F.sub(f, F.dbl(d))
-        val c8 = F.dbl(F.dbl(F.dbl(c)))
-        z = F.dbl(F.mul(y, z))
-        y = F.sub(F.mul(e, F.sub(d, x3)), c8)
-        x = x3
-      } else {
-        val delta = F.sq(z)
-        val gamma = F.sq(y)
-        val beta = F.mul(x, gamma)
-        val t = F.mul(F.sub(x, delta), F.add(x, delta))
-        val alpha = F.add(F.dbl(t), t)
-        val b4 = F.dbl(F.dbl(beta))
-        val x3 = F.sub(F.sq(alpha), F.dbl(b4))
-        z = F.sub(F.sub(F.sq(F.add(y, z)), gamma), delta)
-        val g8 = F.dbl(F.dbl(F.dbl(F.sq(gamma))))
-        y = F.sub(F.mul(alpha, F.sub(b4, x3)), g8)
-        x = x3
-      }
-    }
-    val r = Point(F.mul(x, z), y, F.mul(F.sq(z), z))
-    choose(F.isZero(z), IDENTITY, r)
-  }
+  fun dbl5J(p: Point): Point = fromJac(dbl5JJ(toJac(p)))
 
   // [k] p for a plain integer k (S.W little-endian limbs, any value), constant time in k
   // and p: by the endomorphism where the curve has one, else `mulPlain`.
@@ -363,14 +401,71 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
     if (HAS_GLV) { mulGlv(p, k) } else { mulPlain(p, k) }
 
   // [k] p: signed 5-bit windows from the top, five doublings and one table addition per
-  // window.
+  // window; in Jacobian coordinates throughout where the group allows it (`JAC`).
   fun mulPlain(p: Point, k: Array<U64, S.W>): Point {
+    if (JAC) { return mulJac(p, k) }
     val t = table(p)
     var r = lookup(t, window(k, NW - 1))
     for (w in 1u32 until NW) {
       r = add(dbl5(r), lookup(t, window(k, NW - 1 - w)))
     }
     r
+  }
+
+  // The group of the curve is the group of order n (cofactor 1), decided at compile time
+  // from p and n by Hasse's bound (`F.fullOrder`): every point other than the identity has
+  // the prime order n. JAC: also a = 0 or a = -3 and n >= 2^(64 S.W - 1), so that a scalar
+  // is reduced modulo n by one conditional subtraction.
+  const fun orderWords(): Array<U64, F.W> {
+    var r: Array<U64, F.W> = [0; F.W]
+    for (i in 0u32 until F.W) {
+      if (i < S.W) { r[i] = S.M[i] }
+    }
+    r
+  }
+  const FULL: Bool = S.W <= F.W && F.fullOrder(orderWords())
+  const JAC: Bool = (A_ZERO || A_MINUS3) && FULL && (S.M[S.W - 1] >> 63) == 1u64
+
+  // [1] p, ..., [16] p in Jacobian coordinates, for p Jacobian of prime order above 32 (or
+  // the identity): no addition here meets p = +-q.
+  fun tableJ(p: Point): Array<Point, 16> {
+    var t: Array<Point, 16> = [p; 16]
+    for (j in 2u32 until 17) {
+      if (j % 2 == 0u32) { t[j - 1] = dblJ(t[j / 2 - 1]) } else { t[j - 1] = addJ(t[j - 2], p) }
+    }
+    t
+  }
+
+  // [k] p on a curve with JAC, constant time in k and p: the accumulator and the table
+  // stay in Jacobian coordinates (no conversion per window, and the 12M + 4S addition
+  // instead of the complete one).
+  //
+  // Why the incomplete addition is enough. Let k < n after the reduction, d_i the digits
+  // (k = sum d_i 32^i, |d_i| <= 16) and A_i = sum_{j >= i} d_j 32^(j - i) the accumulator's
+  // scalar after window i; Booth's recoding gives A_i = floor(k / 32^i) + b(5 i - 1), so
+  // 0 <= A_i <= k / 32^i + 1. Window i adds T = [d_i] p to R = [32 A_(i+1)] p, and p has
+  // prime order n (FULL), so R = +-T needs 32 A_(i+1) = +-d_i modulo n. As integers that
+  // forces A_(i+1) = 0 = d_i (both are the identity, with Z = 0: selected in `addJ`);
+  // modulo n it needs 32 A_(i+1) >= n - 16, impossible for i >= 1, where 32 A_(i+1) <=
+  // k / 32^i + 32 < n / 32 + 32. R is the identity only if nothing was added yet (A_(i+1)
+  // = 0: every higher digit is zero), so its Z is 0 then. Only the last window (i = 0) can
+  // meet R = T (k = n + 2 d_0 with d_0 < 0, on curves with n mod 32 in 1 .. 16): it uses
+  // the complete addition.
+  fun mulJac(p: Point, k0: Array<U64, S.W>): Point {
+    var d: Array<U64, S.W> = [0; S.W]
+    var bo = false
+    for (i in 0u32 until S.W) {
+      val (v, o) = subBorrow(k0[i], S.M[i], bo)
+      d[i] = v
+      bo = o
+    }
+    val k = S.choose(bo, k0, d)
+    val t = tableJ(toJac(p))
+    var r = lookup(t, window(k, NW - 1))
+    for (w in 1u32 until NW - 1) {
+      r = addJ(dbl5JJ(r), lookup(t, window(k, NW - 1 - w)))
+    }
+    add(fromJac(dbl5JJ(r)), fromJac(lookup(t, window(k, 0))))
   }
 
   // [k1] p + [k2] q (Shamir's trick: one chain of doublings for both), constant time.

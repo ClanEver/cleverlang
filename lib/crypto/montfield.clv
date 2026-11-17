@@ -121,6 +121,22 @@ module MontField(N: U32, M: Array<U64, N>) {
 
   inline fun neg(a: &Array<U64, N>): Array<U64, N> = sub(ZERO, a)
   inline fun dbl(a: &Array<U64, N>): Array<U64, N> = add(a, a)
+  // a / 2 mod m: (a + m) >> 1 for an odd a, a >> 1 for an even one (the sum has N words
+  // and a carry bit).
+  inline fun half(a: &Array<U64, N>): Array<U64, N> {
+    val mask = 0u64 -% (a[0] & 1)
+    var s: Array<U64, N> = [0; N]
+    var c = false
+    for (j in 0u32 until N) {
+      val (x, co) = addCarry(a[j], M[j] & mask, c)
+      s[j] = x
+      c = co
+    }
+    var r: Array<U64, N> = [0; N]
+    for (j in 0u32 until N - 1) { r[j] = (s[j] >> 1) | (s[j + 1] << 63) }
+    r[N - 1] = (s[N - 1] >> 1) | (select(c, 1u64, 0u64) << 63)
+    r
+  }
 
   // a * b / R mod m (the Montgomery product). Up to four limbs the product is inlined at
   // every use; above that it is one function per instance (`mulCall`): an inlined 6-limb
@@ -396,6 +412,7 @@ module MontField(N: U32, M: Array<U64, N>) {
   // half as in `mulFriendly`, which leave (lo + K m) / R <= m, plus the high half (below m):
   // below 2 m, one conditional subtraction.
   inline fun redcFriendly(w: &Array<U64, NN>): Array<U64, N> {
+    if (P256SHAPE) { return redcP256(w) }
     var t: Array<U64, N> = [0; N]
     for (j in 0u32 until N) { t[j] = w[j] }
     var hi = 0u64
@@ -427,7 +444,155 @@ module MontField(N: U32, M: Array<U64, N>) {
     condSub(t, c || hi != 0u64)
     t
   }
+  // The same for P-256's prime, m = 2^256 - 2^224 + 2^192 + 2^96 - 1, without a product:
+  // (m + 1) >> 64 = 2^32 + (2^64 - 2^32 + 1) 2^128, so k ((m + 1) >> 64) is the four words
+  // k << 32, k >> 32, k - (k << 32) and k - (k >> 32) - borrow (the reduction of
+  // OpenSSL's ecp_nistz256, Gueron and Krasnov 2014), added to t >> 64 in one carry chain.
+  const P256SHAPE: Bool = N == 4u32 && M[0] == 0xFFFFFFFFFFFFFFFF && M[1] == 0x00000000FFFFFFFF &&
+    M[2] == 0u64 && M[N - 1] == 0xFFFFFFFF00000001
+  inline fun redcP256(w: &Array<U64, NN>): Array<U64, N> {
+    var t: Array<U64, N> = [0; N]
+    for (j in 0u32 until N) { t[j] = w[j] }
+    var hi = false
+    for (i in 0u32 until N) {
+      val k = t[0]
+      val lo = k << 32
+      val up = k >> 32
+      val (w2, b) = subBorrow(k, lo, false)
+      val (w3, _) = subBorrow(k, up, b)
+      val (s0, c0) = addCarry(t[1], lo, false)
+      val (s1, c1) = addCarry(t[2], up, c0)
+      val (s2, c2) = addCarry(t[N - 1], w2, c1)
+      val (s3, c3) = addCarry(select(hi, 1u64, 0u64), w3, c2)
+      t[0] = s0
+      t[1] = s1
+      t[2] = s2
+      t[N - 1] = s3
+      hi = c3
+    }
+    var c = false
+    for (j in 0u32 until N) {
+      val (s, co) = addCarry(t[j], w[N + j], c)
+      t[j] = s
+      c = co
+    }
+    condSub(t, c || hi)
+    t
+  }
   fun sqCall(a: &Array<U64, N>): Array<U64, N> = foldPm(wideSq(a))
+
+  // ---- unreduced products (the wide domain) ---------------------------------------------
+  //
+  // A wide value is 2N words: an integer below m R that stands for itself modulo m. It is
+  // the full product of two elements, or a sum or difference of such products brought back
+  // below m R (`addW`, `subW`: modulo m R, by a conditional subtraction or addition of m in
+  // the high half). `redc` takes a wide value to the element w / R mod m, so a sum of
+  // products pays one Montgomery reduction instead of one per product (lazy reduction:
+  // Aranha, Karabina, Longa, Gebotys and Lopez, EUROCRYPT 2011; blst's fp12_tower.c). The
+  // extension fields build theirs from these (lib/crypto/towers.clv). Offered when
+  // 4 m < R (HASW): then (a + a')(b + b') for unreduced sums of elements is below m R too.
+  //
+  // Bounds, each kept by construction (nothing is checked at run time, nothing assumed):
+  //   mulW, sqW   below m R when the factors' product is (elements: m^2; lazy sums: 4 m^2)
+  //   addW, subW  arguments below m R, result below m R
+  //   redc        argument below m R, result canonical
+  const WW: U32 = NN
+  const HASW: Bool = LAZY
+  inline fun mulW(a: &Array<U64, N>, b: &Array<U64, N>): Array<U64, NN> = wide(a, b)
+  inline fun sqW(a: &Array<U64, N>): Array<U64, NN> = wideSq(a)
+
+  // a + b modulo m R: the sum (below 2 m R, which fits: 2 m < R), minus m R unless the
+  // high half is below m.
+  inline fun addW(a: &Array<U64, NN>, b: &Array<U64, NN>): Array<U64, NN> {
+    var s: Array<U64, NN> = [0; NN]
+    var c = false
+    for (j in 0u32 until NN) {
+      val (x, co) = addCarry(a[j], b[j], c)
+      s[j] = x
+      c = co
+    }
+    var d: Array<U64, N> = [0; N]
+    var bo = false
+    for (j in 0u32 until N) {
+      val (x, o) = subBorrow(s[N + j], M[j], bo)
+      d[j] = x
+      bo = o
+    }
+    val keep = 0u64 -% select(bo, 1u64, 0u64)              // high half below m
+    for (j in 0u32 until N) { s[N + j] = (s[N + j] & keep) | (d[j] & ~keep) }
+    s
+  }
+
+  // a - b modulo m R: the difference, plus m R if it borrowed.
+  inline fun subW(a: &Array<U64, NN>, b: &Array<U64, NN>): Array<U64, NN> {
+    var d: Array<U64, NN> = [0; NN]
+    var bo = false
+    for (j in 0u32 until NN) {
+      val (x, o) = subBorrow(a[j], b[j], bo)
+      d[j] = x
+      bo = o
+    }
+    val mask = 0u64 -% select(bo, 1u64, 0u64)
+    var c = false
+    for (j in 0u32 until N) {
+      val (x, co) = addCarry(d[N + j], M[j] & mask, c)
+      d[N + j] = x
+      c = co
+    }
+    d
+  }
+
+  // a - b for a >= b as integers (the middle term of Karatsuba's product: (a0 + a1)(b0 +
+  // b1) - a0 b0 - a1 b1 = a0 b1 + a1 b0, and the same after the first subtraction): the
+  // plain difference, which cannot borrow. The extension fields' `subWK` is their `subW`
+  // (their coefficients are residues modulo m R, not the integers themselves).
+  inline fun subWK(a: &Array<U64, NN>, b: &Array<U64, NN>): Array<U64, NN> {
+    var d: Array<U64, NN> = [0; NN]
+    var bo = false
+    for (j in 0u32 until NN) {
+      val (x, o) = subBorrow(a[j], b[j], bo)
+      d[j] = x
+      bo = o
+    }
+    d
+  }
+
+  // w / R mod m for a wide w below m R: N reduction rounds on the low half, each
+  // t <- (t + k m) / 2^64 with k = -t / m mod 2^64, leave (lo + K m) / R <= m; plus the
+  // high half (below m): below 2 m, one conditional subtraction. The rounds do not touch
+  // the high half, so they overlap with whatever computes it. (A round's carry out of its
+  // low word is t[0] != 0: the word becomes zero.) For a modulus with 4 m < R.
+  inline fun redc(w: &Array<U64, NN>): Array<U64, N> {
+    var t: Array<U64, N> = [0; N]
+    for (j in 0u32 until N) { t[j] = w[j] }
+    for (i in 0u32 until N) {
+      val k = t[0] *% PINV
+      var e = t[0] != 0u64
+      for (j in 1u32 until N) {
+        val (s, co) = addCarry(t[j], k *% M[j], e)
+        t[j - 1] = s
+        e = co
+      }
+      var f = false
+      for (j in 0u32 until N - 1) {
+        val (s, co) = addCarry(t[j], mulHi(k, M[j]), f)
+        t[j] = s
+        f = co
+      }
+      val (h, _) = addCarry(mulHi(k, M[N - 1]), select(e, 1u64, 0u64), f)
+      t[N - 1] = h
+    }
+    var c = false
+    for (j in 0u32 until N) {
+      val (s, co) = addCarry(t[j], w[N + j], c)
+      t[j] = s
+      c = co
+    }
+    condSub(t, c)
+    t
+  }
+  // The wide twin of `mulByGen` (the identity: see there).
+  inline fun mulByGenW(a: Array<U64, NN>): Array<U64, NN> = a
 
   inline fun isZero(a: &Array<U64, N>): Bool {
     var acc = 0u64
@@ -451,6 +616,7 @@ module MontField(N: U32, M: Array<U64, N>) {
   // `mulByGen` is the identity too (towers built on GF(p) never call it).
   inline fun frob(a: Array<U64, N>): Array<U64, N> = a
   inline fun mulByGen(a: Array<U64, N>): Array<U64, N> = a
+  inline fun mulFrobGen(a: Array<U64, N>): Array<U64, N> = a
 
   // To and from Montgomery form.
   fun toMont(a: Array<U64, N>): Array<U64, N> = mul(a, R2)
@@ -900,6 +1066,28 @@ module MontField(N: U32, M: Array<U64, N>) {
     var acc = 0u64
     for (j in 0u32 until N) { acc = acc | (a[j] ^ b[j]) }
     acc == 0u64
+  }
+
+  // Whether an elliptic curve over this field that has a subgroup of prime order n (N
+  // words) has no other points. By Hasse's bound the curve has at most m + 1 + 2 sqrt(m)
+  // points, so its cofactor is 1 when 2 n is larger: tested as n >= m, or
+  // n - (m - n) - 1 >= 2^(ceil(BITS / 2) + 1) > 2 sqrt(m).
+  const fun fullOrder(n: Array<U64, N>): Bool {
+    var d: Array<U64, N> = [0; N]
+    var bo = false
+    for (j in 0u32 until N) {
+      val (x, o) = subBorrow(M[j], n[j], bo)
+      d[j] = x
+      bo = o
+    }
+    var e: Array<U64, N> = [0; N]
+    var b2 = true                                       // the - 1
+    for (j in 0u32 until N) {
+      val (x, o) = subBorrow(n[j], d[j], b2)
+      e[j] = x
+      b2 = o
+    }
+    bo || (!b2 && bitLen(e) >= (BITS + 1) / 2 + 2)
   }
 
   // The 2-adicity S of m - 1.
