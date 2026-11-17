@@ -6828,9 +6828,11 @@ B+tree **in the same single byte buffer**, behind the same surface (§2.2) and t
 allocates nothing, and iteration order is ascending key order.
 
 - **Costs.** `get`, `contains`, `set`, `add`, `remove`, `update`: O(log n) node visits (a
-  binary search of at most 32 keys per node). `first()`: O(1); `last()`: O(log n). Iteration:
-  O(1) per entry (the leaves are linked); `range(lo, hi)`: O(log n) to find both ends.
-  Removal is O(log n) except the rebuild below, which makes it O(log n) amortised.
+  scan of at most 32 key slots per node for scalar keys, a binary search for byte-string
+  keys); `remove` finds the key and its value on one descent. `first()`: O(1); `last()`:
+  O(log n). Iteration: O(1) per entry (the leaves are linked); `range(lo, hi)`: O(log n) to
+  find both ends. Removal is O(log n); the rebuild below is O(n) and runs after Ω(n)
+  removals, so it adds O(1) amortised.
 - **Layout** (`Core/MapGen.lean`; all words little-endian). A 48-byte header (`count`,
   `root`, `height`, `free`, `garbage`, `first`), then nodes and key blobs. A node has room
   for 33 keys (at most 32 between operations; every node but the root keeps at least 16):
@@ -6841,14 +6843,48 @@ allocates nothing, and iteration order is ascending key order.
   move right, a separator goes up; a full root gets a new root above it); removal borrows from
   a sibling with more than 16 keys, else merges with it, and a root left with one child is
   replaced by it. Freed nodes go to a free list; when the garbage (free nodes and dead blobs)
-  is more than half of a buffer of at least 8 KiB, the map is rebuilt in key order. A map
-  whose last key is removed is the empty buffer again.
+  is more than half of a buffer of at least 8 KiB, the map is rebuilt by bulk loading: the
+  `count` entries fill `⌈count / 32⌉` leaves evenly in key order (each at least 16 when there
+  are two or more), then each internal level puts its `c` nodes under `⌈c / 33⌉` parents
+  evenly, the separator before a child being the least key of its subtree; O(count), no
+  searching (it was `count` insertions before 2026-11-17). A map whose last key is removed is
+  the empty buffer again.
+- **Pad** (scalar keys, 2026-11-17). Every key slot of a node at or past its count holds
+  all ones (the *pad*), which is at least every key of the key type. Every edit that empties
+  a slot pads it (a removal, a borrow and `drop` pad the one slot freed; a split pads the
+  moved-out half; a node taken from the free list or appended is padded whole), so the
+  in-node search is a scan of the slots that stops at the first key not below the search
+  key: `lb` (the slot of `k` in a leaf) counts keys `< k`, `ub` (the child for `k`) counts
+  keys `<= k` and takes the minimum with the count, since a pad equals the greatest key. The
+  scan never tests the count; it is a `for` loop with `break` over the 32 slots, which clang
+  unrolls. The node moves (`mv`) and the scans take a `requires` that their ranges lie in the
+  buffer, checked once per call (or discharged at it), so their loops carry no bounds checks
+  (SPEC-v2 §1). Byte-string keys keep the binary search over blobs and are not padded; each
+  step compares a *prefix word* first (2026-11-17): the blob's first 8 bytes read big-endian
+  and masked to its length against the search key's first 8 bytes zero-padded (computed once
+  per node), and reads the bytes after the 8th only when the words are equal and both keys are
+  longer. A short blob at the very end of the buffer, without 8 readable bytes, is compared
+  bytewise; the bytes read past a short blob are initialized buffer bytes, masked off.
 - **Iteration** (`for ((k, v) in m)`, `for (k in s)`, `m.range(lo, hi)`): Elab desugars it to
   a cursor loop (`leaf << 6 | slot`) bounded by `len` steps, so the Lean model's `while` has
   its measure; `range` with `hi <= lo` is empty. A `&Map` / `&Set` parameter can be iterated
   (it could not before: the loop's view of the map lost the parameter's borrow mode).
 - **Model.** Unchanged: `Clever.Model.Map` is the sorted association list, and its laws
   (`get` after `set`/`remove`/`update`, `len`, sorted iteration) are proven there (§2.10).
+  `Clever.Model.MapTree` proves, in Lean and with the generator's constants (`MapGen.cap`,
+  `MapGen.half`), the algorithmic facts the tree code relies on, over a list model of a
+  node: the padded scan computes `lb` and `ub` exactly (`scan_lt`, `scan_le`); a removal
+  that pads its freed slot, an insertion into the first pad and a split that pads from `h`
+  keep the slots padded (`slots_erase`, `slots_insert`, `slots_take`); the rebuild's leaves
+  hold at most 32 and, with two leaves or more, at least 16 entries, `count` in all
+  (`leafShare_le`, `leafShare_ge`, `leafShare_sum`), and each internal level gives every
+  parent at most 33 and, with two parents or more, at least 17 children, a lone root at
+  least 2, with fewer parents than nodes (`childShare_le`, `childShare_ge`,
+  `level_shrinks`); for byte-string keys, different zero-padded 8-byte prefixes read
+  big-endian order two keys as the bytewise order with a proper prefix first does
+  (`be_lt_iff`, `pad_ne_lt`, `word_lt`), and equal ones with a key of at most 8 bytes leave
+  the order to the lengths (`pad_eq_short`). `proofs/map_model_audit.lean` audits both
+  modules (59 theorems; axioms `propext`, `Classical.choice`, `Quot.sound`).
   The compiled tree is linked to them by testing: `tests/cases/heap_map_laws` states the same
   laws over real maps of six keys and of up to 1500 scrambled keys (`set_get_big` …, trees
   with internal nodes, splits, borrows and merges), run by `clever test` in the `tests/tools`
@@ -6857,9 +6893,15 @@ allocates nothing, and iteration order is ascending key order.
   churn, draining from either end to empty and refilling, ranges across leaves, every key
   width, byte-string keys with shared blobs and the rebuild, copy-on-write of a deep tree);
   `heap_map`, `heap_map_bytes`, `heap_map_update` and `apps/kv`'s table laws are unchanged and
-  pass.
+  pass. `tests/cases/heap_map_edges` (2026-11-17, Python model) puts the greatest key of
+  `U64`, `U32`, `U16`, `U8` and `Bool` (equal to the pad) in trees of several levels and
+  looks it up, ranges to it, removes it and puts it back, and follows rebuilds with more
+  insertions and removals (splits, borrows, merges of a bulk-loaded tree) for scalar and
+  byte-string keys, and (`odd`) byte-string keys of 0 to 12 bytes from {00, 01, 7f, 80, ff}
+  (zero bytes, proper prefixes, keys on both sides of the prefix word).
 - **Not proven:** that the B+tree code refines `Clever.Model.Map` (the model is proven, the
-  compiled code tested). Heap accounting changes (a map's buffer is larger than the sorted
+  compiled code tested), and that the generated Clever code performs the list operations of
+  `Clever.Model.MapTree` on its bytes (tested by the cases above on every target). Heap accounting changes (a map's buffer is larger than the sorted
   array: about 1.6 times for random insertions of `U64` keys), which no test pins.
 
 #### 17.1.1 Benchmark
@@ -6888,6 +6930,32 @@ Every row builds the map first (`insert` is only that; `lookup` adds n lookups, 
 within 0.9–1.3× of Rust's `BTreeMap` for insertion, lookup and iteration and 1.6–1.8× for
 removal (rebalancing moves 8-byte words through checked buffer accesses); small maps pay a
 fixed cost per operation (the 48-byte header, a node of 552 bytes for the first key).
+
+**After the padded nodes** (2026-11-17, stream `std-ordered-map`; `docs/perf/MAP.md` has the
+full table, the fresh-key rows and what was tried): `bench/map/run.sh 7 OLD`, the bench lock
+held, load 8.4 → 6.3, one thread, ms; *before* is the compiler of `main` at 2187d47; Rust is
+now built with fat LTO, one codegen unit, `target-cpu=native`, twice (system allocator and
+mimalloc), the faster taken per cell. 10^3 rows: best of 301, three alternating rounds, load
+12.6.
+
+| op | n | before | after | Rust BTreeMap | before / Rust | after / Rust |
+|---|---|---|---|---|---|---|
+| insert | 10^3 | 0.040 | 0.015 | 0.016 | 2.50 | 0.94 |
+| insert | 10^6 | 132.0 | 85.3 | 113.8 | 1.16 | 0.75 |
+| lookup | 10^3 | 0.060 | 0.024 | 0.024 | 2.50 | 1.00 |
+| lookup | 10^6 | 228.5 | 168.0 | 234.9 | 0.97 | 0.72 |
+| remove | 10^3 | 0.117 | 0.032 | 0.031 | 3.77 | 1.03 |
+| remove | 10^6 | 382.1 | 176.7 | 237.3 | 1.61 | 0.74 |
+| iterate | 10^3 | 0.050 | 0.025 | 0.022 | 2.27 | 1.14 |
+| iterate | 10^6 | 147.9 | 125.9 | 201.5 | 0.73 | 0.62 |
+| insert, fresh keys | 10^3 | 0.053 | 0.035 | 0.038 | 1.39 | 0.92 |
+| remove, fresh keys | 10^5 | 26.74 | 11.49 | 14.04 | 1.91 | 0.82 |
+
+`Map<U64, U64>` ties `BTreeMap` at 10^3 (iteration of a 1,000-key map excepted: 1.14×) and is
+0.6–0.9× at 10^4–10^6 for every operation. Byte-string keys (`bench/vec`, `Map<String,
+Buf<U64>>`, same session): `mapInsert` 1.25 / 1.79 / 2.07 / 2.65 → 1.10 / 1.34 / 1.52 / 1.91×
+Rust at 10^3 / 10^4 / 10^5 / 10^6, `mapLookup` 1.13 / 1.52 / 2.10 / 2.67 → 1.03 / 1.14 / 1.91
+/ 2.30× (the prefix word, the padded scan not applying to them; the open gaps are in MAP.md).
 
 ### 17.2 Strings: `lib/std/strings.clv`, `floattext.clv`, `bignum.clv`
 
