@@ -1173,6 +1173,75 @@ specification's GHASH vectors (`examples/ghash.clv`). The build log must show wh
 each build took (a `#pragma message` under `CLEVER_HW_REPORT`). An intrinsic's hardware
 mapping does not merge without this test passing on the M5.
 
+### 8.5 Native alternatives: `@native(g)` (2026-11-17, stream `utf8-native`)
+
+`@hw` replaces a function by an *instruction* on the C target. `@native` replaces it by
+another *Clever function* there:
+
+```
+@native(strIsUtf8Vec)
+fun strIsUtf8(b: &Bytes): Bool { /* the state machine: the reference */ }
+
+fun strIsUtf8Vec(b: &Bytes): Bool { /* Vec<U8, 16> code, 64 bytes a step */ }
+```
+
+The function keeps its body, which is **the reference**: what the function means. The
+attribute names an **alternative**, an ordinary function of the program with the same
+signature, written for what only a native target runs well (vectors: on the JS target and
+in the direct wasm backend a `Vec<U8, 16>` is 16 scalars, `Flow/Scalarize.lean`).
+
+- **Which target runs which body.** The optimized C build (`clever c`, `--exe`, the host
+  of `clever metal`) calls the alternative wherever the program calls the function, in
+  bodies and in `requires` clauses: `Core.Native.apply` renames the calls in
+  `Driver.buildFlow`, before lowering, so nothing after it knows the attribute. The
+  interpreter, the Lean model, the kernel, JS (`w32`), both wasm routes and `--no-opt`
+  builds run the reference: for them the attribute means nothing, and their output is
+  what it was without it (the alternative is dead code there and is not printed).
+  The LLVM wasm route keeps the reference because a module whose source holds no `Vec` is
+  promised to be wasm MVP plus multi-value (§7.4); an alternative with vectors would make
+  every program that checks UTF-8 a SIMD module. Calling the alternative in modules that
+  are built with `-msimd128` anyway is open.
+- **Where it may be written.** Only in the compiler's prelude and in package `std`
+  (`Driver.finishParse`, `Pkg.resolve`): its claim is assumed, like an intrinsic's, and a
+  user's own pair would put an unproven claim of theirs into every build. Anywhere else
+  it is the error "`@native` is reserved for the compiler's prelude and the standard
+  library". The prelude brings the alternative into a program together with its reference.
+- **The pair** (`Core.Native.check`, after effect inference). The reference is a plain
+  `fun`: no `export`, `extern`, `inline`, `const`, `@hw`, `partial`, `suspend`, `kernel`,
+  `comptime`, type parameters, `requires` or `ensures`, and not recursive. The alternative
+  is a function of the program, not the reference itself, with the same parameters
+  (mode, type, secrecy labels) and result, and plain too: no `export`, `extern`,
+  `partial`, `suspend`, `kernel`, `@hw`, `@native`, type parameters or `requires`. It is
+  logic, and it has a trap site only if the reference has one, so a "cannot trap" claim
+  about a caller is still a claim about the C build. It does not reach the reference
+  through its calls: on the C target that call would be a call of itself. (So the rewrite
+  adds no cycle to the call graph, which `Recursion.check` examined before it. An
+  alternative that wants the reference's code for short inputs calls the reference's
+  helpers, as `strIsUtf8Vec` calls `strUtf8Run` under 64 bytes.)
+- **"The alternative computes the reference" is assumed**, as "the instruction computes
+  the reference" is in §8.1. It is tested three ways: a law of the library states it
+  (`utf8_native_ref` in `lib/std/strings.clv`) and `clever test` runs it in the
+  interpreter, where each name is its own body; every differential test compares the two,
+  since the interpreter, wasm and JS run the reference and C the alternative; and the C
+  build is compared natively with an independent decoder (`tests/std/textcheck`).
+  `clever trust` lists every pair of an optimized C build under `assumed`, with the laws
+  of the program that run both bodies (SPEC-v3 §6.1). A proof of the law would move the
+  row to `proven`; the kernel does not translate vector code yet.
+- **Identity.** The code hash of a function with an alternative covers the alternative's
+  hash (`Hash/Canon.lean`); functions without one hash as before.
+
+| Claim | Status |
+|---|---|
+| Each target calls the body named above | tested: `Clever/Tests/Native.lean` (`test-native`: a pair that disagrees on purpose, run from each target's Flow module; the printed JS and wasm C of a UTF-8 program hold no alternative and no vector) |
+| The rules of the pair, the attribute outside prelude and `std` | tested: `test-native` (one rejected program per rule), `tests/cases/err_native_user` (a single file), `tests/packages/errors/native_package` (a package that is not `std`). A pair inside `std` was run by hand (one added to a copy of `lib/std`: the interpreter and JS ran the reference, C called the alternative, `clever trust` listed it); no pair lives in `lib/std` yet, so no suite test covers that path |
+| The alternative computes the reference | **assumed**, tested as above; listed by `clever trust` (C target) |
+
+The one pair so far is the UTF-8 validator (SPEC-v3 §17.2.1): `tests/cases/utf8_long`
+(766 inputs of 63 to 1000 bytes against Python's strict decoder, on every target) and the
+law were each checked against five mutants of the vector code (a table entry, a lane
+constant, the mark of an unfinished character dropped in three places): the case and the
+law fail on every one.
+
 ---
 
 ## 9. Secret data

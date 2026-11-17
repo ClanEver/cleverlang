@@ -130,6 +130,58 @@ decoder measured 185 ms per MiB on JS (94 times the scalar one); with it decodin
 slower there than the scalar loop was (two table loads per character against one), and
 `std` cannot choose per target.
 
+## 2026-11-17 (night): UTF-8 validation with vectors on the C target (stream `utf8-native`)
+
+`strIsUtf8`, what `String(b)`, `String.fromUtf8` and `b.isUtf8()` check, has a second body
+on the optimized C build: `strIsUtf8Vec`, the Keiser–Lemire lookup algorithm of
+`bench/utf8` in `Vec<U8, 16>` code, 128 bytes a step (one test when they are all ASCII),
+the state machine below 64 bytes. The choice is the new attribute `@native(strIsUtf8Vec)`
+on the state machine, which stays the reference and is what the interpreter, the Lean
+model, wasm and JS run (SPEC-v1 §8.5, SPEC-v3 §17.2.1).
+
+Same runner (`bench/text/run.py --rows utf8 --rounds 7`: a fresh process per sample, best of
+7 calls inside it, implementations alternating), same host, under the host benchmark lock.
+Before = main at d7f08c7 (its compiler and `lib/std`), after = branch `perf/utf8-native`;
+the pair was run twice in one lock hold in the order before, after, before, after (load
+12.0–13.6, 1-minute) and the after once more later (load 3.2). The raw samples are not
+committed (SPEC-v3 §0.3 rule 8); the table holds each run's medians.
+
+| Row | Clever before | Clever after | simdutf8 | Clever / simdutf8 before -> **after** (rounds won) | Clever / Rust std before -> **after** |
+|---|---:|---:|---:|---|---|
+| UTF-8 ASCII 16 KiB | 0.154, 0.155 us | 0.081, 0.078 us | 0.086, 0.081 us | 1.79, 1.79 -> **0.94, 0.94** (7/7, 7/7; third run 0.94) | 0.62 -> **0.32** |
+| UTF-8 ASCII 1 MiB | 9.54, 9.50 us | 9.04, 8.96 us | 8.75, 8.21 us | 1.10, 1.10 -> **1.04, 1.07** (0/7; third run 1.02, 3/7) | 0.56 -> **0.56** |
+| UTF-8 Latin 1 MiB | 190.9, 194.1 us | 71.8, 67.2 us | 70.3, 65.8 us | 2.71, 2.76 -> **1.02, 1.02** | 0.25 -> **0.09** |
+| UTF-8 CJK 1 MiB | 192.8, 191.8 us | 71.8, 67.2 us | 70.3, 67.8 us | 2.74, 2.73 -> **1.02, 1.02** | 0.31–0.36 -> **0.12–0.13** |
+| UTF-8 emoji 1 MiB | 220.6, 208.0 us | 71.8, 71.3 us | 70.3, 70.0 us | 3.14, 2.96 -> **1.02, 1.02** | 0.30–0.33 -> **0.10** |
+
+Every row is within 5% of simdutf8 except ASCII 1 MiB in one of the three runs (1.07).
+That row is one call of about 9 us per sample, in a process that is under 100 us old: the
+same two binaries give 10.7–12.4 us / 11.0–11.8 us (Clever / simdutf8) at 7 calls,
+9.2–10.7 / 8.3–9.5 at 50 and **7.1–7.4 / 7.1–7.2 us at 2000 calls (1.01)**, so the row
+measures the first calls of a cold process more than the loop. With `--reps 50 --rounds 11`
+the runner gave 1.10 after and 1.17 before. The loop is at the memory's speed: three
+shapes of it (128 bytes a test, 64 as simdutf8, an ASCII-only prefix loop) take 7.66 us
+each over 1 MiB in one warm process.
+
+**JS** (the target that must not change; `clever js`, Node 24.14.1, the export called on a
+buffer in the module's memory, best of 7 x 5 passes, 9 rounds alternating, load 6.7): the
+module of a program that checks UTF-8 is **byte-identical** before and after (`cmp`), and
+so is the wasm C. Timed all the same: ASCII 16 KiB 1.2 -> 1.2 us, ASCII 1 MiB 76.1 -> 76.1
+us, Latin 2,094 -> 2,075 us, CJK 2,560 -> 2,613 us, emoji 2,055 -> 2,050 us (0.98–1.02,
+the noise of one file timed twice). What the choice per target avoids: `bench/utf8`'s
+vector code as the JS target runs it (each lane a scalar) takes 55.3 us, 3,522 us and
+113,000–120,000 us on the same inputs, **45–56 times** the state machine.
+
+Tried and not kept (one warm process, 64 MiB of passes per sample, 9 rounds alternating,
+ns per call; `v0` is what landed):
+
+| Variant | ASCII 16 KiB | ASCII 1 MiB | Latin / CJK / emoji 1 MiB | Verdict |
+|---|---:|---:|---:|---|
+| v0: 128 bytes a step, one ASCII test, then two blocks of 64 | 80.6 | 7,664 | 71,580 / 72,016 / 71,005 | landed |
+| 64 bytes a step, one test each (simdutf8's shape) | 101.3 | 7,674 | 70,141 / 70,697 / 69,624 | rejected: 2% on non-ASCII for 26% on short ASCII |
+| an ASCII-only prefix loop before v0 | 90.5 | 7,663 | 71,277 / 72,242 / 70,800 | rejected: nothing at 1 MiB, 12% slower at 16 KiB |
+| ASCII runs 256 bytes a test inside an index loop | 81.1 | 7,861 | 91,369 / 91,402 / 91,346 | rejected: non-ASCII 27% slower |
+
 ## Open gaps
 
 - **SIMD** (updated 2026-11-17, evening). The reason given here before ("`std` cannot: the
@@ -137,10 +189,15 @@ slower there than the scalar loop was (two table loads per character against one
   runs `Vec` code there lane by lane. `String.find` and `base64Encode` now use vectors:
   search for a rare needle 3.7 -> 1.2 of memmem, a common one 0.77 -> 0.45; Base64 encode
   2.43 -> 0.74 of base64-simd (pairs on one host, 5–7 rounds, load 8–12; SPEC-v3 §17.2.1,
-  §17.13). Still scalar: UTF-8 validation (1.07–2.8 of simdutf8; the vector code of
-  `bench/utf8` would slow `String(b)` on JS, so it needs a choice per target) and integer
-  parsing (1.2–1.4 of atoi_simd). Base64 decode uses vectors since 2026-11-17 (night):
-  0.69 of base64-simd (the section above).
+  §17.13). UTF-8 validation uses vectors on the C target since 2026-11-17 (night, the
+  section above: 0.94–1.07 of simdutf8, was 1.1–3.1); the wasm route still runs the state
+  machine, because a module without a `Vec` in its source is promised to be wasm MVP
+  (SPEC-v1 §8.5). Base64 decode uses vectors since 2026-11-17 (night): 0.69 of base64-simd
+  (the section above). Still scalar: integer parsing (1.2–1.4 of atoi_simd; `@native` now
+  gives it the choice per target, nothing is written).
+- **UTF-8 non-ASCII** is a steady 1.02 of simdutf8: three reductions per 128 bytes (all,
+  first half, second half) against simdutf8's two; 64-byte steps close it and lose 26% on
+  short ASCII (the table above).
 - **Float text** 1.25x ryu and 1.63x zmij on random bits (cents: 0.78 of ryu, 2.07x zmij):
   Clever's checked arithmetic (about 15 overflow / bounds tests in Schubfach, each never
   taken) and the buffer's copy-on-write checks per store; zmij also writes its digits with
