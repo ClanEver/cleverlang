@@ -380,7 +380,7 @@ keeps every entry (both tested by `hm_model` across resizes).
 |---|---|---|---|
 | `lower_bound_spec` | **kernel** | every `b: Buf<U64>`, x: the element before `b.lowerBound(x)` is below x and the one at it is not (none before 0, none at `len`) | `simp`, with the loop's `invariant` (`Buf$lowerBound<U64>.invariant.0`, **kernel**) |
 | `upper_bound_spec` | **kernel** | the same for `upperBound`: the element before is not above x, the one at it is | `simp` with `Buf$upperBound<U64>.invariant.0` (**kernel**) |
-| `binary_search_spec` | tested | `binarySearch(x)` is the `lowerBound` index when the element there is x, else null | through `binarySearch` the kernel's `simp` unrolls `lowerBound`'s loop instead of using its exit law |
+| `binary_search_spec` | tested | `binarySearch(x)` is the `lowerBound` index when the element there is x, else null | through `binarySearch` the kernel's `simp` unrolls `lowerBound`'s loop instead of using its exit law; `simp [lower_bound_spec]` fails the same way ("no progress after 200 steps", tried 2026-11-17) |
 | `sort_sorted_permutation`, `sort_unstable_sorted_permutation` | tested | both sorts give a sorted permutation (counted with a `Map`) | |
 | `dedup_strict` | tested | dedup of a sorted buffer is strictly increasing with the same values | |
 | `heap_order` | tested | popping a `MinHeap` gives the values in ascending order | |
