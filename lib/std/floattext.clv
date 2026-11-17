@@ -335,7 +335,10 @@ private fun ftWriteDigitsBuf(out: &mut Buf<U8>, p0: U64, x: U64, n: U64): U64
 internal fun ftPushDigits(out: &mut Buf<U8>, x: U64, n: U64) {
   val at = out.len
   out.resize(at + 32u64, 0u8)
-  out.truncate(ftWriteDigitsBuf(out, at, x, n))
+  // the end first, in its own statement: `out.truncate(f(out))` with an `f` that writes `out`
+  // is translated by the data kernel with `out` read before the call (tests/kernel rec-diff)
+  val end = ftWriteDigitsBuf(out, at, x, n)
+  out.truncate(end)
 }
 
 // the decimal digits of x
