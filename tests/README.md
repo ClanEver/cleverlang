@@ -112,12 +112,67 @@ so both runs compare against the same reference.
 
 Programs run in parallel; `--jobs N` bounds the child processes (default: all cores).
 
-A program that passed every target is recorded in `out/difftest-cache/`, keyed by a hash of
-everything its result depends on: the `clever` binary, the toolchain and tool versions, the
-harness, `runtime/`, the compiler sources, `lib/` and `examples/`, the options, and the
-program's own path, source and expectation files (for a program of a package, the package's
-sources). A later run with the same key reuses the result instead of running the program; a
-failure is never recorded. `--no-cache` (or `CLEVER_DIFFTEST_CACHE=0`) runs every program.
+### Result cache
+
+Each (program, target) result that passed is recorded in `out/difftest-cache/` under a
+fingerprint of what that result is a function of. A later run, in any tier, reuses a
+recorded result whose fingerprint matches and runs only the targets that have none.
+Failures are never recorded. `--no-cache` (or `CLEVER_DIFFTEST_CACHE=0`) is a cold run.
+
+The fingerprint is not a hash of the whole tree, so a library edit reruns only the
+programs that reach the edited code. A program's build holds only the functions it reaches,
+so `lib/std/strings.clv` changing `parseF64` changes the artifacts of the programs that call
+it and no other. The key of one (program, target) is a hash of:
+
+* **the artifact the target consumes**, made by the command and options the runner itself
+  uses (`Runner.artifacts`); an artifact that cannot be made means no key, and the target
+  runs:
+  - interp, interp-spec: `clever flow F --target interp`, the Flow module the interpreter
+    runs, with its source positions (`pos := { line, col }`) removed (no interpreter reads
+    them, and a line added above a function would move every position after it);
+  - c: the C of `clever c F` and, outside the quick tier and `--no-opt`, of
+    `clever c F --check-elisions` (the files the C target then compiles);
+  - wasm: the wasm32 C of `clever wasm-c F` (what `clever wasm` gives clang);
+  - js: the module of `clever js F`;
+  - lean: the model of `clever lean F` (it imports only Lean's own library);
+* **what turns the artifact into a result and is not in it** (`STATIC_INPUTS`):
+  - every target: `tools/difftest.py`, `tools/clvsig.py`, the options (`--no-opt`,
+    `--debug-info`, `--poison`, `--interp-max-perms`, `--no-batch`, `--timeout`) and the
+    variables `CC`, `CLEVER_CC`, `CLEVER_TV`, `CFLAGS`, `CLEVER_THREADS`,
+    `CLEVER_WASM_CFLAGS`, `CLEVER_HEAP_POISON`, `NODE_OPTIONS`;
+  - interp, interp-spec: the interpreter and what `clever run` does besides running the
+    Flow module (parsing the arguments against the Core signature, laying out and rendering
+    values, printing type and variant names): every `Clever/**/*.lean` except the files
+    whose whole effect is in the Flow text or that `clever run` never runs
+    (`INTERP_NOT_INPUTS`: the backends, the optimizer and its passes, `Lower`, `Legalize`,
+    the LSP, the formatter, the Lean tests, `*Proofs.lean`), `Main.lean`, the Lean
+    toolchain and lake files, and the text of every type declaration (`enum`, `data`,
+    `class`, ...) of `lib/` and `Clever/Prelude/`, whose names `clever run` prints;
+  - c: `runtime/`, `tools/c_harness.py`, `clang --version`;
+  - wasm: `runtime/`, `tools/wasm_run.mjs`, `Clever/Driver.lean` and `Main.lean` (the clang
+    flags of the route), the versions of each clang `clever wasm` may pick, Node and
+    `wasm-validate`;
+  - js: `runtime/`, `tools/wasm_run.mjs`, the Node version;
+  - lean: the Lean toolchain, `lake-manifest.json`, the `lake` version, the model backend
+    (`Backend/LeanModel*`, `LeanKeywords.lean`) and `Clever/Driver.lean` (the `#eval` lines
+    of the calls);
+* **the program's own inputs**: its path, source, `.expect`, `.native.expect`, its package's
+  sources, and for Poseidon2 the reference vectors (the harness reads the signatures and
+  calls from these).
+
+A `.err` case is keyed by the `clever` binary, its source, its `.err`, and all of `lib/`
+when it imports a package (each costs about 0.3 s, so the coarse key costs little).
+
+What a key leaves out must not change a result. A compiler change reaches the key through
+the artifact: an elaborator or optimizer change that changes a program's build changes its
+artifact; a printer change (`Backend/C.lean`, `Backend/Js.lean`, ...) changes the printed
+artifact itself. The one artifact not printed by its own target is the interpreter's: its
+inputs among the compiler sources are listed above, and a new compiler file is an input
+until `INTERP_NOT_INPUTS` names it.
+
+Fingerprinting costs one `clever` invocation per artifact. In the land tier that is the
+interp Flow and the two C files, about 2-10 s of CPU per program (0.1-1.5 s for the Flow,
+the rest for the C).
 
 ## Tiers (`tests/run.sh --tier quick|land|full`)
 
@@ -148,6 +203,9 @@ When each tier runs (SPEC-v3 §0.3 rules 8 and 9, 2026-11-17):
   program runs on the interpreter only (its C and wasm builds take minutes each).
 * `--tier full`: everything. Run once per batch, after a set of branches has merged; main
   is **green** only at a commit where the full tier passed (SPEC-v3 §0.3 rule 9).
+  Like every tier it reuses the recorded results whose fingerprint matches ("Result
+  cache"), so a full run after a small change reruns only what the change reaches;
+  `--no-cache` is a cold run.
 * Every tier leaves out a few checks that cost much and found little (2026-11-14): the
   reference interpreter (interp-spec) does not run `lib/` programs, `lib/` programs are not
   rebuilt under ASan + UBSan, the Lean model of a `lib/` program runs its first 8 calls

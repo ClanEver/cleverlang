@@ -274,15 +274,24 @@ class Cell:
 
 # ---------------------------------------------------------------- result cache
 #
-# A program whose every cell passed is recorded under a key that hashes everything the
-# result can depend on: the compiler binary, the runtime, the harness, the toolchain
-# versions and the options, every program a test can import (lib/ and examples/), the
-# program's own source, expectations and package, and the Poseidon2 vectors. A later run
-# with the same key reuses the recorded cells instead of running the program. Failures are
-# never recorded, so a failing program always runs again. `--no-cache` (or
-# CLEVER_DIFFTEST_CACHE=0) runs everything.
+# A passing result is recorded per (program, target), under a fingerprint of what that
+# target's result is a function of (tests/README.md, "Result cache", lists the inputs):
+#   * the artifact the target consumes, made by the same command and options the runner uses
+#     (`artifact_cmds`): the Flow module the interpreter runs (`clever flow --target interp`,
+#     source positions removed: no interpreter reads them), the C of `clever c` (and of
+#     `--check-elisions`), the wasm32 C of `clever wasm-c`, the module of `clever js`, the
+#     Lean model of `clever lean`. A program reaches only some library functions, so a
+#     library edit changes only the artifacts of the programs that reach the edited code;
+#   * what turns the artifact into a result and is not in it (`STATIC_INPUTS`): the runtime,
+#     the harness, the toolchain versions, and for the interpreter its own sources and the
+#     type declarations whose names `clever run` prints (Core, not Flow, holds them);
+#   * the options, the program's path, source, expectation files and package (the harness
+#     reads signatures and calls from them).
+# A target whose artifact cannot be made has no fingerprint and runs. Failures are never
+# recorded. `.err` cases are keyed by the compiler binary, the source (with the library
+# when it imports) and the `.err`. `--no-cache` (or CLEVER_DIFFTEST_CACHE=0) runs everything.
 
-CACHE_VERSION = "2"
+CACHE_VERSION = "3"
 CACHE_DIR = os.path.join(ROOT, "out", "difftest-cache")
 
 
@@ -325,32 +334,120 @@ def _version(cmd):
         return "none"
 
 
-def cache_base_key(o):
-    """The part of every program's key that does not depend on the program."""
-    h = hashlib.sha256(CACHE_VERSION.encode())
-    files = [o.clever, os.path.join(ROOT, "lean-toolchain"), os.path.join(ROOT, "lakefile.toml"),
-             os.path.join(ROOT, "lake-manifest.json")]
-    files += [os.path.join(TOOLS, f) for f in ("difftest.py", "c_harness.py", "clvsig.py", "tiers.py",
-                                                "wasm_run.mjs")]
-    files += _tree("runtime", ("",))
-    files += _tree("Clever", (".lean", ".clv"))  # the model prelude and what the Lean models import
-    files += _tree("lib", (".clv", ".toml"))
-    files += _tree("examples", (".clv", ".toml", ".expect"))
-    files += [os.path.join(ROOT, "tests", "vectors", "poseidon2_perm_vectors.txt")]
-    _digest_files(h, [f for f in files if os.path.isfile(f)])
-    for cmd in ([o.cc, "--version"], [o.node, "--version"], ["wasm-validate", "--version"]):
-        h.update(_version(cmd).encode())
-    for var in ("CC", "CLEVER_CC", "CLEVER_TV", "CFLAGS", "CLEVER_THREADS"):
-        h.update(f"{var}={os.environ.get(var, '')}\0".encode())
-    h.update(json.dumps([o.no_opt, o.debug_info, o.interp_max_perms, o.batch, o.timeout,
-                         o.tier == "quick", o.poison]).encode())
-    return h.hexdigest()
+# Compiler sources whose whole effect on a program is in the Flow module the interpreter
+# runs (lowering, legalization) or that the interpreter never runs (the optimizer and its
+# passes, the other backends, tooling, proofs). Every other file under Clever/ is an input of
+# the interp key: the interpreter, the marshalling and rendering of `clever run`, and the
+# front end, whose Core types and names `clever run` reads besides the Flow module. A new
+# file is an input until it is listed here.
+INTERP_NOT_INPUTS = ("Clever/Backend/", "Clever/Lsp/", "Clever/Fmt/", "Clever/Tests/",
+                     "Clever/Flow/Linear/", "Clever/Flow/Lower.lean", "Clever/Flow/Optimize.lean",
+                     "Clever/Flow/Legalize.lean", "Clever/Flow/LegalizeLimb.lean",
+                     "Clever/Flow/Sched.lean", "Clever/Flow/SchedCheck.lean",
+                     "Clever/Flow/Scalarize.lean", "Clever/Flow/Validate.lean",
+                     "Clever/Flow/ValidateRules.lean", "Clever/Flow/ExpandCost.lean",
+                     "*Proofs.lean")
+
+# A type declaration of a Clever source: its names are printed by `clever run` (`R(..)`,
+# `E.V(..)`) but are not in the Flow module. The declaration runs to the end of its
+# balanced brackets.
+TYPE_DECL = re.compile(r"^[ \t]*(?:(?:pub|internal|export|locked|value)\s+)*"
+                       r"(?:enum|data|record|class|struct|type|trait)\s+[A-Z]", re.M)
 
 
-def cache_key(base, src, targets):
-    """The key of one program on these targets."""
-    h = hashlib.sha256(base.encode())
-    h.update(json.dumps(sorted(targets)).encode())
+def type_decls(text):
+    out = []
+    for m in TYPE_DECL.finditer(text):
+        i, depth = m.start(), 0
+        while i < len(text):
+            c = text[i]
+            if c in "({[":
+                depth += 1
+            elif c in ")}]":
+                depth -= 1
+            elif c == "\n" and depth <= 0:
+                break
+            i += 1
+        out.append(text[m.start():i])
+    return "\n".join(out)
+
+
+def _files(rels):
+    out = []
+    for rel in rels:
+        full = os.path.join(ROOT, rel)
+        if os.path.isdir(full):
+            out += _tree(rel, ("",))
+        elif os.path.isfile(full):
+            out.append(full)
+    return out
+
+
+# What each target's result depends on besides its artifact (a target's own entry, then the
+# entries every target shares). The toolchain versions and environment are added by
+# `static_keys`.
+COMMON_INPUTS = ("tools/difftest.py", "tools/clvsig.py")
+STATIC_INPUTS = {
+    "check": (),
+    "interp": ("lean-toolchain", "lakefile.toml", "lake-manifest.json", "Main.lean"),
+    "c": ("runtime/", "tools/c_harness.py"),
+    # the clang flags of the wasm route are in the driver
+    "wasm": ("runtime/", "tools/wasm_run.mjs", "Clever/Driver.lean", "Main.lean"),
+    "js": ("runtime/", "tools/wasm_run.mjs"),
+    # the model imports only Lean's own library; the `#eval` lines of the calls are printed
+    # by the model backend from the arguments `Driver.parseCall` reads
+    "lean": ("lean-toolchain", "lake-manifest.json", "Clever/Backend/LeanModel.lean",
+             "Clever/Backend/LeanModel/", "Clever/Backend/LeanKeywords.lean",
+             "Clever/Driver.lean"),
+}
+STATIC_INPUTS["interp-spec"] = STATIC_INPUTS["interp"]
+STATIC_INPUTS["interp-w32"] = STATIC_INPUTS["interp"]
+
+
+def static_keys(o):
+    """{target: digest of everything its key shares across programs}."""
+    h0 = hashlib.sha256(CACHE_VERSION.encode())
+    _digest_files(h0, [os.path.join(ROOT, f) for f in COMMON_INPUTS])
+    for var in ("CC", "CLEVER_CC", "CLEVER_TV", "CFLAGS", "CLEVER_THREADS", "CLEVER_WASM_CFLAGS",
+                "CLEVER_HEAP_POISON", "NODE_OPTIONS"):
+        h0.update(f"{var}={os.environ.get(var, '')}\0".encode())
+    # (the quick tier's C builds no variants: its C artifact list differs, `Runner.artifacts`)
+    h0.update(json.dumps([o.no_opt, o.debug_info, o.interp_max_perms, o.batch, o.timeout,
+                          o.poison]).encode())
+    versions = {
+        "c": [[o.cc, "--version"]],
+        "wasm": [[cc, "--version"] for cc in (os.environ.get("CLEVER_CC") or "",
+                                               "/opt/homebrew/opt/llvm/bin/clang",
+                                               "/usr/local/opt/llvm/bin/clang", "clang") if cc]
+                + [[o.node, "--version"], ["wasm-validate", "--version"]],
+        "js": [[o.node, "--version"]],
+        "lean": [[o.lake, "--version"]],
+    }
+    interp_src = [f for f in _tree("Clever", (".lean",))
+                  if not tiers.any_match(os.path.relpath(f, ROOT), INTERP_NOT_INPUTS)]
+    decls = hashlib.sha256()
+    for f in sorted(_tree("lib", (".clv",)) + _tree("Clever/Prelude", (".clv",))):
+        decls.update(os.path.relpath(f, ROOT).encode() + b"\0" + type_decls(open(f).read()).encode())
+    out = {}
+    for t, rels in STATIC_INPUTS.items():
+        h = h0.copy()
+        h.update(t.encode() + b"\0")
+        _digest_files(h, _files(rels) + (interp_src if t.startswith("interp") else []))
+        if t.startswith("interp"):
+            h.update(decls.digest())
+        for cmd in versions.get(t, []):
+            h.update(_version(cmd).encode())
+        out[t] = h.hexdigest()
+    # `.err` cases: the compiler binary decides the error
+    h = h0.copy()
+    _digest_files(h, [o.clever])
+    out["err"] = h.hexdigest()
+    return out
+
+
+def program_digest(src):
+    """The program's own inputs: its path, source, expectation files and package."""
+    h = hashlib.sha256()
     # the program's own path: programs of one package hash the same package tree
     h.update(os.path.relpath(src, ROOT).encode() + b"\0")
     stem = expect_stem(src)
@@ -364,6 +461,39 @@ def cache_key(base, src, targets):
             break
         d = os.path.dirname(d)
     _digest_files(h, set(f for f in files if os.path.isfile(f)))
+    if name_of(src).startswith("poseidon2"):
+        _digest_files(h, [os.path.join(ROOT, "tests", "vectors", "poseidon2_perm_vectors.txt")])
+    return h.hexdigest()
+
+
+def name_of(src):
+    return os.path.splitext(os.path.basename(src))[0]
+
+
+def err_key(statics, src):
+    """The key of a `.err` case: the compiler binary, the program, and the library when
+    the program imports it (`clever check` reads lib/ then)."""
+    h = hashlib.sha256(statics["err"].encode())
+    h.update(program_digest(src).encode())
+    if clvsig.HEADER_LINE.match(open(src).read()):
+        _digest_files(h, _tree("lib", (".clv", ".toml")))
+    return h.hexdigest()
+
+
+# Source positions in the Flow text: only diagnostics read them (the interpreter never does),
+# and a line added above a function moves every position after it.
+FLOW_POS = re.compile(rb"pos := \{ line := \d+, col := \d+ \}")
+
+
+def target_key(statics, prog, target, artifacts):
+    """The key of one (program, target): its static digest, the program's digest and the
+    digest of every artifact (bytes), or None when an artifact could not be made."""
+    if any(a is None for a in artifacts):
+        return None
+    h = hashlib.sha256(statics[target].encode())
+    h.update(prog.encode())
+    for a in artifacts:
+        h.update(hashlib.sha256(a).digest())
     return h.hexdigest()
 
 
@@ -404,8 +534,56 @@ class Runner:
         self.flags = ["-g"] if opts.debug_info else ["--no-opt"] if opts.no_opt else []
         self.wasm_validate = shutil.which("wasm-validate")
         os.makedirs(self.out, exist_ok=True)
+        self.emitted = set()  # (program, file) made by `artifacts` for the runner
+        self.flows, self.flow_lock = {}, threading.Lock()
         self.calls_dir = os.path.join(self.out, "calls")
         os.makedirs(self.calls_dir, exist_ok=True)
+
+    # -- fingerprints (the result cache)
+    def artifacts(self, name, src, target):
+        """The artifacts `target` consumes for program `src` (bytes each; None for one that
+        could not be made), made with the runner's own commands and options. The C and JS
+        files are written where `c` and `js` read them, so a cache miss does not make them
+        again."""
+        fp = os.path.join(self.out, "fp")
+        os.makedirs(fp, exist_ok=True)
+
+        def make(cmd, path, reuse=None):
+            code, _, _ = sh(cmd + ["-o", path])
+            if code != 0 or not os.path.exists(path):
+                return None
+            if reuse:
+                self.emitted.add(reuse)
+            return open(path, "rb").read()
+        if target in ("interp", "interp-spec"):
+            with self.flow_lock:
+                if src not in self.flows:
+                    a = make([self.o.clever, "flow", src, "--target", "interp"],
+                             os.path.join(fp, name + ".flow"))
+                    self.flows[src] = None if a is None else FLOW_POS.sub(b"pos", a)
+                return [self.flows[src]]
+        if target == "c":
+            out = [make([self.o.clever, "c", src, *self.flags], os.path.join(self.out, name + ".c"),
+                        (name, "c"))]
+            if self.c_variants():
+                out.append(make([self.o.clever, "c", src, "--check-elisions"],
+                                os.path.join(self.out, name + "_elided.c"), (name, "elided")))
+            return out
+        if target == "wasm":
+            return [make([self.o.clever, "wasm-c", src, *self.flags], os.path.join(fp, name + ".wasm.c"))]
+        if target == "js":
+            return [make([self.o.clever, "js", src, *self.flags], os.path.join(self.out, name + ".mjs"),
+                         (name, "js"))]
+        if target == "lean":
+            # the model's namespace is the file stem: the program's own name
+            d = os.path.join(fp, "lean")
+            os.makedirs(d, exist_ok=True)
+            return [make([self.o.clever, "lean", src], os.path.join(d, name + ".lean"))]
+        return [None]  # interp-w32: `clever flow` does not take the options `run` passes
+
+    def c_variants(self):
+        """Does the C target also build the `--check-elisions` C (`c`)?"""
+        return not self.o.no_opt and self.o.tier != "quick"
 
     # -- interp
     def interp(self, src, calls, cell, extra=()):
@@ -474,7 +652,8 @@ class Runner:
     # -- C
     def c(self, name, src, sigs, calls, cell):
         cfile = os.path.join(self.out, name + ".c")
-        code, so, se = sh([self.o.clever, "c", src, *self.flags, "-o", cfile])
+        code, so, se = (0, "", "") if (name, "c") in self.emitted else \
+            sh([self.o.clever, "c", src, *self.flags, "-o", cfile])
         if code != 0:
             return cell.err(f"clever c: {short(se or so)}")
         obj = os.path.join(self.out, name + ".o")
@@ -506,10 +685,11 @@ class Runner:
         quick = self.o.tier == "quick"  # one build per program; the full tier adds the variants
         if "CLV_ASSUME(" in ctext and not quick:
             variants.append(("assumes checked", ["-DCLEVER_CHECK_ASSUMES"], "_c_chk"))
-        if not self.o.no_opt and not quick:
+        if self.c_variants():
             # SPEC-v2 §1.7: every guard the linear engine removed, kept as a checked assumption
             efile = os.path.join(self.out, name + "_elided.c")
-            code, so, se = sh([self.o.clever, "c", src, "--check-elisions", "-o", efile])
+            code, so, se = (0, "", "") if (name, "elided") in self.emitted else \
+                sh([self.o.clever, "c", src, "--check-elisions", "-o", efile])
             if code != 0:
                 return cell.err(f"clever c --check-elisions: {short(se or so)}")
             if "built with --check-elisions" in open(efile).read():
@@ -582,7 +762,8 @@ class Runner:
     # -- JS (SPEC-v3 §11.2): the ES module `clever js` prints, run by Node
     def js(self, name, src, sigs, calls, cell):
         jfile = os.path.join(self.out, name + ".mjs")
-        code, so, se = sh([self.o.clever, "js", src, *self.flags, "-o", jfile])
+        code, so, se = (0, "", "") if (name, "js") in self.emitted else \
+            sh([self.o.clever, "js", src, *self.flags, "-o", jfile])
         if code != 0:
             return cell.err(f"clever js: {short(se or so)}")
         if not calls:
@@ -848,8 +1029,9 @@ def main(argv):
         # an error is a line that does not start with a space (`  help: ..` lines are not)
         return count is None or len([l for l in se.split("\n") if l.strip() and not l[0].isspace()]) == count
 
-    def program(src, name):
-        """(rows, notes) of one program; its Lean jobs go to lean_jobs."""
+    def program(src, name, only=None):
+        """(rows, notes) of one program (on the targets in `only`, when given); its Lean jobs
+        go to lean_jobs."""
         rows, notes = [], []
         targets = all_targets
         unchanged = o.tier in ("land", "quick") and not land_full(src)
@@ -858,6 +1040,8 @@ def main(argv):
             if targets != all_targets:
                 land_narrowed.append(src)
         targets = trim_targets(src, targets, unchanged and o.tier == "quick")
+        if only is not None:
+            targets = [t for t in targets if t in only]
         stem = expect_stem(src)
         rel = os.path.relpath(src, ROOT)
         cells = {k: Cell() for k in ["check"] + cols_all}
@@ -967,8 +1151,10 @@ def main(argv):
         return rows, notes
 
     use_cache = o.cache and os.environ.get("CLEVER_DIFFTEST_CACHE", "1") != "0"
-    base_key = cache_base_key(o) if use_cache else None
-    keys, from_cache = {}, set()
+    statics = static_keys(o) if use_cache else None
+    # keys[src] = {target: key or None}; hits[src] = the targets whose result was reused
+    keys, hits = {}, {}
+    from_cache = set()  # programs whose every target was reused
 
     def program_targets(src):
         if o.tier in ("land", "quick") and not land_full(src):
@@ -976,23 +1162,57 @@ def main(argv):
                                 o.tier == "quick")
         return trim_targets(src, all_targets)
 
+    def load(key, rel):
+        try:
+            rec = json.load(open(os.path.join(CACHE_DIR, key + ".json")))
+            return rec if rec["src"] == rel else None
+        except (OSError, ValueError, KeyError):
+            return None
+
     def cached_program(src, name):
         if not use_cache:
             return program(src, name)
-        key = keys[src] = cache_key(base_key, src, program_targets(src))
-        path = os.path.join(CACHE_DIR, key + ".json")
-        try:
-            rec = json.load(open(path))
-            if rec["src"] != os.path.relpath(src, ROOT):
-                raise ValueError("record of another program")
-            rows_ = [(label, kind, {c: cell_from_json(v) for c, v in cells.items()})
-                     for label, kind, cells in rec["rows"]]
+        rel = os.path.relpath(src, ROOT)
+        if os.path.exists(expect_stem(src) + ".err"):
+            k = err_key(statics, src)
+            keys[src] = {"err": k}
+            rec = load(k, rel)
+            if rec is None:
+                return program(src, name)
             from_cache.add(src)
-            if o.tier in ("land", "quick") and program_targets(src) != trim_targets(src, all_targets):
+            hits[src] = {"err"}
+            return ([(label, kind, {c: cell_from_json(v) for c, v in cells.items()})
+                     for label, kind, cells in rec["rows"]], rec["notes"])
+        targets = program_targets(src)
+        prog = program_digest(src)
+        tk = keys[src] = {t: target_key(statics, prog, t, r.artifacts(name, rel, t)) for t in targets}
+        got = {t: load(k, rel) for t, k in tk.items() if k}
+        got = {t: rec for t, rec in got.items() if rec is not None}
+        misses = [t for t in targets if t not in got]
+        if got:
+            shape = [(label, kind) for label, kind, *_ in next(iter(got.values()))["rows"]]
+            if any([(label, kind) for label, kind, *_ in rec["rows"]] != shape for rec in got.values()):
+                got, misses = {}, targets  # records of different runs: run everything
+        if misses or not got:
+            rows_, notes_ = program(src, name, only=misses)
+        else:
+            if targets != trim_targets(src, all_targets):
                 land_narrowed.append(src)
-            return rows_, rec["notes"]
-        except (OSError, ValueError, KeyError):
-            return program(src, name)
+            first = next(iter(got.values()))
+            rows_ = [(label, kind, {"check": cell_from_json(chk)}) for label, kind, chk, _ in first["rows"]]
+            for _, _, cells in rows_:
+                for c in cols_all:
+                    cells[c] = Cell()
+                    cells[c].skip()
+            notes_ = first["notes"]
+            from_cache.add(src)
+        if got and [(label, kind) for label, kind, _ in rows_] != shape:
+            return program(src, name)  # the run's rows differ from the records: trust neither
+        for t, rec in got.items():
+            for (_, _, cells), (_, _, _, cell) in zip(rows_, rec["rows"]):
+                cells[t] = cell_from_json(cell)
+        hits[src] = set(got)
+        return rows_, notes_
 
     rows = []  # (label, kind, {"check": Cell, target: Cell})
     # programs run in parallel (each child process takes one of the --jobs slots); rows keep
@@ -1016,21 +1236,31 @@ def main(argv):
     for j in lean_jobs:
         j.result()
     lean_pool.shutdown()
-    # record the programs that passed everywhere (after the Lean jobs: their cells are final)
+    # record every (program, target) that passed (after the Lean jobs: their cells are final)
     if use_cache:
         os.makedirs(CACHE_DIR, exist_ok=True)
+        stored = 0
         for i, (prog_rows, prog_notes) in per_prog.items():
             src = progs[i]
-            if src in from_cache or src not in keys:
-                continue
-            if any(cells[c].failed for _, _, cells in prog_rows for c in cells):
-                continue
-            rec = {"src": os.path.relpath(src, ROOT), "rows": [(label, kind, {c: cell_to_json(v) for c, v in cells.items()})
-                            for label, kind, cells in prog_rows], "notes": prog_notes}
-            tmp = os.path.join(CACHE_DIR, keys[src] + f".tmp{os.getpid()}")
-            with open(tmp, "w") as f:
-                json.dump(rec, f)
-            os.replace(tmp, os.path.join(CACHE_DIR, keys[src] + ".json"))
+            rel = os.path.relpath(src, ROOT)
+            for t, k in keys.get(src, {}).items():
+                if k is None or t in hits.get(src, ()):
+                    continue
+                if t == "err":
+                    if any(cells[c].failed for _, _, cells in prog_rows for c in cells):
+                        continue
+                    rec_rows = [(label, kind, {c: cell_to_json(v) for c, v in cells.items()})
+                                for label, kind, cells in prog_rows]
+                else:
+                    if any(cells["check"].failed or cells[t].failed for _, _, cells in prog_rows):
+                        continue
+                    rec_rows = [(label, kind, cell_to_json(cells["check"]), cell_to_json(cells[t]))
+                                for label, kind, cells in prog_rows]
+                tmp = os.path.join(CACHE_DIR, k + f".tmp{os.getpid()}")
+                with open(tmp, "w") as f:
+                    json.dump({"src": rel, "target": t, "rows": rec_rows, "notes": prog_notes}, f)
+                os.replace(tmp, os.path.join(CACHE_DIR, k + ".json"))
+                stored += 1
     took = dict(last)
     for rel in set(rels):
         took[rel] = 0.0
@@ -1076,9 +1306,11 @@ def main(argv):
               f"(tools/tiers.py; the full tier runs them)")
     for dt, label, t in sorted(TIMINGS, reverse=True)[:o.slowest]:
         print(f"slowest: {dt:7.1f}s  {label} / {t}")
-    if from_cache:
-        print(f"{len(from_cache)} of {len(progs)} program(s) unchanged since a passing run: "
-              f"results reused from out/difftest-cache (--no-cache runs them)")
+    if use_cache:
+        reused = sum(len(v) for v in hits.values())
+        print(f"result cache: {reused} of {sum(len(v) for v in keys.values())} (program, target) "
+              f"result(s) reused from out/difftest-cache, {len(from_cache)} of {len(progs)} "
+              f"program(s) wholly (--no-cache runs them)")
     total = len(rows)
     print(f"{total - nfail}/{total} programs passed on all targets "
           f"({', '.join(targets)}) in {time.time() - t_start:.1f}s")
