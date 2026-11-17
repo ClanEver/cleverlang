@@ -8,6 +8,8 @@ merge-base with main (committed, staged, unstaged and untracked):
     interpreter and C targets always; the Lean model and the wasm / JS routes for a program
     whose own files changed, and for every program when a compiler file those targets
     depend on changed (`difftest_plan`).
+A prelude or standard-library file (`LIBRARY`) is not a compiler file: it adds no target and
+no section beyond the ones that name it.
 The mapping is conservative: a changed file that no rule claims runs everything.
 """
 import fnmatch
@@ -35,6 +37,11 @@ EVERYTHING = ("tests/run.sh", "tools/run_sections.py", "tools/tiers.py", "tools/
 # always run); any other compiler file adds every target.
 COMPILER = ("Clever/", "Main.lean", "runtime/")
 COMPILER_EXCLUDED = ("Clever/Tests/",)  # Lean unit tests: the sections that run them
+# Clever source libraries (the prelude and the standard library). A change runs every
+# program on the interpreter and C, every target for a program whose own files it is (lib/
+# programs, `program_files`), and the sections whose inputs name it; not every section or
+# target, as a compiler change does. The full tier, once per batch, runs the rest.
+LIBRARY = ("Clever/Prelude/", "lib/std/")
 BACKEND_TARGETS = (
     # the reference interpreter checked against the fast one (SPEC-v3 §6.11)
     ("Clever/Flow/Interp.lean", ("interp-spec",)),
@@ -62,7 +69,8 @@ def any_match(path, patterns):
 
 
 def is_compiler(path):
-    return any_match(path, COMPILER) and not any_match(path, COMPILER_EXCLUDED)
+    return (any_match(path, COMPILER) and not any_match(path, COMPILER_EXCLUDED)
+            and not any_match(path, LIBRARY))
 
 
 def git(*args):
@@ -103,7 +111,8 @@ def section_selected(inputs, changed, claimed_by_any, quick=False, heavy=False):
     for f in changed:
         if is_compiler(f) or any_match(f, inputs):
             return True
-        if any_match(f, INERT) or any_match(f, claimed_by_any) or any_match(f, DIFFTEST_INPUTS):
+        if (any_match(f, INERT) or any_match(f, claimed_by_any) or any_match(f, DIFFTEST_INPUTS)
+                or any_match(f, LIBRARY)):
             continue
         return True  # nobody claims it: when unsure, run everything
     return False
@@ -159,7 +168,7 @@ def difftest_plan(changed, quick=False):
         return set(ALL_TARGETS), lambda src: True
     every = set(LAND_TARGETS)
     for f in changed:
-        if any_match(f, INERT) or any_match(f, SECTION_ONLY):
+        if any_match(f, INERT) or any_match(f, SECTION_ONLY) or any_match(f, LIBRARY):
             continue
         if not is_compiler(f):
             every |= set(ALL_TARGETS)  # nobody claims it: when unsure, run everything
