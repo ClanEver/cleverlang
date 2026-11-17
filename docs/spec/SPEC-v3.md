@@ -7190,7 +7190,9 @@ linear fact engine over the helpers' `requires` (SPEC-v1 §6.4), not from proofs
 
 **Benchmarks** (2026-11-17, stream `std-vec-sort`; `bench/vec`, Apple M5 Max, 1 thread on both
 sides, the bench lock held). Rust: `cargo --release` with fat LTO, codegen-units=1,
-panic=abort, target-cpu=native; Clever: `clever c` + clang `-O3 -mcpu=native`. "Before" is
+panic=abort, target-cpu=native, the system allocator (`run.sh` has since gained a mimalloc
+build from `2c0dc89`; these numbers predate it, and predate `hrealloc` buffer growth,
+`e2423ff`); Clever: `clever c` + clang `-O3 -mcpu=native`. "Before" is
 `main` at `2187d47` (std and compiler) running the same benchmark program, except that the
 `sortByKey` rows call `sortBy` / `sort` there (main has no `sortByKey`):
 `BASE=<that build> bench/vec/run.sh 7`, the three programs' order rotating per cell. Each
@@ -7218,7 +7220,7 @@ the fewest cycles agree within 0.1 except where stated):
 | insRem (`insert` / `remove`, memmove) | 3.32 / 2.45 / 2.34 | 1.78 / 1.45 / 1.52 |
 | deque (`VecDeque`) | 4.59 / 4.46 / 3.85 | 3.39 / 3.26 / 2.62 (cycles 2.98) |
 | heap (`BinaryHeap<Reverse>`) | 1.18 / 1.17 / 1.21 | 1.23 / 1.18 / 1.31 (same code: noise) |
-| u64Push (`push`) | 1.27 / 1.07 / 0.81 | 1.20 / 1.09 / 0.70 (same code: noise) |
+| mixPush (`push` of mixed words; `u64Push` before the merge with `e2423ff`) | 1.27 / 1.07 / 0.81 | 1.20 / 1.09 / 0.70 (same code: noise) |
 | recPush (`push` of 24-byte records) | 2.46 / 2.05 / 1.15 | 2.91 / 2.06 / 1.13 (same code: noise) |
 | strPush (`format!`) | 0.60 / 0.61 / 0.57 | 0.60 / 0.62 / 0.55 |
 | recIter | 1.41 / 1.35 / 1.05 | 1.47 / 1.34 / 1.10 (same code: noise) |
@@ -7227,7 +7229,7 @@ Rows whose code did not change (retain, dedup, heap, the pushes, recIter) move b
 (recPush at 10^4) between the two builds: that is the noise floor of these runs. strSort at
 10^6 is a tie or a small win (median 0.82, cycles 0.83); an earlier single pass reported 0.46,
 which did not reproduce (a disturbed Rust run). Part of the strSort and strSortU gain over
-"before" is the 8-byte comparison of `U8` buffers (`074daa6`, §2.2), part the sort itself.
+"before" is the 8-byte comparison of `U8` buffers (`1a1bdab`, §2.2), part the sort itself.
 
 Where Clever is still behind, and why:
 
