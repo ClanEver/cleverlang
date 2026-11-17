@@ -1228,6 +1228,7 @@ law utf8_decode_canonical(b0: U8, b1: U8, b2: U8, b3: U8): utf8DecodeCanonical(b
 law utf8_valid_ref(b: Bytes): utf8ValidAsRef(b)
 law utf8_native_ref(b: Bytes, seed: U64): utf8NativeAsRef(b, seed)
 law f64_shortest_ref(bits: U64): f64FormatsAsRef(bits)
+law f64_fast_schubfach(bits: U64): f64FormatsAsSchubfach(bits)
 law f32_shortest_ref(bits: U32): f32FormatsAsRef(bits)
 law f64_parse_ref(m: U64, e: I16): parsesAsRef(m, e)
 law f64_parse_text_ref(s: String): parseTextAsRef(s)
@@ -1310,6 +1311,15 @@ fun utf8NativeText(b: &Bytes, seed: U64): Bytes {
 fun utf8NativeAsRef(b: &Bytes, seed: U64): Bool {
   val t = utf8NativeText(b, seed)
   strIsUtf8Vec(b) == strIsUtf8(b) && strIsUtf8Vec(t) == strIsUtf8(t) && utf8ValidAsRef(t)
+
+// the one-product digits of a double are Schubfach's: ftFormat and ftFormatGen give one text
+// (a second check of ftFormat64Fast, much faster than the big integers of f64FormatsAsRef)
+fun f64FormatsAsSchubfach(bits: U64): Bool {
+  var a = Bytes()
+  var b = Bytes()
+  ftFormat(a, bits, 64u64, 53u64, -1074i64)
+  ftFormatGen(b, bits, 64u64, 53u64, -1074i64)
+  a == b
 }
 
 // Schubfach's text (toStr) is the big-integer reference's (ftShortest)

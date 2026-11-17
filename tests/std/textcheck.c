@@ -1,6 +1,9 @@
-/* tests/std/textcheck.clv's exports, run natively: `textcheck quick` (tests/std/run.sh) or
- * `textcheck all` (adds every positive F32 and every 8-digit block). Prints each check with
- * the number of inputs that disagree with the reference; exits 1 if any does. */
+/* tests/std/textcheck.clv's exports, run natively: `textcheck quick [SCALE]` (tests/std/run.sh;
+ * SCALE times as many random inputs), `textcheck all` (adds every positive F32 and every
+ * 8-digit block) or `textcheck digits` (only the 8-digit blocks: every x below 10^8 through
+ * the integer formatter and through both lanes of the vector digits) or `textcheck fmt64 N`
+ * (only the one-product F64 digits against Schubfach's, N doubles). Prints each check
+ * with the number of inputs that disagree with the reference; exits 1 if any does. */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,6 +11,7 @@
 
 uint64_t fmt64Random(uint64_t seed, uint64_t n);
 uint64_t fmt64Edges(uint64_t n);
+uint64_t fmt64Fast(uint64_t seed, uint64_t n);
 uint64_t fmt32Range(uint64_t lo, uint64_t hi);
 uint64_t parseRandom(uint64_t seed, uint64_t n);
 uint64_t parseTies(uint64_t seed, uint64_t n);
@@ -32,10 +36,22 @@ static void report(const char *what, uint64_t n, uint64_t bad) {
 
 int main(int argc, char **argv) {
   int all = argc > 1 && !strcmp(argv[1], "all");
+  if (argc > 2 && !strcmp(argv[1], "fmt64")) {
+    /* only the one-product digits against Schubfach's: `textcheck fmt64 N` */
+    uint64_t k = strtoull(argv[2], 0, 10);
+    report("fmt64 product vs Schubfach", k, fmt64Fast(15, k));
+    return fails;
+  }
+  if (argc > 1 && !strcmp(argv[1], "digits")) {
+    report("decimal every x < 10^8", 100000000, decRange(0, 100000000));
+    report("16 digits, every a < 10^8", 100000000, digits16Range(0, 100000000));
+    return fails;
+  }
   uint64_t scale = argc > 2 ? strtoull(argv[2], 0, 10) : 1;
   uint64_t n = 200000 * scale;
   report("fmt64 random", n, fmt64Random(1, n));
   report("fmt64 edges (x 2 x 16)", 2 * 16 * (2047 + 308), fmt64Edges(16));
+  report("fmt64 product vs Schubfach", 10 * n, fmt64Fast(14, 10 * n));
   report("fmt32 subnormals + low", 1 << 24, fmt32Range(0, 1 << 24));
   report("parse random", n, parseRandom(2, n));
   report("parse ties", n, parseTies(3, n));
