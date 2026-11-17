@@ -711,6 +711,16 @@ law tri_distinct_pow2(i: U16, j: U16, k: U8): k > 16u8 || i.toU32() >= 1u32 << k
   triModK(i.toU32(), k.toU32()) != triModK(j.toU32(), k.toU32())
   proof by bv(timeout = 300)
 
+// up to 2^18 groups (k <= 18; the tables of the 10^6-key benchmarks have 2^18), the products
+// in 64 bits so that i(i+1) does not wrap; about 4 minutes of SAT (k <= 20 gave no answer
+// in 12 minutes)
+fun triModK64(i: U64, k: U64): U64 = ((i *% (i +% 1u64)) >> 1) & ((1u64 << k) -% 1u64)
+
+law tri_distinct_pow2_18(i: U32, j: U32, k: U8): k > 18u8 || i.toU64() >= 1u64 << k.toU64() ||
+  j.toU64() >= 1u64 << k.toU64() || i == j ||
+  triModK64(i.toU64(), k.toU64()) != triModK64(j.toU64(), k.toU64())
+  proof by bv(timeout = 1800)
+
 // `ctrlByte`, the read of the probe and insertion paths, is byte `j` of the word
 law ctrl_byte_read(w: U64, j: U8): j > 7u8 || ctrlByte(w, j.toU64()) == byteOf(w, j.toU64())
   proof by bv
