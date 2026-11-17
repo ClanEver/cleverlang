@@ -204,7 +204,7 @@ def identsOf (toks : Array Syntax.Token) : List String :=
 /-- The text of `Clever/Prelude/text.clv`: the string formatters and UTF-8 checks (SPEC-v3
 §2.2, §2.7). It is part of the same prelude; a program that has a string template or names
 `String` uses the functions its desugaring calls. (`include_str` is not a tracked input: edit
-this comment with the file, rev 7.) -/
+this comment with the file, rev 8.) -/
 def textPrelude : String := include_str "Prelude/text.clv"
 
 /-- The prelude functions a program uses without naming them: the template formatters

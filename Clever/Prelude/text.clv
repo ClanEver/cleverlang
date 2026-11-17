@@ -231,8 +231,10 @@ fun strUtf8Run(b: &Bytes, from: U64, to: U64, st0: U64): U64
 // Is `b` UTF-8? The two halves at once, so the machine's two chains of dependent steps
 // overlap: the second half starts at the first byte from the middle on that is not a
 // continuation byte (four in a row cannot be UTF-8), and two UTF-8 texts one after the
-// other are UTF-8, so `b` is UTF-8 exactly when both halves are. 16 bytes of each at a time
-// (skipped when both are ASCII between characters), then the rest of each by strUtf8Run.
+// other are UTF-8, so `b` is UTF-8 exactly when both halves are. First an ASCII prefix 64
+// bytes at a time (when it passes the middle, the rest is one run from it); then 16 bytes of
+// each half at a time (skipped when both are ASCII between characters), then the rest of
+// each by strUtf8Run.
 fun strIsUtf8(b: &Bytes): Bool {
   val n = b.len
   var mid = n / 2u64
@@ -242,7 +244,15 @@ fun strIsUtf8(b: &Bytes): Bool {
     k = k + 1u64
   }
   if (k == 4u64) { return false }
+  // an ASCII prefix 64 bytes at a time (eight words or-ed, one test): ASCII text needs
+  // nothing more, and every byte before `i` is then a whole character
   var i = 0u64
+  while (n - i >= 64u64 && (b.loadLe64(i) | b.loadLe64(i + 8u64) | b.loadLe64(i + 16u64) |
+      b.loadLe64(i + 24u64) | b.loadLe64(i + 32u64) | b.loadLe64(i + 40u64) | b.loadLe64(i + 48u64) |
+      b.loadLe64(i + 56u64)) & 0x8080808080808080u64 == 0u64) decreases (n - i) {
+    i = i + 64u64
+  }
+  if (i > mid) { return strUtf8Run(b, i, n, 0u64) == 0u64 }
   var j = mid
   var sa = 0u64
   var sb = 0u64

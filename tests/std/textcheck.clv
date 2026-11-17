@@ -122,7 +122,7 @@ export fun parseTies(seed: U64, n: U64): U64 {
   bad
 }
 
-// the UTF-8 validator against utf8DecodeAt on n texts of up to 300 bytes: random scalar
+// the UTF-8 validator against utf8DecodeAt on n texts of up to 560 bytes: random scalar
 // values (every length of sequence) and ASCII runs, then sometimes one byte changed, cut
 // off or a surrogate / overlong / too-large sequence put in
 export fun utf8Random(seed: U64, n: U64): U64 {
@@ -131,6 +131,12 @@ export fun utf8Random(seed: U64, n: U64): U64 {
     var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
     val len = r % 300u64
     var b = Bytes()
+    // every other text: an ASCII prefix of 0 to 259 bytes first (the validator's 64-byte
+    // ASCII loop, then its two halves or its single run)
+    if (i % 2u64 == 1u64) {
+      r = mix(r)
+      for (j in 0u64 until r % 260u64) { b.push(((r >> (j % 16u64)) % 95u64 + 32u64).truncU8()) }
+    }
     var k = 0u64
     while (b.len < len && k < 400u64) decreases (400u64 - k) {
       k = k + 1u64
