@@ -1404,12 +1404,351 @@ def _parse_bytes_cases():
             (b' "' + b"\xf0\x9f\x98\x80" * 3 + b'" ', '"' + "\U0001F600" * 3 + '"')]
 
 
+def _jref_error(b):
+    """The parser's verdict on the bytes `b`, from SPEC-v3 §17.5's rules by a recursive descent
+    of its own: "ok", or the first error as `JsonError(at, JsonErrorKind.K)`."""
+    n = len(b)
+
+    class Refused(Exception):
+        pass
+
+    def err(at, k):
+        raise Refused(f"JsonError({at}, JsonErrorKind.{k})")
+
+    def ws(i):
+        while i < n and b[i] in b" \t\n\r":
+            i += 1
+        return i
+
+    def digit(i):
+        return i < n and 48 <= b[i] <= 57
+
+    def hex4(i):
+        if i + 4 > n or any(chr(c) not in "0123456789abcdefABCDEF" for c in b[i:i + 4]):
+            return None
+        return int(b[i:i + 4], 16)
+
+    def string(i):
+        j = i + 1
+        while True:
+            if j >= n:
+                err(n, "Eof")
+            c = b[j]
+            if c == 0x22:
+                break
+            if c < 0x20:
+                err(j, "BadString")
+            if c != 0x5C:
+                j += 1
+                continue
+            if j + 1 >= n:
+                err(j, "Eof")
+            e = b[j + 1]
+            if e in b'"\\/bfnrt':
+                j += 2
+            elif e == 0x75:
+                u = hex4(j + 2)
+                if u is None:
+                    err(j, "BadEscape")
+                j += 6
+                if 0xD800 <= u <= 0xDBFF:
+                    if j + 6 > n or b[j] != 0x5C or b[j + 1] != 0x75:
+                        err(j - 6, "BadEscape")
+                    lo = hex4(j + 2)
+                    if lo is None or not 0xDC00 <= lo <= 0xDFFF:
+                        err(j, "BadEscape")
+                    j += 6
+                elif 0xDC00 <= u <= 0xDFFF:
+                    err(j - 6, "BadEscape")
+            else:
+                err(j, "BadEscape")
+        # the bytes between the escapes are UTF-8 exactly when the whole content is (an
+        # escape is ASCII text and stands for whole characters)
+        try:
+            b[i + 1:j].decode("utf-8")
+        except UnicodeDecodeError:
+            err(i, "BadString")
+        return j + 1
+
+    def number(i):
+        j = i + 1 if b[i] == 0x2D else i
+        if j >= n:
+            err(j, "Eof")
+        if b[j] == 0x30:
+            j += 1
+        elif digit(j):
+            while digit(j):
+                j += 1
+        else:
+            err(j, "BadNumber")
+        if j < n and b[j] == 0x2E:
+            j += 1
+            if not digit(j):
+                err(j, "BadNumber")
+            while digit(j):
+                j += 1
+        if j < n and b[j] in b"eE":
+            j += 1
+            if j < n and b[j] in b"+-":
+                j += 1
+            if not digit(j):
+                err(j, "BadNumber")
+            while digit(j):
+                j += 1
+        return j
+
+    def value(i, depth):
+        i = ws(i)
+        if i >= n:
+            err(i, "Eof")
+        c = b[i]
+        if c in b"[{":
+            if depth >= 128:
+                err(i, "TooDeep")
+            close = 0x5D if c == 0x5B else 0x7D
+            j = ws(i + 1)
+            if j < n and b[j] == close:
+                return j + 1
+            while True:
+                if c == 0x7B:
+                    j = ws(j)
+                    if j >= n:
+                        err(j, "Eof")
+                    if b[j] != 0x22:
+                        err(j, "Unexpected")
+                    j = ws(string(j))
+                    if j >= n:
+                        err(j, "Eof")
+                    if b[j] != 0x3A:
+                        err(j, "Unexpected")
+                    j += 1
+                j = ws(value(j, depth + 1))
+                if j >= n:
+                    err(j, "Eof")
+                if b[j] == close:
+                    return j + 1
+                if b[j] != 0x2C:
+                    err(j, "Unexpected")
+                j += 1
+        for word in (b"null", b"true", b"false"):
+            if c == word[0]:
+                if b[i:i + len(word)] != word:
+                    err(i, "Unexpected")
+                return i + len(word)
+        if c == 0x22:
+            return string(i)
+        if c == 0x2D or 48 <= c <= 57:
+            return number(i)
+        err(i, "Unexpected")
+
+    import sys
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(limit, 5000))
+    try:
+        e = ws(value(0, 0))
+        if e != n:
+            err(e, "Trailing")
+        return "ok"
+    except Refused as r:
+        return str(r)
+    finally:
+        sys.setrecursionlimit(limit)
+
+
+def _jparse_model(b):
+    """`parseJsonBytes` then `writeTo`: the error, or the compact text."""
+    v = _jref_error(b)
+    return v if v != "ok" else _jdump(_jload(b.decode("utf-8")))
+
+
+def _jweight(v):
+    if isinstance(v, JObj):
+        return 1 + sum(1 + _jweight(x) for _, x in v.pairs)
+    if isinstance(v, list):
+        return 1 + sum(_jweight(x) for x in v)
+    return 1
+
+
+def _jshape(v):
+    """tests/cases/std_json's `shape`: the value as the node walk sees it."""
+    if v is None:
+        return "z"
+    if v is True:
+        return "t"
+    if v is False:
+        return "f"
+    if isinstance(v, (JNum, int, Fraction, float)):
+        return "n"
+    if isinstance(v, str):
+        return "<" + v + ">"
+    if isinstance(v, JObj):
+        return ("{%d:%d:" % (len(v.pairs), _jweight(v)) +
+                ",".join(k + "=" + _jshape(x) for k, x in v.pairs) + "}")
+    return "[%d:%d:" % (len(v), _jweight(v)) + ",".join(_jshape(x) for x in v) + "]"
+
+
+def j_shape(s):
+    try:
+        return StrV(_jshape(_jload(json.loads(s))))
+    except ValueError:
+        return StrV("error")
+
+
+def _jkind(v):
+    if v is None:
+        return "null"
+    if v is True or v is False:
+        return "bool"
+    if isinstance(v, str):
+        return "str"
+    if isinstance(v, JObj):
+        return "obj"
+    if isinstance(v, list):
+        return "arr"
+    return "num"
+
+
+def j_probe(s, key, i):
+    try:
+        v = _jload(json.loads(s))
+    except ValueError:
+        return StrV("error")
+    key = json.loads(key)
+    if not isinstance(v, JObj):
+        return StrV("no key")
+    hit = [x for k, x in v.pairs if k == key]
+    if not hit:
+        return StrV("no key")
+    c = hit[0]
+    if isinstance(c, JObj):
+        items, keys = [x for _, x in c.pairs], [k for k, _ in c.pairs]
+    elif isinstance(c, list):
+        items, keys = c, None
+    else:
+        items, keys = [], None
+    if i >= len(items):
+        return StrV("no element")
+    e = items[i]
+    b = "true" if e is True else "false" if e is False else "-"
+    k = keys[i] if keys is not None else "-"
+    size = len(e.pairs) if isinstance(e, JObj) else len(e) if isinstance(e, list) else 0
+    return StrV(f"{_jkind(e)} {'true' if e is None else 'false'} {b} {k} {k} {size} {_jweight(e)} {_jdump(e)}")
+
+
+def j_grow(s, t, k):
+    try:
+        a, b = _jload(json.loads(s)), _jload(json.loads(t))
+    except ValueError:
+        return StrV("error")
+    k = json.loads(k)
+    arr = [a, k]
+    if isinstance(b, JObj):
+        hit = [x for kk, x in b.pairs if kk == k]
+        if hit:
+            arr.append(hit[0])
+    if isinstance(a, JObj) and a.pairs:
+        arr.append(a.pairs[0][1])
+    elif isinstance(a, list) and a:
+        arr.append(a[0])
+    o = JObj([(k, arr), ("b", b), ("n", Fraction(3, 2))])
+    return StrV(f"{_jdump(o)} 3 {_jweight(o)}")
+
+
+# a backslash, and the start of a `\u` escape (spelled so that this source has no escapes of its own)
+_B = chr(92)
+_U = chr(92) + "u"
+
+
+def _json_arena_texts():
+    """Texts for the node-buffer parser and printer: empty containers, nesting to the limit,
+    strings whose plain runs end at and around the scanners' block ends (16 bytes, then 64 at
+    a time; 32 at a time after the first escape or byte that is not ASCII), whitespace runs
+    around the 16-byte blocks of the whitespace skip, and strings that print with escapes
+    their text did not have."""
+    e_acute = chr(0xE9)
+    ts = ["[ ]", "{ }", "[[]]", "[{}]", '{"a":[]}', '{"a":{}}', "[[],[]]", "[ [ ] , { } ]", "[[[[]]]]",
+          '{"":{"":{"":[]}}}', ' [ { } , [ ] , { "a" : [ ] } ] ',
+          "[" * 128 + "]" * 128, '[{"a":' * 64 + "1" + "}]" * 64, '{"a":[' * 64 + '"x"' + "]}" * 64,
+          "[" + ",".join('"' + x + '"' for x in (
+              _U + "0022", _U + "005c", _U + "000a", _U + "001f", _U + "0020", _U + "007f", _B + "/",
+              _U + "0041" + _U + "00e9", "a" + _U + "0000b", _U + "d83d" + _U + "de00")) + "]",
+          '{"' + _U + '0022k":1,"k' + _B + 'n":2,"' + _B + '/":3,"' + _U + '00e9":4,"' + e_acute + '":5}']
+    tails = ["", _B + '"', _B + "n", e_acute, _U + "00e9", _U + "d83d" + _U + "de00", _B + "/", _B + _B]
+    for n in (0, 1, 7, 8, 9, 14, 15, 16, 17, 31, 32, 33, 63, 64, 65, 78, 79, 80, 81, 82, 143, 144, 145):
+        ts.append("[" + ",".join('"' + "a" * n + x + 'zz"' for x in tails) + "]")
+        ts.append("[" + ",".join('"' + _B + "t" + "b" * n + x + '"' for x in tails) + "]")
+        ts.append("{" + ",".join('"' + "k" * n + x + '":' + str(i) for i, x in enumerate(tails)) + "}")
+    for w in (0, 1, 2, 7, 8, 9, 15, 16, 17, 18, 31, 32, 33, 34, 47, 48, 49, 64, 65, 100):
+        ts.append("[" + " " * w + "1," + chr(10) * w + '"s"' + chr(9) * w + "," + (chr(13) + chr(10)) * w +
+                  "{" + " " * w + '"k"' + " " * w + ":" + " " * w + "null" + " " * w + "}" + " " * w + "]" +
+                  " " * w)
+    return ts
+
+
+def _json_arena_errors():
+    """Texts the parser refuses, for `errorOf` (the reference above gives each one's error)."""
+    e_acute = chr(0xE9)
+    ts = ["[" * 129 + "]" * 129, '[{"a":' * 64 + "[1]" + "}]" * 64, "{" * 3, "[" + " " * 20, '{"a":1,}',
+          '{"a":1,,}', "{,}", "[,]", '{"a":}', '{"a" :', '{"a":1 "b":2}', "[1}", '{"a":1]', "tru", "truex",
+          "falsy", "nulll", "-x", "1.e3", "1e", "1e+", "0x10", "1.2.3", "--1", "+1", '"abc', '"' + _B,
+          '"' + _U + '12"', '"' + _U + '12G4"', '"' + _U + "d800" + _U + '0041"',
+          '"' + _U + "d800" + _U + 'd800"', '"' + _U + 'dc00"', '"' + _U + 'd83d"', '"' + _U + "d83d" + _U + '"',
+          '"' + _U + 'd83dx"', '"' + _U + "d83d" + _U + 'de0"', "[1,2,3", '{"a":[1,{"b":', "]", "}", ":", ",",
+          '{"a":1}}', "[1]]", "1 2", "null null", '"a" "b"', "[true false]", '{"a":true "b":1}', "{1:2}",
+          "[1,2,]", '["a",]', '{"a":"b",}', chr(0), "[" + chr(1) + "]", "1" + chr(0), "tRue", "NaN", "Infinity",
+          "-Infinity", "'a'", "[1,/**/2]", chr(0xFEFF) + "[1]", e_acute, "[" + e_acute + "]"]
+    for n in (0, 7, 14, 15, 16, 17, 62, 63, 64, 65, 78, 79, 80, 81, 143, 144, 145):
+        ts.append('"' + "a" * n)
+        ts.append('"' + "a" * n + _B)
+        ts.append('["' + "a" * n + chr(1) + '"]')
+        ts.append('"' + "a" * n + _B + "q" + '"')
+        ts.append('"' + _B + "n" + "b" * n + chr(0x1F) + '"')
+        ts.append('{"' + "k" * n + '" 1}')
+    return ts
+
+
+def _json_arena_bytes():
+    """Byte strings for `parseBytes`: three texts cut at every length and with single bytes
+    replaced, and strings that are not UTF-8 at and around the block ends."""
+    import random
+    rnd = random.Random(29)
+    b, u = _B.encode(), _U.encode()
+    acute, grin, hira, surr = bytes([0xC3, 0xA9]), bytes([0xF0, 0x9F, 0x98, 0x80]), bytes([0xE3, 0x81, 0x82]), \
+        bytes([0xED, 0xA0, 0x80])
+    bases = [b'{"a":[1,2.5e-3,true,null,"x' + u + b'00e9y"],"b":{"c":"' + acute + b'","d":[]}}',
+             b' [ -0.5 , "' + u + b"d83d" + u + b"de00" + b + b'n" , { } , [ ] , false ] ',
+             b'{"k":"' + b"a" * 20 + b + b'"' + b"b" * 20 + b'","n":-12.75E+2}']
+    out = []
+    for base in bases:
+        for k in range(len(base)):
+            out.append(base[:k])
+        for k in range(len(base)):
+            for c in rnd.sample([0x22, 0x5C, 0x2C, 0x00, 0x80, 0x7D, 0x5B, 0x30, 0x20, 0x3A, 0x65, 0xC3], 1):
+                out.append(base[:k] + bytes([c]) + base[k + 1:])
+    for n in (0, 7, 14, 15, 16, 17, 31, 32, 33, 63, 64, 65, 79, 80, 81):
+        out.append(b'["' + b"a" * n + bytes([0xFF]) + b'"]')
+        out.append(b'["' + b"a" * n + bytes([0xC3]) + b'"]')
+        out.append(b'["' + b"a" * n + acute + b'"]')
+        out.append(b'["' + b + b"n" + b"a" * n + hira[:2] + b'"]')
+        out.append(b'["' + hira * 3 + b"a" * n + b + b"n" + surr + b'"]')
+        out.append(b'{"' + acute + b"k" * n + b'":"' + grin + b"v" * n + b + b't"}')
+    seen, uniq = set(), []
+    for x in out:
+        if x not in seen:
+            seen.add(x)
+            uniq.append(x)
+    return uniq
+
+
 def _num_parse_bits(t):
     import struct
     return struct.unpack("<Q", struct.pack("<d", float(json.loads(t))))[0]
 
 
 def register_json(m):
+    # the hand-written parseBytes results are what the reference parser and printer give
+    for t, want in _parse_bytes_cases():
+        assert _jparse_model(t) == want, (t, want, _jparse_model(t))
     texts = [' {"a": [1, 2.5e3, true, null, "x\\u00e9\\ud83d\\ude00"], "b":{}} ', "[]", "{}", "0", "-0", "1e400",
              '"\\/\\b\\f\\n\\r\\t"', '{"a":1,"a":2}', "[1,[2,[3,[4]]]]", "123456789012345678901234567890",
              "[1,2", "01", '{"a":1}x', "[1,]", '{"a"}', "nul", '"\\x"', "", " ", "1.", "-", ".5", "[1 2]",
@@ -1431,9 +1770,26 @@ def register_json(m):
             ("{}", "ok"), ('"abcdefghijk\tl"', "JsonError(12, JsonErrorKind.BadString)"),
             ('"abcdefgh\x01"', "JsonError(9, JsonErrorKind.BadString)"),
             ('"abcdefghijklmnopqrstu', "JsonError(22, JsonErrorKind.Eof)")]
+    # every hand-written error above is also what the reference parser says
+    for t, e in errs:
+        assert _jref_error(t.encode("utf-8")) == e, (t, e, _jref_error(t.encode("utf-8")))
+    errs = errs + [(t, _jref_error(t.encode("utf-8"))) for t in _json_arena_errors()]
+    assert all(_jref_error(t.encode("utf-8")) != "ok" for t in _json_arena_errors()), "an accepted text among the errors"
+    texts = texts + _json_arena_texts()
+    probes = ['{"k":[10,"s",[1],{"a":null},true,false,null],"o":{"x":1,"y":[2,3],"z":{"w":"v"}},"e":[],"n":5}',
+              '{"k":{"a":[],"b":{},"' + chr(0xE9) + '":"' + _U + '00e9","' + _B + 'n":[[1],[2,[3]]]},"k":0}']
     m.CASE["std_json"] = [
         ("compact", lambda s: j_compact(s), [[js(t)] for t in texts]),
         ("errorOf", lambda s: StrV(dict(errs)[json.loads(s)]), [[js(t)] for t, _ in errs]),
+        ("shape", lambda s: j_shape(s), [[js(t)] for t in texts if len(t) < 400] + [[js("[1,")]]),
+        ("probe", lambda s, k, i: j_probe(s, k, i),
+         [[js(probes[0]), js(k), i] for k in ("k", "o", "e", "n", "zz") for i in range(0, 8)] +
+         [[js(probes[1]), js("k"), i] for i in range(0, 5)] + [[js("[1]"), js("k"), 0], [js("{"), js("k"), 0]]),
+        ("grow", lambda s, t, k: j_grow(s, t, k),
+         [[js('[1,"a' + _B + 'nb",{"x":[]}]'), js('{"k":{"q":["' + chr(0xE9) + '",null]},"z":2}'), js("k")],
+          [js('{"first":[true,"' + _U + '00e9"],"b":2}'), js('{"a":1}'), js("zz")],
+          [js("7"), js('{"' + chr(0xE9) + _B + '"":"long ' + "x" * 70 + '"}'), js(chr(0xE9) + '"')],
+          [js("[]"), js("[]"), js("")], [js("[1"), js("[]"), js("k")]]),
         ("query", lambda s, k, i: j_query(s, k, i),
          [[js('{"k":[10,"s",[1]]}'), js("k"), 1], [js('{"k":[10,"s",[1]]}'), js("k"), 0],
           [js('{"k":{"a":2.5,"b":"t"}}'), js("k"), 1], [js('{"k":[1]}'), js("k"), 5],
@@ -1451,8 +1807,8 @@ def register_json(m):
          [[10 ** k - 1, -(10 ** min(k, 18)), js("ab" * k + '"\\\n\x01' + "c" * (19 - k))] for k in range(1, 20)] +
          [[10 ** k, 10 ** min(k, 18) + 7, js("x" * (3 * k))] for k in range(0, 20)] +
          [[M64, -(1 << 63), js("")], [0, (1 << 63) - 1, js("é\t" * 9)]]),
-        ("parseBytes", lambda b: StrV(dict(_parse_bytes_cases())[bytes(b)]),
-         [[list(t)] for t, _ in _parse_bytes_cases()]),
+        ("parseBytes", lambda b: StrV(_jparse_model(bytes(b))),
+         [[list(t)] for t, _ in _parse_bytes_cases()] + [[list(t)] for t in _json_arena_bytes()]),
         ("numText", lambda b: StrV(fmt(64, b)), [[b] for b in _num_bits()]),
         ("numBits", lambda t: _num_parse_bits(t), [[js(t)] for t in _num_texts()]),
         ("numAgrees", lambda seed, n: True, [[1, 300], [2, 300]]),

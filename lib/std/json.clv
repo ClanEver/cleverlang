@@ -1,28 +1,29 @@
 package std
 
-// Dynamic JSON (RFC 8259, SPEC-v3 §17.5): a value enum, a parser that accepts any JSON text
+// Dynamic JSON (RFC 8259, SPEC-v3 §17.5): a value, a parser that accepts any JSON text
 // (whitespace, any key order, duplicate keys kept in order, `\u` escapes with surrogate
 // pairs, nesting up to 128 levels) and a compact printer. Numbers are F64: parsed correctly
 // rounded (Eisel-Lemire for up to 19 significant digits, `parseF64` beyond), printed as the
 // shortest text that reads back (Schubfach; the layout of F64.toStr, which it agrees with;
-// NaN and infinities print as `null`). Neither the parser nor the printer recurses per
-// element: the parser not at all (an explicit stack of open arrays and objects), the printer
-// only per nesting level. Typed JSON is `@derive(Codec<Json>)` (the json prelude, §17.5).
+// NaN and infinities print as `null`). Typed JSON is `@derive(Codec<Json>)` (the json
+// prelude, §17.5).
+//
+// A document is two buffers, whatever its size: `nodes`, two words per value in document
+// order (a member's key is a node of its own before its value), and `text`, the bytes of
+// its strings. A node's first word is its kind in bits 0..2 and, from bit 4, a string's
+// length or a container's number of elements or members; the second word is a number's
+// bits, a string's offset in `text`, or a container's span (the number of nodes of its
+// subtree, itself included), so the node after a value is `span` further and a subtree is
+// one contiguous run with no absolute index in it. Bit 3 of a string's or key's first word
+// says that it prints as it is (no `"`, `\` or control character in it). A `JsonValue` is
+// one node of a document: both buffers shared, and the node's index. Neither the parser nor
+// the printer recurses (each keeps a stack of the open arrays and objects).
 
-enum JsonValue {
-  Null,
-  Bool(val v: Bool),
-  Num(val v: F64),
-  Str(val v: String),
-  Arr(val items: JsonItems),
-  Obj(val members: JsonMembers)
-}
+@derive(Eq, Show)
+enum JsonKind { Null, Bool, Num, Str, Arr, Obj }
 
-// the elements of an array, first to last
-enum JsonItems { End, Item(val head: JsonValue, val tail: JsonItems) }
-
-// the members of an object in order (a key may repeat)
-enum JsonMembers { End, Member(val key: String, val value: JsonValue, val tail: JsonMembers) }
+// One value of a document: the node `at` of `nodes`.
+data JsonValue(private val nodes: Buf<U64>, private val text: Bytes, private val at: U64)
 
 @derive(Eq, Show)
 enum JsonErrorKind { Eof, Unexpected, BadNumber, BadString, BadEscape, TooDeep, Trailing }
@@ -31,28 +32,67 @@ enum JsonErrorKind { Eof, Unexpected, BadNumber, BadString, BadEscape, TooDeep, 
 @derive(Eq, Show)
 data JsonError(val at: U64, val kind: JsonErrorKind)
 
-// a parsed value and the offset after it
-private data JsonAt(val value: JsonValue, val next: U64)
+// node kinds (bits 0..2 of a node's first word)
+private const JN_NULL: U64 = 0u64
+private const JN_FALSE: U64 = 1u64
+private const JN_TRUE: U64 = 2u64
+private const JN_NUM: U64 = 3u64
+private const JN_STR: U64 = 4u64
+private const JN_ARR: U64 = 5u64
+private const JN_OBJ: U64 = 6u64
+// a member's key: a string node, never a value
+private const JN_KEY: U64 = 7u64
+// a string that prints as it is
+private const JN_PLAIN: U64 = 8u64
+
+// the parser's error codes (0: none), in the order of JsonErrorKind
+private const JE_EOF: U64 = 1u64
+private const JE_UNEXPECTED: U64 = 2u64
+private const JE_BAD_NUMBER: U64 = 3u64
+private const JE_BAD_STRING: U64 = 4u64
+private const JE_BAD_ESCAPE: U64 = 5u64
+private const JE_TOO_DEEP: U64 = 6u64
+
+private fun jsonErrorKind(code: U64): JsonErrorKind {
+  if (code == JE_EOF) { return JsonErrorKind.Eof }
+  if (code == JE_UNEXPECTED) { return JsonErrorKind.Unexpected }
+  if (code == JE_BAD_NUMBER) { return JsonErrorKind.BadNumber }
+  if (code == JE_BAD_STRING) { return JsonErrorKind.BadString }
+  if (code == JE_BAD_ESCAPE) { return JsonErrorKind.BadEscape }
+  if (code == JE_TOO_DEEP) { return JsonErrorKind.TooDeep }
+  JsonErrorKind.Trailing
+}
 
 // ---- parsing ---------------------------------------------------------------------------------
+//
+// The parser works on its own copy of the text followed by 64 zero bytes (JSON_PAD), which
+// becomes the document's `text`: a zero byte is no whitespace, digit, quote or letter, so a
+// scan that starts inside the text stops at its end without a length test, and a 64-byte
+// load at any offset up to the length is in range.
 
-private fun jsonWs(b: &Bytes, i: U64): U64 {
+private const JSON_PAD: U64 = 64u64
+
+private inline fun jsonIsWs(c: U8): Bool = c == 32u8 || c == 10u8 || c == 13u8 || c == 9u8
+
+// the offset of the first byte from `i` on that is not whitespace, 16 bytes at a time
+// (`i` at most the text's length)
+private fun jsonWsRun(t: &Bytes, i: U64): U64 {
   var j = i
-  while (j < b.len && (b[j] == 32u8 || b[j] == 9u8 || b[j] == 10u8 || b[j] == 13u8)) decreases (b.len - j) {
-    j = j + 1u64
+  for (k in 0u64 until t.len / 16u64) {
+    val v = Vec<U8, 16>.loadLe(t, j)
+    val ws = v.eq(Vec<U8, 16>.splat(32u8)) | v.eq(Vec<U8, 16>.splat(10u8)) |
+        v.eq(Vec<U8, 16>.splat(13u8)) | v.eq(Vec<U8, 16>.splat(9u8))
+    val m = maskBits(ws) ^ 0xFFFFu64
+    if (m != 0u64) { return j + ctz(m).toU64() }
+    j = j + 16u64
   }
   j
 }
 
-private fun jsonErr(at: U64, k: JsonErrorKind): Result<JsonAt, JsonError> = Err(JsonError(at, k))
-
-// the literal `w` at `i`
-private fun jsonWord(b: &Bytes, i: U64, w: &Bytes): Bool {
-  if (i + w.len > b.len) { return false }
-  for (j in 0u64 until w.len) {
-    if (b[i + j] != w[j]) { return false }
-  }
-  true
+// the same, the byte at `i` tested first (in compact text it is the next token)
+private inline fun jsonWs(t: &Bytes, i: U64): U64 {
+  if (!jsonIsWs(t[i])) { return i }
+  jsonWsRun(t, i + 1u64)
 }
 
 private fun isDigit(c: U8): Bool = c >= 48u8 && c <= 57u8
@@ -445,31 +485,6 @@ private fun jsonEiselLemire(w: U64, qb: U64, neg: Bool): (U64, Bool) {
   (sign | (e << 52) | (m & 0xF_FFFF_FFFF_FFFFu64), true)
 }
 
-// The number at `i`: -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?, read once. Its digits are
-// gathered as they are checked; with at most 19 significant digits (and at most 100,000
-// fraction digits) the double comes from `jsonEiselLemire`, otherwise (and beyond the
-// doubles) from `parseF64` on the text, correctly rounded either way.
-// whether the 8 bytes of x (little-endian) are all ASCII digits: each byte's high nibble is 3
-// and adding 6 to it does not carry into the high nibble (simdjson's is_made_of_eight_digits)
-private fun jsonEightDigits(x: U64): Bool {
-  val high = x & 0xF0F0_F0F0_F0F0_F0F0u64
-  val carried = ((x +% 0x0606_0606_0606_0606u64) & 0xF0F0_F0F0_F0F0_F0F0u64) >> 4
-  (high | carried) == 0x3333_3333_3333_3333u64
-}
-
-// the bytewise statement of `jsonEightDigits`, proven equal to it (`json_eight_digits_spec`)
-fun jsonEightDigitsSpec(x: U64): Bool {
-  var ok = true
-  for (j in 0u64 until 8u64) {
-    val c = (x >> (j << 3)) & 0xFFu64
-    if (c < 48u64 || c > 57u64) { ok = false }
-  }
-  ok
-}
-
-law json_eight_digits_spec(x: U64): jsonEightDigits(x) == jsonEightDigitsSpec(x)
-  proof by bv
-
 // the value of 8 ASCII digits, the first in the lowest byte: pairs, then quads, then the
 // whole (simdjson's parse_eight_digits_unrolled; no product overflows a lane)
 private fun jsonEightValue(x: U64): U64 {
@@ -478,77 +493,150 @@ private fun jsonEightValue(x: U64): U64 {
   (c *% 42949672960001u64) >> 32
 }
 
-private fun jsonNumber(b: &Bytes, i: U64): Result<JsonAt, JsonError> {
+// The top bit of each byte of `x` (little-endian) that is seen as no digit: b - 0x30 borrows
+// or b + 0x46 carries into the top bit. A borrow or carry only crosses into higher bytes
+// from a byte that is not a digit, so the flags are exact up to and including the first
+// byte that is not a digit (`json_not_digits_exact`); above it they may be wrong.
+private inline fun jsonNotDigits(x: U64): U64 =
+  ((x +% 0x4646_4646_4646_4646u64) | (x -% 0x3030_3030_3030_3030u64)) & 0x8080_8080_8080_8080u64
+
+// How many of the 8 bytes of `x` are digits before the first that is not (8: all): the
+// lowest flag's byte.
+private inline fun jsonLeadingDigits(x: U64): U64 {
+  val notDigit = jsonNotDigits(x)
+  if (notDigit == 0u64) { 8u64 } else { ctz(notDigit).toU64() >> 3 }
+}
+
+// `jsonNotDigits` byte by byte: while every byte before it is a digit, a byte is flagged
+// exactly when it is not one
+fun jsonNotDigitsExact(x: U64): Bool {
+  val flags = jsonNotDigits(x)
+  var ok = true
+  var below = true
+  for (j in 0u64 until 8u64) {
+    val c = (x >> (j << 3)) & 0xFFu64
+    val digit = c >= 48u64 && c <= 57u64
+    val flagged = ((flags >> ((j << 3) + 7u64)) & 1u64) == 1u64
+    if (below && flagged == digit) { ok = false }
+    if (!digit) { below = false }
+  }
+  ok
+}
+
+law json_not_digits_exact(x: U64): jsonNotDigitsExact(x)
+  proof by bv
+
+// the bytewise statement of `jsonLeadingDigits`
+fun jsonLeadingDigitsSpec(x: U64): U64 {
+  var n = 0u64
+  var run = true
+  for (j in 0u64 until 8u64) {
+    val c = (x >> (j << 3)) & 0xFFu64
+    if (c < 48u64 || c > 57u64) { run = false }
+    if (run) { n = n + 1u64 }
+  }
+  n
+}
+
+law json_leading_digits_spec(x: U64): jsonLeadingDigits(x) == jsonLeadingDigitsSpec(x)
+
+// The run of digits at `p0` of the padded text `t`, read 8 bytes at a time and gathered into
+// `w0` (modulo 2^64): (its end, the new w, the number of digits), where a run longer than
+// 24 digits stops at 24. The last word's digits are shifted to its top and '0's put before
+// them, so they are read as one 8-digit number.
+private inline fun jsonDigitRun(t: &Bytes, p0: U64, w0: U64): (U64, U64, U64) {
+  var p = p0
+  var w = w0
+  var n = 0u64
+  for (k in 0u64 until 3u64) {
+    val x = t.loadLe64(p)
+    val c = jsonLeadingDigits(x)
+    if (c == 8u64) {
+      w = w *% 100_000_000u64 +% jsonEightValue(x)
+      p = p + 8u64
+      n = n + 8u64
+    } else {
+      if (c > 0u64) {
+        val sh = c << 3
+        w = w *% JSON_POW10[c] +% jsonEightValue((x << (64u64 - sh)) | (0x3030_3030_3030_3030u64 >> sh))
+        p = p + c
+        n = n + c
+      }
+      break
+    }
+  }
+  (p, w, n)
+}
+
+// The number at `i` of the text `t[0 .. n)` (padded): -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?,
+// read once. Its digits are gathered as they are checked (`jsonDigitRun`); with at most 19
+// significant digits (and at most 100,000 fraction digits) the double comes from
+// `jsonEiselLemire`, otherwise (and beyond the doubles) from `parseF64` on the text,
+// correctly rounded either way.
+// Returns (the offset after it, its bits), or (0, 16 * the offset of the error + its code).
+private fun jsonNumber(t: &Bytes, n: U64, i: U64): (U64, U64) {
   var j = i
-  val neg = j < b.len && b[j] == 45u8
+  val neg = t[j] == 45u8
   if (neg) { j = j + 1u64 }
-  if (j >= b.len) { return jsonErr(j, JsonErrorKind.Eof) }
+  if (j >= n) { return (0u64, (j << 4) | JE_EOF) }
   var w = 0u64
-  // significant digits gathered into w; `many`: more than 19 of them
+  // the significant digits gathered into w; `many`: more than 19 of them
   var nd = 0u64
   var many = false
-  if (b[j] == 48u8) {
+  if (t[j] == 48u8) {
     j = j + 1u64
-  } else if (isDigit(b[j])) {
-    // 8 digits at a time while they fit in the 19 (the first is not 0, so all are significant)
-    while (nd <= 11u64 && j <= b.len && b.len - j >= 8u64) decreases (b.len - j) {
-      val x = b.loadLe64(j)
-      if (!jsonEightDigits(x)) { break }
-      w = w *% 100_000_000u64 +% jsonEightValue(x)
-      nd = nd + 8u64
-      j = j + 8u64
-    }
-    while (j < b.len && isDigit(b[j])) decreases (b.len - j) {
-      if (nd < 19u64) {
-        w = w *% 10u64 +% (b[j] - 48u8).toU64()
-        nd = nd + 1u64
-      } else {
-        many = true
+  } else if (isDigit(t[j])) {
+    // the first digit is not 0, so all are significant
+    val (e1, w1, n1) = jsonDigitRun(t, j, 0u64)
+    j = e1
+    w = w1
+    nd = n1
+    if (n1 == 24u64) {
+      for (k in 0u64 until n - j) {
+        if (!isDigit(t[j])) { break }
+        j = j + 1u64
       }
-      j = j + 1u64
     }
   } else {
-    return jsonErr(j, JsonErrorKind.BadNumber)
+    return (0u64, (j << 4) | JE_BAD_NUMBER)
   }
   var frac = 0u64
-  if (j < b.len && b[j] == 46u8) {
+  if (t[j] == 46u8) {
     j = j + 1u64
-    if (j >= b.len || !isDigit(b[j])) { return jsonErr(j, JsonErrorKind.BadNumber) }
-    // 8 digits at a time once a significant digit was seen, while they fit in the 19
-    while (nd > 0u64 && nd <= 11u64 && j <= b.len && b.len - j >= 8u64) decreases (b.len - j) {
-      val x = b.loadLe64(j)
-      if (!jsonEightDigits(x)) { break }
-      w = w *% 100_000_000u64 +% jsonEightValue(x)
-      nd = nd + 8u64
-      frac = frac + 8u64
-      j = j + 8u64
-    }
-    while (j < b.len && isDigit(b[j])) decreases (b.len - j) {
-      val d = (b[j] - 48u8).toU64()
-      // zeros before the first significant digit only scale
-      if (nd > 0u64 || d != 0u64) {
-        if (nd < 19u64) {
-          w = w *% 10u64 +% d
-          nd = nd + 1u64
-        } else {
-          many = true
-        }
+    if (!isDigit(t[j])) { return (0u64, (j << 4) | JE_BAD_NUMBER) }
+    // after `0.` the zeros before the first significant digit only scale
+    if (nd == 0u64) {
+      for (k in 0u64 until n - j) {
+        if (t[j] != 48u8) { break }
+        j = j + 1u64
+        frac = frac + 1u64
       }
-      if (!many) { frac = frac + 1u64 }
-      j = j + 1u64
+    }
+    val (e2, w2, n2) = jsonDigitRun(t, j, w)
+    j = e2
+    w = w2
+    nd = nd + n2
+    frac = frac + n2
+    if (n2 == 24u64) {
+      for (k in 0u64 until n - j) {
+        if (!isDigit(t[j])) { break }
+        j = j + 1u64
+      }
     }
   }
+  if (nd > 19u64) { many = true }
   var ex = 0u64
   var exNeg = false
-  if (j < b.len && (b[j] == 101u8 || b[j] == 69u8)) {
+  if (t[j] == 101u8 || t[j] == 69u8) {
     j = j + 1u64
-    if (j < b.len && (b[j] == 43u8 || b[j] == 45u8)) {
-      exNeg = b[j] == 45u8
+    if (t[j] == 43u8 || t[j] == 45u8) {
+      exNeg = t[j] == 45u8
       j = j + 1u64
     }
-    if (j >= b.len || !isDigit(b[j])) { return jsonErr(j, JsonErrorKind.BadNumber) }
-    while (j < b.len && isDigit(b[j])) decreases (b.len - j) {
-      if (ex < 1000000u64) { ex = ex * 10u64 + (b[j] - 48u8).toU64() }
+    if (!isDigit(t[j])) { return (0u64, (j << 4) | JE_BAD_NUMBER) }
+    for (k in 0u64 until n - j) {
+      if (!isDigit(t[j])) { break }
+      if (ex < 1000000u64) { ex = ex * 10u64 + (t[j] - 48u8).toU64() }
       j = j + 1u64
     }
     // saturate at 10^6: past it the exponent alone decides (0 or beyond the doubles, as
@@ -559,20 +647,33 @@ private fun jsonNumber(b: &Bytes, i: U64): Result<JsonAt, JsonError> {
     val bias = JSON_BIAS10
     val qb = (if (exNeg) { bias - ex } else { bias + ex }) - frac
     val (bits, ok) = jsonEiselLemire(w, qb, neg)
-    if (ok) { return Ok(JsonAt(JsonValue.Num(F64.fromBits(bits)), j)) }
+    if (ok) { return (j, bits) }
   }
-  var text = Bytes.withCapacity(j - i)
-  for (k in i until j) { text.push(b[k]) }
-  val s = String(text)
-  val r = parseF64(s)
-  when (r) {
-    is Ok -> Ok(JsonAt(JsonValue.Num(r.value), j))
-    is Err -> jsonErr(i, JsonErrorKind.BadNumber)
-  }
+  val (nx, x) = jsonNumberSlow(t, i, j)
+  (nx, x)
 }
 
-private fun hex4(b: &Bytes, i: U64): U32? {
-  if (i + 4u64 > b.len) { return null }
+// the number t[i .. j) by `parseF64` (more than 19 significant digits, or beyond the doubles)
+private fun jsonNumberSlow(t: &Bytes, i: U64, j: U64): (U64, U64) {
+  var text = Bytes.withCapacity(j - i)
+  text.append(t.sub(i, j - i))
+  val s = String(text)
+  val r = parseF64(s)
+  var bits = 0u64
+  var ok = false
+  when (r) {
+    is Ok -> {
+      bits = r.value.toBits()
+      ok = true
+    }
+    is Err -> {}
+  }
+  if (!ok) { return (0u64, (i << 4) | JE_BAD_NUMBER) }
+  (j, bits)
+}
+
+private fun hex4(b: &Bytes, n: U64, i: U64): U32? {
+  if (i + 4u64 > n) { return null }
   var v = 0u32
   for (k in 0u64 until 4u64) {
     val c = b[i + k]
@@ -611,266 +712,402 @@ private fun jsonPlainEnd(b: &Bytes, j0: U64): U64 {
   j
 }
 
-private data JsonStrAt(val s: String, val next: U64)
-
-// a string at `i` (the opening quote)
-private fun jsonString(b: &Bytes, i: U64): Result<JsonStrAt, JsonError> {
-  var j = i + 1u64
-  var out = Bytes()
-  var done = false
-  while (!done) decreases (b.len + 1u64 - j) {
-    // a run of plain bytes, copied at once
-    val e = jsonPlainEnd(b, j)
-    if (e > j) {
-      out.append(b.sub(j, e - j))
-      j = e
+// The first byte from `j0` on of the padded text `t` that ends a run of plain string bytes
+// (`"`, `\` or a control character; the padding's zero at the latest), 32 bytes at a time,
+// and whether a byte of the run is not ASCII (0 if none): (its offset, that).
+private inline fun jsonStrScan(t: &Bytes, j0: U64): (U64, U64) {
+  var j = j0
+  var high = 0u64
+  for (k in 0u64 until t.len / 32u64) {
+    val v = Vec<U8, 32>.loadLe(t, j)
+    val m = maskBits(v.eq(Vec<U8, 32>.splat(34u8)) | v.eq(Vec<U8, 32>.splat(92u8)) |
+        v.lt(Vec<U8, 32>.splat(32u8)))
+    val h = laneMask(v)
+    if (m != 0u64) {
+      val p = ctz(m).toU64()
+      return (j + p, high | (h & ((1u64 << p) - 1u64)))
     }
-    if (j >= b.len) { return Err(JsonError(j, JsonErrorKind.Eof)) }
-    val c = b[j]
-    if (c == 34u8) {
-      done = true
-      j = j + 1u64
-    } else if (c < 32u8) {
-      return Err(JsonError(j, JsonErrorKind.BadString))
-    } else if (c == 92u8) {
-      if (j + 1u64 >= b.len) { return Err(JsonError(j, JsonErrorKind.Eof)) }
-      val e = b[j + 1u64]
-      if (e == 34u8 || e == 92u8 || e == 47u8) {
-        out.push(e)
-        j = j + 2u64
-      } else if (e == 98u8) {
-        out.push(8u8)
-        j = j + 2u64
-      } else if (e == 102u8) {
-        out.push(12u8)
-        j = j + 2u64
-      } else if (e == 110u8) {
-        out.push(10u8)
-        j = j + 2u64
-      } else if (e == 114u8) {
-        out.push(13u8)
-        j = j + 2u64
-      } else if (e == 116u8) {
-        out.push(9u8)
-        j = j + 2u64
-      } else if (e == 117u8) {
-        val u = hex4(b, j + 2u64) ?: return Err(JsonError(j, JsonErrorKind.BadEscape))
-        var cp = u
-        j = j + 6u64
-        if (u >= 0xd800u32 && u <= 0xdbffu32) {
-          // a high surrogate: a low one must follow
-          if (j + 6u64 > b.len || b[j] != 92u8 || b[j + 1u64] != 117u8) {
-            return Err(JsonError(j - 6u64, JsonErrorKind.BadEscape))
-          }
-          val lo = hex4(b, j + 2u64) ?: return Err(JsonError(j, JsonErrorKind.BadEscape))
-          if (lo < 0xdc00u32 || lo > 0xdfffu32) { return Err(JsonError(
-            j,
-            JsonErrorKind.BadEscape
-          )) }
-          cp = 0x10000u32 + ((u - 0xd800u32) << 10) + (lo - 0xdc00u32)
-          j = j + 6u64
-        } else if (u >= 0xdc00u32 && u <= 0xdfffu32) {
-          return Err(JsonError(j - 6u64, JsonErrorKind.BadEscape))
+    high = high | h
+    j = j + 32u64
+  }
+  (j, high)
+}
+
+// the UTF-8 bytes of the code point `cp` written at `d`: the offset after them
+private fun jsonPutUtf8(t: &mut Bytes, d: U64, cp: U32): U64 {
+  if (cp < 0x80u32) {
+    t[d] = cp.truncU8()
+    return d + 1u64
+  }
+  if (cp < 0x800u32) {
+    t[d] = (0xC0u32 | (cp >> 6)).truncU8()
+    t[d + 1u64] = (0x80u32 | (cp & 0x3Fu32)).truncU8()
+    return d + 2u64
+  }
+  if (cp < 0x10000u32) {
+    t[d] = (0xE0u32 | (cp >> 12)).truncU8()
+    t[d + 1u64] = (0x80u32 | ((cp >> 6) & 0x3Fu32)).truncU8()
+    t[d + 2u64] = (0x80u32 | (cp & 0x3Fu32)).truncU8()
+    return d + 3u64
+  }
+  t[d] = (0xF0u32 | (cp >> 18)).truncU8()
+  t[d + 1u64] = (0x80u32 | ((cp >> 12) & 0x3Fu32)).truncU8()
+  t[d + 2u64] = (0x80u32 | ((cp >> 6) & 0x3Fu32)).truncU8()
+  t[d + 3u64] = (0x80u32 | (cp & 0x3Fu32)).truncU8()
+  d + 4u64
+}
+
+// The rest of a string of the padded text `t[0 .. n)` whose first backslash is at `p`,
+// unescaped in place: the bytes before `p` stay, every escape is replaced by its character
+// and the plain runs after it move down (an escape is longer than its character, so the
+// write offset stays below the read offset and no byte is overwritten before it is read).
+// Returns (the offset after the closing quote, the end of the unescaped bytes, flags: bit 0
+// when a character needs an escape to be printed, bit 1 when a byte after `p` is not ASCII),
+// or (the offset of the error, 0, 16 * its code).
+private fun jsonUnescape(t: &mut Bytes, n: U64, p: U64): (U64, U64, U64) {
+  var s = p
+  var d = p
+  var flags = 0u64
+  for (step in 0u64 until n + 1u64) {
+    // `s` is at a byte that ends a plain run
+    if (s >= n) { return (s, 0u64, JE_EOF << 4) }
+    val c = t[s]
+    if (c == 34u8) { return (s + 1u64, d, flags) }
+    if (c < 32u8) { return (s, 0u64, JE_BAD_STRING << 4) }
+    if (s + 1u64 >= n) { return (s, 0u64, JE_EOF << 4) }
+    val e = t[s + 1u64]
+    if (e == 117u8) {
+      val u = hex4(t, n, s + 2u64) ?: return (s, 0u64, JE_BAD_ESCAPE << 4)
+      var cp = u
+      s = s + 6u64
+      if (u >= 0xd800u32 && u <= 0xdbffu32) {
+        // a high surrogate: a low one must follow
+        if (s + 6u64 > n || t[s] != 92u8 || t[s + 1u64] != 117u8) {
+          return (s - 6u64, 0u64, JE_BAD_ESCAPE << 4)
         }
-        utf8Encode(out, cp)
-      } else {
-        return Err(JsonError(j, JsonErrorKind.BadEscape))
+        val lo = hex4(t, n, s + 2u64) ?: return (s, 0u64, JE_BAD_ESCAPE << 4)
+        if (lo < 0xdc00u32 || lo > 0xdfffu32) { return (s, 0u64, JE_BAD_ESCAPE << 4) }
+        cp = 0x10000u32 + ((u - 0xd800u32) << 10) + (lo - 0xdc00u32)
+        s = s + 6u64
+      } else if (u >= 0xdc00u32 && u <= 0xdfffu32) {
+        return (s - 6u64, 0u64, JE_BAD_ESCAPE << 4)
       }
+      if (cp < 32u32 || cp == 34u32 || cp == 92u32) { flags = flags | 1u64 }
+      d = jsonPutUtf8(t, d, cp)
     } else {
-      out.push(c)
-      j = j + 1u64
+      var x = e
+      if (e == 34u8 || e == 92u8) {
+        flags = flags | 1u64
+      } else if (e == 98u8) {
+        x = 8u8
+        flags = flags | 1u64
+      } else if (e == 102u8) {
+        x = 12u8
+        flags = flags | 1u64
+      } else if (e == 110u8) {
+        x = 10u8
+        flags = flags | 1u64
+      } else if (e == 114u8) {
+        x = 13u8
+        flags = flags | 1u64
+      } else if (e == 116u8) {
+        x = 9u8
+        flags = flags | 1u64
+      } else if (e != 47u8) {
+        return (s, 0u64, JE_BAD_ESCAPE << 4)
+      }
+      t[d] = x
+      d = d + 1u64
+      s = s + 2u64
+    }
+    // the plain run after the escape, moved down: whole words (each is read before the
+    // word below it is written), then single bytes; nothing past the run is written
+    val (q, h) = jsonStrScan(t, s)
+    if (h != 0u64) { flags = flags | 2u64 }
+    val len = q - s
+    for (k in 0u64 until len >> 3) {
+      val x = t.loadLe64(s)
+      t.storeLe64(d, x)
+      s = s + 8u64
+      d = d + 8u64
+    }
+    for (k in 0u64 until len & 7u64) {
+      t[d] = t[s]
+      s = s + 1u64
+      d = d + 1u64
     }
   }
-  val s = String.fromUtf8(out) ?: return Err(JsonError(i, JsonErrorKind.BadString))
-  Ok(JsonStrAt(s, j))
+  (s, 0u64, JE_EOF << 4)
 }
 
-// a scalar (null, true, false, a string or a number) at `i`, the byte there being `c`
-private fun jsonScalar(b: &Bytes, i: U64, c: U8): Result<JsonAt, JsonError> {
-  if (c == 110u8) {
-    if (jsonWord(b, i, b"null")) { return Ok(JsonAt(JsonValue.Null, i + 4u64)) }
-    return jsonErr(i, JsonErrorKind.Unexpected)
+private fun jsonIsUtf8(b: &Bytes): Bool = b.isUtf8()
+
+private fun jsonSame(a: &Bytes, b: &Bytes): Bool = a == b
+
+// The first byte from `j0` on of the padded text `t` that is `"`, `\`, a control character
+// or not ASCII (the padding's zero at the latest): 16 bytes, then 64 at a time. One signed
+// comparison finds the control characters and the bytes that are not ASCII together (as
+// signed bytes those are negative), so a string of plain ASCII, the usual key, costs three
+// comparisons a block and needs no UTF-8 check.
+private inline fun jsonAsciiEnd(t: &Bytes, j0: U64): U64 {
+  val v = Vec<U8, 16>.loadLe(t, j0)
+  val m = maskBits(v.eq(Vec<U8, 16>.splat(34u8)) | v.eq(Vec<U8, 16>.splat(92u8)) |
+      v.ltS(Vec<U8, 16>.splat(32u8)))
+  if (m != 0u64) { return j0 + ctz(m).toU64() }
+  var j = j0 + 16u64
+  for (k in 0u64 until t.len / 64u64) {
+    val x = Vec<U8, 64>.loadLe(t, j)
+    val mm = maskBits(x.eq(Vec<U8, 64>.splat(34u8)) | x.eq(Vec<U8, 64>.splat(92u8)) |
+        x.ltS(Vec<U8, 64>.splat(32u8)))
+    if (mm != 0u64) { return j + ctz(mm).toU64() }
+    j = j + 64u64
   }
-  if (c == 116u8) {
-    if (jsonWord(b, i, b"true")) { return Ok(JsonAt(JsonValue.Bool(true), i + 4u64)) }
-    return jsonErr(i, JsonErrorKind.Unexpected)
+  j
+}
+
+// The rest of the string that starts at `j0` (after its opening quote, at `i`) from `p0` on,
+// the first byte `jsonAsciiEnd` stopped at that is not the closing quote: bytes that are not
+// ASCII, escapes, and the errors. Returns (the offset after the closing quote, the first
+// word of its node for the kind `kind`), or (0, 16 * the offset of the error + its code).
+private fun jsonStringRest(t: &mut Bytes, n: U64, i: U64, p0: U64, kind: U64): (U64, U64) {
+  val j0 = i + 1u64
+  var p = p0
+  var high = 0u64
+  if (t[p] >= 128u8) {
+    // not ASCII: on to the end of the plain run
+    val (q, h) = jsonStrScan(t, p)
+    p = q
+    high = 1u64
   }
-  if (c == 102u8) {
-    if (jsonWord(b, i, b"false")) { return Ok(JsonAt(JsonValue.Bool(false), i + 5u64)) }
-    return jsonErr(i, JsonErrorKind.Unexpected)
+  var end = p
+  var next = p + 1u64
+  var plain = JN_PLAIN
+  if (t[p] != 34u8) {
+    if (p >= n) { return (0u64, (p << 4) | JE_EOF) }
+    if (t[p] != 92u8) { return (0u64, (p << 4) | JE_BAD_STRING) }
+    val (nx, e, flags) = jsonUnescape(t, n, p)
+    if (flags >= 16u64) { return (0u64, (nx << 4) | (flags >> 4)) }
+    next = nx
+    end = e
+    if ((flags & 1u64) != 0u64) { plain = 0u64 }
+    high = high | (flags & 2u64)
   }
-  if (c == 34u8) {
-    val r = jsonString(b, i)
-    return when (r) {
-      is Ok -> Ok(JsonAt(JsonValue.Str(r.value.s.share()), r.value.next))
-      is Err -> Err(r.error)
+  if (high != 0u64 && !jsonIsUtf8(t.sub(j0, end - j0))) { return (0u64, (i << 4) | JE_BAD_STRING) }
+  (next, kind | plain | ((end - j0) << 4))
+}
+
+// room for the nodes one step of `jsonParse` writes (a value or an opening bracket, and a key)
+private const JSON_NODE_ROOM: U64 = 8u64
+// `jsonParse` stopped for room in `nodes` (not an error)
+private const JE_ROOM: U64 = 15u64
+// the words of `jsonParse`'s state: two per open array or object (128 levels), and four
+private const JSON_FRAMES: U64 = 260u64
+
+// The value at the start of the padded text `t[0 .. n)` (whitespace before it skipped), its
+// nodes written to `nodes` from word `tn0` on: (the offset after it, 0, the words written),
+// or (the offset of the error, its code, the same), or, when `nodes` has no room for the
+// next step, (the offset reached, JE_ROOM, the words written): the caller makes `nodes`
+// longer and calls again with these.
+// No recursion: each step reads one value (an opening bracket counts) and then every
+// closing bracket and the separator after it. `fr` holds two words per open array or
+// object: the index of its node's first word, twice, plus 1 when the one around it is an
+// object, and the count of the one around it. `cnt` and `obj` are the count so far and the
+// kind of the innermost open one, `d2` twice the number of open ones; between two calls
+// they are words 256 to 258 of `fr` (all zero at the start).
+private fun jsonParse(
+  t: &mut Bytes,
+  n: U64,
+  nodes: &mut Slice<U64>,
+  tn0: U64,
+  j0: U64,
+  fr: &mut Array<U64, 260>
+): (U64, U64, U64) {
+  var j = j0
+  var tn = tn0
+  var cnt = fr[256u64]
+  var obj = fr[257u64] != 0u64
+  var d2 = fr[258u64]
+  for (step in 0u64 until n + 1u64) {
+    if (nodes.len - tn < JSON_NODE_ROOM) {
+      fr[256u64] = cnt
+      fr[257u64] = if (obj) { 1u64 } else { 0u64 }
+      fr[258u64] = d2
+      return (j, JE_ROOM, tn)
     }
-  }
-  if (c == 45u8 || isDigit(c)) { return jsonNumber(b, i) }
-  jsonErr(i, JsonErrorKind.Unexpected)
-}
-
-// the elements on `vs` from `mark` on, moved off it into a list in order
-private fun jsonCloseArray(vs: &mut Buf<JsonValue>, mark: U64): JsonValue {
-  var items = JsonItems.End
-  var n = vs.len
-  while (n > mark) decreases (n) {
-    val x = vs.pop() ?: JsonValue.Null
-    items = JsonItems.Item(x, items)
-    n = n - 1u64
-  }
-  JsonValue.Arr(items)
-}
-
-// the members whose values are on `vs` from `mark` on (their keys the same number on `ks`),
-// moved off both into a list in order
-private fun jsonCloseObject(vs: &mut Buf<JsonValue>, ks: &mut Buf<String>, mark: U64): JsonValue {
-  var members = JsonMembers.End
-  var n = vs.len
-  while (n > mark) decreases (n) {
-    val x = vs.pop() ?: JsonValue.Null
-    val k = ks.pop() ?: ""
-    members = JsonMembers.Member(k, x, members)
-    n = n - 1u64
-  }
-  JsonValue.Obj(members)
-}
-
-// A member's key at `j` (whitespace before it skipped) and its colon, pushed on `ks`: the
-// offset after the colon.
-private fun jsonKey(b: &Bytes, j0: U64, ks: &mut Buf<String>): Result<U64, JsonError> {
-  val j = jsonWs(b, j0)
-  if (j >= b.len) { return Err(JsonError(j, JsonErrorKind.Eof)) }
-  if (b[j] != 34u8) { return Err(JsonError(j, JsonErrorKind.Unexpected)) }
-  val k = jsonString(b, j)
-  when (k) {
-    is Ok -> {
-      ks.push(k.value.s.share())
-      val e = jsonWs(b, k.value.next)
-      if (e >= b.len) { return Err(JsonError(e, JsonErrorKind.Eof)) }
-      if (b[e] != 58u8) { return Err(JsonError(e, JsonErrorKind.Unexpected)) }
-      Ok(e + 1u64)
-    }
-    is Err -> Err(k.error)
-  }
-}
-
-// The value at `i0` (whitespace before it skipped) and the offset after it, with at most
-// `depth` levels of nesting. No recursion: each step reads one value (an opening bracket
-// counts) and then every closing bracket and the separator after it; the open arrays and
-// objects are `frames` (the value stack's length when each opened, times 2, plus 1 for an
-// object), their finished elements wait on `vs` and members' keys on `ks`.
-private fun jsonValue(
-  b: &Bytes,
-  i0: U64,
-  depth: U64,
-  vs: &mut Buf<JsonValue>,
-  ks: &mut Buf<String>
-): Result<JsonAt, JsonError> {
-  var frames = Buf<U64>()
-  var j = i0
-  var done = false
-  while (!done) decreases (b.len + 1u64 - j) {
-    j = jsonWs(b, j)
-    if (j >= b.len) { return jsonErr(j, JsonErrorKind.Eof) }
-    val c = b[j]
+    j = jsonWs(t, j)
+    if (j >= n) { return (j, JE_EOF, tn) }
+    val c = t[j]
     // whether this step's value is complete (a scalar, [] or {}) or opened a container
     var complete = true
-    if (c == 91u8 || c == 123u8) {
-      if (frames.len >= depth) { return jsonErr(j, JsonErrorKind.TooDeep) }
-      val e = jsonWs(b, j + 1u64)
-      if (c == 91u8) {
-        if (e < b.len && b[e] == 93u8) {
-          vs.push(JsonValue.Arr(JsonItems.End))
-          j = e + 1u64
-        } else {
-          frames.push(vs.len << 1)
-          complete = false
-          j = j + 1u64
-        }
+    if (c == 34u8) {
+      val p = jsonAsciiEnd(t, j + 1u64)
+      if (t[p] == 34u8) {
+        nodes[tn] = JN_STR | JN_PLAIN | ((p - j - 1u64) << 4)
+        nodes[tn + 1u64] = j + 1u64
+        j = p + 1u64
       } else {
-        if (e < b.len && b[e] == 125u8) {
-          vs.push(JsonValue.Obj(JsonMembers.End))
-          j = e + 1u64
-        } else {
-          frames.push((vs.len << 1) | 1u64)
-          complete = false
-          val k = jsonKey(b, e, ks)
-          when (k) {
-            is Ok -> j = k.value
-            is Err -> return Err(k.error)
-          }
+        val (nx, w) = jsonStringRest(t, n, j, p, JN_STR)
+        if (nx == 0u64) { return (w >> 4, w & 15u64, tn) }
+        nodes[tn] = w
+        nodes[tn + 1u64] = j + 1u64
+        j = nx
+      }
+      tn = tn + 2u64
+    } else if (c == 91u8 || c == 123u8) {
+      if (d2 >= 256u64) { return (j, JE_TOO_DEEP, tn) }
+      val e = jsonWs(t, j + 1u64)
+      val kind = if (c == 91u8) { JN_ARR } else { JN_OBJ }
+      if (t[e] == c + 2u8) {
+        nodes[tn] = kind
+        nodes[tn + 1u64] = 1u64
+        tn = tn + 2u64
+        j = e + 1u64
+      } else {
+        fr[d2] = (tn << 1) | (if (obj) { 1u64 } else { 0u64 })
+        fr[d2 + 1u64] = cnt
+        d2 = d2 + 2u64
+        nodes[tn] = kind
+        nodes[tn + 1u64] = 0u64
+        tn = tn + 2u64
+        cnt = 0u64
+        obj = c == 123u8
+        complete = false
+        j = e
+        if (obj) {
+          val (k, w) = jsonKey(t, n, e, nodes, tn)
+          if (k == 0u64) { return (w >> 4, w & 15u64, tn) }
+          tn = tn + 2u64
+          j = k
         }
       }
+    } else if (c == 45u8 || isDigit(c)) {
+      val (nx, bits) = jsonNumber(t, n, j)
+      if (nx == 0u64) { return (bits >> 4, bits & 15u64, tn) }
+      nodes[tn] = JN_NUM
+      nodes[tn + 1u64] = bits
+      tn = tn + 2u64
+      j = nx
+    } else if (c == 116u8) {
+      if ((t.loadLe64(j) & 0xFFFF_FFFFu64) != 0x6575_7274u64) { return (j, JE_UNEXPECTED, tn) }
+      nodes[tn] = JN_TRUE
+      nodes[tn + 1u64] = 0u64
+      tn = tn + 2u64
+      j = j + 4u64
+    } else if (c == 102u8) {
+      if ((t.loadLe64(j) & 0xFF_FFFF_FFFFu64) != 0x65_736C_6166u64) { return (j, JE_UNEXPECTED, tn) }
+      nodes[tn] = JN_FALSE
+      nodes[tn + 1u64] = 0u64
+      tn = tn + 2u64
+      j = j + 5u64
+    } else if (c == 110u8) {
+      if ((t.loadLe64(j) & 0xFFFF_FFFFu64) != 0x6C6C_756Eu64) { return (j, JE_UNEXPECTED, tn) }
+      nodes[tn] = JN_NULL
+      nodes[tn + 1u64] = 0u64
+      tn = tn + 2u64
+      j = j + 4u64
     } else {
-      val r = jsonScalar(b, j, c)
-      when (r) {
-        is Ok -> {
-          vs.push(r.value.value.share())
-          j = r.value.next
-        }
-        is Err -> return Err(r.error)
-      }
+      return (j, JE_UNEXPECTED, tn)
     }
     // after a complete value: the closing brackets, then a separator (or the end)
-    var closing = complete
-    while (closing) decreases (b.len + 1u64 - j) {
-      if (frames.len == 0u64) {
-        closing = false
-        done = true
-      } else {
-        val top = frames.pop() ?: 0u64
-        j = jsonWs(b, j)
-        if (j >= b.len) { return jsonErr(j, JsonErrorKind.Eof) }
-        val d = b[j]
-        val isObj = (top & 1u64) == 1u64
+    if (complete) {
+      cnt = cnt + 1u64
+      var closing = true
+      for (q in 0u64 until 132u64) {
+        if (!closing) { break }
+        if (d2 == 0u64) { return (j, 0u64, tn) }
+        j = jsonWs(t, j)
+        if (j >= n) { return (j, JE_EOF, tn) }
+        val d = t[j]
         if (d == 44u8) {
-          frames.push(top)
           closing = false
-          if (isObj) {
-            val k = jsonKey(b, j + 1u64, ks)
-            when (k) {
-              is Ok -> j = k.value
-              is Err -> return Err(k.error)
-            }
+          if (obj) {
+            val (k, w) = jsonKey(t, n, j + 1u64, nodes, tn)
+            if (k == 0u64) { return (w >> 4, w & 15u64, tn) }
+            tn = tn + 2u64
+            j = k
           } else {
             j = j + 1u64
           }
-        } else if (!isObj && d == 93u8) {
-          vs.push(jsonCloseArray(vs, top >> 1))
-          j = j + 1u64
-        } else if (isObj && d == 125u8) {
-          vs.push(jsonCloseObject(vs, ks, top >> 1))
+        } else if ((d == 93u8 && !obj) || (d == 125u8 && obj)) {
+          d2 = d2 - 2u64
+          val f = fr[d2]
+          val o = f >> 1
+          nodes[o] = (if (obj) { JN_OBJ } else { JN_ARR }) | (cnt << 4)
+          nodes[o + 1u64] = (tn - o) >> 1
+          cnt = fr[d2 + 1u64] + 1u64
+          obj = (f & 1u64) == 1u64
           j = j + 1u64
         } else {
-          return jsonErr(j, JsonErrorKind.Unexpected)
+          return (j, JE_UNEXPECTED, tn)
         }
       }
     }
   }
-  val v = vs.pop() ?: JsonValue.Null
-  Ok(JsonAt(v, j))
+  (j, JE_EOF, tn)
+}
+
+// A member's key at `j0` (whitespace before it skipped), as the node at words `tn` and
+// `tn + 1` of `nodes`, and its colon: (the offset after the colon, 0), or (0, 16 * the
+// offset of the error + its code).
+private inline fun jsonKey(t: &mut Bytes, n: U64, j0: U64, nodes: &mut Slice<U64>, tn: U64): (U64, U64) {
+  val j = jsonWs(t, j0)
+  if (j >= n) { return (0u64, (j << 4) | JE_EOF) }
+  if (t[j] != 34u8) { return (0u64, (j << 4) | JE_UNEXPECTED) }
+  val p = jsonAsciiEnd(t, j + 1u64)
+  var w = JN_KEY | JN_PLAIN | ((p - j - 1u64) << 4)
+  var nx = p + 1u64
+  if (t[p] != 34u8) {
+    val (nx2, w2) = jsonStringRest(t, n, j, p, JN_KEY)
+    if (nx2 == 0u64) { return (0u64, w2) }
+    nx = nx2
+    w = w2
+  }
+  nodes[tn] = w
+  nodes[tn + 1u64] = j + 1u64
+  val e = jsonWs(t, nx)
+  if (e >= n) { return (0u64, (e << 4) | JE_EOF) }
+  if (t[e] != 58u8) { return (0u64, (e << 4) | JE_UNEXPECTED) }
+  (e + 1u64, 0u64)
 }
 
 // The value of the JSON text `s` (whitespace around it allowed, nothing else after it).
 fun parseJson(s: &String): Result<JsonValue, JsonError> = parseJsonBytes(s.utf8)
 
+// the most words `parseJsonBytes` adds to the node buffer's length at once
+private const JSON_NODE_CHUNK: U64 = 8192u64
+
 // The same for a text given as bytes (RFC 8259 texts are UTF-8): structure, numbers and
 // literals are ASCII, so any other byte outside a string is `Unexpected`; each string's bytes
-// are checked to be UTF-8 (`BadString` at its opening quote otherwise). No copy or check of
-// the whole text first (serde_json's `from_slice` likewise).
+// are checked to be UTF-8 (`BadString` at its opening quote otherwise). The text is copied
+// once (the copy, with its padding, becomes the document's string bytes) and not checked
+// as a whole (serde_json's `from_slice` likewise). The node buffer's length grows a chunk at
+// a time ahead of the parser, which writes into it as a fixed view, and is cut back at the
+// end.
 fun parseJsonBytes(b: &Bytes): Result<JsonValue, JsonError> {
-  var vs = Buf<JsonValue>()
-  var ks = Buf<String>()
-  val r = jsonValue(b, 0u64, 128u64, vs, ks)
-  when (r) {
-    is Ok -> {
-      val e = jsonWs(b, r.value.next)
-      if (e != b.len) { return Err(JsonError(e, JsonErrorKind.Trailing)) }
-      Ok(r.value.value.share())
-    }
-    is Err -> Err(r.error)
+  val n = b.len
+  var text = Bytes.withCapacity(n + JSON_PAD)
+  text.append(b)
+  text.resize(n + JSON_PAD, 0u8)
+  val guess = n / 4u64 + 16u64
+  var nodes = Buf<U64>.withCapacity(guess)
+  val chunk = if (guess < JSON_NODE_CHUNK) { guess } else { JSON_NODE_CHUNK }
+  var fr: Array<U64, 260> = [0u64; 260]
+  var j = 0u64
+  var tn = 0u64
+  var er = JE_ROOM
+  for (round in 0u64 until n + 2u64) {
+    if (er != JE_ROOM) { break }
+    nodes.resize(tn + chunk, 0u64)
+    val (nj, code, ntn) = jsonParse(text, n, nodes, tn, j, fr)
+    j = nj
+    er = code
+    tn = ntn
   }
+  if (er != 0u64) { return Err(JsonError(j, jsonErrorKind(er))) }
+  val e = jsonWs(text, j)
+  if (e != n) { return Err(JsonError(e, JsonErrorKind.Trailing)) }
+  nodes.truncate(tn)
+  Ok(JsonValue(nodes, text, 0u64))
 }
 
 // ---- printing numbers: the shortest digits (Schubfach) ----------------------------------------
@@ -1237,19 +1474,24 @@ private fun jsonToDecimal(q: I64, c: U64): (U64, I64) {
   val vbl = jsonRop(g1, g0, cbl << h)
   val vbr = jsonRop(g1, g0, cbr << h)
   val s = vb >> 2
-  if (s >= 10u64) {
-    val sp10 = 10u64 * (s / 10u64)
-    val tp10 = sp10 + 10u64
-    val upin = vbl + out <= sp10 << 2
-    val wpin = (tp10 << 2) + out <= vbr
-    if (upin != wpin) { return (if (upin) { sp10 } else { tp10 }, k) }
-  }
+  // The candidates: the shorter ones sp10 and tp10 (a digit less), then s and t. Which one
+  // depends on the float's low bits, so they are all computed and chosen by `select` (no
+  // branch to mispredict): a shorter one if exactly one is in the interval; else s or t if
+  // exactly one is in; else the one closer to the float, a tie to the even one.
+  val sp10 = 10u64 * (s / 10u64)
+  val tp10 = sp10 + 10u64
+  val upin = vbl + out <= sp10 << 2
+  val wpin = (tp10 << 2) + out <= vbr
   val t = s + 1u64
   val uin = vbl + out <= s << 2
   val win = (t << 2) + out <= vbr
-  if (uin != win) { return (if (uin) { s } else { t }, k) }
-  val cmp = vb.toI128() - ((s + t) << 1).toI128()
-  (if (cmp < 0i128 || (cmp == 0i128 && (s & 1u64) == 0u64)) { s } else { t }, k)
+  val mid = (s + t) << 1
+  val down = select(vb == mid, (s & 1u64) == 0u64, vb < mid)
+  val r = select(uin != win, select(uin, s, t), select(down, s, t))
+  val shorter = select(s >= 10u64, upin != wpin, false)
+  // (a shorter one ends in 0: it is given without it, the exponent one up)
+  val u = s / 10u64
+  (select(shorter, select(upin, u, u + 1u64), r), select(shorter, k + 1i64, k))
 }
 
 // the 8 decimal digits of x < 10^8 (leading zeros included) in ASCII, the first in the lowest
@@ -1264,14 +1506,6 @@ private fun jsonDigits8(x: U64): U64 {
   (t | ((v2 - 10u64 * t) << 8)) | 0x3030_3030_3030_3030u64
 }
 
-// the m decimal digits of x < 10^m (1 <= m <= 8) at the end of `out`: one 8-byte store, the
-// leading zero bytes shifted out and the store's surplus cut off
-private fun jsonPutFew(out: &mut Buf<U8>, x: U64, m: U64) {
-  val z = (8u64 - m) << 3
-  out.pushLe64(jsonDigits8(x) >> z)
-  out.truncate(out.len - (8u64 - m))
-}
-
 // the number of decimal digits of x (1 for 0): floor(log10 x) from the bit length (1233 / 4096
 // is just above log10 2, so t is it or one more), then one comparison
 private fun jsonDigitCount(x: U64): U64 {
@@ -1279,28 +1513,95 @@ private fun jsonDigitCount(x: U64): U64 {
   if (x < JSON_POW10[t]) { t } else { t + 1u64 }
 }
 
-// the n decimal digits of f (n its digit count, 1..20) at the end of `out`, 8 at a time
-private fun jsonPutDigits(out: &mut Buf<U8>, f: U64, n: U64) {
-  if (n > 16u64) {
-    jsonPutFew(out, f / 10_000_000_000_000_000u64, n - 16u64)
-    val r = f % 10_000_000_000_000_000u64
-    out.pushLe64(jsonDigits8(r / 100_000_000u64))
-    out.pushLe64(jsonDigits8(r % 100_000_000u64))
-  } else if (n > 8u64) {
-    jsonPutFew(out, f / 100_000_000u64, n - 8u64)
-    out.pushLe64(jsonDigits8(f % 100_000_000u64))
-  } else if (n > 0u64) {
-    jsonPutFew(out, f, n)
+// x < 10^n as exactly n (1 .. 20) decimal digits, zeros first, written at o[p ..] eight at a
+// time (each store may write up to 8 bytes past the digits): the offset after them
+private inline fun jsonDigitsAt(o: &mut Bytes, p0: U64, x: U64, n: U64): U64 {
+  var p = p0
+  var y = x
+  var m = n
+  if (m > 16u64) {
+    val top = y / 10_000_000_000_000_000u64
+    o.storeLe64(p, jsonDigits8(top) >> ((24u64 - m) << 3))
+    p = p + (m - 16u64)
+    y = y - top * 10_000_000_000_000_000u64
+    m = 16u64
   }
+  if (m > 8u64) {
+    val top = y / 100_000_000u64
+    o.storeLe64(p, jsonDigits8(top) >> ((16u64 - m) << 3))
+    p = p + (m - 8u64)
+    y = y - top * 100_000_000u64
+    m = 8u64
+  }
+  o.storeLe64(p, jsonDigits8(y) >> ((8u64 - m) << 3))
+  p + m
 }
 
-// The shortest text of the finite, non-zero double `bits` that reads back to it, in
-// ECMAScript's Number::toString layout (as `ftFormat`, which this replaces on the hot path):
-// the digits by `jsonToDecimal`; `false` (nothing written) for the subnormals 2^-1074 and
-// 2^-1073 (c < 3, left to `ftFormat`).
-private fun jsonPutF64(out: &mut Buf<U8>, bits: U64): Bool {
+// The 16 decimal digits of x < 10^16 (leading zeros included) in ASCII, the first in lane 0:
+// four 4-digit parts in 32-bit lanes, then pairs in 16-bit lanes, then single digits in bytes.
+// Each lane's quotient by 100 is (x * 5243) >> 19 (the high half of the product with
+// 5243 << 13), exact below 43699, and by 10 the high half of the product with 6554, exact
+// below 100 (`json_digits16_spec` compares it with `jsonDigits8`).
+private inline fun jsonDigits16(x: U64): Vec<U8, 16> {
+  val hi = x / 100_000_000u64
+  val lo = x - hi * 100_000_000u64
+  val a = hi / 10000u64
+  val c = lo / 10000u64
+  val v4 = Vec<U32, 4>(a.truncU32(), (hi - a * 10000u64).truncU32(), c.truncU32(),
+    (lo - c * 10000u64).truncU32())
+  val q = mulHi(v4, Vec<U32, 4>.splat(42950656u32))
+  val r = v4 -% q *% Vec<U32, 4>.splat(100u32)
+  val v2 = Vec<U16, 8>.from(q | (r << 16))
+  val t = mulHi(v2, Vec<U16, 8>.splat(6554u16))
+  val u = v2 -% t *% Vec<U16, 8>.splat(10u16)
+  Vec<U8, 16>.from(t | (u << 8)) | Vec<U8, 16>.splat(48u8)
+}
+
+// `jsonDigits16` by `jsonDigits8` on its two halves
+fun jsonDigits16Spec(x: U64): Bool {
+  val y = x % 10_000_000_000_000_000u64
+  val w = Vec<U64, 2>.from(jsonDigits16(y))
+  w.lane(0) == jsonDigits8(y / 100_000_000u64) && w.lane(1) == jsonDigits8(y % 100_000_000u64)
+}
+
+law json_digits16_spec(x: U64): jsonDigits16Spec(x)
+
+// The n (1 .. 17) digits of x < 10^n with a point after the first `ku` (1 .. 7, below n),
+// written at o[p0 ..]: `ddd.ddd`, the offset after it. One path for every n: the 17 digits
+// of x with zeros before them are a 32-lane table (lane 15 the first, lanes 16 .. 31 the
+// rest), a lookup takes the 16 lanes from 32 - n on (the digits without the zeros; lanes
+// past the table are 0), which are stored one place on; the last digit is stored where it
+// belongs (the lookup has no room for it when n is 17); then the first eight are stored
+// again with the point put in: the bytes below `ku` stay, the point follows, and the bytes
+// above move up one place, where the digits already are. `o` needs 18 bytes from `p0`.
+private inline fun jsonDigitsPoint(o: &mut Bytes, p0: U64, x: U64, n: U64, ku: U64): U64 {
+  val top = x / 10_000_000_000_000_000u64
+  val v = jsonDigits16(x - top * 10_000_000_000_000_000u64)
+  val first = Vec<U8, 16>.splat(0u8).withLane(15, (top + 48u64).truncU8())
+  val from = Vec<U8, 16>(0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8) +%
+      Vec<U8, 16>.splat((32u64 - n).truncU8())
+  val d = lookup32(concat(first, v), from)
+  d.storeLe(o, p0 + 1u64)
+  o[p0 + n] = v.lane(15)
+  val d0 = Vec<U64, 2>.from(d).lane(0)
+  val low = (1u64 << (ku << 3)) - 1u64
+  o.storeLe64(p0, (d0 & low) | (46u64 << (ku << 3)) | ((d0 << 8) & ~((low << 8) | 0xFFu64)))
+  p0 + n + 1u64
+}
+
+// The shortest text of the finite, non-zero double `bits` that reads back to it, written at
+// o[p ..] in ECMAScript's Number::toString layout (as `ftFormat`): the digits by
+// `jsonToDecimal`. Returns the offset after it, or `p` (nothing written that counts) for the
+// subnormals 2^-1074 and 2^-1073 (c < 3, left to `ftFormat`). It writes at most 25 bytes
+// that count and may write 24 more past them, so `o` needs 49 bytes from `p`.
+private fun jsonNumAt(o: &mut Bytes, p0: U64, bits: U64): U64 {
   val t = bits & 0xF_FFFF_FFFF_FFFFu64
   val bq = (bits >> 52) & 0x7FFu64
+  var p = p0
+  if ((bits >> 63) == 1u64) {
+    o[p] = 45u8
+    p = p + 1u64
+  }
   var f = 0u64
   var e = 0i64
   if (bq != 0u64) {
@@ -1309,293 +1610,580 @@ private fun jsonPutF64(out: &mut Buf<U8>, bits: U64): Bool {
     val c = 0x10_0000_0000_0000u64 | t
     val mq = (0i64 - q).truncU64() & 63u64
     if (q < 0i64 && q > -53i64 && (c >> mq) << mq == c) {
-      // an integer below 2^53: its own digits are the shortest
-      f = c >> mq
-    } else {
-      val (f1, k1) = jsonToDecimal(q, c)
-      f = f1
-      e = k1
+      // an integer below 2^53: its own digits are the shortest, and at most 16
+      val x = c >> mq
+      return jsonDigitsAt(o, p, x, jsonDigitCount(x))
     }
+    val (f1, k1) = jsonToDecimal(q, c)
+    f = f1
+    e = k1
   } else {
-    if (t < 3u64) { return false }
+    if (t < 3u64) { return p0 }
     val (f1, k1) = jsonToDecimal(-1074i64, t)
     f = f1
     e = k1
   }
-  if (f == 0u64) { return false }
-  while (f % 10u64 == 0u64) decreases (f) {
-    f = f / 10u64
-    e = e + 1i64
+  if (f == 0u64) { return p0 }
+  if (f % 10u64 == 0u64) {
+    // without trailing zeros: 8 of them twice, then 4, 2 and 1
+    for (r in 0u64 until 2u64) {
+      if (f % 100_000_000u64 == 0u64) {
+        f = f / 100_000_000u64
+        e = e + 8i64
+      }
+    }
+    if (f % 10000u64 == 0u64) {
+      f = f / 10000u64
+      e = e + 4i64
+    }
+    if (f % 100u64 == 0u64) {
+      f = f / 100u64
+      e = e + 2i64
+    }
+    if (f % 10u64 == 0u64) {
+      f = f / 10u64
+      e = e + 1i64
+    }
   }
   val n = jsonDigitCount(f)
-  if ((bits >> 63) == 1u64) { out.push(45u8) }
-  val k = e + n.truncI64()
   val ni = n.truncI64()
-  if (ni <= k && k <= 21i64) {
-    jsonPutDigits(out, f, n)
-    for (i in 0u64 until (k - ni).truncU64()) { out.push(48u8) }
-  } else if (0i64 < k && k <= 21i64) {
-    // d.ddd: the digits, then the point moved in
-    val ku = k.truncU64()
-    val p = JSON_POW10[n - ku]
-    jsonPutDigits(out, f / p, ku)
-    out.push(46u8)
-    jsonPutDigits(out, f % p, n - ku)
-  } else if (-6i64 < k && k <= 0i64) {
-    out.push(48u8)
-    out.push(46u8)
-    for (i in 0u64 until (0i64 - k).truncU64()) { out.push(48u8) }
-    jsonPutDigits(out, f, n)
-  } else {
-    val p = JSON_POW10[n - 1u64]
-    jsonPutDigits(out, f / p, 1u64)
-    if (n > 1u64) {
-      out.push(46u8)
-      jsonPutDigits(out, f % p, n - 1u64)
-    }
-    out.push(101u8)
-    val x = k - 1i64
-    if (x < 0i64) { out.push(45u8) } else { out.push(43u8) }
-    val ax = if (x < 0i64) { (0i64 - x).truncU64() } else { x.truncU64() }
-    var nx = 1u64
-    while (nx < 4u64 && ax >= JSON_POW10[nx]) decreases (4u64 - nx) { nx = nx + 1u64 }
-    jsonPutDigits(out, ax, nx)
+  val k = e + ni
+  if (0i64 < k && k < ni && k <= 7i64) {
+    // ddd.ddd with at most 7 digits before the point
+    return jsonDigitsPoint(o, p, f, n, k.truncU64())
   }
-  true
+  if (ni <= k && k <= 21i64) {
+    // the digits, then k - n zeros
+    p = jsonDigitsAt(o, p, f, n)
+    if (k > ni) {
+      o.storeLe64(p, 0x3030_3030_3030_3030u64)
+      o.storeLe64(p + 8u64, 0x3030_3030_3030_3030u64)
+      o.storeLe64(p + 16u64, 0x3030_3030_3030_3030u64)
+    }
+    return p + (k - ni).truncU64()
+  }
+  if (0i64 < k && k <= 21i64) {
+    // ddd.ddd with 8 or more digits before the point: the two parts apart
+    val ku = k.truncU64()
+    val m = JSON_POW10[n - ku]
+    val ip = f / m
+    p = jsonDigitsAt(o, p, ip, ku)
+    o[p] = 46u8
+    return jsonDigitsAt(o, p + 1u64, f - ip * m, n - ku)
+  }
+  if (-6i64 < k && k <= 0i64) {
+    // 0. and -k zeros
+    o.storeLe64(p, 0x3030_3030_3030_2E30u64)
+    return jsonDigitsAt(o, p + 2u64 + (0i64 - k).truncU64(), f, n)
+  }
+  // d.ddde+x: the digits one place on, the first moved back over the point
+  val q = jsonDigitsAt(o, p + 1u64, f, n)
+  o[p] = o[p + 1u64]
+  if (n > 1u64) {
+    o[p + 1u64] = 46u8
+    p = q
+  } else {
+    p = p + 1u64
+  }
+  o[p] = 101u8
+  val x = k - 1i64
+  o[p + 1u64] = if (x < 0i64) { 45u8 } else { 43u8 }
+  val ax = if (x < 0i64) { (0i64 - x).truncU64() } else { x.truncU64() }
+  jsonDigitsAt(o, p + 2u64, ax, jsonDigitCount(ax))
 }
 
 // ---- printing --------------------------------------------------------------------------------
+//
+// The printer writes into the output buffer as a byte view (`&mut Bytes`): `jsonWriteSome`
+// prints nodes while the view has room for the next one and returns when it has not, and
+// `jsonWrite` gives it a longer buffer and calls it again. So a node costs one test of the
+// room and its bytes are stored without a capacity test each.
 
 private fun jsonHexDigitOf(d: U8): U8 = if (d < 10u8) { d + 48u8 } else { d + 87u8 }
 
-private fun jsonQuote(out: &mut Buf<U8>, b: &Bytes) {
-  out.push(34u8)
+// The JSON string of the bytes `b` written at o[p ..]: the offset after it. Runs that need
+// no escape are copied at once. It writes at most 6 b.len + 2 bytes.
+private fun jsonQuoteAt(o: &mut Bytes, p0: U64, b: &Bytes): U64 {
+  var p = p0
+  o[p] = 34u8
+  p = p + 1u64
   var i = 0u64
-  while (i < b.len) decreases (b.len - i) {
-    // a run of bytes that need no escape, copied at once
+  for (step in 0u64 until b.len) {
+    if (i >= b.len) { break }
     val e = jsonPlainEnd(b, i)
     if (e > i) {
-      out.append(b.sub(i, e - i))
+      o.sub(p, e - i).copyFrom(b.sub(i, e - i))
+      p = p + (e - i)
       i = e
     }
     if (i >= b.len) { break }
     val c = b[i]
     i = i + 1u64
     if (c == 34u8 || c == 92u8) {
-      out.push(92u8)
-      out.push(c)
-    } else if (c == 10u8) {
-      out.push(92u8)
-      out.push(110u8)
-    } else if (c == 13u8) {
-      out.push(92u8)
-      out.push(114u8)
-    } else if (c == 9u8) {
-      out.push(92u8)
-      out.push(116u8)
-    } else if (c == 8u8) {
-      out.push(92u8)
-      out.push(98u8)
-    } else if (c == 12u8) {
-      out.push(92u8)
-      out.push(102u8)
-    } else if (c < 32u8) {
-      out.push(92u8)
-      out.push(117u8)
-      out.push(48u8)
-      out.push(48u8)
-      out.push(jsonHexDigitOf(c >> 4))
-      out.push(jsonHexDigitOf(c & 15u8))
+      o[p] = 92u8
+      o[p + 1u64] = c
+      p = p + 2u64
+    } else if (c >= 32u8) {
+      o[p] = c
+      p = p + 1u64
     } else {
-      out.push(c)
+      o[p] = 92u8
+      val s = if (c == 10u8) { 110u8 } else if (c == 13u8) { 114u8 } else if (c == 9u8) { 116u8 }
+        else if (c == 8u8) { 98u8 } else if (c == 12u8) { 102u8 } else { 117u8 }
+      o[p + 1u64] = s
+      p = p + 2u64
+      if (s == 117u8) {
+        o[p] = 48u8
+        o[p + 1u64] = 48u8
+        o[p + 2u64] = jsonHexDigitOf(c >> 4)
+        o[p + 3u64] = jsonHexDigitOf(c & 15u8)
+        p = p + 4u64
+      }
     }
   }
-  out.push(34u8)
+  o[p] = 34u8
+  p + 1u64
 }
 
-// `v` printed compactly. It recurses only into nested arrays and objects (their elements in a
-// loop), `d` bounding the nesting for the measure (`stringify` passes 2^63, never reached).
-private fun jsonWrite(out: &mut Buf<U8>, v: &JsonValue, d: U64) decreases (d) {
-  when (v) {
-    JsonValue.Null -> out.append(b"null")
-    is JsonValue.Bool -> if (v.v) { out.append(b"true") } else { out.append(b"false") }
-    is JsonValue.Num -> {
-      val x = v.v
-      if (x != x || x - x != 0.0f64) {
-        out.append(b"null")
-      } else if (x == 0.0f64 || !jsonPutF64(out, x.toBits())) {
-        ftFormat(out, x.toBits(), 64u64, 53u64, -1074i64)
-      }
+// the bytes a string or key node prints as at most (its quotes not counted)
+private inline fun jsonStrRoom(w0: U64): U64 =
+  if ((w0 & JN_PLAIN) != 0u64) { w0 >> 4 } else { (w0 >> 4) * 6u64 }
+
+// The string or key node (w0, w1) written at o[p ..]: the offset after it. A plain one is
+// its bytes between quotes: one 32-byte load and store when it is that short and `text` has
+// the 32 bytes (a parsed document's does: its padding), else a copy of its length. `o` needs
+// 34 bytes from `p`, or the string's room and 2 if that is more.
+private inline fun jsonStrAt(o: &mut Bytes, p: U64, text: &Bytes, w0: U64, w1: U64): U64 {
+  val len = w0 >> 4
+  if ((w0 & JN_PLAIN) == 0u64) { return jsonQuoteAt(o, p, text.sub(w1, len)) }
+  o[p] = 34u8
+  if (len <= 32u64 && text.len - w1 >= 32u64) {
+    Vec<U8, 32>.loadLe(text, w1).storeLe(o, p + 1u64)
+  } else {
+    o.sub(p + 1u64, len).copyFrom(text.sub(w1, len))
+  }
+  o[p + 1u64 + len] = 34u8
+  p + len + 2u64
+}
+
+// the room a step of `jsonWriteSome` asks for beyond its strings: a comma, a colon, four
+// quotes, a number or a literal with its store's surplus (33), or a short string's 32-byte
+// store
+private const JSON_STEP_ROOM: U64 = 80u64
+
+// Prints the nodes [i0, end) of a subtree into `o` from offset `p0` on, as far as `o` has
+// room: (the node it stopped at, the offset after the bytes written, the room that node
+// needs from there; `end` and 0 when all are printed; the node and 0 when `st` is full).
+// One loop over the nodes: `st` holds from word 2 on, for every open array or object, the
+// number of values still to come in the one around it, twice, plus 1 when that one is an
+// object; `left` and `obj` are the same for the innermost open one, and `first` says that
+// nothing was printed in it yet. Between two calls these three are word 0 of `st` (left,
+// four times, plus 2 for `obj` and 1 for `first`) and the number of open ones is word 1.
+private fun jsonWriteSome(
+  o: &mut Bytes,
+  p0: U64,
+  nodes: &Slice<U64>,
+  text: &Bytes,
+  i0: U64,
+  end: U64,
+  st: &mut Slice<U64>
+): (U64, U64, U64) {
+  val s0 = st[0u64]
+  var left = s0 >> 2
+  var obj = (s0 & 2u64) != 0u64
+  var first = (s0 & 1u64) != 0u64
+  var depth = st[1u64]
+  var i = i0
+  var p = p0
+  for (step in 0u64 until end - i0) {
+    if (i >= end) { break }
+    // this step's key and value, and the room they need (a closing bracket per open level)
+    var need = JSON_STEP_ROOM + depth
+    var k0 = 0u64
+    var k1 = 0u64
+    var vi = i
+    if (obj) {
+      k0 = nodes[i << 1]
+      k1 = nodes[(i << 1) + 1u64]
+      need = need + jsonStrRoom(k0)
+      vi = i + 1u64
     }
-    is JsonValue.Str -> jsonQuote(out, v.v.utf8)
-    is JsonValue.Arr -> {
-      out.push(91u8)
-      var p = v.items.share()
-      var first = true
-      var go = true
-      // the measure: a list is finite, but its length is no expression here; `fuel` counts
-      // down from 2^64 - 1 (one step per element)
-      var fuel = 0xFFFF_FFFF_FFFF_FFFFu64
-      while (go && fuel > 0u64) decreases (fuel) {
-        fuel = fuel - 1u64
-        val q = p.share()
-        when (q) {
-          JsonItems.End -> go = false
-          is JsonItems.Item -> {
-            if (!first) { out.push(44u8) }
-            first = false
-            jsonWrite(out, q.head, d -% 1u64)
-            p = q.tail.share()
+    val w0 = nodes[vi << 1]
+    val w1 = nodes[(vi << 1) + 1u64]
+    val k = w0 & 7u64
+    if (k == JN_STR) { need = need + jsonStrRoom(w0) }
+    // (no room in `o`, or none in `st` for a bracket this step may open)
+    val full = depth + 3u64 > st.len
+    if (o.len - p < need || full) {
+      st[0u64] = (left << 2) | (if (obj) { 2u64 } else { 0u64 }) | (if (first) { 1u64 } else { 0u64 })
+      st[1u64] = depth
+      return (i, p, if (full) { 0u64 } else { need })
+    }
+    if (!first) {
+      o[p] = 44u8
+      p = p + 1u64
+    }
+    if (obj) {
+      p = jsonStrAt(o, p, text, k0, k1)
+      o[p] = 58u8
+      p = p + 1u64
+    }
+    i = vi + 1u64
+    var done = true
+    if (k == JN_NUM) {
+      if ((w1 & 0x7FF0_0000_0000_0000u64) == 0x7FF0_0000_0000_0000u64) {
+        // NaN and the infinities
+        o.storeLe64(p, 0x6C6C_756Eu64)
+        p = p + 4u64
+      } else {
+        if ((w1 << 1) == 0u64) {
+          // 0 and -0
+          val neg = w1 >> 63
+          o.storeLe64(p, if (neg == 0u64) { 0x30u64 } else { 0x302Du64 })
+          p = p + 1u64 + neg
+        } else {
+          val q = jsonNumAt(o, p, w1)
+          if (q != p) { p = q } else {
+            // the two least subnormals
+            var tmp = Bytes()
+            ftFormat(tmp, w1, 64u64, 53u64, -1074i64)
+            o.sub(p, tmp.len).copyFrom(tmp)
+            p = p + tmp.len
           }
         }
       }
-      out.push(93u8)
-    }
-    is JsonValue.Obj -> {
-      out.push(123u8)
-      var p = v.members.share()
-      var first = true
-      var go = true
-      var fuel = 0xFFFF_FFFF_FFFF_FFFFu64
-      while (go && fuel > 0u64) decreases (fuel) {
-        fuel = fuel - 1u64
-        val q = p.share()
-        when (q) {
-          JsonMembers.End -> go = false
-          is JsonMembers.Member -> {
-            if (!first) { out.push(44u8) }
-            first = false
-            jsonQuote(out, q.key.utf8)
-            out.push(58u8)
-            jsonWrite(out, q.value, d -% 1u64)
-            p = q.tail.share()
-          }
-        }
+    } else if (k == JN_STR) {
+      p = jsonStrAt(o, p, text, w0, w1)
+    } else if (k == JN_ARR || k == JN_OBJ) {
+      val c = w0 >> 4
+      if (c == 0u64) {
+        o[p] = if (k == JN_ARR) { 91u8 } else { 123u8 }
+        o[p + 1u64] = if (k == JN_ARR) { 93u8 } else { 125u8 }
+        p = p + 2u64
+      } else {
+        o[p] = if (k == JN_ARR) { 91u8 } else { 123u8 }
+        p = p + 1u64
+        st[depth + 2u64] = (left << 1) | (if (obj) { 1u64 } else { 0u64 })
+        left = c
+        obj = k == JN_OBJ
+        first = true
+        depth = depth + 1u64
+        done = false
       }
-      out.push(125u8)
+    } else if (k == JN_NULL) {
+      o.storeLe64(p, 0x6C6C_756Eu64)
+      p = p + 4u64
+    } else if (k == JN_TRUE) {
+      o.storeLe64(p, 0x6575_7274u64)
+      p = p + 4u64
+    } else {
+      o.storeLe64(p, 0x65_736C_6166u64)
+      p = p + 5u64
+    }
+    if (done) {
+      first = false
+      // the value is one of the innermost open container's: close every one it completes
+      for (q in 0u64 until depth) {
+        if (depth == 0u64) { break }
+        left = left - 1u64
+        if (left > 0u64) { break }
+        o[p] = if (obj) { 125u8 } else { 93u8 }
+        p = p + 1u64
+        depth = depth - 1u64
+        val f = st[depth + 2u64]
+        left = f >> 1
+        obj = (f & 1u64) == 1u64
+      }
     }
   }
+  (end, p, 0u64)
+}
+
+// the most bytes `jsonWrite` adds to the buffer's length at once (unless one node needs more)
+private const JSON_CHUNK: U64 = 65536u64
+
+// The value at node `at` printed compactly at the end of `out`. `room` is a guess of the
+// text's length: an empty `out` is replaced by a buffer of that capacity, so a good guess
+// means one allocation. The buffer's length grows a chunk at a time ahead of the text (the
+// new bytes are zeroed just before they are written) and is cut back at the end.
+private fun jsonWrite(out: &mut Buf<U8>, nodes: &Slice<U64>, text: &Bytes, at: U64, room: U64) {
+  val end = at + jsonSpan(nodes, at)
+  if (out.len == 0u64) { out = Bytes.withCapacity(room + JSON_STEP_ROOM) }
+  var st = Buf<U64>()
+  st.resize(64u64, 0u64)
+  st[0u64] = 1u64
+  var i = at
+  var p = out.len
+  var need = JSON_STEP_ROOM
+  var chunk = if (room + JSON_STEP_ROOM < JSON_CHUNK) { room + JSON_STEP_ROOM } else { JSON_CHUNK }
+  for (round in 0u64 until ((end - at) << 1) + 2u64) {
+    if (need == 0u64) {
+      // the stack was full
+      st.resize(st.len << 1, 0u64)
+      need = JSON_STEP_ROOM
+    } else {
+      out.resize(p + (if (need > chunk) { need } else { chunk }), 0u8)
+      if (chunk < JSON_CHUNK) { chunk = chunk << 1 }
+    }
+    val (ni, np, more) = jsonWriteSome(out, p, nodes, text, i, end, st)
+    i = ni
+    p = np
+    need = more
+    if (i >= end) { break }
+  }
+  out.truncate(p)
+}
+
+// a guess of the length of the compact text of the value at `at`: for a whole parsed
+// document its text's (the document keeps a copy of it as its strings' bytes), else 16
+// bytes a node
+private fun jsonRoom(nodes: &Slice<U64>, text: &Bytes, at: U64): U64 {
+  val span = jsonSpan(nodes, at)
+  if (at == 0u64 && (span << 1) == nodes.len && text.len > span) { text.len } else { span << 4 }
 }
 
 // Compact JSON text: no whitespace, members in order.
 fun JsonValue.stringify(&this): String {
   var out = Bytes()
-  jsonWrite(out, this, 0x8000_0000_0000_0000u64)
+  jsonWrite(out, this.nodes, this.text, this.at, jsonRoom(this.nodes, this.text, this.at))
   String(out)
 }
 
 // The text of `stringify` appended to `out` as bytes (serde_json's `to_writer` / `to_vec`):
 // no `String` is made, so its UTF-8 is not checked again.
-fun JsonValue.writeTo(&this, out: &mut Buf<U8>) { jsonWrite(out, this, 0x8000_0000_0000_0000u64) }
+fun JsonValue.writeTo(&this, out: &mut Buf<U8>) {
+  jsonWrite(out, this.nodes, this.text, this.at, jsonRoom(this.nodes, this.text, this.at))
+}
 
 // ---- reading ---------------------------------------------------------------------------------
+//
+// Two levels. A `JsonValue` is a handle: making one (`at`, `get`, `valueOf`) shares the
+// document's two buffers. A walk over many values uses node ids instead, plain `U64`s that
+// name the values of one document: `v.node()` is `v`'s own, `firstOf` and `nextOf` give an
+// array's elements and an object's members' values in order (`keyOf` their keys), and every
+// reader has an `..Of(n)` form. Ids are meaningful only as these functions return them, for
+// the document they came from; any other id is read as whatever node is there, or traps
+// `index out of bounds` past the last node.
 
-fun JsonValue.isNull(&this): Bool = this is JsonValue.Null
+// the number of nodes of the subtree at node `i`
+private inline fun jsonSpan(nodes: &Slice<U64>, i: U64): U64 =
+  if (((nodes[i << 1] & 7u64) -% JN_ARR) < 2u64) { nodes[(i << 1) + 1u64] } else { 1u64 }
 
-fun JsonValue.asBool(&this): Bool? = when (this) {
-  is JsonValue.Bool -> this.v
-  else -> null
+// the bytes [off, off + len) of `text` as a string
+private fun jsonTextAt(text: &Bytes, off: U64, len: U64): String {
+  var o = Bytes.withCapacity(len)
+  o.append(text.sub(off, len))
+  String.fromUtf8(o) ?: ""
 }
 
-fun JsonValue.asF64(&this): F64? = when (this) {
-  is JsonValue.Num -> this.v
-  else -> null
+// This value's node id.
+inline fun JsonValue.node(&this): U64 = this.at
+
+// The value at node `n` as a handle of its own.
+fun JsonValue.valueOf(&this, n: U64): JsonValue = JsonValue(this.nodes.share(), this.text.share(), n)
+
+fun JsonValue.kindOf(&this, n: U64): JsonKind {
+  val k = this.nodes[n << 1] & 7u64
+  if (k == JN_NULL) { return JsonKind.Null }
+  if (k <= JN_TRUE) { return JsonKind.Bool }
+  if (k == JN_NUM) { return JsonKind.Num }
+  if (k == JN_ARR) { return JsonKind.Arr }
+  if (k == JN_OBJ) { return JsonKind.Obj }
+  JsonKind.Str
 }
 
-fun JsonValue.asStr(&this): String? = when (this) {
-  is JsonValue.Str -> this.v.share()
-  else -> null
+inline fun JsonValue.isNullOf(&this, n: U64): Bool = (this.nodes[n << 1] & 7u64) == JN_NULL
+
+inline fun JsonValue.boolOf(&this, n: U64): Bool? {
+  val k = this.nodes[n << 1] & 7u64
+  if (k == JN_TRUE) { return true }
+  if (k == JN_FALSE) { return false }
+  null
 }
 
-private fun itemsLen(xs: &JsonItems): U64 = when (xs) {
-  JsonItems.End -> 0u64
-  is JsonItems.Item -> 1u64 + itemsLen(xs.tail)
+inline fun JsonValue.f64Of(&this, n: U64): F64? {
+  if ((this.nodes[n << 1] & 7u64) != JN_NUM) { return null }
+  F64.fromBits(this.nodes[(n << 1) + 1u64])
 }
 
-private fun membersLen(xs: &JsonMembers): U64 = when (xs) {
-  JsonMembers.End -> 0u64
-  is JsonMembers.Member -> 1u64 + membersLen(xs.tail)
+// A string's value (a copy of its bytes).
+fun JsonValue.strOf(&this, n: U64): String? {
+  val w = this.nodes[n << 1]
+  if ((w & 7u64) != JN_STR) { return null }
+  jsonTextAt(this.text, this.nodes[(n << 1) + 1u64], w >> 4)
 }
 
 // The number of elements of an array or members of an object (0 for anything else).
-fun JsonValue.size(&this): U64 = when (this) {
-  is JsonValue.Arr -> itemsLen(this.items)
-  is JsonValue.Obj -> membersLen(this.members)
-  else -> 0u64
+inline fun JsonValue.sizeOf(&this, n: U64): U64 {
+  val w = this.nodes[n << 1]
+  if ((w & 7u64) == JN_ARR || (w & 7u64) == JN_OBJ) { w >> 4 } else { 0u64 }
 }
 
-private fun itemAt(xs: &JsonItems, i: U64): JsonValue? = when (xs) {
-  JsonItems.End -> null
-  is JsonItems.Item -> if (i == 0u64) { xs.head.share() } else { itemAt(xs.tail, i - 1u64) }
+// The first element of the array `n`, or the first member's value of the object `n`
+// (meaningful when `sizeOf(n)` is not 0).
+inline fun JsonValue.firstOf(&this, n: U64): U64 =
+  if ((this.nodes[n << 1] & 7u64) == JN_OBJ) { n + 2u64 } else { n + 1u64 }
+
+// The element after the element `n` of an array, or the value of the member after the
+// member whose value is `n` (meaningful unless `n` is the last one). A walk over `c`:
+// `var p = v.firstOf(c)`, then `v.sizeOf(c)` times the work on `p` and `p = v.nextOf(p)`.
+inline fun JsonValue.nextOf(&this, n: U64): U64 {
+  val p = n + jsonSpan(this.nodes, n)
+  if ((p << 1) < this.nodes.len && (this.nodes[p << 1] & 7u64) == JN_KEY) { p + 1u64 } else { p }
 }
 
-private fun memberGet(xs: &JsonMembers, key: &String): JsonValue? = when (xs) {
-  JsonMembers.End -> null
-  is JsonMembers.Member -> if (xs.key == key) { xs.value.share() } else { memberGet(xs.tail, key) }
+// The key of the member whose value is `n`; null when `n` is not a member's value.
+fun JsonValue.keyOf(&this, n: U64): String? {
+  if (n == 0u64) { return null }
+  val w = this.nodes[(n - 1u64) << 1]
+  if ((w & 7u64) != JN_KEY) { return null }
+  jsonTextAt(this.text, this.nodes[((n - 1u64) << 1) + 1u64], w >> 4)
 }
 
-private fun memberKey(xs: &JsonMembers, i: U64): String? = when (xs) {
-  JsonMembers.End -> null
-  is JsonMembers.Member -> if (i == 0u64) { xs.key.share() } else { memberKey(xs.tail, i - 1u64) }
+// The number of nodes of the value at `n`: 1, plus those of its elements, or of its
+// members' values and one per key. Every element and member has fewer, so it is the measure
+// of a recursion over a document: `fun f(v: &JsonValue, n: U64, m: U64) decreases (m)`,
+// called `f(v, p, v.weightOf(p))`.
+inline fun JsonValue.weightOf(&this, n: U64): U64 = jsonSpan(this.nodes, n)
+
+// The node of element `i` of the array `n`, or of member `i`'s value of the object `n`;
+// null otherwise. It walks over the `i` values before it.
+fun JsonValue.atOf(&this, n: U64, i: U64): U64? {
+  if (i >= this.sizeOf(n)) { return null }
+  var p = this.firstOf(n)
+  for (s in 0u64 until i) { p = this.nextOf(p) }
+  p
 }
 
-private fun memberValue(xs: &JsonMembers, i: U64): JsonValue? = when (xs) {
-  JsonMembers.End -> null
-  is JsonMembers.Member -> if (i == 0u64) { xs.value.share() } else { memberValue(
-    xs.tail,
-    i - 1u64
-  ) }
+// The node of the value of the first member called `key` of the object `n`.
+fun JsonValue.getOf(&this, n: U64, key: &String): U64? {
+  val w = this.nodes[n << 1]
+  if ((w & 7u64) != JN_OBJ) { return null }
+  val kb = key.utf8
+  var p = n + 1u64
+  for (s in 0u64 until w >> 4) {
+    val k0 = this.nodes[p << 1]
+    if ((k0 >> 4) == kb.len && jsonSame(this.text.sub(this.nodes[(p << 1) + 1u64], kb.len), kb)) {
+      return p + 1u64
+    }
+    p = p + 1u64 + jsonSpan(this.nodes, p + 1u64)
+  }
+  null
 }
+
+fun JsonValue.kind(&this): JsonKind = this.kindOf(this.at)
+
+fun JsonValue.isNull(&this): Bool = this.isNullOf(this.at)
+
+fun JsonValue.asBool(&this): Bool? = this.boolOf(this.at)
+
+fun JsonValue.asF64(&this): F64? = this.f64Of(this.at)
+
+fun JsonValue.asStr(&this): String? = this.strOf(this.at)
+
+fun JsonValue.size(&this): U64 = this.sizeOf(this.at)
 
 // Element `i` of an array, or member `i`'s value of an object; null otherwise.
-fun JsonValue.at(&this, i: U64): JsonValue? = when (this) {
-  is JsonValue.Arr -> itemAt(this.items, i)
-  is JsonValue.Obj -> memberValue(this.members, i)
-  else -> null
+fun JsonValue.at(&this, i: U64): JsonValue? {
+  val p = this.atOf(this.at, i) ?: return null
+  this.valueOf(p)
 }
 
 // The key of member `i` of an object.
-fun JsonValue.keyAt(&this, i: U64): String? = when (this) {
-  is JsonValue.Obj -> memberKey(this.members, i)
-  else -> null
+fun JsonValue.keyAt(&this, i: U64): String? {
+  val p = this.atOf(this.at, i) ?: return null
+  this.keyOf(p)
 }
 
 // The value of the first member called `key` of an object.
-fun JsonValue.get(&this, key: &String): JsonValue? = when (this) {
-  is JsonValue.Obj -> memberGet(this.members, key)
-  else -> null
+fun JsonValue.get(&this, key: &String): JsonValue? {
+  val p = this.getOf(this.at, key) ?: return null
+  this.valueOf(p)
 }
 
 // ---- building ----------------------------------------------------------------------------------
 
-private fun itemsAppend(xs: &JsonItems, x: JsonValue): JsonItems = when (xs) {
-  JsonItems.End -> JsonItems.Item(x, JsonItems.End)
-  is JsonItems.Item -> JsonItems.Item(xs.head.share(), itemsAppend(xs.tail, x))
+private fun jsonLeaf(w0: U64, w1: U64, text: Bytes): JsonValue {
+  var nodes = Buf<U64>.withCapacity(2u64)
+  nodes.push(w0)
+  nodes.push(w1)
+  JsonValue(nodes, text, 0u64)
 }
 
-private fun membersAppend(xs: &JsonMembers, k: String, x: JsonValue): JsonMembers = when (xs) {
-  JsonMembers.End -> JsonMembers.Member(k, x, JsonMembers.End)
-  is JsonMembers.Member -> JsonMembers.Member(
-    xs.key.share(),
-    xs.value.share(),
-    membersAppend(xs.tail, k, x)
-  )
+// the first word of a string node (kind JN_STR or JN_KEY) for the bytes `b`
+private fun jsonStrWord(kind: U64, b: &Bytes): U64 =
+  kind | (if (jsonPlainEnd(b, 0u64) == b.len) { JN_PLAIN } else { 0u64 }) | (b.len << 4)
+
+fun jsonNull(): JsonValue = jsonLeaf(JN_NULL, 0u64, Bytes())
+
+fun jsonBool(v: Bool): JsonValue = jsonLeaf(if (v) { JN_TRUE } else { JN_FALSE }, 0u64, Bytes())
+
+fun jsonNum(v: F64): JsonValue = jsonLeaf(JN_NUM, v.toBits(), Bytes())
+
+fun jsonStr(v: String): JsonValue {
+  var text = Bytes.withCapacity(v.utf8.len)
+  text.append(v.utf8)
+  jsonLeaf(jsonStrWord(JN_STR, v.utf8), 0u64, text)
 }
 
-fun jsonArray(): JsonValue = JsonValue.Arr(JsonItems.End)
+fun jsonArray(): JsonValue = jsonLeaf(JN_ARR, 1u64, Bytes())
 
-fun jsonObject(): JsonValue = JsonValue.Obj(JsonMembers.End)
+fun jsonObject(): JsonValue = jsonLeaf(JN_OBJ, 1u64, Bytes())
 
-// An array with `x` appended (anything else is returned as it is).
-fun JsonValue.plus(&this, x: JsonValue): JsonValue = when (this) {
-  is JsonValue.Arr -> JsonValue.Arr(itemsAppend(this.items, x))
-  else -> this.share()
+// the nodes [from, to) of one document appended to another's: a string's or key's bytes are
+// appended to `dt` and its node points there (nothing else in a node depends on where it is)
+private fun jsonCopy(
+  dn: &mut Buf<U64>,
+  dt: &mut Buf<U8>,
+  sn: &Slice<U64>,
+  st: &Bytes,
+  from: U64,
+  to: U64
+) {
+  for (i in from until to) {
+    val w0 = sn[i << 1]
+    val w1 = sn[(i << 1) + 1u64]
+    dn.push(w0)
+    if ((w0 & 7u64) == JN_STR || (w0 & 7u64) == JN_KEY) {
+      dn.push(dt.len)
+      dt.append(st.sub(w1, w0 >> 4))
+    } else {
+      dn.push(w1)
+    }
+  }
+}
+
+// An array with `x` appended (anything else is returned as it is). A new document: O(n).
+fun JsonValue.plus(&this, x: JsonValue): JsonValue {
+  val w = this.nodes[this.at << 1]
+  if ((w & 7u64) != JN_ARR) { return this.share() }
+  val span = this.nodes[(this.at << 1) + 1u64]
+  val xs = jsonSpan(x.nodes, x.at)
+  var dn = Buf<U64>.withCapacity((span + xs) << 1)
+  var dt = Bytes()
+  dn.push(JN_ARR | (((w >> 4) + 1u64) << 4))
+  dn.push(span + xs)
+  jsonCopy(dn, dt, this.nodes, this.text, this.at + 1u64, this.at + span)
+  jsonCopy(dn, dt, x.nodes, x.text, x.at, x.at + xs)
+  JsonValue(dn, dt, 0u64)
 }
 
 // An object with the member `key: x` appended.
-fun JsonValue.with(&this, key: String, x: JsonValue): JsonValue = when (this) {
-  is JsonValue.Obj -> JsonValue.Obj(membersAppend(this.members, key, x))
-  else -> this.share()
+fun JsonValue.with(&this, key: String, x: JsonValue): JsonValue {
+  val w = this.nodes[this.at << 1]
+  if ((w & 7u64) != JN_OBJ) { return this.share() }
+  val span = this.nodes[(this.at << 1) + 1u64]
+  val xs = jsonSpan(x.nodes, x.at)
+  var dn = Buf<U64>.withCapacity((span + xs + 1u64) << 1)
+  var dt = Bytes()
+  dn.push(JN_OBJ | (((w >> 4) + 1u64) << 4))
+  dn.push(span + xs + 1u64)
+  jsonCopy(dn, dt, this.nodes, this.text, this.at + 1u64, this.at + span)
+  dn.push(jsonStrWord(JN_KEY, key.utf8))
+  dn.push(dt.len)
+  dt.append(key.utf8)
+  jsonCopy(dn, dt, x.nodes, x.text, x.at, x.at + xs)
+  JsonValue(dn, dt, 0u64)
 }
 
 // ---- laws --------------------------------------------------------------------------------------
@@ -1621,7 +2209,7 @@ fun jsonNormal(s: &String): Bool {
 
 // every string survives printing and parsing
 fun jsonStringRoundTrips(s: &String): Bool {
-  val v = JsonValue.Str(s.share())
+  val v = jsonStr(s.share())
   val r = parseJson(v.stringify())
   when (r) {
     is Ok -> (r.value.asStr() ?: "x$s") == s

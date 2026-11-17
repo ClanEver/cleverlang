@@ -55,12 +55,12 @@ export fun query(s: String, key: String, i: U64): String {
 // an object built member by member
 export fun build(n: U64): String {
   var arr = jsonArray()
-  for (i in 0u64 until n) { arr = arr.plus(JsonValue.Num(i.toF64() / 4.0f64)) }
+  for (i in 0u64 until n) { arr = arr.plus(jsonNum(i.toF64() / 4.0f64)) }
   var o = jsonObject()
-  o = o.with("name", JsonValue.Str("a\"b\n\x01"))
+  o = o.with("name", jsonStr("a\"b\n\x01"))
   o = o.with("list", arr)
-  o = o.with("ok", JsonValue.Bool(n % 2u64 == 0u64))
-  o = o.with("none", JsonValue.Null)
+  o = o.with("ok", jsonBool(n % 2u64 == 0u64))
+  o = o.with("none", jsonNull())
   o.stringify()
 }
 
@@ -127,7 +127,7 @@ export fun laws(s: String): U8 {
 
 // a number printed by `stringify` (the Schubfach path, and `ftFormat` for 0 and the two least
 // subnormals), from its bits
-export fun numText(bits: U64): String = JsonValue.Num(F64.fromBits(bits)).stringify()
+export fun numText(bits: U64): String = jsonNum(F64.fromBits(bits)).stringify()
 
 // the bits of the number a text parses to (Eisel-Lemire, or `parseF64` past 19 digits and
 // beyond the doubles), or 1 for an error or another kind of value
@@ -155,7 +155,7 @@ export fun numAgrees(seed: U64, n: U64): Bool {
     z = z ^ (z >> 31)
     val x = F64.fromBits(z)
     if (x == x && x - x == 0.0f64) {
-      if (JsonValue.Num(x).stringify() != x.toStr()) { return false }
+      if (jsonNum(x).stringify() != x.toStr()) { return false }
     }
   }
   true
@@ -192,5 +192,133 @@ export fun parseBytes(b: &Bytes): String {
       String.fromUtf8(out) ?: "not UTF-8"
     }
     is Err -> "${r.error}"
+  }
+}
+
+fun kindName(k: JsonKind): String =
+  when (k) {
+    JsonKind.Null -> "null"
+    JsonKind.Bool -> "bool"
+    JsonKind.Num -> "num"
+    JsonKind.Str -> "str"
+    JsonKind.Arr -> "arr"
+    JsonKind.Obj -> "obj"
+  }
+
+// The value at node `n` as the node walk sees it (`firstOf`, `nextOf`, `sizeOf`, `keyOf`,
+// `weightOf` and the readers by node): z, t, f, n, <string>, [size:weight:elements] and
+// {size:weight:key=value,..}. `m` is the measure: the node's weight.
+fun shapeAt(v: &JsonValue, n: U64, m: U64, out: &mut Buf<U8>) decreases (m) {
+  val k = v.kindOf(n)
+  val size = v.sizeOf(n)
+  when (k) {
+    JsonKind.Null -> out.append(if (v.isNullOf(n)) { b"z" } else { b"?" })
+    JsonKind.Bool -> out.append(if (v.boolOf(n) ?: false) { b"t" } else { b"f" })
+    JsonKind.Num -> out.append(if (v.f64Of(n) != null) { b"n" } else { b"?" })
+    JsonKind.Str -> {
+      val s = v.strOf(n) ?: "?"
+      out.push(60u8)
+      out.append(s.utf8)
+      out.push(62u8)
+    }
+    else -> {
+      val isObj = k == JsonKind.Obj
+      val head = "$size:${v.weightOf(n)}:"
+      out.push(if (isObj) { 123u8 } else { 91u8 })
+      out.append(head.utf8)
+      var p = v.firstOf(n)
+      for (i in 0u64 until size) {
+        if (i > 0u64) { out.push(44u8) }
+        val key = v.keyOf(p)
+        if (key != null) {
+          out.append(key.utf8)
+          out.push(61u8)
+        }
+        if ((key != null) != isObj) { out.push(33u8) }
+        shapeAt(v, p, v.weightOf(p), out)
+        p = v.nextOf(p)
+      }
+      out.push(if (isObj) { 125u8 } else { 93u8 })
+    }
+  }
+}
+
+// the shape of a text's value, by the node walk
+export fun shape(s: String): String {
+  val r = parseJson(s)
+  when (r) {
+    is Ok -> {
+      var out = Bytes()
+      val n = r.value.node()
+      shapeAt(r.value, n, r.value.weightOf(n), out)
+      String.fromUtf8(out) ?: "not UTF-8"
+    }
+    is Err -> "error"
+  }
+}
+
+// element `i` of the value at `key`, by node (`getOf`, `atOf`, `valueOf`) and by handle:
+// its kind, whether it is null, its boolean, its key by node and by index, its size, its
+// weight and its text
+export fun probe(s: String, key: String, i: U64): String {
+  val r = parseJson(s)
+  var sb = stringBuilder()
+  when (r) {
+    is Ok -> {
+      val n = r.value.getOf(r.value.node(), key)
+      if (n != null) {
+        val c = r.value.valueOf(n)
+        val e = r.value.atOf(n, i)
+        if (e != null) {
+          val h = r.value.valueOf(e)
+          val b = h.asBool()
+          val bt = if (b != null) { if (b) { "true" } else { "false" } } else { "-" }
+          val k1 = r.value.keyOf(e) ?: "-"
+          val k2 = c.keyAt(i) ?: "-"
+          val kind = kindName(h.kind())
+          val text = h.stringify()
+          sb.add("$kind ${h.isNull()} $bt $k1 $k2 ${h.size()} ${r.value.weightOf(e)} $text")
+        } else {
+          sb.add("no element")
+        }
+      } else {
+        sb.add("no key")
+      }
+    }
+    is Err -> sb.add("error")
+  }
+  sb.build()
+}
+
+// values put together from parsed ones (`plus`, `with`: their nodes and strings are copied
+// into a new document): [a, k, b.get(k) if any, a's first element if any] under the key `k`,
+// then b, then a number; its text, its size and its weight
+export fun grow(s: String, t: String, k: String): String {
+  val ra = parseJson(s)
+  val rb = parseJson(t)
+  when (ra) {
+    is Ok -> {
+      when (rb) {
+        is Ok -> {
+          var arr = jsonArray()
+          arr = arr.plus(ra.value.share())
+          arr = arr.plus(jsonStr(k.share()))
+          val sub = rb.value.get(k)
+          if (sub != null) { arr = arr.plus(sub) }
+          val first = ra.value.at(0u64)
+          if (first != null) { arr = arr.plus(first) }
+          var o = jsonObject()
+          o = o.with(k.share(), arr)
+          o = o.with("b", rb.value.share())
+          o = o.with("n", jsonNum(1.5f64))
+          // `plus` leaves an object as it is, `with` an array
+          o = o.plus(jsonNull())
+          val text = o.stringify()
+          "$text ${o.size()} ${o.weightOf(o.node())}"
+        }
+        is Err -> "error"
+      }
+    }
+    is Err -> "error"
   }
 }

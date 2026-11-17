@@ -6,21 +6,16 @@ import std.*
 
 @limits(heap = 4096 MiB)
 
-// the size of a value: its members and elements, recursively
-fun countOf(v: &JsonValue): U64 = when (v) {
-  is JsonValue.Arr -> 1u64 + countItems(v.items)
-  is JsonValue.Obj -> 1u64 + countMembers(v.members)
-  else -> 1u64
-}
-
-fun countItems(xs: &JsonItems): U64 = when (xs) {
-  JsonItems.End -> 0u64
-  is JsonItems.Item -> countOf(xs.head) + countItems(xs.tail)
-}
-
-fun countMembers(xs: &JsonMembers): U64 = when (xs) {
-  JsonMembers.End -> 0u64
-  is JsonMembers.Member -> countOf(xs.value) + countMembers(xs.tail)
+// the size of the value at node `n` of `v`'s document: its members and elements,
+// recursively (`m` is the measure: the node's weight, smaller for every element and member)
+fun countOf(v: &JsonValue, n: U64, m: U64): U64 decreases (m) {
+  var c = 1u64
+  var p = v.firstOf(n)
+  for (i in 0u64 until v.sizeOf(n)) {
+    c = c + countOf(v, p, v.weightOf(p))
+    p = v.nextOf(p)
+  }
+  c
 }
 
 // parse `reps` times (`parseJsonBytes`: the bytes as they are, as serde's `from_slice`); the
@@ -30,7 +25,7 @@ export fun parse(inp: &Bytes, reps: U64): U64 {
   for (r in 0u64 until reps) {
     val v = parseJsonBytes(inp)
     n = when (v) {
-      is Ok -> countOf(v.value)
+      is Ok -> countOf(v.value, v.value.node(), v.value.weightOf(v.value.node()))
       is Err -> 0u64
     }
   }
