@@ -208,24 +208,28 @@ The same commit made X25519, the Pasta throughput kernel and the MSM 6-10% faste
 not only the new ordering: something else in 37aa90b (or the code shape it produces with the
 pass off) is involved. Not fixed here.
 
-## std: JSON, hashing, SCALE (2026-11-17, one thread, load 6.2-12.2)
+## std: JSON, hashing, SCALE (2026-11-17, one thread; rerun after the review fixes)
 
 Host lock held; competitors at `-C target-cpu=native`, fat LTO; raw rows in
-[data/std-json-hash.json](data/std-json-hash.json); method and the full tables in SPEC-v3
-§17.5 (JSON), §17.11 (hashers), §3.6 (SCALE).
+[data/std-json-hash.json](data/std-json-hash.json) (first run),
+[data/std-json-hash-json-after-review.json](data/std-json-hash-json-after-review.json) (JSON,
+load 9.7-19.5) and [data/std-json-hash-hash-after-review.json](data/std-json-hash-hash-after-review.json)
+(hashers, load 5.0-5.8); method and the full tables in SPEC-v3 §17.5 (JSON), §17.11
+(hashers), §3.6 (SCALE). After the review both sides of the hash bench see their keys
+plainly (the Rust loops had `black_box` per key) and both sides of the JSON bench use one
+estimator.
 
 | Row | Clever | Competitor | Ratio | Verdict |
 |---|---:|---|---:|---|
-| typed JSON encode, 10,000 records | 0.868 ms | serde_json / sonic-rs 1.07 / 0.828 ms | 0.81 / 1.05 | **win** / tie |
-| typed JSON decode, 10,000 records | 1.39 ms | serde_json / sonic-rs 2.62 / 2.06 ms | 0.53 / 0.67 | **win** / **win** |
-| JsonValue parse twitter / canada / citm | 1.10 / 6.38 / 3.28 ms | serde_json `from_slice` | 1.16 / 1.78 / 1.20 | loss |
-| JsonValue stringify twitter / canada / citm | 0.402 / 3.06 / 0.751 ms | serde_json `to_vec` | 1.49 / 2.22 / 2.62 | loss |
-| JsonValue parse (any file) | | sonic-rs | 4.0-4.1 | **loss** |
-| FoldHasher, 4-64 B keys | 0.77-2.27 ns | foldhash 0.2 fast | 0.76-0.93 | **win** |
-| FoldHasher, 256 B-4 KiB | 5.2-61.6 ns | foldhash 0.2 fast | 0.97-1.01 | tie |
-| FoldHasher, `u64` | 0.22 ns | foldhash 0.2 fast | 0.71 | **win** |
-| SipHash-1-3, 4-256 B | | siphasher 1 | 0.98-1.09 | tie (4 B loss) |
-| SipHash-1-3, 1-4 KiB | 188 / 740 ns | siphasher 1 | 1.08 / 1.06 | loss |
+| typed JSON encode, 10,000 records | 1.02 ms | serde_json / sonic-rs 1.20 / 0.976 ms | 0.85 / 1.05 | **win** / tie |
+| typed JSON decode, 10,000 records | 1.68 ms | serde_json / sonic-rs 3.16 / 2.45 ms | 0.53 / 0.68 | not like-for-like: Clever's decoder accepts canonical text only (no whitespace, fixed key order); serde and sonic-rs decode general JSON |
+| JsonValue parse twitter / canada / citm | 1.30 / 7.28 / 2.70 ms | serde_json `from_slice` | 1.14 / 1.80 / 1.31 | loss |
+| JsonValue stringify twitter / canada / citm | 0.408 / 3.68 / 0.901 ms | serde_json `to_vec` | 1.51 / 2.26 / 2.72 | loss |
+| JsonValue parse (any file) | | sonic-rs | 3.4-4.2 | **loss** |
+| FoldHasher, 4-16 B, 1-4 KiB, `u64` | 0.21-58.3 ns | foldhash 0.2 fast (FixedState and RandomState) | 0.95-1.06 | tie |
+| FoldHasher, 32-256 B | 1.67-4.94 ns | foldhash 0.2 fast | 1.06-1.10 | loss |
+| SipHash-1-3, 4-64 B | 4.15-12.2 ns | siphasher 1 (std DefaultHasher) | 1.19-1.53 (0.88-1.02) | loss (tie or win vs std) |
+| SipHash-1-3, 256 B-4 KiB | 43-725 ns | siphasher 1 | 1.09 | loss |
 | SCALE encode / decode, 10,000 transactions | 217 / 506 us | parity-scale-codec 3.7.5 | 1.22 / 1.06 | loss / loss (at the edge) |
 
 ## Not covered yet

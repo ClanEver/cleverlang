@@ -7044,6 +7044,13 @@ shortest form is checked against the model's own definition (the fewest digits t
 back, the closest of them) for edge values: subnormals, the largest finite value, powers of
 ten and of two, halfway inputs of `parseF64` and `parseF32`.
 
+Fixed 2026-11-17 (review of `work/std-json-hash`): `ftFromDecimal` scaled only the numerator
+before its 64-bit quotient, so a text whose digits outnumber the divisor's by more than about
+60 bits (21 or more integer digits and a fraction, `100000000000000000000.5`) lost the
+quotient's high bits and read as 7.77e18. A long digit run is now divided by `10^k · 2^t`
+instead, so the quotient keeps `p + 2` to `p + 4` bits. `parse64` / `parse32` gained ten such
+texts (up to 330 integer digits) against Python's `float`.
+
 Language changes this needed (2026-11-13): `String` is the head of extension functions
 (`fun String.trim(&this)`; `tyHead?`, the built-in names `len`, `utf8`, `share`, `compareTo`,
 `codepoints` stay the built-in methods); a method call `x.m(..)` keeps, across packages, the
@@ -7297,7 +7304,9 @@ text.
   whitespace, `\u` escapes with surrogate pairs (a lone surrogate is `BadEscape`), numbers
   by the RFC grammar, correctly rounded (`1e400` is infinite), nesting to 128 levels
   (`TooDeep` beyond); `JsonError(at, kind)` gives the byte offset and one of `Eof`,
-  `Unexpected`, `BadNumber`, `BadString`, `BadEscape`, `TooDeep`, `Trailing`.
+  `Unexpected`, `BadNumber`, `BadString`, `BadEscape`, `TooDeep`, `Trailing`. Exponent
+  digits past 10^6 saturate (the exponent alone then decides: 0 or beyond the doubles);
+  no valid text traps.
   `parseJsonBytes(b)` parses bytes as they are (serde_json's `from_slice`): structure,
   numbers and literals are ASCII (any other byte outside a string is `Unexpected`) and each
   string's bytes are checked as UTF-8 (`BadString` at its opening quote); `parseJson(s)` is
@@ -7334,42 +7343,57 @@ text.
   | `jsonDigits8(x)` is the 8 ASCII digits of x, and `jsonEightValue` reads them back, for every x < 10^8 | tested exhaustively on a C transcription (`bench/jsonstd/digits8_check.c`); `bv` timed out at 60 s, so not proven |
   | the digit count `t` or `t + 1` from the bit length | tested at both ends of all 64 bit lengths (Python) |
   | the printer's digits equal Python's `repr` (Schubfach model `bench/jsonstd/schubfach.py`: 9.3 million doubles, every power of two and its neighbours); 352 printed doubles against the float model, 600 random doubles against `F64.toStr` | tested |
-  | parsed numbers equal Python's `float` (398 texts: 1..24-digit runs at every offset of the 19, leading fraction zeros, exponents, halfway cases) | tested on every target |
+  | parsed numbers equal Python's `float` (538 texts: 1..24-digit runs at every offset of the 19, leading fraction zeros, exponents, halfway cases, exponents from 999,999 to 99,999,999,999 with fractions on both signs, 20-40 integer digits with fractions) | tested on every target |
+  | the same on 3,000 random texts (0-41 integer digits, 0-300 leading fraction zeros, 1-30 fraction digits, exponents to 10^9) and on fractions of 99,990-100,000 zeros at the exponent cap | tested on interp and C (2026-11-17), not in the suite (the Lean model times out on 100 KB literals) |
 
-- **Tests.** `tests/cases/std_json` (899 calls on every target against Python's `json`
+  Fixed 2026-11-17 (review): the exponent was capped at 9,999,999, and
+  `qb = (10^7 - ex) - frac` then underflowed, so `"0.12e-9999999"` trapped with `overflow`
+  (main returned 0): any service parsing untrusted JSON could be stopped. The exponent now
+  saturates at 10^6, and `10^7 - 10^6 - 10^5 > 0` bounds `qb`. Numbers past 19 significant
+  digits go to `parseF64`, whose long-quotient bug (§17.2) made them wrong for 21+ integer
+  digits with a fraction; fixed there.
+
+- **Tests.** `tests/cases/std_json` (1,009 calls on every target against Python's `json`
   module): texts with every kind of value, escapes (at every offset of a word), duplicate
   keys, deep nesting, 3,000-element arrays and 1,500-member objects, numbers at the edges;
   malformed texts with their exact error; `parseJsonBytes` on bad UTF-8 inside strings and
   non-ASCII outside; queries; built values; typed records encoded, decoded and re-encoded
   (every digit count 1..20); canonical decoding refusing spaces, reordered keys, leading
   zeros, `-0` and out-of-range numbers.
-- **Benchmark** (`bench/jsonstd/run.py --rounds 9`, 2026-11-17, Apple M5 Max, the host
-  bench lock held, load 6.3-12.2 (the machine had been at 100-190 for an hour before; these
-  rows ran after it fell); one thread everywhere). Clever: `clever c` + clang -O3
-  -mcpu=native. Competitors in their fastest configuration: serde_json 1.0.154 and sonic-rs
-  0.5.11 (`-C target-cpu=native`, fat LTO, codegen-units 1, rustc 1.98.1), from bytes
-  (`from_slice`) to their `Value`, and `to_vec`. Each row is the best of 9 rounds of fresh
-  processes in alternating order, each the best of 10 calls. `base` is main (2187d47): its
-  `parseJson` of a `String` (a copy and a UTF-8 check first) and `stringify`. Before timing,
-  the script checks that each output parses to the input's value and that the typed encode
-  equals serde_json's text byte for byte.
+- **Benchmark** (`bench/jsonstd/run.py --rounds 5`, 2026-11-17 after the review fixes,
+  Apple M5 Max, the host bench lock held, load 9.7-19.5 (other streams building; above 10
+  for most of it, so ratios matter more than absolute times); one thread everywhere).
+  Clever: `clever c` + clang -O3 -mcpu=native. Competitors in their fastest configuration:
+  serde_json 1.0.154 and sonic-rs 0.5.11 (`-C target-cpu=native`, fat LTO, codegen-units 1,
+  rustc 1.98.1), from bytes (`from_slice`) to their `Value`, and `to_vec`. Each row is the
+  best of 5 rounds of fresh processes in alternating order, each the best of 10 reps. Both
+  sides use the same estimator: parse is one call per rep; stringify, encode and decode run
+  the work 1 and 11 times per rep and one call is (best T(11) - best T(1)) / 10 (until the
+  review the Rust side took its best single call). `base` is main (2187d47), from the
+  earlier run at load 6.3-12.2. Before timing, the script checks that each output parses to
+  the input's value and that the typed encode equals serde_json's text byte for byte.
 
   | row | base | Clever | serde_json | sonic-rs | Clever / serde | Clever / sonic |
   |---|---|---|---|---|---|---|
-  | parse twitter | 2.05 ms | 1.10 ms | 0.955 ms | 0.275 ms | 1.16 | 4.0 |
-  | parse canada | 135 ms | 6.38 ms | 3.58 ms | 1.56 ms | 1.78 | 4.1 |
-  | parse citm_catalog | 6.39 ms | 3.28 ms | 2.74 ms | 0.800 ms | 1.20 | 4.1 |
-  | stringify twitter | 1.49 ms | 0.402 ms | 0.269 ms | 0.161 ms | 1.49 | 2.5 |
-  | stringify canada | 52.7 ms | 3.06 ms | 1.38 ms | 1.43 ms | 2.22 | 2.15 |
-  | stringify citm_catalog | 4.46 ms | 0.751 ms | 0.287 ms | 0.288 ms | 2.62 | 2.61 |
-  | typed encode, 10,000 records | 1.78 ms | 0.868 ms | 1.07 ms | 0.828 ms | **0.81** | 1.05 (tie) |
-  | typed decode, 10,000 records | 1.67 ms | 1.39 ms | 2.62 ms | 2.06 ms | **0.53** | **0.67** |
+  | parse twitter | 2.05 ms | 1.30 ms | 1.14 ms | 0.343 ms | 1.14 | 3.8 |
+  | parse canada | 135 ms | 7.28 ms | 4.04 ms | 1.75 ms | 1.80 | 4.2 |
+  | parse citm_catalog | 6.39 ms | 2.70 ms | 2.06 ms | 0.796 ms | 1.31 | 3.4 |
+  | stringify twitter | 1.49 ms | 0.408 ms | 0.270 ms | 0.158 ms | 1.51 | 2.6 |
+  | stringify canada | 52.7 ms | 3.68 ms | 1.63 ms | 1.66 ms | 2.26 | 2.22 |
+  | stringify citm_catalog | 4.46 ms | 0.901 ms | 0.331 ms | 0.319 ms | 2.72 | 2.82 |
+  | typed encode, 10,000 records | 1.78 ms | 1.02 ms | 1.20 ms | 0.976 ms | **0.85** | 1.05 (tie) |
+  | typed decode, 10,000 records (not like-for-like, below) | 1.67 ms | 1.68 ms | 3.16 ms | 2.45 ms | 0.53 | 0.68 |
 
   (serde_json's default float parser is not correctly rounded: its canada text differs, so
   its canada stringify output is not compared; Clever's and sonic-rs's are.) Typed JSON
-  (`@derive(Codec<Json>)` against `#[derive(Serialize, Deserialize)]`) beats serde_json both
-  ways and sonic-rs on decode. The dynamic `JsonValue` is 21x (canada parse) to 1.8x faster
-  than main but still 1.2-2.6x serde_json and 2-4x sonic-rs: the value is a linked list of
+  (`@derive(Codec<Json>)` against `#[derive(Serialize, Deserialize)]`) beats serde_json on
+  encode, the same work on both sides (the bytes are checked equal). The decode row is
+  **not like-for-like**: Clever's derived decoder accepts only canonical text (no
+  whitespace, keys in declaration order, compared in place, no unknown fields), while
+  `serde_json` / `sonic-rs` `from_slice::<People>` skip whitespace, match field names in any
+  order and handle unknown fields. It is the speed of each library's typed decoder on its own
+  contract, not a win on equal work. The dynamic `JsonValue` is 21x (canada parse) to 1.8x faster
+  than main but still 1.1-2.7x serde_json and 2.2-4.2x sonic-rs: the value is a linked list of
   heap cells (one allocation per element and member, reference counts taken and dropped as
   the printer walks it), where serde has a `Vec` and sonic-rs an arena and SIMD scanning.
   Closing that gap needs a different `JsonValue` representation (a `Buf` of nodes), an API
@@ -7419,41 +7443,52 @@ interp-spec, C, wasm-c, JS and the Lean model (`tests/cases/std_hash`, `std_hash
 | traits | `trait Hasher { writeWord(&mut this, x: U64, n: U64)` (the `n` low bytes of `x`, little-endian), `writeBytes(&mut this, b: &Bytes)`, `finish(&this): U64 }`; `trait Hash { fun <H: Hasher> hash(&this, h: &mut H) }`: one impl per type serves every hasher (a trait method with type parameters of its own, below) |
 | impls | `Bool` (1 byte), `U8`..`U128`, `I8`..`I64` (their little-endian bytes, `U128` two words), `Bytes` and `String` (the length as 8 bytes, then the bytes: prefix-free); Rust's byte stream for the same values. Not `I128` (the Lean model's `I128` and `U128` are both `BitVec 128`, two instances would collide: hash `x.truncU128()`), not tuples (no impl head, §3.4), not floats |
 | derive | `@derive(Hash)` on records (the fields in order) and enums (the variant index as an 8-byte word, then its fields), generic types with `T: Hash` bounds (`Core/Derive.lean`) |
-| `FoldHasher` | the fast default: foldhash 0.2's fast hasher (Orson Peters) with foldhash's own keys, so `foldHasherOf(s ^ 0x082efa98ec4e6c89)` computes `foldhash::fast::FixedState::with_seed(s)` (`bench/hash` checks equal sums on every row; `bench/hash/check_model.py` checks the Python model against foldhash on 1100 byte lengths, 600 `[u8]` and 600 `u64` keys). Integer words go into a 128-bit sponge, two `U64`s per folded multiply (`foldMul`: the 128-bit product's halves xor-ed); byte strings by `hashFoldBytes` in foldhash's layout (the state rotated by the length; up to 16 bytes two overlapping words and one multiply; 17..128 two lanes of front and back word pairs; past 128 four lanes of 64 bytes, past 256 six lanes of 96). `finish` folds the sponge in and applies no finalizer, as foldhash; `hashFin` (a bijection of `U64`, `(x ^ x >> 32) *% M` then `^ >> 29`, inverse `hashUnfin` exhibited) stays for callers that want one. `foldHash(x, seed)` |
+| `FoldHasher` | the fast default: foldhash 0.2's fast hasher (Orson Peters), keyed by a seed: the accumulator starts at the seed and foldhash's six keys (its fixed shared seeds) are masked by `foldKeyOf(seed) = hashFin(seed)`, as foldhash's `RandomState` randomizes its shared keys. Every folded multiply has a key-side factor (word ^ key); with public keys a key family zeroes it under every seed (a `U128` whose high word is `0xc0ac29b7c97c50dd`, a 16-byte string ending in `0x3f84d5b5b5470917`), which the mask makes as secret as the seed (found by review, 2026-11-17; `std_hash.zeroFamilies` tests 300 keys of each family). `foldHasherKeyed(seed, key)` takes the mask; `foldHasherKeyed(s ^ 0x082efa98ec4e6c89, 0)` computes `foldhash::fast::FixedState::with_seed(s)` (`bench/hash` checks equal sums on every row; `bench/hash/check_model.py` checks the Python model against foldhash on 1100 byte lengths, 600 `[u8]` and 600 `u64` keys). Integer words go into a 128-bit sponge, two `U64`s per folded multiply (`foldMul`: the 128-bit product's halves xor-ed); byte strings by `hashFoldBytes` in foldhash's layout (the state rotated by the length; up to 16 bytes two overlapping words and one multiply; 17..128 two lanes of front and back word pairs; past 128 four lanes of 64 bytes, past 256 six lanes of 96). `finish` folds the sponge in and applies no finalizer, as foldhash; `hashFin` (a bijection of `U64`, `(x ^ x >> 32) *% M` then `^ >> 29`, inverse `hashUnfin` exhibited) derives the mask (so distinct seeds give distinct masks). `foldHash(x, seed)`, `foldHashKeyed(x, seed, key)` |
 | `SipHasher` | streaming SipHash-c-d: `sipHasher13(k0, k1)` (Rust's default), `sipHasher24(k0, k1)` (the reference); `sipHash13(k0, k1, msg)`, `sipHash24(..)` over bytes; the word loop runs on four locals and the tail is two overlapping loads (siphasher's `u8to64_le`); words are read with `loadLe64` / `loadLe32` (a bounds test that traps, never taken: every read is in range by construction); `sipHashOf(x, k0, k1)` |
 
-**Hasher benchmark** (`bench/hash/run.py --rounds 7`, 2026-11-17, Apple M5 Max, host lock,
-load 6.2-6.9, one thread; best of 7 alternating rounds of fresh processes, each the best of 3
-calls; ns per hash of a stream of keys of that length). Competitors (`-C target-cpu=native`,
-fat LTO): foldhash 0.2 fast and quality, rapidhash 4, ahash 0.8, the siphasher crate and
-std's `DefaultHasher`. `base` is main's `hash.clv` (2187d47). The SipHash sums equal
-siphasher's and FoldHasher's equal foldhash's on every row.
+**Hasher benchmark** (`bench/hash/run.py --rounds 9`, 2026-11-17 after the review fixes,
+Apple M5 Max, host lock, load 5.0-5.8, one thread; best of 9 alternating rounds of fresh
+processes, each the best of 3 calls; ns per hash of a stream of keys of that length).
+Competitors (`-C target-cpu=native`, fat LTO): foldhash 0.2 fast (`FixedState`, its fastest
+configuration, and `RandomState`, its default), rapidhash 4, ahash 0.8, the siphasher crate
+and std's `DefaultHasher`. Neither side hides its keys behind an optimization barrier (until
+the review the Rust loops had `std::hint::black_box` around every key and the Clever loop
+none, which made the earlier "wins" of 0.71-0.93x). `fold` is `foldHasherKeyed(seed, 0)`,
+whose sums equal foldhash `FixedState`'s on every row; `seeded` is `foldHasherOf(seed)` with
+the seed read at run time (the work of `hashMapWithSeed`), in a binary of its own
+(`bench/hash/seeded.clv`: a second caller of the byte path changes clang's inlining of the
+first, 1.15 → 1.9 ns at 4 bytes). The SipHash sums equal siphasher's on every row.
 
-| key | base fold | fold | foldhash fast | fold / foldhash | rapidhash | base sip13 | sip13 | siphasher 1-3 | sip13 / siphasher | sip24 / siphasher 2-4 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 4 B | 1.16 | 0.77 | 1.01 | **0.76** | 0.98 | 6.66 | 4.18 | 3.83 | 1.09 | 0.92 |
-| 8 B | 0.82 | 0.77 | 0.94 | **0.81** | 0.99 | 4.86 | 4.70 | 4.78 | 0.98 | 0.88 |
-| 16 B | 1.15 | 0.77 | 0.93 | **0.82** | 0.99 | 6.09 | 5.66 | 5.72 | 0.99 | 0.93 |
-| 32 B | 1.86 | 1.73 | 1.92 | **0.90** | 1.45 | 9.38 | 7.85 | 7.88 | 1.00 | 0.96 |
-| 64 B | 3.60 | 2.27 | 2.44 | **0.93** | 2.25 | 17.5 | 12.4 | 12.3 | 1.01 | 1.00 |
-| 256 B | 20.9 | 5.22 | 5.40 | 0.97 | 5.65 | 80.7 | 45.1 | 43.7 | 1.03 | 1.02 |
-| 1 KiB | 129 | 17.1 | 17.3 | 0.99 | 16.4 | 363 | 188 | 174 | 1.08 | 1.04 |
-| 4 KiB | 590 | 61.6 | 61.1 | 1.01 | 55.2 | 1494 | 740 | 695 | 1.06 | 1.05 |
-| `u64` | 0.39 | 0.22 | 0.31 | **0.71** | 0.35 | 2.32 | 2.32 | 3.04 | **0.76** | 0.72 |
+| key | fold | foldhash fast | fold / foldhash | seeded | foldhash RandomState | seeded / RandomState | rapidhash | sip13 | siphasher 1-3 / std | sip13 / best | sip24 / siphasher 2-4 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 4 B | 0.72 | 0.73 | 0.98 | 0.71 | 0.75 | 0.95 | 0.71 | 4.15 | 2.71 / 4.05 | 1.53 | 1.37 |
+| 8 B | 0.72 | 0.69 | 1.05 | 0.72 | 0.66 | 1.08 | 0.68 | 4.66 | 3.45 / 5.28 | 1.35 | 1.26 |
+| 16 B | 0.72 | 0.68 | 1.06 | 0.72 | 0.67 | 1.06 | 0.68 | 5.55 | 4.27 / 6.14 | 1.30 | 1.24 |
+| 32 B | 1.67 | 1.55 | 1.08 | 1.65 | 1.57 | 1.06 | 1.21 | 7.70 | 6.19 / 8.19 | 1.24 | 1.19 |
+| 64 B | 2.17 | 1.99 | 1.09 | 2.15 | 1.99 | 1.08 | 2.00 | 12.2 | 10.3 / 12.5 | 1.19 | 1.14 |
+| 256 B | 4.94 | 4.50 | 1.10 | 4.91 | 4.49 | 1.09 | 4.92 | 43.2 | 39.5 / 42.5 | 1.09 | 1.07 |
+| 1 KiB | 16.0 | 15.5 | 1.04 | 16.0 | 15.8 | 1.01 | 15.0 | 178 | 163 / 167 | 1.09 | 1.05 |
+| 4 KiB | 58.3 | 57.6 | 1.01 | 58.8 | 57.0 | 1.03 | 52.1 | 725 | 662 / 674 | 1.09 | 1.05 |
+| `u64` | 0.21 | 0.21 | 1.02 | 0.21 | 0.21 | 1.00 | 0.21 | 2.30 | 2.13 / 3.82 | 1.08 | 1.13 |
 
-FoldHasher beats foldhash up to 64 bytes and ties it beyond (it computes the same hash);
-SipHash ties siphasher up to 256 bytes and is 4-8% slower from 1 KiB (std's `DefaultHasher`:
-178 ns at 1 KiB, 710 at 4 KiB, so 1.06x and 1.04x). The laws above are unchanged and still
-proven; the new byte layout and sponge are tested (`tests/cases/std_hash`, 277 calls on
-every target against `tests/models/expects/hashing.py`, whose model is checked against
-foldhash and siphasher themselves), not proven.
+FoldHasher ties foldhash at 4-16 bytes, 1-4 KiB and `u64` (both configurations) and is 5-10%
+slower at 32-256 bytes; the key mask costs nothing measurable (seeded equals fold). SipHash-1-3
+loses to the siphasher crate on every length (1.53x at 4 bytes, 1.08-1.09x from 256 bytes);
+against std's `DefaultHasher` (the same algorithm, Rust's default) it ties or wins up to 64
+bytes and loses 6-8% from 1 KiB. The HashMap's FoldHasher path with the mask kept in the
+header ties main's (`bench/hashmap/hashmap.clv` mode 0, insert / lookup / remove / byte keys
+at 10^3, 10^5, 10^6, 6 alternating rounds, load 8.1-10.5: 0.975-1.021x, 1.05x at 10^3 lookups
+of 0.02 ms). The laws above are unchanged and still proven; the byte layout, sponge and key
+mask are tested (`tests/cases/std_hash`, 292 calls on every target against
+`tests/models/expects/hashing.py`, whose model is checked against foldhash and siphasher
+themselves), not proven.
 
 **HashMap and HashSet (`hashmap.clv`).** Keys are any type with `Hash` and `Eq`, values any
 type a `Buf` holds (§2.13: records, `String`, `Bytes`, buffers).
 
 | Item | Surface |
 |---|---|
-| construction | `hashMapOf<K, V>()` (FoldHasher under a fixed seed: deterministic across runs), `hashMapWithSeed(seed)` (e.g. `io.rng.nextU64()`; `lib/std` does not name `Rng` itself, §17.6), `hashMapSip(k0, k1)` (SipHash-1-3, for adversarial keys); `hashSetOf`, `hashSetWithSeed`, `hashSetSip` |
+| construction | `hashMapOf<K, V>()` (FoldHasher under a fixed, public seed and mask: deterministic across runs, and therefore not for keys an adversary chooses: a `U128` whose low word is `HASH_DEFAULT_SEED` hashes to 0 there, so 20,000 such keys make insertion quadratic: 159 s in the interpreter instead of 1 s, measured by the 2026-11-17 review; the key mask does not change this, the factor on the seed's side is 0), `hashMapWithSeed(seed)` (e.g. `io.rng.nextU64()`; the header keeps the seed and its mask `foldKeyOf(seed)`, so a lookup derives nothing; `lib/std` does not name `Rng` itself, §17.6), `hashMapSip(k0, k1)` (SipHash-1-3, for adversarial keys); `hashSetOf`, `hashSetWithSeed`, `hashSetSip` |
 | map | `insert(k, v): V?` (the old value), `set(k, v)`, `get(&k): V?`, `contains(&k)`, `remove(&k): V?`, `update(&k) { v -> .. }: Bool` (the value lent `&mut`), `getOrInsert(k, v): V`, `len()`, `isEmpty()`, `capacity()`, `clear()` (keeps the table), `reserve(n)`, `forEach { k, v -> }`, `keyList()`, `valueList()`, the cursor `slotCount()` / `nextFull(s)` / `keyAt(s)` / `valueAt(s)`, `retain { k, v -> Bool }`, `sameAs(&other)` and `impl Eq` (the same items, whatever the seeds, hashers and slot orders) |
 | set | `add(k): Bool` (new?), `contains`, `remove(&k): Bool`, `len`, `isEmpty`, `clear`, `reserve`, `forEach`, `toBuf`, `retain`, `sameAs`, `impl Eq` |
 | iteration | slot order, group by group: unspecified, deterministic for the same seed, hasher and history |
