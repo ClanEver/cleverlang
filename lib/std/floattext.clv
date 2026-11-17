@@ -426,10 +426,209 @@ internal fun ftLayoutDec(out: &mut Buf<U8>, neg: Bool, f0: U64, e0: I64) {
   out.append(t.sub(0u64, p))
 }
 
-// the shortest text of a float given as its bits (p, minE as above; `w` its width in bits):
-// Schubfach's digits (an integer below 2^p: its own digits; the least two or seven
-// subnormals: ftShortest's)
+// ---- F64: one 192-bit product -------------------------------------------------------------
+//
+// The shortest digits of a regular normal double v = c 2^q (2^52 < c < 2^53; be = q + 1075 the
+// exponent field, 1 .. 2045) from one product instead of Schubfach's three, as zmij does
+// (github.com/vitaut/zmij, to_decimal; the scaling by 10^-(k+1) is Xiang JunBo's): with
+// k = floor(log10 2^q), x = v / 10^(k+1) has an integer part of 15 or 16 digits, and the
+// rounding interval of v is x -+ hu with hu = 2^(q-1) / 10^(k+1) in [1/20, 1/2). So
+//   * floor(x) + 1 lies in the interval (frac(x) + hu >= 1): it is the shortest;
+//   * floor(x) does (frac(x) <= hu): it is;
+//   * neither: no 16-digit decimal is in the interval, and the closest 17-digit one is
+//     10 floor(x) + round(10 frac(x)), which is (its distance is at most 10^k / 2 <= 2^(q-1)).
+// These are Schubfach's answers: its one-digit-shorter candidates are 10 floor(x) and
+// 10 floor(x) + 10, and its s is 10 floor(x) + floor(10 frac(x)).
+//
+// x is computed in fixed point with 64 fraction bits from 10^-(k+1) as the 128 bits 4 g of
+// FT_G's entry: 4 g exceeds the exact scaled power by at most 4, the product drops 64 bits,
+// so the fraction `f` and `hu` are each within one unit (2^-64) of the exact values. Every
+// decision above is a comparison; when one is within 16 units of its threshold (256 for the
+// rounding of 10 frac(x), whose error is ten times larger), or an exact tie, the function
+// gives up and the caller uses Schubfach (ftSchubfach64), which is exact. So the digits are
+// Schubfach's for every input; the law `f64_shortest_ref` and tests/std/textcheck compare
+// them with the big integers, and tests/models/floattext_tables.py checks the exponent
+// arithmetic below for every `be`.
+
+// floor(log10 2^(be - 1075)) + 325 = ((be - 1075) * 661971961083 >> 41) + 325 for be <= 2045
+private const FT_KB: U64 = 3062699890175u64
+
+// floor((324 - kb) log2 10) + 971 = ((616 - kb) * 913124641741 + FT_FB) >> 38 for kb <= 616
+private const FT_FB: U64 = 274052254252u64
+
+// the 16 decimal digits of x < 10^16 as ASCII, the first in the low byte of the first word:
+// two 8-digit numbers in 32-bit lanes, 4-digit halves, 2-digit quarters, then digits, each
+// step a doubling multiply-high by a reciprocal and `lane - d q + 2^b q` (the quotient in
+// the high half of the lane, the remainder in the low half); the bytes of each half are then
+// reversed. The same digits as ftDigits8 of the halves (tests/std/textcheck: every x below
+// 10^8 in both lanes)
+internal fun ftDigits16(x: U64): (U64, U64) {
+  val v = Vec<U32, 4>.from(Vec<U64, 2>(x / 100000000u64 | ((x % 100000000u64) << 32), 0u64))
+  // v / 10^4 = v 109951163 >> 40 (v < 10^8)
+  val q4 = mulHiDbl(v, Vec<U32, 4>.splat(109951163u32)) >> 9
+  val h4 = Vec<U16, 8>.from(v +% q4 *% Vec<U32, 4>.splat(55536u32))
+  val w = mulWideLo(h4, Vec<U16, 8>.splat(1u16))
+  // w / 100 = w 5243 >> 19 (w < 10^4)
+  val q2 = mulHiDbl(w, Vec<U32, 4>.splat(21475328u32))
+  val h2 = Vec<U16, 8>.from(w +% q2 *% Vec<U32, 4>.splat(65436u32))
+  // h / 10 = h 6592 >> 16 (h < 100)
+  val q1 = mulHiDbl(h2, Vec<U16, 8>.splat(3296u16))
+  val d = Vec<U8, 16>.from(h2 +% q1 *% Vec<U16, 8>.splat(246u16))
+  val r = Vec<U64, 2>.from(d.shuffle(7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8) +%
+      Vec<U8, 16>.splat(48u8))
+  (r.lane(0), r.lane(1))
+}
+
+// The text of the double with sign `neg`, exponent field `be` and significand c = 2^52 + its
+// fraction field, appended to `out`; false (and nothing appended) when a decision is too close
+// to call. The layout is ftLayoutDec's (ECMAScript's Number::toString).
+private fun ftFormat64Fast(out: &mut Buf<U8>, neg: Bool, be: U64, c: U64): Bool
+  requires be >= 1u64 && be <= 2045u64 && c < 0x20000000000000u64
+{
+  // kb = k + 1 + 324 (1 .. 616); sh in 3 .. 6 places the point: x = (c << sh) 4g / 2^134,
+  // sh = be + floor(-(k+1) log2 10) + 971 - 2039, and 2040 is a multiple of 8
+  val kb = (be * 661971961083u64 + FT_KB) >> 41
+  val fb = ((616u64 - kb) * 913124641741u64 + FT_FB) >> 38
+  val sh = (be + fb + 1u64) & 7u64
+  val g1 = FT_G[2u64 * kb]
+  val g0 = FT_G[2u64 * kb + 1u64]
+  val ph = (g1 << 1) | (g0 >> 62)
+  val pl = g0 << 2
+  val y = c << sh
+  // the high 128 bits h : l of the 192-bit product (ph 2^64 + pl) y
+  val (l, c0) = addCarry(ph *% y, mulHi(pl, y), false)
+  val (h, c1) = addCarry(mulHi(ph, y), 0u64, c0)
+  val f = (h << 58) | (l >> 6)
+  val hu = ph >> (7u64 - sh)
+  val (su, up) = addCarry(f, hu, false)
+  // the 17th digit, 10 f rounded to nearest: 0 when a neighbour of x is in the interval
+  val t = f *% 10u64
+  val none = up.toU64() | (f < hu).toU64()
+  val (dr, c2) = addCarry(mulHi(f, 10u64), 0u64, t > 0x8000000000000000u64)
+  val dg = dr & ((none -% 1u64) & 15u64)
+  // too close to a threshold: Schubfach decides
+  if (su +% 16u64 < 32u64 || f -% hu +% 16u64 < 32u64 || t -% 0x8000000000000000u64 +% 256u64 < 512u64) {
+    return false
+  }
+  // 16 digits: a 15-digit integer part takes the 17th digit (or a zero) as its 16th
+  val s0 = (h >> 6) + up.toU64()
+  val short = (s0 < 1000000000000000u64).toU64()
+  val sig = select(short == 1u64, s0 * 10u64 + dg, s0)
+  val d17 = dg & (short -% 1u64)
+  val (w0, w1) = ftDigits16(sig)
+  // n significant digits: 17, or 16 without the trailing zeros (bytes above the last digit)
+  val z0 = w0 ^ 0x3030303030303030u64
+  val z1 = w1 ^ 0x3030303030303030u64
+  val tz = (clz(z1) >> 3) + (if (z1 == 0u64) { clz(z0) >> 3 } else { 0u64 })
+  val n = if (d17 != 0u64) { 17u64 } else { 16u64 - tz }
+  val c17 = 0x30u64 | d17
+  // the value is 0.d1 .. dn * 10^(kk - 324)
+  val kk = kb + 16u64 - short
+  var t48: Array<U8, 48> = [0u8; 48]
+  t48[0u64] = 45u8
+  val p = neg.toU64()
+  var end = 0u64
+  var plain = false
+  if (kk <= 345u64) {
+    if (kk > 324u64) {
+      plain = true
+      val r = kk - 324u64
+      if (r >= n) {
+        // the digits (trailing zeros included), then zeros up to the point
+        t48.storeLe64(p, w0)
+        t48.storeLe64(p + 8u64, w1)
+        t48.storeLe64(p + 16u64, c17 | 0x3030303030303000u64)
+        end = p + r
+      } else {
+        // r digits, the point, the rest
+        if (r < 8u64) {
+          val m = (1u64 << (8u64 * r)) - 1u64
+          t48.storeLe64(p, (w0 & m) | (46u64 << (8u64 * r)) | ((w0 & ~m) << 8))
+          t48.storeLe64(p + 8u64, (w0 >> 56) | (w1 << 8))
+          t48.storeLe64(p + 16u64, (w1 >> 56) | (c17 << 8))
+        } else if (r < 16u64) {
+          val j = r - 8u64
+          val m = (1u64 << (8u64 * j)) - 1u64
+          t48.storeLe64(p, w0)
+          t48.storeLe64(p + 8u64, (w1 & m) | (46u64 << (8u64 * j)) | ((w1 & ~m) << 8))
+          t48.storeLe64(p + 16u64, (w1 >> 56) | (c17 << 8))
+        } else {
+          t48.storeLe64(p, w0)
+          t48.storeLe64(p + 8u64, w1)
+          t48.storeLe64(p + 16u64, 46u64 | (c17 << 8))
+        }
+        end = p + n + 1u64
+      }
+    } else if (kk > 318u64) {
+      // 0. and 324 - kk zeros, then the digits
+      plain = true
+      t48.storeLe64(p, 0x3030303030302e30u64)
+      val o = p + 2u64 + (324u64 - kk)
+      t48.storeLe64(o, w0)
+      t48.storeLe64(o + 8u64, w1)
+      t48.storeLe64(o + 16u64, c17)
+      end = o + n
+    }
+  }
+  if (!plain) {
+    // d.ddd e+x / e-x with x = kk - 325
+    t48.storeLe64(p, (w0 & 0xffu64) | 0x2e00u64 | ((w0 >> 8) << 16))
+    t48.storeLe64(p + 8u64, (w0 >> 56) | (w1 << 8))
+    t48.storeLe64(p + 16u64, (w1 >> 56) | (c17 << 8))
+    val q = p + n + (n > 1u64).toU64()
+    val ax = if (kk < 325u64) { 325u64 - kk } else { kk - 325u64 }
+    val sgn = if (kk < 325u64) { 45u64 } else { 43u64 }
+    val nd = 1u64 + (ax >= 10u64).toU64() + (ax >= 100u64).toU64()
+    val three = (ax / 100u64 | ((ax % 100u64) / 10u64 << 8) | (ax % 10u64 << 16)) + 0x303030u64
+    t48.storeLe64(q, 101u64 | (sgn << 8) | ((three >> (8u64 * (3u64 - nd))) << 16))
+    end = q + 2u64 + nd
+  }
+  // 32 bytes at once (the text is at most 25), then the length cut back
+  val at = out.len
+  out.append(t48.sub(0u64, 32u64))
+  out.truncate(at + end)
+  true
+}
+
+// the shortest text of the F64 with these bits: the one-product digits; Schubfach's when
+// they are too close to call, for the irregular (a power of two), subnormal and largest
+// doubles; an integer below 2^53 is its own digits
+internal fun ftFormat64(out: &mut Buf<U8>, bits: U64) {
+  val be = (bits >> 52) & 0x7ffu64
+  val frac = bits & 0xfffffffffffffu64
+  if (be >= 1u64) {
+    if (be <= 2045u64) {
+      if (frac != 0u64) {
+        val neg = bits >> 63 == 1u64
+        val c = frac + 0x10000000000000u64
+        if (be >= 1023u64) {
+          if (be < 1075u64) {
+            val sh = 1075u64 - be
+            if ((c >> sh) << sh == c) {
+              ftLayoutDec(out, neg, c >> sh, 0i64)
+              return
+            }
+          }
+        }
+        if (!ftFormat64Fast(out, neg, be, c)) {
+          val (s, k) = ftSchubfach64(be.truncI64() - 1075i64, c)
+          ftLayoutDec(out, neg, s, k)
+        }
+        return
+      }
+    }
+  }
+  ftFormatGen(out, bits, 64u64, 53u64, -1074i64)
+}
+
+// the shortest text of a float given as its bits (p, minE as above; `w` its width in bits)
 internal fun ftFormat(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64) {
+  if (p == 53u64) { ftFormat64(out, bits) } else { ftFormatGen(out, bits, w, p, minE) }
+}
+
+// the same by Schubfach's digits alone (an integer below 2^p: its own digits; the least two
+// or seven subnormals: ftShortest's): F32, and what ftFormat64 falls back to
+internal fun ftFormatGen(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64) {
   val neg = (bits >> (w - 1u64)) & 1u64 == 1u64
   val emask = (1u64 << (w - p)) - 1u64
   val be = (bits >> (p - 1u64)) & emask
