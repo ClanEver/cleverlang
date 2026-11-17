@@ -15,7 +15,8 @@
 # So two builds or test runs never overlap (they ran this Mac out of memory before), and a
 # benchmark always sees a host with no other build or test on it. The command runs with
 # elan on PATH, LEAN_NUM_THREADS=4 and the laptop kept awake. Keep one command under about
-# five minutes: others are waiting. A lock whose owner has died is taken over.
+# five minutes: others are waiting, first come first served. A lock whose owner has died is
+# taken over.
 set -euo pipefail
 
 common=$(git rev-parse --path-format=absolute --git-common-dir)
@@ -35,8 +36,33 @@ if [[ ${1:-} == --setup ]]; then
 fi
 [[ $# -gt 0 ]] || { echo "usage: tools/heavy.sh [--setup | CMD ARG...]" >&2; exit 2; }
 
+# First come, first served: each waiter holds a ticket (its start time, then its pid) in a
+# queue directory, and only the oldest live ticket may take the lock. Without it a command
+# that started late could overtake one that had waited for many minutes.
+queue="$common/clever-heavy.queue"
+mkdir -p "$queue"
+ticket="$queue/$(date +%s)-$(printf '%07d' $$)"
+echo $$ > "$ticket"
+trap 'rm -f "$ticket"' EXIT
+trap 'exit 130' INT TERM
+
+# is this the oldest ticket whose owner is alive? (tickets of dead owners are removed)
+first_in_line() {
+  local t owner
+  for t in $(ls "$queue" | sort); do
+    owner=$(cat "$queue/$t" 2>/dev/null || true)
+    if [[ -z $owner ]] || ! kill -0 "$owner" 2>/dev/null; then
+      rm -f "$queue/$t"
+      continue
+    fi
+    [[ $queue/$t == "$ticket" ]]
+    return
+  done
+  return 1
+}
+
 waited=0
-until mkdir "$lock" 2>/dev/null; do
+until first_in_line && mkdir "$lock" 2>/dev/null; do
   owner=$(cat "$lock/pid" 2>/dev/null || true)
   if [[ -n $owner ]] && ! kill -0 "$owner" 2>/dev/null; then
     echo "heavy: the lock's owner (pid $owner) is gone; taking it over" >&2
@@ -44,15 +70,15 @@ until mkdir "$lock" 2>/dev/null; do
     continue
   fi
   if (( waited % 30 == 0 )); then
-    echo "heavy: waiting for $(cat "$lock/what" 2>/dev/null || echo 'another session') (${waited}s)" >&2
+    echo "heavy: waiting for $(cat "$lock/what" 2>/dev/null || echo 'another session') (${waited}s, $(ls "$queue" | wc -l | tr -d ' ') in line)" >&2
   fi
   sleep 2
   waited=$((waited + 2))
 done
+rm -f "$ticket"
 echo $$ > "$lock/pid"
 echo "$(basename "$here"): $*" > "$lock/what"
 trap 'rm -rf "$lock"' EXIT
-trap 'exit 130' INT TERM
 (( waited > 0 )) && echo "heavy: got the lock after ${waited}s" >&2
 
 caffeinate -i "$@"
