@@ -127,22 +127,30 @@ fun <T> Buf<T>.insertAt(&mut this, i: U64, x: T) {
     return
   }
   this.push(x)
-  var j = this.len - 1u64
-  val y = this[j]
-  while (j > i) decreases (j) {
-    this[j] = this[j - 1u64]
-    j = j - 1u64
+  shiftUp(this, i, this.len - 1u64)
+}
+
+// a[i, e] rotated up by one: a[e] moves to i, a[i, e) to a[i + 1, e]. One swap per element
+// (no reference counting); the `requires` lets the fact engine drop every check of the loop.
+private fun <T> shiftUp(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a.len {
+  a.swap(e, e)
+  for (t in 0u64 until e - i) {
+    val j = e - t
+    a.swap(j, j - 1u64)
   }
-  this[i] = y
+}
+
+// a[i, e] rotated down by one: a[i] moves to e, a[i + 1, e] to a[i, e)
+private fun <T> shiftDown(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a.len {
+  a.swap(i, i)
+  for (j in i until e) { a.swap(j, j + 1u64) }
 }
 
 // Remove the element at `i`, moving the rest down: the element, or null past the end.
 fun <T> Buf<T>.removeAt(&mut this, i: U64): T? {
   if (i >= this.len) { return null }
-  val x = this[i]
-  for (j in i + 1u64 until this.len) { this[j - 1u64] = this[j] }
-  this.truncate(this.len - 1u64)
-  x
+  shiftDown(this, i, this.len - 1u64)
+  this.pop()
 }
 
 // Remove the element at `i`, the last one taking its place (O(1), order not kept).
@@ -310,7 +318,13 @@ private fun <T> radixCount(src: &Buf<T>, cnt: &mut Buf<U64>, key: (&T) -> U64)
 }
 
 // one radix pass: every element of src, in order, to dst[off[its byte]] (then the next slot)
-private fun <T> radixScatter(src: &mut Buf<T>, dst: &mut Buf<T>, off: &mut Buf<U64>, sh: U64, key: (&T) -> U64)
+private fun <T> radixScatter(
+  src: &mut Buf<T>,
+  dst: &mut Buf<T>,
+  off: &mut Buf<U64>,
+  sh: U64,
+  key: (&T) -> U64
+)
   requires src.len <= dst.len && 256u64 <= off.len
 {
   src.swap(0u64, 0u64)
@@ -512,16 +526,25 @@ private fun <T> stableQuicksort(
     val len = hi - lo
     if (len <= 20u64 || lim == 0u64) {
       homeRange(a, s, lo, hi, inS, rev)
-      if (len <= 20u64) { insertionRange(a, lo, hi, less) } else { mergeSortRange(a, s, lo, hi, less) }
+      if (len <= 20u64) {
+        insertionRange(a, lo, hi, less)
+      } else {
+        mergeSortRange(a, s, lo, hi, less)
+      }
     } else {
       // the pivot: a second reference, so it may move
-      val pivot = if (inS) { val i = choosePivot(s, lo, hi, less); s[i] } else { val i = choosePivot(a, lo, hi, less); a[i] }
+      val pivot =
+        if (inS) { s[choosePivot(s, lo, hi, less)] } else { a[choosePivot(a, lo, hi, less)] }
       if (has && !less(anc, pivot)) {
         splitEqual(a, s, work, lo, hi, inS, rev, lim, pivot, less)
       } else {
         // after a partition the range is in the other buffer: the left part in order, the
         // right part backward
-        val nl = if (inS) { partitionInto(s, a, lo, hi, rev, pivot, less) } else { partitionInto(a, s, lo, hi, rev, pivot, less) }
+        val nl = if (inS) {
+          partitionInto(s, a, lo, hi, rev, pivot, less)
+        } else {
+          partitionInto(a, s, lo, hi, rev, pivot, less)
+        }
         val f2 = if (inS) { 0u64 } else { 1u64 }
         if (nl == 0u64) {
           // nothing below the pivot: everything went right, backward; split off what equals it
@@ -565,7 +588,11 @@ private fun <T> splitEqual(
   pivot: &T,
   less: (&T, &T) -> Bool
 ) requires lo < hi && hi <= a.len && hi <= s.len {
-  val ne = if (inS) { partitionInto(s, a, lo, hi, rev, pivot, { x, y -> !less(y, x) }) } else { partitionInto(a, s, lo, hi, rev, pivot, { x, y -> !less(y, x) }) }
+  val ne = if (inS) {
+    partitionInto(s, a, lo, hi, rev, pivot, { x, y -> !less(y, x) })
+  } else {
+    partitionInto(a, s, lo, hi, rev, pivot, { x, y -> !less(y, x) })
+  }
   // the parts are in the other buffer now
   if (ne > 0u64) { homeRange(a, s, lo, lo + ne, !inS, false) }
   if (ne < hi - lo) {
