@@ -1137,7 +1137,7 @@ ASLR slide against the binary's `nm` table.
 ### 7.2 Phase ablation
 
 `clever c|wasm --opt-off P1,P2,...` disables optimizer phases by name: `inline`, `fold`,
-`facts`, `linear`, `promote`, `expand`, `sched`. Turning a phase off can only keep checks
+`facts`, `linear`, `promote`, `shadow` (field shadows, SPEC-v3 §2.13), `expand`, `sched`. Turning a phase off can only keep checks
 that the phase would have removed; it never disables a check. `tools/ablate.py F.clv
 --driver D.c --phases linear,sched` builds the baseline and one build per phase off, runs
 them alternating in one session with `clever profile`, and prints each phase's effect as a

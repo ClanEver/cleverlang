@@ -81,7 +81,7 @@
     {
       "section": "checked",
       "label": "optimizer",
-      "text": "12 of 12 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 12 of 12; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)",
+      "text": "12 of 12 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 12 of 12; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)",
       "items": [
         {"function": "add", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
         {"function": "add$impl", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},

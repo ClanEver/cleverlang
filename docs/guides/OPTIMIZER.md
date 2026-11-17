@@ -28,6 +28,11 @@ compares optimized code against an unoptimized oracle.
   scalar locals only if every access has a known, aligned, in-range offset and the pointer
   does not escape. Dynamic indices, memcpy/memset, escaping aliases and differently sized or
   overlapping accesses keep the memory form. Zero initialization is preserved.
+- **Field shadows** (`shadowCert`, phase `shadow`, 2026-11-18; below, "Field shadows"): a
+  stack buffer that scalar replacement leaves in memory because its address goes to a call
+  (a record with inlined methods and one that stays a call, a `&mut` argument, an aggregate
+  result) keeps each fixed-offset word it loads in a mutable local as well. Loads read the
+  local; stores still go to memory. Pointer cells (handles) are left alone.
 - **Self operations**: `x != x`, `x < x`, `x - x`, `x ^ x` (and their duals) fold to
   constants whatever `x` holds, so no self-comparison guard reaches the C (clang's
   `-Wtautological-compare`; the differential run compiles the optimized C with `-Wall
@@ -70,6 +75,158 @@ were compared with `main`'s compiler for every non-error program in `tests/cases
 A check is removed only where the analysis decides its guard: e.g. in
 `tests/cases/optimizer.clv`, `guarded` (`if (i < 4) a[i]`) loses its bounds check, while
 `guardedOffByOne` (`if (i <= 4) a[i]`) keeps it. No trap is disabled by a flag.
+
+## Field shadows
+
+`promote` needs a buffer whose address never leaves the function. A record whose methods
+are partly inlined and partly called stays in memory, and each inlined method loads its
+fields and stores them back. In `bench/vec`'s `deque` loop the count `n` was stored at the
+end of one operation and loaded at the start of the next: a dependency through memory in
+every operation, which clang cannot remove because the record's address is passed to
+`growPush`, so it cannot replace the record by scalars.
+
+**Which buffers.** A prologue `alloca` of at most 256 bytes whose address is never *kept*.
+Flow makes a pointer into a stack buffer only by deriving it from the `alloca` (`addr`,
+`mov`); there is no cast. So the function scans its own uses of every such pointer and
+qualifies the buffer when each use is the base of a memory access, another derived pointer
+that points into this buffer alone, or an argument of a direct call whose callee does not
+keep that parameter. Whether a callee keeps a parameter is computed once per module
+(`paramSets`): a parameter is kept when a pointer derived from it is stored as a value,
+returned, selected, used in arithmetic or as an index, freed, or passed to an `extern`, a
+`par`, a function outside the module, a function whose Flow body is not what runs (an
+intrinsic, the task lock, an atomic operation) or a parameter that is kept; the least such
+sets, closed over the calls. The same scan gives the parameters a callee may *write
+through* (a store, fill or copy destination based on it, a parameter passed on to a writer,
+or a kept one). No source-level borrow rule is assumed: a `suspend` function's spawn
+(`X$new` stores its captures in the frame) keeps its arguments by this scan, so a buffer
+lent to it does not qualify.
+
+**Which cells.** A fixed-offset scalar the function both loads from a qualifying buffer and
+stores to (a scalar store of exactly that cell, by its own or by inlined code). That is
+where memory costs: a load that waits for the store before it. A cell only callees write
+is loaded after each of them either way, and clang merges repeated loads of it itself.
+Shadowing every loaded cell gave every limb of every big-integer temporary a shadow (2,400
+in one function of `lib/crypto/bls12381.clv`, 15,593 in the file) and made `clever c` 30%
+slower on it (9.1 s to 11.8 s) for nothing.
+
+**What it does.** Each such cell gets a *shadow*, a mutable local that is *valid* (it holds
+the cell's value) or *stale*:
+
+- a load of the cell reads the shadow, after a reload when the shadow is stale;
+- a store of the cell keeps the store and copies the value into the shadow;
+- a store at an unknown or overlapping offset, a fill, a copy into the buffer, or a call
+  given the address at a parameter the callee may write through makes the shadows it may
+  have changed stale. A call that only reads the record (`&this`) changes nothing.
+
+Memory is never changed, so a callee sees every store. Where paths meet, a shadow is valid
+only if it is on all of them; when it is stale on some and a read follows, those paths
+reload it before they arrive, so the common path pays nothing (the slow path of
+`pushBack` reloads the three fields after `growPush`; the fast path keeps them in
+registers). A loop decides before its body which shadows hold at its head (those read in
+the body before they are written, and those valid before the loop that the body never
+makes stale); its entry and every back edge reload the others on demand. A shadow nobody
+reads again is never reloaded: `for (..) { m.set(k, v) }` does not load `m`'s fields each
+time round. No reload is placed in ghost code (it is deleted after the fact engines ran):
+what a ghost block reads is reloaded before it.
+
+Pointer cells are not shadowed. A handle that clang loads from a stack slot whose address
+it never gave away is provably distinct from a `restrict` parameter's object; the same
+handle in a local that merges several definitions is not, and `HashMap.rebuild` then
+reloaded `this.ctrl` in its loop (+3% instructions per insertion, measured; reverted to
+memory for pointers).
+
+**Validation.** The translation validator (`Validate`) treats a stack buffer lent to a
+callee that keeps none of its address as a *region* still: the call is an event whose
+inputs include the buffer's contents (both sides must hand it the same) and, when the
+callee may write through that parameter, whose results include the contents afterwards. It
+decides kept and written parameters itself (`Validate.paramUse`, its own code; the two
+summaries are compared on a module in `Clever/Tests/Validate.lean`). The pass emits a
+certificate: each shadow with its buffer, offset and width, and for each loop the shadows
+it claims valid at the head, which the validator checks on entry and at every back edge.
+A stale shadow is an ordinary local to the validator, so a read of one makes the two sides
+differ. This found two bugs while the pass was written (a reload placed in a ghost block and
+deleted with it; a shadow of a field the loop never writes folded to its entry value, which
+the validator could not follow until it learnt that a certificate cell no back edge changes
+keeps its entry value).
+
+**Tests.** `tests/cases/field_shadow` (fields read before and after a store through a
+borrow of one field, through an element of an array field, through a nested record; calls
+that write, that only read, that write the record's buffer; the whole record assigned; a
+buffer that grows; the first read after a call inside an inlined helper; a record captured
+by a `par for`; the deque script), expected values from a Python model
+(`tests/models/expects/containers.py`), on every target. `Clever/Tests/Optimize.lean`
+(which buffers qualify), `Clever/Tests/Validate.lean` (a shadow not reloaded after a call,
+after a store through another pointer, at a back edge, read stale after a loop, claimed
+valid at a head where it is not, kept across a call that writes: all rejected).
+
+**Measured** (2026-11-18, Apple M5 Max, bench lock held; `bench/vec` `deque`, clang -O3
+-mcpu=native, against Rust `VecDeque`, alternating):
+
+| n | before / Rust (cycles) | after / Rust (cycles) | after / before |
+|---|---|---|---|
+| 10^4 | 1.89 (1.87) | 1.44 (1.43) | 0.76 |
+| 10^5 | 1.69 (1.69) | 1.40 (1.39) | 0.83 |
+| 10^6 | 1.73 (1.73) | 1.34 (1.34) | 0.78 |
+
+Best of 9 runs per process, 6 alternating rounds, 01:20, load 15–17 (other sessions'
+compiles; the lock excludes only builds, test runs and benchmarks); before = main `24c56b80`'s
+compiler and `lib/std`. `bench/vec/run.sh 9` in the same session, against the faster of the
+two Rust builds: 1.96 / 1.69 / 1.85 → 1.43 / 1.46 / 1.43 (cycles 1.96 / 1.69 / 1.83 → 1.41 /
+1.44 / 1.43). Instructions per step at 10^6: 103.0 → 108.5 (Rust 49.8): more instructions
+and fewer cycles, because what went is the wait of each load of `n` and `head` for the
+store before it, not work. `bench/hashmap` is unchanged to the instruction (reserved 134.3,
+insert 249.9 / 249.8, lookup 303.4 / 303.7, remove 342.8 / 343.3 per item at 10^6): its
+record is a `&mut this` parameter in the hot functions, and in the benchmark loop its
+fields are never stored to.
+
+What was tried on the way, each measured on `bench/vec` `deque` and `bench/hashmap` at
+10^6 and replaced:
+
+| variant | deque / Rust 10^4 / 10^5 / 10^6 | HashMap instructions per item, before → after |
+|---|---|---|
+| a reload right after every write of a cell (no stale state) | 1.43 / 1.29 / 1.40 (cycles 1.39 / 1.28 / 1.36; before 1.91 / 1.66 / 1.66) | insert 249.0 → 256.1, lookup 302.9 → 310.0, remove 342.4 → 347.5: a loop calling `m.set` reloaded `m`'s fields each time |
+| lazy reloads, pointer cells shadowed too | 1.59 / 1.29 / 1.43 (before 2.00 / 1.74 / 1.77) | insert 249.7 → 256.9, lookup 303.4 → 310.5, remove 343.2 → 354.9: clang reloads `this.ctrl` in `rebuild`'s loop |
+| lazy reloads, no pointer cells, every loaded cell | 1.50 / 1.49 / 1.30 (before 2.00 / 1.73 / 1.62) | insert 249.3 → 249.2, remove 342.9 → 352.1 (`m`'s scalar fields reloaded after `findSlot`, which only reads them); `clever c lib/crypto/bls12381.clv` 9.1 s → 11.8 s |
+| final: no pointer cells, only cells the function stores to, stale only after a callee that may write | the table above | unchanged |
+
+Compile time (CPU seconds of `clever c --tv=strict`, alternating with main's compiler, 3
+runs each, the lock held): `bench/vec/vec.clv` 2.81–2.87 against 2.84–2.93;
+`lib/crypto/bls12381.clv` 8.2–8.3 against 7.5–7.7 (19 shadows in the file); `ecdsa.clv`
+12.8–13.2 against 11.5–12.2 (1,336 shadows). The two module scans and the per-function
+pointer scan cost 6–10% on the largest files; single runs on this host vary by as much.
+
+The pass also reaches crypto code that stores limbs itself (`ecdsa`, `montfield`,
+`bls12381`, `x448`, `ed448`: their trust reports' scheduled regions change). The scoreboard
+guard against main's checkout (`bench/scoreboard.py --rounds 5 --checkout before=.. --guard`,
+02:30, load 7.5–8.2, median of paired ratios now / before, rounds won): SHA-256 0.999,
+SHA-512 0.999, SHA3-256 1.002 (1 KiB each), X25519 1.000, Ed25519 verify 0.985, ML-KEM-768
+keygen 0.994, encaps 1.010, decaps 0.946 (4/5), Vesta MSM 2,048 0.988, secp256k1 ECDH 1.048
+(2/5: a tie by the guard's 5% rule), P-256 ECDH 0.979 (5/5), BLS12-381 pairing 0.942 (4/5).
+No row regressed. The collections rows of the guard were not timed: its calibration chose
+888,040 sorts for `vec-sort-records` and the run was stopped.
+
+The bounds that hand-edited C puts on what is left (2026-11-17 22:20, load 4.4–4.6, best of
+9 × 4 alternating rounds; experiments only, `deque` / Rust at 10^4 / 10^5 / 10^6, and
+instructions per step at 10^6, Rust 49.7):
+
+| generated C of `deque` | time / Rust | instructions |
+|---|---|---|
+| as built | 2.00 / 1.67 / 1.77 | 102.9 |
+| the three fields in locals, reloaded after `growPush` | 1.70 / 1.37 / 1.50 | 102.5 |
+| and the buffer's length in a local | 1.70 / 1.40 / 1.54 | 99.3 |
+| and no uniqueness tests | 1.44 / 1.18 / 1.32 | 88.9 |
+| and no bounds checks | 1.26 / 1.15 / 1.35 | 82.2 |
+| as built without uniqueness tests | 2.04 / 1.68 / 1.81 | 96.5 |
+| as built without bounds checks | 2.04 / 1.67 / 1.76 | 96.2 |
+
+So forwarding the block's length word across payload stores (the second half of the plan)
+would save 3 instructions per step and no time, and was not built; the checks only matter
+once the fields are out of memory; and the uniqueness test of each write is the largest
+cost left (1.50 → 1.32 at 10^6). The optimizer cannot remove that test by forwarding: the
+second write's block comes from a join of the first write's block (tested unique) and the
+result of `clv$buf$reserve` (a call), so its header is unknown without a statement about
+what `reserve` returns. Lower's copy-on-write facts (SPEC-v3 §2.13) make that statement
+inside one function; they stop at an inlined callee, whose body was lowered on its own.
 
 ## Loop expansion
 
@@ -212,8 +369,9 @@ correctness. Instead, every optimized build is **translation-validated** (SPEC-v
 passes evaluates the function before inlining and the optimizer's output symbolically and
 accepts only if the output refines the input. It covers inlining (the inliners report which
 calls they inlined; the checker expands them itself), folding, pruning, scalar replacement
-(`promote` emits a certificate: each new slot's buffer, offset and width), the zero fills,
-ghost code and the linear engine's removals; its value rules are proven
+(`promote` emits a certificate: each new slot's buffer, offset and width), field shadows
+(`shadowCert`'s certificate: each shadow's cell and the loop heads it is valid at; above),
+the zero fills, ghost code and the linear engine's removals; its value rules are proven
 (`Clever/Flow/ValidateProofs.lean`), the walker is not. Loop expansion, the wasm-only
 steps and `cleanup` are still checked only by differential testing. `--tv=log`
 prints a rejection with both functions; the suite runs with `CLEVER_TV=strict`, so a

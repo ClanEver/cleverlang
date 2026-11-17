@@ -3,7 +3,7 @@ target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm
 proven     removed checks           226 (bounds 170, overflow 48, div 8)
            legalization             1 rewrites with a lemma: narrow unmasked op (the algorithm; its emission as Flow is tested)
 checked    trap sites               34 (bounds 26, div 2, overflow 6)
-           optimizer                37 of 37 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 37 of 37; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+           optimizer                37 of 37 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 37 of 37; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             1 rewrites without a lemma: narrow memory access (relaxed form)
 assumed    host obligations         12 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap

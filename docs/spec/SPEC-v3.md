@@ -1610,6 +1610,79 @@ programs) against this branch's, alternating, in one session. What changed and w
 - **Kernel facts** (§9.7): with `--use-proofs`, kernel-proven loop invariants and `ensures`
   of exactly the compiled source (`source_sha256`) reach the fact engine; the bench programs
   carry none yet, so their C is unchanged by it.
+- **Field shadows** (`Optimize.shadowCert`, phase `shadow`, 2026-11-18, stream
+  `perf/field-facts`; `docs/guides/OPTIMIZER.md`, "Field shadows"). A stack record that stays in
+  memory because its address is an argument of a call (`d.growPush(x)` beside inlined
+  `pushBack`s) keeps each non-pointer field it both loads and stores in a local as well: a load reads the
+  local, a store goes to memory and to the local, and whatever else may write the field (a
+  store through another pointer into the record, a fill or copy, a call given the record at
+  a parameter its callee may write through) makes the local stale until the next read
+  reloads it. It applies to a record whose address is never *kept*: every use of a pointer
+  into it is the base of an access, another pointer into it, or an argument of a direct
+  call whose callee does not keep that parameter. Kept and written parameters are computed
+  from the Flow of the module (never stored as a value, returned, passed to an `extern`, a
+  `par` or a keeper; never the base of a write or passed to a writer), so this rests on no
+  rule of the source language: only on Flow having no way to make a pointer into a stack
+  buffer but to derive it from the `alloca`, and on every access staying inside the object
+  its base points into (as scalar replacement already assumed). The translation validator
+  checks every function (§6.12: a buffer lent to a call). Pointer fields (handles) stay in
+  memory: clang proves a freshly loaded handle distinct from a `restrict` parameter's object
+  but not a local merged from several definitions (`HashMap.rebuild` got 3% more instructions
+  per insertion with handles shadowed). `tests/cases/field_shadow`: where the local must be
+  read again (a store through a borrow of one field, of an array element, of a nested record;
+  calls that write; the whole record assigned; a growing buffer; a `par for` capture), on
+  every target, expected values from a Python model.
+
+  Measured 2026-11-18 01:20 (Apple M5 Max, 1 thread, the lock held, load 15–17 from other
+  sessions' compiles; `bench/vec` `deque` against Rust `VecDeque`, best of 9 per process, 6
+  alternating rounds; before = main `24c56b80`): 1.89 / 1.69 / 1.73× Rust at 10^4 / 10^5 /
+  10^6 before, **1.44 / 1.40 / 1.34×** after (cycles 1.87 / 1.69 / 1.73 → 1.43 / 1.39 /
+  1.34); instructions per step 103.0 → 108.5 (Rust 49.8): the gain is the load of `n` and
+  `head` no longer waiting for the store before it. `bench/hashmap` is unchanged to the
+  instruction (§17.11). The variants measured and replaced on the way, the compile time and
+  the hand-edited bounds on what is left are in `docs/guides/OPTIMIZER.md`.
+
+**Record invariants (designed, not built; 2026-11-18, stream `perf/field-facts`).** The
+bounds checks of a container whose shape ties a buffer's length to a field (`HashMap`:
+`ctrl.len == HT_HDR + mask + 1`, `ents.len == 0 || ents.len == (mask + 1) << 3`; `Deque`:
+`head < slots.len || slots.len == 0`, `n <= slots.len`) stay, because the shape is a fact of
+the methods, not of the type (§17.11). The design that makes it one:
+
+- **Where.** `data R(private val ..) invariant (e)`, `e` a `Bool` over the fields and the
+  lengths of field buffers, allowed only when every field is private to its file (§8.1):
+  then every construction, every `copy` and every operation on a field's buffer is in that
+  file.
+- **Assumed** (ghost code, SPEC-v2 §1.3, as a value class's `requires`, §1.8): at the entry
+  of every function with a parameter of type `R`, `&R` or `&mut R`, and after every call
+  that returns an `R` or was given one as `&mut`.
+- **Checked** (a run-time `contract` check; the reference interpreter runs every one, the
+  fact engine removes the ones it decides): where a value is built (`R(..)`, `r.copy(..)`);
+  at each exit of a function of the file that has an `R` as `&mut` or as its result; and
+  before each call, inside such a function, that is given the record or a borrow of one of
+  its fields, since the callee assumes the invariant and the function may have broken it in
+  between. A function that performs no length-changing operation (`Lower.lenOp`) on a
+  field's buffer and no assignment of the record needs no check: entry and exit are the
+  same state (the argument of the loop length facts above, on the function body).
+- **Why it is sound.** A field's buffer changes length only by an operation on that field
+  (a share of it is another value: its writes copy), fields are reachable only in the file,
+  and every path from a point where the invariant may be broken to code that assumes it
+  passes a check. Unsafe `resizeUninit` counts as length-changing. The Lean model and the
+  kernel would take the invariant as a hypothesis of every law over `R` and as a goal at
+  the same check points.
+- **What it would gain, measured** (the generated C edited by hand, experiments only):
+  `HashMap` at 10^6, every bounds trap removed: reserved 170 M → 159 M instructions, insert
+  309 M → 264 M, cycles under 5% (docs/perf/HASHMAP.md); `deque` with field shadows and the
+  uniqueness tests already gone: 88.9 → 82.2 instructions per step, 1.32× → 1.35× Rust at
+  10^6 (no gain in time), 1.44× → 1.26× at 10^4.
+- **What it needs besides.** The fact engine must derive `h & mask <= mask` and
+  `(g << 3) + j < (mask + 1) << 3` from `g <= mask`, `j <= 7` (the linear engine has no rule
+  for `and` with a variable mask or for a shift as a multiplication), and the kernel must
+  prove the probe loop's invariant, which it does not yet (§17.11).
+
+It was not built: with the checks of each exit and each call, a wrong or missing check
+point is a miscompilation that only a test with a broken shape finds, and the measured gain
+in time is under 5% for `HashMap`. The uniqueness tests are the larger cost that is left
+(below).
 
 strSort is still twice `sort()`: the byte-at-a-time string compare dominates (a word-wise
 compare is the next step). recPush at 10^4–10^5 is the growth policy's copies (no `realloc`).
@@ -3610,7 +3683,8 @@ the output is the function at the end of `Optimize.optimizeFunc` (before the was
 steps). Between them run the passes the checker covers: the two inliners (`inlineAlways`,
 `inlineBody`), constant and interval
 folding with the fact set (`fold`, three times), dead-definition removal (`prune`), scalar
-replacement of stack buffers (`promote`), the linear engine's removals (`linear`), the
+replacement of stack buffers (`promote`), shadows of the fields of stack records that stay
+in memory (`shadow`, §2.13), the linear engine's removals (`linear`), the
 deletion of ghost code (`stripGhost`) and of redundant zero fills (`dropZeroFills`).
 Refinement means: on every input, if the input returns, the output returns the same values
 with the same memory; if the input traps, the output traps with the same reason and the same
@@ -3626,12 +3700,30 @@ arguments and the same memory. (An input that is an interpreter error, such as a
   `cmpRel`, the chain rules) decide comparisons on the path, as the folder does, but on
   values, not on locals (a fact about a value never goes stale).
 - Memory is one state term per stack buffer that never escapes (a *region*: its pointer is
-  only ever the base of an address, through temps or slots that point into it alone; arms of
-  branches on constants are skipped when this is computed) and one for everything else (the
-  *world*). A region also keeps the value of each fixed-offset cell and looks through stores to
-  other fixed offsets, so a load of a cell is the stored value, or 0 while the buffer is zero.
-  A whole-buffer zero fill makes the region's state the initial one again. A pointer into a
-  region that reaches a call, a store, a `select` or a return is a rejection.
+  only ever the base of an address, through temps or slots that point into it alone, or an
+  argument lent to a call, below; arms of branches on constants are skipped when this is
+  computed) and one for everything else (the *world*). A region also keeps the value of each
+  fixed-offset cell and looks through every write of a fixed range that does not overlap the
+  cell (stores, fills, fixed-size copies, vector stores) and through joins (the load from a
+  joined state is the join of the loads from the incoming states), so a load of a cell is the
+  stored value, 0 while the buffer is zero or inside a zero fill, and two loads of an
+  unchanged cell are the same term however many other writes lie between. A whole-buffer zero
+  fill makes the region's state the initial one again. A pointer into a region that reaches
+  a store, a `select`, a return, an `extern` or a callee that keeps it is a rejection.
+- **A buffer lent to a call** (2026-11-18). An argument that points into a region is allowed
+  when the callee keeps no pointer to that parameter. The validator decides that itself,
+  from the module (`Validate.paramUse`, sharing no code with the optimizer's `paramSets`): a
+  parameter is *kept* when a pointer derived from it (by `mov` or `addr`: Flow has no other
+  way to make one) is stored as a value, returned, selected, used in arithmetic or as an
+  index, freed, or passed to an `extern`, a `par`, a function outside the module, a function
+  whose Flow body is not what runs (an intrinsic, the task lock, an atomic operation) or a
+  kept parameter; *written* when it is the base of a store, a fill or a copy's destination,
+  is passed to a written parameter, or is kept (least sets over the calls). The call is then
+  an event whose operands include the contents of every buffer it is given (the two sides
+  must agree on them), and the contents of a buffer given at a written parameter are a fresh
+  result of the event afterwards; a buffer given only at parameters the callee neither keeps
+  nor writes is unchanged. A buffer the call is not given is unchanged too: nothing else
+  holds its address.
 - Calls, heap operations, `par`, traps and returns are *events*: both sides must reach them
   in the same order with equal operands and equal world state. A call's results and the
   world after it are fresh symbols shared by both sides.
@@ -3659,7 +3751,13 @@ arguments and the same memory. (An input that is an interpreter error, such as a
   and at every back edge; per side otherwise. What no back edge changes is walked again with
   its entry value (an arm that never runs in this loop, a loop that runs once). A buffer
   `promote` replaced by scalars is related cell by cell through the certificate `promote`
-  emits (each new slot with its buffer, offset and width).
+  emits (each new slot with its buffer, offset and width). A field shadow (`shadow`) has the
+  same certificate, but may be stale: it is related to its cell at a loop's head only where
+  the optimizer claims so (its certificate lists, per loop, the shadows valid at the head),
+  and the claim is checked on entry and at every back edge like the others; anywhere else a
+  shadow is an ordinary local, so a read of a stale one makes the sides differ. A
+  certificate cell that every back edge leaves as the head had it keeps its entry value (a
+  field the loop never writes, in a record it does write).
 
 Anything the checker cannot match is a rejection with a reason (`clever c --tv=log` prints
 both functions and the last decisions of each side). The checker never repairs or guesses.
@@ -3673,8 +3771,11 @@ and symmetry rules, and the rewrites of the term builder (commutation, re-associ
 constants, `x + 0`, `zext(c) * y`). The walker is **not** proven: it relies on each
 instruction's symbolic meaning matching `Interp` (the interpreter is a `partial def`, so a
 proof needs a total semantics first), on the region discipline (a non-escaping buffer is
-reached only through the pointers it tracks; pointer parameters do not alias the function's
-own buffers, as for the scheduler), on the join and loop constructions above, on moving an
+reached only through the pointers it tracks; a callee lent one, and what it calls, reach it
+only through that argument and only until the call returns, which rests on the scan of
+`paramUse` and on every executed access lying inside the object its base points into, the
+guarantee of `Flow/IR.lean` that `promote` already relied on; pointer parameters do not
+alias the function's own buffers, as for the scheduler), on the join and loop constructions above, on moving an
 inlined callee's stack buffer to the caller's prologue and zero-filling it where the callee
 allocated it (a buffer never outlives the call: the expansion does the same), on ghost code
 having no run-time meaning (Lower's contract: the reference path has none), and on the
@@ -3688,6 +3789,7 @@ are therefore "validated (unproved checker, proven value rules)".
 | `fold` (constants, intervals, fact set, self operations, `zext(c)*y`) | validated (unproved checker, proven value rules) |
 | `prune` | validated (unproved checker) |
 | `promote` | validated (unproved checker; the pass emits a certificate) |
+| `shadow` (field shadows, §2.13) | validated (unproved checker; the pass emits a certificate: each shadow's cell and the loop heads it is valid at; kept and written parameters are recomputed by the checker) |
 | `linear` | validated: each removal by a certificate the proven checker accepted; the facts it reads are trusted (SPEC-v2 §1.6) |
 | `stripGhost` | validated (ghost code skipped: Lower's contract) |
 | `dropZeroFills` | validated (unproved checker) |
@@ -6542,6 +6644,11 @@ in the commit.
   The branch's `lower_bound_spec` / `upper_bound_spec` proofs were of the old `lo`/`hi`
   loop and are not carried over: main's branch-free searches keep their own proven bounds
   invariant (§17.4), and their result is tested by `bounds_split` and `binary_search_spec`.
+- 2026-11-18 (`perf/field-facts`): §2.13 "Field shadows" (optimizer phase `shadow`: the
+  non-pointer fields of a stack record lent to calls live in locals; kept and written
+  parameters computed per module) and §6.12 (a buffer lent to a call is a region; loads look
+  through disjoint writes and joins; a certificate cell no back edge changes keeps its entry
+  value); §17.4 deque 1.89 / 1.69 / 1.73× → 1.44 / 1.40 / 1.34× Rust at 10^4 / 10^5 / 10^6; §17.11 HashMap unchanged by it (numbers and why).
 
 ## 16. curvekit: fields and curves
 
@@ -7423,7 +7530,7 @@ the fewest cycles agree within 0.1 except where stated):
 | retain | 0.83 / 1.22 / 1.00 | 0.90 / 1.21 / 0.96 (same code: noise) |
 | dedup | 1.30 / 1.37 / 0.88 | 1.41 / 1.48 / 0.84 (same code: noise) |
 | insRem (`insert` / `remove`, memmove) | 3.32 / 2.45 / 2.34 | 1.78 / 1.45 / 1.52 |
-| deque (`VecDeque`) | 4.59 / 4.46 / 3.85 | 3.39 / 3.26 / 2.62 (cycles 2.98); with the counters as fields (2026-11-17 evening, load 3.6, Rust with the system allocator, best of 3 × 9 alternating): 2.19 / 1.68 / 1.66 (cycles 1.95 / 1.69 / 1.67), the same binaries' "before" 3.04 / 2.57 / 2.79 |
+| deque (`VecDeque`) | 4.59 / 4.46 / 3.85 | 3.39 / 3.26 / 2.62 (cycles 2.98); with the counters as fields (2026-11-17 evening, load 3.6, Rust with the system allocator, best of 3 × 9 alternating): 2.19 / 1.68 / 1.66 (cycles 1.95 / 1.69 / 1.67), the same binaries' "before" 3.04 / 2.57 / 2.79; with field shadows (§2.13; 2026-11-18 01:20, load 15–17, best of 9 × 6 alternating): **1.44 / 1.40 / 1.34** (cycles 1.43 / 1.39 / 1.34), the same session's "before" 1.89 / 1.69 / 1.73 |
 | heap (`BinaryHeap<Reverse>`) | 1.18 / 1.17 / 1.21 | 1.23 / 1.18 / 1.31 (same code: noise) |
 | mixPush (`push` of mixed words; `u64Push` before the merge with `e2423ff`) | 1.27 / 1.07 / 0.81 | 1.20 / 1.09 / 0.70 (same code: noise) |
 | recPush (`push` of 24-byte records) | 2.46 / 2.05 / 1.15 | 2.91 / 2.06 / 1.13 (same code: noise) |
@@ -7507,6 +7614,12 @@ Where Clever is still behind, and why:
   growth path). A guard on `meta.len` was tried (2026-11-17): the fact engine does not use
   facts about a record field's buffer, so nothing changed and it was dropped. Mutable record
   fields or record invariants are the fix.
+  **Now 1.3-1.45x** (2026-11-18): the counters are fields (§17.4 table) and the optimizer
+  keeps them in locals across the inlined operations (field shadows, §2.13). What is left,
+  bounded by hand-edited C (`docs/guides/OPTIMIZER.md`): the uniqueness test of each write
+  (1.50 → 1.32 at 10^6 without it), then the bounds check of each access (nothing at 10^6,
+  1.44 → 1.26 at 10^4) and the option each `pop` builds; with all checks gone the loop still
+  retires 82 instructions per step against Rust's 50.
 - **insRem (1.5-1.8x)**: Rust moves the tail with `memmove`; Clever's tail move is a chain of swaps
   (no reference counting, but two stores per element).
 - **binSearch (1.1-1.3x)**: the same branch-free loop as Rust; not explained yet (at 10^6 the
@@ -8114,6 +8227,25 @@ configuration (1.04), and insertion and lookup at 10^4–10^5 are 1.16–1.28×.
 1.24–1.66×, reserved insertion 1.64–1.96×, and `bytes` at 10^6 1.42–2.09× across the three
 runs. That last row is memory-bound (100–150 ms) and the noisiest. SipHash beats std's SipHash on every row
 except `bytes` at 10^6, which the runs put anywhere from a tie (1.03) to a loss (1.20, 1.35).
+
+**Field shadows do not reach the HashMap** (2026-11-18 01:20, stream `perf/field-facts`;
+§2.13). Same-session A/B at `HashMap<U64, U64>` FoldHasher, before = main `24c56b80`, best
+of 7 per process, 4 alternating rounds against std + FxHash and hashbrown 0.16 + FxHash
+(load 12–15, the lock held): before and after retire the same instructions per item at
+10^6 (reserved 134.3 / 134.3, insert 249.9 / 249.8, lookup 303.4 / 303.7, remove 342.8 /
+343.3; hashbrown + FxHash 68.2, 136.5, 179.9, 197.4, as 20-run process totals) and take the
+same time (Clever / hashbrown + FxHash at 10^4 / 10^5 / 10^6: reserved 1.58 / 1.64 / 1.47,
+insert 1.04 / 1.02 / 0.99, lookup 1.05 / 1.05 / 1.12, remove 1.11 / 1.50 / 1.13). Why: in
+the hot functions (`set`, `findOrFree`, `insertFree`, `eraseAt`) the record is the `&mut
+this` parameter, whose fields clang already forwards across the stores into the table's
+blocks (a `restrict` parameter against a freshly loaded handle), and its fields are handles
+and a mask that those functions never store to; in the benchmark loops the record is only
+passed on. Two earlier variants of the pass did reach it and made it worse (shadows of
+handles: +3% instructions per insertion; a reload after every call: +3%), and were replaced
+(`docs/perf/HASHMAP.md`). What separates the HashMap from hashbrown is unchanged: the
+checks of the table above (a sixth to a quarter of the instructions, under 5% of the
+cycles for the bounds checks) and the shape of the generated code. Record invariants for
+the bounds checks are designed in §2.13 and not built.
 The review's independent run (load 11–12) gave insert 1.16 / 1.08 and lookup 1.24 / 1.18 at
 10^5 / 10^6, and reserved 1.84 / 1.67.
 
@@ -8326,6 +8458,9 @@ counts of refused and decoded texts on all three.
 - 2026-11-17 (evening, branch `perf/get-there`): `String.find` and `base64Encode` use
   vectors (§17.2.1, §17.13); `Deque` keeps its head and count as fields (§17.4) through
   §2.13's in-place `r = r.copy(..)`.
+- 2026-11-18 (branch `perf/field-facts`): §17.4 deque 1.89 / 1.69 / 1.73 → 1.44 / 1.40 /
+  1.34× `VecDeque` with the optimizer's field shadows (§2.13); §17.11 HashMap unchanged by
+  them, and why.
 - 2026-11-17: review fixes (stream `std-text`): strict Base64 decoding (the invalid-byte
   marker), long-decimal parsing (`ftFromDecimal`'s quotient), and the data kernel refuses a
   slice operation whose argument writes its place (§9, the loop-invariant notes).

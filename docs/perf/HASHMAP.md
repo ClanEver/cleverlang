@@ -381,3 +381,52 @@ strPush    10000000 | vec_before 223.297 vec_after 209.206 vec_new 215.409 vec_r
  8:54  up 13:28, 1 user, load averages: 11.87 18.63 46.65
 == end Tue Nov 17 08:54:26 IST 2026
 ```
+
+## Field shadows, 2026-11-18 (stream `perf/field-facts`)
+
+The optimizer's field shadows (SPEC-v3 §2.13, `docs/guides/OPTIMIZER.md`) keep the fields a
+function stores to, of a stack record lent to calls, in locals. Host: Apple M5 Max, 1
+thread, the heavy lock held. Before = main's compiler and `lib/std` at the time of each
+run (`24c56b80` for the final one), after = branch `perf/field-facts`. `bench/hashmap` at
+`HashMap<U64, U64>` FoldHasher, best of 7 per process, 4 alternating rounds, against std +
+FxHash (`fx`) and hashbrown 0.16 + FxHash (`hbfx`); the ratio after each time is to `hbfx`.
+Instructions: `/usr/bin/time -l` of one process doing 20 runs at 10^6, per item.
+
+Final pass (01:20, load 12–15 from other sessions' compiles):
+
+```
+reserved    10000 | before 0.041ms 1.58x | after 0.041ms 1.58x | fx 0.026ms 1.00x | hbfx 0.026ms 1.00x
+reserved   100000 | before 0.493ms 1.64x | after 0.491ms 1.64x | fx 0.309ms 1.03x | hbfx 0.300ms 1.00x
+reserved  1000000 | before 5.818ms 1.47x | after 5.826ms 1.47x | fx 4.154ms 1.05x | hbfx 3.953ms 1.00x
+instr before: 134.3 per item   after: 134.3   fx: 73.3   hbfx: 68.2
+insert    10000 | before 0.092ms 1.03x | after 0.093ms 1.04x | fx 0.092ms 1.03x | hbfx 0.089ms 1.00x
+insert   100000 | before 0.991ms 1.04x | after 0.975ms 1.02x | fx 0.939ms 0.98x | hbfx 0.956ms 1.00x
+insert  1000000 | before 14.998ms 0.99x | after 15.000ms 0.99x | fx 15.259ms 1.01x | hbfx 15.148ms 1.00x
+instr before: 249.9 per item   after: 249.8   fx: 142.6   hbfx: 136.5
+lookup    10000 | before 0.115ms 1.06x | after 0.113ms 1.05x | fx 0.107ms 0.99x | hbfx 0.108ms 1.00x
+lookup   100000 | before 1.486ms 1.05x | after 1.487ms 1.05x | fx 1.377ms 0.97x | hbfx 1.420ms 1.00x
+lookup  1000000 | before 21.981ms 1.11x | after 22.073ms 1.12x | fx 19.505ms 0.99x | hbfx 19.720ms 1.00x
+instr before: 303.4 per item   after: 303.7   fx: 185.9   hbfx: 179.9
+remove    10000 | before 0.136ms 1.13x | after 0.133ms 1.11x | fx 0.121ms 1.01x | hbfx 0.120ms 1.00x
+remove   100000 | before 2.046ms 1.50x | after 2.042ms 1.50x | fx 1.357ms 1.00x | hbfx 1.362ms 1.00x
+remove  1000000 | before 23.533ms 1.11x | after 23.844ms 1.13x | fx 20.903ms 0.99x | hbfx 21.123ms 1.00x
+instr before: 342.8 per item   after: 343.3   fx: 203.2   hbfx: 197.4
+```
+
+(These instruction counts are whole processes: `lookup` and `remove` include building the
+map, and every count includes the driver. The per-phase table above is the one to compare
+with hashbrown.) The pass does not change the HashMap: in `set`, `findOrFree`, `insertFree`
+and `eraseAt` the record is the `&mut this` parameter (not a stack buffer of the function,
+and clang forwards a `restrict` parameter's fields across stores through freshly loaded
+handles itself), and in the benchmark loops the record's fields are never stored to.
+
+Two earlier variants of the pass did change it, for the worse, and were replaced:
+
+| variant | insert | lookup | remove | reserved | cause |
+|---|---|---|---|---|---|
+| a reload right after every call given the record (23:25, load 15–26) | 249.0 → 256.1 | 302.9 → 310.0 | 342.4 → 347.5 | 134.2 → 134.2 | `for (..) { m.set(k, v) }` reloaded `m`'s fields after every call, for the one read after the loop |
+| lazy reloads, handles shadowed too (23:40, load 7) | 249.7 → 256.9 | 303.4 → 310.5 | 343.2 → 354.9 | 134.6 → 134.4 | in `rebuild`, clang reloads `this.ctrl` each time round: a handle in a local merged from several definitions is no longer provably distinct from the `restrict` parameter's object (a handle just loaded from a stack slot was) |
+| lazy reloads, no handles, every loaded cell (00:00, load 5) | 249.3 → 249.2 | | 342.9 → 352.1 | | `erase`: `m`'s `k0`, `k1`, `mode` reloaded after `findSlot`, which only reads them |
+
+Instructions per item at 10^6, before → after. Times moved with them by 0–7% (insert at
+10^6 13.97 → 15.00 ms in the second variant's run).

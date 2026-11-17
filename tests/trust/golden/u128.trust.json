@@ -79,7 +79,7 @@
     {
       "section": "checked",
       "label": "optimizer",
-      "text": "40 of 40 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 40 of 40; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)",
+      "text": "40 of 40 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 40 of 40; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)",
       "items": [
         {"function": "add128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},
         {"function": "sub128", "validated": true, "inlining": true, "why": "", "inliningWhy": ""},

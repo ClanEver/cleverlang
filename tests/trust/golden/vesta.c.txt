@@ -3,8 +3,8 @@ target     route                    c (native; C printed for the host's C compil
 proven     removed checks           10926 (overflow 6353, bounds 4275, shift 133, div 140, overlap 25)
            preconditions            80 discharged at the call site
 checked    trap sites               1006 (bounds 193, shift 27, overflow 583, div 29, precondition 132, overlap 42)
-           scheduled order          401 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                150 of 150 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 150 of 150; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+           scheduled order          402 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           optimizer                150 of 150 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 150 of 150; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, ParOutline, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    host obligations         11 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
            intrinsics               6: the instruction computes its reference body (tests/hw)
@@ -21,7 +21,7 @@ function QInv.normalize  (lib/crypto/vesta.clv:6000)
   schedule    reordered      1 regions (88 items), validated
 function QInv.inv  (lib/crypto/vesta.clv:6026)
   checks      remaining      none
-  schedule    reordered      12 regions (1498 items), validated
+  schedule    reordered      12 regions (1553 items), validated
 function crypto::Fq.row  (lib/crypto/vesta.clv:5611)
   checks      remaining      bounds 5
               removed        overflow (linear (1 facts, certificate checked)) 21, bounds (linear (2 facts, certificate checked)) 10
@@ -403,7 +403,7 @@ function crypto::pastaShape  (lib/crypto/vesta.clv:5796)
   schedule    reordered      1 regions (11 items), validated
 function crypto::pow2Mod  (lib/crypto/vesta.clv:5810)
   checks      remaining      none
-  schedule    reordered      1 regions (30 items), validated
+  schedule    reordered      2 regions (36 items), validated
 function crypto::ld  (lib/crypto/vesta.clv:5833)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated

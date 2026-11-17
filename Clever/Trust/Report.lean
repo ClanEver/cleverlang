@@ -449,7 +449,7 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
     rs := add { sec := "checked", label := "optimizer",
                 text := s!"{tvOk.length} of {tv.length} functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); " ++
                   s!"inlining (in {(tv.filter (·.inlining)).length} of {tv.length}; the inliners emit a certificate), " ++
-                  "fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); " ++
+                  "fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); " ++
                   "linear removals: validated (proven certificate checker)",
                 items := tv.map fun v => .obj [("function", .str v.func), ("validated", .bool v.ok),
                   ("inlining", .bool v.inlining), ("why", .str v.why), ("inliningWhy", .str v.inlWhy)] } rs
