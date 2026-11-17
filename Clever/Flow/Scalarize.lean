@@ -1,4 +1,5 @@
 import Std.Data.HashMap
+import Std.Data.HashSet
 import Clever.Flow.IR
 
 /-!
@@ -18,7 +19,13 @@ reference bodies as in the interpreter:
 * `mov` and `select` of a vector act lane by lane;
 * each vector primitive becomes scalar instructions computing `VecPrim.eval` lane by lane
   (`sar` from logical shifts; `from` by shifting and masking the little-endian image;
-  `mulHiDbl` / `mulHiDblRound` at twice the lane width, as the portable C does).
+  `mulHiDbl` / `mulHiDblRound` at twice the lane width, as the portable C does);
+* a `lookup16` / `lookup32` / `lookup64` whose table is a constant (a temp written by a
+  `Vec<U8, N>(..)` of immediates; a temp is written once and read only where that write
+  dominates, `Flow/IR.lean`) becomes one `load` per lane from a data segment of 256 bytes
+  holding the table and then zeros: the index is a byte, so every index is inside it and
+  one beyond the table reads 0, as the primitive gives. A table computed at run time keeps
+  the tree of selects.
 
 The scalar instructions are at the lane width; the wasm legalizer then widens `bv 8/16`
 as for any scalar. Every rewrite reads all source lanes before writing a destination lane
@@ -35,6 +42,12 @@ structure St where
   /-- Lanes of every vector local: lane width and the scalar locals, lane 0 first. -/
   lanes  : Std.HashMap LocalId (W × List LocalId) := {}
   out    : Array Inst := #[]
+  /-- The temps of the function (`mutable = false`: written by exactly one instruction). -/
+  temps  : Std.HashSet LocalId := {}
+  /-- The vector temps that hold a constant, with their byte lanes. -/
+  consts : Std.HashMap LocalId (List Nat) := {}
+  /-- The data segments made for constant lookup tables, in every function so far. -/
+  tables : Array DataSeg := #[]
 
 abbrev SM := StateT St (Except String)
 
@@ -132,6 +145,18 @@ def sel (w : W) (c a b : Operand) : SM Operand := do
   emit (.select d (.bv w) c a b)
   pure (.local d)
 
+/-- The data segment of a constant lookup table: its bytes, then zeros up to 256 (one per
+table in a module, whatever the number of lookups). -/
+def tableSeg (table : List Nat) : SM String := do
+  let bytes : Array UInt8 := ((List.range 256).map fun i => UInt8.ofNat (table.getD i 0)).toArray
+  let s ← get
+  match s.tables.find? (·.bytes == bytes) with
+  | some d => pure d.name
+  | none =>
+    let name := s!"vec$lut{s.tables.size}"
+    set { s with tables := s.tables.push { name, bytes, align := 16 } }
+    pure name
+
 /-- One vector primitive as scalar instructions. -/
 def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
   let as ← readArgs ds args
@@ -142,7 +167,13 @@ def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
     let some d := out[i]? | throw s!"Scalarize: primitive `{p.name}`: no result lane {i}"
     emit (.mov d v)
   match p with
-  | .cons _ n => for i in List.range n do set i (← scalarOf (as[i]?.getD []))
+  | .cons l n =>
+    for i in List.range n do set i (← scalarOf (as[i]?.getD []))
+    -- a temp of constant bytes: a table `lookup` can read from memory
+    let vals := args.filterMap fun | .imm _ v => some v | _ => none
+    if let [d] := ds then
+      if l == .w8 && vals.length == n && args.length == n && (← get).temps.contains d then
+        modify fun s => { s with consts := s.consts.insert d vals }
   | .splat _ n => let x ← scalarOf (as[0]?.getD []); for i in List.range n do set i x
   | .bin op l n =>
     for i in List.range n do
@@ -356,6 +387,20 @@ def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
       emit (.not nm l (lane 0 i))
       set i (← bin .or l (← bin .and l (lane 0 i) (lane 1 i)) (← bin .and l (.local nm) (lane 2 i)))
   | .lookup tn n =>
+    let consts := (← get).consts
+    let table? := match args with
+      | .local t :: _ => consts.get? t
+      | _ => none
+    if let some table := table? then
+      -- a constant table: one load per lane, at the index, from its segment of 256 bytes
+      let seg ← tableSeg (table.take tn)
+      let p ← fresh .ptr "lut"
+      emit (.dataAddr p seg)
+      for j in List.range n do
+        let d ← fresh (.bv .w8) "lane"
+        emit (.load d .w8 { base := .local p, index := some (lane 1 j), scale := 1, offset := 0 })
+        set j (.local d)
+      return
     -- per index lane: a tree of selects over the table lanes, one level per index bit, then
     -- 0 when the index is beyond the table
     let sel (c a b : Operand) : SM Operand := do
@@ -403,6 +448,11 @@ partial def inst (i : Inst) : SM Unit := do
     if ← isVec d then
       let src ← readArgs [d] [s]
       for (dl, sl) in (← dstLanes d).zip (src.headD []) do emit (.mov dl sl)
+      -- a temp copied from a constant temp holds the same constant
+      if let .local t := s then
+        if let some vals := (← get).consts.get? t then
+          if (← get).temps.contains d then
+            modify fun st => { st with consts := st.consts.insert d vals }
     else emit i
   | .select d (.vec l _) c a b =>
     let src ← readArgs [d] [a, b]
@@ -433,8 +483,8 @@ where
 
 def hasVec (f : Func) : Bool := f.locals.any (·.ty matches .vec ..)
 
-def func (f : Func) : Except String Func := do
-  if !hasVec f then return f
+def func (tables : Array DataSeg) (f : Func) : Except String (Func × Array DataSeg) := do
+  if !hasVec f then return (f, tables)
   let act : SM Func := do
     for l in f.locals do
       match l.ty with
@@ -449,11 +499,19 @@ def func (f : Func) : Except String Func := do
     for x in f.body do inst x
     let s ← get
     pure { f with params, results, locals := s.locals.toList, body := s.out.toList }
-  let (g, _) ← act.run { next := f.nextLocalId }
-  pure g
+  let temps : Std.HashSet LocalId :=
+    f.locals.foldl (fun h l => if l.mutable || f.params.contains l.id then h else h.insert l.id) {}
+  let (g, s) ← act.run { next := f.nextLocalId, temps, tables }
+  pure (g, s.tables)
 
 /-- Every function of `m` with its vectors as lanes (identity for a module without any). -/
 def run (m : Module) : Except String Module := do
-  pure { m with funcs := ← m.funcs.mapM func }
+  let mut funcs : Array Func := #[]
+  let mut tables : Array DataSeg := #[]
+  for f in m.funcs do
+    let (g, ts) ← func tables f
+    funcs := funcs.push g
+    tables := ts
+  pure { m with funcs := funcs.toList, datas := m.datas ++ tables.toList }
 
 end Clever.Flow.Scalarize

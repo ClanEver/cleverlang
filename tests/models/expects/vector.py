@@ -645,6 +645,45 @@ def register(m):
     cs.append(("nibbleClass", nibble_class, [
         [[0] * 16, list(range(0, 256, 16))], [[0] * 16, lcg_bytes(150, 16)],
         [[0] * 16, [0x7F, 0x80, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xED, 0xEF, 0xF0, 0xF4, 0xF5, 0xFF, 0, 0x41]]]))
+    LUT16 = [201, 17, 0, 255, 3, 99, 128, 64, 7, 250, 31, 1, 77, 190, 5, 222]
+    LUT32 = [(9 * (k + 1)) & 255 for k in range(28)] + [5, 14, 23, 32]
+    LUT64 = (list(range(255, 239, -1)) + list(range(16))
+           + [128, 64, 32, 16, 8, 4, 2, 1, 129, 65, 33, 17, 9, 5, 3, 0]
+           + list(range(100, 115)) + [200])
+
+    def look(t, ix):
+        return [t[k] if k < len(t) else 0 for k in ix]
+
+    def const_tables(out, idx):
+        out = list(out)
+        i = lde(idx, 0, 64)
+        ste(out, 0, look(LUT16, i))
+        ste(out, 64, look(LUT32, i))
+        ste(out, 128, look(LUT64, i))
+        j = i[:16]
+        ste(out, 192, look(LUT16, [x >> 4 for x in j]))
+        ste(out, 208, look([a ^ x for a, x in zip(LUT16, j)], j))
+        return Out(None, ("out", out))
+
+    def pick_table(out, idx, which):
+        out = list(out)
+        i = lde(idx, 0, 16)
+        t = list(range(1, 17))
+        if which != 0:
+            t = list(range(116, 100, -1))
+        ste(out, 0, look(t, i))
+        u = list(range(31, 47)) if which == 2 else list(range(61, 77))
+        ste(out, 16, look(u, i))
+        return Out(None, ("out", out))
+
+    cs.append(("constTables", const_tables,
+               [[[0] * 224, list(range(b, b + 64))] for b in (0, 64, 128, 192)] + [
+        [[0] * 224, lcg_bytes(160, 64)], [[0] * 224, [15, 16, 31, 32, 63, 64, 127, 128] * 8],
+        [[0] * 223, lcg_bytes(161, 64)], [[0] * 224, lcg_bytes(162, 63)]]))
+    cs.append(("pickTable", pick_table, [
+        [[0] * 32, list(range(16)), 0], [[0] * 32, list(range(16)), 1],
+        [[0] * 32, list(range(16)), 2], [[0] * 32, [3, 15, 16, 17, 255, 0, 128, 14] * 2, 2],
+        [[0] * 32, lcg_bytes(163, 16), 1], [[0] * 31, lcg_bytes(164, 16), 0]]))
     CASE["vec_lookup"] = cs
 
     # ------------------------------------------------------------------ vec_interleave

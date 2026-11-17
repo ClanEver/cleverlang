@@ -52,3 +52,40 @@ export fun nibbleClass(out: &mut Slice<U8>, inp: &Slice<U8>) {
   val t = Vec<U8, 16>(1, 1, 1, 1, 1, 1, 1, 1, 230, 174, 186, 186, 1, 1, 1, 1)
   lookup16(t, Vec<U8, 16>.load(inp, 0) >> 4).store(out, 0)
 }
+
+// constant tables of 16, 32 and 64 bytes read with any byte as the index: an index beyond
+// the table gives 0. (The JS and wasm targets read a constant table from memory and a
+// computed one through selects: the last lookup's table is computed.)
+export fun constTables(out: &mut Slice<U8>, idx: &Slice<U8>) {
+  val i = Vec<U8, 64>.load(idx, 0)
+  val t16 = Vec<U8, 16>(201, 17, 0, 255, 3, 99, 128, 64, 7, 250, 31, 1, 77, 190, 5, 222)
+  val t32 = Vec<U8, 32>(
+    9, 18, 27, 36, 45, 54, 63, 72, 81, 90, 99, 108, 117, 126, 135, 144,
+    153, 162, 171, 180, 189, 198, 207, 216, 225, 234, 243, 252, 5, 14, 23, 32)
+  val t64 = Vec<U8, 64>(
+    255, 254, 253, 252, 251, 250, 249, 248, 247, 246, 245, 244, 243, 242, 241, 240,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    128, 64, 32, 16, 8, 4, 2, 1, 129, 65, 33, 17, 9, 5, 3, 0,
+    100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 200)
+  lookup16(t16, i).store(out, 0)
+  lookup32(t32, i).store(out, 64)
+  lookup64(t64, i).store(out, 128)
+  val j = lowHalf(lowHalf(i))
+  lookup16(t16, j >> 4).store(out, 192)
+  lookup16(t16 ^ j, j).store(out, 208)
+}
+
+// a table chosen at run time, as a variable written twice and as the value of an `if`:
+// neither is one constant
+export fun pickTable(out: &mut Slice<U8>, idx: &Slice<U8>, which: U64) {
+  val i = Vec<U8, 16>.load(idx, 0)
+  var t = Vec<U8, 16>(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+  if (which != 0u64) { t = Vec<U8, 16>(116, 115, 114, 113, 112, 111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101) }
+  lookup16(t, i).store(out, 0)
+  val u = if (which == 2u64) {
+    Vec<U8, 16>(31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46)
+  } else {
+    Vec<U8, 16>(61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76)
+  }
+  lookup16(u, i).store(out, 16)
+}
