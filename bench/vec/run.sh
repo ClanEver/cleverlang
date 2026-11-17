@@ -7,11 +7,15 @@
 # records). bench/vec/rust builds with cargo --release, fat LTO, codegen-units=1,
 # panic=abort and target-cpu=native: Rust's fastest deployed configuration, once with the
 # system allocator and once with mimalloc (`--features mi`); the ratios are against the
-# faster of the two. One thread on both sides. Each cell: best of REPS runs; Clever runs
-# first or last, alternating per cell. Run on a quiet host holding the bench lock.
+# faster of the two. One thread on both sides. Each cell: best of REPS runs; the order of
+# the programs (Clever, the two Rust builds back to back, BASE if given) alternates
+# (rotates) per cell. Run on a quiet host holding the bench lock.
 #
 #   bench/vec/run.sh [REPS]      (needs lake build, clang, cargo)
 #   OPS="recSort u64Sort" NS="100000 1000000" bench/vec/run.sh 7
+#   BASE=path/to/old/vec bench/vec/run.sh 7   (a "before" build of the same driver: three
+#     programs, their order rotating per cell, and a base/rust column; "-" where BASE lacks
+#     the op or gives another result)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 REPS=${1:-5}
@@ -30,23 +34,36 @@ RUSTMI=bench/vec/rust/target/mi/release/vec_bench
 echo "load: $(uptime | sed 's/.*load averages*: //')"
 # both drivers also report the fewest cycles of a run (proc_pid_rusage ri_cycles, the
 # process's own cycles), which a loaded host disturbs far less than wall time
-printf '%-10s %8s | %12s %12s %12s | %9s | %9s\n' op n clever rust rust-mi clever/rust cyc-ratio
+BASE=${BASE:-}
+rot=2; [[ -n $BASE ]] && rot=3
+printf '%-10s %8s | %12s %12s %12s | %9s | %9s' op n clever rust rust-mi clever/rust cyc-ratio
+[[ -n $BASE ]] && printf ' | %9s %9s' base/rust base-cyc
+echo
 k=0
 for op in $OPS; do
   for n in $NS; do
-    if (( k % 2 == 0 )); then
-      t=$("$OUT/vec" "$op" "$n" "$REPS"); rs=$("$RUST" "$op" "$n" "$REPS"); rm=$("$RUSTMI" "$op" "$n" "$REPS")
-    else
-      rs=$("$RUST" "$op" "$n" "$REPS"); rm=$("$RUSTMI" "$op" "$n" "$REPS"); t=$("$OUT/vec" "$op" "$n" "$REPS")
-    fi
+    bs=""
+    runc() { t=$("$OUT/vec" "$op" "$n" "$REPS"); }
+    runr() { rs=$("$RUST" "$op" "$n" "$REPS"); rm=$("$RUSTMI" "$op" "$n" "$REPS"); }
+    runb() { [[ -z $BASE ]] || bs=$("$BASE" "$op" "$n" "$REPS" 2>/dev/null) || bs=""; }
+    # two programs: alternate; with BASE: rotate the three
+    case $((k % rot)) in
+      0) runc; runr; runb ;;
+      1) runr; runb; runc ;;
+      *) runb; runc; runr ;;
+    esac
     k=$((k + 1))
     a=$(echo "$t" | cut -d' ' -f3); b=$(echo "$rs" | cut -d' ' -f3); c=$(echo "$rm" | cut -d' ' -f3)
     [[ $a == "$b" && $a == "$c" ]] || { echo "results differ: $t / $rs / $rm"; exit 1; }
+    [[ -n $bs && $(echo "$bs" | cut -d' ' -f3) == "$b" ]] || bs=""
     awk -v op="$op" -v n="$n" -v t="$(echo "$t" | cut -d' ' -f4)" -v r="$(echo "$rs" | cut -d' ' -f4)" \
         -v q="$(echo "$rm" | cut -d' ' -f4)" -v ct="$(echo "$t" | cut -d' ' -f5)" \
-        -v cr="$(echo "$rs" | cut -d' ' -f5)" -v cq="$(echo "$rm" | cut -d' ' -f5)" 'BEGIN {
+        -v cr="$(echo "$rs" | cut -d' ' -f5)" -v cq="$(echo "$rm" | cut -d' ' -f5)" \
+        -v hb="${BASE:+1}" -v bt="$(echo "$bs" | cut -d' ' -f4)" -v bc="$(echo "$bs" | cut -d' ' -f5)" 'BEGIN {
       b = r < q ? r : q; cb = cr < cq ? cr : cq
-      printf "%-10s %8d | %10.3fms %10.3fms %10.3fms | %8.2fx | %8.2fx\n", op, n, t * 1e3, r * 1e3, q * 1e3, t / b, ct / cb }'
+      printf "%-10s %8d | %10.3fms %10.3fms %10.3fms | %8.2fx | %8.2fx", op, n, t * 1e3, r * 1e3, q * 1e3, t / b, ct / cb
+      if (hb != "") { if (bt != "") printf " | %8.2fx %8.2fx", bt / b, bc / cb; else printf " | %9s %9s", "-", "-" }
+      printf "\n" }'
   done
 done
 echo "load: $(uptime | sed 's/.*load averages*: //')"
