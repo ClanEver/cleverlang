@@ -697,6 +697,16 @@ def register(m):
         v += [0, 7]
         return w64(l0 + l1 * 10 + l2 * 1000 + last * 100000 + len(v) * 1000000 + v[-1] * 10000000)
 
+    def fs_after_call(n):
+        def ends(b, n):
+            if not b:
+                raise Trap(m.OOB)
+            return w64(b[0] + b[n // 2] * 3 + b[-1] * 5)
+        v = [w64(i * 7) for i in range(n)]
+        a = ends(v, n)
+        v += [w64(i * 7) for i in range(n + 40)]
+        return w64(a + ends(v, n) * 1000 + len(v) * 1000000)
+
     def fs_deque(n):
         from collections import deque
         d, s = deque(), 0
@@ -729,6 +739,7 @@ def register(m):
         ("whole", fs_whole, [[0, 0], [3, 2], [M64, 5], [1000, 9]]),
         ("boxGrow", fs_box_grow, [[0], [1], [2], [5], [40], [1000]]),
         ("lenChange", fs_len_change, [[0], [1], [5], [300]]),
+        ("afterCall", fs_after_call, [[0], [1], [2], [7], [200]]),
         ("dequeScript", fs_deque, [[0], [1], [2], [9], [100], [5000]]),
         ("parRead", fs_par_read, [[0], [5], [M64]]),
     ]

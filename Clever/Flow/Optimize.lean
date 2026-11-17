@@ -902,13 +902,17 @@ when every use of every pointer into it is
 
 Then nothing but this function's own accesses and the calls it hands the address to can
 read or write the buffer, and only for the duration of each such call. So each
-fixed-offset scalar the function loads from it gets a *shadow*: a mutable local that holds
-the cell's value at every point. A load of the cell reads the shadow; a store keeps the
-store and copies the value into the shadow; whatever else may write the cell (a store at an
-unknown or overlapping offset, a fill, a copy, a call given the address) is followed by a
-reload. Memory stays as it was, so callees see every store. Stores through other pointers
-and calls that are not given the address change nothing: that is the rule above, not an
-assumption about the source language.
+fixed-offset scalar the function loads from it gets a *shadow*: a mutable local that is
+either *valid* (it holds the cell's value) or *stale*. A load of the cell reads the
+shadow, after a reload if it is stale; a store keeps the store and copies the value into
+the shadow; whatever else may write the cell (a store at an unknown or overlapping offset,
+a fill, a copy, a call given the address) makes the shadow stale. Memory stays as it was,
+so callees see every store. Stores through other pointers and calls that are not given the
+address change nothing: that is the rule above, not an assumption about the source
+language. Where a stale path meets a valid one and a read follows, the stale path reloads
+before it arrives (`shadowWalk`), so the common path keeps the field in a register; a
+shadow nobody reads again is never reloaded (a loop that only calls with the record does
+not load its fields each time round).
 
 The translation validator checks each function (`Validate`: such a buffer is a region
 that a call receiving it may rewrite), from the certificate this pass emits, the shadow of
@@ -1108,64 +1112,246 @@ def shadowRoots (kept : Std.HashMap String Nat) (f : Func) :
     root.fold (fun m x (g, o) => if bad.contains g then m else m.insert x (g, o)) {}
   return (okSize, okRoot)
 
-partial def shadowBody (cx : ShadowCx) (xs : List Inst) : List Inst := xs.flatMap fun i =>
+/-- What one instruction (not a nested one) does to the shadowed cells: the cell it loads,
+the cell a store sets with the value stored, and the cells it may change otherwise. -/
+structure ShEff where
+  read  : Option (LocalId × ShadowCell) := none
+  set   : Option (ShadowCell × Operand) := none
+  stale : List LocalId := []
+
+def shEff (cx : ShadowCx) (i : Inst) : ShEff :=
   let rootOf (o : Operand) : Option (LocalId × Option Nat) := match o with
     | .local x => cx.root.get? x
     | _ => none
-  let reload (g : LocalId) (c : ShadowCell) : Inst :=
-    .load c.slot c.w { base := .local g, offset := c.off }
   let tyOk (c : ShadowCell) (v : Operand) : Bool := match v with
     | .imm w _ => c.ty == .bv w
     | .local x => (cx.tys.findLocal? x).any (·.ty == c.ty)
-  -- after a write of `[lo, hi)` of buffer `g` (`none`: anywhere in it): the shadows of the
-  -- cells it may have changed; a store of exactly one cell copies its value
-  let after (g : LocalId) (range : Option (Nat × Nat)) (stored : Option (W × Operand)) : List Inst :=
-    (cx.cells.getD g []).filterMap fun c =>
-      match range with
-      | some (lo, hi) =>
-        if !(c.off < hi && lo < c.off + c.w.bytes) then none else
-        match stored with
-        | some (w, v) => if lo == c.off && w == c.w && tyOk c v then some (.mov c.slot v) else some (reload g c)
-        | none => some (reload g c)
-      | none => some (reload g c)
-  -- a write of `n` bytes (`none`: unknown) at `a`
-  let wrote (a : Addr) (n : Option Nat) (stored : Option (W × Operand)) : List Inst :=
+  -- a write of `n` bytes (`none`: unknown) at `a`; a store of exactly one cell sets it
+  let wrote (a : Addr) (n : Option Nat) (stored : Option (W × Operand)) : ShEff :=
     match rootOf a.base with
     | some (g, k) =>
-      let range := match k, a.index, n with
-        | some k, none, some n => some (k + a.offset, k + a.offset + n)
-        | _, _, _ => none
-      after g range stored
-    | none => []
+      let cells := cx.cells.getD g []
+      match k, a.index, n with
+      | some k, none, some n =>
+        let lo := k + a.offset
+        let hit := cells.filter fun c => c.off < lo + n && lo < c.off + c.w.bytes
+        let exact := match stored with
+          | some (w, v) => (hit.find? fun c => c.off == lo && c.w == w && tyOk c v).map (·, v)
+          | none => none
+        { set := exact
+          stale := (hit.filter fun c => !exact.any (·.1.slot == c.slot)).map (·.slot) }
+      | _, _, _ => { stale := cells.map (·.slot) }
+    | none => {}
   match i with
-  | .alloca d .. => i :: after d none none
+  | .alloca d .. => { stale := (cx.cells.getD d []).map (·.slot) }
   | .load d w a =>
     match rootOf a.base, a.index with
     | some (g, some k), none =>
       match (cx.cells.getD g []).find? fun c => c.off == k + a.offset && c.w == w with
-      | some c => if (cx.tys.findLocal? d).any (·.ty == c.ty) then [.mov d (.local c.slot)] else [i]
-      | none => [i]
-    | _, _ => [i]
-  | .store w a v => i :: wrote a (some w.bytes) (some (w, v))
-  | .vstore lane n a _ => i :: wrote a (some (lane.bytes * n)) none
-  | .memset a _ n => i :: wrote a (some n) none
-  | .memcpy a _ n => i :: wrote a (some n) none
-  | .copyBytes a .. | .fillBytes a .. => i :: wrote a none none
+      | some c => if (cx.tys.findLocal? d).any (·.ty == c.ty) then { read := some (g, c) } else {}
+      | none => {}
+    | _, _ => {}
+  | .store w a v => wrote a (some w.bytes) (some (w, v))
+  | .vstore lane n a _ => wrote a (some (lane.bytes * n)) none
+  | .memset a _ n => wrote a (some n) none
+  | .memcpy a _ n => wrote a (some n) none
+  | .copyBytes a .. | .fillBytes a .. => wrote a none none
   | .call .direct _ _ args =>
     let gs := (args.filterMap fun v => (rootOf v).map (·.1)).eraseDups
-    i :: gs.flatMap fun g => after g none none
-  | .block l b => [.block l (shadowBody cx b)]
-  | .loop l b => [.loop l (shadowBody cx b)]
-  | .ite c t e => [.ite c (shadowBody cx t) (shadowBody cx e)]
-  | i => [i]
+    { stale := gs.flatMap fun g => (cx.cells.getD g []).map (·.slot) }
+  | _ => {}
+
+abbrev SlotSet := Std.HashSet LocalId
+
+def SlotSet.union (a b : SlotSet) : SlotSet := b.fold (fun s x => s.insert x) a
+def SlotSet.minus (a b : SlotSet) : SlotSet := a.fold (fun s x => if b.contains x then s else s.insert x) {}
+def SlotSet.inter (a b : SlotSet) : SlotSet := a.fold (fun s x => if b.contains x then s.insert x else s) {}
+
+/-- The shadows `xs` may make stale (a store that sets a cell does not). -/
+partial def shClobbers (cx : ShadowCx) (xs : List Inst) (acc : SlotSet) : SlotSet :=
+  xs.foldl (fun acc i => match i with
+    | .block _ b | .loop _ b => shClobbers cx b acc
+    | .ite _ t e => shClobbers cx e (shClobbers cx t acc)
+    | i => (shEff cx i).stale.foldl (fun s x => s.insert x) acc) acc
+
+/-- Of the shadows `und`, the ones read before they are set or made stale on some path
+through `xs` (a conditional branch is followed on its fall-through side, a loop into its
+body); with the ones still undecided at the end and the instructions left to look at.
+Only where reloads go depends on this, never whether a read sees the cell's value. -/
+partial def shWanted (cx : ShadowCx) (xs : List Inst) (und yes : SlotSet) (fuel : Nat) :
+    SlotSet × SlotSet × Nat := Id.run do
+  let mut und := und
+  let mut yes := yes
+  let mut fuel := fuel
+  for i in xs do
+    if und.isEmpty || fuel == 0 then return (und, yes, fuel)
+    fuel := fuel - 1
+    match i with
+    | .block _ b | .loop _ b =>
+      let (u, y, f) := shWanted cx b und yes fuel
+      und := u; yes := y; fuel := f
+    | .ite _ t e =>
+      let (ut, yt, f) := shWanted cx t und yes fuel
+      let (ue, ye, f) := shWanted cx e und yt f
+      yes := ye
+      und := (ut.union ue).minus yes
+      fuel := f
+    | .ret _ | .trap .. => return ({}, yes, fuel)
+    | .br _ => return (und, yes, fuel)
+    | i =>
+      let eff := shEff cx i
+      if let some (_, c) := eff.read then
+        if und.contains c.slot then
+          yes := yes.insert c.slot
+          und := und.erase c.slot
+      if let some (c, _) := eff.set then und := und.erase c.slot
+      for x in eff.stale do und := und.erase x
+  return (und, yes, fuel)
+
+structure ShSt where
+  /-- For each open `block`: the stale shadows of the paths that branch to its end. -/
+  exits : Std.HashMap String SlotSet := {}
+  /-- For each open label: the shadows that must hold their cell's value on arrival. -/
+  need  : Std.HashMap String SlotSet := {}
+  /-- (loop, shadow): the shadow holds its cell's value at the head of that loop. -/
+  heads : Array (String × LocalId) := #[]
+  /-- The labels of the open loops. -/
+  loops : Std.HashSet String := {}
+
+/-- Rewrite `xs`, entered with the shadows `st` stale (a shadow that is not stale holds the
+value of its cell): the code, and the stale shadows where control falls off the end, if it
+can. A load of a cell reads its shadow, after a reload when the shadow is stale; a store
+of a cell also sets its shadow; anything else that may write a cell makes its shadow
+stale. Where paths meet, a shadow is stale if it is on one of them, unless a read follows
+(`shWanted`): then the stale paths reload it before they arrive, so the others pay nothing.
+A loop decides before its body which shadows hold at its head, and its entry and every
+back edge reload those that do not. -/
+partial def shadowWalk (cx : ShadowCx) (all : SlotSet) (xs : List Inst) (st : SlotSet) :
+    StateM ShSt (List Inst × Option SlotSet) := do
+  let cellOf : Std.HashMap LocalId (LocalId × ShadowCell) :=
+    cx.cells.fold (fun m g cs => cs.foldl (fun m c => m.insert c.slot (g, c)) m) {}
+  let reloads (xs : SlotSet) : List Inst :=
+    -- in slot order: the output does not depend on the order of a hash set
+    (xs.toList.mergeSort (· ≤ ·)).filterMap fun x => (cellOf.get? x).map fun (g, c) =>
+      Inst.load c.slot c.w { base := .local g, offset := c.off }
+  let mut out : Array Inst := #[]
+  -- `none`: this point cannot be reached (after a `br`, `ret` or `trap`)
+  let mut st : Option SlotSet := some st
+  let mut rest := xs
+  while !rest.isEmpty do
+    let i := rest.head!
+    rest := rest.tail!
+    -- dead code is rewritten as if every shadow were stale
+    let cur := st.getD all
+    match i with
+    | .block l b =>
+      -- ghost code (SPEC-v2 §1.3) is deleted after the fact engines have read it, so no
+      -- reload may live in it: whatever it reads is reloaded before it. It writes nothing.
+      let ghost := (l.splitOn "ghost$").length > 1
+      let cur ← if ghost then do
+          let reads : SlotSet := (allInsts b #[]).foldl (fun s j => match (shEff cx j).read with
+            | some (_, c) => s.insert c.slot
+            | none => s) {}
+          out := out ++ (reloads (cur.inter reads)).toArray
+          pure (cur.minus reads)
+        else pure cur
+      let want : SlotSet := if ghost then {} else (shWanted cx rest all {} 400).2.1
+      let saved ← get
+      modify fun s => { s with exits := s.exits.erase l, need := s.need.insert l want }
+      let (b', endSt) ← shadowWalk cx all b cur
+      let exits := (← get).exits.get? l
+      modify fun s => { s with
+        exits := match saved.exits.get? l with | some e => s.exits.insert l e | none => s.exits.erase l
+        need := match saved.need.get? l with | some e => s.need.insert l e | none => s.need.erase l }
+      -- falling off the end is one more arrival
+      let (b', endSt) := match endSt with
+        | some s => (b' ++ reloads (s.inter want), some (s.minus want))
+        | none => (b', none)
+      out := out.push (.block l b')
+      st := match endSt, exits with
+        | some a, some b => some (a.union b)
+        | some a, none => some a
+        | none, e => e
+    | .loop l b =>
+      let (_, wantIn, _) := shWanted cx b all {} 400
+      let clob := shClobbers cx b {}
+      -- valid at the head: read in the loop before it is written, or valid before the
+      -- loop and never made stale in it
+      let head := all.fold (fun h x =>
+        if wantIn.contains x || (!cur.contains x && !clob.contains x) then h.insert x else h) ({} : SlotSet)
+      out := out ++ (reloads (cur.inter head)).toArray
+      let saved ← get
+      modify fun s => { s with need := s.need.insert l head, loops := s.loops.insert l,
+                               heads := s.heads ++ ((head.toList.mergeSort (· ≤ ·)).map (l, ·)).toArray }
+      let (b', endSt) ← shadowWalk cx all b (all.minus head)
+      modify fun s => { s with
+        loops := if saved.loops.contains l then s.loops else s.loops.erase l
+        need := match saved.need.get? l with | some e => s.need.insert l e | none => s.need.erase l }
+      out := out.push (.loop l b')
+      st := endSt
+    | .ite c t e =>
+      let (t', a) ← shadowWalk cx all t cur
+      let (e', b) ← shadowWalk cx all e cur
+      match a, b with
+      | some a, some b =>
+        let onlyT := a.minus b
+        let onlyE := b.minus a
+        let want := if onlyT.isEmpty && onlyE.isEmpty then {} else (shWanted cx rest (onlyT.union onlyE) {} 400).2.1
+        out := out.push (.ite c (t' ++ reloads (onlyT.inter want)) (e' ++ reloads (onlyE.inter want)))
+        st := some ((a.union b).minus want)
+      | a, b =>
+        out := out.push (.ite c t' e')
+        st := a.orElse fun _ => b
+    | .br l =>
+      let need := (← get).need.getD l {}
+      out := out ++ (reloads (cur.inter need)).toArray
+      out := out.push i
+      if st.isSome then
+        modify fun s => { s with exits := s.exits.insert l ((s.exits.getD l {}).union (cur.minus need)) }
+      st := none
+    | .brIf _ l =>
+      -- to a loop's head: what the head needs is reloaded before the test (on both
+      -- outcomes; the instruction stays what it was). To the end of a block: nothing, the
+      -- shadow arrives stale and whoever reads it there reloads it (a loop's exit test).
+      let ss ← get
+      if ss.loops.contains l then
+        let need := ss.need.getD l {}
+        out := out ++ (reloads (cur.inter need)).toArray
+        out := out.push i
+        if st.isSome then st := some (cur.minus need)
+      else
+        out := out.push i
+        if st.isSome then
+          modify fun s => { s with exits := s.exits.insert l ((s.exits.getD l {}).union cur) }
+    | .ret _ | .trap .. =>
+      out := out.push i
+      st := none
+    | i =>
+      let eff := shEff cx i
+      let mut cur := cur
+      match eff.read, i with
+      | some (_, c), .load d _ _ =>
+        if cur.contains c.slot then
+          out := out ++ (reloads (({} : SlotSet).insert c.slot)).toArray
+          cur := cur.erase c.slot
+        out := out.push (.mov d (.local c.slot))
+      | _, _ =>
+        out := out.push i
+        if let some (c, v) := eff.set then
+          out := out.push (.mov c.slot v)
+          cur := cur.erase c.slot
+        for x in eff.stale do cur := cur.insert x
+      if st.isSome then st := some cur
+  return (out.toList, st)
 
 /-- Give every fixed-offset scalar loaded from a qualifying stack buffer a shadow local;
-with the certificate for the translation validator (each shadow with its buffer, offset
-and width, as `promoteCert`). -/
+with the certificate for the translation validator: each shadow with its buffer, offset
+and width (as `promoteCert`), and the loops at whose head each shadow holds its cell's
+value. -/
 def shadowCert (kept : Std.HashMap String Nat) (f : Func) :
-    Func × List (LocalId × LocalId × Nat × W) := Id.run do
+    Func × List (LocalId × LocalId × Nat × W) × List (String × LocalId) := Id.run do
   let (size, root) := shadowRoots kept f
-  if size.isEmpty then return (f, [])
+  if size.isEmpty then return (f, [], [])
   let ix := LocalIx.of f
   -- the cells: every in-range fixed-offset scalar load, by buffer, offset and width
   let mut seen : Std.HashMap (LocalId × Nat × Nat) (Option VTy) := {}
@@ -1194,8 +1380,10 @@ def shadowCert (kept : Std.HashMap String Nat) (f : Func) :
     cells := cells.insert g (cells.getD g [] ++ [{ off, w, ty, slot := next }])
     cert := cert ++ [(next, g, off, w)]
     next := next + 1
-  if cells.isEmpty then return (f, [])
-  return ({ f with locals, body := shadowBody { root, cells, tys := ix } f.body }, cert)
+  if cells.isEmpty then return (f, [], [])
+  let all : SlotSet := cert.foldl (fun s (x, _, _, _) => s.insert x) {}
+  let ((body, _), st) := (shadowWalk { root, cells, tys := ix } all f.body all).run {}
+  return ({ f with locals, body }, cert, st.heads.toList)
 
 /-! ## If-conversion (wasm)
 
@@ -1596,10 +1784,10 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
   let f := prune f
   let (f, cert) := if opts.on "promote" then promoteCert f else (f, [])
   -- the fields of stack records that stay in memory (their address goes to a call)
-  let (f, cert) := if opts.on "shadow" then
-      let (f, c) := shadowCert kept f
-      (f, cert ++ c)
-    else (f, cert)
+  let (f, cert, shadows, shadowHeads) := if opts.on "shadow" then
+      let (f, c, heads) := shadowCert kept f
+      (f, cert ++ c, c.map (·.1), heads)
+    else (f, cert, [], [])
   let ((f, l2), a2) := foldFunc facts f
   let f := prune f
   -- SPEC-v2 §1: the linear fact engine, for the guards interval analysis and the fact set
@@ -1616,7 +1804,7 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
   let f := prune f
   let f := if opts.on "fold" then dropZeroFills f else f
   let ls := l1 ++ l2 ++ ll ++ l3
-  let tv := if opts.validate then [Validate.verdict pre0 pre f { cert, linSites, module := some m, inlAlways, inlBody, kept := vkept } opts.tvLog] else []
+  let tv := if opts.validate then [Validate.verdict pre0 pre f { cert, linSites, module := some m, inlAlways, inlBody, kept := vkept, shadows, shadowHeads } opts.tvLog] else []
   let lg := { lg with always := (a1 ++ a2 ++ a3).map (f.name, ·), tv }
   if !wasm then return (((f, ls), lg), sites)
   let f := ifConvert f

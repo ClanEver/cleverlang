@@ -75,7 +75,7 @@ private def shadowTests : IO Unit := do
   let mk (body : List Inst) : Func :=
     { name := "f", params := [], results := [.bv .w64], locals := ls, body := .alloca 0 16 8 :: body }
   let m (f : Func) : Module := { funcs := [f, h, keep] }
-  let shadows (f : Func) : Nat := (Optimize.shadowCert (Optimize.keptParams (m f)) f).2.length
+  let shadows (f : Func) : Nat := (Optimize.shadowCert (Optimize.keptParams (m f)) f).2.1.length
   let agree (f : Func) (what : String) : IO Unit := do
     let g := (Optimize.shadowCert (Optimize.keptParams (m f)) f).1
     let r := Interp.callFunc (m f) "f" [] ByteArray.empty

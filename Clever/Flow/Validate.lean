@@ -152,6 +152,12 @@ structure Cfg where
   /-- For each function of the module, the parameters it may keep a pointer to (bit `k`;
   `keptParams`). A function that is not listed keeps every one. -/
   kept    : Std.HashMap String Nat := {}
+  /-- The locals of `cert` that are field shadows (`Optimize.shadowCert`): unlike a
+  promoted buffer's scalar, a shadow may be stale, so it is related to its cell at the head
+  of a loop only where the optimizer says so (`heads`: loop label ↦ shadows), which is
+  then checked on entry and at every back edge like any other. -/
+  shadows : Std.HashSet LocalId := {}
+  heads   : Std.HashMap String (Std.HashSet LocalId) := {}
 
 structure St where
   store : Store := {}
@@ -1179,15 +1185,18 @@ partial def loopBoth (l : String) (body body' : List Inst) (a b : Side) :
   repeat
     round := round + 1
     let j ← fresh
+    -- a field shadow is related to its cell at this head only if the optimizer claims it
+    let related (x : LocalId) : Bool :=
+      !cfg.shadows.contains x || ((cfg.heads.get? l).any (·.contains x))
     let certd := (wOut.filterMap fun x => (cfg.cert.get? x).map fun (g, o, w) => (x, g, o, w)).filter
-      fun (x, _, _, _) => cfg.outReads.contains x
+      fun (x, _, _, _) => cfg.outReads.contains x && related x
     -- a buffer the certificate relates whose input side changes in the loop, while the
     -- output side does not write the scalar: the scalar must still match each iteration
     let wInS := setOf wIn
     let wOutS := setOf wOut
     let gInS := setOf gIn
     let certIdle := cfg.cert.toList.filterMap fun (x, (g, o, w)) =>
-      if gInS.contains g && !wOutS.contains x && cfg.outReads.contains x then some (x, g, o, w) else none
+      if gInS.contains g && !wOutS.contains x && cfg.outReads.contains x && related x then some (x, g, o, w) else none
     -- a buffer an inlined callee allocates inside the loop does not exist at its head on
     -- the input side: the scalars standing for it are rewritten before they are read
     let certd := (certd ++ certIdle).filter fun (_, g, _, _) => a.regs.contains g
@@ -1675,6 +1684,10 @@ structure Hints where
   computed by the validator): a stack buffer handed to a callee that keeps none is still a
   region. Empty: every call keeps its arguments (as before `shadowCert`). -/
   kept : Std.HashMap String Nat := {}
+  /-- The locals of `cert` that are field shadows, and for each loop (by label) the shadows
+  that hold their cell's value at its head (`Cfg.shadows`, `Cfg.heads`). -/
+  shadows : List LocalId := []
+  shadowHeads : List (String × LocalId) := []
   deriving Inhabited
 
 /-- Does `g` refine `f`? `.ok n`: yes, after `n` steps; `.error why`: not shown. -/
@@ -1694,7 +1707,9 @@ def checkFunc (f g : Func) (h : Hints := {}) : Except String Nat := do
     roots := #[oIn, oOut],
     outReads := (readsOf g.body).foldl (fun s x => s.insert x) {},
     cert := h.cert.foldl (fun m (x, gg, o, w) => m.insert x (gg, o, w)) {},
-    linSites := h.linSites.foldl (fun s k => s.insert k) {}, kept := h.kept }
+    linSites := h.linSites.foldl (fun s k => s.insert k) {}, kept := h.kept,
+    shadows := h.shadows.foldl (fun s x => s.insert x) {},
+    heads := h.shadowHeads.foldl (fun m (l, x) => m.insert l ((m.getD l {}).insert x)) {} }
   let act : M Unit := do
     let world ← mk (.op "world" [] []) anyRng
     let mut a : Side := { world }

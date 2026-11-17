@@ -82,6 +82,16 @@ trap: index out of bounds
 73106050
 >>> lenChange 300
 73404000
+>>> afterCall 0
+trap: index out of bounds
+>>> afterCall 1
+43400000
+>>> afterCall 2
+45456056
+>>> afterCall 7
+55673273
+>>> afterCall 200
+450474065
 >>> dequeScript 0
 0
 >>> dequeScript 1

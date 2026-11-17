@@ -262,7 +262,27 @@ def shadowLoop (reload : Bool) : Case :=
        [.bin 2 .add .w64 (lv 2) (i64 1), .br "head"])],
      .mov 4 (lv 9), .ret [lv 4]]
   { name := s!"field shadow around a loop (reloaded {reload})", accept := reload, f, g,
-    hints := { cert := [(9, 1, 8, .w64)], kept := keptOf 0 } }
+    hints := { cert := [(9, 1, 8, .w64)], kept := keptOf 0, shadows := [9], shadowHeads := [("head", 9)] } }
+
+/-- A shadow that is stale at a loop's head (the body hands the record to a call and reads
+the field only after the loop): the optimizer claims nothing at that head (`shadowHeads`),
+so the shadow is reloaded before its read. `reload = false` reads it stale; `claim` says
+the shadow is valid at the head, which the back edge refutes. -/
+def shadowStaleLoop (reload : Bool) (claim : Bool) (acc : Bool) : Case :=
+  let ls := [loc 0 b64, loc 1 .ptr, loc 2 b64 true, loc 3 b1, loc 4 b64, loc 9 b64 true]
+  let loop : List Inst :=
+    [.mov 2 (i64 0),
+     .block "end" [.loop "head" [
+       .bin 3 .uge .w64 (lv 2) (lv 0), .brIf (lv 3) "end",
+       .call .direct [] "h" [lv 1],
+       .bin 2 .add .w64 (lv 2) (i64 1), .br "head"]]]
+  let f := fn [0] [b64] ls ([.alloca 1 16 8, .store .w64 (at_ 1 8) (lv 0)] ++ loop ++
+    [.load 4 .w64 (at_ 1 8), .ret [lv 4]])
+  let g := fn [0] [b64] ls ([.alloca 1 16 8, .store .w64 (at_ 1 8) (lv 0), .mov 9 (lv 0)] ++ loop ++
+    (if reload then [.load 9 .w64 (at_ 1 8)] else []) ++ [.mov 4 (lv 9), .ret [lv 4]])
+  { name := s!"field shadow stale at a loop head (reloaded {reload}, claimed valid {claim})", accept := acc, f, g,
+    hints := { cert := [(9, 1, 8, .w64)], kept := keptOf 0, shadows := [9],
+               shadowHeads := if claim then [("head", 9)] else [] } }
 
 /-- A call that is not given the record leaves it alone: the value stored before the call
 is the value after it (the record goes to `h` later, so it stays in memory). -/
@@ -301,6 +321,7 @@ def cases : List Case := [
   shadowCall true 0 true, shadowCall false 0 false, shadowCall true 1 false,
   shadowAlias true, shadowAlias false, shadowLoop true, shadowLoop false,
   shadowOtherCall 0 true, shadowOtherCall 1 false,
+  shadowStaleLoop true false true, shadowStaleLoop false false false, shadowStaleLoop true true false,
   inlined (lv 0) 1 true, inlined (i64 0) 1 false, inlined (lv 0) 2 false,
   foldPrune, rangeGuard true 4 true, rangeGuard true 3 false, rangeGuard false 4 true,
   promoteLoop 8 true, promoteLoop 0 false, zeroFill false, zeroFill true,

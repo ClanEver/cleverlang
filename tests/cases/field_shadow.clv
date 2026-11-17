@@ -191,6 +191,18 @@ export fun lenChange(n: U64): U64 {
   l0 +% l1 *% 10u64 +% l2 *% 1000u64 +% last *% 100000u64 +% v.len *% 1000000u64 +% v[v.len -% 1u64] *% 10000000u64
 }
 
+// the first read after a call that grew the buffer is in an inlined helper (whose ghost
+// length facts read the handle first: a reload placed there would be deleted with them)
+fun ends(b: &Buf<U64>, n: U64): U64 { b[0u64] +% b[n / 2u64] *% 3u64 +% b[b.len -% 1u64] *% 5u64 }
+
+export fun afterCall(n: U64): U64 {
+  var v = Buf<U64>()
+  pushN(v, n)
+  val a = ends(v, n)
+  pushN(v, n +% 40u64)
+  a +% ends(v, n) *% 1000u64 +% v.len *% 1000000u64
+}
+
 // the standard deque, as bench/vec's script: its three fields are read and written by every
 // inlined operation, and growth is a call
 export fun dequeScript(n: U64): U64 {
