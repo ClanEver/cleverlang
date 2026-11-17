@@ -299,6 +299,29 @@ Left:
   exact ties of the small exponents, where `v` is a multiple of 1/4 or 1/16), never on the
   cents.
 
+## 2026-11-18: search picks the needle's rarest letter (branch `perf/search-sol`)
+
+`bytesFind` (what `String.find`, `findFrom`, `contains`, `split` and `replace` use) first
+checks the next one or two offsets in a word (a one-byte needle, and needles of 5 to 8 bytes),
+and for needles of 5 to 32 bytes with 320 bytes or more to scan skips blocks of 256 starting
+offsets that do not hold the needle's rarest letter (`SEARCH_LETTER_RANK`, English letter
+frequencies) before the first-and-last-byte filter. Written by the Codex (Sol) session;
+measured by the integrator: `bench/text/run.py --rows find`, 7 rounds, before / after /
+before / after in one lock hold, load 12-14, `std_strings` (561 calls) passing on every
+target. Clever / memmem, the two before runs then the two after runs:
+
+| Row | before | after |
+|---|---|---|
+| rare 6 B in 1 MiB | 1.22, 1.23 | **0.70, 0.75** (7/7, a win) |
+| common 4 B | 0.42, 0.43 | 0.37, 0.43 |
+| common 1 B (new row) | 1.38, 1.33 | **0.80, 0.75** (7/7) |
+| dense 6 B, "needle " repeated (new row) | 2.87, 2.91 | 1.25, 1.26 |
+
+The dense row is still behind: every match is seven bytes after the last, so each call
+pays the set-up of the vector filter. The haystack is generated words, not natural text;
+on English prose `l` (the rarest letter of "needle") appears in most 256-byte blocks and
+the block skip would fire less often.
+
 ## Open gaps
 
 - **SIMD** (updated 2026-11-17, evening). The reason given here before ("`std` cannot: the
