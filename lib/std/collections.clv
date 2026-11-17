@@ -1351,25 +1351,25 @@ fun <T: Ord> MinHeap<T>.push(&mut this, x: T) {
       i = p
     }
     if (i < end) { this.items[i] = carried }
-  } else {
-    var a = this.items.share()
-    this = MinHeap(Buf<T>())
-    a.push(x)
-    var i = a.len - 1u64
-    var go = true
-    while (go && i > 0u64) decreases (i) {
-      val p = (i - 1u64) / 2u64
-      if (a[i] < a[p]) {
-        val t = a[i]
-        a[i] = a[p]
-        a[p] = t
-        i = p
-      } else {
-        go = false
-      }
-    }
-    this = MinHeap(a)
+    return
   }
+  var a = this.items.share()
+  this = MinHeap(Buf<T>())
+  a.push(x)
+  var i = a.len - 1u64
+  var go = true
+  while (go && i > 0u64) decreases (i) {
+    val p = (i - 1u64) / 2u64
+    if (a[i] < a[p]) {
+      val t = a[i]
+      a[i] = a[p]
+      a[p] = t
+      i = p
+    } else {
+      go = false
+    }
+  }
+  this = MinHeap(a)
 }
 
 // Replace the top to make the buffer unique. Follow the smaller children to a leaf,
@@ -1417,33 +1417,32 @@ fun <T: Ord> MinHeap<T>.pop(&mut this): T? {
     val top = this.items[0u64]
     if (m > 0u64) { heapSiftLast(this.items, m) }
     this.items.truncate(m)
-    top
-  } else {
-    var a = this.items.share()
-    this = MinHeap(Buf<T>())
-    val top = a[0u64]
-    val last = a[m]
-    a.truncate(m)
-    if (m > 0u64) {
-      a[0u64] = last
-      var r = 0u64
-      var go = true
-      while (go && 2u64 * r + 1u64 < m) decreases (m - r) {
-        var c = 2u64 * r + 1u64
-        if (c + 1u64 < m && a[c + 1u64] < a[c]) { c = c + 1u64 }
-        if (a[c] < a[r]) {
-          val t = a[c]
-          a[c] = a[r]
-          a[r] = t
-          r = c
-        } else {
-          go = false
-        }
+    return top
+  }
+  var a = this.items.share()
+  this = MinHeap(Buf<T>())
+  val top = a[0u64]
+  val last = a[m]
+  a.truncate(m)
+  if (m > 0u64) {
+    a[0u64] = last
+    var r = 0u64
+    var go = true
+    while (go && 2u64 * r + 1u64 < m) decreases (m - r) {
+      var c = 2u64 * r + 1u64
+      if (c + 1u64 < m && a[c + 1u64] < a[c]) { c = c + 1u64 }
+      if (a[c] < a[r]) {
+        val t = a[c]
+        a[c] = a[r]
+        a[r] = t
+        r = c
+      } else {
+        go = false
       }
     }
-    this = MinHeap(a)
-    top
   }
+  this = MinHeap(a)
+  top
 }
 
 // ---- laws ----------------------------------------------------------------------------------

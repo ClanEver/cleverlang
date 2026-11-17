@@ -7634,10 +7634,31 @@ takes the buffer by mutable borrow and checks its length precondition. Deque gro
 the live suffix and wrapped prefix in order and fills the spare slots with `resize`. Front
 and back growth each consume the new element once, including when it owns heap storage.
 
+On the Apple M5 Max, `bench/vec` rotated the starting and final Clever builds with Rust
+using both allocators. The before build used main's compiler and standard library at
+`9bc6b433`. Each number is the median of five rotations, with the best of seven runs per
+binary in each rotation. Time and cycles are ratios to the faster Rust build for that metric.
+
+| Operation | Elements | Time before | Time after | Cycles before | Cycles after |
+|---|---:|---:|---:|---:|---:|
+| Heap | 10,000 | 1.12× | 1.04× | 1.21× | 1.05× |
+| Heap | 100,000 | 1.16× | 1.05× | 1.15× | 1.04× |
+| Heap | 1,000,000 | 1.18× | 1.01× | 1.17× | 1.01× |
+| Deque | 10,000 | 2.00× | 1.31× | 1.98× | 1.24× |
+| Deque | 100,000 | 1.84× | 1.16× | 1.76× | 1.15× |
+| Deque | 1,000,000 | 1.89× | 1.06× | 1.96× | 1.06× |
+
+The single rotating `bench/vec/run.sh 7` pass put the 10,000-element heap at 1.57× in time.
+The five-rotation median puts it at 1.04×. A top-down hole sift measured 1.15×, 1.14×, and
+1.05× in the separate variant comparison. Expressing the non-plain fallback as an `else`
+instead of an early return enlarged clang's heap assembly and measured 1.11×, 1.11×, and
+1.06× in the same five rotations as the final build.
+
 **Change log.**
 
-- 2026-11-18 (`perf/heap-deque-s`): hole-based sifts with bottom-up pop for plain heap elements and bulk copy
-  and fill for plain deque growth, with wrapped growth and shared-copy regression cases.
+- 2026-11-18 (`perf/heap-deque-s`): bottom-up pop and hole-based push for plain heap elements,
+  plus bulk copy and fill for plain deque growth. Median heap times reached 1.04×, 1.05×, and
+  1.01× Rust at 10,000, 100,000, and 1,000,000 elements.
 - 2026-11-17 (`sort-plain`): `isPlain<T>()` (§3.2) and the sorts' paths for plain elements
   (one copy a move, a small sort up to 32, partitions of two elements a pass, local range
   stacks): recSort 1.31 / 1.66 / 1.25 -> 1.01 / 0.93 / 0.76 and u64Sort 1.58 / 1.51 / 1.41
