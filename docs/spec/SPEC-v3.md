@@ -1048,10 +1048,15 @@ Rust:
 | capPush | 10^6 / 10^7 | 0.71 / 0.83 | 0.70 / 0.84 | 0.98 / 1.00 |
 | strPush | 10^6 / 10^7 | 0.63 / 0.68 | 0.62 / 0.65 | 0.99 / 0.96 |
 
-Within one process (best of 7 repetitions, `run.sh`) the large rows tie or lose: at 10^6
-`u64Push` takes 13% more cycles (`/usr/bin/time -l`), because macOS's `realloc` maps fresh
-pages where the copying version reused the pages the previous repetition freed (3,878
-page reclaims against 1,350 over 7 runs); at 10^7 it takes 3–7% fewer. The rows at 10^4 are
+Within one process (best of 7 repetitions, `run.sh`) the large rows tie Rust but lose to
+the copying version: at 10^6 `u64Push` takes 13% more cycles (`/usr/bin/time -l`), because
+macOS's `realloc` maps fresh pages where the copying version reused the pages the previous
+repetition freed (3,878 page reclaims against 1,350 over 7 runs). A rerun (07:00, load
+170–190, measured anyway) gives after / before 1.41 at u64Push 10^6, 1.33 at 10^7, 1.27 and
+1.14 for recPush, and after / Rust `Vec` (which uses `realloc` too) 1.03, 1.03, 1.20 and 1.21.
+The fresh-process rows of that rerun confirm the table above: u64Push after / before
+0.66 / 0.64 / 0.52 at 10^5 / 10^6 / 10^7 (after / Rust 1.33 / 0.91 / 1.13), recPush 0.63 and
+0.48 at 10^6 and 10^7 (after / Rust 1.34, 1.27). The rows at 10^4 are
 dominated by the first allocations of a process (slab set-up) and are left out. What is left
 against `Vec` is the push itself (a copy-on-write check per push, `bytePush` 1.1–1.5×), not growth.
 
@@ -7253,12 +7258,40 @@ configuration (fold / best) and both SipHash-1-3 (sip / Rust sip):
 | bytes | 0.82 / 1.08 / 1.56 / 1.76 | 0.77 / 1.02 / 1.93 |
 | reserved | 1.67 / 1.79 / 1.78 / 1.28 | 0.67 / 0.66 / 0.57 |
 
+Rerun (2026-11-17 07:00, same binaries, bench lock held, load 170–190: the load stayed
+above 10 for the 10-minute wait, so measured anyway; `bench/hashmap`, best of 7 per process,
+4 rounds alternating forward and reverse order, every Rust configuration in each round;
+`best` = the fastest of std with foldhash, ahash, FxHash and hashbrown 0.16 with foldhash,
+FxHash, named per row in `docs/perf/HASHMAP.md`). FoldHasher after / before and after / best:
+
+| op | after / before 10^4 / 10^5 / 10^6 | after / best 10^4 / 10^5 / 10^6 | SipHash after / Rust sip 10^4 / 10^5 / 10^6 |
+|---|---|---|---|
+| insert | 0.62 / 0.68 / 0.67 | 1.24 / 1.18 / 1.12 | 0.86 / 0.72 / 0.56 |
+| lookup | 0.81 / 0.78 / 0.73 | 1.59 / 1.29 / 1.21 | 0.87 / 0.71 / 0.63 |
+| remove | 0.84 / 0.81 / 0.77 | 1.64 / 1.64 / 1.29 | 0.96 / 0.89 / 0.73 |
+| iterate | 0.69 / 0.77 / 0.81 | 0.73 / 0.81 / 1.03 | 0.57 / 0.66 / 0.71 |
+| bytes | 0.86 / 0.89 / 0.87 | 1.09 / 1.61 / 1.42 | 1.11 / 1.07 / 1.03 |
+| reserved | 0.74 / 0.82 / 0.61 | 1.79 / 2.06 / 1.56 | 0.90 / 0.73 / 0.63 |
+
+Both runs agree: after/before 0.6–0.9 on every row, FoldHasher 1.1–1.3× the best Rust
+configuration on insert and lookup at 10^5–10^6 and 1.3–1.6× on remove, ahead on iteration,
+and SipHash ahead of std's SipHash except on `bytes` (a tie). The `lookup` and `remove` times
+include building the map: the lookup phase alone at 10^6 retires 60 M instructions against
+hashbrown + FxHash's 42 M, the removal phase 99 M against 59 M.
+
 Instructions retired at 10^6 (`/usr/bin/time -l`, 5 runs, load-independent): insert 2.07 G
 → 1.35 G (Rust foldhash 0.79 G), lookup 2.39 G → 1.64 G (1.01 G), remove 2.55 G → 1.85 G
 (1.12 G), reserved 0.92 G → 0.73 G (0.40 G). What is left: every `ctrl[..]` and `ents[..]`
-access keeps its bounds check and every write its copy-on-write check (removing every
-check in the generated C cuts instructions by 11% and cycles by less than 5%: the table is
-memory-bound); the 32-byte header and the 32-byte minimum capacity of each `Bytes` key
+access keeps its bounds check and every write its copy-on-write check. One run at 10^6
+with every bounds trap of the generated C replaced by `__builtin_unreachable()`: insert
+309 M → 264 M instructions, reserved 170 M → 159 M; with the copy-on-write tests also
+forced true and the overflow traps gone: 238 M and 142 M (hashbrown + FxHash: 189 M and
+99 M), so the checks are a sixth (reserved) to a quarter (insert) of the instructions and the rest is the shape of
+the generated code (register spills in `set`, which is not inlined into its caller even
+when forced, with no measurable change). Insertion into a reserved table is
+instruction-bound, not memory-bound: both run at 2.8 instructions per cycle, and the
+cycle ratio (258 M / 132 M over 5 runs) is the instruction ratio. Growth and lookups at
+10^6 are closer to memory-bound (insert: 425 M cycles against 399 M); the 32-byte header and the 32-byte minimum capacity of each `Bytes` key
 (64-byte blocks against Rust's 16-byte `Vec` allocations, so 4× the key memory at 10^6);
 FoldHasher's finalizer (a multiply and two xor-shifts more than foldhash; its outputs are
 pinned by `tests/cases/std_hash`); and the two buffers (hashbrown's buckets and control bytes

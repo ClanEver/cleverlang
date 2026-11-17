@@ -152,3 +152,112 @@ strPush     1000000 | before    29.526ms after    27.975ms rust    55.807ms | af
 strPush    10000000 | before   304.169ms after   331.366ms rust   815.761ms | after/before  1.09 before/rust  0.37 after/rust  0.41
  1:43  up  6:17, 1 user, load averages: 84.20 83.17 126.42
 ```
+
+## Rerun, 2026-11-17 07:00 (same binaries, every Rust configuration in each round)
+
+Bench lock held. The script waited 10 minutes for the 1-minute load to fall under 10; it
+did not (other streams building), so this was measured anyway at load 170–190. Before =
+main 2187d47 (compiler from the `std-alloc-hashmap-base` worktree, its `lib/std`), after =
+this branch at 5839309. HashMap: best of 7 runs per process, 4 rounds, the order of the
+ten implementations alternating forward and reverse; `cfg` names the fastest Rust
+fast-hasher configuration of the row (`fold`, `ahash`, `fx`: std HashMap with foldhash,
+ahash, FxHash; `hb`, `hbfx`: the hashbrown 0.16 crate with foldhash, FxHash; fat LTO, one
+codegen unit). The last four columns are SipHash-1-3 on both sides (Clever `hashMapSip`,
+std's default). Buf: as in the sections above. 1 thread throughout.
+
+```
+== start Tue Nov 17 07:00:39 IST 2026
+ 7:00  up 11:34, 1 user, load averages: 187.28 109.44 90.53
+== HashMap A/B (best of 7 per process, 4 rounds)
+op              n |    before     after   best-rs   cfg | aft/bef bef/rs aft/rs |   sip-bef   sip-aft    rs-sip aft/rs
+insert      10000 |    0.279m    0.172m    0.139m  hbfx |    0.62   2.01   1.24 |    0.361m    0.358m    0.416m   0.86
+insert     100000 |    2.668m    1.822m    1.547m  fold |    0.68   1.72   1.18 |    3.455m    2.990m    4.144m   0.72
+insert    1000000 |   39.493m   26.281m   23.538m    hb |    0.67   1.68   1.12 |   50.203m   41.563m   74.798m   0.56
+lookup      10000 |    0.349m    0.284m    0.179m  fold |    0.81   1.95   1.59 |    0.541m    0.490m    0.565m   0.87
+lookup     100000 |    3.683m    2.889m    2.245m    fx |    0.78   1.64   1.29 |    5.079m    4.593m    6.478m   0.71
+lookup    1000000 |   52.667m   38.237m   31.681m  hbfx |    0.73   1.66   1.21 |   77.931m   65.759m  104.276m   0.63
+remove      10000 |    0.397m    0.332m    0.203m    fx |    0.84   1.96   1.64 |    0.627m    0.575m    0.599m   0.96
+remove     100000 |    4.517m    3.650m    2.231m  hbfx |    0.81   2.02   1.64 |    5.933m    5.478m    6.133m   0.89
+remove    1000000 |   61.193m   47.053m   36.544m  hbfx |    0.77   1.67   1.29 |   88.483m   77.856m  107.280m   0.73
+iterate     10000 |    0.370m    0.257m    0.353m  hbfx |    0.69   1.05   0.73 |    0.444m    0.380m    0.666m   0.57
+iterate    100000 |    3.651m    2.828m    3.510m    fx |    0.77   1.04   0.81 |    4.410m    3.998m    6.073m   0.66
+iterate   1000000 |   67.838m   55.249m   53.432m    fx |    0.81   1.27   1.03 |   78.126m   70.476m   99.007m   0.71
+bytes       10000 |    0.596m    0.512m    0.468m    fx |    0.86   1.27   1.09 |    1.035m    0.963m    0.870m   1.11
+bytes      100000 |    9.847m    8.749m    5.435m  hbfx |    0.89   1.81   1.61 |   13.140m   11.676m   10.872m   1.07
+bytes     1000000 |  208.474m  181.142m  127.253m  hbfx |    0.87   1.64   1.42 |  261.166m  262.940m  255.960m   1.03
+reserved    10000 |    0.137m    0.102m    0.057m  hbfx |    0.74   2.40   1.79 |    0.210m    0.180m    0.201m   0.90
+reserved   100000 |    1.466m    1.204m    0.585m  hbfx |    0.82   2.51   2.06 |    2.182m    1.987m    2.728m   0.73
+reserved  1000000 |   26.692m   16.288m   10.409m  hbfx |    0.61   2.56   1.56 |   31.253m   35.520m   56.464m   0.63
+cfg: the fastest Rust fast-hasher configuration of the row (fold/ahash/fx: std HashMap; hb/hbfx: hashbrown 0.16 with foldhash/FxHash); 1 thread
+ 7:05  up 11:39, 1 user, load averages: 170.60 137.12 108.51
+== Buf growth, fresh process (best of 15 processes, REPS=1)
+u64Push       10000 | before    0.155ms after    0.130ms rust    0.038ms | after/before 0.84 before/rust 4.08 after/rust 3.42
+u64Push      100000 | before    0.436ms after    0.288ms rust    0.216ms | after/before 0.66 before/rust 2.02 after/rust 1.33
+u64Push     1000000 | before    2.276ms after    1.463ms rust    1.611ms | after/before 0.64 before/rust 1.41 after/rust 0.91
+u64Push    10000000 | before   28.436ms after   14.817ms rust   13.129ms | after/before 0.52 before/rust 2.17 after/rust 1.13
+recPush       10000 | before    0.197ms after    0.165ms rust    0.046ms | after/before 0.84 before/rust 4.28 after/rust 3.59
+recPush      100000 | before    0.923ms after    0.799ms rust    0.562ms | after/before 0.87 before/rust 1.64 after/rust 1.42
+recPush     1000000 | before    7.768ms after    4.896ms rust    3.656ms | after/before 0.63 before/rust 2.12 after/rust 1.34
+recPush    10000000 | before  103.709ms after   50.073ms rust   39.315ms | after/before 0.48 before/rust 2.64 after/rust 1.27
+bytePush      10000 | before    0.106ms after    0.124ms rust    0.014ms | after/before 1.17 before/rust 7.57 after/rust 8.86
+bytePush     100000 | before    0.220ms after    0.192ms rust    0.069ms | after/before 0.87 before/rust 3.19 after/rust 2.78
+bytePush    1000000 | before    0.976ms after    0.899ms rust    0.551ms | after/before 0.92 before/rust 1.77 after/rust 1.63
+bytePush   10000000 | before   11.119ms after    9.134ms rust    6.917ms | after/before 0.82 before/rust 1.61 after/rust 1.32
+capPush       10000 | before    0.027ms after    0.027ms rust    0.024ms | after/before 1.00 before/rust 1.12 after/rust 1.12
+capPush      100000 | before    0.167ms after    0.189ms rust    0.195ms | after/before 1.13 before/rust 0.86 after/rust 0.97
+capPush     1000000 | before    1.390ms after    1.420ms rust    1.815ms | after/before 1.02 before/rust 0.77 after/rust 0.78
+capPush    10000000 | before   14.606ms after   14.661ms rust   16.716ms | after/before 1.00 before/rust 0.87 after/rust 0.88
+strPush       10000 | before    0.594ms after    0.623ms rust    0.803ms | after/before 1.05 before/rust 0.74 after/rust 0.78
+strPush      100000 | before    4.542ms after    4.472ms rust    7.660ms | after/before 0.98 before/rust 0.59 after/rust 0.58
+strPush     1000000 | before   39.665ms after   38.204ms rust   60.840ms | after/before 0.96 before/rust 0.65 after/rust 0.63
+strPush    10000000 | before  459.043ms after  393.805ms rust  712.173ms | after/before 0.86 before/rust 0.64 after/rust 0.55
+ 7:07  up 11:40, 1 user, load averages: 179.91 149.37 116.12
+== Buf growth, one process (best of 7 per process, 4 rounds)
+u64Push       10000 | before     0.022ms after     0.013ms rust     0.012ms | after/before  0.59 before/rust  1.83 after/rust  1.08
+u64Push      100000 | before     0.175ms after     0.103ms rust     0.150ms | after/before  0.59 before/rust  1.17 after/rust  0.69
+u64Push     1000000 | before     1.416ms after     1.993ms rust     1.930ms | after/before  1.41 before/rust  0.73 after/rust  1.03
+u64Push    10000000 | before    13.442ms after    17.912ms rust    17.353ms | after/before  1.33 before/rust  0.77 after/rust  1.03
+recPush       10000 | before     0.042ms after     0.025ms rust     0.020ms | after/before  0.60 before/rust  2.10 after/rust  1.25
+recPush      100000 | before     0.357ms after     0.281ms rust     0.215ms | after/before  0.79 before/rust  1.66 after/rust  1.31
+recPush     1000000 | before     3.629ms after     4.605ms rust     3.839ms | after/before  1.27 before/rust  0.95 after/rust  1.20
+recPush    10000000 | before    42.584ms after    48.333ms rust    40.002ms | after/before  1.14 before/rust  1.06 after/rust  1.21
+bytePush      10000 | before     0.009ms after     0.009ms rust     0.007ms | after/before  1.00 before/rust  1.29 after/rust  1.29
+bytePush     100000 | before     0.086ms after     0.090ms rust     0.058ms | after/before  1.05 before/rust  1.48 after/rust  1.55
+bytePush    1000000 | before     0.858ms after     0.880ms rust     0.550ms | after/before  1.03 before/rust  1.56 after/rust  1.60
+bytePush   10000000 | before     9.065ms after     9.066ms rust     6.619ms | after/before  1.00 before/rust  1.37 after/rust  1.37
+capPush       10000 | before     0.010ms after     0.008ms rust     0.006ms | after/before  0.80 before/rust  1.67 after/rust  1.33
+capPush      100000 | before     0.081ms after     0.085ms rust     0.078ms | after/before  1.05 before/rust  1.04 after/rust  1.09
+capPush     1000000 | before     0.836ms after     0.766ms rust     0.631ms | after/before  0.92 before/rust  1.32 after/rust  1.21
+capPush    10000000 | before     6.389ms after     5.891ms rust    13.412ms | after/before  0.92 before/rust  0.48 after/rust  0.44
+strPush       10000 | before     0.301ms after     0.274ms rust     0.560ms | after/before  0.91 before/rust  0.54 after/rust  0.49
+strPush      100000 | before     2.943ms after     2.718ms rust     5.223ms | after/before  0.92 before/rust  0.56 after/rust  0.52
+strPush     1000000 | before    29.505ms after    28.575ms rust    55.304ms | after/before  0.97 before/rust  0.53 after/rust  0.52
+strPush    10000000 | before   383.750ms after   335.502ms rust   616.449ms | after/before  0.87 before/rust  0.62 after/rust  0.54
+ 7:08  up 11:42, 1 user, load averages: 190.65 160.65 123.61
+== end Tue Nov 17 07:08:24 IST 2026
+```
+
+Instructions at 10^6, one run each (`/usr/bin/time -l`), separating the phases (lookup and
+remove include building the map): Clever after / hashbrown + FxHash / std + foldhash.
+
+| op | Clever | hb-fx | std fold |
+|---|---|---|---|
+| insert | 308 M | 189 M | 200 M |
+| lookup (build + 10^6 lookups) | 368 M | 231 M | 246 M |
+| remove (build + 10^6 removals) | 407 M | 248 M | 263 M |
+| reserved | 170 M | 100 M | 108 M |
+
+The checks, one run at 10^6 on edited copies of the generated C (experiments only):
+
+| op | as built | no bounds traps | no copy-on-write tests | neither | neither, no overflow traps |
+|---|---|---|---|---|---|
+| reserved | 170 M | 159 M | 166 M | 147 M | 142 M |
+| insert | 309 M | 264 M | 293 M | 249 M | 238 M |
+| lookup | 366 M | 316 M | 357 M | 307 M | 291 M |
+| remove | 404 M | 341 M | 381 M | 327 M | 312 M |
+
+Reserved insertion over 5 runs: Clever 728 M instructions, 258 M cycles; hashbrown + FxHash
+369 M, 132 M (both 2.8 per cycle, 2,484 and 2,492 page reclaims): instruction-bound.
+Insert with growth: 1,345 M / 425 M cycles against 728 M / 399 M: mostly memory.
+Forcing `HashMap.set` and `findOrFree` inline into the caller (`always_inline` on the C)
+changed reserved from 171 M to 168 M instructions: the call is not the cost.
