@@ -98,6 +98,13 @@ inductive VecPrim where
   /-- `interleave4(a, b, c, d)`: four `Vec<U8, 16>` to one `Vec<U8, 64>` whose lane `4i + k`
   is lane `i` of the `k`-th operand. -/
   | interleave4
+  /-- `deinterleave4(w)`: the four byte streams of a `Vec<U8, 64>`: results `a`, `b`, `c`,
+  `d` (`Vec<U8, 16>` each) with `a[i] = w[4i]`, `b[i] = w[4i+1]`, `c[i] = w[4i+2]`,
+  `d[i] = w[4i+3]`: the inverse of `interleave4`. -/
+  | deinterleave4
+  /-- `interleave3(a, b, c)`: three `Vec<U8, 16>` to one `Vec<U8, 48>` whose lane `3i + k`
+  is lane `i` of the `k`-th operand: the inverse of `deinterleave3`. -/
+  | interleave3
   /-- `anyNonZero(a)`, `allNonZero(a)`, `orLanes(a)`, `maxLane(a)`, `minLane(a)`,
   `laneMask(a)`: all lanes to one scalar. -/
   | reduce (op : VRed) (l : W) (n : Nat)
@@ -130,6 +137,7 @@ could declare, so they are not listed. -/
 def names : List String :=
   ["mulWideLo", "mulWideHi", "mulHiDbl", "mulHiDblRound", "sar", "shuffle2",
    "eor3", "rax1", "xar", "bcax", "lookup16", "lookup32", "lookup64", "deinterleave3", "interleave4",
+   "deinterleave4", "interleave3",
    "anyNonZero", "allNonZero", "orLanes", "maxLane", "minLane", "laneMask",
    "blend", "min", "max", "minS", "maxS", "addSat", "subSat", "addSatS", "subSatS",
    "countBits", "concat", "lowHalf", "highHalf", "compressLanes", "maskBits"]
@@ -164,6 +172,7 @@ def name : VecPrim → String
   | .shuffle2 .. => "shuffle2" | .cast .. => "from" | .eor3 => "eor3" | .rax1 => "rax1"
   | .xar _ => "xar" | .bcax => "bcax" | .lookup tn _ => s!"lookup{tn}"
   | .deinterleave3 => "deinterleave3" | .interleave4 => "interleave4"
+  | .deinterleave4 => "deinterleave4" | .interleave3 => "interleave3"
   | .reduce op .. => redName op | .blend .. => "blend" | .popcount .. => "countBits"
   | .concat .. => "concat" | .half hi .. => if hi then "highHalf" else "lowHalf"
   | .compress => "compressLanes"
@@ -393,6 +402,18 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
       else if args.all fun a => vecOf? a == some (.w8, 16) then
         ok .interleave4 (List.replicate 4 (vty .w8 16)) (vty .w8 64)
       else err s!"`interleave4` needs four Vec<U8, 16>, found {", ".intercalate (args.map tyName)}"
+    | "deinterleave4" =>
+      match args with
+      | [w] =>
+        if vecOf? w == some (.w8, 64) then
+          ok .deinterleave4 [vty .w8 64] (.tuple (List.replicate 4 (vty .w8 16)))
+        else err s!"`deinterleave4` needs a Vec<U8, 64>, found {tyName w}"
+      | _ => err s!"`deinterleave4` takes 1 argument, got {args.length}"
+    | "interleave3" =>
+      if args.length != 3 then err s!"`interleave3` takes 3 arguments, got {args.length}"
+      else if args.all fun a => vecOf? a == some (.w8, 16) then
+        ok .interleave3 (List.replicate 3 (vty .w8 16)) (vty .w8 48)
+      else err s!"`interleave3` needs three Vec<U8, 16>, found {", ".intercalate (args.map tyName)}"
     | "blend" =>
       match args with
       | [m, a, b] =>
@@ -506,6 +527,8 @@ def flowSig : VecPrim → Sig
   | .lookup tn n => ⟨[.vec .w8 tn, .vec .w8 n], [.vec .w8 n]⟩
   | .deinterleave3 => ⟨[.vec .w8 48], List.replicate 3 (.vec .w8 16)⟩
   | .interleave4 => ⟨List.replicate 4 (.vec .w8 16), [.vec .w8 64]⟩
+  | .deinterleave4 => ⟨[.vec .w8 64], List.replicate 4 (.vec .w8 16)⟩
+  | .interleave3 => ⟨List.replicate 3 (.vec .w8 16), [.vec .w8 48]⟩
   | .reduce op l n => ⟨[.vec l n], [match op with
       | .any | .all => .bv .w1
       | .mask => .bv .w64
@@ -623,6 +646,11 @@ def eval : VecPrim → List PVal → List PVal
   | .interleave4, [.vec _ a, .vec _ b, .vec _ c, .vec _ d] =>
     [.vec .w8 ((Array.range 64).map fun j =>
       (match j % 4 with | 0 => a | 1 => b | 2 => c | _ => d)[j / 4]!)]
+  | .deinterleave4, [.vec _ w] =>
+    (List.range 4).map fun k => .vec .w8 ((Array.range 16).map fun i => w[4 * i + k]!)
+  | .interleave3, [.vec _ a, .vec _ b, .vec _ c] =>
+    [.vec .w8 ((Array.range 48).map fun j =>
+      (match j % 3 with | 0 => a | 1 => b | _ => c)[j / 3]!)]
   | .reduce op l _, [.vec _ a] =>
     [.bv (match op with | .any | .all => .w1 | .mask => .w64 | _ => l) (evalRed op l.bits a)]
   | .blend l n, [.vec _ m, .vec _ a, .vec _ b] =>
@@ -666,6 +694,8 @@ def cTypes : VecPrim → List (W × Nat)
   | .lookup tn n => [(.w8, tn), (.w8, n), (.w8, 16), (.w8, 32)]
   | .deinterleave3 => [(.w8, 48), (.w8, 16)]
   | .interleave4 => [(.w8, 16), (.w8, 32), (.w8, 64)]
+  | .deinterleave4 => [(.w8, 64), (.w8, 16)]
+  | .interleave3 => [(.w8, 16), (.w8, 32), (.w8, 48)]
   | .reduce .mask l _ => [(l, 128 / l.bits)]
   | .concat l n => [(l, n), (l, 2 * n)]
   | .half _ l n => [(l, n), (l, n / 2)]
@@ -762,6 +792,18 @@ def emitC (p : VecPrim) (_wasm : Bool) (dsts args : List String) : Except String
     let mask := commas ((List.range 64).map fun j => toString ((j % 4) * 16 + j / 4))
     .ok [s!"{d} = __builtin_shufflevector(__builtin_shufflevector({a}, {b}, {r32}), " ++
          s!"__builtin_shufflevector({c}, {e}, {r32}), {mask});"]
+  -- strided shuffles of one vector: of a loaded value LLVM makes one LD4
+  | .deinterleave4, [da, db, dc, dd], [w] =>
+    let stride (k : Nat) : String := commas ((List.range 16).map fun i => toString (4 * i + k))
+    .ok ([da, db, dc, dd].zipIdx.map fun (d, k) => s!"{d} = __builtin_shufflevector({w}, {w}, {stride k});")
+  -- one interleaving shuffle (the third operand widened to the width of the first two, its
+  -- upper 16 lanes unused): of a stored value LLVM makes one ST3
+  | .interleave3, [d], [a, b, c] =>
+    let r32 := commas ((List.range 32).map toString)
+    let wide := commas ((List.range 32).map fun i => if i < 16 then toString i else "-1")
+    let mask := commas ((List.range 48).map fun j => toString ((j % 3) * 16 + j / 3))
+    .ok [s!"{d} = __builtin_shufflevector(__builtin_shufflevector({a}, {b}, {r32}), " ++
+         s!"__builtin_shufflevector({c}, {c}, {wide}), {mask});"]
   | .reduce op l n, [d], [a] => .ok [s!"{d} = {redHelperName op l n}({a});"]
   -- the bitwise select: LLVM makes it one BSL (or BIT / BIF) on NEON
   | .blend _ _, [d], [m, a, b] => .ok [s!"{d} = ({m} & {a}) | (~{m} & {b});"]
@@ -1176,6 +1218,14 @@ def emitLean (p : VecPrim) (args : List String) : String :=
     let lane (j : Nat) : String := s!"idxU {["va", "vb", "vc", "vd"][j % 4]!} {j / 4}"
     s!"(let va := {a}; let vb := {b}; let vc := {c}; let vd := {d}; " ++
       s!"(#v[{commas ((List.range 64).map lane)}] : {lvec .w8 64}))"
+  | .deinterleave4, [w] =>
+    let part (k : Nat) : String :=
+      s!"(#v[{commas ((List.range 16).map fun i => s!"idxU vw {4 * i + k}")}] : {lvec .w8 16})"
+    s!"(let vw := {w}; ({part 0}, {part 1}, {part 2}, {part 3}))"
+  | .interleave3, [a, b, c] =>
+    let lane (j : Nat) : String := s!"idxU {["va", "vb", "vc"][j % 3]!} {j / 3}"
+    s!"(let va := {a}; let vb := {b}; let vc := {c}; " ++
+      s!"(#v[{commas ((List.range 48).map lane)}] : {lvec .w8 48}))"
   | .reduce op l _, [a] =>
     let u := lu l
     match op with

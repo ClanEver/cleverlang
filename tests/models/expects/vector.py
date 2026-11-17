@@ -676,6 +676,34 @@ def register(m):
         ste(out, 0, [(p + r) & 255 for p, r in zip(lde(a, 0, 48), lde(b, 0, 48))])
         return Out(None, ("out", out))
 
+    def split4(a, b, c, d, inp):
+        w = lde(inp, 0, 64)
+        a, b, c, d = list(a), list(b), list(c), list(d)
+        ste(a, 0, w[0::4])
+        ste(b, 0, w[1::4])
+        ste(c, 0, w[2::4])
+        ste(d, 0, w[3::4])
+        return Out(None, ("a", a), ("b", b), ("c", c), ("d", d))
+
+    def join3(out, a, b, c):
+        out = list(out)
+        vs = [lde(a, 0, 16), lde(b, 0, 16), lde(c, 0, 16)]
+        ste(out, 0, [vs[j % 3][j // 3] for j in range(48)])
+        return Out(None, ("out", out))
+
+    def regroup43(out, inp, off):
+        out = list(out)
+        w = ld(inp, off, 8, 64)
+        x, y, z, q = w[0::4], w[1::4], w[2::4], w[3::4]
+        st(out, 0, 8, [v for i in range(16)
+                       for v in (x[i] ^ q[i], (y[i] + q[i]) & 255, z[i])])
+        return Out(None, ("out", out))
+
+    def round_trips(inp):
+        ld(inp, 0, 8, 64)
+        ld(inp, 16, 8, 48)
+        return Out(1)
+
     z16 = [0] * 16
     CASE["vec_interleave"] = [
         ("split3", split3, [
@@ -701,6 +729,28 @@ def register(m):
             [[0] * 48, lcg_bytes(51, 48), lcg_bytes(52, 48)],
             [[0] * 48, [255] * 48, list(range(48))],
             [[0] * 48, lcg_bytes(53, 48), lcg_bytes(54, 47)],
+        ]),
+        ("split4", split4, [
+            [z16, z16, z16, z16, list(range(64))],
+            [z16, z16, z16, z16, lcg_bytes(61, 64)],
+            [[0] * 17, [0] * 18, [0] * 19, [0] * 20, lcg_bytes(62, 67)],
+            [z16, z16, z16, z16, lcg_bytes(63, 63)],          # input too short
+            [z16, z16, z16, [0] * 15, lcg_bytes(64, 64)],     # a result too short
+        ]),
+        ("join3", join3, [
+            [[0] * 48, list(range(16)), list(range(16, 32)), list(range(32, 48))],
+            [[0] * 48, lcg_bytes(71, 16), lcg_bytes(72, 16), lcg_bytes(73, 16)],
+            [[0] * 50, lcg_bytes(74, 17), lcg_bytes(75, 16), lcg_bytes(76, 20)],
+            [[0] * 47, lcg_bytes(71, 16), lcg_bytes(72, 16), lcg_bytes(73, 16)],
+            [[0] * 48, lcg_bytes(71, 16), lcg_bytes(72, 16), lcg_bytes(73, 15)],
+        ]),
+        ("regroup43", regroup43, [
+            [[0] * 48, lcg_bytes(81, 64), 0], [[0] * 48, lcg_bytes(82, 76), 12],
+            [[0] * 53, lcg_bytes(83, 65), 1], [[0] * 48, lcg_bytes(84, 76), 13],
+            [[0] * 47, lcg_bytes(85, 64), 0], [[0] * 48, [255] * 64, 0],
+        ]),
+        ("roundTrips", round_trips, [
+            [list(range(64))], [lcg_bytes(91, 64)], [lcg_bytes(92, 70)], [lcg_bytes(93, 63)],
         ]),
     ]
 

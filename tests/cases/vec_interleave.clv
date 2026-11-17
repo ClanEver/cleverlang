@@ -24,3 +24,34 @@ export fun regroup(out: &mut Bytes, inp: &Bytes, off: U64) {
 export fun add48(out: &mut Slice<U8>, a: &Slice<U8>, b: &Slice<U8>) {
   (Vec<U8, 48>.load(a, 0) +% Vec<U8, 48>.load(b, 0)).store(out, 0)
 }
+
+// `deinterleave4` and `interleave3`, the inverses: four byte streams out of 64 bytes, and
+// three vectors of 16 bytes into 48
+export fun split4(
+  a: &mut Slice<U8>, b: &mut Slice<U8>, c: &mut Slice<U8>, d: &mut Slice<U8>, inp: &Slice<U8>
+) {
+  val (x, y, z, w) = deinterleave4(Vec<U8, 64>.load(inp, 0))
+  x.store(a, 0)
+  y.store(b, 0)
+  z.store(c, 0)
+  w.store(d, 0)
+}
+
+export fun join3(out: &mut Slice<U8>, a: &Slice<U8>, b: &Slice<U8>, c: &Slice<U8>) {
+  interleave3(Vec<U8, 16>.load(a, 0), Vec<U8, 16>.load(b, 0), Vec<U8, 16>.load(c, 0)).store(out, 0)
+}
+
+// 64 bytes at an offset to 48: the four streams, three made of them, joined
+export fun regroup43(out: &mut Bytes, inp: &Bytes, off: U64) {
+  val (x, y, z, w) = deinterleave4(Vec<U8, 64>.loadLe(inp, off))
+  interleave3(x ^ w, y +% w, z).storeLe(out, 0)
+}
+
+// each pair undoes the other: 1 when both round trips give their input back
+export fun roundTrips(inp: &Bytes): U64 {
+  val w = Vec<U8, 64>.loadLe(inp, 0)
+  val (x, y, z, q) = deinterleave4(w)
+  val v = Vec<U8, 48>.loadLe(inp, 16)
+  val (r, s, t) = deinterleave3(v)
+  if (!anyNonZero(interleave4(x, y, z, q) ^ w) && !anyNonZero(interleave3(r, s, t) ^ v)) { 1u64 } else { 0u64 }
+}

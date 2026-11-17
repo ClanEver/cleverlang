@@ -271,6 +271,14 @@ def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
         emit (.mov d (lane 0 (3 * i + k)))
   | .interleave4 =>
     for j in List.range 64 do set j (lane (j % 4) (j / 4))
+  | .deinterleave4 =>
+    -- four results of 16 lanes each: result `k` lane `i` is operand lane `4i + k`
+    for (lanes, k) in outs.zipIdx do
+      for i in List.range 16 do
+        let some d := lanes[i]? | throw "Scalarize: `deinterleave4`: no result lane"
+        emit (.mov d (lane 0 (4 * i + k)))
+  | .interleave3 =>
+    for j in List.range 48 do set j (lane (j % 3) (j / 3))
   | .reduce op l n =>
     let some d := ds.head? | throw "Scalarize: a reduction without a result"
     let lanes := (List.range n).map (lane 0)
