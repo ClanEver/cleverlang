@@ -5,3 +5,6 @@ out/
 target/
 __pycache__/
 node_modules/
+# Raw benchmark results are not committed, only the summary tables in docs/perf/*.md
+# (SPEC-v3 §0.3 rule 8); the files already tracked stay.
+docs/perf/data/**/*.json

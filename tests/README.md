@@ -128,6 +128,16 @@ times recorded in `out/test-times.json`. Each section's output is printed as one
 it ends, with a line `-- TITLE: ok|FAIL in S s`; the end lists every section's time, then
 the failures with the end of the first failure's output.
 
+When each tier runs (SPEC-v3 §0.3 rules 8 and 9, 2026-11-17):
+
+* **During work:** the quick tier (the default).
+* **Per change**, before a branch merges to main: `--tier land`, plus one review pass of the
+  branch. No benchmark: a worker optimizing something may time just the rows it is working
+  on (5 rounds, no waiting for a quiet host).
+* **Per batch**, once after a set of branches has merged: `--tier full` (the CI-like run;
+  main is **green** only at a commit where it passed), then one benchmark pass against Rust
+  for the affected rows and the summary tables in docs/perf/ updated.
+
 * `--tier quick` (the default when no tier is given, since 2026-11-14): for day-to-day
   work. Against the files changed since the merge-base with main: every program on the
   interpreter and C, each C program built once (no assumption, elision, sanitizer or TSan
@@ -136,15 +146,15 @@ the failures with the end of the first failure's output.
   took over 30 s last time (`tiers.HEAVY_SECONDS`, from `out/test-times.json`) only when
   one of its own inputs changed, the others as in the land tier. An unchanged `lib/`
   program runs on the interpreter only (its C and wasm builds take minutes each).
-* `--tier full`: everything. Run it before merging to main; main is **green** only at a
-  commit where the full tier passed (SPEC-v3 §0.3 rule 9).
+* `--tier full`: everything. Run once per batch, after a set of branches has merged; main
+  is **green** only at a commit where the full tier passed (SPEC-v3 §0.3 rule 9).
 * Every tier leaves out a few checks that cost much and found little (2026-11-14): the
   reference interpreter (interp-spec) does not run `lib/` programs, `lib/` programs are not
   rebuilt under ASan + UBSan, the Lean model of a `lib/` program runs its first 8 calls
   (`difftest.LEAN_LIB_CALLS`), the `-g` differential run of tests/debug covers
   `tests/cases` and `examples`, kv's laws run 50-100 random inputs (were 150-300), and the
   concurrency section runs each TSan build 3 times per thread count (was 20).
-* `--tier land`: the landing suite every agent runs before a fast-forward to main. Against
+* `--tier land`: the per-change suite a worker runs before its branch merges to main. Against
   the files changed since the merge-base with main (`--base B`; committed, uncommitted and
   untracked), as `tools/tiers.py` maps them:
   - the differential run on **every** program: `clever check` (every `err_` case) and the
@@ -155,13 +165,14 @@ the failures with the end of the first failure's output.
     adds wasm, `Backend/Js.lean` js, `Backend/LeanModel*`
     lean, `Flow/Interp.lean` and `Flow/InterpFast.lean` interp-spec, and **any other
     compiler file** (`Clever/` outside `Clever/Tests/`, `Main.lean`,
-    `runtime/`) adds every target;
+    `runtime/`) adds every target, except the Clever libraries (`Clever/Prelude/`,
+    `lib/std/`, `tiers.LIBRARY`), which add no target;
   - every other section whose inputs (its `inputs:` line) changed; a compiler change
-    runs every section;
+    runs every section, a prelude or `lib/std/` change only the sections that name it;
   - a changed file no rule claims, or a change to the harness itself (tests/run.sh,
     tools/difftest.py, tiers.py, run_sections.py, c_harness.py, clvsig.py, wasm_run.mjs,
     the lake files), runs everything, as the full tier does. Documentation (`docs/`,
-    `*.md`) and `bench/` (except the files the speed-guard section reads) change nothing.
+    `*.md`) and `bench/` (except the files the scoreboard-check section reads) change nothing.
   The table shows the targets the tier left out as `-`, and a line under it says how many
   programs were narrowed.
 

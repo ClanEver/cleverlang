@@ -17,12 +17,13 @@
 #                                     # targets for programs whose own files changed (and an
 #                                     # emitter's target when it changed); sections that took
 #                                     # over 30 s only when their own inputs changed
-#   tests/run.sh --tier full          # everything: run it before merging to main; it
-#                                     # decides "green"
-#   tests/run.sh --tier land          # the landing suite: every err_ case and every program
-#                                     # on interp and C; the Lean model, wasm and JS routes
-#                                     # and the other sections only where the change since
-#                                     # the merge-base with main can reach them (tools/tiers.py)
+#   tests/run.sh --tier land          # per change, before a branch merges to main: every
+#                                     # err_ case and every program on interp and C; the Lean
+#                                     # model, wasm and JS routes and the other sections only
+#                                     # where the change since the merge-base with main can
+#                                     # reach them (tools/tiers.py)
+#   tests/run.sh --tier full          # everything: once per batch, after a set of branches
+#                                     # has merged; it decides "green" (SPEC-v3 §0.3 rule 9)
 #   tests/run.sh --jobs 12            # child processes of the differential run (default:
 #                                     # all cores); sections run --section-jobs at a time (6)
 #   tests/run.sh goldilocks u128      # only programs whose name contains these
@@ -291,7 +292,7 @@ tests/unsafe/check.sh
 inputs: lib/std/ tests/std/ tests/models/mathref.py tests/models/floattext_tables.py tests/models/utf8_dfa.py tests/cases/std_json.clv Clever/Prelude/json.clv Clever/Prelude/text.clv
 tests/std/run.sh
 
-@@ speed guard: every bench/scoreboard.py row names an existing export (docs/perf/SCOREBOARD.md)
+@@ scoreboard rows: every bench/scoreboard.py row names an existing export (docs/perf/SCOREBOARD.md)
 inputs: bench/scoreboard.py bench/scoreboard/ bench/crypto/ examples/ lib/
 python3 bench/scoreboard.py --check
 SECTIONS

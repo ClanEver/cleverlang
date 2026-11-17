@@ -111,11 +111,14 @@ SPEC-v1 §1.2 and SPEC-v2 §0.3 apply unchanged: the interpreter is the semantic
 leave only by proof; the four status words *proven, checked, tested, assumed*; expected
 values come from independent models or published vectors, never from Clever; reserved
 names; unchanged output for programs that do not use a new feature; the readability gate;
-measurement hygiene; hardware-intrinsic functions are opaque. In addition:
+measurement hygiene (for the per-batch benchmark pass of rule 8 only); hardware-intrinsic
+functions are opaque. In addition:
 
-1. **Four required backends.** Every feature is specified, built and tested for **interp**
+1. **Four required backends.** Every feature is specified and built for **interp**
    (`clever run`), **C** (`clever c`), **wasm-c** (`clever wasm`, C through clang/LLVM) and
-   **lean** (`clever lean`). Each section's lowering table has those four rows. Where the
+   **lean** (`clever lean`), and tested on all four by the full tier once per batch (rule
+   9); before its merge a change is tested on interp and C, and on the other targets only
+   where it reaches them. Each section's lowering table has those four rows. Where the
    Lean model cannot execute a construct (program fragment, §4.2; resource traps, §2.5), the
    section says what the model does instead and `tools/difftest.py` reports the lean target
    as `skip: <reason>` with the reasons fixed in this file, never as pass.
@@ -151,25 +154,32 @@ measurement hygiene; hardware-intrinsic functions are opaque. In addition:
    loops; `recMeasure` is separate because the rendered text, which expected files
    compare, names recursion. Like every trap, they are observable on C and wasm only as
    "trapped".
-8. **Speed guard** (user decision: no feature may make existing code slower). A change
-   that touches Lower, Optimize, Sched, Linear, a backend or the runtime lands only after
-   `bench/scoreboard.py` (docs/perf/SCOREBOARD.md) has timed the rows it can affect against
-   a checkout of main, on the macOS host, in one alternating session under the host
-   benchmark lock: `python3 bench/scoreboard.py --rows PATTERNS --checkout main=DIR
-   --guard`. A Clever row more than 5% slower than main (the median of the paired ratios
-   above 1.05, losing at least two thirds of the rounds: `REGRESSION`, exit status 3)
-   blocks landing until fixed; a difference under 5% is a tie. `tests/run.sh` checks only
-   that every row still names an existing export (`--check`).
-9. **Two test tiers** (user decision: a fast suite, never a weaker one; tests/README.md
-   "Tiers"). `tests/run.sh --tier land` is the landing suite: before a fast-forward to main
-   an agent runs it, which checks every `err_` case and every program on interp and C, and
-   the Lean model, the wasm routes, JS and the other sections wherever the change since the
+8. **Benchmarks run per batch, not per change** (user decision 2026-11-17, replacing the
+   per-landing speed guard of 2026-11-11). No benchmark gates a merge. While working on an
+   optimization, a worker may time the rows it is optimizing (5 rounds, no waiting for a
+   quiet host); those numbers are working notes, not results. After a set of branches has
+   merged, one benchmark pass times the affected rows against Rust (`bench/scoreboard.py
+   --rows PATTERNS --competitors`, or the workload's own `bench/*/run.sh`) under the
+   measurement-hygiene protocol (same-session, alternating, the host benchmark lock, the
+   load recorded), and the summary tables in docs/perf/*.md and docs/perf/SCOREBOARD.md are
+   updated from it. A Clever row that got slower than before the batch by more than 5% is a
+   regression to fix in the next batch. Only the summary tables are committed: raw result
+   JSON stays out of the repository (`docs/perf/data/` is ignored except the files already
+   there). `tests/run.sh` checks only that every scoreboard row still names an existing
+   export (`--check`).
+9. **Per-change and per-batch tests** (user decision: a fast suite, never a weaker one;
+   tests/README.md "Tiers"). *Per change*, before a branch merges to main, a worker runs
+   `tests/run.sh --tier land`: every `err_` case and every program on interp and C, and the
+   Lean model, the wasm routes, JS and the other sections only where the change since the
    merge-base with main can reach them (`tools/tiers.py`; a file no rule claims runs
-   everything). `tests/run.sh --tier full` (the default) runs everything and still gates
-   every batch: the status agent of a workflow runs it after each batch, and it runs
-   nightly. Main is *green* only at a commit where the full tier passed; a full-tier failure
-   at a commit the land tier passed is fixed before the next batch lands, and the mapping in
-   `tools/tiers.py` is widened so the land tier would have caught it.
+   everything). During the work the quick tier (`tests/run.sh`, the default) is enough.
+   Expected values still come from independent models and every proof must check; each
+   branch gets one review pass before it merges. *Per batch*, once after a set of branches
+   has merged, `tests/run.sh --tier full` runs everything; it is the CI-like run that
+   decides that main is *green*, and main is green only at a commit where it passed. A
+   full-tier failure at a commit the land tier passed is fixed before the next batch
+   merges, and the mapping in `tools/tiers.py` is widened so the land tier would have
+   caught it.
 
 ### 0.4 Consensus builds and the frozen direct wasm emitter
 
@@ -6420,6 +6430,13 @@ in the commit.
   strSort 2.6× → 2.0×); §17.4 driftsort-style `sortBy` and pdqsort `sortUnstableBy`;
   §17.11 the HashMap benchmark after them (insert/lookup/remove 1.4–1.6× hashbrown with
   foldhash, 2–6% better), `fillSlots` back to filled slots (public fields).
+- 2026-11-17 (process): §0.3 rules 1, 8 and 9: per change, the land tier (interp + C, other
+  targets where the change reaches), independent expected values, checked proofs and one
+  review pass; no benchmark per merge (the per-landing speed guard is removed). Per batch,
+  the full tier once (it decides green) and one benchmark pass against Rust for the
+  affected rows, then the summary tables. Raw benchmark JSON is no longer committed.
+  `tools/tiers.py` scopes `Clever/Prelude/` and `lib/std/` as libraries: interp + C for
+  every program and the sections that name them, not every section on every target.
 
 ## 16. curvekit: fields and curves
 

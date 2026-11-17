@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The speed guard: every crypto workload Clever has, timed in one alternating session.
+"""The scoreboard: every crypto workload Clever has, timed in one alternating session.
 
 Rows (`--list` prints them): SHA-256, SHA-512, BLAKE2b-512 and SHA3-256 at 64 B, 1 KiB and
 1 MiB; the ChaCha20-Poly1305 seal at the same sizes (no competitor yet); X25519; Ed25519
@@ -47,11 +47,13 @@ Where to run it: on the macOS host, never in a VM (there clang's -mcpu=native is
 the machine is shared). Every tree's compiler must be built (`lake build clever` in DIR).
 The script generates the C (`clever c`), builds, then takes the host benchmark lock (a
 directory, see --lock: held only while timing, stale when its key file is 45 minutes old)
-and times. --gen-only and --no-gen split generation from timing. Other agents rerun only
-the rows a change touches with --rows (fnmatch patterns over row keys and groups,
-comma-separated); the speed guard for a change is
+and times. --gen-only and --no-gen split generation from timing. It runs once per batch of
+merges (SPEC-v3 §0.3 rule 8), for the rows the batch affected with --rows (fnmatch patterns
+over row keys and groups, comma-separated):
 
-  python3 bench/scoreboard.py --rows PATTERNS --checkout base=DIR_AT_MAIN --guard
+  python3 bench/scoreboard.py --rows PATTERNS --competitors --checkout before=DIR
+
+While optimizing, a worker may time just its rows with --rounds 5 and no quiet-host wait.
 
   python3 bench/scoreboard.py [--rows PATTERNS] [--rounds 15] [--competitors]
       [--checkout LABEL=DIR ...] [--json F] [--md F] [--guard] [--list]

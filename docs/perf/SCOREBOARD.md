@@ -2,12 +2,14 @@
 
 `bench/scoreboard.py` times every crypto workload Clever has, one thread, on the macOS host,
 for Clever at one or more checkouts and, with `--competitors`, for the fastest configuration
-of the state of the art. It is the speed guard of SPEC-v3 §0.3 rule 8.
+of the state of the art. It runs once per batch of merges, for the rows the batch affected
+(SPEC-v3 §0.3 rule 8), and this file's tables are updated from that run; no benchmark gates
+a single merge.
 
 ```sh
 python3 bench/scoreboard.py --check                       # every row names an existing export (tests/run.sh)
-python3 bench/scoreboard.py --rows 'sha3*,mlkem*' \
-    --checkout main=DIR --guard                           # speed guard before landing
+python3 bench/scoreboard.py --rows 'sha3*,mlkem*' --competitors \
+    --checkout before=DIR                                 # per batch: affected rows, vs Rust
 python3 bench/scoreboard.py --competitors \
     --checkout pre-w1=DIR1 --checkout pre-w2=DIR2         # the full table
 ```
@@ -19,7 +21,8 @@ at least two thirds of the rounds lost.
 
 Raw data: the quiet run below is `out/scoreboard/quiet.json` / `quiet.md` and `out/quiet/` of
 the main checkout; the 2026-11-11 runs are `full2.json` (the table) and `bisect.json` (the
-bisection) of the `scoreboard` worktree (none committed).
+bisection) of the `scoreboard` worktree (none committed). Raw result JSON is not committed;
+only the summary tables are.
 
 ## Quiet run (2026-11-13)
 

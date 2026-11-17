@@ -114,21 +114,24 @@ in the field code break them.
 ## Test
 
 ```
-tests/run.sh                  # everything: differential run on every target, every suite (~15 min)
-tests/run.sh --tier land      # what a change touches, on interp and C
+tests/run.sh                  # quick tier, during work: every program on interp and C
+tests/run.sh --tier land      # per change, before merging: interp + C, other targets where reached
+tests/run.sh --tier full      # per batch, after merges: everything; decides "green" (~15 min)
 python3 tools/difftest.py NAME...                     # some programs, every target
 python3 tools/fuzz/fuzz.py --count 300 --jobs 8       # differential fuzzer
 proofs/check.sh               # laws: model check, axiom audit, planted mutants
 ```
 
 A program's expected output comes from an independent Python model (`tests/models/`), never
-from the compiler, and recorded vectors live in `tests/vectors/`. See
-[tests/README.md](tests/README.md) for the file formats.
+from the compiler, and recorded vectors live in `tests/vectors/`. Each branch gets one review
+pass before it merges. See [tests/README.md](tests/README.md) for the tiers and file formats.
 
 ## Benchmark
 
 Every benchmark and every competitor implementation is under `bench/`; see
-[bench/README.md](bench/README.md). Results are in [docs/perf/](docs/perf/).
+[bench/README.md](bench/README.md). Results are in [docs/perf/](docs/perf/). Benchmarks run
+once per batch of merges, not per change (SPEC-v3 §0.3 rule 8); only summary tables are
+committed.
 
 ## Layout
 
