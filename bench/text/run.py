@@ -42,6 +42,8 @@ ROWS = [
     ("utf8 emoji 1 MiB", "utf8", "utf8_emoji_1048576.txt", ["std", "simdutf8"], True),
     ("find rare 6 B in 1 MiB", "find", "haystack.txt:needle", ["memmem", "std"], True),
     ("find common 4 B in 1 MiB", "find", "haystack.txt:the ", ["memmem", "std"], True),
+    ("find common 1 B in 1 MiB", "find", "haystack.txt: ", ["memmem", "std"], True),
+    ("find dense 6 B in 1 MiB", "find", "haystack_dense.txt:needle", ["memmem", "std"], True),
     ("base64 encode 1 MiB", "b64enc", "random_1048576.bin", ["base64", "base64_simd"], True),
     ("base64 decode 1 MiB", "b64dec", "random_1048576.bin", ["base64", "base64_simd"], True),
 ]
@@ -65,6 +67,8 @@ def build(clever, std):
     subprocess.check_call(["cargo", "build", "--release", "-q"], cwd=os.path.join(HERE, "rust"), env=env)
     rust = os.path.join(HERE, "rust", "target", "release", "text_bench")
     sh([rust, "gen", OUT])
+    with open(os.path.join(OUT, "haystack_dense.txt"), "wb") as f:
+        f.write((b"needle " * ((1 << 20) // 7 + 1))[:1 << 20])
     return os.path.join(OUT, "driver"), rust
 
 

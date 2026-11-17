@@ -804,7 +804,35 @@ private fun bytesAt(h: &Bytes, i: U64, n: &Bytes): Bool {
   true
 }
 
-// the first occurrence of `n` in `h` at or after `from`: Muła's first-and-last-byte filter.
+// Approximate English letter frequency, indexed by the low five bits of an ASCII letter.
+// A lower rank is a better candidate for ruling out whole blocks of starting offsets.
+private const SEARCH_LETTER_RANK: Array<U8, 32> = [
+  0u8, 24u8, 7u8, 14u8, 17u8, 26u8, 12u8, 6u8,
+  19u8, 22u8, 4u8, 5u8, 16u8, 13u8, 21u8, 23u8,
+  9u8, 2u8, 18u8, 20u8, 25u8, 15u8, 8u8, 11u8,
+  3u8, 10u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8
+]
+
+private fun searchRank(c: U8): U8 {
+  val letter = c | 32u8
+  if (letter >= 97u8 && letter <= 122u8) { return SEARCH_LETTER_RANK[(c & 31u8).toU64()] }
+  if (c == 32u8) { return 27u8 }
+  0u8
+}
+
+private inline fun bytesFind64(h: &Bytes, n: &Bytes, i: U64, last: U64, v1: Vec<U8, 64>, v2: Vec<U8, 64>): U64? {
+  var m = maskBits(Vec<U8, 64>.loadLe(h, i).eq(v1) & Vec<U8, 64>.loadLe(h, i + last).eq(v2))
+  while (m != 0u64) decreases (m) {
+    val j = i + ctz(m).toU64()
+    if (bytesAt(h, j, n)) { return j }
+    m = m & (m - 1u64)
+  }
+  null
+}
+
+// The first occurrence of `n` in `h` at or after `from`.
+// Check nearby starts first. For a longer scan, skip blocks of 256 starts that cannot
+// match a selected byte of the needle, then resume Muła's first-and-last-byte filter.
 // 64 starting offsets at a time, the 64 bytes at i and at i + n.len - 1 compared with the
 // needle's first and last byte (one bit per offset where both match, `maskBits`), and only
 // those offsets checked in full; then eight offsets at a time the same way in a word
@@ -816,16 +844,64 @@ private fun bytesFind(h: &Bytes, n: &Bytes, from: U64): U64? {
   val c1 = n[0u64]
   val c2 = n[last]
   var i = from
-  // offsets i .. i + 63 need the 64 bytes at i and at i + last in range
+  // For a one-byte needle, the first word can yield an exact match without a vector scan.
+  if (last == 0u64 && h.len - i >= 8u64) {
+    val repeated = c1.toU64() * 0x0101010101010101u64
+    val hits = zeroBytes(h.loadLe64(i) ^ repeated)
+    if (hits != 0u64) { return i + (ctz(hits).toU64() >> 3) }
+    i = i + 8u64
+  }
+  val end = h.len - last
+  // Short needles can match at either of the next two starts. Check the whole needle
+  // in a word before setting up SIMD. For up to seven bytes, one load covers both starts.
+  if (last >= 4u64 && last <= 7u64 && h.len - i >= 9u64) {
+    val window = h.loadLe64(i)
+    if (window.truncU8() == c1 || (window >> 8).truncU8() == c1) {
+      val back = last - 3u64
+      val lo = n.loadLe32(0u64).toU64()
+      val hi = n.loadLe32(back).toU64()
+      // The two halves overlap for needles shorter than eight bytes.
+      val word = lo | (hi << ((back << 3) & 63u64))
+      val mask = 0xffffffffffffffffu64 >> (((7u64 - last) << 3) & 63u64)
+      if ((window & mask) == word) { return i }
+      val next = if (last < 7u64) { window >> 8 } else { h.loadLe64(i + 1u64) }
+      if ((next & mask) == word) { return i + 1u64 }
+    }
+  }
   val v1 = Vec<U8, 64>.splat(c1)
   val v2 = Vec<U8, 64>.splat(c2)
-  while (h.len - i >= last + 64u64) decreases (h.len - i) {
-    var m = maskBits(Vec<U8, 64>.loadLe(h, i).eq(v1) & Vec<U8, 64>.loadLe(h, i + last).eq(v2))
-    while (m != 0u64) decreases (m) {
-      val j = i + ctz(m).toU64()
-      if (bytesAt(h, j, n)) { return j }
-      m = m & (m - 1u64)
+  // Look for an anchor only when there is a full block to skip. Cap the setup work
+  // and go straight to the two-byte filter for very short needles.
+  if (n.len >= 5u64 && n.len <= 32u64 && end - from >= 320u64) {
+    val nearby = bytesFind64(h, n, from, last, v1, v2)
+    if (nearby != null) { return nearby }
+    i = from + 64u64
+    var anchor = 0u64
+    var bestRank = searchRank(c1)
+    for (j in 1u64 until n.len) {
+      val rank = searchRank(n[j])
+      if (rank < bestRank) {
+        anchor = j
+        bestRank = rank
+      }
     }
+    val needleByte = Vec<U8, 64>.splat(n[anchor])
+    val blockEnd = end - 256u64
+    while (i <= blockEnd) decreases (end - i) {
+      // anchor <= last, so all 256 reads fit even in the final full block.
+      val pos = i + anchor
+      val a = Vec<U8, 64>.loadLe(h, pos).eq(needleByte)
+      val b = Vec<U8, 64>.loadLe(h, pos + 64u64).eq(needleByte)
+      val c = Vec<U8, 64>.loadLe(h, pos + 128u64).eq(needleByte)
+      val d = Vec<U8, 64>.loadLe(h, pos + 192u64).eq(needleByte)
+      if (maxLane((a | b) | (c | d)) != 0u8) { break }
+      i = i + 256u64
+    }
+  }
+  // offsets i .. i + 63 need the 64 bytes at i and at i + last in range
+  while (h.len - i >= last + 64u64) decreases (h.len - i) {
+    val match = bytesFind64(h, n, i, last, v1, v2)
+    if (match != null) { return match }
     i = i + 64u64
   }
   // offsets i .. i + 7 need the words at i and at i + last in range
