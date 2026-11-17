@@ -859,6 +859,57 @@ law intLane0_spec(
     apply BitVec.eq_of_toNat_eq
     rw [BitVec.toNat_umod, BitVec.toNat_umod, hV, hMT, hpN, Nat.add_mod, hr', ← Nat.add_mod]
 
+// In lane zero of the internal layer the next constant can also be added
+// after reduction. The other lanes are independent of that constant.
+law intLane0_constant_placement(y: U64, rest: U128, rc: U64):
+  rest >= 0x40_0000_0000_0000_0000u128 ||
+  intLane0(y, rest, rc).toU128() % P.toU128() ==
+  addRaw(intLane0(y, rest, 0u64), rc).toU128() % P.toU128()
+  proof by lean:
+    intro y rest rc
+    by_cases hR : rest ≥ 1180591620717411303424#128
+    · simp only [hR, decide_true, ite_true]
+    simp only [hR, decide_false, Bool.false_eq_true, ite_false]
+    have h := intLane0_spec y rest rc
+    have hz := intLane0_spec y rest 0
+    simp only [hR, decide_false, Bool.false_eq_true, ite_false, Bool.ite_false_right,
+      Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h hz
+    have hz' : ((0 : UInt64).toBitVec.setWidth 128) = 0#128 := rfl
+    simp only [hz', BitVec.add_zero] at hz
+    have noWrap (x z : BitVec 128) (h : x + z ≥ z) :
+        (x + z).toNat = x.toNat + z.toNat := by
+      have hx := x.isLt
+      have hz := z.isLt
+      rw [ge_iff_le, BitVec.le_def, BitVec.toNat_add] at h
+      rw [BitVec.toNat_add]
+      apply Nat.mod_eq_of_lt
+      by_cases hw : x.toNat + z.toNat < 2 ^ 128
+      · exact hw
+      · rw [Nat.mod_eq_sub_mod (Nat.le_of_not_gt hw), Nat.mod_eq_of_lt (by omega)] at h
+        omega
+    have wide (x : UInt64) : (x.toBitVec.setWidth 128).toNat = x.toNat := by
+      rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec]
+      exact Nat.mod_eq_of_lt (by have := x.toNat_lt; omega)
+    let prod := U64.mulWide y D0P1
+    let w := rc.toBitVec.setWidth 128
+    have hOld : (prod + rest).toNat = prod.toNat + rest.toNat := noWrap _ _ hz.1
+    have hNew : (prod + (rest + w)).toNat = prod.toNat + (rest + w).toNat := noWrap _ _ h.1
+    have hRest : (rest + w).toNat = rest.toNat + w.toNat := by
+      have hr := rc.toNat_lt
+      simp only [BitVec.le_def, BitVec.toNat_ofNat, Nat.reduceMod, Nat.reducePow] at hR
+      rw [BitVec.toNat_add, Nat.mod_eq_of_lt (by have hw := wide rc; change w.toNat = rc.toNat at hw; omega)]
+    have hSum := (prod + (rest + w)).isLt
+    rw [hNew, hRest] at hSum
+    have hn' : ¬ U64.mulWide y D0P1 + rest + rc.toBitVec.setWidth 128 < U64.mulWide y D0P1 + rest := by
+      change ¬ prod + rest + w < prod + rest
+      rw [BitVec.lt_def, BitVec.toNat_add, hOld, Nat.mod_eq_of_lt (by omega)]
+      omega
+    have hAdd := addReduced_spec (intLane0 y rest 0) rc (U64.mulWide y D0P1 + rest)
+    simp only [hn', decide_false, ite_false, hz.2, bne_self_eq_false, Bool.false_eq_true, beq_iff_eq] at hAdd
+    have assoc : U64.mulWide y D0P1 + (rest + rc.toBitVec.setWidth 128) =
+        U64.mulWide y D0P1 + rest + rc.toBitVec.setWidth 128 := (BitVec.add_assoc ..).symm
+    exact beq_iff_eq.mpr (h.2.trans ((congrArg (· % P.toBitVec.setWidth 128) assoc).trans hAdd.symm))
+
 // The exact sum of lanes 1..11 (< 11 * 2^64).
 fun restSum(s: &Array<U64, 12>): U128 =
   ((s[1].toU128() +% s[2].toU128()) +% (s[3].toU128() +% s[4].toU128())) +%
@@ -1156,7 +1207,7 @@ law row_spec(t: Array<U64, 48>, r: U32, i: U32): r >= 4u32 || i >= 12u32 ||
     have mul : U32.mulC r 12 = .ok (r * 12) := by
       simp only [U32.mulC, BitVec.umulOverflow, UInt32.toNat_toBitVec, UInt32.reduceToNat,
         Nat.reducePow]
-      rw [if_neg]
+      rw [ite_eq_right]
       simpa only [decide_eq_true_eq] using (show ¬ 4294967296 ≤ r.toNat * 12 by omega)
     have rm : (r * 12).toNat = r.toNat * 12 := by
       rw [UInt32.toNat_mul, Nat.mod_eq_of_lt] <;> simp only [UInt32.reduceToNat] <;> omega
@@ -1166,7 +1217,7 @@ law row_spec(t: Array<U64, 48>, r: U32, i: U32): r >= 4u32 || i >= 12u32 ||
       simp only [U32.addC, BitVec.uaddOverflow, UInt32.toNat_toBitVec, rm, Nat.reducePow]
       have h : ¬ (decide (4294967296 ≤ r.toNat * 12 + j.toNat) = true) := by
         simp only [decide_eq_true_eq]; omega
-      rw [if_neg h, UInt32.toNat_add, rm, Nat.mod_eq_of_lt (by omega)]
+      rw [ite_eq_right h, UInt32.toNat_add, rm, Nat.mod_eq_of_lt (by omega)]
       exact ⟨rfl, rfl⟩
     let f := fun (j : Nat) (a : Vector UInt64 12) => do
       let m ← U32.mulC r 12
@@ -1180,28 +1231,23 @@ law row_spec(t: Array<U64, 48>, r: U32, i: U32): r >= 4u32 || i >= 12u32 ||
       obtain ⟨hA, hK⟩ := plus (UInt32.ofNat j) (by rwa [hj'])
       have hk : r.toNat * 12 + j < 48 := by omega
       simp only [f, mul, hA, hK, hj', except_ok_bind, except_pure_ok, idxC, idxU, hk, dite_true]
-    have unroll (j n : Nat) (a : Vector UInt64 12) :
-        loopNat j (n + 1) a f = (do
-          match ← f j a with
-          | .done b => pure b
-          | .yield b => loopNat (j + 1) n b f) := rfl
     have writes (n j : Nat) (a : Vector UInt64 12) (hb : j + n ≤ 12) :
         ∃ b, loopNat j n a f = .ok b ∧ idxU b i.toNat =
           if j ≤ i.toNat ∧ i.toNat < j + n then idxU t (r.toNat * 12 + i.toNat) else idxU a i.toNat := by
       induction n generalizing j a with
-      | zero => exact ⟨a, rfl, by rw [if_neg (by omega)]⟩
+      | zero => exact ⟨a, rfl, by rw [ite_eq_right (by omega)]⟩
       | succ n ih =>
-        rw [unroll, step j a (by omega), except_ok_bind]
+        rw [loopNat, step j a (by omega), except_ok_bind]
         obtain ⟨b, h, hi'⟩ := ih (j + 1) _ (by omega)
         refine ⟨b, h, hi'.trans ?_⟩
         rw [idxU_vset]
         by_cases hji : j = i.toNat
         · subst j
-          rw [if_neg (by omega), if_pos ⟨rfl, hI⟩, if_pos (by omega)]
-        · rw [if_neg (by omega : ¬ (j = i.toNat ∧ i.toNat < 12))]
+          rw [ite_eq_right (by omega), ite_eq_left ⟨rfl, hI⟩, ite_eq_left (by omega)]
+        · rw [ite_eq_right (by omega : ¬ (j = i.toNat ∧ i.toNat < 12))]
           split <;> split <;> first | rfl | omega
     obtain ⟨a, h, ha⟩ := writes 12 0 (Vector.replicate 12 0) (by decide)
-    rw [if_pos (by omega)] at ha
+    rw [ite_eq_left (by omega)] at ha
     have hf : row t r = .ok a := by
       have forRange (r : Range32) (a : Vector UInt64 12)
           (step : UInt32 → Vector UInt64 12 → Except Trap (ForInStep (Vector UInt64 12))) :

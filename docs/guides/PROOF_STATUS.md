@@ -102,6 +102,7 @@ model `clever lean` emits for the file. "≡" below means equal mod p, stated in
 | `extLinearAdd_spec` | proven | every state s, constants a and lane i < 12: lane i of `extLinearAdd` ≡ lane i of M_E s + a, M_E = circ(2 M4, M4, M4) as in the Poseidon2 paper | the twelve lanes as `extLane` of exact M4 sums (`mat4_bound`, `extLane_spec`), then a linear identity per lane (`grind`) |
 | `intLane_spec` | proven | d < p, base < 2^70, every x: `d · x + base` does not wrap and `intLane(x, d, base) ≡ d · x + base` | `reduceW_spec` |
 | `intLane0_spec` | proven | rest < 2^70, every y, rc: `(DIAG[0] + 1) · y + rest + rc` does not wrap and `intLane0(y, rest, rc) ≡` it | `reduceWS_spec` for rest + rc, `reduceW_spec` for the sum |
+| `intLane0_constant_placement` | proven | rest < 2^70: `intLane0(y, rest, rc) ≡ addRaw(intLane0(y, rest, 0), rc)` | `intLane0_spec` for exactness, then `addReduced_spec` |
 | `intRound_lanes` | proven | every s, y, rc and lane i < 12: lane 0 of `intRound` is `intLane0(y, rest, rc)`, lane i ≥ 1 is `intLane(s[i], DIAG[i], rest + y)`, rest the sum of lanes 1..11 | the twelve writes, case by case |
 | `restSum_spec` | proven | every s, y: rest ≤ 11 · (2^64 - 1) and the sum y + s1 + ... + s11 of the specification equals rest + y | to Nat, `omega` |
 | `diag_lt` | proven | every `DIAG[i]` is < p | `decide` per lane |
@@ -123,14 +124,24 @@ missing y in the base of lanes 1..11) each break a proof (`proofs/check.sh`).
 (including `exp7Raw_correct : exp7Raw x ≡ x^7`), and `Clever/Tests/LazyFieldConstants.lean`
 proves every round constant is < p (the precondition of `addRoundConstant_spec`).
 
-The external lane law gives the same residue with the next constant fused or added
-after reduction. The lazy bounds start with arbitrary U64 words, so they include every
-canonical input.
-The missing simulation invariant relates the lazy state entering each S-box to the
-original canonical state with that round's constant added. It must hold through the
-4 initial, 22 internal and 4 terminal rounds, including the first terminal constant
-addition, and end with exact lane equality after canonicalization. The two permutation
-bodies are checked against the recorded vectors.
+The placement laws give the same residue with the next constant fused or added after
+reduction. The lazy bounds start with arbitrary U64 words, so they include every canonical
+input. `proofs/check_poseidon2_loops.sh` checks the emitted models and axiom use, including
+`Poseidon2.loopSimulation`. That lemma lifts a relation preserved by one pair of successful
+loop steps to two completed loops with shifted indices.
+
+The missing step theorem must show that if the canonical state is normalized and the lazy
+state projects to that canonical state plus the current round constant, then both round
+bodies succeed, the new canonical state is normalized, and the new lazy state projects to
+the new canonical state plus the next constant. It must connect the emitted canonical
+S-box and linear-layer code to the lazy lane laws. The 4 initial, 22 internal and 4 terminal
+rounds also need the phase-boundary applications, including the separate first-terminal
+constant addition and the zero constant at the final output.
+
+The direct model proofs check with Lean's kernel. The `clever prove --via lean` audit
+rejects automatically generated equation declarations such as `Model.loopNat.eq_def`
+and `Model.meCoef.eq_1`. The kernel's bounded whole-permutation `simp` attempt timed out.
+The canonical and lazy code are also checked against the recorded vectors.
 
 ## `lib/crypto/sha256.clv` and `lib/crypto/sha512.clv` (SHA-2, laws in the source)
 
