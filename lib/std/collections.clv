@@ -1121,14 +1121,33 @@ private fun <T> lomuto(a: &mut Buf<T>, lo: U64, hi: U64, eq: Bool, less: (&T, &T
   a.swap(lo, lo)
   val pivot = a[lo]
   var l = lo + 1u64
+  // two elements a pass (the loop over j is expanded), then the last one of an odd count
+  val blocks = (hi - lo - 1u64) / 2u64
+  val done = lo + 1u64 + 2u64 * blocks
   if (eq) {
-    for (k in lo + 1u64 until hi) {
+    for (q in 0u64 until blocks) {
+      @unroll for (j in 0u64 until 2u64) {
+        val k = lo + 1u64 + 2u64 * q + j
+        val left = !less(pivot, a[k])
+        a.swap(l, k)
+        if (left) { l = l + 1u64 }
+      }
+    }
+    for (k in done until hi) {
       val left = !less(pivot, a[k])
       a.swap(l, k)
       if (left) { l = l + 1u64 }
     }
   } else {
-    for (k in lo + 1u64 until hi) {
+    for (q in 0u64 until blocks) {
+      @unroll for (j in 0u64 until 2u64) {
+        val k = lo + 1u64 + 2u64 * q + j
+        val left = less(a[k], pivot)
+        a.swap(l, k)
+        if (left) { l = l + 1u64 }
+      }
+    }
+    for (k in done until hi) {
       val left = less(a[k], pivot)
       a.swap(l, k)
       if (left) { l = l + 1u64 }
