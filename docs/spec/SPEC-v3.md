@@ -7496,8 +7496,8 @@ text.
   preludes, so the codec prelude comes with it). Not built: enums (an error naming this
   section), `Result` fields, floats (rejected by every `Codec`, §5.7), and a lenient typed
   decoder (whitespace, any key order): read such text with `parseJson` below.
-- **`JsonValue`** (`lib/std/json.clv`): `Null`, `Bool`, `Num(F64)`, `Str(String)`,
-  `Arr(JsonItems)`, `Obj(JsonMembers)` (recursive enums; members keep their order and
+- **`JsonValue`** (`lib/std/json.clv`): one value of a JSON document, of kind
+  `JsonKind` (`Null`, `Bool`, `Num`, `Str`, `Arr`, `Obj`; members keep their order and
   repeated keys). `parseJson(s): Result<JsonValue, JsonError>` accepts RFC 8259 text:
   whitespace, `\u` escapes with surrogate pairs (a lone surrogate is `BadEscape`), numbers
   by the RFC grammar, correctly rounded (`1e400` is infinite), nesting to 128 levels
@@ -7511,23 +7511,84 @@ text.
   `parseJsonBytes(s.utf8)`. `v.stringify()` prints compact text; `v.writeTo(out)` appends
   the same text to a `Buf<U8>` without making a `String` (serde's `to_vec`). Numbers print
   as the shortest text that reads back, in `F64.toStr`'s layout (NaN and infinities as
-  `null`). Reading: `isNull`, `asBool`, `asF64`, `asStr` (`T?`), `size`, `at(i)`, `keyAt(i)`,
-  `get(key)` (the first member of that name). Building: `jsonArray()`, `jsonObject()`,
-  `a.plus(x)`, `o.with(key, x)` (new values; O(n) each).
-- **How it is fast** (branch `work/std-json-hash`, 2026-11-17). The parser is one loop with
-  an explicit stack of open arrays and objects (elements and keys wait on two value stacks
-  and are linked once when the bracket closes), so it never recurses; the printer recurses
-  only per nesting level. Strings are scanned 8 bytes at a time (`jsonPlainEnd`: borrow
-  tests for `"`, `\` and control bytes; only the lowest flagged byte of a word is used,
-  which is exact) and each plain run is copied at once. Numbers in: digits are gathered while
-  checked, 8 at a time once a significant digit is seen (simdjson's eight-digit test and
-  value) while they fit in 19 significant digits, then Eisel-Lemire with the 128-bit powers
-  of five of `bench/json`; past 19 digits or beyond the doubles, `parseF64`. Numbers out:
-  Schubfach (Giulietti 2020) without Java's two-digit minimum; the digit count from the bit
-  length (`t = bitlen · 1233 >> 12`, then one comparison with 10^t); the digits 8 per
-  word (`jsonDigits8`: two 4-digit lanes, then pairs, then digits by multiply-and-shift
-  quotients) and at most three `pushLe64`. `@derive(Codec<Json>)` writes integers the same
-  way (`jsonPutU64`) and copies plain string runs at once (`jsonRunEnd`).
+  `null`). Reading: `kind`, `isNull`, `asBool`, `asF64`, `asStr` (`T?`; a string is copied
+  out), `size`, `at(i)`, `keyAt(i)`, `get(key)` (the first member of that name). Building:
+  `jsonNull()`, `jsonBool(b)`, `jsonNum(x)`, `jsonStr(s)`, `jsonArray()`, `jsonObject()`,
+  `a.plus(x)`, `o.with(key, x)` (new documents; O(n) each).
+- **The representation** (branch `perf/json-arena`, 2026-11-17; before it the value was an
+  enum whose arrays and objects were linked lists, one heap cell with a reference count per
+  element and member). A document is two buffers, whatever its size, and a `JsonValue` is
+  both of them shared plus the index of one node:
+  - `nodes: Buf<U64>`, two words per value in document order (a member's key is a node of
+    its own before its value). The first word holds the kind in bits 0..2 (null, false,
+    true, number, string, array, object, key) and, from bit 4, a string's length or a
+    container's number of elements or members; the second word is a number's bits, a
+    string's offset in `text`, or a container's **span**: the number of nodes of its
+    subtree, itself included. So the node after a value is `span` further, a subtree is one
+    contiguous run with no absolute index in it (copying one into another document only
+    moves its strings), and `size` is one load. Bit 3 of a string's or key's first word
+    says that it prints as it is (no `"`, `\` or control character in it).
+  - `text: Bytes`, the bytes of the strings. For a parsed document it is the parser's copy
+    of the input followed by 64 zero bytes: a string without escapes is a range of that
+    copy, and one with escapes is unescaped **in place** (an escape is longer than its
+    character, so the bytes written are always behind the bytes still to be read).
+  A parse is therefore two allocations (the copy and the nodes) however many values the
+  text has, and the node buffer grows by doubling if the guess of a quarter word per byte
+  was low; the old one made one per value, string, element and member.
+  **API change:** `JsonValue` is no longer an enum, so `JsonValue.Null`, `.Bool(b)`,
+  `.Num(x)`, `.Str(s)` became `jsonNull()`, `jsonBool(b)`, `jsonNum(x)`, `jsonStr(s)`, a
+  `when` over its variants became `v.kind()`, and `JsonItems` / `JsonMembers` are gone.
+  Every other function kept its name, signature and results (the 1,009 earlier calls of
+  `tests/cases/std_json` give what they gave), and every refusal is the same (below).
+- **Walking a document: node ids.** Making a `JsonValue` shares two buffers (two reference
+  counts up, two down when it is dropped), and compiled code moves such a handle through
+  the stack; a loop that made one per element spent more time on handles than the parser
+  spent parsing (measured: the count of canada.json's 167,179 values took 43% of the
+  profile, the parse 40%). So every reader also takes a node id, a plain `U64` naming a
+  value of the handle's document: `v.node()` is the handle's own, `v.firstOf(n)` and
+  `v.nextOf(p)` give an array's elements and an object's members' values in order,
+  `v.sizeOf(n)`, `kindOf`, `isNullOf`, `boolOf`, `f64Of`, `strOf`, `keyOf(p)` (the key of
+  the member whose value is `p`), `atOf(n, i)`, `getOf(n, key)` (`U64?`), `valueOf(n)`
+  (a handle), and `weightOf(n)`, the node's span. A walk is
+  `var p = v.firstOf(n)`, then `v.sizeOf(n)` times the work on `p` and `p = v.nextOf(p)`;
+  a recursion over a document has no structural argument any more (§3.7), so it takes the
+  weight as its measure: `fun f(v: &JsonValue, n: U64, m: U64) decreases (m)`, called
+  `f(v, p, v.weightOf(p))` (every element and member weighs less than its container). An
+  id is meaningful only as these functions return it, for the document it came from: any
+  other is read as whatever node is there, or traps `index out of bounds` past the last.
+- **How it is fast.** Parsing is one loop with a stack of the open arrays and objects in a
+  local array (two words a level), so it never recurses; it writes nodes into the node
+  buffer as a fixed view whose length grows 8,192 words at a time ahead of it (no capacity
+  test per node). Whitespace: the next byte is tested first, then 16 bytes at a time
+  (`Vec<U8, 16>`, four comparisons, `maskBits`, `ctz`). Strings: 16 bytes, then 64 at a
+  time (`Vec<U8, 64>`): `"`, `\` and, with one signed comparison, control characters and bytes
+  that are not ASCII together, so a plain ASCII string (the usual key) costs three
+  comparisons a block, is not copied and needs no UTF-8 check; a string with other bytes is
+  checked as UTF-8 once it is known to end (the validator of `String`), one with escapes is
+  unescaped in place, its plain runs found 32 bytes at a time and moved down by whole words.
+  The padding ends every scan: a zero byte is no whitespace, digit, quote or letter.
+  Numbers in: each run of digits is read 8 bytes at a time and gathered as it is checked,
+  the last 1 to 7 digits of a run by one more word whose digits are shifted to its top
+  (`jsonLeadingDigits`: the lowest flag of a borrow-and-carry test), while they fit in 19
+  significant digits, then Eisel-Lemire with the 128-bit powers of five of `bench/json`;
+  past 19 digits or beyond the doubles, `parseF64`. Printing is one loop over the nodes of
+  a subtree (no recursion; the open containers on a stack) that writes into the output as a
+  fixed view: one test of the room per node, the buffer's length kept 64 KiB ahead of the
+  text and cut back at the end, its capacity taken at once from the document's size. A
+  string marked plain is copied between quotes (one 32-byte load and store when it is that
+  short), any other goes through the escaping scan. Numbers out: Schubfach (Giulietti 2020)
+  without Java's two-digit minimum, its four candidates all computed and chosen by `select`
+  (which one is right depends on the float's low bits, and a branch on that mispredicts),
+  a shorter candidate returned without its zero; the digit count from the bit length
+  (`t = bitlen · 1233 >> 12`, then one comparison with 10^t); for `ddd.ddd` with at most 7
+  digits before the point, the layout of most doubles that are not integers, the digits are
+  made 16 at once in vector lanes (`jsonDigits16`: four 4-digit parts, then pairs, then
+  digits, each by a multiply-high), the leading zeros dropped by one table lookup
+  (`lookup32`) whose index depends on the digit count, so there is one path for 1 to 17
+  digits, and the point put in by a second store of the first eight; integers below 2^53
+  and the other layouts print 8 digits a word (`jsonDigits8`). `@derive(Codec<Json>)`
+  writes integers the same way (`jsonPutU64`) and copies plain string runs at once
+  (`jsonRunEnd`).
 - **Laws.** `json_normal_form`: the compact text of any JSON text parses to a value with the
   same compact text; `json_string_roundtrip`: every `String` survives `stringify` and
   `parseJson` (both in `json.clv`, tested by `clever test` in `tests/std`); the derived
@@ -7537,12 +7598,15 @@ text.
 
   | Fact | Status |
   |---|---|
-  | `json_eight_digits_spec`: the eight-digit test equals its bytewise statement (every byte 48..57) | proven (kernel, `bv`) |
+  | `json_not_digits_exact`: the digit scan's flags (`jsonNotDigits`, a borrow and a carry test on 8 bytes at once) are exact up to and including the first byte that is not a digit, so the lowest flag is that byte | proven (kernel, `bv`; 2026-11-18) |
+  | `json_leading_digits_spec`: the number of digits before the first byte that is not one (`ctz` of the flags, 8 when there is none) equals its bytewise statement | tested (`clever test`, tests/std); `bv` refuses the claim (it is no claim over words: `ctz`), which is why the flags have their own law above |
   | `jsonDigits8(x)` is the 8 ASCII digits of x, and `jsonEightValue` reads them back, for every x < 10^8 | tested exhaustively on a C transcription (`bench/jsonstd/digits8_check.c`); `bv` timed out at 60 s, so not proven |
+  | `json_digits16_spec`: `jsonDigits16(x)` (vector lanes) equals `jsonDigits8` on the two halves of x, for x < 10^16 | tested (`clever test`, tests/std; 3,216 inputs in one run here) and by every printed number of the suite; its quotients by 100 and by 10 are exact for the lanes' ranges (below 10^4 and below 100) by the bounds in the code's comment, not proven |
   | the digit count `t` or `t + 1` from the bit length | tested at both ends of all 64 bit lengths (Python) |
   | the printer's digits equal Python's `repr` (Schubfach model `bench/jsonstd/schubfach.py`: 9.3 million doubles, every power of two and its neighbours); 352 printed doubles against the float model, 600 random doubles against `F64.toStr` | tested |
   | parsed numbers equal Python's `float` (538 texts: 1..24-digit runs at every offset of the 19, leading fraction zeros, exponents, halfway cases, exponents from 999,999 to 99,999,999,999 with fractions on both signs, 20-40 integer digits with fractions) | tested on every target |
-  | the same on 3,000 random texts (0-41 integer digits, 0-300 leading fraction zeros, 1-30 fraction digits, exponents to 10^9) and on fractions of 99,990-100,000 zeros at the exponent cap | tested on interp and C (2026-11-17), not in the suite (the Lean model times out on 100 KB literals) |
+  | the same on 3,000 random texts (0-41 integer digits, 0-300 leading fraction zeros, 1-30 fraction digits, exponents to 10^9) and on fractions of 99,990-100,000 zeros at the exponent cap | tested on interp and C (2026-11-17), not in the suite (the Lean model times out on 100 KB literals); the digit-run reader of 2026-11-18 on 3,000 such texts and 624 runs of 1 to 26 digits (integer, fraction, after 0 to 12 leading zeros) on interp |
+  | every refusal is what it was before the node buffer: the old library (main, 17a76692) and the new one give the same answer on the 1,707 calls of the suite that both can run (texts, errors, `parseJsonBytes`, queries, numbers), 698 of them new: texts cut at every length, single bytes replaced, strings and errors at and around the scanners' block ends | tested (2026-11-18, interp); the same answers come from a reference parser written from this section's rules (`_jref_error` in `tests/models/expects/stdlib.py`) |
 
   Fixed 2026-11-17 (review): the exponent was capped at 9,999,999, and
   `qb = (10^7 - ex) - frac` then underflowed, so `"0.12e-9999999"` trapped with `overflow`
@@ -7551,36 +7615,85 @@ text.
   digits go to `parseF64`, whose long-quotient bug (§17.2) made them wrong for 21+ integer
   digits with a fraction; fixed there.
 
-- **Tests.** `tests/cases/std_json` (1,009 calls on every target against Python's `json`
-  module): texts with every kind of value, escapes (at every offset of a word), duplicate
-  keys, deep nesting, 3,000-element arrays and 1,500-member objects, numbers at the edges;
-  malformed texts with their exact error; `parseJsonBytes` on bad UTF-8 inside strings and
-  non-ASCII outside; queries; built values; typed records encoded, decoded and re-encoded
-  (every digit count 1..20); canonical decoding refusing spaces, reordered keys, leading
-  zeros, `-0` and out-of-range numbers.
-- **Benchmark** (`bench/jsonstd/run.py --rounds 5`, 2026-11-17 after the review fixes,
-  Apple M5 Max, the host bench lock held, load 9.7-19.5 (other streams building; above 10
-  for most of it, so ratios matter more than absolute times); one thread everywhere).
-  Clever: `clever c` + clang -O3 -mcpu=native. Competitors in their fastest configuration:
-  serde_json 1.0.154 and sonic-rs 0.5.11 (`-C target-cpu=native`, fat LTO, codegen-units 1,
-  rustc 1.98.1), from bytes (`from_slice`) to their `Value`, and `to_vec`. Each row is the
-  best of 5 rounds of fresh processes in alternating order, each the best of 10 reps. Both
-  sides use the same estimator: parse is one call per rep; stringify, encode and decode run
-  the work 1 and 11 times per rep and one call is (best T(11) - best T(1)) / 10 (until the
-  review the Rust side took its best single call). `base` is main (2187d47), from the
-  earlier run at load 6.3-12.2. Before timing, the script checks that each output parses to
-  the input's value and that the typed encode equals serde_json's text byte for byte.
+- **Tests.** `tests/cases/std_json` (1,871 calls on every target against Python's `json`
+  module and, for the errors, a reference parser written from the rules above): texts with
+  every kind of value, escapes (at every offset of a word), duplicate keys, deep nesting,
+  3,000-element arrays and 1,500-member objects, numbers at the edges; malformed texts with
+  their exact error; `parseJsonBytes` on bad UTF-8 inside strings and non-ASCII outside;
+  queries; built values; typed records encoded, decoded and re-encoded (every digit count
+  1..20); canonical decoding refusing spaces, reordered keys, leading zeros, `-0` and
+  out-of-range numbers. Added with the node buffer (862 calls): empty containers with and
+  without whitespace, nesting of arrays and objects to exactly 128 levels and one beyond,
+  strings and keys whose plain runs end at and around every block end of the scanners (0
+  to 145 bytes before a quote, an escape, a byte that is not ASCII, a surrogate pair, a
+  control character or the end of the text), whitespace runs of 0 to 100 bytes at every
+  place whitespace may stand, strings that print with escapes their text did not have
+  (`\u0022`, `\u000a`) and without ones it had (`\/`, `\u0041`), three texts cut at every length
+  and with single bytes replaced, strings that are not UTF-8 before and after an escape;
+  `shape` (the node walk: kinds, sizes, keys, weights, with a recursion on the weight),
+  `probe` (`getOf`, `atOf`, `valueOf`, `keyOf` against the handle's readers) and `grow`
+  (`plus` and `with` on parsed values and sub-values, whose strings move to a new
+  document).
+- **Benchmark** (`bench/jsonstd/run.py --rounds 7`, 2026-11-18, Apple M5 Max, the host
+  lock of `tools/heavy.sh` held (no other build, test run or benchmark on the host; other
+  sessions were editing), load 9.8-11.6; one thread everywhere). Clever: `clever c` + clang
+  -O3 -mcpu=native. Competitors in their fastest configuration: serde_json 1.0.154 and
+  sonic-rs 0.5.11 (`-C target-cpu=native`, fat LTO, codegen-units 1, rustc 1.98.1), from
+  bytes (`from_slice`) to their `Value`, and `to_vec`. Each row is the best of 7 rounds of
+  fresh processes in alternating order, each the best of 10 reps. Both sides use the same
+  estimator: parse is one call per rep, a recursive count of the values included (the
+  node walk above for Clever); stringify, encode and decode run the work 1 and 11 times
+  per rep and one call is (best T(11) - best T(1)) / 10. `before` is main (17a76692: its
+  compiler and its `lib/std`, the linked-list `JsonValue`) in the same rounds, built from
+  that commit's `bench/jsonstd/jsonstd.clv` (`--base-compiler`, `--base-std`,
+  `--base-src`). Before timing, the script checks that each output parses to the input's
+  value and that the typed encode equals serde_json's text byte for byte.
 
-  | row | base | Clever | serde_json | sonic-rs | Clever / serde | Clever / sonic |
-  |---|---|---|---|---|---|---|
-  | parse twitter | 2.05 ms | 1.30 ms | 1.14 ms | 0.343 ms | 1.14 | 3.8 |
-  | parse canada | 135 ms | 7.28 ms | 4.04 ms | 1.75 ms | 1.80 | 4.2 |
-  | parse citm_catalog | 6.39 ms | 2.70 ms | 2.06 ms | 0.796 ms | 1.31 | 3.4 |
-  | stringify twitter | 1.49 ms | 0.408 ms | 0.270 ms | 0.158 ms | 1.51 | 2.6 |
-  | stringify canada | 52.7 ms | 3.68 ms | 1.63 ms | 1.66 ms | 2.26 | 2.22 |
-  | stringify citm_catalog | 4.46 ms | 0.901 ms | 0.331 ms | 0.319 ms | 2.72 | 2.82 |
-  | typed encode, 10,000 records | 1.78 ms | 1.02 ms | 1.20 ms | 0.976 ms | **0.85** | 1.05 (tie) |
-  | typed decode, 10,000 records (not like-for-like, below) | 1.67 ms | 1.68 ms | 3.16 ms | 2.45 ms | 0.53 | 0.68 |
+  | row | before | Clever | serde_json | sonic-rs | before / serde | Clever / serde | before / sonic | Clever / sonic |
+  |---|---|---|---|---|---|---|---|---|
+  | parse twitter | 1.039 ms | 0.426 ms | 0.990 ms | 0.272 ms | 1.05 | **0.43** | 3.82 | 1.57 |
+  | parse canada | 5.926 ms | 1.689 ms | 3.725 ms | 1.522 ms | 1.59 | **0.45** | 3.89 | 1.11 |
+  | parse citm_catalog | 2.302 ms | 0.934 ms | 1.788 ms | 0.625 ms | 1.29 | **0.52** | 3.68 | 1.49 |
+  | stringify twitter | 0.320 ms | 0.078 ms | 0.239 ms | 0.132 ms | 1.34 | **0.33** | 2.42 | **0.59** |
+  | stringify canada | 3.032 ms | 1.472 ms | 1.379 ms | 1.430 ms | 2.20 | 1.07 | 2.12 | 1.03 (tie) |
+  | stringify citm_catalog | 0.712 ms | 0.183 ms | 0.285 ms | 0.271 ms | 2.50 | **0.64** | 2.63 | **0.68** |
+  | typed encode, 10,000 records | 0.835 ms | 0.837 ms | 1.019 ms | 0.816 ms | 0.82 | **0.82** | 1.02 | 1.03 (tie) |
+  | typed decode, 10,000 records (not like-for-like, below) | 1.343 ms | 1.332 ms | 2.653 ms | 2.070 ms | 0.51 | 0.50 | 0.65 | 0.64 |
+
+  A run of 5 rounds an hour earlier at load 17.3-19.4 gave the same picture (Clever /
+  serde 0.36, 0.52, 0.38 for parse and 0.33, 1.06, 0.64 for stringify; Clever / sonic 1.35,
+  1.09, 1.23 and 0.58, 1.03, 0.67). So the dynamic value is 2.1 to 4.1 times faster than
+  the linked list, faster than serde_json's `Value` on five of the six rows and within
+  1.07 of it on the sixth, faster than sonic-rs at printing twitter and citm_catalog, even
+  with it at printing canada, and 1.1 to 1.6 times sonic-rs at parsing.
+  What is left, and why. **canada stringify** is all numbers: 111,080 doubles, 68% of
+  them with 16 digits, 18% with 17. Per number the time is Schubfach's three 128-bit
+  products and the digit conversion; serde_json prints with the `zmij` crate (1.0.23 in
+  the lock file). **Parsing against sonic-rs**: by instruction counts the parse
+  is 6.0 M, 14.6 M and 62.5 M instructions per call (the count left out) on twitter,
+  citm_catalog and canada with the first node-buffer parser and 5.0 M, 11.8 M and 40.9 M
+  now, but against serde_json in the same run only canada moved (0.57 to 0.45; twitter
+  stayed at 0.43, citm_catalog at 0.51-0.52), so those two are not bound by the number of
+  instructions: one value costs about 90 instructions of dispatch, checks and bookkeeping
+  (89 traced for an element `true` of an array) whose branches depend on the document.
+  The recursive count is 8-11% of the twitter row, 10-13% of citm_catalog and 19-20% of
+  canada (a call and a measure check per value; measured in one process on a busy host).
+  Tried and taken back (instruction counts per call, or times in one process on a host
+  that was not quiet): offsets and node indices added modulo 2^64 in the hot loops, which
+  would have needed the bound of every one stated as trusted (stringify canada 47.36 M to
+  46.70 M instructions, parse canada 40.93 M to 41.26 M: nothing); the digit conversions
+  with modular arithmetic (stringify canada 1.82 ms against 1.85 ms checked: 2%, so the
+  checks stayed); the table index of Schubfach by a shift where the checked product is
+  (no change); a test for a comma straight after an array's element before the general
+  closing loop (-17% on an array of 300,000 `true`, but canada -1.3%, citm_catalog +0.6%,
+  twitter +2.2%); a counting walk that does not call itself for a value of weight 1
+  (canada -5%, the others within noise: the benchmark keeps the plain recursion, as the
+  Rust side has). Kept, with its measurement: the printer's first version wrote digits
+  with a variable division and removed trailing zeros by five tests, and its candidates
+  were chosen by branches (2.03 ms on canada, one process, no lock); `select` (1.83 ms),
+  the shorter candidate returned without its zero and the stack as a fixed view (1.80
+  ms), then 16 digits in vector lanes with one path for every digit count (1.47 ms in the
+  locked run).
 
   (serde_json's default float parser is not correctly rounded: its canada text differs, so
   its canada stringify output is not compared; Clever's and sonic-rs's are.) Typed JSON
@@ -7590,12 +7703,18 @@ text.
   whitespace, keys in declaration order, compared in place, no unknown fields), while
   `serde_json` / `sonic-rs` `from_slice::<People>` skip whitespace, match field names in any
   order and handle unknown fields. It is the speed of each library's typed decoder on its own
-  contract, not a win on equal work. The dynamic `JsonValue` is 21x (canada parse) to 1.8x faster
-  than main but still 1.1-2.7x serde_json and 2.2-4.2x sonic-rs: the value is a linked list of
-  heap cells (one allocation per element and member, reference counts taken and dropped as
-  the printer walks it), where serde has a `Vec` and sonic-rs an arena and SIMD scanning.
-  Closing that gap needs a different `JsonValue` representation (a `Buf` of nodes), an API
-  change left open.
+  contract, not a win on equal work. (2026-11-17, the linked list after the review fixes,
+  at load 9.7-19.5: parse 1.14, 1.80, 1.31 of serde_json and 3.4-4.2 of sonic-rs, stringify
+  1.51, 2.26, 2.72 of serde_json.)
+- **Trusted.** Nothing new: no `unsafe` block, no assumption, no check removed by hand.
+  Every index into `nodes`, `text` and the output is checked where it is used, the
+  arithmetic on offsets and counts is the checked kind, and bytes are only read after they
+  were written (the text's padding and the buffers' growth are zero-filled; `difftest
+  --poison` on `std_json` passes on C, wasm and JS).
+- **Change log.** 2026-11-18, branch `perf/json-arena`: `JsonValue` is a node buffer over a
+  copy of the text (was an enum with linked lists); `jsonNull/jsonBool/jsonNum/jsonStr`
+  and `kind()` replace the variants, node ids (`firstOf`, `nextOf`, `sizeOf`, ...) walk a
+  document; parse 2.4-3.5x and stringify 2.1-4.1x faster, every refusal unchanged.
 - Found: a 256-deep recursion of the parser overflowed the real stack on wasm-c
   (`memory access out of bounds`) where interp, C and JS were fine, although §2.5 says the
   real stack is at least as deep as the abstract one; the parser stops at 128 levels.

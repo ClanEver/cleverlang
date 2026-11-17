@@ -51,7 +51,9 @@ def main():
     p.add_argument("--base-std", type=Path)
     p.add_argument("--base-src", type=Path,
                    help="the bench source for the base build (a lib/std without parseJsonBytes "
-                        "needs the version of commit 8e9c8ba, which parses a String)")
+                        "needs the version of commit 8e9c8ba, which parses a String; one from "
+                        "before the node buffer, whose JsonValue is an enum, the version of "
+                        "commit 17a76692: `git show 17a76692:bench/jsonstd/jsonstd.clv`)")
     o = p.parse_args()
     o.out.mkdir(parents=True, exist_ok=True)
     exes = {"clever": build(o.compiler, ROOT / "lib/std", o.out, "new")}

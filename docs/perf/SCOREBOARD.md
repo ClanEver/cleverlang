@@ -220,9 +220,10 @@ estimator.
 |---|---:|---|---:|---|
 | typed JSON encode, 10,000 records | 1.02 ms | serde_json / sonic-rs 1.20 / 0.976 ms | 0.85 / 1.05 | **win** / tie |
 | typed JSON decode, 10,000 records | 1.68 ms | serde_json / sonic-rs 3.16 / 2.45 ms | 0.53 / 0.68 | not like-for-like: Clever's decoder accepts canonical text only (no whitespace, fixed key order); serde and sonic-rs decode general JSON |
-| JsonValue parse twitter / canada / citm | 1.30 / 7.28 / 2.70 ms | serde_json `from_slice` | 1.14 / 1.80 / 1.31 | loss |
-| JsonValue stringify twitter / canada / citm | 0.408 / 3.68 / 0.901 ms | serde_json `to_vec` | 1.51 / 2.26 / 2.72 | loss |
-| JsonValue parse (any file) | | sonic-rs | 3.4-4.2 | **loss** |
+| JsonValue parse twitter / canada / citm (2026-11-18, the node buffer of branch `perf/json-arena`, load 9.8-11.6; SPEC-v3 §17.5) | 0.426 / 1.689 / 0.934 ms | serde_json `from_slice` 0.990 / 3.725 / 1.788 ms | 0.43 / 0.45 / 0.52 (were 1.05 / 1.59 / 1.29 in the same run) | **win** |
+| JsonValue stringify twitter / canada / citm (same run) | 0.078 / 1.472 / 0.183 ms | serde_json `to_vec` 0.239 / 1.379 / 0.285 ms | 0.33 / 1.07 / 0.64 (were 1.34 / 2.20 / 2.50) | **win** / loss by 7% / **win** |
+| JsonValue parse twitter / canada / citm (same run) | | sonic-rs 0.272 / 1.522 / 0.625 ms | 1.57 / 1.11 / 1.49 (were 3.82 / 3.89 / 3.68) | loss |
+| JsonValue stringify twitter / canada / citm (same run) | | sonic-rs 0.132 / 1.430 / 0.271 ms | 0.59 / 1.03 / 0.68 (were 2.42 / 2.12 / 2.63) | **win** / tie / **win** |
 | FoldHasher, 4-16 B, 1-4 KiB, `u64` | 0.21-58.3 ns | foldhash 0.2 fast (FixedState and RandomState) | 0.95-1.06 | tie |
 | FoldHasher, 32-256 B | 1.67-4.94 ns | foldhash 0.2 fast | 1.06-1.10 | loss |
 | SipHash-1-3, 4-64 B | 4.15-12.2 ns | siphasher 1 (std DefaultHasher) | 1.19-1.53 (0.88-1.02) | loss (tie or win vs std) |
