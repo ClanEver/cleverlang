@@ -214,3 +214,11 @@ In `bench/scoreboard.py`: the threaded MSMs, SHAKE, SHA3-512, the JS and wasm ta
 (docs/perf/JS.md has the JS numbers), and competitors for the ChaCha20-Poly1305 seal and the
 fixed-base MSM at 16,384 terms. Of the Metal kernels only n-body and the reduction are timed
 above (not the GPU Poseidon2 or MSM bucket sums of `bench/gpu/kernels`).
+
+## Collections (`vec` rows, 2026-11-17)
+
+The nine `vec` rows of `bench/scoreboard.py` time `bench/vec/vec.clv`'s exports at 10^5
+elements through `bench/scoreboard/vecops.c` (Clever against itself across checkouts, the speed
+guard). Their Rust side (Vec, driftsort, ipnsort, the radix crates, VecDeque, BinaryHeap, in its
+fastest configuration) is `bench/vec/run.sh`; the before/after table against it is in SPEC-v3
+§17.4 ("Benchmarks").
