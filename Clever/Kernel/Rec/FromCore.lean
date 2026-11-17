@@ -1465,6 +1465,14 @@ partial def sliceOpE (cx : Ctx) (t : CTy) (op : SliceOp) (pls : List Place) (arg
     let T ← tyOf p t
     let (d, E) ← listElem T
     pure (T, d, E)
+  -- The translation reads the places before it runs the arguments. Compiled code runs a
+  -- `Buf` operation's arguments before it reads the handle (`b.truncate(f(b))` truncates
+  -- the buffer `f` returned), and stores into an inline array through its address, so an
+  -- argument that writes a local the places read would be translated with the old value:
+  -- refused (it once let `clever prove` accept a false law; tests/kernel/false_laws.clv).
+  let placeReads := pls.flatMap fun pl => readLocals (.ofPlace t pl)
+  if let some r := (args.flatMap exprWrites).find? placeReads.contains then
+    refuse s!"an argument of a slice operation changes `{r}`, which its place reads (`b.truncate(f(b))`); compute the argument first"
   match op, pls, args with
   | .len, [pl], [] =>
     let b ← place cx pl

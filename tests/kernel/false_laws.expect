@@ -5,4 +5,5 @@ FAILED         shl_back  false: the SAT solver found inputs for which the claim 
 FAILED         contract  false: the SAT solver found inputs for which the claim is false or traps
 FAILED         wrap_monotone  false: the SAT solver found inputs for which the claim is false or traps
 FAILED         cond_trap  false: the SAT solver found inputs for which the claim is false or traps
+FAILED         trunc_arg_first  not in the kernel fragment: an argument of a slice operation changes `b`, which its place reads (`b.truncate(f(b))`); compute the argument first
 proven (clever kernel)  canon_lt [hash; bv]

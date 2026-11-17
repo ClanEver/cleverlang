@@ -1,6 +1,7 @@
 // Planted false laws (SPEC-v3 §9.6): each is false for some input, or traps, and the Clever
 // kernel must refuse every one. tests/kernel/run.sh compares `clever prove` with
-// false_laws.expect: each of them FAILED (the SAT solver finds inputs), `canon_lt` proven.
+// false_laws.expect: each of them FAILED (the SAT solver finds inputs, or the translation is
+// refused), `canon_lt` proven.
 
 const P: U64 = 0xFFFF_FFFF_0000_0001
 
@@ -42,6 +43,23 @@ fun pick(x: U8): U8 = if (x / 0u8 == 1u8) 5u8 else 5u8
 
 law cond_trap(x: U8): pick(x) == 5u8
   proof by bv
+
+// `b.truncate(f(b))` runs `f` before it reads `b`, so the length is 2: the data kernel once
+// read `b` first and proved this (it now refuses an argument that writes the place)
+fun pushTwo(out: &mut Buf<U8>): U64 {
+  out.push(1u8)
+  out.push(2u8)
+  out.len
+}
+
+fun truncAfter(): U64 {
+  var b = Buf<U8>()
+  b.truncate(pushTwo(b))
+  b.len
+}
+
+law trunc_arg_first(): truncAfter() == 0u64
+  proof by decide
 
 // a true law next to them, so the file is not all failures
 law canon_lt(x: U64): canon(x) < P
