@@ -712,12 +712,23 @@ private fun <T> homeRange(a: &mut Buf<T>, s: &mut Buf<T>, lo: U64, hi: U64, inS:
   requires lo < hi && hi <= a.len && hi <= s.len
 {
   val top = hi - 1u64
-  if (inS && isPlain<T>()) {
-    a.swap(lo, lo)
-    if (rev) {
-      for (k in lo until hi) { a[k] = s[top - (k - lo)] }
-    } else {
-      for (k in lo until hi) { a[k] = s[k] }
+  if (isPlain<T>()) {
+    // plain elements: copied (reversed in place when they are in a)
+    if (inS) {
+      a.swap(lo, lo)
+      if (rev) {
+        for (k in lo until hi) { a[k] = s[top - (k - lo)] }
+      } else {
+        for (k in lo until hi) { a[k] = s[k] }
+      }
+    } else if (rev) {
+      var i = lo
+      var j = hi
+      while (i + 1u64 < j) decreases (j - i) {
+        j = j - 1u64
+        a.swap(i, j)
+        i = i + 1u64
+      }
     }
   } else if (inS) {
     a.swap(lo, lo)

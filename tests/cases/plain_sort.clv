@@ -1,0 +1,200 @@
+// `isPlain<T>()` (SPEC-v3 §3.2) and the sorts' paths for plain elements (§17.4): what the
+// question answers for scalars, records, enums, arrays and heap types; a generic function
+// that copies plain elements and swaps the others (the two differ in what they leave in the
+// source, on every target the same way); records of scalars through the stable sort, the
+// unstable sort and the radix sort at every length around the small sort's limits (4, 8, 16,
+// 32) and beyond; the same lengths for U64; comparators that are no order. Expectations:
+// tests/models/expects/stdlib.py (Python's sorted, and the answers by hand).
+import std.*
+
+data Pt(val k: U64, val i: U32)
+data Wide(val a: U64, val b: U64, val c: U64, val d: Array<U8, 3>)
+data Named(val k: U64, val s: String)
+data Nest(val p: Pt, val q: Named)
+enum Shape { Dot, Box(val w: U32, val h: U32) }
+enum Tree { Leaf, Node(val l: Tree, val v: U64, val r: Tree) }
+enum Tag { None0, Some0(val s: String) }
+data Pair<A, B>(val a: A, val b: B)
+
+fun <T> bit(): U64 = if (isPlain<T>()) { 1u64 } else { 0u64 }
+
+// one bit per type, the lowest first: U64, Bool, Pt, Wide, Array<Pt, 2>, Shape, Pt?,
+// Pair<U8, Pt>, Array<U16, 4>, I32 are plain (1); String, Buf<U64>, Named, Nest, Tree, Tag,
+// String?, Pair<U8, String>, Array<Named, 2>, Buf<Pt> are not (0)
+export fun kinds(): U64 {
+  var r = 0u64
+  r = r | (bit<U64>() << 0)
+  r = r | (bit<Bool>() << 1)
+  r = r | (bit<Pt>() << 2)
+  r = r | (bit<Wide>() << 3)
+  r = r | (bit<Array<Pt, 2>>() << 4)
+  r = r | (bit<Shape>() << 5)
+  r = r | (bit<Pt?>() << 6)
+  r = r | (bit<Pair<U8, Pt>>() << 7)
+  r = r | (bit<Array<U16, 4>>() << 8)
+  r = r | (bit<I32>() << 9)
+  r = r | (bit<String>() << 10)
+  r = r | (bit<Buf<U64>>() << 11)
+  r = r | (bit<Named>() << 12)
+  r = r | (bit<Nest>() << 13)
+  r = r | (bit<Tree>() << 14)
+  r = r | (bit<Tag>() << 15)
+  r = r | (bit<String?>() << 16)
+  r = r | (bit<Pair<U8, String>>() << 17)
+  r = r | (bit<Array<Named, 2>>() << 18)
+  r = r | (bit<Buf<Pt>>() << 19)
+  r
+}
+
+// the question asked of concrete types outside generic code (a record, a float: plain; a
+// Buf, a Map: not), and negated
+export fun direct(): U64 {
+  val a = if (isPlain<Pt>()) { 1u64 } else { 0u64 }
+  val b = if (!isPlain<Named>()) { 2u64 } else { 0u64 }
+  val c = if (isPlain<Buf<Pt>>()) { 4u64 } else { 0u64 }
+  val d = if (isPlain<F64>()) { 8u64 } else { 0u64 }
+  val e = if (isPlain<Map<U64, U64>>()) { 16u64 } else { 0u64 }
+  a + b + c + d + e
+}
+
+// a[k] gets s[k]: a copy for plain elements (s keeps its own), a swap otherwise (s gets a's)
+fun <T> moveAll(a: &mut Buf<T>, s: &mut Buf<T>) {
+  val n = if (a.len < s.len) { a.len } else { s.len }
+  for (k in 0u64 until n) {
+    if (isPlain<T>()) { a[k] = s[k] } else { a.swapWith(k, s, k) }
+  }
+}
+
+fun lcg(x: U64): U64 = x *% 6364136223846793005u64 +% 1442695040888963407u64
+
+// plain: a = s's values, s unchanged; the digest of both
+export fun movePlain(n: U64): U64 {
+  var a = Buf<Pt>()
+  var s = Buf<Pt>()
+  for (i in 0u64 until n) {
+    a.push(Pt(i, 1u32))
+    s.push(Pt(100u64 + i, 2u32))
+  }
+  moveAll(a, s)
+  var h = 0u64
+  for (i in 0u64 until n) { h = h *% 31u64 +% a[i].k *% 3u64 +% a[i].i.toU64() +% s[i].k *% 7u64 +% s[i].i.toU64() *% 11u64 }
+  h
+}
+
+// heap: a and s exchanged
+export fun moveHeap(n: U64): U64 {
+  var a = Buf<Named>()
+  var s = Buf<Named>()
+  for (i in 0u64 until n) {
+    a.push(Named(i, "a$i"))
+    s.push(Named(100u64 + i, "longer$i"))
+  }
+  moveAll(a, s)
+  var h = 0u64
+  for (i in 0u64 until n) { h = h *% 31u64 +% a[i].k *% 3u64 +% a[i].s.len +% s[i].k *% 7u64 +% s[i].s.len *% 11u64 }
+  h
+}
+
+// n records: key by pattern (0 random below m, 1 ascending, 2 descending, 3 all equal,
+// 4 sawtooth of period m), the index as the second field
+fun pts(n: U64, m: U64, pat: U64, seed: U64): Buf<Pt> {
+  var b = Buf<Pt>()
+  var x = seed
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    val k = when (pat) {
+      0u64 -> (x >> 33) % m
+      1u64 -> i
+      2u64 -> n - i
+      3u64 -> 42u64
+      else -> i % m
+    }
+    b.push(Pt(k, i.truncU32()))
+  }
+  b
+}
+
+fun ptDigest(b: &Buf<Pt>): U64 {
+  var h = b.len
+  for (i in 0u64 until b.len) { h = (h *% 1000003u64 +% b[i].k) *% 1000003u64 +% b[i].i.toU64() }
+  h
+}
+
+// stable by key alone: equal keys keep their index order
+export fun ptStable(n: U64, m: U64, pat: U64, seed: U64): U64 {
+  var b = pts(n, m, pat, seed)
+  b.sortBy { x, y -> x.k < y.k }
+  ptDigest(b)
+}
+
+// unstable by (key, index): a total order, so one result
+export fun ptUnstable(n: U64, m: U64, pat: U64, seed: U64): U64 {
+  var b = pts(n, m, pat, seed)
+  b.sortUnstableBy { x, y -> x.k < y.k || (x.k == y.k && x.i < y.i) }
+  ptDigest(b)
+}
+
+// the radix sort by key (stable); the key shifted so its bytes sit in other passes
+export fun ptKey(n: U64, m: U64, pat: U64, seed: U64, sh: U64): U64 {
+  var b = pts(n, m, pat, seed)
+  b.sortByKey { x -> x.k << sh }
+  ptDigest(b)
+}
+
+// U64 through both sorts at length n (the two agree on integers): the stable sort's digest
+// plus whether the unstable one gave the same
+export fun wordsBoth(n: U64, m: U64, seed: U64): U64 {
+  var a = Buf<U64>()
+  var x = seed
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    a.push((x >> 33) % m)
+  }
+  var b = a.copyRange(0u64, n) ?: Buf<U64>()
+  a.sort()
+  b.sortUnstable()
+  var h = n
+  for (i in 0u64 until n) { h = h *% 1000003u64 +% a[i] }
+  if (a == b) { h } else { 0u64 }
+}
+
+// records wider than a word (40 bytes), stable by the first field
+export fun wideStable(n: U64, m: U64, seed: U64): U64 {
+  var b = Buf<Wide>()
+  var x = seed
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    b.push(Wide((x >> 33) % m, i, x, [1u8, 2u8, (i % 251u64).truncU8()]))
+  }
+  b.sortBy { p, q -> p.a < q.a }
+  var h = n
+  for (i in 0u64 until n) { h = ((h *% 1000003u64 +% b[i].a) *% 1000003u64 +% b[i].b) *% 31u64 +% b[i].c +% b[i].d[2u64].toU64() }
+  h
+}
+
+// comparators that are no strict weak order, on plain records: the order is unspecified,
+// the result a permutation (count, sum, xor and sum of squares of key * 2^32 + index);
+// `which` 0..2 through sortBy, 3..5 through sortUnstableBy
+export fun ptBad(n: U64, which: U64, seed: U64): U64 {
+  var b = pts(n, 50u64, 0u64, seed)
+  val k = which % 3u64
+  if (which < 3u64) {
+    if (k == 0u64) { b.sortBy { x, y -> true } }
+    else if (k == 1u64) { b.sortBy { x, y -> x.k <= y.k } }
+    else { b.sortBy { x, y -> (x.k ^ y.k ^ x.i.toU64()) % 3u64 == 0u64 } }
+  } else {
+    if (k == 0u64) { b.sortUnstableBy { x, y -> true } }
+    else if (k == 1u64) { b.sortUnstableBy { x, y -> x.k <= y.k } }
+    else { b.sortUnstableBy { x, y -> (x.k ^ y.k ^ x.i.toU64()) % 3u64 == 0u64 } }
+  }
+  var s = 0u64
+  var xo = 0u64
+  var q = 0u64
+  for (i in 0u64 until b.len) {
+    val v = (b[i].k << 32) | b[i].i.toU64()
+    s = s +% v
+    xo = xo ^ v
+    q = q +% v *% v
+  }
+  ((b.len *% 1000003u64 +% s) *% 1000003u64 +% xo) *% 1000003u64 +% q
+}

@@ -359,6 +359,9 @@ structure Env where
   /-- (record, field) ↦ Lean field name. -/
   fnames : List ((String × String) × String)
   sigs   : List FnSig
+  /-- The generic functions that ask `isPlain<T>()` (SPEC-v3 §3.2) themselves or through a
+  generic they call: their definitions take `[ElemPlain T]` for each type parameter. -/
+  plainFns : List String := []
   deriving Inhabited
 
 def Env.gname (env : Env) (n : String) : String :=
@@ -391,10 +394,28 @@ def normCallee (p : Program) (c : String) : String :=
 def Env.sig? (env : Env) (n : String) : Option FnSig :=
   env.sigs.find? (·.name == normCallee env.prog n)
 
+/-- The generic functions whose meaning depends on `isPlain<T>()` (SPEC-v3 §3.2): those
+that ask, and those that call one that does (through any chain of generic calls). -/
+partial def plainUsers (p : Program) : List String :=
+  let asks (f : Func) : Bool := (f.codeExprs ++ f.decreases).any fun e =>
+    foldExpr (fun acc x => acc || match x with
+      | .sliceOp _ _ (.plainTy _) .. => true
+      | _ => false) false e
+  let callees (f : Func) : List String :=
+    ((f.codeExprs ++ f.decreases).flatMap Expr.callees).map (normCallee p) |>.eraseDups
+  let gens := p.generics.map fun f => (f.name, callees f)
+  let rec go (cur : List String) : List String :=
+    let more := gens.filterMap fun (n, cs) =>
+      if !cur.contains n && cs.any cur.contains then some n else none
+    if more.isEmpty then cur else go (cur ++ more)
+  go ((p.generics.filter asks).map (·.name))
+
 /-- `{T : Type} [Inhabited T]` binders of a generic definition (`""` for none). -/
-def tparamBinders (tps : List String) (bounds : List (String × List String) := []) : String :=
+def tparamBinders (tps : List String) (bounds : List (String × List String) := [])
+    (plain : Bool := false) : String :=
   " ".intercalate (tps.map fun t =>
     s!"\{{quoteIdent t} : Type} [Inhabited {quoteIdent t}]" ++
+      (if plain then s!" [ElemPlain {quoteIdent t}]" else "") ++
       String.join (((bounds.lookup t).getD []).map fun b => s!" [{quoteIdent b} {quoteIdent t}]"))
 
 /-- Is `n` a trait method (the generic `Tr.m`, SPEC-v3 §3.4)? Its (trait, method). -/
@@ -1092,6 +1113,9 @@ partial def compileExpr2 (fc : FCtx) : Expr → CM CE
     pure { lines := pl, term := getPath fc.env root path, stable := !fc.assigned.contains p.root }
   | .sliceOp ty _ op places args checked => do
     match op, places, args with
+    -- `isPlain<T>()` in a generic body (SPEC-v3 §3.2): the type's `ElemPlain` instance (an
+    -- instance of the function has the literal Mono put there)
+    | .plainTy t, _, _ => pure { term := s!"(ElemPlain.plain (α := {tyStr fc.env t}))" }
     | .len, [p], [] =>
       let (pl, root, path) ← compilePlace fc p
       pure { lines := pl, term := s!"(UInt64.ofNat {sizeTerm p.ty (getPath fc.env root path)})",
@@ -1675,7 +1699,7 @@ def emitFuncBody (env : Env) (f : Func) : Except String String := do
     let ce := { ce with lines := cutDead ce.lines }
     let bs := binderStr env locals f.params
     -- a generic definition (SPEC-v3 §3.8): its type parameters, each `Inhabited`
-    let bs := if f.tparams.isEmpty then bs else (tparamBinders f.tparams f.bounds ++ " " ++ bs).trimRight
+    let bs := if f.tparams.isEmpty then bs else (tparamBinders f.tparams f.bounds (env.plainFns.contains f.name) ++ " " ++ bs).trimRight
     -- the program fragment (SPEC-v3 §4.2) is a `partial def`: executable, opaque to proofs
     let kw := if f.isPartial then "partial def" else "def"
     let header := s!"{kw} {sig.lname}{if bs.isEmpty then "" else " " ++ bs} : {monTy} :="
@@ -1724,7 +1748,7 @@ def emitMeasure (env : Env) (f : Func) : Except String String := do
       (if sh == 0 then s!"({t}).toNat" else s!"({t}).toNat * 2 ^ {sh}") :: weigh rest
   let body := if comps.isEmpty then "0" else " + ".intercalate (weigh comps)
   let bs := binderStr env locals (pick f.params (measureIdxOf f))
-  let bs := if f.tparams.isEmpty then bs else (tparamBinders f.tparams f.bounds ++ " " ++ bs).trimRight
+  let bs := if f.tparams.isEmpty then bs else (tparamBinders f.tparams f.bounds (env.plainFns.contains f.name) ++ " " ++ bs).trimRight
   pure s!"/-- The `decreases` measure of `{f.name}` (SPEC-v3 §3.7). -/\n\
     def {sig.lname}.measure{if bs.isEmpty then "" else " " ++ bs} : Nat :=\n  {body}\n"
 
@@ -2774,7 +2798,7 @@ def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Fu
                        params := f.params, ret := f.ret, mayTrap, isExtern := f.isExtern,
                        tparams := f.tparams, measureIdx := measureIdxOf f }]
   let funcs := order.filterMap p.findFunc?
-  return ({ prog := p, gnames, fnames, sigs }, funcs)
+  return ({ prog := p, gnames, fnames, sigs, plainFns := plainUsers p }, funcs)
 
 /-- Names of the laws emitted with `by sorry` (`f.ensures.k` for an `ensures` clause). -/
 def unprovedLaws (p : Program) : List String :=
@@ -2968,6 +2992,50 @@ def emitCodec (env : Env) (d : DataDef) : String :=
 "
 
 /-! ## Instances equal their generic definitions (SPEC-v3 §3.8, §6.3) -/
+
+/-- `isPlain<T>()` in the model (SPEC-v3 §3.2): a class whose one field says whether a value
+of the type holds no heap value. The instances follow the type's structure: scalars are
+plain, a `Buf` (so `Bytes`, `String`) is not, an array, a tuple, `Option` and `Result` are
+when their parts are; each record and enum of the program gets its instance from its fields
+(`plainInstance`). A type with no instance of its own is not plain (the last instance; a
+generic definition's own `[ElemPlain T]` comes before it). Mono answers the question with a
+literal in each instance of a function, and the instance's `.mono` theorem proves that
+literal equal to what these instances say. -/
+def preludePlain (floats adts : Bool) : String := "/-- Does a value of the type hold no heap value (Clever's `isPlain<T>()`)? -/
+class ElemPlain (α : Type) where
+  plain : Bool
+
+instance (priority := low) {α : Type} : ElemPlain α := ⟨false⟩
+instance : ElemPlain Bool := ⟨true⟩
+instance : ElemPlain Unit := ⟨true⟩
+instance : ElemPlain UInt8 := ⟨true⟩
+instance : ElemPlain UInt16 := ⟨true⟩
+instance : ElemPlain UInt32 := ⟨true⟩
+instance : ElemPlain UInt64 := ⟨true⟩
+instance {n : Nat} : ElemPlain (BitVec n) := ⟨true⟩
+instance {α : Type} : ElemPlain (Array α) := ⟨false⟩
+instance {α : Type} {n : Nat} [ElemPlain α] : ElemPlain (Vector α n) := ⟨ElemPlain.plain (α := α)⟩
+instance {α β : Type} [ElemPlain α] [ElemPlain β] : ElemPlain (α × β) :=
+  ⟨ElemPlain.plain (α := α) && ElemPlain.plain (α := β)⟩
+instance {α : Type} [ElemPlain α] : ElemPlain (Option α) := ⟨ElemPlain.plain (α := α)⟩
+" ++ (if adts then "instance {ε α : Type} [ElemPlain ε] [ElemPlain α] : ElemPlain (Result ε α) :=
+  ⟨ElemPlain.plain (α := α) && ElemPlain.plain (α := ε)⟩
+" else "") ++ (if floats then "instance : ElemPlain F32 := ⟨true⟩
+instance : ElemPlain F64 := ⟨true⟩
+" else "")
+
+/-- The `ElemPlain` instance of a record or enum (see `preludePlain`): plain when every field
+(of every variant) is and none is boxed (a recursive enum lives on the heap). -/
+def plainInstance (env : Env) (d : DataDef) : String :=
+  let rn := env.rname d.name
+  let qs := d.tparams.map quoteIdent
+  let applied := if qs.isEmpty then rn else s!"({rn} {" ".intercalate qs})"
+  let bs := String.join (qs.map fun q => s!" \{{q} : Type} [ElemPlain {q}]")
+  let fs := if d.isEnum then d.variants.flatMap (·.fields) else d.fields
+  let body := if fs.any (·.boxed) then "false"
+    else if fs.isEmpty then "true"
+    else " && ".intercalate (fs.map fun f => s!"ElemPlain.plain (α := {tyStr env f.ty})")
+  s!"instance{bs} : ElemPlain {applied} := ⟨{body}⟩\n"
 
 /-- The tactic the `.mono` proofs use: delta-expand every match auxiliary in the goal until
 none is left (Lean's `rfl` does not unfold them, so two copies of one `match` are not
@@ -3265,12 +3333,15 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   let records := groups.map fun g =>
     let ds := g.filterMap p.findData?
     let recursive := g.length > 1 || ds.any fun d => (dataDeps d.name).contains d.name
-    if recursive then emitEnumGroup env ds (!(g.any noDec.contains)) else
+    -- SPEC-v3 §3.2: what `isPlain` says of each type, when a generic function asks
+    let plain := if env.plainFns.isEmpty then "" else
+      String.join ((ds.filter (·.instOf.isNone)).map fun d => "\n" ++ plainInstance env d)
+    (if recursive then emitEnumGroup env ds (!(g.any noDec.contains)) else
     ds.foldl (fun acc d => acc ++
       if d.isEnum then emitEnum env d (!(noDec.contains d.name)) else
       emitRecord env d (!(noDec.contains d.name)) ++
         (if feat.records && codecTy env (.record d.name) then "
-" ++ emitCodec env d else "")) ""
+" ++ emitCodec env d else "")) "") ++ plain
   let consts := p.consts.map fun c =>
     s!"/-- Clever: `const {c.name}: {c.ty}` -/\ndef {env.gname c.name} : {tyStr env c.ty} :=\n  {valueTerm env c.value}\n"
   -- a recursive group: the measures first, then the members (in a `mutual` block when
@@ -3434,6 +3505,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     (if feat.bufs then "\n" ++ preludeBufs else "") ++
     (if feat.records then "\n" ++ preludeRecords else "") ++
     (if feat.floats then "\n" ++ preludeFloat else "") ++
+    (if env.plainFns.isEmpty then "" else "\n" ++ preludePlain feat.floats feat.adts) ++
     (if primPrelude.isEmpty then "" else "\n" ++ "\n".intercalate primPrelude ++ "\n")
   let header := s!"/-
   Lean model of a Clever program, generated by `clever lean` (Clever.Backend.LeanModel).

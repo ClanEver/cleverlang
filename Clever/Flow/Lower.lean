@@ -1565,6 +1565,8 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
   | .index t pos arr idx chk =>
     let a ← atSite pos (exprText 4 e) (elemAddr arr idx chk)
     loadTy t a
+  -- a literal condition (`isPlain<T>()` after Mono, SPEC-v3 §3.2): only the branch taken
+  | .ite _ (.boolLit _ b) th el => scalar (if b then th else el)
   | .ite t c th el =>
     let cv ← need (← scalar c)
     if t.isUnit then
@@ -2542,6 +2544,7 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
       let _ ← callE t callee args (some { base := tmp })
       let n ← sizeOf t
       if n > 0 then emit (.memcpy dst { base := tmp } n)
+  | .ite _ (.boolLit _ b) th el => aggInto (if b then th else el) dst isFresh
   | .ite _ c th el =>
     let cv ← need (← scalar c)
     let (_, tb) ← collect (aggInto th dst isFresh)

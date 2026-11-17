@@ -957,7 +957,105 @@ def c_heap(n, m, k):
     return h
 
 
+# ---- isPlain and the sorts' plain paths (SPEC-v3 §3.2, §17.4): tests/cases/plain_sort ------
+
+def p_pts(n, mm, pat, seed):
+    out, x = [], seed
+    for i in range(n):
+        x = _lcg(x)
+        if pat == 0:
+            k = (x >> 33) % mm
+        elif pat == 1:
+            k = i
+        elif pat == 2:
+            k = n - i
+        elif pat == 3:
+            k = 42
+        else:
+            k = i % mm
+        out.append((k, i & 0xFFFFFFFF))
+    return out
+
+
+def p_digest(b):
+    h = len(b)
+    for k, i in b:
+        h = (((h * 1000003 + k) & M64) * 1000003 + i) & M64
+    return h
+
+
+def p_move_plain(n):
+    # a copy: a gets s's records, s keeps them
+    h = 0
+    for i in range(n):
+        ak, ai, sk, si = 100 + i, 2, 100 + i, 2
+        h = (h * 31 + ak * 3 + ai + sk * 7 + si * 11) & M64
+    return h
+
+
+def p_move_heap(n):
+    # a swap: a gets s's records, s gets a's
+    h = 0
+    for i in range(n):
+        ak, al, sk, sl = 100 + i, len("longer%d" % i), i, len("a%d" % i)
+        h = (h * 31 + ak * 3 + al + sk * 7 + sl * 11) & M64
+    return h
+
+
+def p_words(n, mm, seed):
+    a, x = [], seed
+    for _ in range(n):
+        x = _lcg(x)
+        a.append((x >> 33) % mm)
+    h = n
+    for v in sorted(a):
+        h = (h * 1000003 + v) & M64
+    return h
+
+
+def p_wide(n, mm, seed):
+    b, x = [], seed
+    for i in range(n):
+        x = _lcg(x)
+        b.append(((x >> 33) % mm, i, x, i % 251))
+    b.sort(key=lambda r: r[0])
+    h = n
+    for a, bb, c, d in b:
+        h = (((((h * 1000003 + a) & M64) * 1000003 + bb) & M64) * 31 + c + d) & M64
+    return h
+
+
+def p_bad(n, which, seed):
+    return c_bag([(k << 32) | i for k, i in p_pts(n, 50, 0, seed)])
+
+
+def register_plain(m):
+    lens = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 20, 21, 31, 32, 33, 34, 47, 63, 64, 65, 66, 100,
+            129, 257, 700]
+    shapes = [[n, 5 + n // 3, 0, 3 + n] for n in lens] + \
+             [[n, 7, p, 11 + n] for n in (8, 16, 32, 33, 64, 300, 2500) for p in (1, 2, 3, 4)] + \
+             [[3000, 1000000, 0, 5], [3000, 3, 0, 6], [5000, 40, 0, 7]]
+    m.CASE["plain_sort"] = [
+        ("kinds", lambda: 1023, [[]]),
+        ("direct", lambda: 11, [[]]),
+        ("movePlain", p_move_plain, [[0], [1], [5], [40]]),
+        ("moveHeap", p_move_heap, [[0], [1], [5], [40]]),
+        ("ptStable", lambda n, mm, p, s: p_digest(sorted(p_pts(n, mm, p, s), key=lambda r: r[0])), shapes),
+        ("ptUnstable", lambda n, mm, p, s: p_digest(sorted(p_pts(n, mm, p, s))), shapes),
+        ("ptKey", lambda n, mm, p, s, sh: p_digest(sorted(p_pts(n, mm, p, s), key=lambda r: (r[0] << sh) & M64)),
+         [[n, mm, p, s, sh] for (n, mm, p, s) in ([0, 1, 0, 1], [1, 1, 0, 1], [64, 1000, 0, 2], [65, 1000, 0, 2],
+                                                   [66, 3, 0, 3], [300, 7, 2, 4], [1000, 1000000, 0, 5],
+                                                   [2000, 4, 0, 7], [1500, 33, 4, 8], [700, 1, 3, 10])
+          for sh in (0, 8, 40, 56)]),
+        ("wordsBoth", p_words, [[n, mm, 17 + n] for n in lens + [1000, 4000] for mm in (3, 1000000007)]),
+        ("wideStable", p_wide, [[n, 9, 23 + n] for n in (0, 1, 4, 8, 15, 16, 17, 32, 33, 64, 65, 200, 1500)]),
+        ("ptBad", p_bad, [[n, w, s] for (n, s) in [(0, 1), (2, 2), (5, 9), (9, 8), (17, 7), (21, 3), (32, 6),
+                                                    (33, 5), (300, 4), (3000, 5)] for w in range(6)]),
+    ]
+
+
 def register_collections(m):
+    register_plain(m)
     pats = [(0, 1, 0, 1), (1, 1, 0, 1), (24, 1000, 0, 3), (25, 1000, 0, 3), (200, 10, 0, 4),
             (500, 1000000, 0, 5), (300, 3, 0, 6), (300, 7, 1, 7), (300, 7, 2, 8), (300, 7, 3, 9),
             (300, 7, 4, 10), (300, 50, 5, 11), (2000, 1000000, 0, 12), (2000, 4, 0, 13),

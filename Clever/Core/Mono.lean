@@ -304,6 +304,8 @@ def funcTys (f : Func) : List Ty :=
     | .block _ ss _ => ss.foldl (fun acc s => match s with
         | .let _ _ t _ _ => t :: acc
         | _ => acc) acc
+    -- the type `isPlain<T>()` asks about (its instance must exist to be looked at)
+    | .sliceOp _ _ (.plainTy u) .. => u :: acc
     | _ => acc
   f.params.map (·.ty) ++ [f.ret] ++ (f.codeExprs ++ f.decreases).foldl (foldExpr fromE) []
 
@@ -381,14 +383,35 @@ partial def runData (p : Program) : Except String Program := do
 A generic body may ask whether its type parameter holds no heap value and choose how it moves
 elements (one copy of the bytes, or a swap that changes no reference count). The question is
 answered here, per instance, once every type is concrete: `SliceOp.plainTy t` becomes the
-literal `!holdsHeap t`, a `!` of a literal becomes the literal, and an `if` on a literal
-becomes the branch taken (when it has the `if`'s type), so every target compiles the one
-branch and no check, drop or share of the other. The Lean model keeps the question in the
-generic definition (`ElemPlain.plain T`) and each instance's `.mono` theorem proves the
-answer given here equal to the model's (§3.8). -/
+literal `plainTy t` (and a `!` of a literal the literal). The `if` stays, so an instance has
+the shape of its generic; Lower compiles only the branch a literal condition takes. The Lean
+model keeps the question in the generic definition (`ElemPlain.plain T`, instances by the
+type's structure) and each instance's `.mono` theorem proves the answer given here equal to
+the model's (§3.8). -/
 
-/-- The answer of `isPlain<t>()` for a concrete type of `env`. -/
-def plainTy (env : RecordEnv) (t : Ty) : Bool := !env.holdsHeap t
+/-- The answer of `isPlain<t>()` for a concrete type of `env`, by the type's structure:
+scalars are plain, a `Buf` (so `Bytes`, `String`), `Map`, `Set` and a slice are not, an
+array and a tuple are when their elements are, a record when every field is, an enum
+(`Option` and `Result` among them) when no field is boxed and every field of every variant
+is plain. Never plain when `holdsHeap` says the type holds a heap value. -/
+partial def plainTy (env : RecordEnv) (t : Ty) : Bool :=
+  !env.holdsHeap t && go t
+where
+  go : Ty → Bool
+    | .bool | .uint _ | .sint _ | .float .. | .unit | .rawPtr | .vec .. => true
+    | .buf _ | .str | .slice _ | .tvar _ => false
+    | .array e _ => go e
+    | .tuple ts => ts.all go
+    | .record n => match env.find? n with
+      | some d => !d.isEnum && d.fields.all fun f => !f.boxed && go f.ty
+      | none => false
+    | t@(.adt ..) =>
+      if t.isHeap then false else
+      match env.enumDef? t with
+      | some d =>
+        let fs := d.variants.flatMap (·.fields)
+        !fs.any (·.boxed) && fs.all fun f => go f.ty
+      | none => false
 
 /-- Replace every `isPlain<T>()` of the monomorphic code by its literal (see above). -/
 def resolvePlain (p : Program) : Program :=
@@ -402,9 +425,6 @@ def resolvePlain (p : Program) : Program :=
   let fx : Expr → Expr
     | .sliceOp _ _ (.plainTy t) .. => .boolLit .bool (plainTy env t)
     | .unary t .not (.boolLit _ b) => .boolLit t !b
-    | .ite t (.boolLit _ c) a b =>
-      let r := if c then a else b
-      if r.ty == t then r else .ite t (.boolLit .bool c) a b
     | e => e
   let fixF (f : Func) : Func :=
     if (f.codeExprs ++ f.decreases).any uses then mapFunc id id f fx else f
