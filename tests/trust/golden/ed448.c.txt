@@ -2,9 +2,9 @@ build      program                  sha256:eaa43b325f00e6d815dba18765f2c46a7647d
 target     route                    c (native; C printed for the host's C compiler)
            limits                   heap 64 MiB (SPEC-v3 §2.5)
 proven     removed checks           137 (overflow 37, bounds 60, div 28, shift 12)
-checked    trap sites               235 (overflow 199, precondition 4, div 4, bounds 27, out of memory 1)
-           scheduled order          745 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                186 of 186 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 186 of 186; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+checked    trap sites               237 (overflow 199, precondition 4, div 4, bounds 27, out of memory 3)
+           scheduled order          747 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           optimizer                187 of 187 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 187 of 187; the inliners emit a certificate), fold, prune, promote, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
            heap runtime             refines the model (Flow helpers and allocator; differential and sanitizer builds)
 assumed    host obligations         2 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
