@@ -721,7 +721,7 @@ fun xorBlock(out: &mut Bytes, inp: &Bytes, ks: Vec<U8, 16>, off: U64) {
 ```
 
 `Vec<T, N>`: `T ∈ {U8, U16, U32, U64}`, `N` a power of two, `N * bits(T) ∈ {128, 256, 512}`;
-and `Vec<U8, 48>` (below, `deinterleave3`).
+and `Vec<U8, 48>` (below, `deinterleave3` and `interleave3`).
 Lane 0 is the lowest-addressed lane in memory.
 
 | Form | Type | Meaning (lanewise unless stated) |
@@ -753,6 +753,8 @@ Lane 0 is the lowest-addressed lane in memory.
 | `lookup16(table, idx)`, `lookup32(table, idx)`, `lookup64(table, idx)` | `Vec<U8, N>`; `table: Vec<U8, M>` (`M` = 16, 32, 64), `idx: Vec<U8, N>` | result lane `j` = `table` lane `idx[j]` when `idx[j] < M`, else 0; the indices are run-time values |
 | `deinterleave3(w)` | `(Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>)`; `w: Vec<U8, 48>` | results `a`, `b`, `c` with `a[i] = w[3i]`, `b[i] = w[3i+1]`, `c[i] = w[3i+2]` |
 | `interleave4(a, b, c, d)` | `Vec<U8, 64>`; four `Vec<U8, 16>` | result lane `4i + k` = lane `i` of the `k`-th operand |
+| `deinterleave4(w)` | `(Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>)`; `w: Vec<U8, 64>` | results `a`, `b`, `c`, `d` with `a[i] = w[4i]`, `b[i] = w[4i+1]`, `c[i] = w[4i+2]`, `d[i] = w[4i+3]`: the inverse of `interleave4` |
+| `interleave3(a, b, c)` | `Vec<U8, 48>`; three `Vec<U8, 16>` | result lane `3i + k` = lane `i` of the `k`-th operand: the inverse of `deinterleave3` |
 | `compressLanes(v, keep)` | `(Vec<U8, 16>, U64)`; `v: Vec<U8, 16>`, `keep: U64` | the lanes `i` of `v` with bit `i` of `keep` set, in order, in lanes `0..c-1`, and 0 in lanes `c..15`; and `c`, the number of set bits among bits `0..15` of `keep` (bits `16..63` are ignored) |
 | `Vec<U,M>.from(a)` | `Vec<U,M>`, same total bits | reinterpret the little-endian byte image |
 | `select(c, a, b)` | same | scalar `Bool` condition (§5) |
@@ -784,10 +786,20 @@ tested by compiling the vector cases with `clang -arch x86_64` and running them 
 Rosetta 2; the AVX-512 VBMI form (`VPERMB`) is not written, because it cannot be run here.
 The table size is part of the name because it is the cost: a 16-entry table written as a
 64-entry one with zeros costs four table registers per lookup. The targets without vectors
-get a tree of selects per index and a range test. `N` is 16, 32 or 64. Tests:
+get a tree of selects per index and a range test; **since 2026-11-17** a constant table
+there is read from memory instead (`Flow/Scalarize.lean`): when the table is a temp written
+by a `Vec<U8, M>(..)` of literals (a temp is written by one instruction and read only where
+that write dominates, so it holds those bytes at every lookup), it becomes a data segment of
+256 bytes, the table and then zeros, and each lane one load at its index: the index is a
+byte, so every index is inside the segment and one beyond the table reads 0. The 63 selects
+per byte of `lookup64` made `base64Encode` 97.8 ms per MiB on the JS target; it is 1.05 ms
+(SPEC-v3 §17.13). A table computed at run time, a variable written twice or the value of an
+`if` keeps the selects. `N` is 16, 32 or 64. Tests:
 `tests/cases/vec_lookup` (every backend, against a Python model in
-`tests/models/expects/vector.py`), `err_vec_lookup_table`, `err_vec_lookup16_table`,
-`err_vec_lookup_index`, `err_vec_lookup_name`.
+`tests/models/expects/vector.py`; `constTables`: constant tables of 16, 32 and 64 bytes
+with each of the 256 byte values as an index; `pickTable`: tables chosen at run time),
+`err_vec_lookup_table`, `err_vec_lookup16_table`, `err_vec_lookup_index`,
+`err_vec_lookup_name`.
 
 The reductions (amendment, 2026-11-14) turn a vector into a scalar, which is how a vector
 result reaches control flow: `if (anyNonZero(errors))`, `if (maxLane(v) >= 128)`,
@@ -917,6 +929,17 @@ check of 48 bytes). In C both are `__builtin_shufflevector` with a strided mask;
 `deinterleave3` of a loaded vector one `LD3` and a stored `interleave4` one `ST4` on NEON,
 and shuffles elsewhere. Tests: `tests/cases/vec_interleave` (every backend),
 `err_vec_deinterleave_type`, `err_vec_interleave_type`, `err_vec_shape48`.
+
+`deinterleave4` and `interleave3` (amendment, 2026-11-17) are their inverses, for the
+4-to-3 regrouping of Base64 decoding (SPEC-v3 §17.13): four byte streams out of a
+`Vec<U8, 64>`, and three `Vec<U8, 16>` into a `Vec<U8, 48>`. Pure, never trapping, and
+done the same way everywhere: `VecPrim.eval` is the reference; in C strided
+`__builtin_shufflevector`s, of which LLVM makes one `LD4` for a loaded `deinterleave4` and
+one `ST3` for a stored `interleave3` on NEON (checked in the assembly of `base64Decode`)
+and shuffles elsewhere; lane moves on the targets without vectors; tuples of lanes in the
+Lean model. Tests: `tests/cases/vec_interleave` (`split4`, `join3`, `regroup43`, and
+`roundTrips`: each pair undoes the other; every backend), `err_vec_deinterleave4_type`,
+`err_vec_interleave3_type`.
 
 ### 7.2 Typing
 

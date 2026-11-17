@@ -100,6 +100,36 @@ changes only the table's values, not the code); no separate A/B of the fix was r
 prefix-loop A/B quoted above (ASCII 1 MiB 38 -> 14 us) is that A/B's own pair; the 15.4 us
 in the first table is the full run's median.
 
+## 2026-11-17 (night): Base64 decoding in vectors (branch `perf/base64-decode`)
+
+`base64Decode` takes 64 characters to 48 bytes at a time: `deinterleave4`, two `lookup64`
+per character, `interleave3` (one `LD4`, eight `TBL`, one `ST3` per block on NEON), a flag
+or-ed across the blocks for a character outside the alphabet, the scalar loops for the last
+group and the rest (SPEC-v3 §17.13). Same runner, 7 rounds, best of 7 per process, load
+3.3, before = main at 17a76692. Raw data: `docs/perf/data/text-base64-decode-before.json`,
+`text-base64-decode-after.json`.
+
+| Row | Clever before | Clever after | Competitor: time, ratio before -> **after** (rounds won) |
+|---|---:|---:|---|
+| Base64 decode 1 MiB | 310.2 us | 81.2 us | base64 240 us: 1.29 -> **0.33** (7/7, win); base64-simd 117 us: 2.68 -> **0.69** (7/7, win) |
+| Base64 encode 1 MiB (not changed) | 61.6 us | 61.4 us | base64 242 us: 0.26 -> 0.25; base64-simd 82–89 us: 0.75 -> 0.72 (6/7) |
+
+The JS target (`bench/text/js/run.py`: `clever js`, Node, the exports of
+`bench/text/js/b64.clv` on 1 MiB, 7 rounds, before and after alternating, best of 5 per
+process):
+
+| Row | before | after | after / before |
+|---|---:|---:|---:|
+| Base64 decode 1 MiB, JS | 1.83 ms | 1.93 ms | **1.06** |
+| Base64 encode 1 MiB, JS | 97.8 ms | 1.05 ms | **0.011** |
+
+The encoder's number is the vector encoder of the evening: on the targets without vectors
+`lookup64` was a tree of 63 selects per byte. A lookup in a constant table is now one load
+from a 256-byte data segment (`Flow/Scalarize.lean`, SPEC-v1 §7.1). Without that the vector
+decoder measured 185 ms per MiB on JS (94 times the scalar one); with it decoding is 6%
+slower there than the scalar loop was (two table loads per character against one), and
+`std` cannot choose per target.
+
 ## Open gaps
 
 - **SIMD** (updated 2026-11-17, evening). The reason given here before ("`std` cannot: the
@@ -108,14 +138,16 @@ in the first table is the full run's median.
   search for a rare needle 3.7 -> 1.2 of memmem, a common one 0.77 -> 0.45; Base64 encode
   2.43 -> 0.74 of base64-simd (pairs on one host, 5–7 rounds, load 8–12; SPEC-v3 §17.2.1,
   §17.13). Still scalar: UTF-8 validation (1.07–2.8 of simdutf8; the vector code of
-  `bench/utf8` would slow `String(b)` on JS, so it needs a choice per target), Base64
-  decode (2.6–2.7 of base64-simd; needs `deinterleave4` / `interleave3`) and integer
-  parsing (1.2–1.4 of atoi_simd).
+  `bench/utf8` would slow `String(b)` on JS, so it needs a choice per target) and integer
+  parsing (1.2–1.4 of atoi_simd). Base64 decode uses vectors since 2026-11-17 (night):
+  0.69 of base64-simd (the section above).
 - **Float text** 1.25x ryu and 1.63x zmij on random bits (cents: 0.78 of ryu, 2.07x zmij):
   Clever's checked arithmetic (about 15 overflow / bounds tests in Schubfach, each never
   taken) and the buffer's copy-on-write checks per store; zmij also writes its digits with
   fewer multiplies.
 - **F64 parse** 1.08–1.15x fast-float2 (load 8.6): the per-digit loop for fewer than 8 digits and the
   result wrapped twice (`Result<U64>`, then `Result<F64>`).
-- **Base64 decode** 1.29 of the `base64` crate at load 8.6 (1.04 in one run at load 31): reading the 8
-  characters with one load instead of 8 byte reads was tried and was 5% slower.
+- **Base64 decode** on the JS target is 1.06 of what the scalar loop was (1.93 against 1.83
+  ms per MiB): the vector block there is two table loads per character. Natively the gap is
+  closed (0.33 of the `base64` crate, 0.69 of base64-simd). For the scalar loop, reading the
+  8 characters with one load instead of 8 byte reads was tried earlier and was 5% slower.

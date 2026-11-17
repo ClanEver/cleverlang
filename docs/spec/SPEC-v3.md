@@ -7969,7 +7969,8 @@ Encoding reads six bytes with one 8-byte load and writes eight characters with o
 store through a table of the 4096 character pairs; decoding reads eight characters through
 a table of their 6-bit values, where a byte outside the alphabet is all ones, so bits 24-31
 stay set after its shift by 0, 6, 12 or 18 (one test for the whole input), and writes six
-bytes with one store. **Fixed 2026-11-17** (review finding): the marker was 0x1000000, which
+bytes with one store. Both run in vectors first, 48 bytes and 64 characters at a time (the
+paragraphs dated 2026-11-17 below); these scalar loops finish the rest. **Fixed 2026-11-17** (review finding): the marker was 0x1000000, which
 the shifts by 12 and 18 pushed out of 32 bits, so a bad byte at offset 0 or 1 of any group
 but the last decoded as 0 (`!AAAAAAA` gave six zero bytes): decoding was not strict.
 
@@ -7995,6 +7996,36 @@ marker fails 55,396).
 scalar loops finishing the rest: 189 -> 57 us (5 rounds, load 11), **0.25** of the `base64`
 crate and **0.74** of `base64-simd` (5/5, a win; was 2.43). Decoding is unchanged (1.29 and
 2.7): it needs the inverse primitives (`deinterleave4`, `interleave3`).
+**Since 2026-11-17 (night, branch `perf/base64-decode`)** decoding takes 64 characters to 48
+bytes at a time in vectors (`b64Decode64`) while the 16 groups are before the last one, so
+`=` never belongs to a block and the last group and what the blocks leave go through the
+scalar loops, unchanged. A block is `deinterleave4` (the first to fourth characters of the
+16 groups; SPEC-v1 §7.1), each character's 6-bit value by two `lookup64` (the characters
+below 64 in one table, 64 to 127 in the other with the index `c ^ 64`; a lookup beyond a
+table gives 0, an entry outside the alphabet is 128), the three bytes `(a << 2) | (b >> 4)`,
+`(b << 4) | (c >> 2)`, `(c << 6) | d`, and `interleave3`. The values and the characters
+themselves (a byte of 128 or more is beyond both tables) are or-ed into one vector across
+the blocks, and its bit 7 is tested once after them: a character outside the alphabet in any
+block gives null, as before; nothing is assumed and no check was removed (the block loop is
+`chunksExact` over both buffers). On NEON the loop is one `LD4`, eight `TBL`, one `ST3`.
+Same runner, 7 rounds, load 3.3, the pair on one host: decode 310.2 -> **81.2 us**, 1.29 ->
+**0.33** of the `base64` crate and 2.68 -> **0.69** of `base64-simd` (7/7, a win); encode
+(not changed) 61.4 us, 0.72 of `base64-simd`. Raw data:
+`docs/perf/data/text-base64-decode-before.json`, `-after.json`.
+**The JS target** (`bench/text/js/run.py`: `clever js`, Node, 1 MiB, 7 rounds, the pair
+alternating): decode 1.83 -> 1.93 ms (**1.06**: the block does two table loads per
+character where the scalar loop does one, and `std` has no choice per target), encode 97.8
+-> **1.05 ms** (0.011): the vector encoder's `lookup64` was 63 selects per byte there, and a
+lookup in a constant table is now one load (SPEC-v1 §7.1), without which the vector decoder
+measured 185 ms.
+**Tests** added to `tests/cases/std_base64` (602 calls, against Python's `base64`; every
+target): texts of 64, 128 and 200 characters and the lengths around one and two blocks with
+0, 1 and 2 `=`; each of the 256 byte values inside a block (the byte `c` at offset `c mod
+64`); `=` at each of the 64 offsets of a full block; an invalid character at each offset of
+the second block; bad characters, padding and unused bits in the groups after the blocks;
+the three laws on the long inputs. The decoder was also run on 34,304 texts with one byte
+changed with NEON, with `-DCLEVER_NO_HW` and as x86-64 with SSSE3 under Rosetta 2: the same
+counts of refused and decoded texts on all three.
 
 **Change log.**
 - 2026-11-17: §17.2.1 and §17.13 added (stream `std-text`).
@@ -8004,6 +8035,9 @@ crate and **0.74** of `base64-simd` (5/5, a win; was 2.43). Decoding is unchange
 - 2026-11-17: review fixes (stream `std-text`): strict Base64 decoding (the invalid-byte
   marker), long-decimal parsing (`ftFromDecimal`'s quotient), and the data kernel refuses a
   slice operation whose argument writes its place (§9, the loop-invariant notes).
+- 2026-11-17 (night, branch `perf/base64-decode`): `base64Decode` uses vectors (§17.13);
+  `deinterleave4` and `interleave3`, and a constant lookup table as one load on the targets
+  without vectors (SPEC-v1 §7.1).
 
 
 ---
