@@ -198,3 +198,60 @@ export fun ptBad(n: U64, which: U64, seed: U64): U64 {
   }
   ((b.len *% 1000003u64 +% s) *% 1000003u64 +% xo) *% 1000003u64 +% q
 }
+
+// ---- the radix sort on keys spread over all 64 bits (§17.4: digits from the top, groups of
+// equal top bits finished by their whole key) ----
+
+data Tagged(val k: U64, val i: U32, val s: String)
+
+// pattern 0: random words (small groups); 1: numbers below 2^20 and every 97th key huge (one
+// crowded group); 2: 16 clusters of 24 random low bits (groups of n / 16); 3: two keys only
+// (groups already in order)
+fun wideKey(pat: U64, i: U64, x: U64): U64 = when (pat) {
+  0u64 -> x
+  1u64 -> if (i % 97u64 == 96u64) { x | (1u64 << 63) } else { x >> 44 }
+  2u64 -> ((x >> 60) << 56) | ((x >> 20) & 0xFFFFFFu64)
+  else -> if ((x >> 40) % 3u64 == 0u64) { 5u64 } else { 1u64 << 62 }
+}
+
+// plain records by a wide key (stable: the index is in the digest)
+export fun ptKeyWide(n: U64, pat: U64, seed: U64): U64 {
+  var b = Buf<Pt>()
+  var x = seed
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    b.push(Pt(wideKey(pat, i, x), i.truncU32()))
+  }
+  b.sortByKey { p -> p.k }
+  ptDigest(b)
+}
+
+// records holding a String (not plain: every move a swap) by a wide key
+export fun taggedKey(n: U64, pat: U64, seed: U64): U64 {
+  var b = Buf<Tagged>()
+  var x = seed
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    b.push(Tagged(wideKey(pat, i, x), i.truncU32(), "t$i"))
+  }
+  b.sortByKey { p -> p.k }
+  var h = b.len
+  for (i in 0u64 until b.len) {
+    h = ((h *% 1000003u64 +% b[i].k) *% 1000003u64 +% b[i].i.toU64()) *% 31u64 +% b[i].s.len
+  }
+  h
+}
+
+// U64 by its upper 48 bits, the index in the lower 16 (so equal keys show their order)
+export fun wordsKey(n: U64, pat: U64, seed: U64): U64 {
+  var b = Buf<U64>()
+  var x = seed
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    b.push((wideKey(pat, i, x) << 16) | (i & 65535u64))
+  }
+  b.sortByKey { v -> v >> 16 }
+  var h = n
+  for (i in 0u64 until n) { h = h *% 1000003u64 +% b[i] }
+  h
+}

@@ -1166,6 +1166,39 @@ def p_bad(n, which, seed):
     return c_bag([(k << 32) | i for k, i in p_pts(n, 50, 0, seed)])
 
 
+def p_wide_key(pat, i, x):
+    if pat == 0:
+        return x
+    if pat == 1:
+        return (x | (1 << 63)) if i % 97 == 96 else (x >> 44)
+    if pat == 2:
+        return ((x >> 60) << 56) | ((x >> 20) & 0xFFFFFF)
+    return 5 if (x >> 40) % 3 == 0 else (1 << 62)
+
+
+def p_wide_pts(n, pat, seed):
+    out, x = [], seed
+    for i in range(n):
+        x = _lcg(x)
+        out.append((p_wide_key(pat, i, x), i & 0xFFFFFFFF))
+    return out
+
+
+def p_tagged_key(n, pat, seed):
+    h = n
+    for k, i in sorted(p_wide_pts(n, pat, seed), key=lambda r: r[0]):
+        h = (((((h * 1000003 + k) & M64) * 1000003 + i) & M64) * 31 + len("t%d" % i)) & M64
+    return h
+
+
+def p_words_key(n, pat, seed):
+    b = [((k << 16) & M64) | (i & 65535) for k, i in p_wide_pts(n, pat, seed)]
+    h = n
+    for v in sorted(b, key=lambda v: v >> 16):
+        h = (h * 1000003 + v) & M64
+    return h
+
+
 def register_plain(m):
     lens = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 20, 21, 31, 32, 33, 34, 47, 63, 64, 65, 66, 100,
             129, 257, 700]
@@ -1184,6 +1217,10 @@ def register_plain(m):
                                                    [66, 3, 0, 3], [300, 7, 2, 4], [1000, 1000000, 0, 5],
                                                    [2000, 4, 0, 7], [1500, 33, 4, 8], [700, 1, 3, 10])
           for sh in (0, 8, 40, 56)]),
+        ("ptKeyWide", lambda n, p, s: p_digest(sorted(p_wide_pts(n, p, s), key=lambda r: r[0])),
+         [[n, p, 31 + n + p] for n in (65, 200, 1000, 5000, 20000) for p in range(4)]),
+        ("taggedKey", p_tagged_key, [[n, p, 41 + n + p] for n in (0, 1, 64, 65, 300, 2500, 17000) for p in range(4)]),
+        ("wordsKey", p_words_key, [[n, p, 51 + n + p] for n in (65, 700, 3000, 18000) for p in range(4)]),
         ("wordsBoth", p_words, [[n, mm, 17 + n] for n in lens + [1000, 4000] for mm in (3, 1000000007)]),
         ("wideStable", p_wide, [[n, 9, 23 + n] for n in (0, 1, 4, 8, 15, 16, 17, 32, 33, 64, 65, 200, 1500)]),
         ("ptBad", p_bad, [[n, w, s] for (n, s) in [(0, 1), (2, 2), (5, 9), (9, 8), (17, 7), (21, 3), (32, 6),

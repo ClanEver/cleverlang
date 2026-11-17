@@ -369,12 +369,19 @@ fun <T> Buf<T>.sortBy(&mut this, less: (&T, &T) -> Bool) {
 // Sort in ascending order of `key(x)` (an unsigned 64-bit key), equal keys keeping their
 // order: exactly what `sortBy { a, b -> key(a) < key(b) }` gives (a stable sort's result is
 // unique given the keys), in O(n) instead of O(n log n). Up to 64 elements: `sortBy`. Above,
-// an LSD radix sort: one pass counts the 8 bytes of every key (2048 counters), then one
-// scatter pass per byte from the lowest (a pass is skipped when every key has the same byte
-// there), each element moved by one swap between the buffer and a scratch of n second
-// references (as `sortBy`'s; a plain element by one copy), so the memory needed is the
-// buffer plus n elements. `key` is
-// called 1 + (passes) times per element. (Rust's std has no radix sort; `sort_by_key` is a
+// a diverting LSD radix sort. One pass finds the bits in which the keys differ at all. The
+// digits (8 bits each) are taken from the highest such bit down, and only as many as make
+// the groups of equal digits small (256^p >= 4n: 2 digits up to 16,383 elements, 3 up to
+// 4,194,303): one pass counts those digits, then one stable scatter pass per digit from the
+// lowest of them (a pass is skipped when every key has the same digit there), each element
+// moved by one swap between the buffer and a scratch of n second references (as `sortBy`'s;
+// a plain element by one copy, into a scratch that starts as n copies of one element). The buffer is then
+// sorted by the key's top bits, and each group of equal top bits is finished by its whole
+// key: two elements by one comparison, up to 20 by insertion, up to 512 by the stable
+// quicksort, and a larger group (keys that crowd into few groups: small numbers and one huge
+// one) by radix passes over its own differing bits. Keys whose differing bits fit the digits
+// get no finish. So the memory needed is the buffer plus n elements, and `key` is called
+// about 3 + (passes) times per element. (Rust's std has no radix sort; `sort_by_key` is a
 // comparison sort.)
 fun <T> Buf<T>.sortByKey(&mut this, key: (&T) -> U64) {
   val n = this.len
@@ -383,76 +390,167 @@ fun <T> Buf<T>.sortByKey(&mut this, key: (&T) -> U64) {
     this.sortBy { a, b -> key(a) < key(b) }
     return
   }
-  var cnt = Buf<U64>.zeros(2048u64)
-  radixCount(this, cnt, key)
-  var tmp = this.copyRange(0u64, n) ?: Buf<T>()
-  var inTmp = false
+  val diff = keyDiff(this, 0u64, n, key)
+  // every key is the same
+  if (diff == 0u64) { return }
+  // the keys differ in bits [low, top) only: `full` digits cover them, `want` make the groups
+  // small
+  val top = 64u64 - clz(diff)
+  val low = ctz(diff)
+  val full = (top - low + 7u64) / 8u64
+  val want = radixWant(n)
+  // the scratch: second references of the elements; plain elements need none (every slot is
+  // written before it is read), so theirs is n copies of the first one, with no pass over
+  // the buffer
+  var tmp = if (isPlain<T>()) { Buf<T>.withCapacity(n) } else { this.copyRange(0u64, n) ?: Buf<T>() }
+  if (isPlain<T>()) { tmp.resize(n, this[0u64]) }
+  if (want < full) {
+    val base = top - 8u64 * want
+    radixPasses(this, tmp, 0u64, n, base, want, key)
+    radixFinish(this, tmp, n, base, key)
+  } else {
+    radixPasses(this, tmp, 0u64, n, low, full, key)
+  }
+}
+
+// the bits in which the keys of a[lo, hi) differ
+private fun <T> keyDiff(a: &Buf<T>, lo: U64, hi: U64, key: (&T) -> U64): U64
+  requires lo <= hi && hi <= a.len
+{
+  var ko = 0u64
+  var ka = 18446744073709551615u64
+  for (i in lo until hi) {
+    val k = key(a[i])
+    ko = ko | k
+    ka = ka & k
+  }
+  ko ^ ka
+}
+
+// the least number of 8-bit digits (1 .. 8) with 256^digits >= 4n: n keys spread evenly over
+// that many digits leave at most a quarter of an element per group
+private fun radixWant(n: U64): U64 {
+  var w = 1u64
+  while (w < 8u64 && (n >> (8u64 * w - 2u64)) != 0u64) decreases (8u64 - w) { w = w + 1u64 }
+  w
+}
+
+// Stable sort of a[lo, hi) by the p digits of 8 bits of the key from bit `base` up (an LSD
+// radix sort: digit j is bits [base + 8 j, base + 8 j + 8)), with the scratch s[lo, hi).
+private fun <T> radixPasses(
+  a: &mut Buf<T>,
+  s: &mut Buf<T>,
+  lo: U64,
+  hi: U64,
+  base: U64,
+  p: U64,
+  key: (&T) -> U64
+)
+  requires lo < hi && hi <= a.len && hi <= s.len && 1u64 <= p && p <= 8u64 &&
+  base + 8u64 * p <= 71u64
+{
+  val m = hi - lo
+  var cnt = Buf<U64>.zeros(256u64 * p)
+  radixCount(a, lo, hi, cnt, base, p, key)
   var off = Buf<U64>.zeros(256u64)
-  val k0 = key(this[0u64])
-  for (d in 0u64 until 8u64) {
-    val sh = 8u64 * d
-    // every key has the same byte here: nothing moves
-    if (cnt[d * 256u64 + ((k0 >> sh) & 255u64)] != n) {
-      var acc = 0u64
+  val k0 = key(a[lo]) >> base
+  var inS = false
+  for (j in 0u64 until p) {
+    // every key has the same digit here: nothing moves
+    if (cnt[256u64 * j + ((k0 >> (8u64 * j)) & 255u64)] != m) {
+      var acc = lo
       for (v in 0u64 until 256u64) {
         off[v] = acc
-        acc = acc + cnt[d * 256u64 + v]
+        acc = acc + cnt[256u64 * j + v]
       }
-      if (inTmp) {
-        radixScatter(tmp, this, off, sh, key)
+      if (inS) {
+        radixScatter(s, a, lo, hi, off, base + 8u64 * j, key)
       } else {
-        radixScatter(this, tmp, off, sh, key)
+        radixScatter(a, s, lo, hi, off, base + 8u64 * j, key)
       }
-      inTmp = !inTmp
+      inS = !inS
     }
   }
-  if (inTmp) {
+  if (inS) {
     if (isPlain<T>()) {
-      copyBack(this, tmp, n)
+      copyBack(a, s, lo, hi)
     } else {
-      for (i in 0u64 until n) { this.swapWith(i, tmp, i) }
+      for (i in lo until hi) { a.swapWith(i, s, i) }
     }
   }
 }
 
-// a[0, n) = s[0, n) for plain elements (a block copy)
-private fun <T> copyBack(a: &mut Buf<T>, s: &Buf<T>, n: U64) requires n <= a.len && n <= s.len {
-  if (n == 0u64) { return }
-  a.swap(0u64, 0u64)
-  for (i in 0u64 until n) { a[i] = s[i] }
+// a[lo, hi) = s[lo, hi) for plain elements (a block copy)
+private fun <T> copyBack(a: &mut Buf<T>, s: &Buf<T>, lo: U64, hi: U64)
+  requires lo < hi && hi <= a.len && hi <= s.len
+{
+  a.swap(lo, lo)
+  for (i in lo until hi) { a[i] = s[i] }
 }
 
-// the counts of each byte value of every key, byte d's in cnt[256 d, 256 d + 256) (`+%`: a
-// counter gets at most src.len increments, so it cannot wrap)
-private fun <T> radixCount(src: &Buf<T>, cnt: &mut Buf<U64>, key: (&T) -> U64)
-  requires 2048u64 <= cnt.len
+// the counts of each value of the p digits of every key of src[lo, hi), digit j's in
+// cnt[256 j, 256 j + 256) (`+%`: a counter gets at most hi - lo increments, so it cannot wrap)
+private fun <T> radixCount(
+  src: &Buf<T>,
+  lo: U64,
+  hi: U64,
+  cnt: &mut Buf<U64>,
+  base: U64,
+  p: U64,
+  key: (&T) -> U64
+)
+  requires lo < hi && hi <= src.len && 1u64 <= p && p <= 8u64 && 256u64 * p <= cnt.len &&
+  base < 64u64
 {
   cnt.swap(0u64, 0u64)
-  for (i in 0u64 until src.len) {
-    val k = key(src[i])
-    for (d in 0u64 until 8u64) {
-      val c = d * 256u64 + ((k >> (8u64 * d)) & 255u64)
-      cnt[c] = cnt[c] +% 1u64
+  if (p == 2u64) {
+    for (i in lo until hi) {
+      val k = key(src[i]) >> base
+      @unroll for (j in 0u64 until 2u64) {
+        val c = 256u64 * j + ((k >> (8u64 * j)) & 255u64)
+        cnt[c] = cnt[c] +% 1u64
+      }
+    }
+  } else if (p == 3u64) {
+    for (i in lo until hi) {
+      val k = key(src[i]) >> base
+      @unroll for (j in 0u64 until 3u64) {
+        val c = 256u64 * j + ((k >> (8u64 * j)) & 255u64)
+        cnt[c] = cnt[c] +% 1u64
+      }
+    }
+  } else {
+    for (i in lo until hi) {
+      val k = key(src[i]) >> base
+      for (j in 0u64 until p) {
+        val c = 256u64 * j + ((k >> (8u64 * j)) & 255u64)
+        cnt[c] = cnt[c] +% 1u64
+      }
     }
   }
 }
 
-// one radix pass: every element of src, in order, to dst[off[its byte]] (then the next slot)
+// one radix pass: every element of src[lo, hi), in order, to dst[off[its digit]] (then the
+// next slot); `off` holds each digit's first slot, in [lo, hi) when `key` gives one element
+// the same key every time (the destination index stays checked: a key that does not can at
+// worst trap or leave elements in the wrong places of dst)
 private fun <T> radixScatter(
   src: &mut Buf<T>,
   dst: &mut Buf<T>,
+  lo: U64,
+  hi: U64,
   off: &mut Buf<U64>,
   sh: U64,
   key: (&T) -> U64
 )
-  requires src.len <= dst.len && 256u64 <= off.len
+  requires lo < hi && hi <= src.len && hi <= dst.len && 256u64 <= off.len && sh < 64u64
 {
-  src.swap(0u64, 0u64)
-  dst.swap(0u64, 0u64)
+  src.swap(lo, lo)
+  dst.swap(lo, lo)
   off.swap(0u64, 0u64)
   if (isPlain<T>()) {
     // plain elements: one copy each, the source left as it is
-    for (i in 0u64 until src.len) {
+    for (i in lo until hi) {
       val b = (key(src[i]) >> sh) & 255u64
       val o = off[b]
       dst[o] = src[i]
@@ -460,11 +558,91 @@ private fun <T> radixScatter(
     }
     return
   }
-  for (i in 0u64 until src.len) {
+  for (i in lo until hi) {
     val b = (key(src[i]) >> sh) & 255u64
     val o = off[b]
     src.swapWith(i, dst, o)
     off[b] = o + 1u64
+  }
+}
+
+// a[0, n) is sorted by key >> base (stable): sort each group of equal key >> base by the
+// whole key, so that a[0, n) is sorted by key (stable). Only a group with an element below
+// the one before it needs work (the others are in order, equal keys as they came): the scan
+// compares each key with the one before, and where one is below, the group around the two is
+// sorted and the scan goes on after it.
+private fun <T> radixFinish(a: &mut Buf<T>, s: &mut Buf<T>, n: U64, base: U64, key: (&T) -> U64)
+  requires n <= a.len && n <= s.len && base < 64u64
+{
+  var i = 0u64
+  while (i < n) decreases (n - i) {
+    val x = nextDescent(a, i, n, key)
+    if (x >= n) { break }
+    val g = groupStart(a, i, x - 1u64, base, key)
+    val e = groupEnd(a, x, n, base, key)
+    if (g < e && e <= a.len && e <= s.len) { radixGroup(a, s, g, e, key) }
+    i = if (e > i) { e } else { n }
+  }
+}
+
+// the first index x in (from, n) with key(a[x]) < key(a[x - 1]), or n when there is none
+private fun <T> nextDescent(a: &Buf<T>, from: U64, n: U64, key: (&T) -> U64): U64
+  requires from < n && n <= a.len
+{
+  var pk = key(a[from])
+  var r = n
+  for (i in from + 1u64 until n) {
+    val k = key(a[i])
+    if (k < pk) {
+      r = i
+      break
+    }
+    pk = k
+  }
+  r
+}
+
+// the start of the group of a[j] within [lo, j]: the least g with every element of a[g, j]
+// having a[j]'s key >> base
+private fun <T> groupStart(a: &Buf<T>, lo: U64, j: U64, base: U64, key: (&T) -> U64): U64
+  requires lo <= j && j < a.len && base < 64u64
+{
+  val pk = key(a[j]) >> base
+  var g = j
+  while (g > lo && (key(a[g - 1u64]) >> base) == pk) decreases (g) { g = g - 1u64 }
+  g
+}
+
+// the end of the group of a[g] within [g, n): the first index e > g with another key >> base,
+// or n
+private fun <T> groupEnd(a: &Buf<T>, g: U64, n: U64, base: U64, key: (&T) -> U64): U64
+  requires g < n && n <= a.len && base < 64u64
+{
+  val pk = key(a[g]) >> base
+  var e = g + 1u64
+  while (e < n && (key(a[e]) >> base) == pk) decreases (n - e) { e = e + 1u64 }
+  e
+}
+
+// stable sort of a[g, e) by key (a group of equal top bits; scratch s[g, e))
+private fun <T> radixGroup(a: &mut Buf<T>, s: &mut Buf<T>, g: U64, e: U64, key: (&T) -> U64)
+  requires g < e && e <= a.len && e <= s.len
+{
+  val m = e - g
+  if (m == 2u64) {
+    if (key(a[g + 1u64]) < key(a[g])) { a.swap(g, g + 1u64) }
+  } else if (m <= 20u64) {
+    insertionRange(a, g, e, { x, y -> key(x) < key(y) })
+  } else if (m <= 512u64) {
+    stableQuicksort(a, s, g, e, { x, y -> key(x) < key(y) })
+  } else {
+    // many keys in one group: radix passes over the bits in which its keys differ
+    val d = keyDiff(a, g, e, key)
+    if (d != 0u64) {
+      val top = 64u64 - clz(d)
+      val low = ctz(d)
+      radixPasses(a, s, g, e, low, (top - low + 7u64) / 8u64, key)
+    }
   }
 }
 
