@@ -7625,8 +7625,17 @@ Where Clever is still behind, and why:
 - **binSearch (1.1-1.3x)**: the same branch-free loop as Rust; not explained yet (at 10^6 the
   passes range from 0.71 to 1.48: cache-bound and very load-sensitive).
 
+**Heap and deque growth (2026-11-18, `perf/heap-deque-s`).** For plain elements, a heap sift
+carries one value and moves one parent or child per level. Pop still picks the left child on
+a tie and stops when the smaller child is at least the carried value. The pop helper takes
+the buffer by mutable borrow and checks its length precondition. Deque growth appends the
+live suffix and wrapped prefix in order and fills the spare slots with `resize`. Front and
+back growth each consume the new element once, including when it owns heap storage.
+
 **Change log.**
 
+- 2026-11-18 (`perf/heap-deque-s`): hole-based sifts for plain heap elements and bulk copy
+  and fill for plain deque growth, with wrapped growth and shared-copy regression cases.
 - 2026-11-17 (`sort-plain`): `isPlain<T>()` (§3.2) and the sorts' paths for plain elements
   (one copy a move, a small sort up to 32, partitions of two elements a pass, local range
   stacks): recSort 1.31 / 1.66 / 1.25 -> 1.01 / 0.93 / 0.76 and u64Sort 1.58 / 1.51 / 1.41

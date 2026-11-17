@@ -1,0 +1,63 @@
+import std.*
+
+// A wrapped, full ring contains [20, 30, 40] in slots [40, 20, 30].
+// Grow in both directions from shared copies, checking the spare slots as well.
+export fun wrappedGrowth(front: Bool): Bool {
+  var d = dequeOf<U64>()
+  d.pushBack(10u64)
+  d.pushBack(20u64)
+  d.pushBack(30u64)
+  if (d.popFront() != Some(10u64)) { return false }
+  d.pushBack(40u64)
+  val saved = d.share()
+  if (front) { d.pushFront(15u64) } else { d.pushBack(50u64) }
+  if (d.head != 0u64 || d.size() != 4u64 || d.slots.len != 7u64) { return false }
+  for (i in 4u64 until 7u64) {
+    if (d.slots[i] != d.slots[0u64]) { return false }
+  }
+  val first = if (front) { d.popFront() } else { d.popBack() }
+  first == Some(if (front) { 15u64 } else { 50u64 }) &&
+    d.popFront() == Some(20u64) && d.popFront() == Some(30u64) &&
+    d.popFront() == Some(40u64) && d.popFront() == null &&
+    saved.head == 1u64 && saved.size() == 3u64 &&
+    saved.slots[0u64] == 40u64 && saved.slots[1u64] == 20u64 && saved.slots[2u64] == 30u64
+}
+
+// The equal children at the root choose the left path. After popping 1,
+// the old last value stops at index 1 or 3. The shared heap retains its layout.
+export fun heapLayout(stopEarly: Bool): Bool {
+  var h = minHeapOf<U64>()
+  h.push(1u64)
+  h.push(2u64)
+  h.push(2u64)
+  h.push(4u64)
+  h.push(5u64)
+  h.push(3u64)
+  val last = if (stopEarly) { 3u64 } else { 9u64 }
+  h.push(last)
+  val saved = h.share()
+  if (h.pop() != Some(1u64) || h.size() != 6u64) { return false }
+  val expected = if (stopEarly) {
+    [2u64, 3u64, 2u64, 4u64, 5u64, 3u64]
+  } else {
+    [2u64, 4u64, 2u64, 9u64, 5u64, 3u64]
+  }
+  for (i in 0u64 until 6u64) {
+    if (h.items[i] != expected[i]) { return false }
+  }
+  h.push(0u64)
+  h.peek() == Some(0u64) && h.items[2u64] == 2u64 && h.items[6u64] == 2u64 &&
+    saved.size() == 7u64 && saved.peek() == Some(1u64) && saved.items[6u64] == last
+}
+
+export fun strings(): Bool {
+  var d = dequeOf<String>()
+  d.pushFront("b")
+  d.pushFront("a")
+  d.pushBack("c")
+  d.pushBack("d")
+  var h = minHeapOf<String>()
+  while (d.size() > 0u64) decreases (d.size()) { h.push(d.popBack() ?: "") }
+  (h.pop() ?: "") == "a" && (h.pop() ?: "") == "b" &&
+    (h.pop() ?: "") == "c" && (h.pop() ?: "") == "d" && h.size() == 0u64
+}

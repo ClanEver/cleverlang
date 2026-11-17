@@ -1230,22 +1230,43 @@ fun <T> Deque<T>.get(&this, i: U64): T? {
   this.slots[k]
 }
 
+private inline fun <T> dequeAppend(nb: &mut Buf<T>, s: &Buf<T>, head: U64, n: U64) {
+  val cap = s.len
+  if (isPlain<T>() && head < cap && n <= cap) {
+    // A valid ring spans at most the suffix starting at head and a prefix.
+    val tail = cap - head
+    val first = if (n < tail) { n } else { tail }
+    if (first > 0u64) { nb.append(s.sub(head, first)) }
+    if (first < n) { nb.append(s.sub(0u64, n - first)) }
+  } else {
+    var k = head
+    for (i in 0u64 until n) {
+      nb.push(s[k])
+      k = k + 1u64
+      if (k == cap) { k = 0u64 }
+    }
+  }
+}
+
 // the ring with room for one more and `x` added at the front or the back: its elements in
 // order from 0, the capacity 2n + 1 (the free slots hold copies of its first element)
 private fun <T> dequeGrown(s: &Buf<T>, head: U64, n: U64, x: T, front: Bool): Buf<T> {
-  var nb = Buf<T>.withCapacity(2u64 * n + 1u64)
-  val cap = s.len
-  if (front) { nb.push(x) }
-  var k = head
-  for (i in 0u64 until n) {
-    nb.push(s[k])
-    k = k + 1u64
-    if (k == cap) { k = 0u64 }
+  val nextCap = 2u64 * n + 1u64
+  var nb = Buf<T>.withCapacity(nextCap)
+  if (front) {
+    nb.push(x)
+    dequeAppend(nb, s, head, n)
+  } else {
+    dequeAppend(nb, s, head, n)
+    nb.push(x)
   }
-  if (!front) { nb.push(x) }
-  while (nb.len < 2u64 * n + 1u64) decreases (2u64 * n + 1u64 - nb.len) {
-    val c = nb[0u64]
-    nb.push(c)
+  if (isPlain<T>()) {
+    nb.resize(nextCap, nb[0u64])
+  } else {
+    while (nb.len < nextCap) decreases (nextCap - nb.len) {
+      val c = nb[0u64]
+      nb.push(c)
+    }
   }
   nb
 }
@@ -1316,53 +1337,101 @@ fun <T> MinHeap<T>.size(&this): U64 = this.items.len
 fun <T> MinHeap<T>.peek(&this): T? = if (this.items.len > 0u64) { this.items[0u64] } else { null }
 
 fun <T: Ord> MinHeap<T>.push(&mut this, x: T) {
-  var a = this.items.share()
-  this = MinHeap(Buf<T>())
-  a.push(x)
-  var i = a.len - 1u64
-  var go = true
-  while (go && i > 0u64) decreases (i) {
-    val p = (i - 1u64) / 2u64
-    if (a[i] < a[p]) {
-      val t = a[i]
-      a[i] = a[p]
-      a[p] = t
+  if (isPlain<T>()) {
+    // Carry the inserted value while moving each parent down into its child's slot.
+    this.items.push(x)
+    val end = this.items.len - 1u64
+    val carried = this.items[end]
+    var i = end
+    while (i > 0u64) decreases (i) {
+      val p = (i - 1u64) / 2u64
+      val parent = this.items[p]
+      if (!(carried < parent)) { break }
+      this.items[i] = parent
       i = p
-    } else {
-      go = false
     }
+    if (i < end) { this.items[i] = carried }
+  } else {
+    var a = this.items.share()
+    this = MinHeap(Buf<T>())
+    a.push(x)
+    var i = a.len - 1u64
+    var go = true
+    while (go && i > 0u64) decreases (i) {
+      val p = (i - 1u64) / 2u64
+      if (a[i] < a[p]) {
+        val t = a[i]
+        a[i] = a[p]
+        a[p] = t
+        i = p
+      } else {
+        go = false
+      }
+    }
+    this = MinHeap(a)
   }
-  this = MinHeap(a)
+}
+
+// Replace the top to make the buffer unique, then move one child into each hole.
+// The last slot is outside the sift range and can be truncated afterward.
+private inline fun <T: Ord> heapSiftLast(a: &mut Buf<T>, m: U64) requires m > 0u64 && m < a.len {
+  a[0u64] = a[m]
+  val last = a[0u64]
+  var r = 0u64
+  val parents = m / 2u64
+  val twoChildren = (m - 1u64) / 2u64
+  while (r < parents) decreases (m - r) {
+    var c = 2u64 * r + 1u64
+    var child = a[c]
+    if (r < twoChildren) {
+      val right = a[c + 1u64]
+      if (right < child) {
+        c = c + 1u64
+        child = right
+      }
+    }
+    if (!(child < last)) { break }
+    a[r] = child
+    r = c
+  }
+  if (r > 0u64) { a[r] = last }
 }
 
 fun <T: Ord> MinHeap<T>.pop(&mut this): T? {
   val n = this.items.len
   if (n == 0u64) { return null }
-  var a = this.items.share()
-  this = MinHeap(Buf<T>())
-  val top = a[0u64]
-  val last = a[n - 1u64]
-  a.truncate(n - 1u64)
   val m = n - 1u64
-  if (m > 0u64) {
-    a[0u64] = last
-    var r = 0u64
-    var go = true
-    while (go && 2u64 * r + 1u64 < m) decreases (m - r) {
-      var c = 2u64 * r + 1u64
-      if (c + 1u64 < m && a[c + 1u64] < a[c]) { c = c + 1u64 }
-      if (a[c] < a[r]) {
-        val t = a[c]
-        a[c] = a[r]
-        a[r] = t
-        r = c
-      } else {
-        go = false
+  if (isPlain<T>()) {
+    val top = this.items[0u64]
+    if (m > 0u64) { heapSiftLast(this.items, m) }
+    this.items.truncate(m)
+    top
+  } else {
+    var a = this.items.share()
+    this = MinHeap(Buf<T>())
+    val top = a[0u64]
+    val last = a[m]
+    a.truncate(m)
+    if (m > 0u64) {
+      a[0u64] = last
+      var r = 0u64
+      var go = true
+      while (go && 2u64 * r + 1u64 < m) decreases (m - r) {
+        var c = 2u64 * r + 1u64
+        if (c + 1u64 < m && a[c + 1u64] < a[c]) { c = c + 1u64 }
+        if (a[c] < a[r]) {
+          val t = a[c]
+          a[c] = a[r]
+          a[r] = t
+          r = c
+        } else {
+          go = false
+        }
       }
     }
+    this = MinHeap(a)
+    top
   }
-  this = MinHeap(a)
-  top
 }
 
 // ---- laws ----------------------------------------------------------------------------------
