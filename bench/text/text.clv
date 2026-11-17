@@ -1,0 +1,111 @@
+// Text benchmark (SPEC-v3 §17.2): lib/std's formatting, parsing, UTF-8 validation and search,
+// timed natively by bench/text/run.py (`clever c` + driver.c) against Rust crates doing the
+// same work (bench/text/rust: ryu, zmij, itoa, fast-float2, atoi_simd, memchr, simdutf8 and
+// Rust std). Inputs: the formatters' N values come from driver.c (splitmix64, as the Rust side);
+// the parsers, the validator and the search read the files of `text_bench gen`.
+import std.*
+
+@limits(heap = 1024 MiB)
+
+fun sumBytes(b: &Bytes): U64 {
+  var h = b.len
+  for (x in b) { h = h *% 31u64 +% x.toU64() }
+  h
+}
+
+// the text of the doubles / integers in `v` (8 bytes each, little-endian; driver.c generates
+// them untimed, as the Rust side collects them first) one after another in a StringBuilder:
+// its length, or with `check` its checksum (the driver times the first, compares the second)
+export fun fmtF64(v: &Bytes, check: Bool): U64 {
+  var sb = stringBuilder()
+  var i = 0u64
+  while (i + 8u64 <= v.len) decreases (v.len - i) {
+    sb.addF64(F64.fromBits(v.loadLe64(i)))
+    i = i + 8u64
+  }
+  if (check) { sumBytes(sb.bytes) } else { sb.size() }
+}
+
+export fun fmtU64(v: &Bytes, check: Bool): U64 {
+  var sb = stringBuilder()
+  var i = 0u64
+  while (i + 8u64 <= v.len) decreases (v.len - i) {
+    sb.addU64(v.loadLe64(i))
+    i = i + 8u64
+  }
+  if (check) { sumBytes(sb.bytes) } else { sb.size() }
+}
+
+// every line of `b` read as a number: the checksum of the values (bits for doubles)
+export fun parseF64s(b: &Bytes): U64 {
+  var h = 0u64
+  var start = 0u64
+  for (i in 0u64 until b.len) {
+    if (b[i] == 10u8) {
+      if (i > start) {
+        val r = parseF64In(b, start, i)
+        val v = when (r) {
+          is Ok -> r.value.toBits()
+          is Err -> 0u64
+        }
+        h = h *% 31u64 +% v
+      }
+      start = i + 1u64
+    }
+  }
+  h
+}
+
+export fun parseU64s(b: &Bytes): U64 {
+  var h = 0u64
+  var start = 0u64
+  for (i in 0u64 until b.len) {
+    if (b[i] == 10u8) {
+      if (i > start) {
+        val r = parseU64In(b, start, i, 10u32)
+        val v = when (r) {
+          is Ok -> r.value
+          is Err -> 0u64
+        }
+        h = h *% 31u64 +% v
+      }
+      start = i + 1u64
+    }
+  }
+  h
+}
+
+// is `b` UTF-8 (what String(b) and String.fromUtf8(b) check)?
+export fun utf8Valid(b: &Bytes): Bool = b.isUtf8()
+
+// the occurrences of `n` in `b` (left to right, not overlapping), `reps` times over: the
+// haystack becomes a String once (validated), then String.findFrom
+export fun findCount(b: &Bytes, n: &Bytes, reps: U64): U64 {
+  val h = String.fromUtf8(b.copyRange(0u64, b.len) ?: Bytes()) ?: ""
+  val nd = String.fromUtf8(n.copyRange(0u64, n.len) ?: Bytes()) ?: ""
+  var count = 0u64
+  for (r in 0u64 until reps) {
+    var at = 0u64
+    var go = true
+    while (go) decreases (h.utf8.len + 1u64 - at) {
+      val i = h.findFrom(nd, at)
+      if (i == null) { go = false } else {
+        count = count + 1u64
+        at = i + nd.utf8.len
+      }
+    }
+  }
+  count
+}
+
+// Base64 of `b` (encode) and of its encoding (decode): the length and the last 64 bytes' sum
+export fun b64Enc(b: &Bytes): U64 {
+  val s = base64Encode(b)
+  val t = s.utf8
+  sumBytes(t.sub(t.len - 64u64, 64u64)) ^ t.len
+}
+
+export fun b64Dec(t: &Bytes): U64 {
+  val d = base64Decode(t) ?: Bytes()
+  sumBytes(d.sub(d.len - 64u64, 64u64)) ^ d.len
+}

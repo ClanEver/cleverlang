@@ -7007,6 +7007,54 @@ fails ("fmt changed the tokens") on a long template with a two-argument method c
 error about `U64?`); `return "text"` does not parse (a string literal after `return`); a heap
 field cannot be passed as a `&mut` argument from a `&mut this` member (`this.f.append(..)` works).
 
+#### 17.2.1 Fast paths, their references and the benchmark (stream `std-text`, 2026-11-17)
+
+Every function above keeps its surface and its results; the hot ones have a fast path, and
+the code they replaced stays in the module as the **reference** that a law compares them
+with. New surface: `parseF64In(b, from, to)`, `parseF32In`, `parseU64In(b, from, to, base)`,
+`parseI64In` (a number inside a larger byte buffer, no copy; `requires from <= to <=
+b.len`; an `InvalidDigit` offset is an offset into `b`) and `StringBuilder.clear()`.
+
+| Function | Fast path | Reference (law) |
+|---|---|---|
+| `toStr`, `addF64`, `json` numbers | Schubfach (Giulietti 2021, as the JDK's `DoubleToDecimal` / `FloatToDecimal`, except that one digit fewer is tried from `s >= 10`, not the JDK's two-digit minimum), 126-bit table `FT_G` (617 powers); the integer fast path; digits 8 at a time (`ftDigits8`) into a local array, appended once; the least 2 (F64) / 7 (F32) subnormals and NaN / infinities / zeros keep the reference | `ftFormatRef` = Burger–Dybvig on big integers (`f64_shortest_ref`, `f32_shortest_ref`) |
+| `parseF64`, `parseF32`, `…In` | digits read 8 at a time; F64 with a value v <= 2^53 and an exponent -22 .. 22: Clinger's fast path (one IEEE multiply or divide by an exact `FT_EXACT10[k]`); otherwise up to 19 significant digits: Eisel–Lemire as fast_float computes it (table `FT_P5`, 5^q for q = -342..308; no fallback, Mushtak and Lemire 2023); more digits keep the big integers | `parseF64Ref` / `parseF32Ref` = `ftFromDecimal` (`f64_parse_ref`, `f64_parse_text_ref`: same bits or the same error at the same offset) |
+| `parseU64`, `parseI64`, `…In` | overflow against one precomputed cutoff (base 10: the first 18 digits unchecked) | a division per digit (`int_parse_ref`) |
+| `addU64`, `addI64`, `toStringRadix(10)`, templates `"$x"` | 8 digits per word by reciprocal multiplies, stored with `storeLe64` (std) / `pushLe64` (the prelude's `strFmtU64`) | the digit loop `sbRadixGen` (`dec_ref`; the template's text in `tests/std/textcheck`) |
+| `String(b)`, `String.fromUtf8`, `b.isUtf8()`, `utf8ErrorAt` | the prelude's shift-based state machine (9 states as bit offsets in one 256-entry `U64` table) on the two halves in lockstep (the second from the first non-continuation byte after the middle), 16 bytes of each skipped while both are ASCII between characters | `utf8DecodeAt` one character at a time (`utf8_valid_ref`) |
+| `find`, `findFrom`, `contains`, `replace`, `split`, `lines` | 8 starting offsets per step (32 while none matches): the words at `i` and `i + len - 1` against the needle's first and last byte repeated (`zeroBytes`, exact), candidates verified; pieces copied whole | byte loops (`find_finds`, `pieces_ref`) |
+
+**Proven, tested, trusted.** Nothing here is kernel- or Lean-proven: every law above is
+**tested**, by `clever test` (`tests/std/run.sh`, 60 generated inputs each in the suite) and
+natively by `tests/std/textcheck` (compiled by `clever c`; `textcheck quick` in the suite):
+Schubfach against Burger–Dybvig on 2·10^5 random F64, 16 bit patterns either side of every
+power of two and of ten, every F32 below 2^24; Eisel–Lemire against big integers on random
+`m e x` texts, Clinger's path on `m e x` with m below 2^53 + 2 and x in -24 .. 24 (the four m
+around 2^53 for every x; a mutant bound at 2^55 fails it), exact F64 and F32 ties in the round-to-even ranges and random texts of the
+whole syntax (errors included); the parsers, the validator, the decimal text and
+find / replace / split / lines against their references. Run once on this source
+(`textcheck`'s sweeps, 2026-11-17, 0 disagreements): **every positive F32** (2,139,095,040
+values), 10^8 random F64, 10^8 random and 10^8 tie decimal texts, 2·10^7 random texts and
+integers, 2·10^7 UTF-8 texts, 10^7 search / split texts, every x below 10^8. The tables are
+generated from exact integers and checked by `tests/models/floattext_tables.py` (FT_G's
+first entry equals the JDK's; FT_EXACT10 built from the integers 10^k) and `tests/models/utf8_dfa.py` (the state machine accepts
+exactly Python's UTF-8 on 472,436 short sequences); `std_strings` and `heap_string` pass
+on every target (interp, interp-spec, C, wasm, JS, Lean). Trusted: the correctness proofs
+of Schubfach and of Eisel–Lemire without fallback are the papers'; the code is tested
+against exact references, not proven to implement them.
+
+**Benchmark** (`bench/text/run.py`, [docs/perf/TEXT.md](../perf/TEXT.md)): host, 1 thread,
+9 rounds alternating, load 40–76 (other streams building and testing; it stayed above 10, so
+measured anyway). Clever / competitor, below 1 faster: F64 text 1.29 (ryu) / 1.69 (zmij) on
+random bits, 0.78 / 2.11 on cents, was 60 / 85; F64 parse 1.05 / 1.11 (Rust std /
+fast-float2), was 48; U64 text 0.95 / 0.87 (itoa: a tie, a win), was 5.6; U64 parse 0.98
+(Rust std, a tie), was 3.4; UTF-8 non-ASCII 0.31–0.42 of Rust std (was 1.0–1.1) and 3.1–3.6
+of simdutf8; search 0.56 of Rust `str::find` for a rare needle (memmem 3.7) and 0.60 of
+memmem for a common one; Base64 0.94 / 1.29 (base64 crate), 2.8 / 2.7 (base64-simd).
+The SIMD competitors stay ahead because `std` must run on the JS target, whose `w32`
+legalization has no vectors (§11.1): a portable scalarization of `Vec` there would let
+`std` use `bench/utf8`'s and `bench/base64`'s vector code.
+
 ### 17.3 Math: `lib/std/math.clv`
 
 Elementary functions as extension functions of `F64` and `F32`, in Clever over the IEEE
@@ -7552,6 +7600,38 @@ for the capabilities on the three hosts.
 
 **Change log.**
 - 2026-11-15: §17.12 added (stream `std-sys`).
+
+
+### 17.13 Base64: `lib/std/base64.clv`
+
+RFC 4648 §4: the standard alphabet with `=` padding.
+
+| Function | Result |
+|---|---|
+| `base64Encode(b: &Bytes): String` | the encoding: 4 characters per 3 bytes, the last group padded |
+| `base64Decode(t: &Bytes): Bytes?` | the bytes, or null unless `t` is an encoding: length a multiple of 4, characters of the alphabet, `=` only as the last one or two, the bits the padding leaves unused 0 (strict, as the `base64` crate's `STANDARD` engine; so each byte string has exactly one encoding) |
+
+Encoding reads six bytes with one 8-byte load and writes eight characters with one 8-byte
+store through a table of the 4096 character pairs; decoding reads eight characters through
+a table of their 6-bit values, where a byte outside the alphabet sets a bit above 24 (one
+test for the whole input), and writes six bytes with one store.
+
+**Laws** (tested, not proven: `clever test`, and on chosen inputs on every target by
+`tests/cases/std_base64.clv`'s `laws`): `base64_roundtrip` (decode after encode gives the
+bytes back), `base64_canonical` (a text that decodes is the encoding of what it decodes
+to), `base64_ref` (the table encoder writes what a bit-group-at-a-time reference writes).
+**Tests**: `tests/cases/std_base64.clv` on interp, interp-spec, C, wasm, JS and Lean: RFC
+4648 §10's vectors, all 256 byte values, 23 decoding cases (bad lengths, padding inside,
+non-canonical last bits, bytes outside the alphabet, the URL alphabet) against Python's
+`base64` (a text is valid exactly when it re-encodes to itself).
+
+**Benchmark** (`bench/text/run.py`, 1 MiB of random bytes, 1 thread, load ~40): encode
+307 us, decode 422 us: 0.94 (a tie) and 1.29 of the `base64` crate 0.22.1 (`STANDARD`;
+decode was 1.04 in a run at load ~31), 2.8 and 2.7 of `base64-simd` 0.8.0 (NEON), for the
+reason at the end of §17.2.1.
+
+**Change log.**
+- 2026-11-17: §17.2.1 and §17.13 added (stream `std-text`).
 
 
 ---

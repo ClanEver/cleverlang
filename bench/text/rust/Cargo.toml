@@ -1,0 +1,20 @@
+[package]
+name = "text_bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ryu = "=1.0.23"
+zmij = "=1.0.23"
+itoa = "=1.0.19"
+memchr = "=2.8.3"
+simdutf8 = "=0.1.5"
+fast-float2 = "=0.2.4"
+atoi_simd = "=0.16.1"
+base64 = "=0.22.1"
+base64-simd = "=0.8.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

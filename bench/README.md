@@ -10,6 +10,7 @@ same result before it reports a time.
 | `poseidon2/` | Poseidon2 permutation: native, wasm, both wasm routes, the lazy-field variant | Plonky3, Rust (`rust/`) |
 | `crypto/` | `pasta`, `sha2`, `x25519`, `blake2b`, `fields` (prime-field arithmetic) | Rust crates, AWS-LC, OpenSSL |
 | `base64/`, `utf8/` | Base64 encoding, UTF-8 validation | simdutf |
+| `text/` | lib/std's float and integer text and parsing, UTF-8 check, search, Base64 ([docs/perf/TEXT.md](../docs/perf/TEXT.md)) | ryu, zmij, itoa, fast-float2, atoi_simd, simdutf8, memchr, base64, base64-simd, Rust std |
 | `json/` | JSON validation, minification and parsing to a tape | simdjson |
 | `map/`, `tasks/`, `forkjoin/` | ordered maps, the task runtime, fork-join | Rust `BTreeMap`, tokio, rayon |
 | `gpu/` | Metal: n-body, kernels (Poseidon2, MSM, reductions) | the CPU build |
