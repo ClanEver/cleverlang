@@ -248,7 +248,8 @@ fun strIsUtf8(b: &Bytes): Bool {
   // nothing more, and every byte before `i` is then a whole character
   var i = 0u64
   while (n - i >= 64u64 && (b.loadLe64(i) | b.loadLe64(i + 8u64) | b.loadLe64(i + 16u64) |
-      b.loadLe64(i + 24u64) | b.loadLe64(i + 32u64) | b.loadLe64(i + 40u64) | b.loadLe64(i + 48u64) |
+      b.loadLe64(i + 24u64) | b.loadLe64(i + 32u64) | b.loadLe64(i + 40u64) |
+      b.loadLe64(i + 48u64) |
       b.loadLe64(i + 56u64)) & 0x8080808080808080u64 == 0u64) decreases (n - i) {
     i = i + 64u64
   }
