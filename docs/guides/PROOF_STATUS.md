@@ -89,6 +89,7 @@ model `clever lean` emits for the file. "≡" below means equal mod p, stated in
 | `canon_spec` | proven | every word x: `canon(x) == x mod p` (so canonical), no trap | split + `omega` |
 | `addRaw_spec` | proven | every a, b: `addRaw(a, b) ≡ a + b` | carry cases to Nat, `omega` with an explicit multiple of p |
 | `addRoundConstant_spec` | proven | every a, canonical b: `addRoundConstant(a, b) ≡ a + b` | as `addRaw` (one carry fix suffices because b < p) |
+| `addReduced_spec` | proven | if a ≡ w and w + b fits in U128, then `addRaw(a, b) ≡ w + b` | `addRaw_spec`, `Nat.mod_add_mod` |
 | `reduceRaw_spec` | proven | every lo, hi: `reduceRaw(lo, hi) ≡ hi · 2^64 + lo` | split hi = 2^32·q + r, borrow/carry cases, `omega` with witness q·(2^32+1) + r ± 1 |
 | `mulRaw_spec` | proven | every a, b: `mulRaw(a, b) ≡ a · b` | `reduceRaw_spec` + hi:lo of the exact product |
 | `exp7Raw_spec` | proven | every x: `exp7Raw(x) ≡ x^7`, the right side computed as seven exact products each reduced mod p | `mulRaw_spec` + `Nat.mul_mod` |
@@ -97,18 +98,22 @@ model `clever lean` emits for the file. "≡" below means equal mod p, stated in
 | `reduceW_spec` | proven | every 128-bit v: `reduceW(v) ≡ v` | `reduceRaw_spec` on the two halves |
 | `mat4_bound` | proven | every x0..x3: each output of the 4x4 block M4 is at most 7 · (2^64 - 1) (its sums do not wrap) | to Nat, `omega` |
 | `extLane_spec` | proven | y, c < 2^70, every a: `y + c + a` does not wrap and `extLane(y, c, a) ≡ y + c + a` | `reduceWS_spec` |
+| `extLane_constant_placement` | draft | y, c < 2^70: `extLane(y, c, a) ≡ addRaw(extLane(y, c, 0), a)` | `extLane_spec`, `addReduced_spec` |
 | `extLinearAdd_spec` | proven | every state s, constants a and lane i < 12: lane i of `extLinearAdd` ≡ lane i of M_E s + a, M_E = circ(2 M4, M4, M4) as in the Poseidon2 paper | the twelve lanes as `extLane` of exact M4 sums (`mat4_bound`, `extLane_spec`), then a linear identity per lane (`grind`) |
 | `intLane_spec` | proven | d < p, base < 2^70, every x: `d · x + base` does not wrap and `intLane(x, d, base) ≡ d · x + base` | `reduceW_spec` |
 | `intLane0_spec` | proven | rest < 2^70, every y, rc: `(DIAG[0] + 1) · y + rest + rc` does not wrap and `intLane0(y, rest, rc) ≡` it | `reduceWS_spec` for rest + rc, `reduceW_spec` for the sum |
+| `intLane0_constant_placement` | draft | rest < 2^70: `intLane0(y, rest, rc) ≡ addRaw(intLane0(y, rest, 0), rc)` | `intLane0_spec`, `addReduced_spec` |
 | `intRound_lanes` | proven | every s, y, rc and lane i < 12: lane 0 of `intRound` is `intLane0(y, rest, rc)`, lane i ≥ 1 is `intLane(s[i], DIAG[i], rest + y)`, rest the sum of lanes 1..11 | the twelve writes, case by case |
 | `restSum_spec` | proven | every s, y: rest ≤ 11 · (2^64 - 1) and the sum y + s1 + ... + s11 of the specification equals rest + y | to Nat, `omega` |
 | `diag_lt` | proven | every `DIAG[i]` is < p | `decide` per lane |
 | `intRound_spec` | proven | every s, S-box output y, rc and lane i < 12: lane i of `intRound` ≡ DIAG[i] · t_i + (t_0 + ... + t_11) (+ rc on lane 0), t = (y, s1, ..., s11), and that value does not wrap | `intRound_lanes`, `restSum_spec`, `diag_lt`, `intLane_spec`, `intLane0_spec`; lane 0 uses (DIAG[0] + 1) · y = DIAG[0] · y + y |
+| `row_spec` | draft | r < 4 and i < 12: `row(t, r)[i] == t[12*r+i]`, with neither read trapping | induction on the write loop, checked index arithmetic |
+| `round_constants_lt` | proven | every entry in the emitted initial, internal and terminal tables is < p | `decide` on table entries, then index membership |
 
 The linear layers sum each lane exactly in U128 and reduce once; the laws from `reduceSmall_spec`
 on carry the bounds that make this sound (no U128 sum wraps, the small reduction only sees
 values below 2^96). With `exp7Raw_spec` (the S-box) and `addRoundConstant_spec` they cover
-every operation of `permuteFast`.
+the arithmetic in `permuteLazy`.
 
 None uses `sorry`; all depend only on `propext`, `Classical.choice`, `Quot.sound`. The model
 checks in about 10 s and 1 GB. Nine mutants (canon with `>`, addRaw without its second carry,
@@ -119,11 +124,13 @@ missing y in the base of lanes 1..11) each break a proof (`proofs/check.sh`).
 (including `exp7Raw_correct : exp7Raw x ≡ x^7`), and `Clever/Tests/LazyFieldConstants.lean`
 proves every round constant is < p (the precondition of `addRoundConstant_spec`).
 
-Not proven (tested only): that `permuteFast` composes these rounds in the order of the
-specification (the loop structure and the folding of the next round's constants into each linear
-layer), that the permutation as a whole equals the canonical Poseidon2
-(`tests/run.sh` checks the canonicalized outputs against the reference vectors and
-`bench/poseidon2/check_lazy_field.mjs`/the Rust oracle), and compiler/backend correctness.
+The lane placement drafts aim to justify moving the next round's constant across the linear layer's
+reduction. The lazy bounds start with arbitrary U64 words, so they include every canonical
+input. The missing simulation invariant relates the lazy state entering each S-box to the
+original canonical state with that round's constant added. It must hold through the
+4 initial, 22 internal and 4 terminal rounds, including the first terminal constant
+addition, and end with exact lane equality after canonicalization. The two permutation
+bodies are checked against the recorded vectors.
 
 ## `lib/crypto/sha256.clv` and `lib/crypto/sha512.clv` (SHA-2, laws in the source)
 
