@@ -182,6 +182,123 @@ ns per call; `v0` is what landed):
 | an ASCII-only prefix loop before v0 | 90.5 | 7,663 | 71,277 / 72,242 / 70,800 | rejected: nothing at 1 MiB, 12% slower at 16 KiB |
 | ASCII runs 256 bytes a test inside an index loop | 81.1 | 7,861 | 91,369 / 91,402 / 91,346 | rejected: non-ASCII 27% slower |
 
+## 2026-11-18: numbers, second pass (stream `perf/number-text`)
+
+Goal: every number row at or under 1.05 of the fastest Rust crate. Same host and runner, 7
+rounds alternating, best of 7 runs per process, 1 thread, under the host lock. The
+1-minute load was 14.9–36.4 (what the test runs before each benchmark left behind; the lock
+was held during the runs); the same rows an hour earlier at load 5 gave the same ratios
+within 0.03. Before: the main checkout's compiler and `lib/std` (3596080b; its number code
+is 17a76692's, this branch's base) with this branch's `bench/text`; after: branch
+`perf/number-text` (the raw results are not committed: SPEC-v3 §0.3 rule 8).
+
+| Row | Clever before | Clever after | Competitor: time, ratio before -> **after** (rounds won) |
+|---|---:|---:|---|
+| F64 text, random bits (10^5) | 2,864 us | 1,233 us | ryu 2,359 us: 1.22 -> **0.52** (7/7, win); zmij 1,863 us: 1.59 -> **0.68** (7/7, win) |
+| F64 text, cents | 1,795 us | 822 us | ryu 2,325 us: 0.77 -> **0.35** (7/7, win); zmij 881 us: 2.05 -> **0.94** (7/7, win) |
+| U64 text, uniform | 658 us | 328 us | itoa 769 us: 0.86 -> **0.43** (7/7, win) |
+| U64 text, mixed lengths | 655 us | 308 us | itoa 1,052 us: 0.64 -> **0.29** (7/7, win) |
+| F64 parse, random bits | 2,475 us | 2,086 us | std 2,341 us: 1.02 -> **0.90** (7/7, win); fast-float2 2,249 us: 1.11 -> **0.94** (7/7, win) |
+| F64 parse, cents | 917 us | 808 us | std 868 us: 1.03 -> **0.91** (7/7, win); fast-float2 787 us: 1.15 -> **1.03** (2/7, tie) |
+| U64 parse, uniform | 1,596 us | 981 us | std 1,675 us: 0.97 -> **0.59** (7/7, win); atoi_simd 1,155 us: 1.41 -> **0.86** (7/7, win) |
+| U64 parse, mixed | 1,201 us | 996 us | std 1,173 us: 1.04 -> **0.85** (7/7, win); atoi_simd 1,032 us: 1.19 -> **0.96** (7/7, tie) |
+
+Instructions per value (macOS `proc_pid_rusage`, the difference of a run of 210 and a run
+of 10 repetitions; the cycle counts move with the host's load and are left to the paired
+times above) and executed checks per value (a `clever c --count-checks` build of the same
+program, the benchmark's own loop included):
+
+| Row | Clever before: instructions / checks | Clever after | Fastest crate: instructions |
+|---|---|---|---|
+| F64 text, random bits | 509 / 73 | 256 / 2 | zmij 173 (ryu 348) |
+| F64 text, cents | 389 / 61 | 223 / 2 | zmij 181 (ryu 444) |
+| U64 text, uniform | 227 / 35 | 125 / 2 | itoa 143 |
+| U64 text, mixed lengths | 153 / 21 | 123 / 2 | itoa 99 |
+| F64 parse, random bits | 549 / 61 | 417 / 16 | fast-float2 444 (std 468) |
+| F64 parse, cents | 275 / 42 | 198 / 16 | fast-float2 224 (std 241) |
+| U64 parse, uniform | 420 / 43 | 224 / 0 | atoi_simd 247 (std 411) |
+| U64 parse, mixed | 226 / 23 | 158 / 0 | atoi_simd 157 (std 195) |
+
+What changed (SPEC-v3 §17.2.1):
+
+- **F64 text.** The digits of a regular double come from one 192-bit product instead of
+  Schubfach's three (zmij's `to_decimal`): x = v / 10^(k+1) with 64 fraction bits, and the
+  three cases `frac(x) + hu >= 1`, `frac(x) <= hu`, neither. Every comparison within the
+  product's error of its threshold (an exact tie included) falls back to Schubfach, so the
+  digits are Schubfach's; the exponent arithmetic is unsigned (`be` itself indexes the
+  table, the shift is `(be + ..) & 7`), so the core has no check left. The 16 digits come
+  from `ftDigits16`: doubling multiply-high in `Vec<U32, 4>` and `Vec<U16, 8>` lanes (the
+  scalar `ftDigits8` twice was 72 instructions with its 16 checks, this is about 20). The
+  trailing zeros are counted with `clz` on the digit words, the point is inserted into the
+  words by masks and shifts, and the text is appended as one 32-byte copy (no `memcpy`
+  call) with the length cut back. Nothing on the path depends on the digits by a branch:
+  on random bits zmij runs at 2.2 instructions per cycle and Clever at 4.8.
+- **U64 text.** The same vector digits: 20 digits in a local array, the last n appended as
+  one 24-byte copy. No branch on the length (mixed lengths: 33 -> 13 cycles).
+- **U64 parse.** 1 to 20 decimal digits as three words of eight (the last 8 bytes, the 8
+  before them, the first ones; the bytes that are not their digits zeroed by shifts), one
+  test that every byte is a digit, no branch on the length; the digit loop keeps the
+  errors, the other bases and longer texts. `parseU64In` tries the digits before it looks
+  for a `+`.
+- **F64 parse.** Digit runs by words (`digitRun`: the leading digits of 8 bytes); after a
+  full word the next 16 bytes at once, so a fraction of 15 or of 16 digits takes one path
+  (110 -> 99 cycles per number on random bits by itself: the branch between them was
+  mispredicted about every second number); one digit and a point without a word (100 -> 91
+  cycles there, and a test taken one time in ten on cents); the exponent from one word;
+  Eisel–Lemire on the exponent plus 342, unsigned; the core inlined per format, returning
+  one status word and the bits, so the `Result` is built once.
+
+Tried and not kept (pairs on this host, instructions / cycles per value):
+
+- *Scalar digits with the one-product core* (two `ftDigits8`, layout through `memcpy`):
+  F64 text 370 / 98 on random bits (1.29 of zmij), 316 / 64 on cents (1.71). The vector
+  digits and the fixed-size append took it to 253 / 52 and 222 / 36.
+- *Float parsing from positions instead of runs*: the `e` found in the last 8 bytes of the
+  text, the point in the first 8, the fraction read from its end as three words (as the
+  integers). 489 / 110 on random bits against 466 / 110 for the runs, and 291 / 49 against
+  202 / 35 on cents (1.46 of fast-float2): more work for short numbers, and the positions
+  form as long a chain as the runs. Reverted.
+- *The digit-run loop with `invariant (i <= n)` and an early return*: its checks go (the
+  first run's loop had none left), but clang's code was 15 and 11 instructions longer
+  (468 -> 483, 217 -> 228). The loop with a flag stays.
+- *The whole tail on a biased unsigned exponent* (Clinger's test included): 15
+  instructions more on cents (202 -> 217). Only Eisel–Lemire is unsigned.
+- *`parseF64In` kept out of the caller's loop* (`noinline` in the generated C, to see
+  whether the scan loop gets tighter): 482 / 119 against 466 / 110. No.
+- *The 4-digit top word of an integer by two multiplies instead of three*: 165.1 -> 164.4
+  instructions. Kept, not measurable.
+
+Left:
+
+- **The benchmark's own scan** (`for (i in 0u64 until b.len) { if (b[i] == 10u8) .. }`)
+  costs 7 instructions per byte in the integer row and 8 in the float row, Rust's `split`
+  6: with the parser inlined into the loop, clang keeps two or three induction variables.
+  That is 12 to 48 instructions per number, 7 to 10% of the parse rows, and a matter of
+  how `for` reaches C, not of `lib/std`.
+- **F64 parse, cents**: 1.03 of fast-float2 (a tie; 1.03–1.04 in three runs). The test
+  for a one-digit integer part is taken one time in ten there. Not tried: the first word
+  read once for the integer digits, the point and the fraction digits after it (`12345.67`
+  is one word).
+- **Templates** (`"$x"`): the prelude's `strFmtU64` still writes 8 digits per word with
+  `pushLe64`; `ftPushDec`'s form needs vectors in the prelude.
+- **Checks** still executed per value: F64 parse 16 (signed exponent arithmetic, the byte
+  loop's and the second run's bounds), F64 text 2, U64 text 2 (one is the new length
+  `len + n` after the append), U64 parse 0.
+- **What the fact engine and the validator did not follow** (worked around in the source,
+  each a candidate rule; `Clever/Flow/Optimize.lean` was another stream's): the result of
+  `select(c, a, b)` has no bound (masks with `&` were used); the operands' facts of
+  `a && b` / `a || b` are lost in the taken branch (nested `if`s); `x - (x / k) * k` is
+  not known to be exact though `x % k` is; `mulHi(x, k)` by a constant has no bound; an
+  `|` of two 0 / 1 values is not known to be at most 1; the results of an inline function
+  that returns a tuple from two places are opaque; nothing says `len + k` cannot overflow
+  after an append of k bytes; every signed check is "nonlinear". And the translation
+  validator takes `Bool.toU64()` as ranging over the whole type, where the optimizer's
+  intervals use 0 .. 1: a store at `neg.toU64() + 2` lost its bounds test in the optimizer
+  and failed `CLEVER_TV=strict` (an `if` gives both the range).
+- The one-product digits fall back to Schubfach for 0.05% of random bit patterns (the
+  exact ties of the small exponents, where `v` is a multiple of 1/4 or 1/16), never on the
+  cents.
+
 ## Open gaps
 
 - **SIMD** (updated 2026-11-17, evening). The reason given here before ("`std` cannot: the
@@ -193,17 +310,14 @@ ns per call; `v0` is what landed):
   section above: 0.94–1.07 of simdutf8, was 1.1–3.1); the wasm route still runs the state
   machine, because a module without a `Vec` in its source is promised to be wasm MVP
   (SPEC-v1 §8.5). Base64 decode uses vectors since 2026-11-17 (night): 0.69 of base64-simd
-  (the section above). Still scalar: integer parsing (1.2–1.4 of atoi_simd; `@native` now
-  gives it the choice per target, nothing is written).
+  (the section above).
 - **UTF-8 non-ASCII** is a steady 1.02 of simdutf8: three reductions per 128 bytes (all,
   first half, second half) against simdutf8's two; 64-byte steps close it and lose 26% on
   short ASCII (the table above).
-- **Float text** 1.25x ryu and 1.63x zmij on random bits (cents: 0.78 of ryu, 2.07x zmij):
-  Clever's checked arithmetic (about 15 overflow / bounds tests in Schubfach, each never
-  taken) and the buffer's copy-on-write checks per store; zmij also writes its digits with
-  fewer multiplies.
-- **F64 parse** 1.08–1.15x fast-float2 (load 8.6): the per-digit loop for fewer than 8 digits and the
-  result wrapped twice (`Result<U64>`, then `Result<F64>`).
+- **Number text and parsing**: closed on 2026-11-18 (the section "numbers, second pass"):
+  every number row is at or under 1.05 of the fastest crate, integer parsing included
+  (0.86–0.96 of atoi_simd with three scalar words, no vectors). What is left there is
+  listed under "Left" in that section.
 - **Base64 decode** on the JS target is 1.06 of what the scalar loop was (1.93 against 1.83
   ms per MiB): the vector block there is two table loads per character. Natively the gap is
   closed (0.33 of the `base64` crate, 0.69 of base64-simd). For the scalar loop, reading the

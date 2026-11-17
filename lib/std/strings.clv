@@ -1311,6 +1311,7 @@ fun utf8NativeText(b: &Bytes, seed: U64): Bytes {
 fun utf8NativeAsRef(b: &Bytes, seed: U64): Bool {
   val t = utf8NativeText(b, seed)
   strIsUtf8Vec(b) == strIsUtf8(b) && strIsUtf8Vec(t) == strIsUtf8(t) && utf8ValidAsRef(t)
+}
 
 // the one-product digits of a double are Schubfach's: ftFormat and ftFormatGen give one text
 // (a second check of ftFormat64Fast, much faster than the big integers of f64FormatsAsRef)

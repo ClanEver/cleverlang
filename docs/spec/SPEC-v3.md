@@ -7174,10 +7174,10 @@ b.len`; an `InvalidDigit` offset is an offset into `b`) and `StringBuilder.clear
 
 | Function | Fast path | Reference (law) |
 |---|---|---|
-| `toStr`, `addF64`, `json` numbers | Schubfach (Giulietti 2021, as the JDK's `DoubleToDecimal` / `FloatToDecimal`, except that one digit fewer is tried from `s >= 10`, not the JDK's two-digit minimum), 126-bit table `FT_G` (617 powers); the integer fast path; digits 8 at a time (`ftDigits8`) into a local array, appended once; the least 2 (F64) / 7 (F32) subnormals and NaN / infinities / zeros keep the reference | `ftFormatRef` = Burger–Dybvig on big integers (`f64_shortest_ref`, `f32_shortest_ref`) |
-| `parseF64`, `parseF32`, `…In` | digits read 8 at a time; F64 with a value v <= 2^53 and an exponent -22 .. 22: Clinger's fast path (one IEEE multiply or divide by an exact `FT_EXACT10[k]`); otherwise up to 19 significant digits: Eisel–Lemire as fast_float computes it (table `FT_P5`, 5^q for q = -342..308; no fallback, Mushtak and Lemire 2023); more digits keep the big integers | `parseF64Ref` / `parseF32Ref` = `ftFromDecimal` (`f64_parse_ref`, `f64_parse_text_ref`: same bits or the same error at the same offset) |
-| `parseU64`, `parseI64`, `…In` | overflow against one precomputed cutoff (base 10: the first 18 digits unchecked) | a division per digit (`int_parse_ref`) |
-| `addU64`, `addI64`, `toStringRadix(10)`, templates `"$x"` | 8 digits per word by reciprocal multiplies, stored with `storeLe64` (std) / `pushLe64` (the prelude's `strFmtU64`) | the digit loop `sbRadixGen` (`dec_ref`; the template's text in `tests/std/textcheck`) |
+| `toStr`, `addF64`, `json` numbers | F64 (2026-11-18, `perf/number-text`): the digits of a regular double from **one 192-bit product** (zmij's `to_decimal`; the scaling by 10^-(k+1) is Xiang JunBo's): x = v / 10^(k+1) in fixed point with 64 fraction bits, from `FT_G`'s power as 128 bits; `floor(x) + 1` or `floor(x)` when it lies in the rounding interval (frac(x) + hu >= 1, frac(x) <= hu, hu the half ulp), else `10 floor(x) + round(10 frac(x))`. A comparison within 16 units of 2^-64 of its threshold (256 for the rounding of the last digit), an exact tie included, is left to Schubfach, as are powers of two, subnormals and the largest exponent: the digits are Schubfach's for every input. The 16 digits by doubling multiply-high in vector lanes (`ftDigits16`: `Vec<U32, 4>`, `Vec<U16, 8>`; lane by lane on the JS target), the point inserted into the two digit words by masks and shifts, the text written in a local array and appended as one 32-byte copy, the length cut back. F32 and the fallback: Schubfach (Giulietti 2021, as the JDK's `DoubleToDecimal` / `FloatToDecimal`, except that one digit fewer is tried from `s >= 10`, not the JDK's two-digit minimum), 126-bit table `FT_G` (617 powers), digits 8 at a time (`ftDigits8`) into a local array, appended once. Both: the integer fast path; the least 2 (F64) / 7 (F32) subnormals and NaN / infinities / zeros keep the reference | `ftFormatRef` = Burger–Dybvig on big integers (`f64_shortest_ref`, `f32_shortest_ref`); Schubfach for the one-product digits (`f64_fast_schubfach`), `ftDigits8` for the vector digits (`digits16_ref`) |
+| `parseF64`, `parseF32`, `…In` | digit runs by words (2026-11-18, `perf/number-text`): the leading digits of 8 bytes (`digitRun`: the first byte that is not a digit, by a SWAR test whose lowest mark is exact), all 8 or the last ones; after a full word the next 16 bytes at once (a fraction of 15 or of 16 digits takes one path); one digit and a point without a word; an exponent of up to 6 digits from one word; within 8 bytes of the end of the buffer one digit at a time. Then F64 with a value v <= 2^53 and an exponent -22 .. 22: Clinger's fast path (one IEEE multiply or divide by an exact `FT_EXACT10[k]`); otherwise up to 19 significant digits: Eisel–Lemire as fast_float computes it (table `FT_P5`, 5^q for q = -342..308; no fallback, Mushtak and Lemire 2023), in unsigned arithmetic on q + 342; more digits keep the big integers. The core is inlined per format and returns one status word and the bits, so the `Result` is built once | `parseF64Ref` / `parseF32Ref` = `ftFromDecimal` (`f64_parse_ref`, `f64_parse_text_ref`, and on a range of a buffer with arbitrary bytes around it `f64_parse_in_ref`: same bits or the same error at the same offset) |
+| `parseU64`, `parseI64`, `…In` | base 10, 1 to 20 digits (2026-11-18, `perf/number-text`): three words of eight digits (the last 8 bytes, the 8 before them, the first ones; the bytes that are not their digits zeroed by shifts), one test that every byte is a digit, no branch on the length; `parseU64In` tries this before it looks for a `+`. Everything else (other bases, more digits, any error, fewer than 8 digits within 8 bytes of the buffer's end): the loop, overflow against one precomputed cutoff (base 10: the first 18 digits unchecked) | a division per digit (`int_parse_ref`; on a range of a buffer `int_parse_in_ref`) |
+| `addU64`, `addI64`, `toStringRadix(10)`, templates `"$x"` | std (2026-11-18, `perf/number-text`): 20 digits in a local array (`ftDigits16` for the low 16, two divisions for the 4 high ones), the last n appended as one 24-byte copy and the length cut back, no branch on the length. Templates (the prelude's `strFmtU64`): 8 digits per word by reciprocal multiplies, `pushLe64` | the digit loop `sbRadixGen` (`dec_ref`; the template's text in `tests/std/textcheck`) |
 | `String(b)`, `String.fromUtf8`, `b.isUtf8()`, `utf8ErrorAt` | an ASCII prefix 64 bytes at a time (eight words or-ed); then the prelude's shift-based state machine (9 states as bit offsets in one 256-entry `U64` table) on the two halves in lockstep (the second from the first non-continuation byte after the middle), 16 bytes of each skipped while both are ASCII between characters | `utf8DecodeAt` one character at a time (`utf8_valid_ref`) |
 | the same, on the optimized C build (since 2026-11-17, night) | `strIsUtf8Vec`, the **native alternative** of the state machine (`@native`, SPEC-v1 §8.5): the Keiser–Lemire lookup algorithm in `Vec<U8, 16>` code (three 16-entry tables per byte, as `bench/utf8`), 128 bytes a step with one test when all are ASCII, a block of 64, a zero-padded tail; under 64 bytes the state machine | the state machine above, which every other target runs (`utf8_native_ref`: the two agree, and agree with the decoder, on generated bytes and on texts of 64 bytes or more built from a seed) |
 | `find`, `findFrom`, `contains`, `replace`, `split`, `lines` | 8 starting offsets per step (32 while none matches): the words at `i` and `i + len - 1` against the needle's first and last byte repeated (`zeroBytes`, exact), candidates verified; pieces copied whole | byte loops (`find_finds`, `pieces_ref`) |
@@ -7203,6 +7203,52 @@ against references, not proven to implement them. The references are exact big-i
 algorithms, but they are code too: the sweeps above compare the parsers with
 `parseF64Ref`, which had the long-decimal bug, so parsing of more than 19 digits rests on
 the two independent oracles named above, not on those sweeps.
+
+**Numbers, second pass (stream `perf/number-text`, 2026-11-18).** The four number rows of the
+table are this pass. Measured as above (7 rounds alternating, 1-minute load 14.9–36.4 under the
+host lock; before = the main checkout, whose number code is 17a76692's), Clever / competitor,
+before -> after: F64 text 1.22 -> 0.52 (ryu), 1.59 -> 0.68 (zmij) on random bits, 0.77 -> 0.35
+(ryu), 2.05 -> 0.94 (zmij) on cents; U64 text 0.86 -> 0.43 (itoa) uniform, 0.64 -> 0.29 (itoa)
+mixed lengths; F64 parse 1.02 -> 0.90 (std), 1.11 -> 0.94 (fast-float2) on random bits, 1.03 ->
+0.91 (std), 1.15 -> 1.03 (fast-float2) on cents; U64 parse 0.97 -> 0.59 (std), 1.41 -> 0.86
+(atoi_simd) uniform, 1.04 -> 0.85 (std), 1.19 -> 0.96 (atoi_simd) mixed lengths. Executed
+checks per value (a `--count-checks` build of `bench/text/text.clv`): F64 text 73 / 61 -> 2,
+U64 text 35 / 21 -> 2, F64 parse 61 / 42 -> 16, U64 parse 43 / 23 -> 0. On the JS and wasm
+targets the same code is not slower (100,000 doubles as text under Node: JS 150 -> 42 ms on
+random bits and 84 -> 67 ms on cents, wasm 5.3 -> 3.0 and 4.6 -> 3.5 ms; the vector digits run
+lane by lane there). One visible difference: the fixed-size copies ask the buffer for 32 bytes
+(integers: 24) before the length is cut back, so its capacity can grow one step before the
+text needs it (`heapUsed`, and the trap point of a buffer at its limit, move with it, the same
+on every target).
+*Tested, not proven*, as the rest of this section: the new laws `f64_fast_schubfach` (the
+one-product text is Schubfach's), `digits16_ref`, `int_parse_in_ref` and `f64_parse_in_ref`
+(`tests/std/run.sh`), and in `textcheck`: the one-product digits against Schubfach's on
+2·10^6 doubles (random bits, significands of three set bits or next to the least and the
+largest one, the neighbours of m / 10^j: `textcheck fmt64 N` for more), every 8-digit
+number in both lanes of `ftDigits16` (`textcheck digits`; 2·10^6 of them in the suite),
+10^6 integers and 10^6 floats parsed **inside a buffer** whose bytes on both sides
+are digits, points, signs and `e` half of the time (the word reads see them), the integers
+near 2^63 and 2^64, the fractions with leading zeros (a digit read past the range changes
+the value). `std_strings` adds 132 doubles for every layout and path of the formatter and
+82 numbers in buffers, expectations from the Python model, on every target. Mutants of
+each new path (no fallback, a wrong reciprocal, a wrong pad, `>=` for `>` in the overflow
+test, an unbounded second word, a wrong length) fail these sweeps or trap; two changed
+reciprocals are equivalent on their ranges. Run once on this source (0 disagreements):
+`textcheck quick 20` (4·10^6 random F64 and the edge patterns against the big integers,
+2·10^7 integers and 2·10^7 floats in buffers, 4·10^6 inputs of every other parse sweep),
+`textcheck fmt64 1000000000` (10^9 doubles: the one-product digits against Schubfach's) and
+`textcheck digits` (every x below 10^8 through `ftPushDec` and through both lanes of
+`ftDigits16`).
+*Trusted* (added): that the one-product digits equal Schubfach's rests on the argument in
+the comment of `ftFormat64Fast` (the fraction of the product and the half ulp are each
+within one unit of 2^-64 of the exact values, every decision nearer than 16 units to its
+threshold goes to Schubfach, and the three cases are Schubfach's candidates), which is not
+machine-checked; its exponent arithmetic (the table index, the shift taken `& 7`, the
+scale of the product, 4 g within 4 of the exact power, the half ulp in [1/20, 1/2)) is
+checked for every exponent field against exact integers by
+`tests/models/floattext_tables.py check`. No check was removed by assumption: the ones that
+went were decided by the compiler from masks, shifts and branch facts, or their code is
+gone (`clever checks bench/text/text.clv` lists the rest with their reasons).
 
 **Benchmark** (`bench/text/run.py`, [docs/perf/TEXT.md](../perf/TEXT.md)). Current, after
 the review fixes: host, 1 thread, 9 rounds alternating, **load 8.6**. Clever / competitor,
@@ -8286,6 +8332,10 @@ counts of refused and decoded texts on all three.
 - 2026-11-17 (night, branch `perf/base64-decode`): `base64Decode` uses vectors (§17.13);
   `deinterleave4` and `interleave3`, and a constant lookup table as one load on the targets
   without vectors (SPEC-v1 §7.1).
+- 2026-11-18 (stream `perf/number-text`): §17.2.1's number rows: F64 text from one
+  192-bit product with vector digits, integer text written once, decimal integers and float
+  digit runs by words; the laws `f64_fast_schubfach`, `digits16_ref`, `int_parse_in_ref`,
+  `f64_parse_in_ref`.
 
 
 ---
