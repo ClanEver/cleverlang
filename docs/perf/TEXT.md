@@ -29,7 +29,7 @@ had stayed above 10 for over 10 minutes, so the run was made anyway; an earlier 
 27–32 gave the same picture, ratios within about 0.1–0.3 of these, Base64 decode 1.04).
 Before: main at 2187d47 (its compiler and `lib/std`; `parseF64In` / `parseU64In` shimmed
 as `parseF64(String(range))`, what the old API needed; no Base64). After: branch
-`work/std-text` at the Clinger commit. Raw data: `docs/perf/data/text-before.json`,
+`work/std-text` (the UTF-8 rows rerun after the ASCII-prefix commit, load 49–51). Raw data: `docs/perf/data/text-before.json`,
 `text-after.json`. The formatters' 10^5 values are generated before the clock starts on both
 sides (driver.c and text_bench; the first run generated them inside Clever's timed loop
 only, which charged Clever about 1.5 ms of splitmix64 on the F64 rows).
@@ -44,11 +44,11 @@ only, which charged Clever about 1.5 ms of splitmix64 on the F64 rows).
 | F64 parse, cents | 144,172 us | 1,242 us | std 1,089 us: 129 -> **1.13** (0/9); fast-float2 984 us: 139 -> **1.29** (0/9) |
 | U64 parse, uniform | 9,272 us | 2,054 us | std 2,071 us: 3.4 -> **0.98** (7/9, tie); atoi_simd 1,328 us: 6.0 -> **1.64** (0/9) |
 | U64 parse, mixed | 6,126 us | 1,595 us | std 1,455 us: 3.2 -> **1.09** (0/9); atoi_simd 1,083 us: 4.4 -> **1.43** (0/9) |
-| UTF-8 ASCII 16 KiB | 10.1 us | 0.6 us | std 0.4 us: 20.5 -> **1.57**; simdutf8 0.1 us: 62 -> **4.80** |
-| UTF-8 ASCII 1 MiB | 647 us | 36.0 us | std 22.6 us: 20.6 -> **1.60**; simdutf8 9.5 us: 44 -> **3.76** |
-| UTF-8 Latin 1 MiB | 1,223 us | 294 us | std 1,003 us: 1.01 -> **0.31** (9/9, win); simdutf8 95 us: 10.3 -> **3.09** |
-| UTF-8 CJK 1 MiB | 959 us | 283 us | std 678 us: 1.10 -> **0.41** (9/9, win); simdutf8 88 us: 8.9 -> **3.17** |
-| UTF-8 emoji 1 MiB | 956 us | 332 us | std 836 us: 1.12 -> **0.42** (9/9, win); simdutf8 93 us: 9.0 -> **3.62** |
+| UTF-8 ASCII 16 KiB | 10.1 us | 0.2 us | std 0.4 us: 20.5 -> **0.56** (9/9, win); simdutf8 0.1 us: 62 -> **1.72** |
+| UTF-8 ASCII 1 MiB | 647 us | 15.4 us | std 27.7 us: 20.6 -> **0.55** (9/9, win); simdutf8 10.8 us: 44 -> **1.45** |
+| UTF-8 Latin 1 MiB | 1,223 us | 362 us | std 1,027 us: 1.01 -> **0.35** (9/9, win); simdutf8 116 us: 10.3 -> **3.25** |
+| UTF-8 CJK 1 MiB | 959 us | 360 us | std 841 us: 1.10 -> **0.43** (9/9, win); simdutf8 116 us: 8.9 -> **3.13** |
+| UTF-8 emoji 1 MiB | 956 us | 450 us | std 928 us: 1.12 -> **0.48** (9/9, win); simdutf8 116 us: 9.0 -> **3.88** |
 | find, rare 6-byte needle, 1 MiB | 738 us | 106 us | memmem 28.3 us: 23.0 -> **3.74**; std 193 us: 3.4 -> **0.56** (9/9, win) |
 | find, common `the `, 1 MiB | 1,403 us | 235 us | memmem 387 us: 3.3 -> **0.60** (9/9, win); std 1,406 us: 0.85 -> **0.15** (win) |
 | Base64 encode 1 MiB | none | 307 us | base64 327 us: **0.94** (7/9, tie); base64-simd 111 us: **2.76** |
@@ -57,7 +57,8 @@ only, which charged Clever about 1.5 ms of splitmix64 on the F64 rows).
 What changed (SPEC-v3 §17.2.1, §17.13): Schubfach float text instead of Burger–Dybvig on
 big integers; Eisel–Lemire parsing with 8-digit reads instead of big integers; 8-digit
 integer text; one cutoff instead of a division per digit when parsing integers; the
-prelude's UTF-8 check as a shift-based state machine on two halves at once; Clinger's fast
+prelude's UTF-8 check as a 64-byte ASCII prefix loop, then a shift-based state machine on
+two halves at once (the prefix loop: ASCII 1 MiB 38 -> 14 us in an A/B, 0.37); Clinger's fast
 path before Eisel–Lemire for short exact decimals (cents: 1,945 -> 1,655 us in an A/B, 0.85); a SWAR
 first-and-last-byte search; whole-range copies in replace / split / lines; a new Base64
 module. Every fast path keeps its old code as a reference and a law comparing the two
@@ -65,7 +66,7 @@ module. Every fast path keeps its old code as a reference and a law comparing th
 
 ## Open gaps
 
-- **SIMD.** simdutf8 (3.1–4.8x), memchr's memmem on a rare needle (3.7x), base64-simd
+- **SIMD.** simdutf8 (1.5–1.7x on ASCII, 3.1–3.9x otherwise), memchr's memmem on a rare needle (3.7x), base64-simd
   (2.7–2.8x) and atoi_simd (1.4–1.6x) use NEON. `std` cannot: it must run on the JS target,
   whose `w32` legalization has no vectors (SPEC-v3 §11.1). `bench/utf8` and
   `bench/base64` already have Clever vector code at simdutf's speed for the C target; a
@@ -76,7 +77,5 @@ module. Every fast path keeps its old code as a reference and a law comparing th
   fewer multiplies.
 - **F64 parse** 1.1–1.3x fast-float2: the per-digit loop for fewer than 8 digits and the
   result wrapped twice (`Result<U64>`, then `Result<F64>`).
-- **UTF-8 ASCII** 1.6x Rust std: a 64-byte ASCII prefix loop was tried and did not pay
-  (A/B 1.00).
 - **Base64 decode** 1.04 (load 31) to 1.29 (load 40) of the `base64` crate: reading the 8
   characters with one load instead of 8 byte reads was tried and was 5% slower.

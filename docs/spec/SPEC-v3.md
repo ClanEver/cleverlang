@@ -7021,7 +7021,7 @@ b.len`; an `InvalidDigit` offset is an offset into `b`) and `StringBuilder.clear
 | `parseF64`, `parseF32`, `…In` | digits read 8 at a time; F64 with a value v <= 2^53 and an exponent -22 .. 22: Clinger's fast path (one IEEE multiply or divide by an exact `FT_EXACT10[k]`); otherwise up to 19 significant digits: Eisel–Lemire as fast_float computes it (table `FT_P5`, 5^q for q = -342..308; no fallback, Mushtak and Lemire 2023); more digits keep the big integers | `parseF64Ref` / `parseF32Ref` = `ftFromDecimal` (`f64_parse_ref`, `f64_parse_text_ref`: same bits or the same error at the same offset) |
 | `parseU64`, `parseI64`, `…In` | overflow against one precomputed cutoff (base 10: the first 18 digits unchecked) | a division per digit (`int_parse_ref`) |
 | `addU64`, `addI64`, `toStringRadix(10)`, templates `"$x"` | 8 digits per word by reciprocal multiplies, stored with `storeLe64` (std) / `pushLe64` (the prelude's `strFmtU64`) | the digit loop `sbRadixGen` (`dec_ref`; the template's text in `tests/std/textcheck`) |
-| `String(b)`, `String.fromUtf8`, `b.isUtf8()`, `utf8ErrorAt` | the prelude's shift-based state machine (9 states as bit offsets in one 256-entry `U64` table) on the two halves in lockstep (the second from the first non-continuation byte after the middle), 16 bytes of each skipped while both are ASCII between characters | `utf8DecodeAt` one character at a time (`utf8_valid_ref`) |
+| `String(b)`, `String.fromUtf8`, `b.isUtf8()`, `utf8ErrorAt` | an ASCII prefix 64 bytes at a time (eight words or-ed); then the prelude's shift-based state machine (9 states as bit offsets in one 256-entry `U64` table) on the two halves in lockstep (the second from the first non-continuation byte after the middle), 16 bytes of each skipped while both are ASCII between characters | `utf8DecodeAt` one character at a time (`utf8_valid_ref`) |
 | `find`, `findFrom`, `contains`, `replace`, `split`, `lines` | 8 starting offsets per step (32 while none matches): the words at `i` and `i + len - 1` against the needle's first and last byte repeated (`zeroBytes`, exact), candidates verified; pieces copied whole | byte loops (`find_finds`, `pieces_ref`) |
 
 **Proven, tested, trusted.** Nothing here is kernel- or Lean-proven: every law above is
@@ -7048,8 +7048,8 @@ against exact references, not proven to implement them.
 measured anyway). Clever / competitor, below 1 faster: F64 text 1.29 (ryu) / 1.69 (zmij) on
 random bits, 0.78 / 2.11 on cents, was 60 / 85; F64 parse 1.05 / 1.11 (Rust std /
 fast-float2), was 48; U64 text 0.95 / 0.87 (itoa: a tie, a win), was 5.6; U64 parse 0.98
-(Rust std, a tie), was 3.4; UTF-8 non-ASCII 0.31–0.42 of Rust std (was 1.0–1.1) and 3.1–3.6
-of simdutf8; search 0.56 of Rust `str::find` for a rare needle (memmem 3.7) and 0.60 of
+(Rust std, a tie), was 3.4; UTF-8 ASCII 0.55 of Rust std (was 20) and 1.45–1.72 of simdutf8,
+non-ASCII 0.35–0.48 of Rust std (was 1.0–1.1) and 3.1–3.9 of simdutf8; search 0.56 of Rust `str::find` for a rare needle (memmem 3.7) and 0.60 of
 memmem for a common one; Base64 0.94 / 1.29 (base64 crate), 2.8 / 2.7 (base64-simd).
 The SIMD competitors stay ahead because `std` must run on the JS target, whose `w32`
 legalization has no vectors (§11.1): a portable scalarization of `Vec` there would let
