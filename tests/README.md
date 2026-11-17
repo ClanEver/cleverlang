@@ -110,7 +110,7 @@ the default. `tests/run.sh --no-opt` checks the unoptimized pipeline instead (`-
 output under `out/difftest-noopt/`). The interpreter and the Lean model are never optimized,
 so both runs compare against the same reference.
 
-Programs run in parallel; `--jobs N` bounds the child processes (default: all cores).
+Programs run in parallel; `--jobs N` bounds the child processes (`tests/run.sh`: of the whole run, default 10).
 
 ### Result cache
 
@@ -139,7 +139,7 @@ it and no other. The key of one (program, target) is a hash of:
   - interp, interp-spec: `clever flow F --target interp`, the Flow module the interpreter
     runs, with its source positions (`pos := { line, col }`) removed (no interpreter reads
     them, and a line added above a function would move every position after it);
-  - c: the C of `clever c F` and, outside the quick tier and `--no-opt`, of
+  - c: the C of `clever c F` and, outside the fast tier and `--no-opt`, of
     `clever c F --check-elisions` (the files the C target then compiles);
   - wasm: the wasm32 C of `clever wasm-c F` (what `clever wasm` gives clang);
   - js: the module of `clever js F`;
@@ -189,69 +189,59 @@ artifact itself. The one artifact not printed by its own target is the interpret
 inputs among the compiler sources are listed above, and a new compiler file is an input
 until `INTERP_NOT_INPUTS` names it.
 
-Fingerprinting costs one `clever` invocation per artifact. In the land tier that is the
+Fingerprinting costs one `clever` invocation per artifact. For interp and C that is the
 interp Flow and the two C files, about 2-10 s of CPU per program (0.1-1.5 s for the Flow,
 the rest for the C).
 
-## Tiers (`tests/run.sh --tier quick|land|full`)
+## Tiers (`tests/run.sh [--tier fast|full]`)
 
-`tests/run.sh` runs its sections (every `@@` block in it: the consistency checks, the Lean
-unit tests, each `tests/*/run.sh`, and the differential run) in parallel through
-`tools/run_sections.py`, `--section-jobs` at a time (default 6), longest first by the
-times recorded in `out/test-times.json`. Each section's output is printed as one block when
-it ends, with a line `-- TITLE: ok|FAIL in S s`; the end lists every section's time, then
-the failures with the end of the first failure's output.
+There are two tiers (SPEC-v3 §0.3 rule 9, 2026-11-17). What changed in the tree never
+decides what runs: a tier runs the same things every time, so it takes the same time every
+time.
 
-When each tier runs (SPEC-v3 §0.3 rules 8 and 9, 2026-11-17):
+* **fast** (the default): the only run a merge to main waits for. Its budget is **5
+  minutes** of wall time at the default `--jobs 10`; a run over the budget ends with an
+  `OVER BUDGET` line. It runs:
+  - the differential run of **every** program: `clever check` (every `err_` case) and the
+    **interp**, **C**, **wasm** and **js** targets, each C program built once (no
+    assumption, elision, sanitizer or TSan rebuilds), with no result cache (`--no-cache`: the whole run is
+    under three minutes of wall time, so nothing is reused and nothing can be stale);
+  - the standard library's laws (`tests/std/run.sh`, one `clever test` per law, in
+    parallel);
+  - every section of `tests/run.sh` not marked `tier: full`: the ones that take seconds.
+* **full** (`--tier full`): everything, later. It adds the other targets of the
+  differential run (interp-spec and the Lean model), the C variants, and the sections marked
+  `tier: full`: the kernel sweeps, kv, the concurrency simulation, the `-g` differential
+  run, packages, the scheduler suite, the formatter's perturbations, the trust reports,
+  the heap poison run, the crypto expectation models, the thread runtime under TSan, the
+  signed-overflow proofs, the Eq-law proofs and `clever prove` of the standard library's
+  hash and HashMap laws. Nothing waits for it: run it when you
+  choose to (after a batch of merges, before a release), and fix what it finds then. It
+  reuses the recorded results whose fingerprint matches ("Result cache").
 
-* **During work:** the quick tier (the default).
-* **Per change**, before a branch merges to main: `--tier land`, plus one review pass of the
-  branch. No benchmark: a worker optimizing something may time just the rows it is working
-  on (5 rounds, no waiting for a quiet host).
-* **Per batch**, once after a set of branches has merged: `--tier full` (the CI-like run;
-  main is **green** only at a commit where it passed), then one benchmark pass against Rust
-  for the affected rows and the summary tables in docs/perf/ updated.
+`tests/run.sh` runs its sections (every `@@` block in it, the differential run among them)
+through `tools/run_sections.py`, `--section-jobs` at a time (default 4), longest first by
+the times recorded in `out/test-times.json`. Each section's output is printed as one block
+when it ends, with a line `-- TITLE: ok|FAIL in S s`; the end lists every section's time
+(`later` for a section the fast tier left out), then the failures with the end of the
+first failure's output.
 
-* `--tier quick` (the default when no tier is given, since 2026-11-14): for day-to-day
-  work. Against the files changed since the merge-base with main: every program on the
-  interpreter and C, each C program built once (no assumption, elision, sanitizer or TSan
-  rebuilds); the other targets for a program whose own files changed, and an emitter's
-  target when that emitter changed (`tools/tiers.py` `BACKEND_TARGETS`); a section that
-  took over 30 s last time (`tiers.HEAVY_SECONDS`, from `out/test-times.json`) only when
-  one of its own inputs changed, the others as in the land tier. An unchanged `lib/`
-  program runs on the interpreter only (its C and wasm builds take minutes each).
-* `--tier full`: everything. Run once per batch, after a set of branches has merged; main
-  is **green** only at a commit where the full tier passed (SPEC-v3 §0.3 rule 9).
-  Like every tier it reuses the recorded results whose fingerprint matches ("Result
-  cache"), so a full run after a small change reruns only what the change reaches;
-  `--no-cache` is a cold run.
-* Every tier leaves out a few checks that cost much and found little (2026-11-14): the
-  reference interpreter (interp-spec) does not run `lib/` programs, `lib/` programs are not
-  rebuilt under ASan + UBSan, the Lean model of a `lib/` program runs its first 8 calls
-  (`difftest.LEAN_LIB_CALLS`), the `-g` differential run of tests/debug covers
-  `tests/cases` and `examples`, kv's laws run 50-100 random inputs (were 150-300), and the
-  concurrency section runs each TSan build 3 times per thread count (was 20).
-* `--tier land`: the per-change suite a worker runs before its branch merges to main. Against
-  the files changed since the merge-base with main (`--base B`; committed, uncommitted and
-  untracked), as `tools/tiers.py` maps them:
-  - the differential run on **every** program: `clever check` (every `err_` case) and the
-    **interp** and **C** targets always; **lean**, **wasm** and **js**
-    for a program whose own files changed (its `.clv`, `.expect`, `.native.expect`,
-    `.err`; for `lib/` and package programs any file of `lib/` or `tests/packages/`), and
-    for every program when a compiler file those targets read changed: `Backend/C.lean`
-    adds wasm, `Backend/Js.lean` js, `Backend/LeanModel*`
-    lean, `Flow/Interp.lean` and `Flow/InterpFast.lean` interp-spec, and **any other
-    compiler file** (`Clever/` outside `Clever/Tests/`, `Main.lean`,
-    `runtime/`) adds every target, except the Clever libraries (`Clever/Prelude/`,
-    `lib/std/`, `tiers.LIBRARY`), which add no target;
-  - every other section whose inputs (its `inputs:` line) changed; a compiler change
-    runs every section, a prelude or `lib/std/` change only the sections that name it;
-  - a changed file no rule claims, or a change to the harness itself (tests/run.sh,
-    tools/difftest.py, tiers.py, run_sections.py, c_harness.py, clvsig.py, wasm_run.mjs,
-    the lake files), runs everything, as the full tier does. Documentation (`docs/`,
-    `*.md`) and `bench/` (except the files the scoreboard-check section reads) change nothing.
-  The table shows the targets the tier left out as `-`, and a line under it says how many
-  programs were narrowed.
+`--jobs N` (default 10) caps the child processes of the **whole** run, not of the
+differential run alone: it is the size of the token pool the sections share
+(`tools/jobserver.py`). `tools/difftest.py`, `tests/kernel/sweep.py` and `tools/par.py`
+(which runs a list of shell commands in parallel) take a token per child. A section that
+loops over many commands should hand them to `tools/par.py` instead of running them one
+by one or starting its own pool.
+
+A section that grows past about 30 seconds either gets faster or gets `tier: full`: the
+fast tier's budget is the rule, and the last lines of every run show where the time went.
+
+Every tier leaves out a few checks that cost much and found little (2026-11-14): the
+reference interpreter (interp-spec) does not run `lib/` programs, `lib/` programs are not
+rebuilt under ASan + UBSan, the Lean model of a `lib/` program runs its first 8 calls
+(`difftest.LEAN_LIB_CALLS`), the `-g` differential run of tests/debug covers
+`tests/cases` and `examples`, kv's laws run 50-100 random inputs (were 150-300), and the
+concurrency section runs each TSan build 3 times per thread count (was 20).
 
 ## Bit-exact reference programs
 

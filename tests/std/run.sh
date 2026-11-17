@@ -4,55 +4,52 @@
 # tests/cases/std_* (the differential run, with the same laws on chosen inputs).
 #
 #   tests/std/run.sh [N]        (N generated inputs per law, default 60; needs lake build)
+#   tests/std/run.sh --proofs   only `clever prove` of hash.clv and hashmap.clv (minutes; the
+#                               full tier's section)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-N=${1:-60}
 CLEVER=.lake/build/bin/clever
 fail=0
-for f in lib/std/*.clv; do
-  laws=$(sed -n 's/^law \([A-Za-z0-9_]*\).*/\1/p' "$f")
-  [[ -z $laws ]] && continue
-  for l in $laws; do
-    if out=$("$CLEVER" test "$f" --law "$l" --n "$N" 2>&1) && grep -q "^ok law $l " <<<"$out"; then
-      echo "ok   $f: $l"
-    else
-      echo "FAIL $f: $l"
-      echo "$out" | tail -5
-      fail=1
-    fi
+if [[ ${1:-} == --proofs ]]; then
+  # hash.clv and hashmap.clv (SPEC-v3 §17.11): every law with a proof is proven, by Clever's
+  # kernel or by Lean (`clever prove`); the others are the tested whole-table laws above
+  for f in lib/std/hash.clv lib/std/hashmap.clv; do
+    out=$("$CLEVER" prove "$f" 2>&1) || true
+    rm -f "${f%.clv}.proofs.json"
+    for l in $(awk '/^law /{n=$2; sub(/\(.*/, "", n)} /^  proof by/{if (n != "") print n; n=""}' "$f"); do
+      if grep -q "^proven.* $l " <<<"$out"; then echo "ok   $f: $l proven"; else
+        echo "FAIL $f: $l not proven"; grep " $l " <<<"$out" | head -2; fail=1; fi
+    done
   done
-done
-# @derive(Codec<Json>) (SPEC-v3 §17.5): the Codec laws of the derived impls of std_json's records
-for l in 'Codec<Json>.roundtrip<Point>' 'Codec<Json>.canonical<Point>' 'Codec<Json>.roundtrip<User>' \
-  'Codec<Json>.canonical<User>'; do
-  if out=$("$CLEVER" test tests/cases/std_json.clv --law "$l" --n "$N" 2>&1) && grep -q "^ok law $l " <<<"$out"; then
-    echo "ok   tests/cases/std_json.clv: $l"
+  [[ $fail == 0 ]] && echo "ALL OK" || { echo "FAILED"; exit 1; }
+  exit 0
+fi
+N=${1:-60}
+# one `clever test` per law, in parallel under the suite's core pool (tools/par.py)
+law() {  # law FILE NAME: the line of one law
+  local out
+  if out=$("$CLEVER" test "$1" --law "$2" --n "$N" 2>&1) && grep -qF "ok law $2 " <<<"$out"; then
+    echo "ok   $1: $2"
   else
-    echo "FAIL tests/cases/std_json.clv: $l"
+    echo "FAIL $1: $2"
     echo "$out" | tail -5
-    fail=1
+    return 1
   fi
-done
-# HashMap's whole-table laws (SPEC-v3 §17.11), stated in tests/cases/std_hashmap.clv
-for l in hm_model hm_get_after_set hm_get_after_remove hm_len_new_key hm_iter_once; do
-  if out=$("$CLEVER" test tests/cases/std_hashmap.clv --law "$l" --n "$N" 2>&1) && grep -q "^ok law $l " <<<"$out"; then
-    echo "ok   tests/cases/std_hashmap.clv: $l"
-  else
-    echo "FAIL tests/cases/std_hashmap.clv: $l"
-    echo "$out" | tail -5
-    fail=1
-  fi
-done
-# hash.clv and hashmap.clv (SPEC-v3 §17.11): every law with a proof is proven, by Clever's
-# kernel or by Lean (`clever prove`); the others are the tested whole-table laws above
-for f in lib/std/hash.clv lib/std/hashmap.clv; do
-  out=$("$CLEVER" prove "$f" 2>&1) || true
-  rm -f "${f%.clv}.proofs.json"
-  for l in $(awk '/^law /{n=$2; sub(/\(.*/, "", n)} /^  proof by/{if (n != "") print n; n=""}' "$f"); do
-    if grep -q "^proven.* $l " <<<"$out"; then echo "ok   $f: $l proven"; else
-      echo "FAIL $f: $l not proven"; grep " $l " <<<"$out" | head -2; fail=1; fi
+}
+export -f law
+export CLEVER N
+{
+  for f in lib/std/*.clv; do
+    for l in $(sed -n 's/^law \([A-Za-z0-9_]*\).*/\1/p' "$f"); do echo "law $f $l"; done
   done
-done
+  # @derive(Codec<Json>) (SPEC-v3 §17.5): the Codec laws of the derived impls of std_json's records
+  for l in 'Codec<Json>.roundtrip<Point>' 'Codec<Json>.canonical<Point>' 'Codec<Json>.roundtrip<User>' \
+    'Codec<Json>.canonical<User>'; do echo "law tests/cases/std_json.clv '$l'"; done
+  # HashMap's whole-table laws (SPEC-v3 §17.11), stated in tests/cases/std_hashmap.clv
+  for l in hm_model hm_get_after_set hm_get_after_remove hm_len_new_key hm_iter_once; do
+    echo "law tests/cases/std_hashmap.clv $l"
+  done
+} | python3 tools/par.py || fail=1
 # strings.clv / floattext.clv (SPEC-v3 §17.2): the power-of-ten tables and the prelude's UTF-8
 # state machine match their generators, and the fast paths (Schubfach, Eisel-Lemire, the
 # eight-digit blocks, the validator, the parsers) agree with their references on many inputs,

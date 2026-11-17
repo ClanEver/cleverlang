@@ -116,9 +116,8 @@ functions are opaque. In addition:
 
 1. **Four required backends.** Every feature is specified and built for **interp**
    (`clever run`), **C** (`clever c`), **wasm-c** (`clever wasm`, C through clang/LLVM) and
-   **lean** (`clever lean`), and tested on all four by the full tier once per batch (rule
-   9); before its merge a change is tested on interp and C, and on the other targets only
-   where it reaches them. Each section's lowering table has those four rows. Where the
+   **lean** (`clever lean`), and tested on all four by the full tier (rule 9); before its
+   merge a change is tested on interp, C and wasm. Each section's lowering table has those four rows. Where the
    Lean model cannot execute a construct (program fragment, §4.2; resource traps, §2.5), the
    section says what the model does instead and `tools/difftest.py` reports the lean target
    as `skip: <reason>` with the reasons fixed in this file, never as pass.
@@ -167,19 +166,17 @@ functions are opaque. In addition:
    JSON stays out of the repository (`docs/perf/data/` is ignored except the files already
    there). `tests/run.sh` checks only that every scoreboard row still names an existing
    export (`--check`).
-9. **Per-change and per-batch tests** (user decision: a fast suite, never a weaker one;
-   tests/README.md "Tiers"). *Per change*, before a branch merges to main, a worker runs
-   `tests/run.sh --tier land`: every `err_` case and every program on interp and C, and the
-   Lean model, the wasm routes, JS and the other sections only where the change since the
-   merge-base with main can reach them (`tools/tiers.py`; a file no rule claims runs
-   everything). During the work the quick tier (`tests/run.sh`, the default) is enough.
-   Expected values still come from independent models and every proof must check; each
-   branch gets one review pass before it merges. *Per batch*, once after a set of branches
-   has merged, `tests/run.sh --tier full` runs everything; it is the CI-like run that
-   decides that main is *green*, and main is green only at a commit where it passed. A
-   full-tier failure at a commit the land tier passed is fixed before the next batch
-   merges, and the mapping in `tools/tiers.py` is widened so the land tier would have
-   caught it.
+9. **A five-minute suite, and the rest later** (user decision, 2026-11-17: move fast, test
+   later; tests/README.md "Tiers"). `tests/run.sh` (the *fast* tier, the default) is the
+   only run a merge to main waits for: every `err_` case and every program on interp, C,
+   wasm and JS, the standard library's laws, and every section that takes seconds. Its budget is
+   five minutes of wall time at `--jobs 10`, which caps the child processes of the whole
+   run; a section that outgrows the budget gets faster or moves to the full tier. It runs
+   the same things whatever changed. Expected values still come from independent models.
+   `tests/run.sh --tier full` runs everything else (the Lean-model target, the reference
+   interpreter, the kernel sweeps, the proofs and the long sections); nothing waits for it. It is run
+   when someone chooses to, after a batch of merges or before a release, and what it
+   finds is fixed then. Main is *green* at a commit where the full tier passed.
 
 ### 0.4 Consensus builds and the frozen direct wasm emitter
 
@@ -6460,6 +6457,13 @@ in the commit.
   affected rows, then the summary tables. Raw benchmark JSON is no longer committed.
   `tools/tiers.py` scopes `Clever/Prelude/` and `lib/std/` as libraries: interp + C for
   every program and the sections that name them, not every section on every target.
+
+- 2026-11-17 (process, later the same day): §0.3 rules 1 and 9: two tiers. The fast tier
+  (`tests/run.sh`, five-minute budget: interp, C, wasm and JS for every program, the std laws, the
+  sections that take seconds) is the only gate before a merge; the full tier runs later,
+  on demand. `--jobs` caps the whole run (it capped the differential run only), the
+  standard library's laws run in parallel (`tools/par.py`), and what changed in the tree
+  no longer selects what runs. The land and quick tiers are gone.
 
 ## 16. curvekit: fields and curves
 

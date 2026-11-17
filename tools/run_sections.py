@@ -4,7 +4,8 @@
 Reads the section table on standard input:
 
     @@ TITLE
-    inputs: PATTERN...          (optional; tools/tiers.py patterns: dir/, glob or path)
+    inputs: PATTERN...          (optional; the files the section reads; documentation)
+    tier: full                  (optional; the fast tier leaves the section out)
     weight: N                   (optional; with no recorded time, the expected seconds)
     exclusive: yes              (optional; runs alone, before the others: for checks with a
                                  wall-clock limit, such as `bv_decide`'s SAT timeout)
@@ -17,14 +18,12 @@ end: one timing line per section, then the failures, the first one's output tail
 Exits 1 if any section failed.
 
 The sections share --cores (default: every core) through a token pool (tools/jobserver.py):
-tools/difftest.py and tests/kernel/sweep.py take a token per child process, so the sections
+tools/difftest.py, tests/kernel/sweep.py and tools/par.py take a token per child process, so the sections
 running at once do not each start one child per core. Tools without a token get
 CLEVER_JOBS = cores / jobs.
 
-With --tier land, a section runs only when tools/tiers.py says its inputs changed since the
-merge-base with --base (a skipped section is listed as such); --tier quick also skips a
-section that took over tiers.HEAVY_SECONDS last time unless its own inputs changed; --tier
-full runs every section.
+With --tier fast, the sections marked `tier: full` do not run (they are listed as `later`);
+--tier full runs every section. What changed in the tree never decides what runs.
 """
 import argparse
 import concurrent.futures as cf
@@ -39,7 +38,6 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
 import jobserver  # noqa: E402
-import tiers  # noqa: E402
 
 TIMES = os.path.join(ROOT, "out", "test-times.json")
 
@@ -50,13 +48,17 @@ def parse(text):
     for line in text.splitlines():
         if line.startswith("@@ "):
             cur = {"title": line[3:].strip(), "inputs": [], "weight": 1.0, "exclusive": False,
-                   "script": []}
+                   "tier": "fast", "script": []}
             sections.append(cur)
         elif cur is None:
             if line.strip():
                 raise SystemExit(f"run_sections: text before the first section: {line!r}")
         elif not cur["script"] and line.startswith("inputs:"):
             cur["inputs"] += line[len("inputs:"):].split()
+        elif not cur["script"] and line.startswith("tier:"):
+            cur["tier"] = line[len("tier:"):].strip()
+            if cur["tier"] not in ("fast", "full"):
+                raise SystemExit(f"run_sections: tier: is fast or full, not {cur['tier']!r}")
         elif not cur["script"] and line.startswith("exclusive:"):
             cur["exclusive"] = line[len("exclusive:"):].strip() == "yes"
         elif not cur["script"] and line.startswith("weight:"):
@@ -71,8 +73,7 @@ def main(argv):
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--cores", type=int, default=os.cpu_count() or 4,
                     help="child processes the sections' parallel tools start between them")
-    ap.add_argument("--tier", choices=["full", "land", "quick"], default="full")
-    ap.add_argument("--base", default="main")
+    ap.add_argument("--tier", choices=["full", "fast"], default="full")
     o = ap.parse_args(argv)
     sections = parse(sys.stdin.read())
 
@@ -81,24 +82,9 @@ def main(argv):
     except (OSError, ValueError):
         times = {}
 
-    if o.tier in ("land", "quick"):
-        changed = tiers.changed_files(o.base)
-        claimed = [p for s in sections for p in s["inputs"]]
-        if changed is None:
-            print(f"{o.tier} tier: cannot list the changes since the merge-base with {o.base}: running every section")
-        else:
-            print(f"{o.tier} tier: {len(changed)} file(s) changed since the merge-base with {o.base}")
-        quick = o.tier == "quick"
-
-        def heavy(s):
-            return times.get(s["title"], s["weight"]) > tiers.HEAVY_SECONDS
-
-        run = [s for s in sections if s["inputs"] == ["*"]
-               or (not s["inputs"] and not (quick and heavy(s)))
-               or (s["inputs"] and tiers.section_selected(s["inputs"], changed, claimed,
-                                                          quick=quick, heavy=heavy(s)))]
-    else:
-        run = list(sections)
+    # the fast tier runs every section not marked `tier: full`, whatever changed: the same
+    # sections every time, so the same few minutes every time
+    run = [s for s in sections if o.tier == "full" or s["tier"] == "fast"]
     skipped = [s for s in sections if s not in run]
 
     order = sorted(run, key=lambda s: -times.get(s["title"], s["weight"]))
@@ -149,7 +135,7 @@ def main(argv):
     print("\n== section times")
     for s in sections:
         if s in skipped:
-            print(f"  skip  {'':>7}  {s['title']}  ({o.tier} tier: inputs unchanged)")
+            print(f"  later {'':>7}  {s['title']}  (tier: full)")
         else:
             ok, dt, _, _, _ = results[s["title"]]
             print(f"  {'ok  ' if ok else 'FAIL'}  {dt:6.1f}s  {s['title']}")

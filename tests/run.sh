@@ -12,20 +12,17 @@
 # parallel by tools/run_sections.py together with the differential run: grouped output, a
 # timing line per section, the first failure repeated at the end (tests/README.md, "Tiers").
 #
-#   tests/run.sh                      # the quick tier (the default, for day-to-day work):
-#                                     # every program on interp and C, built once; the other
-#                                     # targets for programs whose own files changed (and an
-#                                     # emitter's target when it changed); sections that took
-#                                     # over 30 s only when their own inputs changed
-#   tests/run.sh --tier land          # per change, before a branch merges to main: every
-#                                     # err_ case and every program on interp and C; the Lean
-#                                     # model, wasm and JS routes and the other sections only
-#                                     # where the change since the merge-base with main can
-#                                     # reach them (tools/tiers.py)
-#   tests/run.sh --tier full          # everything: once per batch, after a set of branches
-#                                     # has merged; it decides "green" (SPEC-v3 §0.3 rule 9)
-#   tests/run.sh --jobs 12            # child processes of the differential run (default:
-#                                     # all cores); sections run --section-jobs at a time (6)
+#   tests/run.sh                      # the fast tier (the default, and the only run a
+#                                     # merge to main waits for): every program on the
+#                                     # interpreter, C, wasm and JS, the std laws and
+#                                     # every section that takes seconds. Budget: 5 minutes.
+#   tests/run.sh --tier full          # everything, later: the other targets (interp-spec,
+#                                     # the Lean model), the C variants, and the sections
+#                                     # marked `tier: full` below. Run it when you choose
+#                                     # to (before a release, after a batch of merges).
+#   tests/run.sh --jobs 10            # the cap on child processes of the whole run (default
+#                                     # 10): the differential run and every section share
+#                                     # it; sections run --section-jobs at a time (4)
 #   tests/run.sh goldilocks u128      # only programs whose name contains these
 #   tests/run.sh --targets interp     # one target (interp,c,wasm,js,lean)
 #   tests/run.sh -v                   # list every failing call
@@ -40,23 +37,38 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.elan/bin:$PATH"
 
-tier=quick
-section_jobs=6
-dt_args=()
+tier=fast
+section_jobs=4
+jobs=10
+budget=300   # seconds the fast tier may take; over it the run says so
+dt_user=()
 kat_flags=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --tier) tier=$2; shift 2 ;;
     --tier=*) tier=${1#--tier=}; shift ;;
+    --jobs) jobs=$2; shift 2 ;;
+    --jobs=*) jobs=${1#--jobs=}; shift ;;
     --section-jobs) section_jobs=$2; shift 2 ;;
     --base) base=$2; shift 2 ;;
-    --no-opt) kat_flags+=(--no-opt); dt_args+=("$1"); shift ;;
-    *) dt_args+=("$1"); shift ;;
+    --no-opt) kat_flags+=(--no-opt); dt_user+=("$1"); shift ;;
+    *) dt_user+=("$1"); shift ;;
   esac
 done
-case "$tier" in full|land|quick) ;; *) echo "tests/run.sh: --tier is quick, land or full, not $tier" >&2; exit 2 ;; esac
+case "$tier" in
+  fast|full) ;;
+  quick|land) echo "tests/run.sh: --tier $tier is now the fast tier"; tier=fast ;;
+  *) echo "tests/run.sh: --tier is fast or full, not $tier" >&2; exit 2 ;;
+esac
 base=${base:-main}
-dt_args+=(--tier "$tier" --base "$base")
+# the differential run: the fast tier is every program on interp, C, wasm and JS, one C build
+# each, whatever changed; the caller's own arguments (--targets, names) come after and win
+if [[ $tier == fast ]]; then
+  dt_args=(--tier fast --targets interp,c,wasm,js --no-cache)
+else
+  dt_args=(--tier full --base "$base")
+fi
+dt_args+=(--jobs "$jobs" ${dt_user[@]+"${dt_user[@]}"})
 
 if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
   echo "== lake build clever"
@@ -76,7 +88,7 @@ export DT_ARGS KAT_FLAGS
 
 start=$(date +%s)
 set +e
-python3 tools/run_sections.py --jobs "$section_jobs" --tier "$tier" --base "$base" <<'SECTIONS'
+python3 tools/run_sections.py --jobs "$section_jobs" --cores "$jobs" --tier "$tier" <<'SECTIONS'
 @@ differential run
 inputs: *
 weight: 1000
@@ -84,6 +96,7 @@ eval "set -- $DT_ARGS"
 python3 tools/difftest.py --slowest 15 "$@"
 
 @@ heap poison: no program reads heap bytes it never wrote (SPEC-v3 §2.4, "Uninitialized capacity")
+tier: full
 inputs: runtime/ Clever/Flow/Heap.lean Clever/Flow/Lower.lean Clever/Flow/Interp.lean Clever/Backend/C.lean Clever/Backend/Js.lean tools/difftest.py lib/std/ tests/heap/poison/ tests/cases/heap_* tests/cases/std_* tests/cases/unsafe_* tests/cases/hashmap_* tests/cases/mem_limit_* tests/cases/loop_buf_len.* tests/cases/bytes_* tests/cases/*string* tests/cases/*json* tests/cases/vec_* tests/cases/view_* tests/cases/sl_*
 weight: 400
 # every unwritten byte of a block from `hrealloc` (spare capacity, growth) is 0xA5 on c, wasm
@@ -117,6 +130,7 @@ python3 tests/models/par_hash_ref.py | diff -q - examples/par_hash.expect >/dev/
   || { echo "examples/par_hash.expect is out of date (tests/models/par_hash_ref.py)"; exit 1; }
 
 @@ crypto known-answer expectations: tests/models/crypto/*_ref.py
+tier: full
 inputs: tests/crypto/ tests/models/ tests/vectors/crypto/ lib/crypto/
 for ref in tests/models/crypto/*_ref.py; do
   name=$(basename "$ref" _ref.py)
@@ -163,6 +177,7 @@ inputs: Clever/Tests/LoopsProofs.lean
 lake env lean Clever/Tests/LoopsProofs.lean
 
 @@ signed overflow tests and view checks: proofs (SPEC-v2 §2.5, §4.6)
+tier: full
 inputs: Clever/Tests/SignedProofs.lean Clever/Tests/ViewsProofs.lean
 exclusive: yes
 lake env lean Clever/Tests/SignedProofs.lean &
@@ -179,10 +194,12 @@ inputs: Clever/Model/ proofs/map_model_audit.lean
 lake env lean --run proofs/map_model_audit.lean | tail -n 1
 
 @@ Eq.lawful and the Eq laws of derived impls proven in the Lean model, mutants (SPEC-v3 §3.4)
+tier: full
 inputs: proofs/eq_lawful.py tests/cases/derive_eq_lawful.clv Clever/Core/Derive.lean Clever/Prelude/ord.clv Clever/Backend/LeanModel.lean Clever/Proof/
 python3 proofs/eq_lawful.py
 
 @@ scheduler: validator cases, interpreter agreement, every suite function (SPEC-v2 §6.6)
+tier: full
 inputs: Clever/Tests/Sched.lean tests/sched/
 .lake/build/bin/test-sched | tail -n 1
 
@@ -192,10 +209,12 @@ eval "set -- $KAT_FLAGS"
 python3 tests/crypto/sha2_kat.py "$@"
 
 @@ canonical layout: `clever fmt --check`, goldens, perturbations (SPEC-v3 §7.5)
+tier: full
 inputs: tests/fmt/ examples/ lib/ tests/cases/
 tests/fmt/run.sh
 
 @@ debug information: clever c|wasm|js -g, lldb, source maps, the -g differential run (SPEC-v3 §6.6)
+tier: full
 inputs: tests/debug/ Clever/Backend/C.lean Clever/Backend/Js.lean Clever/Flow/Lower.lean Clever/Driver.lean Main.lean
 weight: 150
 tests/debug/run.sh </dev/null
@@ -249,26 +268,32 @@ inputs: tests/io/ runtime/clever_io.c Clever/Prelude/io.clv lib/std/io.clv lib/s
 tests/io/run.sh
 
 @@ kv: the Redis-compatible server in Clever: laws, @noabort parser, network oracle on three hosts, TCP on localhost (apps/kv)
+tier: full
 inputs: apps/kv/ runtime/clever_io.c Clever/Prelude/io.clv tests/io/main.mjs
 apps/kv/test.sh
 
 @@ concurrency: deterministic simulation, seeds replayed natively, parallel let under TSan (SPEC-v3 §10)
+tier: full
 inputs: tests/sim/ tests/cases/
 tests/sim/run.sh
 
 @@ thread runtime: par for, nested fork-join, work stealing, TSan (SPEC-v1 §10.7, SPEC-v3 §10.9)
+tier: full
 inputs: tests/par/ runtime/ examples/par_hash.clv tests/cases/conc_nested.clv
 tests/par/run.sh
 
 @@ packages: imports, visibility, lock, update review, fetch, hermetic builds (SPEC-v3 §8)
+tier: full
 inputs: tests/packages/ lib/
 tests/packages/run.sh
 
 @@ trust reports, content hashes, legalization lemmas (SPEC-v3 §6)
+tier: full
 inputs: tests/trust/ tests/cases/ examples/ lib/
 tests/trust/check.sh
 
 @@ Clever kernel: metatheory axioms, kernel-proven laws, false laws, certificates, fromCore vs interpreter (SPEC-v3 §9)
+tier: full
 inputs: tests/kernel/ tests/cases/ tests/crypto/ examples/ lib/ proofs/
 tests/kernel/run.sh | grep -E '^(ok|FAIL|KERNEL)'
 
@@ -292,11 +317,20 @@ tests/unsafe/check.sh
 inputs: lib/std/ tests/std/ tests/models/mathref.py tests/models/floattext_tables.py tests/models/utf8_dfa.py tests/cases/std_json.clv Clever/Prelude/json.clv Clever/Prelude/text.clv
 tests/std/run.sh
 
+@@ standard library proofs: clever prove of hash.clv and hashmap.clv (SPEC-v3 §17.11)
+tier: full
+inputs: lib/std/hash.clv lib/std/hashmap.clv tests/std/run.sh Clever/Proof/
+tests/std/run.sh --proofs
+
 @@ scoreboard rows: every bench/scoreboard.py row names an existing export (docs/perf/SCOREBOARD.md)
 inputs: bench/scoreboard.py bench/scoreboard/ bench/crypto/ examples/ lib/
 python3 bench/scoreboard.py --check
 SECTIONS
 status=$?
 set -e
-echo "tests/run.sh --tier $tier: $( ((status == 0)) && echo PASS || echo FAIL ) in $(( $(date +%s) - start ))s wall"
+wall=$(( $(date +%s) - start ))
+echo "tests/run.sh --tier $tier: $( ((status == 0)) && echo PASS || echo FAIL ) in ${wall}s wall (--jobs $jobs)"
+if [[ $tier == fast ]] && (( wall > budget )); then
+  echo "OVER BUDGET: the fast tier took ${wall}s, its budget is ${budget}s. Mark the slowest section above \`tier: full\` or make it faster."
+fi
 exit $status

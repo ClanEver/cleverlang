@@ -1048,10 +1048,10 @@ def main(argv):
     ap.add_argument("--poison", action="store_true",
                     help="fill unwritten heap bytes with 0xA5 on c / wasm / js "
                          "(-DCLEVER_HEAP_POISON, CLEVER_HEAP_POISON=1)")
-    ap.add_argument("--tier", choices=["full", "land", "quick"], default="full",
-                    help="land: every program on interp and c, the other targets only where "
-                         "the change since the merge-base with --base can reach them "
-                         "(tools/tiers.py)")
+    ap.add_argument("--tier", choices=["full", "land", "quick", "fast"], default="full",
+                    help="fast: --targets on every program, one C build each, whatever "
+                         "changed (tests/run.sh's default). land, quick: targets chosen by "
+                         "the change since the merge-base with --base (tools/tiers.py)")
     ap.add_argument("--base", default="main", help="the branch the land tier compares with")
     ap.add_argument("--no-batch", dest="batch", action="store_false",
                     help="one `clever run` process per interpreter call (no `--calls` batches)")
@@ -1061,6 +1061,9 @@ def main(argv):
     ap.add_argument("--no-cache", dest="cache", action="store_false",
                     help="run every program, ignoring the recorded results (cache_dir)")
     o = ap.parse_args(argv)
+    fast = o.tier == "fast"
+    if fast:
+        o.tier = "quick"  # built and keyed as the quick tier; only the plan differs (below)
     clvsig.CLEVER = o.clever
     if o.poison:
         # wasm: `clever wasm` compiles with CLEVER_WASM_CFLAGS; js: the runtime reads the
@@ -1102,7 +1105,11 @@ def main(argv):
     # the land tier (tools/tiers.py): every program on the interpreter and C, the other
     # targets where the change can reach them
     all_targets = targets
-    if o.tier in ("land", "quick"):
+    if fast:
+        # the fast tier (tests/README.md, "Tiers"): the targets asked for on every program,
+        # lib/ included, whatever changed; built as the quick tier builds them (one C build)
+        land_every, land_full = set(targets), (lambda src: True)
+    elif o.tier in ("land", "quick"):
         land_every, land_full = tiers.difftest_plan(tiers.changed_files(o.base),
                                                     quick=o.tier == "quick")
     land_narrowed = []
