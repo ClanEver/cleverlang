@@ -210,11 +210,8 @@ pass off) is involved. Not fixed here.
 
 ## std: JSON, hashing, SCALE (2026-11-17, one thread; rerun after the review fixes)
 
-Host lock held; competitors at `-C target-cpu=native`, fat LTO; raw rows in
-[data/std-json-hash.json](data/std-json-hash.json) (first run),
-[data/std-json-hash-json-after-review.json](data/std-json-hash-json-after-review.json) (JSON,
-load 9.7-19.5) and [data/std-json-hash-hash-after-review.json](data/std-json-hash-hash-after-review.json)
-(hashers, load 5.0-5.8); method and the full tables in SPEC-v3 §17.5 (JSON), §17.11
+Host lock held; competitors at `-C target-cpu=native`, fat LTO; JSON rerun at load
+9.7-19.5, hashers at load 5.0-5.8 (raw rows not committed); method and the full tables in SPEC-v3 §17.5 (JSON), §17.11
 (hashers), §3.6 (SCALE). After the review both sides of the hash bench see their keys
 plainly (the Rust loops had `black_box` per key) and both sides of the JSON bench use one
 estimator.
