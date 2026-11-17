@@ -1372,29 +1372,41 @@ fun <T: Ord> MinHeap<T>.push(&mut this, x: T) {
   }
 }
 
-// Replace the top to make the buffer unique, then move one child into each hole.
-// The last slot is outside the sift range and can be truncated afterward.
+// Replace the top to make the buffer unique. Follow the smaller children to a leaf,
+// then sift the carried value back up. The excluded last slot is truncated afterward.
 private inline fun <T: Ord> heapSiftLast(a: &mut Buf<T>, m: U64) requires m > 0u64 && m < a.len {
   a[0u64] = a[m]
   val last = a[0u64]
   var r = 0u64
-  val parents = m / 2u64
   val twoChildren = (m - 1u64) / 2u64
-  while (r < parents) decreases (m - r) {
-    var c = 2u64 * r + 1u64
-    var child = a[c]
-    if (r < twoChildren) {
-      val right = a[c + 1u64]
-      if (right < child) {
-        c = c + 1u64
-        child = right
-      }
+  while (r < twoChildren) decreases (m - r) {
+    val left = 2u64 * r + 1u64
+    val right = left + 1u64
+    val leftItem = a[left]
+    val rightItem = a[right]
+    if (rightItem < leftItem) {
+      a[r] = rightItem
+      r = right
+    } else {
+      a[r] = leftItem
+      r = left
     }
-    if (!(child < last)) { break }
-    a[r] = child
-    r = c
   }
-  if (r > 0u64) { a[r] = last }
+  if (r < m / 2u64) {
+    val left = 2u64 * r + 1u64
+    a[r] = a[left]
+    r = left
+  }
+  // Restore children until the carried item finds a strictly smaller parent.
+  // Ascending through equal priority preserves the original stopping position.
+  while (r > 0u64) decreases (r) {
+    val p = (r - 1u64) / 2u64
+    val parent = a[p]
+    if (parent < last) { break }
+    a[r] = parent
+    r = p
+  }
+  a[r] = last
 }
 
 fun <T: Ord> MinHeap<T>.pop(&mut this): T? {
