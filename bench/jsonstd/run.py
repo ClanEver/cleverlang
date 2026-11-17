@@ -29,10 +29,10 @@ def sh(*a, **k):
     return subprocess.check_output([str(x) for x in a], text=True, **k).strip()
 
 
-def build(compiler, std, out, name):
+def build(compiler, std, out, name, src=None):
     d = out / name
     d.mkdir(parents=True, exist_ok=True)
-    (d / "jsonstd.clv").write_text((HERE / "jsonstd.clv").read_text())
+    (d / "jsonstd.clv").write_text(Path(src or HERE / "jsonstd.clv").read_text())
     (d / "clever.toml").write_text(f'[deps]\nstd = {{ path = "{Path(std).resolve()}" }}\n')
     sh(compiler, "c", d / "jsonstd.clv", "-o", d / "jsonstd.c")
     sh("clang", "-O3", "-mcpu=native", "-w", d / "jsonstd.c", HERE / "driver.c", "-o", d / "bench")
@@ -49,11 +49,15 @@ def main():
     p.add_argument("--out", type=Path, default=ROOT / "out/jsonstd")
     p.add_argument("--base-compiler")
     p.add_argument("--base-std", type=Path)
+    p.add_argument("--base-src", type=Path,
+                   help="the bench source for the base build (a lib/std without parseJsonBytes "
+                        "needs the version of commit 8e9c8ba, which parses a String)")
     o = p.parse_args()
     o.out.mkdir(parents=True, exist_ok=True)
     exes = {"clever": build(o.compiler, ROOT / "lib/std", o.out, "new")}
     if o.base_compiler or o.base_std:
-        exes["base"] = build(o.base_compiler or o.compiler, o.base_std or ROOT / "lib/std", o.out, "base")
+        exes["base"] = build(o.base_compiler or o.compiler, o.base_std or ROOT / "lib/std", o.out, "base",
+                             o.base_src)
     subprocess.check_call(["cargo", "build", "--release", "-q"], cwd=HERE / "rust")
     rust = HERE / "rust/target/release/jsonstd_bench"
     work = o.out / "work"
