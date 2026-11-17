@@ -4787,6 +4787,16 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     2026-11-16; `tests/cases/loop_inv_cond_assign.clv`, checked by `tests/kernel/run.sh`
     with `--use-proofs`). A bound or start that assigns is evaluated once, before the loop,
     and is not taken as the same term at every pass.
+  - **An argument that writes the place.** The translation of a slice operation reads its
+    places before its arguments, but compiled code runs a `Buf` operation's arguments before
+    it reads the handle (the ownership check, `Core/Moves.lean`, allows `b.truncate(f(b))`
+    and `b.push(g(b))` for a `Buf`), and an inline array is stored through its address. So an operation
+    whose argument writes a local that its places read is refused (`not in the kernel
+    fragment: an argument of a slice operation changes `b`, which its place reads`).
+    Before this, `clever prove` accepted `truncAfter() == 0` for `b.truncate(pushTwo(b))`,
+    which is 2 (review finding, 2026-11-17, stream `std-text`; the planted law
+    `trunc_arg_first` in `tests/kernel/false_laws.clv`). Write the argument to a `val`
+    first.
   - **The goals.** Two laws per invariant, over one variable per local (`InvGen`):
     - **step** (`f.invariant.k.step`): hypotheses the invariant, the test (`i < hi`, or
       `c`) and `lo <= i` (a `for` from a fixed start); claim: the pass answers `Next(rw')`
@@ -7009,9 +7019,18 @@ field cannot be passed as a `&mut` argument from a `&mut this` member (`this.f.a
 
 #### 17.2.1 Fast paths, their references and the benchmark (stream `std-text`, 2026-11-17)
 
-Every function above keeps its surface and its results; the hot ones have a fast path, and
-the code they replaced stays in the module as the **reference** that a law compares them
-with. New surface: `parseF64In(b, from, to)`, `parseF32In`, `parseU64In(b, from, to, base)`,
+Every function above keeps its surface and its results (except the fix below); the hot
+ones have a fast path, and the code they replaced stays in the module as the **reference**
+that a law compares them with. **Fixed 2026-11-17** (review finding): `ftFromDecimal`, the
+big-integer path of `parseF64` / `parseF32` and also the reference `parseF64Ref`, divided
+with a quotient that had to stay below 2^64; for more than 19 significant digits and a
+value of 2^64 or more with a fraction part (`100000000000000000000.0` gave
+7766279631452242000) the quotient was truncated. Fast path and reference shared the bug, so
+the comparisons below could not see it. Now the divisor is shifted instead when the digits
+are long (a quotient of p + 3 or p + 4 bits), and two oracles that do not use the
+reference check it: Python's exact model on 48 long decimals per format in `std_strings`
+(every target) and `textcheck`'s `parse long D.000 vs D` (`D.000`, the division path,
+against `D`, exact multiplication; the old code fails 115,064 of 2·10^5). New surface: `parseF64In(b, from, to)`, `parseF32In`, `parseU64In(b, from, to, base)`,
 `parseI64In` (a number inside a larger byte buffer, no copy; `requires from <= to <=
 b.len`; an `InvalidDigit` offset is an offset into `b`) and `StringBuilder.clear()`.
 
@@ -7041,9 +7060,20 @@ first entry equals the JDK's; FT_EXACT10 built from the integers 10^k) and `test
 exactly Python's UTF-8 on 472,436 short sequences); `std_strings` and `heap_string` pass
 on every target (interp, interp-spec, C, wasm, JS, Lean). Trusted: the correctness proofs
 of Schubfach and of Eisel–Lemire without fallback are the papers'; the code is tested
-against exact references, not proven to implement them.
+against references, not proven to implement them. The references are exact big-integer
+algorithms, but they are code too: the sweeps above compare the parsers with
+`parseF64Ref`, which had the long-decimal bug, so parsing of more than 19 digits rests on
+the two independent oracles named above, not on those sweeps.
 
-**Benchmark** (`bench/text/run.py`, [docs/perf/TEXT.md](../perf/TEXT.md)): host, 1 thread,
+**Benchmark** (`bench/text/run.py`, [docs/perf/TEXT.md](../perf/TEXT.md)). Current, after
+the review fixes: host, 1 thread, 9 rounds alternating, **load 8.6**. Clever / competitor,
+below 1 faster: F64 text 1.25 (ryu) / 1.63 (zmij) on random bits, 0.78 / 2.07 on cents;
+F64 parse 1.02 / 1.08 (Rust std, a tie / fast-float2), cents 1.05 / 1.15; U64 text 0.90 /
+0.74 (itoa, wins); U64 parse 0.97 / 1.05 (Rust std, ties), 1.43 / 1.18 (atoi_simd); UTF-8
+ASCII 1 MiB 0.57 of Rust std and 1.07 of simdutf8, non-ASCII 0.24–0.33 of Rust std and
+2.65–2.82 of simdutf8; search 0.51 of Rust `str::find` for a rare needle (memmem 3.79) and
+0.62 of memmem for a common one; Base64 encode 0.82 (win) / decode 1.29 of the base64 crate,
+2.42 / 2.64 of base64-simd. The first run: host, 1 thread,
 9 rounds alternating, load 40–76 (other streams building and testing; it stayed above 10, so
 measured anyway). Clever / competitor, below 1 faster: F64 text 1.29 (ryu) / 1.69 (zmij) on
 random bits, 0.78 / 2.11 on cents, was 60 / 85; F64 parse 1.05 / 1.11 (Rust std /
@@ -7613,25 +7643,35 @@ RFC 4648 §4: the standard alphabet with `=` padding.
 
 Encoding reads six bytes with one 8-byte load and writes eight characters with one 8-byte
 store through a table of the 4096 character pairs; decoding reads eight characters through
-a table of their 6-bit values, where a byte outside the alphabet sets a bit above 24 (one
-test for the whole input), and writes six bytes with one store.
+a table of their 6-bit values, where a byte outside the alphabet is all ones, so bits 24-31
+stay set after its shift by 0, 6, 12 or 18 (one test for the whole input), and writes six
+bytes with one store. **Fixed 2026-11-17** (review finding): the marker was 0x1000000, which
+the shifts by 12 and 18 pushed out of 32 bits, so a bad byte at offset 0 or 1 of any group
+but the last decoded as 0 (`!AAAAAAA` gave six zero bytes): decoding was not strict.
 
 **Laws** (tested, not proven: `clever test`, and on chosen inputs on every target by
 `tests/cases/std_base64.clv`'s `laws`): `base64_roundtrip` (decode after encode gives the
 bytes back), `base64_canonical` (a text that decodes is the encoding of what it decodes
 to), `base64_ref` (the table encoder writes what a bit-group-at-a-time reference writes).
 **Tests**: `tests/cases/std_base64.clv` on interp, interp-spec, C, wasm, JS and Lean: RFC
-4648 §10's vectors, all 256 byte values, 23 decoding cases (bad lengths, padding inside,
-non-canonical last bits, bytes outside the alphabet, the URL alphabet) against Python's
-`base64` (a text is valid exactly when it re-encodes to itself).
+4648 §10's vectors, all 256 byte values, 119 decoding cases (bad lengths, padding inside,
+non-canonical last bits, bytes outside the alphabet, the URL alphabet, and `!`, 0x80, 0xff
+or `=` at every offset of every group but the last in texts of 2, 3 and 4 groups, 48 of
+which the old marker decoded) against Python's `base64` (a text is valid exactly when it
+re-encodes to itself); `tests/std/textcheck`'s `base64 one byte changed`: 2·10^5 encodings
+of random bytes with one byte replaced, each checked with `base64_canonical` (the old
+marker fails 55,396).
 
-**Benchmark** (`bench/text/run.py`, 1 MiB of random bytes, 1 thread, load ~40): encode
-307 us, decode 422 us: 0.94 (a tie) and 1.29 of the `base64` crate 0.22.1 (`STANDARD`;
-decode was 1.04 in a run at load ~31), 2.8 and 2.7 of `base64-simd` 0.8.0 (NEON), for the
-reason at the end of §17.2.1.
+**Benchmark** (`bench/text/run.py`, 1 MiB of random bytes, 1 thread, after the fix, load
+8.6): encode 200 us, decode 313 us: 0.82 (9/9, a win) and 1.29 of the `base64` crate 0.22.1
+(`STANDARD`), 2.42 and 2.64 of `base64-simd` 0.8.0 (NEON), for the reason at the end of
+§17.2.1. (The first run, load ~40: 0.94 and 1.29; decode 1.04 once at load ~31.)
 
 **Change log.**
 - 2026-11-17: §17.2.1 and §17.13 added (stream `std-text`).
+- 2026-11-17: review fixes (stream `std-text`): strict Base64 decoding (the invalid-byte
+  marker), long-decimal parsing (`ftFromDecimal`'s quotient), and the data kernel refuses a
+  slice operation whose argument writes its place (§9, the loop-invariant notes).
 
 
 ---

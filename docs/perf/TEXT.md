@@ -64,18 +64,54 @@ first-and-last-byte search; whole-range copies in replace / split / lines; a new
 module. Every fast path keeps its old code as a reference and a law comparing the two
 (tested, not proven; §17.2.1 lists the sweeps).
 
+## 2026-11-17: rerun after the review fixes, at a quiet load
+
+After the review fixes (strict Base64 decoding: the invalid-byte marker is all ones;
+`ftFromDecimal`'s quotient for long decimals, a path no row here takes), at **load 8.6**
+(1-minute, start and end; 25 over 5 minutes), the same runner, 9 rounds alternating, best of
+7 runs per process, 1 thread, under the host benchmark lock. Raw data:
+`docs/perf/data/text-after-review.json`. These numbers replace the load-40-76 ones above
+as the current ones; the host was about 25% faster for every implementation, and the
+ratios mostly held. The reviewer's F64 parse rerun at load 10.3 (1.31x std, 1.40x
+fast-float2 on cents) did not reproduce here.
+
+| Row | Clever | Competitor: time, **ratio** (rounds Clever won) |
+|---|---:|---|
+| F64 text, random bits (10^5) | 2,959 us | ryu 2,380 us: **1.25** (0/9); zmij 1,826 us: **1.63** (0/9) |
+| F64 text, cents | 1,798 us | ryu 2,310 us: **0.78** (9/9, win); zmij 876 us: **2.07** (0/9) |
+| U64 text, uniform | 695 us | itoa 769 us: **0.90** (9/9, win) |
+| U64 text, mixed lengths | 747 us | itoa 1,020 us: **0.74** (9/9, win) |
+| F64 parse, random bits | 2,401 us | std 2,351 us: **1.02** (1/9, tie); fast-float2 2,233 us: **1.08** (0/9) |
+| F64 parse, cents | 930 us | std 872 us: **1.05** (1/9, tie at the edge); fast-float2 807 us: **1.15** (0/9) |
+| U64 parse, uniform | 1,625 us | std 1,664 us: **0.97** (7/9, tie); atoi_simd 1,161 us: **1.43** (0/9) |
+| U64 parse, mixed | 1,214 us | std 1,154 us: **1.05** (0/9, tie at the edge); atoi_simd 1,016 us: **1.18** (0/9) |
+| UTF-8 ASCII 16 KiB | 0.2 us | std 0.3 us: **0.60** (9/9, win); simdutf8 0.1 us: **1.75** |
+| UTF-8 ASCII 1 MiB | 9.4 us | std 17.0 us: **0.57** (9/9, win); simdutf8 8.8 us: **1.07** |
+| UTF-8 Latin 1 MiB | 188 us | std 816 us: **0.24** (9/9, win); simdutf8 70.8 us: **2.65** |
+| UTF-8 CJK 1 MiB | 192 us | std 584 us: **0.33** (9/9, win); simdutf8 70.8 us: **2.71** |
+| UTF-8 emoji 1 MiB | 200 us | std 689 us: **0.29** (9/9, win); simdutf8 70.8 us: **2.82** |
+| find, rare 6-byte needle, 1 MiB | 79.4 us | memmem 20.9 us: **3.79**; std 150 us: **0.51** (9/9, win) |
+| find, common `the `, 1 MiB | 165 us | memmem 258 us: **0.62** (9/9, win); std 1,286 us: **0.13** (win) |
+| Base64 encode 1 MiB | 200 us | base64 243 us: **0.82** (9/9, win); base64-simd 82.7 us: **2.42** |
+| Base64 decode 1 MiB | 313 us | base64 243 us: **1.29** (0/9); base64-simd 118 us: **2.64** |
+
+Base64 decode's ratio to the `base64` crate is 1.29 as before the fix (the new marker
+changes only the table's values, not the code); no separate A/B of the fix was run. The
+prefix-loop A/B quoted above (ASCII 1 MiB 38 -> 14 us) is that A/B's own pair; the 15.4 us
+in the first table is the full run's median.
+
 ## Open gaps
 
-- **SIMD.** simdutf8 (1.5–1.7x on ASCII, 3.1–3.9x otherwise), memchr's memmem on a rare needle (3.7x), base64-simd
-  (2.7–2.8x) and atoi_simd (1.4–1.6x) use NEON. `std` cannot: it must run on the JS target,
+- **SIMD.** simdutf8 (1.07–1.75x on ASCII, 2.65–2.82x otherwise at load 8.6), memchr's
+  memmem on a rare needle (3.8x), base64-simd (2.4–2.6x) and atoi_simd (1.2–1.4x) use NEON. `std` cannot: it must run on the JS target,
   whose `w32` legalization has no vectors (SPEC-v3 §11.1). `bench/utf8` and
   `bench/base64` already have Clever vector code at simdutf's speed for the C target; a
   scalarization of `Vec` for `w32` would let `std` use it.
-- **Float text** 1.3x ryu and 1.7x zmij on random bits (cents: 0.78 of ryu, 2.1x zmij):
+- **Float text** 1.25x ryu and 1.63x zmij on random bits (cents: 0.78 of ryu, 2.07x zmij):
   Clever's checked arithmetic (about 15 overflow / bounds tests in Schubfach, each never
   taken) and the buffer's copy-on-write checks per store; zmij also writes its digits with
   fewer multiplies.
-- **F64 parse** 1.1–1.3x fast-float2: the per-digit loop for fewer than 8 digits and the
+- **F64 parse** 1.08–1.15x fast-float2 (load 8.6): the per-digit loop for fewer than 8 digits and the
   result wrapped twice (`Result<U64>`, then `Result<F64>`).
-- **Base64 decode** 1.04 (load 31) to 1.29 (load 40) of the `base64` crate: reading the 8
+- **Base64 decode** 1.29 of the `base64` crate at load 8.6 (1.04 in one run at load 31): reading the 8
   characters with one load instead of 8 byte reads was tried and was 5% slower.
