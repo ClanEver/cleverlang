@@ -551,3 +551,184 @@ def register(m):
          edge(ml_cow, lambda k: [3, k], 1, 2000)),
         ("shrink", ml_shrink, [[1, 10, 10]] + edge(ml_shrink, lambda big: [10, 200, big], 0, 5000)),
     ]
+
+    # ------------------------------------------------------------------ field_shadow
+    # SPEC-v3 §2.13 "Field shadows": records as Python lists of plain integers, the helpers
+    # as Python functions that mutate them; nothing of the compiler. `w` wraps at 2^w bits.
+
+    M32 = (1 << 32) - 1
+    M128 = (1 << 128) - 1
+
+    def w64(x):
+        return x & M64
+
+    def fs_spin(r, k):
+        """R.spin: r = [a, b, n, on, w]."""
+        for _ in range(k):
+            r[0], r[1], r[2], r[3], r[4] = (w64(r[0] + r[1]), w64(r[1] + 1), (r[2] + 1) & M32,
+                                           not r[3], (r[4] + 5) & M128)
+
+    def fs_step(r):
+        r[0], r[2] = w64(r[0] + 2), (r[2] + 1) & M32
+
+    def fs_mk(x):
+        b = 0
+        for i in range(3):
+            b = w64(b + x + i)
+        return [x, b, 0, False, 0]
+
+    def fs_low(w):
+        return w & 0xFFFFFFFF
+
+    def fs_mix2(p, q, k):
+        for _ in range(k):
+            p[0], p[1] = w64(p[0] + q[1]), p[1] ^ q[0]
+
+    def fs_field_borrow(x, k):
+        r = [x, 1, 7, False, 9]
+        a0 = r[0]
+        r[0] = w64(r[0] + 3 * k)
+        a1 = r[0]
+        r[0] = w64(r[0] + 1)
+        r[1] = w64(r[1] + 1)
+        a2 = r[0]
+        r[1] = w64(r[1] + 3)
+        return w64(a0 + a1 * 10 + a2 * 100 + r[1] * 1000 + r[2] * 10000)
+
+    def fs_array_field(i, v):
+        xs, k = [1, 2, 3, 4], 5
+        s0 = xs[0] + xs[3] + k
+        if i >= 4:
+            raise Trap(m.OOB)
+        xs[i] = v
+        s1 = w64(sum(xs) + k)
+        xs = [w64(v + j) for j in range(4)]
+        s2 = w64(xs[0] + xs[3] + k)
+        return w64(s0 + s1 * 100 + s2 * 10000)
+
+    def fs_nested(x, k):
+        pre, inner, post = x, [x, 2, 0, True, 1], 4
+        a0 = inner[0]
+        fs_spin(inner, k)
+        a1 = inner[0]
+        inner[1] = w64(inner[1] + 3 * k)
+        inner[0] = w64(inner[0] + 1)
+        flag = 1 if inner[3] else 0
+        return w64(a0 + a1 * 10 + inner[0] * 100 + inner[1] * 1000 + pre + post +
+                   inner[2] * 100000 + flag * 1000000 + fs_low(inner[4]) * 10000000)
+
+    def fs_call_change(x, k):
+        r = [x, 1, 7, False, 9]
+
+        def tot():
+            return w64(r[0] + r[1] + r[2] + fs_low(r[4]))
+        before = tot()
+        fs_spin(r, k)
+        mid = tot()
+        fs_step(r)
+        fs_spin(r, 1)
+        flag = 1 if r[3] else 0
+        return w64(before + mid * 1000 + tot() * 1000000 + flag)
+
+    def fs_loop_call(n):
+        r = [1, 1, 0, False, 0]
+        s = 0
+        for i in range(n):
+            fs_step(r)
+            if i % 3 == 2:
+                fs_spin(r, 2)
+            s = w64(s + r[0] * (i + 1) + r[2])
+        return w64(s + r[1] + fs_low(r[4]))
+
+    def fs_two_records(x, k):
+        p = [x, 3, 0, False, 0]
+        q = [5, x, 0, False, 0]
+        p0 = w64(p[0] + q[0])
+        fs_mix2(p, q, k)
+        fs_step(q)
+        fs_mix2(q, p, 1)
+        return w64(p0 + p[0] * 10 + p[1] * 100 + q[0] * 1000 + q[1] * 10000 + q[2])
+
+    def fs_whole(x, k):
+        r = fs_mk(x)
+        b0 = r[1]
+        q = list(r)
+        r = fs_mk(w64(x + 1))
+        b1 = r[1]
+        fs_spin(r, k)
+        r = [w64(r[0] + q[0]), q[1], 3, True, 0]
+        return w64(b0 + b1 * 10 + r[0] * 100 + r[1] * 1000 + q[0] * 10000 + r[2] * 100000)
+
+    def fs_box_grow(n):
+        items, head, cnt = [], 0, 0
+        l0 = len(items)
+        for i in range(n):
+            items.append(i)
+            cnt += 1
+        l1 = len(items)
+        old = list(items)
+        for i in range(n):
+            items.append(i + 100)
+            cnt += 1
+        items.append(7)
+        cnt += 1
+        s = 0
+        for _ in range(3):
+            if cnt == 0:
+                x = 0
+            else:
+                if head >= len(items):
+                    raise Trap(m.OOB)
+                x = items[head]
+                head, cnt = head + 1, cnt - 1
+            s = w64(s * 31 + x)
+        return w64(l0 + l1 * 10 + len(old) * 1000 + len(items) * 100000 + cnt * 10000000 +
+                   head * 1000000000 + s)
+
+    def fs_len_change(n):
+        v = []
+        l0 = len(v)
+        v += [w64(i * 7) for i in range(n)]
+        l1 = len(v)
+        v.append(1)
+        l2 = len(v)
+        last = v[-1]
+        del v[1:]
+        v += [0, 7]
+        return w64(l0 + l1 * 10 + l2 * 1000 + last * 100000 + len(v) * 1000000 + v[-1] * 10000000)
+
+    def fs_deque(n):
+        from collections import deque
+        d, s = deque(), 0
+        for i in range(n):
+            d.append(i)
+            d.append(w64(i * 2654435761))
+            s = w64(s + (d.popleft() if d else 0))
+            if i % 8 == 0:
+                d.appendleft(w64(i * 3))
+                s ^= d.pop() if d else 0
+        return w64(s + len(d))
+
+    def fs_par_read(x):
+        r = [x, 2, 0, False, 0]
+        fs_step(r)
+        out = [w64(r[0] * (i + 1) + r[1]) for i in range(4)]
+        fs_spin(r, 2)
+        t = 0
+        for o in out:
+            t = w64(t * 31 + o)
+        return w64(t + r[0] + r[2])
+
+    CASE["field_shadow"] = [
+        ("fieldBorrow", fs_field_borrow, [[0, 0], [5, 3], [M64, 7], [1 << 40, 100]]),
+        ("arrayField", fs_array_field, [[0, 9], [1, 9], [3, M64], [2, 0], [4, 1], [M64, 1]]),
+        ("nested", fs_nested, [[0, 0], [5, 2], [M64, 3], [77, 50]]),
+        ("callChange", fs_call_change, [[0, 0], [5, 3], [M64, 1], [123456789, 40]]),
+        ("loopCall", fs_loop_call, [[0], [1], [2], [3], [10], [1000]]),
+        ("twoRecords", fs_two_records, [[0, 0], [4, 1], [9, 5], [M64, 3]]),
+        ("whole", fs_whole, [[0, 0], [3, 2], [M64, 5], [1000, 9]]),
+        ("boxGrow", fs_box_grow, [[0], [1], [2], [5], [40], [1000]]),
+        ("lenChange", fs_len_change, [[0], [1], [5], [300]]),
+        ("dequeScript", fs_deque, [[0], [1], [2], [9], [100], [5000]]),
+        ("parRead", fs_par_read, [[0], [5], [M64]]),
+    ]

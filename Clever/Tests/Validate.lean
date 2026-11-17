@@ -9,7 +9,9 @@ Pairs of Flow functions (input, output): rewrites the optimizer makes, which the
 must accept, and wrong rewrites, which it must reject (each a bug a pass could have:
 a wrong constant, a check dropped without a reason, an interval off by one, stores
 reordered or dropped, a scalar mapped to the wrong cell, a zero fill dropped on a written
-buffer, a value cached across a call that can change it, a loop-carried value treated as
+buffer, a value cached across a call that can change it (also a field shadow not loaded
+again after a call given its record, after a store through another pointer into it, or
+at a loop's back edge, and a record lent to a callee that keeps it), a loop-carried value treated as
 invariant, a different trap reason or call argument, an inlined copy with a wrong argument
 or result). Then the optimizer itself, with the
 validator in strict mode, on Clever programs that exercise every validated step.
@@ -195,7 +197,110 @@ def inlined (arg : Operand) (k : Nat) (acc : Bool) : Case :=
       .block "inl_100_exit" [.bin 101 .add .w64 (lv 100) (i64 k), .mov 1 (lv 101), .br "inl_100_exit"],
       .ret [lv 1]] }
 
+/-! ## Field shadows (`Optimize.shadowCert`): a stack record lent to a call -/
+
+def keptOf (n : Nat) : Std.HashMap String Nat := ({} : Std.HashMap String Nat).insert "h" n
+
+/-- A field read before and after a call that is given the record. The shadow (local 9) is
+loaded again after the call (`reload`); without that it still holds the value from before.
+`kept`: the parameters `h` keeps (1: it keeps the record's address, so nothing may be
+remembered about the record at all). -/
+def shadowCall (reload : Bool) (kept : Nat) (acc : Bool) : Case :=
+  let ls := [loc 0 b64, loc 1 .ptr, loc 2 b64, loc 3 b64, loc 4 b64, loc 9 b64 true]
+  let f := fn [0] [b64] ls
+    [.alloca 1 16 8, .store .w64 (at_ 1 8) (lv 0), .load 2 .w64 (at_ 1 8),
+     .call .direct [] "h" [lv 1], .load 3 .w64 (at_ 1 8), .bin 4 .add .w64 (lv 2) (lv 3), .ret [lv 4]]
+  let g := fn [0] [b64] ls
+    ([.alloca 1 16 8, .load 9 .w64 (at_ 1 8), .store .w64 (at_ 1 8) (lv 0), .mov 9 (lv 0),
+      .mov 2 (lv 9), .call .direct [] "h" [lv 1]] ++
+     (if reload then [.load 9 .w64 (at_ 1 8)] else []) ++
+     [.mov 3 (lv 9), .bin 4 .add .w64 (lv 2) (lv 3), .ret [lv 4]])
+  { name := s!"field shadow across a call (reloaded {reload}, callee keeps {kept})", accept := acc, f, g,
+    hints := { cert := [(9, 1, 8, .w64)], kept := keptOf kept } }
+
+/-- A store through another pointer into the record (`x6 := &rec[8]`): the shadow must be
+loaded again after it. -/
+def shadowAlias (reload : Bool) : Case :=
+  let ls := [loc 0 b64, loc 1 .ptr, loc 2 b64, loc 6 .ptr, loc 9 b64 true]
+  let f := fn [0] [b64] ls
+    [.alloca 1 16 8, .store .w64 (at_ 1 8) (lv 0), .addr 6 (at_ 1 8), .store .w64 (at_ 6) (i64 3),
+     .call .direct [] "h" [lv 1], .load 2 .w64 (at_ 1 8), .ret [lv 2]]
+  let g := fn [0] [b64] ls
+    ([.alloca 1 16 8, .load 9 .w64 (at_ 1 8), .store .w64 (at_ 1 8) (lv 0), .mov 9 (lv 0),
+      .addr 6 (at_ 1 8), .store .w64 (at_ 6) (i64 3)] ++
+     (if reload then [.load 9 .w64 (at_ 1 8)] else []) ++
+     [.call .direct [] "h" [lv 1], .load 9 .w64 (at_ 1 8), .mov 2 (lv 9), .ret [lv 2]])
+  -- (the wrong one also drops the reload after the call: it returns the stale shadow)
+  let g := if reload then g else fn [0] [b64] ls
+    [.alloca 1 16 8, .load 9 .w64 (at_ 1 8), .store .w64 (at_ 1 8) (lv 0), .mov 9 (lv 0),
+     .addr 6 (at_ 1 8), .store .w64 (at_ 6) (i64 3), .mov 2 (lv 9),
+     .call .direct [] "h" [lv 1], .ret [lv 2]]
+  let f := if reload then f else fn [0] [b64] ls
+    [.alloca 1 16 8, .store .w64 (at_ 1 8) (lv 0), .addr 6 (at_ 1 8), .store .w64 (at_ 6) (i64 3),
+     .load 2 .w64 (at_ 1 8), .call .direct [] "h" [lv 1], .ret [lv 2]]
+  { name := s!"field shadow and a store through an alias (reloaded {reload})", accept := reload, f, g,
+    hints := { cert := [(9, 1, 8, .w64)], kept := keptOf 0 } }
+
+/-- A field kept in its shadow around a loop that hands the record to a call in every
+iteration; `reload = false` leaves the shadow stale at the back edge. -/
+def shadowLoop (reload : Bool) : Case :=
+  let ls := [loc 0 b64, loc 1 .ptr, loc 2 b64 true, loc 3 b1, loc 4 b64, loc 5 b64, loc 9 b64 true]
+  let f := fn [0] [b64] ls
+    [.alloca 1 16 8, .mov 2 (i64 0),
+     .block "end" [.loop "head" [
+       .bin 3 .uge .w64 (lv 2) (lv 0), .brIf (lv 3) "end",
+       .load 4 .w64 (at_ 1 8), .bin 5 .add .w64 (lv 4) (i64 1), .store .w64 (at_ 1 8) (lv 5),
+       .call .direct [] "h" [lv 1],
+       .bin 2 .add .w64 (lv 2) (i64 1), .br "head"]],
+     .load 4 .w64 (at_ 1 8), .ret [lv 4]]
+  let g := fn [0] [b64] ls
+    [.alloca 1 16 8, .load 9 .w64 (at_ 1 8), .mov 2 (i64 0),
+     .block "end" [.loop "head" ([
+       .bin 3 .uge .w64 (lv 2) (lv 0), .brIf (lv 3) "end",
+       .mov 4 (lv 9), .bin 5 .add .w64 (lv 4) (i64 1), .store .w64 (at_ 1 8) (lv 5), .mov 9 (lv 5),
+       .call .direct [] "h" [lv 1]] ++ (if reload then [.load 9 .w64 (at_ 1 8)] else []) ++
+       [.bin 2 .add .w64 (lv 2) (i64 1), .br "head"])],
+     .mov 4 (lv 9), .ret [lv 4]]
+  { name := s!"field shadow around a loop (reloaded {reload})", accept := reload, f, g,
+    hints := { cert := [(9, 1, 8, .w64)], kept := keptOf 0 } }
+
+/-- A call that is not given the record leaves it alone: the value stored before the call
+is the value after it (the record goes to `h` later, so it stays in memory). -/
+def shadowOtherCall (kept : Nat) (acc : Bool) : Case :=
+  let ls := [loc 0 b64, loc 1 .ptr, loc 2 b64, loc 9 b64 true]
+  let f := fn [0] [b64] ls
+    [.alloca 1 16 8, .store .w64 (at_ 1 8) (lv 0), .call .direct [] "k" [lv 0],
+     .load 2 .w64 (at_ 1 8), .call .direct [] "h" [lv 1], .ret [lv 2]]
+  let g := fn [0] [b64] ls
+    [.alloca 1 16 8, .load 9 .w64 (at_ 1 8), .store .w64 (at_ 1 8) (lv 0), .mov 9 (lv 0),
+     .call .direct [] "k" [lv 0], .mov 2 (lv 9), .call .direct [] "h" [lv 1], .ret [lv 2]]
+  { name := s!"field shadow across a call of another function (h keeps {kept})", accept := acc, f, g,
+    hints := { cert := [(9, 1, 8, .w64)], kept := (keptOf kept).insert "k" 0 } }
+
+/-- What each function of a small module keeps (bit `k`: parameter `k`), for `keptParams`
+of the validator and of the optimizer: a store of the pointer, a return, an `extern`, a
+`par`, a pointer derived and passed on, a parameter only read or written through. -/
+def keptModule : Module × List (String × Nat) :=
+  let p (name : String) (params : List Nat) (results : List VTy) (body : List Inst) : Func :=
+    { name, params, results, locals := [loc 0 .ptr, loc 1 .ptr, loc 2 b64, loc 3 .ptr], body }
+  ({ funcs := [
+      p "reads" [0] [b64] [.load 2 .w64 (at_ 0 8), .store .w64 (at_ 0) (lv 2), .ret [lv 2]],
+      p "stores" [0, 1] [] [.store .w64 (at_ 1) (lv 0), .ret []],
+      p "returns" [0] [.ptr] [.addr 3 (at_ 0 8), .ret [lv 3]],
+      p "toExtern" [0] [] [.call .extern [] "host" [lv 0], .ret []],
+      p "toPar" [0] [] [.par "thunk" (lv 0) (i64 4), .ret []],
+      p "passesOn" [0, 1] [] [.addr 3 (at_ 0 8), .call .direct [] "stores" [lv 3, lv 1], .ret []],
+      p "lends" [0, 1] [] [.mov 3 (lv 0), .call .direct [] "reads" [lv 3],
+                           .call .direct [] "stores" [lv 1, lv 0], .ret []],
+      p "unknown" [0] [] [.call .direct [] "nowhere" [lv 0], .ret []],
+      p "clv$atomic$add" [0] [] [.load 2 .w64 (at_ 0), .ret []]] },
+   [("reads", 0), ("stores", 1), ("returns", 1), ("toExtern", 1), ("toPar", 1), ("passesOn", 1),
+    ("lends", 2), ("unknown", 1), ("clv$atomic$add", 1)])
+
 def cases : List Case := [
+  shadowCall true 0 true, shadowCall false 0 false, shadowCall true 1 false,
+  shadowAlias true, shadowAlias false, shadowLoop true, shadowLoop false,
+  shadowOtherCall 0 true, shadowOtherCall 1 false,
   inlined (lv 0) 1 true, inlined (i64 0) 1 false, inlined (lv 0) 2 false,
   foldPrune, rangeGuard true 4 true, rangeGuard true 3 false, rangeGuard false 4 true,
   promoteLoop 8 true, promoteLoop 0 false, zeroFill false, zeroFill true,
@@ -244,6 +349,13 @@ export fun rolled(n: U32): U64 {
 
 def main : IO Unit := do
   for c in cases do runCase c
+  -- the validator's and the optimizer's summaries of the same module, each its own code
+  let (km, want) := keptModule
+  let vk := Validate.keptParams km
+  let ok := Optimize.keptParams km
+  for (name, bits) in want do
+    check (vk.get? name == some bits) s!"keptParams (validator): {name}: {vk.get? name}, expected {bits}"
+    check (ok.get? name == some bits) s!"keptParams (optimizer): {name}: {ok.get? name}, expected {bits}"
   let mut fns := 0
   for (what, src) in programs do
     for wasm in [false, true] do

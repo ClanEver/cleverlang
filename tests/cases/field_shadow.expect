@@ -1,0 +1,102 @@
+>>> fieldBorrow 0 0
+75100
+>>> fieldBorrow 5 3
+76645
+>>> fieldBorrow 18446744073709551615 7
+77299
+>>> fieldBorrow 1099511627776 100
+122045790791236
+>>> arrayField 0 9
+262310
+>>> arrayField 1 9
+262210
+>>> arrayField 3 18446744073709551615
+61010
+>>> arrayField 2 0
+81210
+>>> arrayField 4 1
+trap: index out of bounds
+>>> arrayField 18446744073709551615 1
+trap: index out of bounds
+>>> nested 0 0
+11002104
+>>> nested 5 2
+111211214
+>>> nested 18446744073709551615 3
+160314982
+>>> nested 77 50
+2516356478
+>>> callChange 0 0
+28017018
+>>> callChange 5 3
+63049022
+>>> callChange 18446744073709551615 1
+36024016
+>>> callChange 123456789 40
+123581538362807
+>>> loopCall 0
+1
+>>> loopCall 1
+5
+>>> loopCall 2
+17
+>>> loopCall 3
+64
+>>> loopCall 10
+1592
+>>> loopCall 1000
+56298801182
+>>> twoRecords 0 0
+10306
+>>> twoRecords 4 1
+133690
+>>> twoRecords 9 5
+644155
+>>> twoRecords 18446744073709551615 3
+43565
+>>> whole 0 0
+303163
+>>> whole 3 2
+345962
+>>> whole 18446744073709551615 5
+292430
+>>> whole 1000 9
+16245163
+>>> boxGrow 0
+1000106727
+>>> boxGrow 1
+3000304117
+>>> boxGrow 2
+3020502151
+>>> boxGrow 5
+3081105083
+>>> boxGrow 40
+3788140433
+>>> boxGrow 1000
+23181110033
+>>> lenChange 0
+73101000
+>>> lenChange 1
+73102010
+>>> lenChange 5
+73106050
+>>> lenChange 300
+73404000
+>>> dequeScript 0
+0
+>>> dequeScript 1
+1
+>>> dequeScript 2
+2
+>>> dequeScript 9
+31221815233
+>>> dequeScript 100
+2451609666016
+>>> dequeScript 5000
+6326115162045025
+>>> parRead 0
+125198
+>>> parRead 5
+284253
+>>> parRead 18446744073709551615
+93387

@@ -66,7 +66,7 @@ def usage : String :=
   clever js F [-o out.mjs] [--no-opt] [--opt-off P1,P2,...]
   clever ast F | clever core F | clever flow F [--target c|wasm|w32|interp] [--no-opt]
   clever expand F
-    --opt-off phases: inline, fold, facts, linear, promote, expand, sched (SPEC-v2 §7.2)"
+    --opt-off phases: inline, fold, facts, linear, promote, shadow, expand, sched (SPEC-v2 §7.2)"
 
 /-- Options given anywhere on the command line. -/
 structure Opts where
@@ -532,8 +532,17 @@ def mainCompiler (argv : List String) : IO UInt32 := do
       return s!"{repr (← Driver.frontend src)}\n"
   | ["flow", file] =>
     let t := (target.bind fun s => Flow.Target.ofString? (if s == "js" then "w32" else s)).getD .interp
+    -- `CLEVER_FLOW_FN=NAME`: only that function, as readable text, built with the options
+    -- given (`--opt-off`), for reading what the optimizer left
+    let only ← IO.getEnv "CLEVER_FLOW_FN"
     emitWith file out fun src => do
-      return s!"{repr (← Driver.toFlow (← Driver.frontend src) t optimize)}\n"
+      match only with
+      | some n =>
+        let m ← Driver.toFlow (← Driver.frontend src) t optimize [] opts
+        match m.findFunc? n with
+        | some f => return "\n".intercalate (Flow.Validate.showInsts "" f.body) ++ "\n"
+        | none => throw s!"no function {n} (functions: {", ".intercalate (m.funcs.map (·.name))})"
+      | none => return s!"{repr (← Driver.toFlow (← Driver.frontend src) t optimize)}\n"
   | _ =>
     -- commands of the other implementers (SPEC-v1 §2 F5): they see the raw arguments
     match Cli.Vector.dispatch argv with

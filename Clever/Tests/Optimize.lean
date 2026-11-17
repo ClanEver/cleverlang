@@ -50,6 +50,68 @@ private def memoryTests : IO Unit := do
   let tooLarge := { plain with body := .alloca 0 512 8 :: plain.body.tail }
   check (hasAlloca (Optimize.promote tooLarge)) "promotion exceeded its size budget"
 
+private def shLocals : List Local :=
+  [⟨0, "rec", .ptr, false⟩, ⟨1, "a", .bv .w64, false⟩, ⟨2, "b", .bv .w64, false⟩, ⟨3, "p", .ptr, false⟩,
+   ⟨4, "s", .bv .w64, true⟩, ⟨5, "arg", .ptr, false⟩, ⟨6, "x", .bv .w64, true⟩]
+
+/-- `h(p)`: `p[8] += 5` through its parameter; it keeps nothing. -/
+private def shH : Func := {
+  name := "h", params := [5], results := [], locals := shLocals
+  body := [.load 6 .w64 { base := .local 5, offset := 8 }, .bin 6 .add .w64 (.local 6) (.imm .w64 5),
+           .store .w64 { base := .local 5, offset := 8 } (.local 6), .ret []] }
+
+/-- `keep(p, cell)`: stores `p` into the cell it is given, so it keeps parameter 0. -/
+private def shKeep : Func := {
+  name := "keep", params := [5, 3], results := [], locals := shLocals
+  body := [.store .w64 { base := .local 3 } (.local 5), .ret []] }
+
+/-- `shadowCert` (SPEC-v3 §2.13, "Field shadows"): which stack buffers get shadows, and that
+the rewritten function computes what the original does. -/
+private def shadowTests : IO Unit := do
+  let ls := shLocals
+  let h := shH
+  let keep := shKeep
+  let a (off : Nat) : Addr := { base := .local 0, offset := off }
+  let mk (body : List Inst) : Func :=
+    { name := "f", params := [], results := [.bv .w64], locals := ls, body := .alloca 0 16 8 :: body }
+  let m (f : Func) : Module := { funcs := [f, h, keep] }
+  let shadows (f : Func) : Nat := (Optimize.shadowCert (Optimize.keptParams (m f)) f).2.length
+  let agree (f : Func) (what : String) : IO Unit := do
+    let g := (Optimize.shadowCert (Optimize.keptParams (m f)) f).1
+    let r := Interp.callFunc (m f) "f" [] ByteArray.empty
+    check (r.toOption.isSome) s!"the reference run failed: {what}: {repr (r.map (·.1))}"
+    check (same r (Interp.callFunc (m g) "f" [] ByteArray.empty))
+      s!"field shadows changed the result: {what}"
+  -- read, call, read: the second read is the callee's value
+  let lent := mk [.store .w64 (a 8) (.imm .w64 7), .load 1 .w64 (a 8), .call .direct [] "h" [.local 0],
+    .load 2 .w64 (a 8), .bin 4 .add .w64 (.local 1) (.local 2), .ret [.local 4]]
+  check (shadows lent == 1) "a record lent to a call got no shadow"
+  agree lent "a call given the record"
+  match Interp.callFunc (m lent) "f" [] ByteArray.empty with
+  | .ok (.returned [.bv _ 19], _) => pure ()
+  | r => throw (IO.userError s!"the reference result of the lent record is not 7 + (7 + 5): {repr (r.map (·.1))}")
+  -- a store through a derived pointer, at a fixed and at an unknown offset
+  let alias := mk [.store .w64 (a 8) (.imm .w64 7), .addr 3 (a 8), .store .w64 { base := .local 3 } (.imm .w64 9),
+    .load 1 .w64 (a 8), .mov 4 (.imm .w64 1),
+    .store .w64 { base := .local 0, index := some (.local 4), scale := 8 } (.imm .w64 11),
+    .load 2 .w64 (a 8), .call .direct [] "h" [.local 0], .bin 4 .add .w64 (.local 1) (.local 2), .ret [.local 4]]
+  check (shadows alias == 1) "a record written through a derived pointer got no shadow"
+  agree alias "stores through other pointers into the record"
+  -- the address is kept: stored, passed to a keeping callee, to an extern, to a `par`
+  let stored := mk [.store .w64 (a 0) (.local 0), .load 1 .w64 (a 8), .ret [.local 1]]
+  check (shadows stored == 0) "a record whose address is stored got a shadow"
+  let kept := mk [.addr 3 (a 0), .call .direct [] "keep" [.local 3, .local 0], .load 1 .w64 (a 8), .ret [.local 1]]
+  check (shadows kept == 0) "a record lent to a callee that keeps it got a shadow"
+  let ext := mk [.call .extern [] "host" [.local 0], .load 1 .w64 (a 8), .ret [.local 1]]
+  check (shadows ext == 0) "a record passed to an extern got a shadow"
+  let toPar := mk [Inst.par "thunk" (Operand.local 0) (.imm .w64 2), .load 1 .w64 (a 8), .ret [.local 1]]
+  check (shadows toPar == 0) "a record passed to a par got a shadow"
+  let unknown := mk [.call .direct [] "nowhere" [.local 0], .load 1 .w64 (a 8), .ret [.local 1]]
+  check (shadows unknown == 0) "a record passed to a function outside the module got a shadow"
+  -- a load outside the buffer gets no shadow
+  let outside := mk [.load 1 .w64 (a 12), .call .direct [] "h" [.local 0], .ret [.local 1]]
+  check (shadows outside == 0) "a load reaching outside the buffer got a shadow"
+
 private def samples (r : Optimize.Range) : List Nat :=
   [r.lo, r.lo + (r.hi - r.lo) / 2, r.hi].eraseDups
 
@@ -248,6 +310,7 @@ private def expandTests : IO Unit := do
 
 def main : IO Unit := do
   memoryTests
+  shadowTests
   intervalTests
   pipelineTests
   wasmStepTests

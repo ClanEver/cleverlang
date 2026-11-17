@@ -149,6 +149,9 @@ structure Cfg where
   linSites : Std.HashSet Nat
   /-- The step budget (instructions walked, both sides). -/
   budget  : Nat := 4000000
+  /-- For each function of the module, the parameters it may keep a pointer to (bit `k`;
+  `keptParams`). A function that is not listed keeps every one. -/
+  kept    : Std.HashMap String Nat := {}
 
 structure St where
   store : Store := {}
@@ -157,6 +160,8 @@ structure St where
   steps : Nat := 0
   /-- The last decisions each side took (diagnostics). -/
   trail : Array String := #[]
+  /-- `loadState` results: (state, offset, bits) ↦ value. A state term never changes. -/
+  loads : Std.HashMap (Nat × Nat × Nat) Nat := {}
 
 abbrev M := ReaderT Cfg (ExceptT String (StateM St))
 
@@ -419,20 +424,75 @@ def kAlloca := 4
 def kCopyN := 5
 def kFillN := 6
 
-/-- Load `w` at the fixed offset `o` from the region state `st`, looking through stores to
-other fixed offsets (at most `fuel` of them): the value stored there, 0 in a buffer still
-zero, or the load from the state where the search stopped. -/
-partial def loadState (st : Nat) (o : Nat) (w : W) (fuel : Nat) : M Nat := do
-  if fuel == 0 then return ← mk (.load st (← mkImm o) w.bits 0) (Rng.full w)
-  match ← node st with
-  | .zero _ => mkImm 0
-  | .mem k [prev, off, v] [n] =>
+/-- What a region state made by a write says about it: the state before it and, when the
+write covers a fixed range, that range (offset, bytes), with the value of a scalar store and
+whether the range was filled with zeros. -/
+def writeOf (nd : Node) : M (Option (Nat × Option (Nat × Nat) × Option Nat × Bool)) := do
+  match nd with
+  | .mem k (prev :: off :: rest) nums =>
+    let some o ← immOf? off | return some (prev, none, none, false)
     if k == kStore then
-      if let some o' ← immOf? off then
-        if o' == o && n == w.bytes then return v
-        if o' + n ≤ o || o + w.bytes ≤ o' then return ← loadState prev o w (fuel - 1)
-    mk (.load st (← mkImm o) w.bits 0) (Rng.full w)
-  | _ => mk (.load st (← mkImm o) w.bits 0) (Rng.full w)
+      match rest, nums with
+      | [v], [n] => return some (prev, some (o, n), some v, false)
+      | _, _ => return some (prev, none, none, false)
+    else if k == kFill then
+      match nums with
+      | [byte, n] => return some (prev, some (o, n), none, byte == 0)
+      | _ => return some (prev, none, none, false)
+    else if k == kVStore then
+      match nums with
+      | [lane, n] => return some (prev, some (o, lane * n), none, false)
+      | _ => return some (prev, none, none, false)
+    else if k == kCopy then
+      match rest with
+      | [_, _, nT] =>
+        match ← immOf? nT with
+        | some n => return some (prev, some (o, n), none, false)
+        | none => return some (prev, none, none, false)
+      | _ => return some (prev, none, none, false)
+    else return some (prev, none, none, false)
+  | _ => return none
+
+/-- Load `w` at the fixed offset `o` from the region state `st`: the value a scalar store
+put there, 0 in a buffer still zero or inside a zero fill, the join of the loads from the
+incoming states of a join, or the load from the first state the search cannot look
+through. It looks through every write of a fixed range that does not overlap the cell
+(stores, fills, copies and vector stores), so the result does not depend on how many such
+writes lie between: two loads of an unchanged cell are the same term. -/
+partial def loadState (st0 : Nat) (o : Nat) (w : W) : M Nat := do
+  let mut st := st0
+  let mut passed : Array Nat := #[]
+  let mut found : Option Nat := none
+  repeat
+    if let some v := (← get).loads.get? (st, o, w.bits) then
+      found := some v
+      break
+    let nd ← node st
+    match nd with
+    | .zero _ => found := some (← mkImm 0); break
+    | .phi j ins =>
+      let vs ← ins.mapM fun s => loadState s o w
+      found := some (← if vs.all (· == vs.head!) then pure vs.head! else mk (.phi j vs) (Rng.full w))
+      break
+    | _ =>
+      match ← writeOf nd with
+      | some (prev, some (o', n), val, zeroFill) =>
+        if o' + n ≤ o || o + w.bytes ≤ o' then
+          passed := passed.push st
+          st := prev
+        else if val.isSome && o' == o && n == w.bytes then
+          found := val
+          break
+        else if zeroFill && o' ≤ o && o + w.bytes ≤ o' + n then
+          found := some (← mkImm 0)
+          break
+        else break
+      | _ => break
+  let v ← match found with
+    | some v => pure v
+    | none => mk (.load st (← mkImm o) w.bits 0) (Rng.full w)
+  modify fun s => { s with loads := (passed.push st).foldl (fun m x => m.insert (x, o, w.bits) v) s.loads }
+  return v
 
 /-- Load `bytes` at offset `off` of region `r`. -/
 def loadReg (r : Reg) (off : Nat) (w : W) : M Nat := do
@@ -441,7 +501,7 @@ def loadReg (r : Reg) (off : Nat) (w : W) : M Nat := do
       if n == w.bytes then return v
     let overl := r.cells.foldl (fun acc o' (n', _) => acc || (o' < o + w.bytes && o < o' + n')) false
     if !overl && r.clean then return ← mkImm 0
-    return ← loadState r.state o w 64
+    return ← loadState r.state o w
   mk (.load r.state off w.bits 0) (Rng.full w)
 
 /-- Drop the cells that overlap `[o, o + n)` (all of them when `o` is not fixed).
@@ -483,6 +543,32 @@ def copyOp (side : Nat) (s : Side) (d src : Addr) (nT : Nat) (nFix : Option Nat)
     return setReg s g { r with state := ← memK k [r.state, off, srcState, sp, nT] [] }
   | none =>
     return { s with world := ← memK k [s.world, ← mkPtr root off, srcState, sp, nT] [] }
+
+/-- The buffers of this side a call is given, in order of their ids: the arguments that
+point into a region, by their terms and by the buffer each local always points into
+(`Cfg.roots`: a pointer slot merged at a join). Only a direct call of a function that keeps
+no pointer to that parameter may be given one (`Cfg.kept`, `keptParams`); anything else is
+a rejection, as for every other way a buffer's address could leave the function. -/
+def callRegions (side : Nat) (s : Side) (kind : CallKind) (callee : String)
+    (args : List Operand) (ts : List Nat) : M (List LocalId) := do
+  let cfg ← read
+  let mut gs : Array LocalId := #[]
+  let mut k := 0
+  for (v, t) in args.zip ts do
+    let byRoot : Option LocalId := match v with
+      | .local x => (cfg.roots[side]!.get? x).filter s.regs.contains
+      | _ => none
+    let g? ← match byRoot with
+      | some g => pure (some g)
+      | none => regionPtr? s t
+    if let some g := g? then
+      let keeps := kind != .direct || match cfg.kept.get? callee with
+        | some km => km &&& (1 <<< k) != 0
+        | none => true
+      if keeps then throw s!"buffer {g} escapes through the call of {callee}"
+      unless gs.contains g do gs := gs.push g
+    k := k + 1
+  return (gs.qsort (· < ·)).toList
 
 /-- A term, to depth `d` (diagnostics). -/
 partial def showTerm (d : Nat) (t : Nat) : M String := do
@@ -564,7 +650,14 @@ partial def advance (side : Nat) (xs : List Inst) (s : Side) :
         let (root, off, rg_root) ← addrR side s a
         let rt := rngOfTy (← tyOf side d)
         match rg_root with
-        | some g => s ← bindR s d (← loadReg (s.regs.find? g).get! off w) rt
+        | some g =>
+          let r := (s.regs.find? g).get!
+          let v ← loadReg r off w
+          if let some o ← immOf? off then
+            -- the shadow of a cell (`Cfg.cert`) is reloaded from inside its buffer
+            if side == 1 && (← read).cert.contains d && o + w.bytes > r.size then
+              throw s!"the shadow {d} of buffer {g} is loaded from outside it"
+          s ← bindR s d v rt
         | none =>
           let st ← match ← node root with
             | .data _ => pure root
@@ -583,10 +676,19 @@ partial def advance (side : Nat) (xs : List Inst) (s : Side) :
           s := bind s d (← mk (.load st (← mkPtr root off) lane.bits n) anyRng)
       | .store w a v =>
         let (root, off, rg_root) ← addrR side s a
+        noEscape s [← opnd side s v] "a store"
+        -- a relaxed store keeps the low `w` bits. An operand whose type is no wider than
+        -- the store is stored whole (an address fills its 8-byte slot), whatever interval
+        -- this path happens to know for its term
+        let whole : Bool ← match v with
+          | .imm vw _ => pure (decide (vw.bits ≤ w.bits))
+          | .local x => match ← tyOf side x with
+            | some (.bv vw) => pure (decide (vw.bits ≤ w.bits))
+            | some .ptr => pure (w == .w64)
+            | _ => pure false
         let v ← opnd side s v
-        noEscape s [v] "a store"
-        -- a relaxed store keeps the low `w` bits
-        let v ← if (← rangeOf s v).hi ≤ w.mask then pure v else pure (← unT s 2 .w128 w v).1
+        let v ← if whole || (← rangeOf s v).hi ≤ w.mask then pure v
+          else pure (← unT s 2 .w128 w v).1
         match rg_root with
         | some g =>
           let r := (s.regs.find? g).get!
@@ -718,7 +820,14 @@ where
       match i with
       | .store _ a _ | .vstore _ _ a _ | .memset a .. | .fillBytes a .. | .memcpy a .. | .copyBytes a .. =>
         base a
-      | .call .. | .halloc .. | .hfree .. | .hrealloc .. | .par .. => (gs, true)
+      -- a call may write the buffers it is given (and the world)
+      | .call _ _ _ args =>
+        (args.foldl (fun gs v => match v with
+          | .local x => match roots.get? x with
+            | some g => gs.push g
+            | none => gs
+          | _ => gs) gs, true)
+      | .halloc .. | .hfree .. | .hrealloc .. | .par .. => (gs, true)
       -- an `alloca` inside the walk (an inlined callee's) makes its buffer zero again
       | .alloca d .. => match roots.get? d with
         | some g => (gs.push g, w)
@@ -960,11 +1069,22 @@ partial def walk (xs ys : List Inst) (a b : Side) : M (Option (Side × Side)) :=
       | .call k ds n args, .call k' ds' n' args' =>
         unless k == k' && n == n' && ds.length == ds'.length do throw s!"calls of {n} and {n'}"
         let ta ← args.mapM (opnd 0 a)
-        noEscape a ta s!"the call of {n}"
-        noEscape b ta s!"the call of {n}"
         eqTerms s!"arguments of {n}" ta (← args'.mapM (opnd 1 b))
+        -- the buffers the call is given (a callee that keeps none of them, `callRegions`):
+        -- it reads and writes them, so both sides must hand it the same contents, and
+        -- what they hold afterwards is a result of the call
+        let gs ← callRegions 0 a k n args ta
+        unless gs == (← callRegions 1 b k' n' args' ta) do
+          throw s!"the call of {n} is given different buffers"
         worldDiff a b s!"at the call of {n}"
-        let e ← mk (.op ("call:" ++ n) (ta ++ [a.world]) []) anyRng
+        let mut sts : Array Nat := #[]
+        for g in gs do
+          let some ra := a.regs.find? g | throw s!"buffer {g} missing at the call of {n}"
+          let some rb := b.regs.find? g | throw s!"buffer {g} missing at the call of {n}"
+          unless ra.state == rb.state do
+            throw s!"buffer {g} differs at the call of {n}: {← showTerm 6 ra.state} against {← showTerm 6 rb.state}"
+          sts := sts.push ra.state
+        let e ← mk (.op ("call:" ++ n) (ta ++ [a.world] ++ sts.toList) gs) anyRng
         let mut k := 0
         for (d, d') in ds.zip ds' do
           a := bind a d (← mk (.res e k) (rngOfTy (← tyOf 0 d)))
@@ -973,6 +1093,12 @@ partial def walk (xs ys : List Inst) (a b : Side) : M (Option (Side × Side)) :=
         let w ← mk (.res e ds.length) anyRng
         a := { a with world := w }
         b := { b with world := w }
+        k := ds.length + 1
+        for g in gs do
+          let st ← mk (.res e k) anyRng
+          a := setReg a g { (a.regs.find? g).get! with state := st, cells := {}, clean := false }
+          b := setReg b g { (b.regs.find? g).get! with state := st, cells := {}, clean := false }
+          k := k + 1
         xs := xs'; ys := ys'
       | .halloc d n al, .halloc d' n' al' =>
         let ta ← opnd 0 a n
@@ -1205,10 +1331,126 @@ partial def liveInsts (mutable : Std.HashSet LocalId) (known : Std.HashMap Local
     | .not d w a => (def_ d ((constOf known a).map (Interp.notNat w)), acc)
     | i => ((writesOf [i]).foldl (fun k d => k.erase d) known, acc)) (known, acc)
 
+/-! ## Buffers lent to calls
+
+A stack buffer whose address is an argument of a call is still a region when the callee
+keeps no pointer to it: then the callee, and what it calls, can read and write the buffer
+during the call and nothing can afterwards, so the buffer's contents are an input and a
+result of that call and of no other (`callRegions`, `walk`). Whether a function keeps a
+parameter is decided here, from the module, without the optimizer: a parameter is **kept**
+when a pointer derived from it (by `mov` or `addr`) is used as anything but the base of a
+memory access or an argument the callee does not keep; that is, when it is stored as a
+value, returned, selected, used in arithmetic or as an index, freed, or passed to an
+`extern`, a `par`, a function outside the module, a function whose body is not what runs
+(an intrinsic, the lock, an atomic operation) or a parameter that is kept. Flow has no
+other way to make a pointer into a buffer than to derive it, so a parameter that is not
+kept is gone when the call returns. -/
+
+/-- Where the operands of one instruction (not of its nested ones) go: copied into another
+local, handed to a direct call, or anything else a pointer could be kept by. The base of an
+address is none of these. -/
+structure PtrFlow where
+  copies : List (LocalId × Operand) := []
+  call   : Option (String × List Operand) := none
+  leaks  : List Operand := []
+
+def ptrFlow : Inst → PtrFlow
+  | .mov d a => { copies := [(d, a)] }
+  | .addr d a => { copies := [(d, a.base)], leaks := a.index.toList }
+  | .load _ _ a | .vload _ _ _ a | .memset a .. => { leaks := a.index.toList }
+  | .store _ a v | .vstore _ _ a v => { leaks := v :: a.index.toList }
+  | .memcpy a b _ => { leaks := a.index.toList ++ b.index.toList }
+  | .copyBytes a b n => { leaks := n :: a.index.toList ++ b.index.toList }
+  | .fillBytes a b n => { leaks := b :: n :: a.index.toList }
+  | .call .direct _ g vs => { call := some (g, vs) }
+  | .call .extern _ _ vs | .ret vs | .prim _ _ vs => { leaks := vs }
+  | .bin _ _ _ a b => { leaks := [a, b] }
+  | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a => { leaks := [a] }
+  | .select _ _ c a b => { leaks := [c, a, b] }
+  | .halloc _ n _ => { leaks := [n] }
+  | .hfree p => { leaks := [p] }
+  | .hrealloc _ p n => { leaks := n :: p.toList }
+  | .par _ c n => { leaks := [c, n] }
+  | .ite c .. | .brIf c _ | .assume c _ => { leaks := [c] }
+  | _ => {}
+
+partial def everyInst (xs : List Inst) (acc : Array Inst) : Array Inst :=
+  xs.foldl (fun acc i => match i with
+    | .block _ b | .loop _ b => everyInst b (acc.push i)
+    | .ite _ t e => everyInst e (everyInst t (acc.push i))
+    | i => acc.push i) acc
+
+/-- Is `f`'s Flow body not what a backend runs (so that it says nothing about the
+function's arguments)? -/
+def bodyReplaced (f : Func) : Bool :=
+  f.hw.isSome || f.name == "clv$dispatch" ||
+    ["clv$atomic$", "clv$locked$", "clv$sched$"].any fun pre => f.name.startsWith pre
+
+/-- The parameters each function of `m` may keep a pointer to, as a set of positions (bit
+`k`). -/
+def keptParams (m : Module) : Std.HashMap String Nat := Id.run do
+  -- per function: the positions its own instructions keep, and for each direct call the
+  -- positions that reach each argument
+  let mut own : Std.HashMap String Nat := {}
+  let mut calls : Array (String × String × List Nat) := #[]
+  for f in m.funcs do
+    if bodyReplaced f then
+      own := own.insert f.name (2 ^ f.params.length - 1)
+      continue
+    let insts := everyInst f.body #[]
+    -- which parameters each local may point into
+    let mut from_ : Std.HashMap LocalId Nat := {}
+    let mut k := 0
+    for p in f.params do
+      from_ := from_.insert p (from_.getD p 0 ||| 2 ^ k)
+      k := k + 1
+    let mut grew := true
+    while grew do
+      grew := false
+      for i in insts do
+        for (d, a) in (ptrFlow i).copies do
+          let .local x := a | continue
+          let have_ := from_.getD d 0
+          let all := have_ ||| from_.getD x 0
+          if all != have_ then
+            from_ := from_.insert d all
+            grew := true
+    let srcOf (o : Operand) : Nat := match o with
+      | .local x => from_.getD x 0
+      | _ => 0
+    let mut mine := 0
+    for i in insts do
+      let fl := ptrFlow i
+      for o in fl.leaks do mine := mine ||| srcOf o
+      if let some (g, vs) := fl.call then
+        calls := calls.push (f.name, g, vs.map srcOf)
+    own := own.insert f.name mine
+  -- close under the calls: an argument a callee keeps is kept by the caller
+  let mut kept := own
+  let mut grew := true
+  while grew do
+    grew := false
+    for (caller, callee, srcs) in calls do
+      let ck := kept.get? callee
+      let mut add := 0
+      let mut k := 0
+      for src in srcs do
+        let keeps := match ck with
+          | some km => km &&& 2 ^ k != 0
+          | none => true
+        if keeps then add := add ||| src
+        k := k + 1
+      let have_ := kept.getD caller 0
+      if have_ ||| add != have_ then
+        kept := kept.insert caller (have_ ||| add)
+        grew := true
+  return kept
+
 /-- The stack buffers of `f` that never escape, and the pointer temps into each: a buffer
 escapes when a pointer into it is anything but the base of a memory access or the source
 of another such pointer temp. -/
-partial def regionScan (f : Func) : Std.HashSet LocalId × Std.HashMap LocalId LocalId := Id.run do
+partial def regionScan (f : Func) (kept : Std.HashMap String Nat := {}) :
+    Std.HashSet LocalId × Std.HashMap LocalId LocalId := Id.run do
   let mutable : Std.HashSet LocalId := f.locals.foldl (fun s l => if l.mutable then s.insert l.id else s) {}
   let mut roots : Std.HashMap LocalId LocalId := {}
   let mut esc : Std.HashSet LocalId := {}
@@ -1271,6 +1513,11 @@ partial def regionScan (f : Func) : Std.HashSet LocalId × Std.HashMap LocalId L
       | .halloc _ n _ => [n]
       | .hfree p => [p]
       | .hrealloc _ p n => n :: p.toList
+      -- an argument of a direct call whose callee keeps no pointer to that parameter is
+      -- the buffer lent for the call (`callRegions`): not an escape
+      | .call .direct _ g vs => match kept.get? g with
+        | some km => (vs.zipIdx.filter fun (_, k) => km &&& (1 <<< k) != 0).map (·.1)
+        | none => vs
       | .call _ _ _ vs | .ret vs | .prim _ _ vs => vs
       | .par _ c n => [c, n]
       | .ite c .. | .brIf c _ | .assume c _ => [c]
@@ -1424,6 +1671,10 @@ structure Hints where
   module : Option Module := none
   inlAlways : List InlinedCall := []
   inlBody : List InlinedCall := []
+  /-- The parameters each function of the module may keep a pointer to (`keptParams`,
+  computed by the validator): a stack buffer handed to a callee that keeps none is still a
+  region. Empty: every call keeps its arguments (as before `shadowCert`). -/
+  kept : Std.HashMap String Nat := {}
   deriving Inhabited
 
 /-- Does `g` refine `f`? `.ok n`: yes, after `n` steps; `.error why`: not shown. -/
@@ -1436,14 +1687,14 @@ def checkFunc (f g : Func) (h : Hints := {}) : Except String Nat := do
     f.locals.foldl (fun m l => if m.contains l.id then m else m.insert l.id l.ty) {}
   let mutOf (f : Func) : Std.HashSet LocalId :=
     f.locals.foldl (fun s l => if l.mutable then s.insert l.id else s) {}
-  let (rIn, oIn) := regionScan f
-  let (rOut, oOut) := regionScan g
+  let (rIn, oIn) := regionScan f h.kept
+  let (rOut, oOut) := regionScan g h.kept
   let cfg : Cfg := {
     ty := #[tyOf f, tyOf g], mut_ := #[mutOf f, mutOf g], regions := #[rIn, rOut],
     roots := #[oIn, oOut],
     outReads := (readsOf g.body).foldl (fun s x => s.insert x) {},
     cert := h.cert.foldl (fun m (x, gg, o, w) => m.insert x (gg, o, w)) {},
-    linSites := h.linSites.foldl (fun s k => s.insert k) {} }
+    linSites := h.linSites.foldl (fun s k => s.insert k) {}, kept := h.kept }
   let act : M Unit := do
     let world ← mk (.op "world" [] []) anyRng
     let mut a : Side := { world }

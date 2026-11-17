@@ -47,8 +47,8 @@ structure Row where
 def Row.total (r : Row) : Float := r.steps.foldl (fun a (_, t) => a + t) 0
 
 /-- `Optimize.optimizeFunc` for the C target, step by step (keep in step with it). -/
-def profileFunc (m : Module) (opts : Optimize.Options) (sites : Array Site) (f : Func) :
-    IO (Func × Array Site × Row) := do
+def profileFunc (m : Module) (opts : Optimize.Options) (sites : Array Site) (f : Func)
+    (kept : Std.HashMap String Nat := {}) : IO (Func × Array Site × Row) := do
   let open_ := Optimize.Options.on opts
   let facts : Optimize.Facts := { boolSelect := false, useFacts := open_ "facts" }
   let foldFunc := fun (facts : Optimize.Facts) (f : Func) =>
@@ -71,6 +71,8 @@ def profileFunc (m : Module) (opts : Optimize.Options) (sites : Array Site) (f :
   steps := steps.push ("prune1", t)
   let (f, t) ← timed fun _ => if open_ "promote" then Optimize.promote f else f
   steps := steps.push ("promote", t)
+  let (f, t) ← timed fun _ => if open_ "shadow" then (Optimize.shadowCert kept f).1 else f
+  steps := steps.push ("shadow", t)
   let (f, t) ← timed fun _ => Optimize.prune (foldFunc facts f)
   steps := steps.push ("fold2", t)
   let (f, t) ← timed fun _ => if opts.linear && open_ "linear" then
@@ -96,8 +98,9 @@ def run (file : String) (off : List String) (top : Nat) : IO UInt32 := do
   let mut rows : Array Row := #[]
   let mut funcs : Array Func := #[]
   let mut sites := m.sites
+  let (kept, tKept) ← timed fun _ => if opts.on "shadow" then Optimize.keptParams m else {}
   for f in m.funcs do
-    let (g, s, row) ← profileFunc m opts sites f
+    let (g, s, row) ← profileFunc m opts sites f kept
     sites := s
     funcs := funcs.push g
     rows := rows.push row
@@ -126,7 +129,8 @@ def run (file : String) (off : List String) (top : Nat) : IO UInt32 := do
   let tOpt := rows.foldl (fun a r => a + r.total) 0
   IO.println s!"{file}: {(c.splitOn "\n").length - 1} lines, {c.utf8ByteSize} bytes of C"
   IO.println s!"phase ms: front {ms tFront}  lower {ms tLower}  optimize {ms tOpt}  sched {ms tSched}  legalize {ms tLegal}  emitC {ms tEmit}"
-  IO.println ("optimize ms by step: " ++ " ".intercalate (names.toList.map fun k => s!"{k} {ms (sum k)}"))
+  IO.println ("optimize ms by step: " ++ " ".intercalate (names.toList.map fun k => s!"{k} {ms (sum k)}") ++
+    s!" (kept parameters, once per module: {ms tKept})")
   IO.println ""
   IO.println (padR 32 "function" ++ pad 8 "lowered" ++ pad 8 "optim" ++ pad 9 "total" ++
     String.join (names.toList.map fun k => pad 13 k))

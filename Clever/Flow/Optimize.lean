@@ -880,6 +880,323 @@ def promoteCert (f : Func) : Func × List (LocalId × LocalId × Nat × W) := Id
 
 def promote (f : Func) : Func := (promoteCert f).1
 
+/-! ## Shadow scalars for the fields of stack records (SPEC-v3 §2.13, "Field shadows")
+
+`promote` replaces a stack buffer whose address never leaves the function. A record that
+is passed to a call (`d.growPush(x)`, a `&mut` argument, an aggregate result) stays in
+memory, and every method inlined into the caller loads its fields again and stores them
+back: C cannot keep them in registers across the stores into the heap block between them,
+because a pointer loaded from memory might point into the record.
+
+It cannot, when the record's address is never *kept*. Flow makes a pointer into a stack
+buffer only from the `alloca` itself (`addr`, `mov`); there is no cast, so the only way one
+reaches memory or outlives a call is an instruction that puts it there. A buffer qualifies
+when every use of every pointer into it is
+
+* the base of a memory access (the pointer is dereferenced, not copied),
+* another pointer derived from it (`x := d`, `x := &d[..]`) that points into this buffer
+  alone, or
+* an argument of a direct call whose callee does not keep that parameter (`keptParams`:
+  never stores it as a value, returns it, passes it to an `extern`, a `par` or a callee
+  that keeps it, or uses it as anything but an address).
+
+Then nothing but this function's own accesses and the calls it hands the address to can
+read or write the buffer, and only for the duration of each such call. So each
+fixed-offset scalar the function loads from it gets a *shadow*: a mutable local that holds
+the cell's value at every point. A load of the cell reads the shadow; a store keeps the
+store and copies the value into the shadow; whatever else may write the cell (a store at an
+unknown or overlapping offset, a fill, a copy, a call given the address) is followed by a
+reload. Memory stays as it was, so callees see every store. Stores through other pointers
+and calls that are not given the address change nothing: that is the rule above, not an
+assumption about the source language.
+
+The translation validator checks each function (`Validate`: such a buffer is a region
+that a call receiving it may rewrite), from the certificate this pass emits, the shadow of
+each cell with its buffer, offset and width, as for `promote`. -/
+
+/-- How an instruction uses an operand that may be a pointer. -/
+inductive PUse where
+  /-- The base of a memory access: dereferenced, not copied. -/
+  | base
+  /-- `d := x` or `d := &x[..]`: `d` points into the same object, `delta` bytes further
+  when the distance is fixed. -/
+  | derive (d : LocalId) (delta : Option Nat)
+  /-- Argument `k` of a direct call of `callee`. -/
+  | arg (callee : String) (k : Nat)
+  /-- Anything else: the value leaves the pointers the pass follows. -/
+  | other
+
+/-- Every operand of `i` itself (not of nested instructions) with its use. -/
+def ptrUses (i : Inst) : List (Operand × PUse) :=
+  let o (xs : List Operand) : List (Operand × PUse) := xs.map (·, PUse.other)
+  let ad (a : Addr) : List (Operand × PUse) := (a.base, PUse.base) :: o a.index.toList
+  match i with
+  | .bin _ _ _ a b => o [a, b]
+  | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a => o [a]
+  | .mov d a => [(a, .derive d (some 0))]
+  | .select _ _ c a b => o [c, a, b]
+  | .addr d a => (a.base, .derive d (if a.index.isNone then some a.offset else none)) :: o a.index.toList
+  | .load _ _ a | .vload _ _ _ a | .memset a .. => ad a
+  | .store _ a v | .vstore _ _ a v => ad a ++ o [v]
+  | .memcpy a b _ => ad a ++ ad b
+  | .copyBytes a b n => ad a ++ ad b ++ o [n]
+  | .fillBytes a b n => ad a ++ o [b, n]
+  | .halloc _ n _ => o [n]
+  | .hfree p => o [p]
+  | .hrealloc _ p n => o (n :: p.toList)
+  | .call .direct _ f vs => vs.zipIdx.map fun (v, k) => (v, .arg f k)
+  | .call .extern _ _ vs | .ret vs | .prim _ _ vs => o vs
+  | .par _ c n => o [c, n]
+  | .ite c .. | .brIf c _ | .assume c _ => o [c]
+  | _ => []
+
+/-- Every instruction of `xs`, nested ones included (a `block`, `loop` or `ite` before its
+bodies). -/
+partial def allInsts (xs : List Inst) (acc : Array Inst) : Array Inst :=
+  xs.foldl (fun acc i =>
+    let acc := acc.push i
+    match i with
+    | .block _ b | .loop _ b => allInsts b acc
+    | .ite _ t e => allInsts e (allInsts t acc)
+    | _ => acc) acc
+
+/-- A function whose Flow body is not what a backend runs (an intrinsic, the task lock and
+dispatch, an atomic operation: the C printer substitutes the runtime's), so its body says
+nothing about what it does with its arguments. -/
+def opaqueBody (f : Func) : Bool :=
+  f.hw.isSome || f.name == "clv$dispatch" || f.name.startsWith "clv$atomic$" ||
+  f.name.startsWith "clv$locked$" || f.name.startsWith "clv$sched$"
+
+/-- What one function does with its parameters: the ones an instruction of its own keeps
+(bit `k` for parameter `k`), and the calls that receive a pointer into one (the parameters
+it may point into, the callee, the argument position). -/
+structure KeepInfo where
+  direct : Nat := 0
+  calls  : List (Nat × String × Nat) := []
+
+def keepInfo (f : Func) : KeepInfo := Id.run do
+  if opaqueBody f then return { direct := (1 <<< f.params.length) - 1 }
+  let insts := allInsts f.body #[]
+  -- the parameters each local may point into (through `mov`, `addr`)
+  let mut taint : Std.HashMap LocalId Nat := {}
+  for (p, k) in f.params.zipIdx do taint := taint.insert p (taint.getD p 0 ||| (1 <<< k))
+  let maskOf (t : Std.HashMap LocalId Nat) (o : Operand) : Nat := match o with
+    | .local x => t.getD x 0
+    | _ => 0
+  let mut changed := true
+  while changed do
+    changed := false
+    for i in insts do
+      for (o, u) in ptrUses i do
+        if let .derive d _ := u then
+          let old := taint.getD d 0
+          let new := old ||| maskOf taint o
+          if new != old then
+            taint := taint.insert d new
+            changed := true
+  let mut info : KeepInfo := {}
+  for i in insts do
+    for (o, u) in ptrUses i do
+      let m := maskOf taint o
+      if m == 0 then continue
+      match u with
+      | .other => info := { info with direct := info.direct ||| m }
+      | .arg g k => info := { info with calls := (m, g, k) :: info.calls }
+      | _ => pure ()
+  return info
+
+/-- For each function of `m`, the parameters whose pointer it may keep (bit `k`): the least
+set closed under `keepInfo` and the calls between the functions. A callee outside the
+module keeps everything. -/
+def keptParams (m : Module) : Std.HashMap String Nat := Id.run do
+  let infos := m.funcs.map fun f => (f.name, keepInfo f)
+  let mut kept : Std.HashMap String Nat := infos.foldl (fun h (n, i) => h.insert n i.direct) {}
+  let mut changed := true
+  while changed do
+    changed := false
+    for (n, i) in infos do
+      let old := kept.getD n 0
+      let mut k := old
+      for (mask, g, pos) in i.calls do
+        let keeps := match kept.get? g with
+          | some km => km &&& (1 <<< pos) != 0
+          | none => true
+        if keeps then k := k ||| mask
+      if k != old then
+        kept := kept.insert n k
+        changed := true
+  return kept
+
+/-- One shadowed cell: `slot` holds the `w` at offset `off` of its buffer. -/
+structure ShadowCell where
+  off  : Nat
+  w    : W
+  ty   : VTy
+  slot : LocalId
+
+structure ShadowCx where
+  /-- Each pointer into a qualifying buffer: the buffer and its fixed offset in it, if any. -/
+  root  : Std.HashMap LocalId (LocalId × Option Nat)
+  cells : Std.HashMap LocalId (List ShadowCell)
+  tys   : LocalIx
+
+/-- The qualifying stack buffers of `f` (prologue `alloca`s of at most 256 bytes whose
+address is never kept) with the pointers into each. -/
+def shadowRoots (kept : Std.HashMap String Nat) (f : Func) :
+    Std.HashMap LocalId Nat × Std.HashMap LocalId (LocalId × Option Nat) := Id.run do
+  let insts := allInsts f.body #[]
+  let ix := LocalIx.of f
+  let isMut (d : LocalId) : Bool := (ix.findLocal? d).any (·.mutable)
+  -- every write of each local: a derivation from another local, or something else
+  let mut srcs : Std.HashMap LocalId (List (Option (LocalId × Option Nat))) := {}
+  for i in insts do
+    match i with
+    | .block .. | .loop .. | .ite .. => pure ()
+    | .mov d (.local y) => srcs := srcs.insert d (some (y, some 0) :: srcs.getD d [])
+    | .addr d { base := .local y, index, offset, .. } =>
+      srcs := srcs.insert d (some (y, if index.isNone then some offset else none) :: srcs.getD d [])
+    | i => for d in writes [i] do srcs := srcs.insert d (none :: srcs.getD d [])
+  let mut size : Std.HashMap LocalId Nat := {}
+  let mut root : Std.HashMap LocalId (LocalId × Option Nat) := {}
+  for i in f.body do
+    if let .alloca d n _ := i then
+      -- written by this `alloca` alone
+      if n > 0 && n ≤ 256 && !isMut d && (srcs.getD d []).length == 1 then
+        size := size.insert d n
+        root := root.insert d (d, some 0)
+  if size.isEmpty then return ({}, {})
+  -- a local points into buffer `g` when every write of it derives a pointer into `g`
+  let mut changed := true
+  while changed do
+    changed := false
+    for (d, ss) in srcs.toList do
+      if root.contains d then continue
+      let rs := ss.map fun
+        | some (y, delta) => (root.get? y).map fun (g, o) => (g, match o, delta with
+          | some o, some k => some (o + k)
+          | _, _ => none)
+        | none => none
+      match rs with
+      | some (g, o) :: rest =>
+        if rest.all fun | some (g', _) => g' == g | none => false then
+          root := root.insert d (g, if rest.isEmpty then o else none)
+          changed := true
+      | _ => pure ()
+  let mut bad : Std.HashSet LocalId := {}
+  -- a local that only sometimes points into `g` is a pointer the pass cannot follow
+  for (d, ss) in srcs.toList do
+    if size.contains d then continue
+    for s in ss do
+      if let some (y, _) := s then
+        if let some (g, _) := root.get? y then
+          unless (root.get? d).any (·.1 == g) do bad := bad.insert g
+  for i in insts do
+    for (o, u) in ptrUses i do
+      let .local x := o | continue
+      let some (g, _) := root.get? x | continue
+      let fine : Bool := match u with
+        | .base => true
+        | .derive d _ => (root.get? d).any (·.1 == g)
+        | .arg callee k => match kept.get? callee with
+          | some km => km &&& (1 <<< k) == 0
+          | none => false
+        | .other => false
+      if !fine then bad := bad.insert g
+  let okSize : Std.HashMap LocalId Nat :=
+    size.fold (fun m g n => if bad.contains g then m else m.insert g n) {}
+  let okRoot : Std.HashMap LocalId (LocalId × Option Nat) :=
+    root.fold (fun m x (g, o) => if bad.contains g then m else m.insert x (g, o)) {}
+  return (okSize, okRoot)
+
+partial def shadowBody (cx : ShadowCx) (xs : List Inst) : List Inst := xs.flatMap fun i =>
+  let rootOf (o : Operand) : Option (LocalId × Option Nat) := match o with
+    | .local x => cx.root.get? x
+    | _ => none
+  let reload (g : LocalId) (c : ShadowCell) : Inst :=
+    .load c.slot c.w { base := .local g, offset := c.off }
+  let tyOk (c : ShadowCell) (v : Operand) : Bool := match v with
+    | .imm w _ => c.ty == .bv w
+    | .local x => (cx.tys.findLocal? x).any (·.ty == c.ty)
+  -- after a write of `[lo, hi)` of buffer `g` (`none`: anywhere in it): the shadows of the
+  -- cells it may have changed; a store of exactly one cell copies its value
+  let after (g : LocalId) (range : Option (Nat × Nat)) (stored : Option (W × Operand)) : List Inst :=
+    (cx.cells.getD g []).filterMap fun c =>
+      match range with
+      | some (lo, hi) =>
+        if !(c.off < hi && lo < c.off + c.w.bytes) then none else
+        match stored with
+        | some (w, v) => if lo == c.off && w == c.w && tyOk c v then some (.mov c.slot v) else some (reload g c)
+        | none => some (reload g c)
+      | none => some (reload g c)
+  -- a write of `n` bytes (`none`: unknown) at `a`
+  let wrote (a : Addr) (n : Option Nat) (stored : Option (W × Operand)) : List Inst :=
+    match rootOf a.base with
+    | some (g, k) =>
+      let range := match k, a.index, n with
+        | some k, none, some n => some (k + a.offset, k + a.offset + n)
+        | _, _, _ => none
+      after g range stored
+    | none => []
+  match i with
+  | .alloca d .. => i :: after d none none
+  | .load d w a =>
+    match rootOf a.base, a.index with
+    | some (g, some k), none =>
+      match (cx.cells.getD g []).find? fun c => c.off == k + a.offset && c.w == w with
+      | some c => if (cx.tys.findLocal? d).any (·.ty == c.ty) then [.mov d (.local c.slot)] else [i]
+      | none => [i]
+    | _, _ => [i]
+  | .store w a v => i :: wrote a (some w.bytes) (some (w, v))
+  | .vstore lane n a _ => i :: wrote a (some (lane.bytes * n)) none
+  | .memset a _ n => i :: wrote a (some n) none
+  | .memcpy a _ n => i :: wrote a (some n) none
+  | .copyBytes a .. | .fillBytes a .. => i :: wrote a none none
+  | .call .direct _ _ args =>
+    let gs := (args.filterMap fun v => (rootOf v).map (·.1)).eraseDups
+    i :: gs.flatMap fun g => after g none none
+  | .block l b => [.block l (shadowBody cx b)]
+  | .loop l b => [.loop l (shadowBody cx b)]
+  | .ite c t e => [.ite c (shadowBody cx t) (shadowBody cx e)]
+  | i => [i]
+
+/-- Give every fixed-offset scalar loaded from a qualifying stack buffer a shadow local;
+with the certificate for the translation validator (each shadow with its buffer, offset
+and width, as `promoteCert`). -/
+def shadowCert (kept : Std.HashMap String Nat) (f : Func) :
+    Func × List (LocalId × LocalId × Nat × W) := Id.run do
+  let (size, root) := shadowRoots kept f
+  if size.isEmpty then return (f, [])
+  let ix := LocalIx.of f
+  -- the cells: every in-range fixed-offset scalar load, by buffer, offset and width
+  let mut seen : Std.HashMap (LocalId × Nat × Nat) (Option VTy) := {}
+  let mut order : Array (LocalId × Nat × W) := #[]
+  for i in allInsts f.body #[] do
+    let .load d w { base := .local x, index := none, offset, .. } := i | continue
+    let some (g, some k) := root.get? x | continue
+    let off := k + offset
+    unless off + w.bytes ≤ size.getD g 0 do continue
+    let some ty := (ix.findLocal? d).map (·.ty) | continue
+    let key := (g, off, w.bits)
+    match seen.get? key with
+    | none =>
+      seen := seen.insert key (some ty)
+      order := order.push (g, off, w)
+    | some (some ty') => if ty' != ty then seen := seen.insert key none
+    | some none => pure ()
+  let mut next := f.nextLocalId
+  let mut locals := f.locals
+  let mut cells : Std.HashMap LocalId (List ShadowCell) := {}
+  let mut cert : List (LocalId × LocalId × Nat × W) := []
+  for (g, off, w) in order do
+    -- a cell loaded at two types (a handle and a word) stays in memory
+    let some (some ty) := seen.get? (g, off, w.bits) | continue
+    locals := locals ++ [({ id := next, name := s!"field_{off}", ty, mutable := true } : Local)]
+    cells := cells.insert g (cells.getD g [] ++ [{ off, w, ty, slot := next }])
+    cert := cert ++ [(next, g, off, w)]
+    next := next + 1
+  if cells.isEmpty then return (f, [])
+  return ({ f with locals, body := shadowBody { root, cells, tys := ix } f.body }, cert)
+
 /-! ## If-conversion (wasm)
 
 Canonical field code branches on carries and borrows (`if (s < a) { s + EPSILON } else
@@ -1200,7 +1517,7 @@ structure Options where
   /-- Schedule straight-line regions on the C path (SPEC-v2 §6; `--opt-off sched`). -/
   sched : Bool := true
   /-- Optimizer phases turned off by `--opt-off P1,P2,...` (SPEC-v2 §7.2): `inline`, `fold`,
-  `facts`, `linear`, `promote`, `expand`, `sched`. A phase only ever removes checks, so
+  `facts`, `linear`, `promote`, `shadow`, `expand`, `sched`. A phase only ever removes checks, so
   turning one off can keep checks but never drops one. -/
   off : List String := []
   /-- The seed of the deterministic task scheduler (SPEC-v3 §10.3, `--seed S`); not an
@@ -1223,7 +1540,7 @@ structure Options where
   tvLog : Bool := false
 
 /-- The phase names `--opt-off` accepts (SPEC-v2 §7.2). -/
-def phases : List String := ["inline", "fold", "facts", "linear", "promote", "expand", "sched"]
+def phases : List String := ["inline", "fold", "facts", "linear", "promote", "shadow", "expand", "sched"]
 
 /-- Is phase `p` enabled? -/
 def Options.on (o : Options) (p : String) : Bool :=
@@ -1251,7 +1568,8 @@ structure LinearLog where
   /-- The translation validator's verdict on each optimized function (SPEC-v3 §6.12). -/
   tv : List Validate.Verdict := []
 
-def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site) (f : Func) :
+def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site) (f : Func)
+    (kept : Std.HashMap String Nat := {}) (vkept : Std.HashMap String Nat := {}) :
     ((Func × List Elision) × LinearLog) × Array Site := Id.run do
   let facts : Facts := { boolSelect := wasm, useFacts := opts.on "facts" }
   -- `--opt-off fold` skips the folding passes (SPEC-v2 §7.2)
@@ -1277,6 +1595,11 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
   let ((f, l1), a1) := foldFunc facts f
   let f := prune f
   let (f, cert) := if opts.on "promote" then promoteCert f else (f, [])
+  -- the fields of stack records that stay in memory (their address goes to a call)
+  let (f, cert) := if opts.on "shadow" then
+      let (f, c) := shadowCert kept f
+      (f, cert ++ c)
+    else (f, cert)
   let ((f, l2), a2) := foldFunc facts f
   let f := prune f
   -- SPEC-v2 §1: the linear fact engine, for the guards interval analysis and the fact set
@@ -1293,7 +1616,7 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
   let f := prune f
   let f := if opts.on "fold" then dropZeroFills f else f
   let ls := l1 ++ l2 ++ ll ++ l3
-  let tv := if opts.validate then [Validate.verdict pre0 pre f { cert, linSites, module := some m, inlAlways, inlBody } opts.tvLog] else []
+  let tv := if opts.validate then [Validate.verdict pre0 pre f { cert, linSites, module := some m, inlAlways, inlBody, kept := vkept } opts.tvLog] else []
   let lg := { lg with always := (a1 ++ a2 ++ a3).map (f.name, ·), tv }
   if !wasm then return (((f, ls), lg), sites)
   let f := ifConvert f
@@ -1305,8 +1628,12 @@ with the function it was in and the justification. -/
 def optimizeFull (m : Module) (wasm : Bool := false) (opts : Options := {}) :
     Except String (Module × List Elision × LinearLog) := do
   let m := if wasm then inlineScalars m else m
+  -- which parameters each function may keep a pointer to: once per module, for the pass
+  -- (`shadowCert`) and, computed by the validator itself, for its check of it
+  let kept := if opts.on "shadow" then keptParams m else {}
+  let vkept := if opts.validate then Validate.keptParams m else {}
   let (rs, sites) := m.funcs.foldl (fun (rs, sites) f =>
-    let (r, sites) := optimizeFunc m wasm opts sites f
+    let (r, sites) := optimizeFunc m wasm opts sites f kept vkept
     (rs.push r, sites)) ((#[] : Array ((Func × List Elision) × LinearLog)), m.sites)
   let rs := rs.toList
   let m := { m with funcs := rs.map (·.1.1), sites }

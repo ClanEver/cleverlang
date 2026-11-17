@@ -1,0 +1,223 @@
+// Field shadows (SPEC-v3 §2.13, `Optimize.shadowCert`): the optimizer keeps the fields of a
+// stack record in locals when the record's address is never kept, and must read them again
+// after anything that may have written them. Every function here reads fields before and
+// after such a write: a store through another pointer into the record (a borrow of one
+// field, an element of an array field, a nested record), a call that is given the record, an
+// assignment of the whole record, an operation that changes a buffer's length or its block,
+// a record whose address is kept (a `par for`). The helpers with a loop stay calls; the
+// others are inlined, so both the reload after a call and the stores of inlined code are
+// covered. Expected values: tests/models/expects/containers.py (plain Python, no compiler).
+import std.*
+
+data R(val a: U64, val b: U64, val n: U32, val on: Bool, val w: U128)
+data Box(val items: Buf<U64>, val head: U64, val n: U64)
+data Arr(val xs: Array<U64, 4>, val k: U64)
+data Outer(val pre: U64, val inner: R, val post: U64)
+
+// ---- helpers that stay calls (a loop) -------------------------------------------------------
+
+fun bump(x: &mut U64, k: U64) { for (i in 0u64 until k) { x = x +% 3u64 } }
+
+fun R.spin(&mut this, k: U64) {
+  for (i in 0u64 until k) {
+    this = this.copy(a = this.a +% this.b, b = this.b +% 1u64, n = this.n +% 1u32,
+      on = !this.on, w = this.w +% 5u128)
+  }
+}
+
+fun mk(x: U64): R {
+  var r = R(x, 0u64, 0u32, false, 0u128)
+  for (i in 0u64 until 3u64) { r = r.copy(b = r.b +% x +% i) }
+  r
+}
+
+fun fillFrom(a: &mut Array<U64, 4>, v: U64) { for (i in 0u64 until 4u64) { a[i] = v +% i } }
+
+fun pushN(b: &mut Buf<U64>, n: U64) { for (i in 0u64 until n) { b.push(i *% 7u64) } }
+
+fun Box.addAll(&mut this, n: U64) {
+  for (i in 0u64 until n) {
+    this.items.push(i +% 100u64)
+    this = this.copy(n = this.n +% 1u64)
+  }
+}
+
+fun mix2(p: &mut R, q: &R, k: U64) {
+  for (i in 0u64 until k) { p = p.copy(a = p.a +% q.b, b = p.b ^ q.a) }
+}
+
+// ---- helpers that are inlined ---------------------------------------------------------------
+
+fun inc1(x: &mut U64) { x = x +% 1u64 }
+
+fun setAt(a: &mut Array<U64, 4>, i: U64, v: U64) { a[i] = v }
+
+fun R.step(&mut this) { this = this.copy(a = this.a +% 2u64, n = this.n +% 1u32) }
+
+fun Box.add(&mut this, x: U64) {
+  this.items.push(x)
+  this = this.copy(n = this.n +% 1u64)
+}
+
+fun Box.take(&mut this): U64 {
+  if (this.n == 0u64) { return 0u64 }
+  val x = this.items[this.head]
+  this = this.copy(head = this.head +% 1u64, n = this.n -% 1u64)
+  x
+}
+
+fun low(w: U128): U64 = (w & 0xFFFFFFFFu128).truncU64()
+
+// ---- a store through another pointer into the record -----------------------------------------
+
+// a borrow of one field goes to a call, then to inlined code, between reads of it
+export fun fieldBorrow(x: U64, k: U64): U64 {
+  var r = R(x, 1u64, 7u32, false, 9u128)
+  val a0 = r.a
+  bump(r.a, k)
+  val a1 = r.a
+  inc1(r.a)
+  inc1(r.b)
+  val a2 = r.a
+  bump(r.b, 1u64)
+  a0 +% a1 *% 10u64 +% a2 *% 100u64 +% r.b *% 1000u64 +% r.n.toU64() *% 10000u64
+}
+
+// an element of an array field: a store at an index the compiler does not know, a fill by a
+// call, and an index out of range
+export fun arrayField(i: U64, v: U64): U64 {
+  var t = Arr([1u64, 2u64, 3u64, 4u64], 5u64)
+  val s0 = t.xs[0u64] +% t.xs[3u64] +% t.k
+  setAt(t.xs, i, v)
+  val s1 = t.xs[0u64] +% t.xs[1u64] +% t.xs[2u64] +% t.xs[3u64] +% t.k
+  fillFrom(t.xs, v)
+  val s2 = t.xs[0u64] +% t.xs[3u64] +% t.k
+  s0 +% s1 *% 100u64 +% s2 *% 10000u64
+}
+
+// a record inside a record: the inner one goes to a call, one of its fields to another
+export fun nested(x: U64, k: U64): U64 {
+  var o = Outer(x, R(x, 2u64, 0u32, true, 1u128), 4u64)
+  val a0 = o.inner.a
+  o.inner.spin(k)
+  val a1 = o.inner.a
+  bump(o.inner.b, k)
+  inc1(o.inner.a)
+  val flag = if (o.inner.on) { 1u64 } else { 0u64 }
+  a0 +% a1 *% 10u64 +% o.inner.a *% 100u64 +% o.inner.b *% 1000u64 +% o.pre +% o.post +%
+    o.inner.n.toU64() *% 100000u64 +% flag *% 1000000u64 +% low(o.inner.w) *% 10000000u64
+}
+
+// ---- a call that may change the record --------------------------------------------------------
+
+// every field, every width, read before and after a call that writes them all
+export fun callChange(x: U64, k: U64): U64 {
+  var r = R(x, 1u64, 7u32, false, 9u128)
+  val before = r.a +% r.b +% r.n.toU64() +% low(r.w)
+  r.spin(k)
+  val mid = r.a +% r.b +% r.n.toU64() +% low(r.w)
+  r.step()
+  r.spin(1u64)
+  val flag = if (r.on) { 1u64 } else { 0u64 }
+  before +% mid *% 1000u64 +% (r.a +% r.b +% r.n.toU64() +% low(r.w)) *% 1000000u64 +% flag
+}
+
+// a loop that writes the fields in place and, every third time, through a call
+export fun loopCall(n: U64): U64 {
+  var r = R(1u64, 1u64, 0u32, false, 0u128)
+  var s = 0u64
+  for (i in 0u64 until n) {
+    r.step()
+    if (i % 3u64 == 2u64) { r.spin(2u64) }
+    s = s +% r.a *% (i +% 1u64) +% r.n.toU64()
+  }
+  s +% r.b +% low(r.w)
+}
+
+// two records: one is written by a call that reads the other
+export fun twoRecords(x: U64, k: U64): U64 {
+  var p = R(x, 3u64, 0u32, false, 0u128)
+  var q = R(5u64, x, 0u32, false, 0u128)
+  val p0 = p.a +% q.a
+  mix2(p, q, k)
+  q.step()
+  mix2(q, p, 1u64)
+  p0 +% p.a *% 10u64 +% p.b *% 100u64 +% q.a *% 1000u64 +% q.b *% 10000u64 +% q.n.toU64()
+}
+
+// ---- the whole record assigned ----------------------------------------------------------------
+
+// a result built by a call, a copy of the record, an assignment of all of it
+export fun whole(x: U64, k: U64): U64 {
+  var r = mk(x)
+  val b0 = r.b
+  val q = r
+  r = mk(x +% 1u64)
+  val b1 = r.b
+  r.spin(k)
+  r = R(r.a +% q.a, q.b, 3u32, true, 0u128)
+  b0 +% b1 *% 10u64 +% r.a *% 100u64 +% r.b *% 1000u64 +% q.a *% 10000u64 +% r.n.toU64() *% 100000u64
+}
+
+// ---- a buffer's length and block change -------------------------------------------------------
+
+// a buffer in a record: pushes that grow it (inlined and in a call), a share taken before a
+// write (the write copies the block), elements taken from the front
+export fun boxGrow(n: U64): U64 {
+  var b = Box(Buf<U64>(), 0u64, 0u64)
+  val l0 = b.items.len
+  for (i in 0u64 until n) { b.add(i) }
+  val l1 = b.items.len
+  val old = b.items.share()
+  b.addAll(n)
+  b.add(7u64)
+  var s = 0u64
+  for (i in 0u64 until 3u64) { s = s *% 31u64 +% b.take() }
+  l0 +% l1 *% 10u64 +% old.len *% 1000u64 +% b.items.len *% 100000u64 +% b.n *% 10000000u64 +%
+    b.head *% 1000000000u64 +% s
+}
+
+// a buffer variable: its length before and after a call that pushes, a push, a truncation
+export fun lenChange(n: U64): U64 {
+  var v = Buf<U64>()
+  val l0 = v.len
+  pushN(v, n)
+  val l1 = v.len
+  v.push(1u64)
+  val l2 = v.len
+  val last = v[v.len -% 1u64]
+  v.truncate(1u64)
+  pushN(v, 2u64)
+  l0 +% l1 *% 10u64 +% l2 *% 1000u64 +% last *% 100000u64 +% v.len *% 1000000u64 +% v[v.len -% 1u64] *% 10000000u64
+}
+
+// the standard deque, as bench/vec's script: its three fields are read and written by every
+// inlined operation, and growth is a call
+export fun dequeScript(n: U64): U64 {
+  var d = dequeOf<U64>()
+  var s = 0u64
+  for (i in 0u64 until n) {
+    d.pushBack(i)
+    d.pushBack(i *% 2654435761u64)
+    s = s +% (d.popFront() ?: 0u64)
+    if (i % 8u64 == 0u64) {
+      d.pushFront(i *% 3u64)
+      s = s ^ (d.popBack() ?: 0u64)
+    }
+  }
+  s +% d.size()
+}
+
+// ---- a record whose address is kept -----------------------------------------------------------
+
+// a `par for` body reads the record's fields: the record is written before and after it
+export fun parRead(x: U64): U64 {
+  var r = R(x, 2u64, 0u32, false, 0u128)
+  r.step()
+  var out = [0u64; 4]
+  par for (i, o in out.chunksExact(1)) { o[0] = r.a *% (i +% 1u64) +% r.b }
+  r.spin(2u64)
+  var t = 0u64
+  for (i in 0u64 until 4u64) { t = t *% 31u64 +% out[i] }
+  t +% r.a +% r.n.toU64()
+}
