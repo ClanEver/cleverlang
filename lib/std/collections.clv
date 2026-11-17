@@ -739,14 +739,20 @@ private fun <T> homeRange(a: &mut Buf<T>, s: &mut Buf<T>, lo: U64, hi: U64, inS:
 }
 
 // Rust's stable quicksort (driftsort's) of a[lo, hi), scratch s[lo, hi), each partition a
-// ping-pong between the two buffers (`partitionInto`). A range of the work stack is in `s` or
-// in `a`, read forward or backward (flags 1 and 2), and carries its partition budget (2 log2 len
-// at the top; at 0 a merge sort) and, with flag 4, a left ancestor pivot: a second reference
-// to an element at most every element of the range, on the stack `ancs` (one entry per range
-// that has one, in the same order). A range whose pivot is not above its ancestor partitions off
-// the elements equal to the pivot (done), so many duplicates cost linear time. Up to 20
-// elements: insertion sort. Each range ends in a[lo, hi), in order. (A loop with explicit
-// stacks rather than recursion: the Lean model proves its instances equal to the generic code
+// ping-pong between the two buffers (`partitionInto`). A range is in `s` or in `a`, read
+// forward or backward (flags 1 and 2), and carries its partition budget (2 log2 len at the
+// top; at 0 a merge sort) and, with flag 4, a left ancestor pivot: a second reference to an
+// element at most every element of the range. A range whose pivot is not above its ancestor
+// partitions off the elements equal to the pivot (done), so many duplicates cost linear time.
+// Up to 20 elements (32 plain ones): insertion sort (the small sort). Each range ends in
+// a[lo, hi), in order.
+//
+// The current range is in locals; after a partition the left part is next and the right part
+// waits on `st`, three words a range (lo, hi, 8 budget + flags), its ancestor (the pivot) on
+// `ancs`. A waiting range has a smaller budget than the one before it and no range with
+// budget 0 is partitioned, so at most `limit` <= 128 ranges wait: `st` is a local array (no
+// allocation, no growth), and a range that found it full would be merge sorted instead. (A
+// loop rather than recursion: the Lean model proves its instances equal to the generic code
 // by unfolding, which a recursive function this size does not finish in its budget.)
 private fun <T> stableQuicksort(
   a: &mut Buf<T>,
@@ -762,29 +768,28 @@ private fun <T> stableQuicksort(
     limit = limit + 2u64
     m = m / 2u64
   }
-  var work = Buf<U64>()
+  var st = [0u64; 390]
+  var sp = 0u64
   var ancs = Buf<T>()
-  work.push(lo0)
-  work.push(hi0)
-  work.push(limit)
-  work.push(0u64)
+  var lo = lo0
+  var hi = hi0
+  var lim = limit
+  var fl = 0u64
+  // the current range's ancestor when flag 4 is set (a stand-in otherwise, never read)
+  var anc = a[lo0]
   val budget = 4u64 * (hi0 - lo0) + 64u64
   var steps = 0u64
   // up to this many elements: the small sort (plain elements) or insertion sort
   val small = if (isPlain<T>()) { 32u64 } else { 20u64 }
-  while (work.len >= 4u64 && steps < budget) decreases (budget - steps) {
+  var live = true
+  while (live && steps < budget) decreases (budget - steps) {
     steps = steps + 1u64
-    val fl = work.pop() ?: 0u64
-    val lim = work.pop() ?: 0u64
-    val hi = work.pop() ?: 0u64
-    val lo = work.pop() ?: 0u64
     val inS = (fl & 1u64) != 0u64
     val rev = (fl & 2u64) != 0u64
     val has = (fl & 4u64) != 0u64
-    // the ancestor (a stand-in when there is none, never read)
-    val anc = if (has) { ancs.pop() ?: a[lo] } else { a[lo] }
     val len = hi - lo
-    if (len <= small || lim == 0u64) {
+    var done = false
+    if (len <= small || lim == 0u64 || sp + 3u64 > 390u64) {
       homeRange(a, s, lo, hi, inS, rev)
       if (len > small) {
         mergeSortRange(a, s, lo, hi, less)
@@ -793,12 +798,22 @@ private fun <T> stableQuicksort(
       } else {
         insertionRange(a, lo, hi, less)
       }
+      done = true
     } else {
       // the pivot: a second reference, so it may move
       val pivot =
         if (inS) { s[choosePivot(s, lo, hi, less)] } else { a[choosePivot(a, lo, hi, less)] }
       if (has && !less(anc, pivot)) {
-        splitEqual(a, s, work, lo, hi, inS, rev, lim, pivot, less)
+        // the pivot is not above the ancestor: everything at most it is done; the rest is
+        // next, backward (in the other buffer), with no ancestor
+        val ne = splitEqual(a, s, lo, hi, inS, rev, pivot, less)
+        if (ne < len) {
+          lo = lo + ne
+          lim = lim - 1u64
+          fl = if (inS) { 2u64 } else { 3u64 }
+        } else {
+          done = true
+        }
       } else {
         // after a partition the range is in the other buffer: the left part in order, the
         // right part backward
@@ -810,59 +825,80 @@ private fun <T> stableQuicksort(
         val f2 = if (inS) { 0u64 } else { 1u64 }
         if (nl == 0u64) {
           // nothing below the pivot: everything went right, backward; split off what equals it
-          splitEqual(a, s, work, lo, hi, !inS, true, lim, pivot, less)
+          val ne = splitEqual(a, s, lo, hi, !inS, true, pivot, less)
+          if (ne < len) {
+            lo = lo + ne
+            lim = lim - 1u64
+            fl = if (inS) { 3u64 } else { 2u64 }
+          } else {
+            done = true
+          }
         } else if (nl == len) {
           // (only a comparator that is no strict weak order puts the pivot left)
-          work.push(lo)
-          work.push(hi)
-          work.push(lim - 1u64)
-          work.push(if (has) { f2 | 4u64 } else { f2 })
-          if (has) { ancs.push(anc) }
+          lim = lim - 1u64
+          fl = if (has) { f2 | 4u64 } else { f2 }
         } else {
-          work.push(lo + nl)
-          work.push(hi)
-          work.push(lim - 1u64)
-          work.push(f2 | 6u64)
+          // the right part waits, the pivot its ancestor; the left part is next
+          st[sp] = lo + nl
+          st[sp + 1u64] = hi
+          st[sp + 2u64] = 8u64 * (lim - 1u64) + (f2 | 6u64)
+          sp = sp + 3u64
+          hi = lo + nl
+          lim = lim - 1u64
+          fl = if (has) { f2 | 4u64 } else { f2 }
           ancs.push(pivot)
-          work.push(lo)
-          work.push(lo + nl)
-          work.push(lim - 1u64)
-          work.push(if (has) { f2 | 4u64 } else { f2 })
-          if (has) { ancs.push(anc) }
         }
+      }
+    }
+    if (done) {
+      if (sp >= 3u64 && sp <= 390u64) {
+        sp = sp - 3u64
+        lo = st[sp]
+        hi = st[sp + 1u64]
+        val w = st[sp + 2u64]
+        lim = w / 8u64
+        fl = w & 7u64
+        if ((fl & 4u64) != 0u64) { anc = ancs.pop() ?: anc }
+      } else {
+        live = false
       }
     }
   }
   // Only a comparator that is no strict weak order can exhaust the step budget (a valid one
   // takes about 2n steps). The ranges still pending may sit in `s`: bring each home to `a`
   // (unsorted), so the result is still a permutation.
-  val pending = work.len / 4u64
-  for (r in 0u64 until pending) {
-    val fl = work.pop() ?: 0u64
-    work.pop()
-    val hi = work.pop() ?: 0u64
-    val lo = work.pop() ?: 0u64
+  if (live) {
     if (lo < hi && hi <= a.len && hi <= s.len) {
       homeRange(a, s, lo, hi, (fl & 1u64) != 0u64, (fl & 2u64) != 0u64)
+    }
+    val pending = sp / 3u64
+    for (r in 0u64 until pending) {
+      if (sp >= 3u64 && sp <= 390u64) {
+        sp = sp - 3u64
+        val plo = st[sp]
+        val phi = st[sp + 1u64]
+        val w = st[sp + 2u64]
+        if (plo < phi && phi <= a.len && phi <= s.len) {
+          homeRange(a, s, plo, phi, (w & 1u64) != 0u64, (w & 2u64) != 0u64)
+        }
+      }
     }
   }
 }
 
 // The range [lo, hi) of stableQuicksort (where `inS`, `rev` say) split by `pivot`: everything
-// at most it goes left, in order, and is done (to a); the rest is pushed, backward, with no
-// ancestor.
+// at most it goes left, in order, and is done (to a); the rest is in the other buffer,
+// backward. Returns how many went left.
 private fun <T> splitEqual(
   a: &mut Buf<T>,
   s: &mut Buf<T>,
-  work: &mut Buf<U64>,
   lo: U64,
   hi: U64,
   inS: Bool,
   rev: Bool,
-  lim: U64,
   pivot: &T,
   less: (&T, &T) -> Bool
-) requires lo < hi && hi <= a.len && hi <= s.len {
+): U64 requires lo < hi && hi <= a.len && hi <= s.len {
   val ne = if (inS) {
     partitionInto(s, a, lo, hi, rev, pivot, { x, y -> !less(y, x) })
   } else {
@@ -870,12 +906,7 @@ private fun <T> splitEqual(
   }
   // the parts are in the other buffer now
   if (ne > 0u64) { homeRange(a, s, lo, lo + ne, !inS, false) }
-  if (ne < hi - lo) {
-    work.push(lo + ne)
-    work.push(hi)
-    work.push(lim -% 1u64)
-    work.push(if (inS) { 2u64 } else { 3u64 })
-  }
+  ne
 }
 
 // merge the sorted runs a[lo, mid) and a[mid, hi) (stable: the left run first among equals):
@@ -1004,56 +1035,76 @@ fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
     limit = limit + 2u64
     m = m / 2u64
   }
-  // ranges to sort: lo, hi, the bad-partition budget, and whether an element before lo
-  // exists that is at most every element of the range; the right part of a partition is
-  // looped on, the left part pushed
-  var stack = Buf<U64>()
-  stack.push(0u64)
-  stack.push(n)
-  stack.push(limit)
-  stack.push(0u64)
+  // The current range is in locals: lo, hi, the bad-partition budget, and whether an element
+  // before lo exists that is at most every element of the range. After a partition the
+  // smaller part is next and the larger part waits on `st`, three words a range (lo, hi,
+  // 2 budget + that flag): a waiting range is at least as long as everything sorted before
+  // it is taken up again, so at most 64 wait, `st` is a local array, and a range that found
+  // it full would be heap sorted instead.
+  var st = [0u64; 198]
+  var sp = 0u64
+  var lo = 0u64
+  var hi = n
+  var bad = limit
+  var hasPred = false
   val budget = 4u64 * n + 64u64
   var steps = 0u64
-  while (stack.len >= 4u64 && steps < budget) decreases (budget - steps) {
+  var live = true
+  while (live && steps < budget) decreases (budget - steps) {
     steps = steps + 1u64
-    val hasPred = stack.pop() ?: 0u64
-    val bad = stack.pop() ?: 0u64
-    val hi = stack.pop() ?: 0u64
-    val lo = stack.pop() ?: 0u64
     val len = hi - lo
+    var done = false
     if (len <= small) {
       if (isPlain<T>()) {
         if (hi <= this.len && len <= sc.len) { smallSortPlain(this, lo, hi, sc, 0u64, less) }
       } else {
         insertionRange(this, lo, hi, less)
       }
-    } else if (bad == 0u64) {
+      done = true
+    } else if (bad == 0u64 || sp + 3u64 > 198u64) {
       heapRange(this, lo, hi, less)
+      done = true
     } else {
       // the pivot to lo
       this.swap(lo, choosePivot(this, lo, hi, less))
-      if (hasPred == 1u64 && lo > 0u64 && !less(this[lo - 1u64], this[lo])) {
+      if (hasPred && lo > 0u64 && !less(this[lo - 1u64], this[lo])) {
         // the pivot equals the element before the range: everything equal to it goes left
         // and is done
         val p = lomuto(this, lo, hi, true, less)
-        stack.push(p + 1u64)
-        stack.push(hi)
-        stack.push(bad)
-        stack.push(1u64)
+        lo = p + 1u64
       } else {
         val p = lomuto(this, lo, hi, false, less)
         val l = p - lo
         val r = hi - p - 1u64
         // an unbalanced split uses up one unit of the budget
         val nb = if (l < len / 8u64 || r < len / 8u64) { bad - 1u64 } else { bad }
-        stack.push(p + 1u64)
-        stack.push(hi)
-        stack.push(nb)
-        stack.push(1u64)
-        stack.push(lo)
-        stack.push(p)
-        stack.push(nb)
-        stack.push(hasPred)
+        bad = nb
+        if (l < r) {
+          // the right part waits (the pivot is before it)
+          st[sp] = p + 1u64
+          st[sp + 1u64] = hi
+          st[sp + 2u64] = 2u64 * nb + 1u64
+          hi = p
+        } else {
+          st[sp] = lo
+          st[sp + 1u64] = p
+          st[sp + 2u64] = 2u64 * nb + (if (hasPred) { 1u64 } else { 0u64 })
+          lo = p + 1u64
+          hasPred = true
+        }
+        sp = sp + 3u64
+      }
+    }
+    if (done) {
+      if (sp >= 3u64 && sp <= 198u64) {
+        sp = sp - 3u64
+        lo = st[sp]
+        hi = st[sp + 1u64]
+        val w = st[sp + 2u64]
+        bad = w / 2u64
+        hasPred = (w & 1u64) != 0u64
+      } else {
+        live = false
       }
     }
   }
