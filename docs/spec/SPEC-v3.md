@@ -7044,12 +7044,13 @@ shortest form is checked against the model's own definition (the fewest digits t
 back, the closest of them) for edge values: subnormals, the largest finite value, powers of
 ten and of two, halfway inputs of `parseF64` and `parseF32`.
 
-Fixed 2026-11-17 (review of `work/std-json-hash`): `ftFromDecimal` scaled only the numerator
-before its 64-bit quotient, so a text whose digits outnumber the divisor's by more than about
-60 bits (21 or more integer digits and a fraction, `100000000000000000000.5`) lost the
-quotient's high bits and read as 7.77e18. A long digit run is now divided by `10^k · 2^t`
-instead, so the quotient keeps `p + 2` to `p + 4` bits. `parse64` / `parse32` gained ten such
-texts (up to 330 integer digits) against Python's `float`.
+Found 2026-11-17 by the review of `work/std-json-hash`, and fixed on main independently
+(0455dea, with signed scaling: a long `d` shifts the divisor `10^k` up instead of `d`):
+`ftFromDecimal` scaled only the numerator before its 64-bit quotient, so a text whose digits
+outnumber the divisor's by more than about 60 bits (21 or more integer digits and a
+fraction, `100000000000000000000.5`) lost the quotient's high bits and read as 7.77e18. The
+branch's own fix was dropped on landing in favour of main's; `parse64` / `parse32` keep its
+ten extra texts (up to 330 integer digits) against Python's `float`.
 
 Language changes this needed (2026-11-13): `String` is the head of extension functions
 (`fun String.trim(&this)`; `tyHead?`, the built-in names `len`, `utf8`, `share`, `compareTo`,
@@ -7488,7 +7489,7 @@ type a `Buf` holds (§2.13: records, `String`, `Bytes`, buffers).
 
 | Item | Surface |
 |---|---|
-| construction | `hashMapOf<K, V>()` (FoldHasher under a fixed, public seed and mask: deterministic across runs, and therefore not for keys an adversary chooses: a `U128` whose low word is `HASH_DEFAULT_SEED` hashes to 0 there, so 20,000 such keys make insertion quadratic: 159 s in the interpreter instead of 1 s, measured by the 2026-11-17 review; the key mask does not change this, the factor on the seed's side is 0), `hashMapWithSeed(seed)` (e.g. `io.rng.nextU64()`; the header keeps the seed and its mask `foldKeyOf(seed)`, so a lookup derives nothing; `lib/std` does not name `Rng` itself, §17.6), `hashMapSip(k0, k1)` (SipHash-1-3, for adversarial keys); `hashSetOf`, `hashSetWithSeed`, `hashSetSip` |
+| construction | `hashMapOf<K, V>()` (FoldHasher under a fixed, public seed and mask: deterministic across runs, and therefore not for keys an adversary chooses: a `U128` whose low word is `HASH_DEFAULT_SEED` hashes to 0 there, so 20,000 such keys make insertion quadratic: 159 s in the interpreter instead of 1 s, measured by the 2026-11-17 review; the key mask does not change this, the factor on the seed's side is 0), `hashMapWithSeed(seed)` (e.g. `io.rng.nextU64()`; the map keeps the seed and its mask `foldKeyOf(seed)` in its private `k0`, `k1` fields, so a lookup derives nothing; `lib/std` does not name `Rng` itself, §17.6), `hashMapSip(k0, k1)` (SipHash-1-3, for adversarial keys); `hashSetOf`, `hashSetWithSeed`, `hashSetSip` |
 | map | `insert(k, v): V?` (the old value), `set(k, v)`, `get(&k): V?`, `contains(&k)`, `remove(&k): V?`, `update(&k) { v -> .. }: Bool` (the value lent `&mut`), `getOrInsert(k, v): V`, `len()`, `isEmpty()`, `capacity()`, `clear()` (keeps the table), `reserve(n)`, `forEach { k, v -> }`, `keyList()`, `valueList()`, the cursor `slotCount()` / `nextFull(s)` / `keyAt(s)` / `valueAt(s)`, `retain { k, v -> Bool }`, `sameAs(&other)` and `impl Eq` (the same items, whatever the seeds, hashers and slot orders) |
 | set | `add(k): Bool` (new?), `contains`, `remove(&k): Bool`, `len`, `isEmpty`, `clear`, `reserve`, `forEach`, `toBuf`, `retain`, `sameAs`, `impl Eq` |
 | iteration | slot order, group by group: unspecified, deterministic for the same seed, hasher and history |
