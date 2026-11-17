@@ -551,6 +551,9 @@ private fun jsonNumber(b: &Bytes, i: U64): Result<JsonAt, JsonError> {
       if (ex < 1000000u64) { ex = ex * 10u64 + (b[j] - 48u8).toU64() }
       j = j + 1u64
     }
+    // saturate at 10^6: past it the exponent alone decides (0 or beyond the doubles, as
+    // frac <= 10^5), and bias - ex - frac stays above 0
+    if (ex > 1000000u64) { ex = 1000000u64 }
   }
   if (!many && frac <= 100000u64) {
     val bias = JSON_BIAS10
