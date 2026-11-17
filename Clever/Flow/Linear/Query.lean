@@ -820,6 +820,9 @@ partial def loopStep (l : String) (b : List Inst) (s : S) : WM (List Inst × S) 
         let some (lo, hiN) := incrCount defs x k b | continue
         let steps := (Lin.atom hi - ei).scale k
         if hiN ≤ 1 then cands := cands ++ [LFact.le hx (ex + steps)]
+        -- at most `hiN` increments a pass (a body that handles several elements a pass, each
+        -- bumping the counter at most once): `x ≤ entry + hiN k (i - entry_i)`
+        else if hiN ≤ 8 then cands := cands ++ [LFact.le hx (ex + steps.scale hiN)]
         if lo ≥ 1 then cands := cands ++ [LFact.le (ex + steps) hx]
   -- initiation
   let σe : Nat → Option Lin := fun a => (heads.find? (·.2 == a)).bind fun (x, _) => entryOf x

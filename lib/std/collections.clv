@@ -634,19 +634,51 @@ private fun <T> partitionInto(
   if (isPlain<T>()) {
     // plain elements (no heap value inside, `isPlain`): one copy each, src left as it is (its
     // range is dead until a later level writes it again)
+    // 2 elements a pass (the loop over j is expanded), then the rest: fewer taken branches
     dst.swap(lo, lo)
+    val blocks = (hi - lo) / 2u64
+    val done = lo + 2u64 * blocks
     if (!rev) {
-      for (k in lo until hi) {
-        val left = goLeft(src[k], pivot)
-        dst[if (left) { l } else { top - (k - l) }] = src[k]
-        if (left) { l = l + 1u64 }
+      for (q in 0u64 until blocks) {
+        @unroll for (j in 0u64 until 2u64) {
+          val k = lo + 2u64 * q + j
+          var d = top - (k - l)
+          if (goLeft(src[k], pivot)) {
+            d = l
+            l = l + 1u64
+          }
+          dst[d] = src[k]
+        }
+      }
+      for (k in done until hi) {
+        var d = top - (k - l)
+        if (goLeft(src[k], pivot)) {
+          d = l
+          l = l + 1u64
+        }
+        dst[d] = src[k]
       }
     } else {
-      for (i in lo until hi) {
+      for (q in 0u64 until blocks) {
+        @unroll for (j in 0u64 until 2u64) {
+          val i = lo + 2u64 * q + j
+          val k = top - (i - lo)
+          var d = top - (i - l)
+          if (goLeft(src[k], pivot)) {
+            d = l
+            l = l + 1u64
+          }
+          dst[d] = src[k]
+        }
+      }
+      for (i in done until hi) {
         val k = top - (i - lo)
-        val left = goLeft(src[k], pivot)
-        dst[if (left) { l } else { top - (i - l) }] = src[k]
-        if (left) { l = l + 1u64 }
+        var d = top - (i - l)
+        if (goLeft(src[k], pivot)) {
+          d = l
+          l = l + 1u64
+        }
+        dst[d] = src[k]
       }
     }
     return l - lo
