@@ -69,8 +69,8 @@ Clever faster), with the rounds Clever won. Within 5% of 1 is a tie.
 | ML-KEM-768 keygen | 6.59 us | `libcrux-ml-kem` 0.0.11, NEON | 10.07 us | 0.659 | 15 | **win** |
 | ML-KEM-768 encaps | 7.51 us | `libcrux-ml-kem` 0.0.11, NEON | 8.42 us | 0.894 | 15 | **win** |
 | ML-KEM-768 decaps | 8.32 us | `libcrux-ml-kem` 0.0.11, NEON | 8.98 us | 0.925 | 15 | **win** |
-| Poseidon2, canonical | 2,676 ns | `qp-poseidon-core` 3.1.0 | 764 ns | 3.506 | 0 | **loss** |
-| Poseidon2, lazy reduction | 670 ns | `qp-poseidon-core` 3.1.0 | 762 ns | 0.884 | 15 | **win** |
+| Poseidon2, canonical (2026-11-18, main → proof branch) | 2,340.00 → 2,333.89 ns | Plonky3 `p3-goldilocks` 0.8.0 | 705.56 ns | 3.307 | 0 | **loss** |
+| Poseidon2, lazy reduction (2026-11-18, main → proof branch) | 589.79 → 590.18 ns | Plonky3 `p3-goldilocks` 0.8.0 | 694.03 ns | 0.851 | 15 | **win** |
 | Pasta Fp multiply latency | 11.34 ns | Zakura (aarch64 asm) | 11.65 ns | 0.974 | 13 | tie |
 | Pasta Fp square latency | 11.16 ns | Zakura | 11.74 ns | 0.950 | 15 | tie (at the edge) |
 | Pasta Fp multiply throughput | 7.53 ns | Zakura | 7.43 ns | 1.023 | 3 | tie |

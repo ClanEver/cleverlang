@@ -98,6 +98,7 @@ model `clever lean` emits for the file. "≡" below means equal mod p, stated in
 | `reduceW_spec` | proven | every 128-bit v: `reduceW(v) ≡ v` | `reduceRaw_spec` on the two halves |
 | `mat4_bound` | proven | every x0..x3: each output of the 4x4 block M4 is at most 7 · (2^64 - 1) (its sums do not wrap) | to Nat, `omega` |
 | `extLane_spec` | proven | y, c < 2^70, every a: `y + c + a` does not wrap and `extLane(y, c, a) ≡ y + c + a` | `reduceWS_spec` |
+| `extLane_constant_placement` | proven | y, c < 2^70: `extLane(y, c, a) ≡ addRaw(extLane(y, c, 0), a)` | `extLane_spec`, `addReduced_spec` |
 | `extLinearAdd_spec` | proven | every state s, constants a and lane i < 12: lane i of `extLinearAdd` ≡ lane i of M_E s + a, M_E = circ(2 M4, M4, M4) as in the Poseidon2 paper | the twelve lanes as `extLane` of exact M4 sums (`mat4_bound`, `extLane_spec`), then a linear identity per lane (`grind`) |
 | `intLane_spec` | proven | d < p, base < 2^70, every x: `d · x + base` does not wrap and `intLane(x, d, base) ≡ d · x + base` | `reduceW_spec` |
 | `intLane0_spec` | proven | rest < 2^70, every y, rc: `(DIAG[0] + 1) · y + rest + rc` does not wrap and `intLane0(y, rest, rc) ≡` it | `reduceWS_spec` for rest + rc, `reduceW_spec` for the sum |
@@ -105,6 +106,7 @@ model `clever lean` emits for the file. "≡" below means equal mod p, stated in
 | `restSum_spec` | proven | every s, y: rest ≤ 11 · (2^64 - 1) and the sum y + s1 + ... + s11 of the specification equals rest + y | to Nat, `omega` |
 | `diag_lt` | proven | every `DIAG[i]` is < p | `decide` per lane |
 | `intRound_spec` | proven | every s, S-box output y, rc and lane i < 12: lane i of `intRound` ≡ DIAG[i] · t_i + (t_0 + ... + t_11) (+ rc on lane 0), t = (y, s1, ..., s11), and that value does not wrap | `intRound_lanes`, `restSum_spec`, `diag_lt`, `intLane_spec`, `intLane0_spec`; lane 0 uses (DIAG[0] + 1) · y = DIAG[0] · y + y |
+| `row_spec` | proven | r < 4 and i < 12: `row(t, r)[i] == t[12*r+i]`, with neither read trapping | induction on the write loop, checked index arithmetic |
 | `round_constants_lt` | proven | every entry in the emitted initial, internal and terminal tables is < p | `decide` on table entries, then index membership |
 
 The linear layers sum each lane exactly in U128 and reduce once; the laws from `reduceSmall_spec`
@@ -121,7 +123,9 @@ missing y in the base of lanes 1..11) each break a proof (`proofs/check.sh`).
 (including `exp7Raw_correct : exp7Raw x ≡ x^7`), and `Clever/Tests/LazyFieldConstants.lean`
 proves every round constant is < p (the precondition of `addRoundConstant_spec`).
 
-The lazy bounds start with arbitrary U64 words, so they include every canonical input.
+The external lane law gives the same residue with the next constant fused or added
+after reduction. The lazy bounds start with arbitrary U64 words, so they include every
+canonical input.
 The missing simulation invariant relates the lazy state entering each S-box to the
 original canonical state with that round's constant added. It must hold through the
 4 initial, 22 internal and 4 terminal rounds, including the first terminal constant
