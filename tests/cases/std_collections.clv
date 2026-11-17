@@ -250,3 +250,54 @@ export fun sortKey(n: U64, m: U64, pat: U64, seed: U64, sh: U64): U64 {
   b.sortByKey { x -> (x >> 32) << sh }
   digest(b)
 }
+
+// the Eq/Ord laws of String and Bytes on strings that are often equal: up to 3 letters of
+// "ab" (15 strings), so generated inputs exercise transitivity and antisymmetry, which hold
+// vacuously on almost every pair of random strings (tests/std/run.sh)
+fun tinyText(x: U8): String {
+  var s = ""
+  for (i in 0u64 until (x % 4u8).toU64()) {
+    if (((x >> (2u8 + i.truncU8())) & 1u8) == 1u8) { s = "${s}b" } else { s = "${s}a" }
+  }
+  s
+}
+fun tinyBytes(x: U8): Bytes {
+  var b = Bytes()
+  for (i in 0u64 until (x % 4u8).toU64()) {
+    b.push(if (((x >> (2u8 + i.truncU8())) & 1u8) == 1u8) 98u8 else 97u8)
+  }
+  b
+}
+// through the impls (in generic code `a.compare(b)` and `a.eq(b)` are Ord's and Eq's)
+fun <T: Ord> ordIs(a: &T, b: &T, k: U8): Bool {
+  val c = a.compare(b)
+  when (c) {
+    Ordering.Less -> k == 0u8
+    Ordering.Equal -> k == 1u8
+    Ordering.Greater -> k == 2u8
+  }
+}
+fun <T: Ord> eqG(a: &T, b: &T): Bool = a.eq(b)
+law tiny_text_eq_ord(x: U8, y: U8, z: U8): {
+  val a = tinyText(x)
+  val b = tinyText(y)
+  val c = tinyText(z)
+  val n = x % 4u8
+  val same = n == y % 4u8 && (x >> 2u8) % (1u8 << n) == (y >> 2u8) % (1u8 << n)
+  (!(eqG(a, b) && eqG(b, c)) || eqG(a, c)) && eqG(a, b) == eqG(b, a) &&
+    ordIs(a, b, 1u8) == eqG(a, b) &&
+    ordIs(a, b, 0u8) == ordIs(b, a, 2u8) &&
+    (ordIs(a, b, 2u8) || ordIs(b, c, 2u8) || !ordIs(a, c, 2u8)) &&
+    eqG(a, b) == same
+}
+law tiny_bytes_eq_ord(x: U8, y: U8, z: U8): {
+  val a = tinyBytes(x)
+  val b = tinyBytes(y)
+  val c = tinyBytes(z)
+  (!(eqG(a, b) && eqG(b, c)) || eqG(a, c)) && eqG(a, b) == eqG(b, a) &&
+    ordIs(a, b, 1u8) == eqG(a, b) &&
+    ordIs(a, b, 0u8) == ordIs(b, a, 2u8) &&
+    (ordIs(a, b, 2u8) || ordIs(b, c, 2u8) || !ordIs(a, c, 2u8)) &&
+    eqG(a, b) == eqG(tinyText(x), tinyText(y)) &&
+    ordIs(a, b, 0u8) == ordIs(tinyText(x), tinyText(y), 0u8)
+}

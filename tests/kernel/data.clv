@@ -231,6 +231,15 @@ law fincSize(f: Forest): fsize(finc(f)) == fsize(f)
     induction f with rincSize
     simp
 
+// the companion needs no proof of its own: the mutual induction proves both claims, so a
+// companion only stated (no `proof by`) must still reach the kernel's signature
+law rincSizeSolo(r: Rose): rsize(rinc(r)) +% 0u64 == rsize(r)
+  proof by
+    induction r with fincSizeStated
+    simp
+
+law fincSizeStated(f: Forest): fsize(finc(f)) +% 0u64 == fsize(f)
+
 // ---- tactics with arguments over data: exact, use, rewrite, cases on an expression ----
 
 fun pop(a: &L): L = when (a) {

@@ -248,7 +248,7 @@ every impl. Which impls prove them:
 | `I8` .. `I128` | proven | proven | `clever_eq_laws` (`law .. proof by lean:` in the impl) |
 | derived (`@derive(Eq)`) on a non-generic record or enum whose fields are integers, `Bool` or such types | proven | proven | the impl's laws get `proof by lean: clever_eq_laws` from `Core.Derive` |
 | derived on a generic, recursive or other type; written by hand | not stated | tested (`clever test`) | |
-| `String`, `Bytes` (`Clever/Prelude/ord_text.clv`) | not stated | tested (`tests/std/run.sh`, 60 generated inputs each; `clever prove` reports them `unproven`) | none: their `eq` is the built-in `==`, a loop with no invariant the kernel could use |
+| `String`, `Bytes` (`Clever/Prelude/ord_text.clv`) | not stated | tested, weakly (`tests/std/run.sh`, 60 generated inputs each; `clever prove` reports them `unproven`). Random strings are rarely equal, so `transitive` and `antisymmetric` hold vacuously on almost every input (`clever laws --vacuity`: transitivity's guard is true on 311 of 316 inputs), so `tests/std/run.sh` also tests every one of these laws on strings of up to 3 letters of "ab", equal about 1 pair in 9 (`tiny_text_eq_ord`, `tiny_bytes_eq_ord` in `tests/cases/std_collections.clv`; a planted wrong `Equal` case fails them) | none: their `eq` is the built-in `==`, a loop with no invariant the kernel could use |
 
 `Eq.lawful<T>` is stated by the Lean model, not in Clever: `∀ a b, Eq.eq<T>(a, b) = .ok (decide (a = b))`,
 i.e. `eq` does not trap and is equality (Lean's `LawfulBEq`). The model proves it by splitting
@@ -402,7 +402,7 @@ no law); the `Deque` (tested against Python's `deque`); `isSorted`, `contains`, 
 | law | status | statement | method |
 |---|---|---|---|
 | `utf8_roundtrip` | **kernel** | every `U32` c: a scalar value encodes and `utf8DecodeAt` gives c and the sequence length back; a non-scalar is refused and nothing is written | `cases c < 128; cases c < 2048; cases c < 65536; simp` |
-| `utf8_encodes_table` | **kernel** | every c, bytes b0..b3, n: `utf8Encode` writes exactly b0..b(n-1) iff RFC 3629's table, written out in the law with no buffer, says so | the same script |
+| `utf8_encodes_table` | **kernel** | every c, bytes b0..b3, n: `utf8Encode` writes exactly b0..b(n-1) iff `utf8TableSays`, RFC 3629's table written out with no buffer, says so. `utf8TableSays` uses the same shifts and masks as `utf8Encode`, so what this adds over `utf8_roundtrip` is mainly that the bytes are written where and as the table says; that it is RFC 3629's table was checked by reading, not proven. `clever test` of this law is vacuous (random bytes almost never form an encoding, so both sides are false): a wrong mask in the 3-byte case passes 556 generated inputs and is refused only by the proof | the same script |
 | `utf8_decode_canonical` | tested | whatever `utf8DecodeAt` decodes from 4 bytes is the encoding of what it returns (it accepts no overlong form, surrogate or value above U+10FFFF) | the kernel's `simp` stops at the decoder's continuation-byte loop |
 | `radix_roundtrip`, `radix_roundtrip_signed` | tested | `parseU64(x.toStringRadix(b), b) == Ok(x)` for every base, and the signed one | |
 | `f64_roundtrip`, `f32_roundtrip` | tested | `parseF64(x.toStr())` gives x's bits (floats are outside the kernel fragment) | |
@@ -443,7 +443,7 @@ compiler's `__atomic` builtins are sequentially consistent; both are tested (Thr
 |---|---|---|---|
 | `poly_fold` | **kernel** | the reduction step of `polyBlock`: (d >> 2) + (d & ~3) = 5 (d >> 2) for every d that does not wrap, so folding 2^130 ≡ 5 adds exactly 5q | `bv` |
 | `clamp_s1` | **kernel** | for a clamped r1, s1 = r1 + (r1 >> 2) = 5 r1 / 4 exactly | `bv` |
-| `rot8_is_rotl` | tested | the byte-shuffle `rot8` equals `rotl` by 8 in a lane | vectors are outside the kernel fragment |
+| `rot8_is_rotl` | tested (`tests/std/run.sh`, 60 generated inputs; before 2026-11-17 no suite ran it) | the byte-shuffle `rot8` equals `rotl` by 8 in a lane | vectors are outside the kernel fragment |
 
 Not proven: Poly1305 and ChaCha20 as a whole, the AEAD construction; tested against RFC 8439's
 AEAD vectors (§2.8.2 and Appendix A.5, `tests/crypto/chacha20poly1305.expect`). These verdicts were not listed here before 2026-11-17.

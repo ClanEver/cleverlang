@@ -1490,7 +1490,9 @@ a slot is `sizeOf(V?)` bytes. Keys are still `U8`..`U64`, `Bool`, `Bytes` and `S
 **`Eq` and `Ord` of text** (`Clever/Prelude/ord_text.clv`): `String` and `Bytes` implement
 `Eq` and `Ord` (bytewise, codepoint order for `String`), so `Buf<String>` sorts, searches and
 deduplicates through `collections.clv`. The impls are appended to a program that names
-`String` or `Bytes` as a type argument; their trait laws are tested, not proven. `==` and
+`String` or `Bytes` as a type argument; their trait laws are tested, not proven (on generated
+random strings, which are rarely equal, and on strings of up to 3 letters of "ab", which often
+are: `tiny_text_eq_ord` and `tiny_bytes_eq_ord` in `tests/cases/std_collections.clv`). `==` and
 `<` on two buffers (§2.2) take elements with an `Eq` / `Ord` impl (records, enums, text).
 
 **`collections.clv` (§17.4) generalised** with minimal changes: the `less`, `keep` lambdas
@@ -4636,7 +4638,9 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     `data.clv` has 28 laws proven and 18 refused (with the derived `Eq.reflexive<L>`): signed arithmetic (negation, truncating
     division and remainder, the arithmetic shift, a checked conversion, signed `mulHi` against
     `mulWide`), Gauss's sum by induction over a `U8`, a count on its own `decreases` measure,
-    two mutually inductive laws over a rose tree and its forest, `exact`, `use`, `rewrite`,
+    two mutually inductive laws over a rose tree and its forest (2026-11-17: and one whose
+    companion is only stated, with no proof of its own: `clever prove` keeps it in the data
+    kernel's signature; 29 proven since), `exact`, `use`, `rewrite`,
     `cases` on an enum and on a Boolean expression, and sharing (a continuation unfolded by
     `simp`, a loop whose copied term would have 3^40 nodes evaluated); planted: four signed
     laws that trap or are false, a false claim by word induction, a measure that does not
@@ -7076,7 +7080,9 @@ against `tests/models/expects/stdlib.py`, an independent Python model: Python's 
 Laws (in `strings.clv`, tested by `clever test` in the `tests/std` section and on chosen
 inputs by `std_strings.laws` on every target; **proven** by Clever's kernel (2026-11-17):
 `utf8_roundtrip`, for every `U32`, by a case per sequence length, and `utf8_encodes_table`:
-the bytes `utf8Encode` writes are RFC 3629's table, written out in the law without a buffer;
+the bytes `utf8Encode` writes are those of `utf8TableSays`, RFC 3629's table written out
+without a buffer (with the same shifts and masks: that it is the RFC's table is read, not
+proven; generated inputs are vacuous for this law, so only the proof checks it);
 the converse, `utf8_decode_canonical` (what `utf8DecodeAt` accepts is an encoding), is
 tested: the kernel's `simp` does not unfold the decoder's continuation-byte loop): `parseU64(x.toStringRadix(b), b) == Ok(x)` and
 the signed one for every base; `parseF64(x.toStr())` gives `x`'s bits for every `F64` and

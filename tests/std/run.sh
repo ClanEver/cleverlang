@@ -53,6 +53,15 @@ export CLEVER N
     for l in "Eq.reflexive<$T>" "Eq.symmetric<$T>" "Eq.transitive<$T>" "Ord.consistent<$T>" \
       "Ord.antisymmetric<$T>" "Ord.leTransitive<$T>"; do echo "law tests/cases/std_collections.clv '$l'"; done
   done
+  # the same laws on strings of up to 3 letters of "ab", which are equal about 1 time in 9, so
+  # transitivity and antisymmetry are exercised (on random strings they hold vacuously)
+  for l in tiny_text_eq_ord tiny_bytes_eq_ord; do echo "law tests/cases/std_collections.clv $l"; done
+  # lib/crypto's laws with no proof (docs/guides/PROOF_STATUS.md calls them tested; the proven
+  # ones are checked by tests/kernel and proofs/): chacha20poly1305's rot8_is_rotl
+  for f in lib/crypto/*.clv; do
+    for l in $(awk '/^law /{if (n != "") print n; n=$2; sub(/\(.*/, "", n); next}
+        /^  proof by/{n=""} END{if (n != "") print n}' "$f"); do echo "law $f $l"; done
+  done
   # HashMap's whole-table laws (SPEC-v3 §17.11), stated in tests/cases/std_hashmap.clv
   for l in hm_model hm_get_after_set hm_get_after_remove hm_len_new_key hm_iter_once; do
     echo "law tests/cases/std_hashmap.clv $l"
