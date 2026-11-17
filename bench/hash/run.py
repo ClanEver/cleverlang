@@ -37,6 +37,9 @@ def main():
     sh(o.compiler, "c", HERE / "hash.clv", "-o", o.out / "hash.c")
     sh("clang", "-std=c11", "-O3", "-mcpu=native", "-w", o.out / "hash.c", HERE / "driver.c",
        "-o", o.out / "hash")
+    sh(o.compiler, "c", HERE / "seeded.clv", "-o", o.out / "seeded.c")
+    sh("clang", "-std=c11", "-O3", "-mcpu=native", "-w", "-DSEEDED", o.out / "seeded.c",
+       HERE / "driver.c", "-o", o.out / "seeded")
     subprocess.check_call(["cargo", "build", "--release", "-q"], cwd=HERE / "rust")
     cl, rs = o.out / "hash", HERE / "rust/target/release/hash_bench"
     base = None
@@ -77,6 +80,8 @@ def main():
                 order = impls if r % 2 == 0 else impls[::-1]
                 for side, name in order:
                     exe = {"clever": cl, "rust": rs, "base": base}[side]
+                    if name == "fold-seeded":
+                        exe = o.out / "seeded"
                     out = sh(exe, *args, name).split()
                     key = f"{side}:{name}"
                     sums[key] = out[1]

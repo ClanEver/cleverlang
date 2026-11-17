@@ -16,6 +16,7 @@ uint64_t foldU64(uint64_t count);
 uint64_t foldSeededBytes(const uint8_t *inp, uint64_t inp_len, uint64_t len, uint64_t count,
                          uint64_t seed);
 uint64_t foldSeededU64(uint64_t count, uint64_t seed);
+/* -DSEEDED: linked with seeded.clv (fold-seeded only); else with hash.clv */
 uint64_t sip13U64(uint64_t count);
 uint64_t sip24U64(uint64_t count);
 
@@ -49,15 +50,20 @@ int main(int argc, char **argv) {
   uint64_t r = 0;
   for (int k = 0; k < reps; k++) {
     double t0 = now();
+#ifdef SEEDED
+    if (bytes && !strcmp(impl, "fold-seeded")) r = foldSeededBytes(buf, n, len, count, seed);
+    else if (!strcmp(impl, "fold-seeded")) r = foldSeededU64(count, seed);
+    else return 2;
+#else
+    (void)seed;
     if (bytes && !strcmp(impl, "fold")) r = foldBytes(buf, n, len, count);
-    else if (bytes && !strcmp(impl, "fold-seeded")) r = foldSeededBytes(buf, n, len, count, seed);
     else if (bytes && !strcmp(impl, "sip13")) r = sip13Bytes(buf, n, len, count);
     else if (bytes && !strcmp(impl, "sip24")) r = sip24Bytes(buf, n, len, count);
     else if (!strcmp(impl, "fold")) r = foldU64(count);
-    else if (!strcmp(impl, "fold-seeded")) r = foldSeededU64(count, seed);
     else if (!strcmp(impl, "sip13")) r = sip13U64(count);
     else if (!strcmp(impl, "sip24")) r = sip24U64(count);
     else return 2;
+#endif
     double t = now() - t0;
     if (t < best) best = t;
   }

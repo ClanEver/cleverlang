@@ -10,8 +10,8 @@ const golden: U64 = 0x9E3779B97F4A7C15u64
 
 // foldhash's `FixedState::with_seed(1)` starts its accumulator at 1 ^ this; with the same
 // start and key mask 0 (foldhash's public keys), std's FoldHasher computes foldhash's hashes
-// (run.py compares the sums). `foldSeeded*` take the seed at run time and mask the keys with
-// `foldKeyOf(seed)`, as `hashMapWithSeed` does: the work of foldhash's RandomState.
+// (run.py compares the sums). The seeded rows are seeded.clv, a binary of their own (a second
+// caller of the byte path in this file would change clang's inlining of the first).
 const foldSeed: U64 = 1u64 ^ 0x082efa98ec4e6c89u64
 
 export fun foldBytes(inp: &Bytes, len: U64, count: U64): U64 {
@@ -32,30 +32,6 @@ export fun foldU64(count: U64): U64 {
   for (i in 0u64 until count) {
     val k = i *% golden
     acc = acc +% foldHashKeyed(k, foldSeed, 0u64)
-  }
-  acc
-}
-
-export fun foldSeededBytes(inp: &Bytes, len: U64, count: U64, seed: U64): U64 {
-  if (len > 1048576u64 || inp.len < 4096u64 + len) { return 0u64 }
-  val key = foldKeyOf(seed)
-  var acc = 0u64
-  for (i in 0u64 until count) {
-    val off = (i *% 61u64) & 4095u64
-    var h = foldHasherKeyed(seed, key)
-    h.writeWord(len, 8u64)
-    h.writeBytes(inp.sub(off, len))
-    acc = acc +% h.finish()
-  }
-  acc
-}
-
-export fun foldSeededU64(count: U64, seed: U64): U64 {
-  val key = foldKeyOf(seed)
-  var acc = 0u64
-  for (i in 0u64 until count) {
-    val k = i *% golden
-    acc = acc +% foldHashKeyed(k, seed, key)
   }
   acc
 }

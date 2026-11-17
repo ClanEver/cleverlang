@@ -1,0 +1,31 @@
+// bench/hash: FoldHasher seeded at run time (the seed from driver.c, keys masked by
+// `foldKeyOf(seed)`, as `hashMapWithSeed` hashes), against foldhash's RandomState (random
+// shared keys, foldhash::HashMap's default). A file of its own so that hash.clv's `fold` rows
+// keep their code shape; driver.c built with -DSEEDED calls these.
+import std.*
+
+const golden: U64 = 0x9E3779B97F4A7C15u64
+
+export fun foldSeededBytes(inp: &Bytes, len: U64, count: U64, seed: U64): U64 {
+  if (len > 1048576u64 || inp.len < 4096u64 + len) { return 0u64 }
+  val key = foldKeyOf(seed)
+  var acc = 0u64
+  for (i in 0u64 until count) {
+    val off = (i *% 61u64) & 4095u64
+    var h = foldHasherKeyed(seed, key)
+    h.writeWord(len, 8u64)
+    h.writeBytes(inp.sub(off, len))
+    acc = acc +% h.finish()
+  }
+  acc
+}
+
+export fun foldSeededU64(count: U64, seed: U64): U64 {
+  val key = foldKeyOf(seed)
+  var acc = 0u64
+  for (i in 0u64 until count) {
+    val k = i *% golden
+    acc = acc +% foldHashKeyed(k, seed, key)
+  }
+  acc
+}
