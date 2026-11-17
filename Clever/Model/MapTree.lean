@@ -23,6 +23,10 @@ generator's own constants (`MapGen.cap`, `MapGen.half`):
   `half + 1` when there are two parents or more, and at least 2 for a lone root, and the
   level shrinks (`pn < c`), so the loop ends.
 
+* **Byte-string keys: the prefix word** (`cmpP`). Different zero-padded 8-byte prefixes,
+  read big-endian, order two keys as the bytewise key order does (`word_lt`); equal ones with
+  a key of at most 8 bytes leave the order to the lengths (`pad_eq_short`).
+
 What is *not* proven: that the generated Clever code performs these list operations on the
 bytes (tested: `tests/cases/heap_map_tree`, `heap_map_edges`, `heap_map_laws` on every
 target), and that the B+tree refines `Clever.Model.Map`.
@@ -293,5 +297,171 @@ theorem childShare_ge (c p : Nat) (h : 2 ≤ c) :
     rw [h1, hp, Nat.mod_one]
     simp
     exact h
+
+/-! ## Byte-string keys: the prefix word
+
+`cmpP` (byte-string keys) first compares one word per side: the key's first 8 bytes,
+zero-padded, read big-endian (the blob's word is masked to its length). `pad 8` is that list
+of bytes, `be` its big-endian value, `lexLt` the byte order of keys (a proper prefix first).
+`be_lt`: on lists of equal length with bytes below 256, the words compare as the lists do;
+`pad_ne_lt`: when the padded prefixes differ, they compare as the keys do (zero padding puts a
+proper prefix first, as the key order does); `pad_eq_short`: when they are equal and a key
+has at most 8 bytes, the keys compare by length. What is tested, not proven: that the
+masked load of the code is `be (pad 8 _)` of the blob's bytes. -/
+
+/-- The key order: bytewise, a proper prefix first. -/
+def lexLt : List Nat → List Nat → Prop
+  | [], [] => False
+  | [], _ :: _ => True
+  | _ :: _, [] => False
+  | x :: xs, y :: ys => x < y ∨ (x = y ∧ lexLt xs ys)
+
+/-- The first `k` bytes, zero-padded to `k`. -/
+def pad : Nat → List Nat → List Nat
+  | 0, _ => []
+  | k + 1, [] => 0 :: pad k []
+  | k + 1, x :: xs => x :: pad k xs
+
+/-- Big-endian value of a list of bytes. -/
+def be : List Nat → Nat
+  | [] => 0
+  | x :: xs => x * 256 ^ xs.length + be xs
+
+theorem length_pad : ∀ (k : Nat) (a : List Nat), (pad k a).length = k
+  | 0, _ => rfl
+  | k + 1, [] => by simp [pad, length_pad k []]
+  | k + 1, _ :: xs => by simp [pad, length_pad k xs]
+
+theorem pad_lt256 : ∀ (k : Nat) (a : List Nat), (∀ x ∈ a, x < 256) → ∀ x ∈ pad k a, x < 256
+  | 0, _, _ => by simp [pad]
+  | k + 1, [], _ => by
+    intro x hx
+    simp [pad] at hx
+    rcases hx with hx | hx
+    · omega
+    · exact pad_lt256 k [] (by simp) x hx
+  | k + 1, y :: ys, h => by
+    intro x hx
+    simp [pad] at hx
+    rcases hx with hx | hx
+    · subst hx; exact h _ (by simp)
+    · exact pad_lt256 k ys (fun z hz => h z (by simp [hz])) x hx
+
+theorem be_lt : ∀ a : List Nat, (∀ x ∈ a, x < 256) → be a < 256 ^ a.length
+  | [], _ => by simp [be]
+  | x :: xs, h => by
+    have hx : x < 256 := h x (by simp)
+    have ih := be_lt xs (fun z hz => h z (by simp [hz]))
+    simp only [be, List.length_cons, Nat.pow_succ]
+    have : x * 256 ^ xs.length + be xs < (x + 1) * 256 ^ xs.length := by
+      rw [Nat.succ_mul]; omega
+    have : (x + 1) * 256 ^ xs.length ≤ 256 * 256 ^ xs.length :=
+      Nat.mul_le_mul_right _ (by omega)
+    rw [Nat.mul_comm (256 ^ xs.length)]
+    omega
+
+/-- Words of bytes of the same length compare as the byte lists do. -/
+theorem be_lt_iff : ∀ a b : List Nat, a.length = b.length → (∀ x ∈ a, x < 256) →
+    (∀ x ∈ b, x < 256) → (be a < be b ↔ lexLt a b)
+  | [], [], _, _, _ => by simp [be, lexLt]
+  | [], _ :: _, h, _, _ => by simp at h
+  | _ :: _, [], h, _, _ => by simp at h
+  | x :: xs, y :: ys, hl, ha, hb => by
+    have hl' : xs.length = ys.length := by simpa using hl
+    have ha' : ∀ z ∈ xs, z < 256 := fun z hz => ha z (by simp [hz])
+    have hb' : ∀ z ∈ ys, z < 256 := fun z hz => hb z (by simp [hz])
+    have ih := be_lt_iff xs ys hl' ha' hb'
+    have bx := be_lt xs ha'
+    have hby := be_lt ys hb'
+    rw [← hl'] at hby
+    simp only [be, lexLt, ← hl']
+    generalize 256 ^ xs.length = B at bx hby
+    constructor
+    · intro h
+      rcases Nat.lt_trichotomy x y with hxy | hxy | hxy
+      · exact Or.inl hxy
+      · subst hxy; exact Or.inr ⟨rfl, ih.mp (by omega)⟩
+      · have : (y + 1) * B ≤ x * B := Nat.mul_le_mul_right _ hxy
+        rw [Nat.succ_mul] at this; omega
+    · intro h
+      rcases h with hxy | ⟨rfl, h⟩
+      · have : (x + 1) * B ≤ y * B := Nat.mul_le_mul_right _ hxy
+        rw [Nat.succ_mul] at this; omega
+      · have := ih.mpr h; omega
+
+theorem lexLt_nil_left (b : List Nat) : lexLt [] b ↔ b ≠ [] := by
+  cases b <;> simp [lexLt]
+
+theorem lexLt_nil_right (a : List Nat) : ¬ lexLt a [] := by
+  cases a <;> simp [lexLt]
+
+/-- Different padded prefixes order the keys. -/
+theorem pad_ne_lt : ∀ (k : Nat) (a b : List Nat), pad k a ≠ pad k b →
+    (lexLt (pad k a) (pad k b) ↔ lexLt a b)
+  | 0, _, _, h => absurd rfl h
+  | k + 1, [], [], h => absurd rfl h
+  | k + 1, [], y :: ys, h => by
+    simp only [pad, lexLt, iff_true]
+    by_cases hy : y = 0
+    · subst hy
+      have h' : pad k [] ≠ pad k ys := fun e => h (by simp [pad, e])
+      have ih := (pad_ne_lt k [] ys h').mpr
+      refine Or.inr ⟨rfl, ih ((lexLt_nil_left ys).mpr ?_)⟩
+      intro e; subst e; exact h' rfl
+    · exact Or.inl (by omega)
+  | k + 1, x :: xs, [], h => by
+    simp only [pad, lexLt, iff_false]
+    intro h2
+    rcases h2 with h2 | ⟨rfl, h2⟩
+    · omega
+    · have h' : pad k xs ≠ pad k [] := fun e => h (by simp [pad, e])
+      exact lexLt_nil_right xs ((pad_ne_lt k xs [] h').mp h2)
+  | k + 1, x :: xs, y :: ys, h => by
+    simp only [pad, lexLt]
+    by_cases hxy : x = y
+    · subst hxy
+      have h' : pad k xs ≠ pad k ys := fun e => h (by simp [pad, e])
+      have ih := pad_ne_lt k xs ys h'
+      constructor
+      · rintro (h1 | ⟨_, h1⟩)
+        · omega
+        · exact Or.inr ⟨rfl, ih.mp h1⟩
+      · rintro (h1 | ⟨_, h1⟩)
+        · omega
+        · exact Or.inr ⟨rfl, ih.mpr h1⟩
+    · constructor
+      · rintro (h1 | ⟨h1, _⟩)
+        · exact Or.inl h1
+        · exact absurd h1 hxy
+      · rintro (h1 | ⟨h1, _⟩)
+        · exact Or.inl h1
+        · exact absurd h1 hxy
+
+/-- Equal padded prefixes, and one key of at most `k` bytes: the shorter key is first. -/
+theorem pad_eq_short : ∀ (k : Nat) (a b : List Nat), pad k a = pad k b →
+    (a.length ≤ k ∨ b.length ≤ k) → (lexLt a b ↔ a.length < b.length)
+  | 0, [], [], _, _ => by simp [lexLt]
+  | 0, [], _ :: _, _, _ => by simp [lexLt]
+  | 0, _ :: _, [], _, _ => by simp [lexLt]
+  | 0, _ :: _, _ :: _, _, h => by simp at h
+  | k + 1, [], [], _, _ => by simp [lexLt]
+  | k + 1, [], _ :: _, _, _ => by simp [lexLt]
+  | k + 1, _ :: _, [], _, _ => by simp [lexLt]
+  | k + 1, x :: xs, y :: ys, he, hs => by
+    simp only [pad, List.cons.injEq] at he
+    obtain ⟨rfl, he⟩ := he
+    have ih := pad_eq_short k xs ys he (by simp at hs; omega)
+    simp only [lexLt, List.length_cons]
+    constructor
+    · rintro (h1 | ⟨_, h1⟩)
+      · omega
+      · have := ih.mp h1; omega
+    · intro h1; exact Or.inr ⟨by trivial, ih.mpr (by omega)⟩
+
+/-- What `cmpP` decides on its first word: different prefix words order the keys. -/
+theorem word_lt (a b : List Nat) (ha : ∀ x ∈ a, x < 256) (hb : ∀ x ∈ b, x < 256)
+    (h : pad 8 a ≠ pad 8 b) : be (pad 8 a) < be (pad 8 b) ↔ lexLt a b := by
+  rw [be_lt_iff _ _ (by simp [length_pad]) (pad_lt256 8 a ha) (pad_lt256 8 b hb)]
+  exact pad_ne_lt 8 a b h
 
 end Clever.Model.MapTree

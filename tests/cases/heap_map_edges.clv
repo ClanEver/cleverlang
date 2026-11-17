@@ -140,3 +140,36 @@ export fun rebuildBytes(n: U32, left: U32): U64 {
   for (i in 0u32 until n) { h = h *% 3u64 +% (m.get(kname(i)) ?: 5u32).toU64() }
   h
 }
+
+// key `i` of `odd`: `i % 13` bytes (0..12) from {0x00, 0x01, 0x7f, 0x80, 0xff}, two bits of
+// `i * 2654435761` each, so zero bytes, proper prefixes and keys across the 8-byte prefix
+// word of the in-node comparison abound
+fun oddKey(i: U32): Bytes {
+  val alpha = [0u8, 1u8, 127u8, 128u8, 255u8]
+  val n = (i % 13u32).toU64()
+  var x = i.toU64() *% 2654435761u64
+  var b = Bytes.withCapacity(n)
+  for (j in 0u64 until n) {
+    b.push(alpha[(x % 5u64)])
+    x = x / 5u64
+  }
+  b
+}
+
+// byte-string keys with zero bytes and shared prefixes: `n` set, every third removed, all
+// looked up, digested in iteration order
+export fun odd(n: U32): U64 {
+  var m = Map<Bytes, U32>()
+  for (i in 0u32 until n) { m.set(oddKey(i), i) }
+  for (i in 0u32 until n) {
+    if (i % 3u32 == 0u32) { m.remove(oddKey(i)) }
+  }
+  var h = m.len
+  for ((k, v) in m) {
+    h = h *% 131u64 +% k.len
+    for (j in 0u64 until k.len) { h = h *% 31u64 +% k[j].toU64() }
+    h = h *% 7u64 +% v.toU64()
+  }
+  for (i in 0u32 until n) { h = h *% 3u64 +% (m.get(oddKey(i)) ?: 5u32).toU64() }
+  h
+}

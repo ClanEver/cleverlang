@@ -677,11 +677,28 @@ fun @P@kunref(m: &mut Bytes, x: U64) {
   if (rc == 1u32) { m.storeLe64(32u64, m.loadLe64(32u64) + 8u64 + m.loadLe32(x + 4u64).toU64()) }
 }
 
-// the blob at offset `o` against `k`, bytewise (a prefix first): -1, 0 or 1
-fun @P@cmp(m: &Bytes, o: U64, k: &Bytes): I32 {
+// the first 8 bytes of `k`, big-endian, zero-padded: blobs' prefixes compare as integers
+fun @P@pre(k: &Bytes): U64 {
+  if (k.len >= 8u64) { return k.loadBe64(0u64) }
+  var w = 0u64
+  for (j in 0u64 until k.len) { w = w | (k[j].toU64() << (56u64 - 8u64 * j)) }
+  w
+}
+
+// the blob at offset `o` against `k` (`kp` = `@P@pre(k)`), bytewise (a prefix first): -1, 0
+// or 1. When the buffer has 8 bytes at the blob's bytes (always but for a short blob at the
+// very end), its first 8 bytes, masked to its length, are one word against `kp`: zero
+// padding orders a proper prefix first, as the byte order does.
+fun @P@cmpP(m: &Bytes, o: U64, k: &Bytes, kp: U64): I32 {
   val n = m.loadLe32(o + 4u64).toU64()
   val l = if (n < k.len) { n } else { k.len }
   var j = 0u64
+  if (o + 16u64 <= m.len) {
+    val w = m.loadBe64(o + 8u64)
+    val a = if (n < 8u64) { w & ~(18446744073709551615u64 >> (8u64 * n)) } else { w }
+    if (a != kp) { return if (a < kp) { -1i32 } else { 1i32 } }
+    j = if (l < 8u64) { l } else { 8u64 }
+  }
   while (j + 8u64 <= l) decreases (l - j) {
     val a = m.loadBe64(o + 8u64 + j)
     val b = k.loadBe64(j)
@@ -697,27 +714,31 @@ fun @P@cmp(m: &Bytes, o: U64, k: &Bytes): I32 {
   if (n < k.len) { -1i32 } else { if (n > k.len) { 1i32 } else { 0i32 } }
 }
 
+fun @P@cmp(m: &Bytes, o: U64, k: &Bytes): I32 = @P@cmpP(m, o, k, @P@pre(k))
+
 fun @P@ltAt(m: &Bytes, at: U64, k: &Bytes): Bool = @P@cmp(m, m.loadLe64(at), k) < 0i32
 fun @P@gtAt(m: &Bytes, at: U64, k: &Bytes): Bool = @P@cmp(m, m.loadLe64(at), k) > 0i32
 
 // the first slot of leaf `nd` whose key is not below `k`
 fun @P@lb(m: &Bytes, nd: U64, k: @KT@): U64 {
+  val kp = @P@pre(k)
   var lo = 0u64
   var hi = m.loadLe64(nd)
   while (lo < hi) decreases (hi - lo) {
     val mid = lo + (hi - lo) / 2u64
-    if (@P@ltAt(m, @P@ka(nd, mid), k)) { lo = mid + 1u64 } else { hi = mid }
+    if (@P@cmpP(m, m.loadLe64(@P@ka(nd, mid)), k, kp) < 0i32) { lo = mid + 1u64 } else { hi = mid }
   }
   lo
 }
 
 // the child of internal node `nd` for `k`: the number of separators not above `k`
 fun @P@ub(m: &Bytes, nd: U64, k: @KT@): U64 {
+  val kp = @P@pre(k)
   var lo = 0u64
   var hi = m.loadLe64(nd)
   while (lo < hi) decreases (hi - lo) {
     val mid = lo + (hi - lo) / 2u64
-    if (@P@gtAt(m, @P@ka(nd, mid), k)) { hi = mid } else { lo = mid + 1u64 }
+    if (@P@cmpP(m, m.loadLe64(@P@ka(nd, mid)), k, kp) > 0i32) { hi = mid } else { lo = mid + 1u64 }
   }
   lo
 }

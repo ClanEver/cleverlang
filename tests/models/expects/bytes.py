@@ -1366,11 +1366,38 @@ def register(m):
             h = (h * 3 + d.get(b"k%d" % i, 5)) & M64
         return h
 
+    def me_odd_key(i):
+        alpha = [0, 1, 127, 128, 255]
+        x = (i * 2654435761) & M64
+        b = bytearray()
+        for _ in range(i % 13):
+            b.append(alpha[x % 5])
+            x //= 5
+        return bytes(b)
+
+    def me_odd(n):
+        d = {}
+        for i in range(n):
+            d[me_odd_key(i)] = i
+        for i in range(n):
+            if i % 3 == 0:
+                d.pop(me_odd_key(i), None)
+        h = len(d)
+        for k in sorted(d):
+            h = (h * 131 + len(k)) & M64
+            for ch in k:
+                h = (h * 31 + ch) & M64
+            h = (h * 7 + d[k]) & M64
+        for i in range(n):
+            h = (h * 3 + d.get(me_odd_key(i), 5)) & M64
+        return h
+
     CASE["heap_map_edges"] = [
         ("top64", me_top64, [[0, 1], [1, 1], [40, 5], [3000, 1], [3000, 977]]),
         ("tops", me_tops, [[0], [1], [40], [3000]]),
         ("rebuild", me_rebuild, [[0, 0], [100, 5], [6000, 20], [6000, 3000], [2000, 0]]),
         ("rebuildBytes", me_rebuild_bytes, [[0, 0], [50, 3], [3000, 10], [3000, 1500]]),
+        ("odd", me_odd, [[0], [13], [200], [3000]]),
     ]
 
     # ------------------------------------------------------------- heap_map_laws

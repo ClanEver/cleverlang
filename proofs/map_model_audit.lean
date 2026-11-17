@@ -22,7 +22,9 @@ def required : List Name := [
   -- SPEC-v3 §17.1: the padded scan, the pad kept, the rebuild's fill
   `MapTree.scan_lt, `MapTree.scan_le, `MapTree.slots_erase, `MapTree.slots_insert,
   `MapTree.slots_take, `MapTree.leafShare_le, `MapTree.leafShare_ge, `MapTree.leafShare_sum,
-  `MapTree.level_shrinks, `MapTree.childShare_le, `MapTree.childShare_ge]
+  `MapTree.level_shrinks, `MapTree.childShare_le, `MapTree.childShare_ge,
+  -- the prefix word of byte-string keys
+  `MapTree.be_lt_iff, `MapTree.pad_ne_lt, `MapTree.pad_eq_short, `MapTree.word_lt]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
