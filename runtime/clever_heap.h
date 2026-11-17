@@ -24,12 +24,15 @@
  * unspecified (never cleared), and `p` released; `p = 0` gives a fresh block whose bytes are
  * all unspecified (malloc). The limit check is `halloc`'s with the old block still counted,
  * so it traps exactly where `halloc(size)` then `hfree(p)` would; then the counter moves by
- * cost(size) - cost(old). Native: `realloc` for a malloc'd block; a slab block stays where
- * it is while the size keeps its class, else moves (copy) to the right one. wasm32: a block
+ * cost(size) - cost(old). Native: `realloc` for a malloc'd block (or, for growth to 1 MiB
+ * or more once a block that large was freed, malloc + copy + free: see clv_hrealloc); a
+ * slab block stays where it is while the size keeps its class, else moves (copy) to the
+ * right one. wasm32: a block
  * stays where it is while it fits its power of two.
  *
  * Poison. With `-DCLEVER_HEAP_POISON` every unspecified byte is 0xA5 instead (fresh,
- * reused and grown regions of `hrealloc`): tests/run.sh runs the heap and std programs so
+ * reused and grown regions of `hrealloc`, and the slack of a zero-filled slab block past
+ * its requested size, which a growth within the class hands out): tests/run.sh runs the heap and std programs so
  * against the interpreter (whose unspecified bytes are zero), so any reader of memory that
  * nothing wrote shows up as a difference.
  */
@@ -42,6 +45,9 @@
 #else
 #define CLV_POISON(p, n) ((void)0)
 #endif
+/* the bytes of a zero-filled slab block past its requested size: unspecified (a later
+ * `hrealloc` within the class hands them out), so poisoned too */
+#define CLV_POISON_SLACK(b, size, cls) CLV_POISON((b) + (size), (cls) - (size))
 
 static uint64_t clv_heap_used;
 
@@ -247,8 +253,10 @@ static inline __attribute__((unused)) uint8_t *clv_hblock(uint64_t size, int zer
     uint8_t *b = clv_slab_free[c];
     if (b) {
       clv_slab_free[c] = *(uint8_t **)(void *)b;
-      if (zero) __builtin_memset(b, 0, (size_t)(c + 1) * 16u);
-      else CLV_POISON(b, (size_t)(c + 1) * 16u);
+      if (zero) {
+        __builtin_memset(b, 0, (size_t)(c + 1) * 16u);
+        CLV_POISON_SLACK(b, size, (c + 1) * 16u);
+      } else CLV_POISON(b, (size_t)(c + 1) * 16u);
       return b;
     }
     /* a block the bump pointer has not passed yet is fresh mapped memory: zero */
@@ -256,11 +264,13 @@ static inline __attribute__((unused)) uint8_t *clv_hblock(uint64_t size, int zer
     if ((uint64_t)(clv_slab_lim[c] - b) >= (uint64_t)(c + 1) * 16u) {
       clv_slab_top[c] = b + (c + 1) * 16u;
       if (!zero) CLV_POISON(b, (size_t)(c + 1) * 16u);
+      else CLV_POISON_SLACK(b, size, (c + 1) * 16u);
       return b;
     }
     b = clv_slab_refill(c);
     if (b) {
       if (!zero) CLV_POISON(b, (size_t)(c + 1) * 16u);
+      else CLV_POISON_SLACK(b, size, (c + 1) * 16u);
       return b;
     }
   }
@@ -278,6 +288,11 @@ static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align
   clv_heap_charge(size, 0);
   return clv_hblock(size, 1);
 }
+
+/* The largest malloc'd block freed so far, once it is CLV_BIG_COPY bytes or more: growth up
+ * to that size copies instead of calling realloc (clv_hrealloc). */
+#define CLV_BIG_COPY (UINT64_C(1) << 20)
+static uint64_t clv_big_freed;
 
 static __attribute__((unused)) void clv_hfree(uint8_t *p) {
 #ifdef CLV_HEAP_SLABS
@@ -298,6 +313,8 @@ static __attribute__((unused)) void clv_hfree(uint8_t *p) {
   clv_heap_used -= clv_heap_cost(size);
 #endif
   free(p - 16);
+  if (size >= CLV_BIG_COPY && size > __atomic_load_n(&clv_big_freed, __ATOMIC_RELAXED))
+    __atomic_store_n(&clv_big_freed, size, __ATOMIC_RELAXED);
 }
 
 /* `Inst.hrealloc` (the comment at the top). */
@@ -325,7 +342,19 @@ static __attribute__((unused)) uint8_t *clv_hrealloc(uint8_t *p, uint64_t size) 
   uint64_t old;
   __builtin_memcpy(&old, p - 16, 8);
   clv_heap_charge(size, clv_heap_cost(old));
-  uint8_t *raw = (uint8_t *)realloc(p - 16, (size_t)size + 16u);
+  /* Large growth. realloc extends a block in place where it can (no copy), but on macOS
+   * the extension is fresh pages, each a zero-fill fault; malloc hands out a freed block of
+   * the size whose pages are still mapped. So: realloc until this process has freed a block
+   * at least this large, then malloc and copy (docs/perf/HASHMAP.md, "Buf growth"). */
+  uint8_t *raw;
+  if (size > old && size >= CLV_BIG_COPY &&
+      size <= __atomic_load_n(&clv_big_freed, __ATOMIC_RELAXED)) {
+    raw = (uint8_t *)malloc((size_t)size + 16u);
+    if (raw) {
+      __builtin_memcpy(raw, p - 16, (size_t)old + 16u);
+      free(p - 16);
+    }
+  } else raw = (uint8_t *)realloc(p - 16, (size_t)size + 16u);
   if (!raw) abort();
   __builtin_memcpy(raw, &size, 8);
   if (size > old) CLV_POISON(raw + 16 + old, size - old);

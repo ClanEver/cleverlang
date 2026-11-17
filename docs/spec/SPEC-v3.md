@@ -942,7 +942,7 @@ Flow gains (foundation F4), with these interpreter semantics:
 | pointers in memory | `store w64 a v` with `v : ptr` and `load dst w64 a` with `dst : ptr` are allowed anywhere (they were only allowed in `par` context blocks): an address occupies an 8-byte slot on every target (wasm stores the 32-bit address in the low half, zero high half), so layouts are target-independent |
 | `Inst.halloc dst size align` | `size : bv 64`. If `heapUsed + cost(size) > limits.heap`, trap `out of memory`. Else `heapUsed += cost(size)` and `dst : ptr` := a fresh zero-filled block of `size` bytes aligned to `align` (≤ 16). `cost(s) = alignUp(s, 16) + 16`. Inside an arena (below), the block belongs to the innermost arena |
 | `Inst.hfree p` | `p` must be the start of a live non-arena block (else interpreter **error**: compiler bug). `heapUsed -= cost(size)`; the block becomes inaccessible (later access is an error). On an arena block: no effect |
-| `Inst.hrealloc dst p? size` | (2026-11-17) Resize: `dst : ptr` := a block of `size : bv 64` bytes whose first `min(size, size(p))` bytes are those of the live block `p` and whose other bytes are **unspecified** (below), and `p` is released. With no `p`: a fresh block whose bytes are all unspecified. Traps `out of memory` iff `heapUsed + cost(size) > limits.heap` checked while `p` is still counted, exactly where `halloc(size)` followed by `hfree p` traps; else `heapUsed += cost(size) - cost(size(p))`. Backends may resize in place (`realloc`). The interpreter makes the unspecified bytes zero |
+| `Inst.hrealloc dst p? size` | (2026-11-17) Resize: `dst : ptr` := a block of `size : bv 64` bytes whose first `min(size, size(p))` bytes are those of the live block `p` and whose other bytes are **unspecified** (below), and `p` is released. With no `p`: a fresh block whose bytes are all unspecified. Traps `out of memory` iff `heapUsed + cost(size) > limits.heap` checked while `p` is still counted, exactly where `halloc(size)` followed by `hfree p` traps; else `heapUsed += cost(size) - cost(size(p))`. Backends may resize in place (`realloc`). The interpreter makes the unspecified bytes zero. Arena blocks: not defined yet. Flow has no arena instructions today, so no `hrealloc` meets an arena block; when arenas are lowered, `hrealloc` of an arena block must allocate in the same arena and copy (the old block, like `hfree` of one, has no effect until `arenaExit`), and the interpreter must check this |
 | `Inst.arenaEnter dst` | push a new arena; `dst : bv 64` := its id |
 | `Inst.arenaExit a` | `a` must be the innermost arena (else error). Every block of the arena must have reference count 0 (else **error**: escape bug). `heapUsed -= Σ cost` of its blocks; pop |
 | `Func.stackCost c` (`c > 0`) | at entry: if `stackUsed + c > limits.stack`, trap `stack overflow`; else `stackUsed += c`; at return `stackUsed -= c` |
@@ -1014,9 +1014,25 @@ every unspecified byte with `0xA5`, and `tests/run.sh` runs every heap, std, uns
 HashMap program on c, wasm and js under it against the interpreter (whose unspecified bytes
 are zero), so a reader of unwritten memory prints something else (section "heap poison";
 `tools/difftest.py --poison`). Allocators: native slabs keep a block in place while the new
-size stays in its 16-byte class, else move it; larger native blocks use `realloc`; wasm32 and
-the JS runtime keep a block in place while it fits its power of two; `--heap=host` (no
-realloc import) allocates, copies and frees.
+size stays in its 16-byte class, else move it; larger native blocks use `realloc`, except
+that growth to 1 MiB or more, once the process has freed a malloc'd block at least that
+large, allocates, copies and frees instead (below); wasm32 and the JS runtime keep a block
+in place while it fits its power of two; `--heap=host` (no realloc import) allocates,
+copies and frees. A zero-filled slab block's bytes past its requested size are poisoned
+too, since a growth within the class hands them out. The oracle itself is tested:
+`tests/heap/poison/run.sh` reads unwritten bytes through unsafe `resizeUninit` along each
+allocator path (fresh slab and malloc blocks, the slack of a zero-filled slab block,
+growth by `realloc` and by copy) and requires `0xA5` on c, wasm and js, zero in the
+interpreter. The poison section runs the heap, std, unsafe, HashMap, `bytes_`, string,
+JSON, `vec_`, view and slice programs (`sl_`), not every program.
+
+That `reserve`'s `hrealloc` gives the same capacity, contents, trap point and `heapUsed` as
+the `alloc`, copy and `drop` it replaced is **tested, not proven or validated**: the
+differential runs on interp, c, wasm and js, OOM-boundary programs (`tests/heap/reset`,
+`mem_limit_*`) and the poison section. Translation validation (§6.12) matches an
+`hrealloc` only with an identical `hrealloc` on the other side, as an opaque operation, so it
+checks nothing about this rewrite (`Heap.reserveFunc` is generated code, not an optimizer
+input and output).
 
 **Byte equality** (2026-11-17). `a == b` and `a != b` on byte sequences (`Buf<U8>`, `Bytes`,
 `String`, byte views and byte arrays) compare 8 bytes at a time with `loadLe64`, the last
@@ -1028,37 +1044,64 @@ sequences of one length are equal iff their words and the overlapping last word 
 **tested, not proven**: `tests/cases/bytes_eq_words` (170 calls, lengths 0..100 around the word size, a difference
 in every position class, expected values from `tests/models/expects/bytes.py`).
 
-Buf growth after this change (`bench/vec/run.sh`'s `u64Push` (8-byte words), `recPush`
-(24-byte records), `bytePush`, `capPush` (`withCapacity(n)` then `n` pushes), `strPush`; host
-Apple M5 Max, 1 thread, `clever c` + clang -O3 against Rust 1.98.1 `Vec` (`cargo --release`),
-2026-11-17, bench lock held, load 33–48 (other streams building; above 10 throughout, so
-measured anyway). Each cell: the best of 15 fresh processes of one run each (growth happens
-once per process, as in a program), alternating before (main, `alloc`-copy-`drop`), after and
-Rust:
+Buf growth (`bench/vec/run.sh`'s `u64Push` (8-byte words), `recPush` (24-byte records),
+`bytePush`, `capPush` (`withCapacity(n)` then `n` pushes), `strPush`). Host Apple M5 Max,
+1 thread, `clever c` + clang -O3 against Rust 1.98.1 `Vec`, 2026-11-17 08:51–08:54, bench
+lock held, load 7–14. Rust ran in two configurations, `cargo --release` and fat LTO with one
+codegen unit and `panic = "abort"` (now `bench/vec/rust`'s profile, as in `bench/hashmap`).
+Each ratio is over the faster of the two per row; it was the LTO build on every row but two.
+Three Clever builds alternate with both Rust builds: before (main 2187d47:
+`alloc`, copy, `drop`), realloc (`hrealloc` always `realloc`s a malloc'd block: the first
+version of this change) and final (the policy below).
 
-| op | n | before / Rust | after / Rust | after / before |
-|---|---|---|---|---|
-| u64Push | 10^5 | 2.06 | 1.42 | 0.69 |
-| u64Push | 10^6 | 1.42 | 1.01 | 0.71 |
-| u64Push | 10^7 | 2.19 | 1.03 | 0.47 |
-| recPush | 10^6 | 2.46 | 1.54 | 0.62 |
-| recPush | 10^7 | 3.11 | 1.50 | 0.48 |
-| bytePush | 10^6 | 1.73 | 1.45 | 0.83 |
-| bytePush | 10^7 | 1.34 | 1.11 | 0.83 |
-| capPush | 10^6 / 10^7 | 0.71 / 0.83 | 0.70 / 0.84 | 0.98 / 1.00 |
-| strPush | 10^6 / 10^7 | 0.63 / 0.68 | 0.62 / 0.65 | 0.99 / 0.96 |
+Large growth is a trade-off on macOS. `realloc` extends a block in place without copying,
+but the extension is fresh pages, each a zero-fill fault. Allocate, copy and free gets a
+block that the process freed earlier and whose pages are still mapped. In a fresh process
+nothing has been freed, so `realloc` wins: it halves `u64Push` at 10^7. A process that
+builds large buffers repeatedly gets warm blocks back from `malloc`, so copying wins: plain
+`realloc` was 1.33–1.41× slower there than main's copying version (the earlier rerun at load
+170–190; 1.32× at u64Push 10^6 below). A size threshold alone cannot pick, because both effects come from
+the same blocks of 1 MiB and more. **Final policy (native C):** growth to 1 MiB or more copies
+when the process has already freed a malloc'd block at least that large, and otherwise
+calls `realloc`. Thresholds of 64 KiB and 256 KiB were measured too; they lose at 10^5 in
+one process, where blocks of 64 KiB to 1 MiB grow in place into warm pages.
 
-Within one process (best of 7 repetitions, `run.sh`) the large rows tie Rust but lose to
-the copying version: at 10^6 `u64Push` takes 13% more cycles (`/usr/bin/time -l`), because
-macOS's `realloc` maps fresh pages where the copying version reused the pages the previous
-repetition freed (3,878 page reclaims against 1,350 over 7 runs). A rerun (07:00, load
-170–190, measured anyway) gives after / before 1.41 at u64Push 10^6, 1.33 at 10^7, 1.27 and
-1.14 for recPush, and after / Rust `Vec` (which uses `realloc` too) 1.03, 1.03, 1.20 and 1.21.
-The fresh-process rows of that rerun confirm the table above: u64Push after / before
-0.66 / 0.64 / 0.52 at 10^5 / 10^6 / 10^7 (after / Rust 1.33 / 0.91 / 1.13), recPush 0.63 and
-0.48 at 10^6 and 10^7 (after / Rust 1.34, 1.27). The rows at 10^4 are
-dominated by the first allocations of a process (slab set-up) and are left out. What is left
-against `Vec` is the push itself (a copy-on-write check per push, `bytePush` 1.1–1.5×), not growth.
+Fresh process (best of 15 processes, one run each; growth happens once per process, as in
+a program):
+
+| op | n | before / Rust | realloc / Rust | final / Rust | final / before | final / realloc |
+|---|---|---|---|---|---|---|
+| u64Push | 10^5 | 2.54 | 1.71 | 1.73 | 0.68 | 1.01 |
+| u64Push | 10^6 | 1.51 | 1.00 | 1.07 | 0.71 | 1.07 |
+| u64Push | 10^7 | 2.42 | 1.09 | 1.05 | 0.44 | 0.97 |
+| recPush | 10^6 | 2.49 | 1.59 | 1.66 | 0.67 | 1.04 |
+| recPush | 10^7 | 3.35 | 1.61 | 1.59 | 0.47 | 0.99 |
+| bytePush | 10^6 | 1.64 | 1.43 | 1.48 | 0.90 | 1.03 |
+| bytePush | 10^7 | 1.44 | 1.17 | 1.20 | 0.83 | 1.02 |
+| capPush | 10^6 / 10^7 | 1.01 / 0.95 | 0.95 / 0.98 | 0.99 / 0.98 | 0.98 / 1.04 | 1.04 / 0.99 |
+| strPush | 10^6 / 10^7 | 0.66 / 0.67 | 0.66 / 0.63 | 0.65 / 0.65 | 0.98 / 0.96 | 0.99 / 1.03 |
+
+One process (best of 7 repetitions, 4 rounds alternating order):
+
+| op | n | before / Rust | realloc / Rust | final / Rust | final / before | final / realloc |
+|---|---|---|---|---|---|---|
+| u64Push | 10^5 | 0.94 | 0.45 | 0.55 | 0.58 | 1.20 |
+| u64Push | 10^6 | 0.66 | 0.89 | 0.56 | 0.85 | 0.63 |
+| u64Push | 10^7 | 0.97 | 1.03 | 0.78 | 0.81 | 0.76 |
+| recPush | 10^6 | 1.28 | 1.59 | 1.19 | 0.93 | 0.75 |
+| recPush | 10^7 | 1.63 | 1.66 | 1.41 | 0.87 | 0.85 |
+| bytePush | 10^6 | 1.37 | 1.30 | 1.32 | 0.97 | 1.02 |
+| bytePush | 10^7 | 1.19 | 1.20 | 1.17 | 0.99 | 0.98 |
+| capPush | 10^6 / 10^7 | 1.26 / 0.79 | 1.16 / 0.72 | 1.16 / 0.73 | 0.92 / 0.93 | 1.00 / 1.01 |
+| strPush | 10^6 / 10^7 | 0.58 / 0.55 | 0.55 / 0.52 | 0.54 / 0.51 | 0.93 / 0.93 | 0.98 / 0.97 |
+
+The final policy is as fast as or faster than main on every row in both modes, ties plain
+`realloc` within 5% in a fresh process (u64Push 10^6 1.07), and removes the
+in-process regression. One row is still behind plain `realloc`: u64Push 10^5 in one process
+(1.20×; its last growth crosses 1 MiB and copies), still 0.58× main. The 10^4 rows are dominated by a process's first
+allocations (slab set-up) and are left out. Against `Vec`, `recPush` (1.2–1.7×) and
+`bytePush` (1.2–1.5×) are behind. The cost is in the push itself, a copy-on-write check per
+push, not in growth. Raw tables: `docs/perf/HASHMAP.md`.
 
 **Host ABI for heap values** (exports): an owned heap parameter or result is a pointer to
 its block; the C header and wasm exports provide `clv_bytes_new(len) -> ptr`,
@@ -7099,6 +7142,7 @@ type a `Buf` holds (§2.13: records, `String`, `Bytes`, buffers).
 | `set_ctrl_byte`: writing a control byte changes that byte only | hashmap.clv | proven (kernel, `bv`) |
 | `probe_covers_1..32`: the step function `probeNext` visits every group of a table of 1, 2, 4, .., 32 groups in that many steps, from each first group | hashmap.clv | proven (kernel, `decide`; larger tables unroll past the 100,000-node limit). **Corrected 2026-11-17:** until then `probe_covers_1`, `_2` and `_4` evaluated a table of 16 groups (a copy error the proof audit found), so nothing was proven about 1, 2 or 4 groups; each now evaluates its own size and is proven |
 | `tri_distinct_pow2`: for every table of 2^k groups, k ≤ 16, the first 2^k triangular numbers are distinct modulo 2^k (so the probe sequence of every table up to 2^16 groups visits every group; `tri_distinct_16` was the case k = 16 alone) | hashmap.clv | proven (kernel, `bv`, 2026-11-17) |
+| `tri_distinct_pow2_18`: the same for every table of 2^k groups, k ≤ 18, with the products in 64 bits (the 10^6-key benchmark tables have 2^18 groups). Larger tables (up to the 2^57 groups `hash_group_range` allows) are not covered: k ≤ 20 gave no answer in 12 minutes. This is number theory about the probe step; that `findSlot`, `findOrFree`, `freeSlot` and the rebuild follow that step is tested, not proven | hashmap.clv | proven (kernel, `bv`, about 4 minutes, 2026-11-17) |
 | `ctrl_byte_read`: `ctrlByte(w, j)`, the control-byte read of the probe and insertion paths, is byte `j` of the word | hashmap.clv | proven (kernel, `bv`, 2026-11-17) |
 | no slot that is not full is read (the unwritten slots above) | hashmap.clv | tested (heap poison, §2.4), not proven |
 | `tri_distinct_16`: the triangular numbers i(i+1)/2 for i < 2^16 are distinct modulo 2^16 (the number theory behind coverage of 2^16 groups) | hashmap.clv | proven (kernel, `bv`) |
@@ -7279,6 +7323,27 @@ and SipHash ahead of std's SipHash except on `bytes` (a tie). The `lookup` and `
 include building the map: the lookup phase alone at 10^6 retires 60 M instructions against
 hashbrown + FxHash's 42 M, the removal phase 99 M against 59 M.
 
+Quiet rerun (2026-11-17 08:51, bench lock held, load 7–12, the lowest of the three runs;
+the same method, with the final runtime of §2.4, which changes only large `Buf` growth;
+the HashMap code is unchanged):
+
+| op | after / before 10^4 / 10^5 / 10^6 | after / best 10^4 / 10^5 / 10^6 | SipHash after / Rust sip 10^4 / 10^5 / 10^6 |
+|---|---|---|---|
+| insert | 0.62 / 0.69 / 0.66 | 1.16 / 1.17 / 1.04 | 0.63 / 0.63 / 0.62 |
+| lookup | 0.68 / 0.80 / 0.71 | 1.28 / 1.20 / 1.16 | 0.68 / 0.72 / 0.65 |
+| remove | 0.69 / 0.82 / 0.75 | 1.26 / 1.66 / 1.24 | 0.73 / 0.86 / 0.69 |
+| iterate | 0.70 / 0.77 / 0.81 | 0.75 / 0.76 / 0.95 | 0.64 / 0.59 / 0.71 |
+| bytes | 0.83 / 0.86 / 0.85 | 1.06 / 1.16 / 1.51 | 0.85 / 0.89 / 1.20 |
+| reserved | 0.76 / 0.83 / 0.80 | 1.96 / 1.80 / 1.64 | 0.78 / 0.65 / 0.76 |
+
+It agrees with the loaded runs: FoldHasher insertion at 10^6 is a tie with the best Rust
+configuration (1.04), and insertion and lookup at 10^4–10^5 are 1.16–1.28×. Remove is
+1.24–1.66×, reserved insertion 1.64–1.96×, and `bytes` at 10^6 1.42–2.09× across the three
+runs. That last row is memory-bound (100–150 ms) and the noisiest. SipHash beats std's SipHash on every row
+except `bytes` at 10^6, which the runs put anywhere from a tie (1.03) to a loss (1.20, 1.35).
+The review's independent run (load 11–12) gave insert 1.16 / 1.08 and lookup 1.24 / 1.18 at
+10^5 / 10^6, and reserved 1.84 / 1.67.
+
 Instructions retired at 10^6 (`/usr/bin/time -l`, 5 runs, load-independent): insert 2.07 G
 → 1.35 G (Rust foldhash 0.79 G), lookup 2.39 G → 1.64 G (1.01 G), remove 2.55 G → 1.85 G
 (1.12 G), reserved 0.92 G → 0.73 G (0.40 G). What is left: every `ctrl[..]` and `ents[..]`
@@ -7288,9 +7353,13 @@ with every bounds trap of the generated C replaced by `__builtin_unreachable()`:
 forced true and the overflow traps gone: 238 M and 142 M (hashbrown + FxHash: 189 M and
 99 M), so the checks are a sixth (reserved) to a quarter (insert) of the instructions and the rest is the shape of
 the generated code (register spills in `set`, which is not inlined into its caller even
-when forced, with no measurable change). Insertion into a reserved table is
-instruction-bound, not memory-bound: both run at 2.8 instructions per cycle, and the
-cycle ratio (258 M / 132 M over 5 runs) is the instruction ratio. Growth and lookups at
+when forced, with no measurable change). Insertion into a reserved table retires 1.7× the
+instructions of hashbrown + FxHash (170–173 M against 99–103 M, reproduced exactly by the
+review), but it is not simply instruction-bound: an earlier statement here that both run at
+2.8 instructions per cycle, so that the cycle ratio is the instruction ratio, was wrong (its
+own cycle ratio, 258 M / 132 M = 1.95, is not 1.72), and an independent 5-run check gave
+IPC 2.5–3.7 for Clever and 1.9–2.8 for Rust, cycle ratios from 1.0 to 1.9. Fewer
+instructions should still help, but by an amount that only measurement will tell. Growth and lookups at
 10^6 are closer to memory-bound (insert: 425 M cycles against 399 M); the 32-byte header and the 32-byte minimum capacity of each `Bytes` key
 (64-byte blocks against Rust's 16-byte `Vec` allocations, so 4× the key memory at 10^6);
 FoldHasher's finalizer (a multiply and two xor-shifts more than foldhash; its outputs are
@@ -7343,6 +7412,9 @@ tables proven (tested, above).
   `tests/cases/hashmap_slots_public` replaced by `hashmap_slots_hidden` (the same scenarios
   through the public surface, expected values from `tests/models/expects/hashing.py`) and
   `err_hashmap_private`, since no other file can read the slots now.
+- 2026-11-17, after review (stream `std-alloc-hashmap`): `tri_distinct_pow2_18` (proven,
+  covers the 10^6-key tables); the instruction-bound remark corrected; the quiet rerun
+  above; `Buf` growth policy (§2.4) fixes the in-process regression of plain `realloc`.
 
 ### 17.12 System I/O: `lib/std/io.clv`, `path.clv`, `log.clv`
 

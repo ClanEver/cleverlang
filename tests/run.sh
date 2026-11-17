@@ -83,12 +83,15 @@ eval "set -- $DT_ARGS"
 python3 tools/difftest.py --slowest 15 "$@"
 
 @@ heap poison: no program reads heap bytes it never wrote (SPEC-v3 §2.4, "Uninitialized capacity")
-inputs: runtime/ Clever/Flow/Heap.lean Clever/Flow/Lower.lean Clever/Flow/Interp.lean Clever/Backend/C.lean Clever/Backend/Js.lean tools/difftest.py lib/std/ tests/cases/heap_* tests/cases/std_* tests/cases/unsafe_* tests/cases/hashmap_* tests/cases/mem_limit_* tests/cases/loop_buf_len.*
-weight: 300
+inputs: runtime/ Clever/Flow/Heap.lean Clever/Flow/Lower.lean Clever/Flow/Interp.lean Clever/Backend/C.lean Clever/Backend/Js.lean tools/difftest.py lib/std/ tests/heap/poison/ tests/cases/heap_* tests/cases/std_* tests/cases/unsafe_* tests/cases/hashmap_* tests/cases/mem_limit_* tests/cases/loop_buf_len.* tests/cases/bytes_* tests/cases/*string* tests/cases/*json* tests/cases/vec_* tests/cases/view_* tests/cases/sl_*
+weight: 400
 # every unwritten byte of a block from `hrealloc` (spare capacity, growth) is 0xA5 on c, wasm
-# and js, and zero in the interpreter: a program that reads one prints something else
+# and js, and zero in the interpreter: a program that reads one prints something else.
+# First the oracle itself: unsafe reads of unwritten bytes along each allocator path must
+# show 0xA5 on every target.
+tests/heap/poison/run.sh
 python3 tools/difftest.py --poison --targets interp,c,wasm,js \
-  heap_ std_ unsafe_ hashmap_ mem_limit_ loop_buf_len
+  heap_ std_ unsafe_ hashmap_ mem_limit_ loop_buf_len bytes_ string json vec_ view_ sl_
 
 @@ consistency of generated test data
 inputs: tools/check_poseidon2_consts.py tools/gen_case_expects.py tools/gen_lean_keywords.lean tests/models/ examples/ tests/crypto/ lib/crypto/ tests/vectors/ tests/cases/

@@ -257,7 +257,127 @@ The checks, one run at 10^6 on edited copies of the generated C (experiments onl
 | remove | 404 M | 341 M | 381 M | 327 M | 312 M |
 
 Reserved insertion over 5 runs: Clever 728 M instructions, 258 M cycles; hashbrown + FxHash
-369 M, 132 M (both 2.8 per cycle, 2,484 and 2,492 page reclaims): instruction-bound.
+369 M, 132 M (2,484 and 2,492 page reclaims). **Correction (review):** this does not
+show that the code is instruction-bound. 728/369 = 1.97 and 258/132 = 1.95, but those are 5-run
+totals of a whole process; per insertion phase the ratio is 170 M / 99 M = 1.72. An independent
+5-run check gave Clever IPC 2.5–3.7 and Rust 1.9–2.8, with cycle ratios of 1.0–1.9.
 Insert with growth: 1,345 M / 425 M cycles against 728 M / 399 M: mostly memory.
 Forcing `HashMap.set` and `findOrFree` inline into the caller (`always_inline` on the C)
 changed reserved from 171 M to 168 M instructions: the call is not the cost.
+
+## Buf growth policy after review, 2026-11-17 08:16–08:54
+
+The review found that plain `realloc` growth made repeated large growth in one process 1.33–1.41×
+slower than main's copying version. Variants of the generated C of `bench/vec` (`hrealloc`'s
+large-block path edited by hand; bench lock held, load 6–13; best of 7 repetitions ×
+4 rounds in one process, or best of 9–11 fresh processes; times in ms):
+
+- `vec_c<T>`: always malloc + copy + free for growth to T bytes or more.
+- `vec_hy<T>`: copy only once a malloc'd block of at least the new size has been freed
+  (the final policy at T); `vec_k256`/`vec_m1`: the same with T = 256 KiB and 1 MiB on the
+  final build.
+
+```
+-- always copy vs realloc (08:16, load 6-11)
+in one process (best of 7 reps, 4 rounds)
+u64Push     1000000 | vec_before 0.656 vec_after 0.900 vec_c0 0.773 vec_c65536 0.767 vec_c1048576 0.704 rust 1.151
+u64Push    10000000 | vec_before 9.597 vec_after 10.709 vec_c0 8.062 vec_c65536 8.132 vec_c1048576 7.836 rust 12.085
+recPush     1000000 | vec_before 2.399 vec_after 3.126 vec_c0 2.206 vec_c65536 2.234 vec_c1048576 2.190 rust 2.453
+recPush    10000000 | vec_before 25.116 vec_after 25.765 vec_c0 21.559 vec_c65536 21.460 vec_c1048576 21.485 rust 16.852
+fresh process (best of 9)
+u64Push     1000000 | vec_before 1.398 vec_after 0.907 vec_c0 1.357 vec_c65536 1.339 vec_c1048576 1.321 rust 0.889
+u64Push    10000000 | vec_before 16.926 vec_after 7.464 vec_c0 16.848 vec_c65536 16.990 vec_c1048576 17.045 rust 7.532
+recPush    10000000 | vec_before 55.277 vec_after 25.696 vec_c0 55.302 vec_c65536 55.201 vec_c1048576 55.323 rust 17.007
+-- history-based copy (08:17, load 7)
+in one process
+u64Push     1000000 | vec_before 0.557 vec_after 0.751 vec_c65536 0.500 vec_hy65536 0.501 vec_hy1048576 0.475 rust 0.835
+u64Push    10000000 | vec_before 6.514 vec_after 7.484 vec_c65536 5.591 vec_hy65536 5.512 vec_hy1048576 5.500 rust 7.753
+recPush    10000000 | vec_before 25.359 vec_after 25.943 vec_c65536 22.328 vec_hy65536 22.184 vec_hy1048576 22.212 rust 17.927
+fresh process
+u64Push     1000000 | vec_before 1.438 vec_after 0.978 vec_c65536 1.473 vec_hy65536 1.006 vec_hy1048576 0.987 rust 0.948
+u64Push    10000000 | vec_before 16.498 vec_after 7.697 vec_c65536 16.692 vec_hy65536 7.754 vec_hy1048576 7.710 rust 7.925
+recPush    10000000 | vec_before 57.286 vec_after 26.338 vec_c65536 57.875 vec_hy65536 26.345 vec_hy1048576 26.334 rust 17.719
+-- thresholds on the final build (08:50, load 12-13); vec_new = 64 KiB
+in one process
+u64Push      100000 | vec_before 0.106 vec_after 0.051 vec_new 0.100 vec_k256 0.096 vec_m1 0.064 rust 0.097
+u64Push     1000000 | vec_before 0.841 vec_after 1.120 vec_new 0.731 vec_k256 0.782 vec_m1 0.715 rust 1.160
+u64Push    10000000 | vec_before 6.481 vec_after 6.874 vec_new 5.295 vec_k256 5.479 vec_m1 5.578 rust 8.246
+fresh process (best of 11)
+u64Push      100000 | vec_before 0.274 vec_after 0.191 vec_new 0.184 vec_k256 0.202 vec_m1 0.210 rust 0.131
+u64Push    10000000 | vec_before 16.978 vec_after 7.252 vec_new 7.363 vec_k256 7.350 vec_m1 7.268 rust 7.323
+```
+
+Always copying wins in one process and loses the fresh-process gain. Copying only after a
+large block was freed keeps both. A 1 MiB threshold beats 64 KiB at 10^5 in one process
+(0.064 against 0.100 ms; plain realloc 0.051) and ties elsewhere, so it is the final value
+(`CLV_BIG_COPY` in `runtime/clever_heap.h`).
+
+## Final run, 2026-11-17 08:51 (final runtime; bench lock held, load 7–14)
+
+HashMap: as in the rerun above, `after` = this branch with the final runtime. Buf: five
+builds alternating: `vec_before` (main), `vec_after` (plain realloc), `vec_new` (final
+policy), Rust `Vec` with `cargo --release` defaults (`vec_rs_default`) and with fat LTO,
+one codegen unit and `panic = "abort"` (`vec_rs_lto`, now `bench/vec/rust`'s profile).
+1 thread throughout.
+
+```
+== start Tue Nov 17 08:51:21 IST 2026
+ 8:51  up 13:25, 1 user, load averages: 7.34 24.30 55.09
+== HashMap A/B (best of 7 per process, 4 rounds); after = hm_new
+op              n |    before     after   best-rs   cfg | aft/bef bef/rs aft/rs |   sip-bef   sip-aft    rs-sip aft/rs
+insert      10000 |    0.167m    0.104m    0.090m  hbfx |    0.62   1.86   1.16 |    0.217m    0.179m    0.282m   0.63
+insert     100000 |    1.596m    1.109m    0.949m    fx |    0.69   1.68   1.17 |    2.049m    1.782m    2.811m   0.63
+insert    1000000 |   22.477m   14.904m   14.268m  hbfx |    0.66   1.58   1.04 |   27.814m   23.478m   37.909m   0.62
+lookup      10000 |    0.197m    0.133m    0.104m  hbfx |    0.68   1.89   1.28 |    0.281m    0.243m    0.357m   0.68
+lookup     100000 |    2.132m    1.696m    1.416m  hbfx |    0.80   1.51   1.20 |    3.047m    2.733m    3.771m   0.72
+lookup    1000000 |   28.441m   20.215m   17.423m    fx |    0.71   1.63   1.16 |   39.137m   33.423m   51.571m   0.65
+remove      10000 |    0.220m    0.152m    0.121m  hbfx |    0.69   1.82   1.26 |    0.305m    0.266m    0.365m   0.73
+remove     100000 |    2.679m    2.197m    1.326m  hbfx |    0.82   2.02   1.66 |    3.538m    3.226m    3.731m   0.86
+remove    1000000 |   33.753m   25.178m   20.252m    fx |    0.75   1.67   1.24 |   46.046m   40.751m   59.281m   0.69
+iterate     10000 |    0.220m    0.154m    0.206m  fold |    0.70   1.07   0.75 |    0.267m    0.234m    0.367m   0.64
+iterate    100000 |    2.170m    1.674m    2.193m    fx |    0.77   0.99   0.76 |    2.626m    2.373m    3.998m   0.59
+iterate   1000000 |   40.622m   32.702m   34.342m    fx |    0.81   1.18   0.95 |   46.481m   42.314m   59.280m   0.71
+bytes       10000 |    0.360m    0.299m    0.281m  hbfx |    0.83   1.28   1.06 |    0.490m    0.443m    0.520m   0.85
+bytes      100000 |    4.190m    3.624m    3.116m  fold |    0.86   1.34   1.16 |    5.527m    5.062m    5.656m   0.89
+bytes     1000000 |  124.690m  105.864m   70.270m    fx |    0.85   1.77   1.51 |  152.328m  149.300m  124.853m   1.20
+reserved    10000 |    0.062m    0.047m    0.024m    fx |    0.76   2.58   1.96 |    0.093m    0.082m    0.105m   0.78
+reserved   100000 |    0.659m    0.550m    0.306m    fx |    0.83   2.15   1.80 |    0.992m    0.904m    1.386m   0.65
+reserved  1000000 |    7.732m    6.199m    3.771m  hbfx |    0.80   2.05   1.64 |   11.099m    9.678m   12.768m   0.76
+cfg: the fastest Rust fast-hasher configuration of the row (fold/ahash/fx: std HashMap; hb/hbfx: hashbrown 0.16 with foldhash/FxHash); 1 thread
+ 8:52  up 13:26, 1 user, load averages: 11.79 21.23 50.79
+== Buf growth, one process (best of 7 reps, 4 rounds): before after(realloc) new(hybrid) rs_default rs_lto
+u64Push      100000 | vec_before 0.072 vec_after 0.035 vec_new 0.042 vec_rs_defau 0.077 vec_rs_lto 0.107
+u64Push     1000000 | vec_before 0.561 vec_after 0.758 vec_new 0.479 vec_rs_defau 0.903 vec_rs_lto 0.856
+u64Push    10000000 | vec_before 6.917 vec_after 7.389 vec_new 5.607 vec_rs_defau 8.032 vec_rs_lto 7.152
+recPush      100000 | vec_before 0.217 vec_after 0.163 vec_new 0.172 vec_rs_defau 0.082 vec_rs_lto 0.072
+recPush     1000000 | vec_before 2.092 vec_after 2.601 vec_new 1.952 vec_rs_defau 1.646 vec_rs_lto 1.638
+recPush    10000000 | vec_before 25.298 vec_after 25.801 vec_new 22.012 vec_rs_defau 16.933 vec_rs_lto 15.558
+bytePush     100000 | vec_before 0.043 vec_after 0.040 vec_new 0.040 vec_rs_defau 0.029 vec_rs_lto 0.026
+bytePush    1000000 | vec_before 0.392 vec_after 0.372 vec_new 0.379 vec_rs_defau 0.330 vec_rs_lto 0.287
+bytePush   10000000 | vec_before 4.064 vec_after 4.096 vec_new 4.005 vec_rs_defau 3.901 vec_rs_lto 3.422
+capPush      100000 | vec_before 0.037 vec_after 0.033 vec_new 0.032 vec_rs_defau 0.120 vec_rs_lto 0.118
+capPush     1000000 | vec_before 0.384 vec_after 0.354 vec_new 0.354 vec_rs_defau 0.913 vec_rs_lto 0.304
+capPush    10000000 | vec_before 3.810 vec_after 3.507 vec_new 3.525 vec_rs_defau 7.934 vec_rs_lto 4.847
+strPush      100000 | vec_before 1.761 vec_after 1.629 vec_new 1.643 vec_rs_defau 3.117 vec_rs_lto 2.969
+strPush     1000000 | vec_before 17.545 vec_after 16.639 vec_new 16.372 vec_rs_defau 33.664 vec_rs_lto 30.356
+strPush    10000000 | vec_before 177.306 vec_after 168.924 vec_new 164.595 vec_rs_defau 335.898 vec_rs_lto 321.909
+ 8:53  up 13:27, 1 user, load averages: 14.35 19.90 48.25
+== Buf growth, fresh process (best of 15 processes, REPS=1)
+u64Push      100000 | vec_before 0.325 vec_after 0.219 vec_new 0.222 vec_rs_defau 0.132 vec_rs_lto 0.128
+u64Push     1000000 | vec_before 1.595 vec_after 1.059 vec_new 1.134 vec_rs_defau 1.119 vec_rs_lto 1.059
+u64Push    10000000 | vec_before 19.036 vec_after 8.575 vec_new 8.294 vec_rs_defau 8.095 vec_rs_lto 7.869
+recPush      100000 | vec_before 0.588 vec_after 0.497 vec_new 0.502 vec_rs_defau 0.283 vec_rs_lto 0.273
+recPush     1000000 | vec_before 4.404 vec_after 2.808 vec_new 2.932 vec_rs_defau 1.929 vec_rs_lto 1.768
+recPush    10000000 | vec_before 56.228 vec_after 26.974 vec_new 26.627 vec_rs_defau 18.465 vec_rs_lto 16.774
+bytePush     100000 | vec_before 0.147 vec_after 0.152 vec_new 0.145 vec_rs_defau 0.041 vec_rs_lto 0.038
+bytePush    1000000 | vec_before 0.620 vec_after 0.543 vec_new 0.561 vec_rs_defau 0.411 vec_rs_lto 0.379
+bytePush   10000000 | vec_before 5.349 vec_after 4.372 vec_new 4.455 vec_rs_defau 4.184 vec_rs_lto 3.721
+capPush      100000 | vec_before 0.107 vec_after 0.090 vec_new 0.102 vec_rs_defau 0.127 vec_rs_lto 0.133
+capPush     1000000 | vec_before 0.760 vec_after 0.716 vec_new 0.746 vec_rs_defau 1.030 vec_rs_lto 0.756
+capPush    10000000 | vec_before 7.234 vec_after 7.533 vec_new 7.492 vec_rs_defau 9.488 vec_rs_lto 7.655
+strPush      100000 | vec_before 2.312 vec_after 2.232 vec_new 2.259 vec_rs_defau 3.823 vec_rs_lto 3.594
+strPush     1000000 | vec_before 23.289 vec_after 23.036 vec_new 22.833 vec_rs_defau 38.073 vec_rs_lto 35.057
+strPush    10000000 | vec_before 223.297 vec_after 209.206 vec_new 215.409 vec_rs_defau 363.320 vec_rs_lto 331.208
+ 8:54  up 13:28, 1 user, load averages: 11.87 18.63 46.65
+== end Tue Nov 17 08:54:26 IST 2026
+```

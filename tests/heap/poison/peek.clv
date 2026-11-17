@@ -1,0 +1,36 @@
+// SPEC-v3 §2.4, "Uninitialized capacity": the poison oracle must see a read of a heap byte
+// nothing wrote. Each export reads one such byte through unsafe code (`resizeUninit` adds
+// slots without writing them), along a different allocator path; tests/heap/poison/run.sh
+// checks that a CLEVER_HEAP_POISON build gives 0xA5 bytes on c, wasm and js where the
+// interpreter gives zero. Safe code never does this (the heap-poison section of
+// tests/run.sh checks that it does not).
+
+// spare capacity of a fresh block (hrealloc of nothing: malloc or a slab block)
+export fun fresh(n: U64): U64 {
+  var b = Buf<U64>.withCapacity(n)
+  b.push(1u64)
+  unsafe { b.resizeUninit(n, 0u64) }
+  b[n - 1u64]
+}
+
+// a zero-filled block (`zeros`, halloc) grown within its slab class: the slack past the
+// requested size
+export fun slack(n: U64): U8 {
+  var b = Bytes.zeros(3u64)
+  unsafe { b.resizeUninit(n, 0u8) }
+  b[n - 1u64]
+}
+
+// a buffer grown by pushes to n elements, then the unwritten capacity after them; `twice`
+// builds and drops one first, so the second growth reuses freed large blocks (copy, not
+// realloc, on native)
+export fun grown(n: U64, twice: Bool): U64 {
+  if (twice) {
+    var a = Buf<U64>()
+    for (i in 0u64 until n) { a.push(i) }
+  }
+  var b = Buf<U64>()
+  for (i in 0u64 until n) { b.push(i) }
+  unsafe { b.resizeUninit(n + 1u64, 0u64) }
+  b[n]
+}
