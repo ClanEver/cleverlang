@@ -533,6 +533,22 @@ private inline fun digitsRun(b: &Bytes, i0: U64, n: U64, v0: U64): (U64, U64)
       // (i + 8, not i + k: the next word's address does not wait for this one's digits)
       v = v *% 100000000u64 +% eightValue(wd ^ 0x3030303030303030u64)
       i = i + 8u64
+      // after eight digits, the next 16 bytes at once: how many of the first 8 are digits
+      // decides nothing but a count (a fraction of 15 or of 16 digits takes the same path)
+      if (b.len - i >= 16u64) {
+        val wa = b.loadLe64(i)
+        val wb = b.loadLe64(i + 8u64)
+        val rem = n - i
+        val ra = digitRun(wa)
+        val ka = if (ra < rem) { ra } else { rem }
+        val remb = if (rem >= 8u64) { rem - 8u64 } else { 0u64 }
+        val rb = digitRun(wb)
+        val kb = if (ka < 8u64) { 0u64 } else if (rb < remb) { rb } else { remb }
+        v = (v *% FT_POW10[ka] +% eightValue(digitWord(wa, 32u64 - 4u64 * ka))) *% FT_POW10[kb] +%
+          eightValue(digitWord(wb, 32u64 - 4u64 * kb))
+        i = i + ka + kb
+        more = ka + kb == 16u64
+      }
     } else {
       v = v *% FT_POW10[k] +% eightValue(digitWord(wd, 32u64 - 4u64 * k))
       i = i + k
@@ -581,9 +597,9 @@ private inline fun parseFloatCore(b: &Bytes, from: U64, to: U64, p: U64, w: U64)
 {
   val n = to
   if (from == n) { return (1u64, 0u64) }
-  var i = from
   val neg = b[from] == 45u8
-  if (b[from] == 43u8 || neg) { i = from + 1u64 }
+  var i = from
+  if (neg) { i = from + 1u64 } else if (b[from] == 43u8) { i = from + 1u64 }
   val sign = if (neg) { 1u64 << (w - 1u64) } else { 0u64 }
   val inf = ((1u64 << (w - p)) - 1u64) << (p - 1u64)
   // the words, when no digit comes first
@@ -603,11 +619,12 @@ private inline fun parseFloatCore(b: &Bytes, from: U64, to: U64, p: U64, w: U64)
   var v = vi
   i = intEnd
   var fracDigits = 0u64
-  if (i < n) {
-    if (b[i] == 46u8) {
-      val (vf, fracEnd) = digitsRun(b, i + 1u64, n, v)
+  if (intEnd < n) {
+    if (b[intEnd] == 46u8) {
+      val fs = intEnd + 1u64
+      val (vf, fracEnd) = digitsRun(b, fs, n, v)
       v = vf
-      fracDigits = fracEnd - (i + 1u64)
+      fracDigits = fracEnd - fs
       i = fracEnd
     }
   }
@@ -669,7 +686,7 @@ private inline fun parseFloatCore(b: &Bytes, from: U64, to: U64, p: U64, w: U64)
       return (st, r.ok() ?: 0u64)
     }
   }
-  // at most 19 significant digits: v is exact, and Eisel-Lemire also gives the 0 and the infinity
+  // at most 19 significant digits: v is exact
   if (v == 0u64) { return (0u64, sign) }
   // Clinger's fast path (F64): v and 10^|exp| are exact F64s, so one IEEE multiply or
   // divide rounds their product or quotient correctly (law `f64_parse_ref`)
@@ -680,7 +697,10 @@ private inline fun parseFloatCore(b: &Bytes, from: U64, to: U64, p: U64, w: U64)
     }
     return (0u64, sign | r.toBits())
   }
-  (0u64, sign | ftEiselLemire(v, exp, p))
+  // Eisel-Lemire: below 10^-342 the result is 0 for every v, above 10^400 infinite
+  if (exp < -342i64) { return (0u64, sign) }
+  if (exp > 400i64) { return (0u64, sign | inf) }
+  (0u64, sign | ftEiselLemire(v, (exp + 342i64).truncU64(), p))
 }
 
 // The float nearest the decimal number in `s` (ties to even): an optional sign, digits with
@@ -708,16 +728,23 @@ fun parseF32In(b: &Bytes, from: U64, to: U64): Result<F32, ParseError>
 }
 
 // parseF64 by big integers alone (parseDecimal, ftFromDecimal): the reference of the laws
-internal fun parseF64Ref(s: &String): Result<F64, ParseError> {
-  val (kind, neg, d, x) = parseDecimal(s.utf8, 0u64, s.utf8.len)?
+internal fun parseF64Ref(s: &String): Result<F64, ParseError> =
+  parseF64RefIn(s.utf8, 0u64, s.utf8.len)
+
+internal fun parseF32Ref(s: &String): Result<F32, ParseError> =
+  parseF32RefIn(s.utf8, 0u64, s.utf8.len)
+
+// the same of the bytes b[from, to) (the reference of parseF64In / parseF32In)
+internal fun parseF64RefIn(b: &Bytes, from: U64, to: U64): Result<F64, ParseError> {
+  val (kind, neg, d, x) = parseDecimal(b, from, to)?
   val sign = if (neg) { 0x8000000000000000u64 } else { 0u64 }
   if (kind == 3u64) { return Ok(F64.fromBits(0x7ff8000000000000u64)) }
   if (kind == 2u64) { return Ok(F64.fromBits(sign | 0x7ff0000000000000u64)) }
   Ok(F64.fromBits(sign | ftFromDecimal(d, x, 53u64, -1074i64)))
 }
 
-internal fun parseF32Ref(s: &String): Result<F32, ParseError> {
-  val (kind, neg, d, x) = parseDecimal(s.utf8, 0u64, s.utf8.len)?
+internal fun parseF32RefIn(b: &Bytes, from: U64, to: U64): Result<F32, ParseError> {
+  val (kind, neg, d, x) = parseDecimal(b, from, to)?
   val sign = if (neg) { 0x80000000u32 } else { 0u32 }
   if (kind == 3u64) { return Ok(F32.fromBits(0x7fc00000u32)) }
   if (kind == 2u64) { return Ok(F32.fromBits(sign | 0x7f800000u32)) }
@@ -1162,6 +1189,7 @@ law f64_shortest_ref(bits: U64): f64FormatsAsRef(bits)
 law f32_shortest_ref(bits: U32): f32FormatsAsRef(bits)
 law f64_parse_ref(m: U64, e: I16): parsesAsRef(m, e)
 law f64_parse_text_ref(s: String): parseTextAsRef(s)
+law f64_parse_in_ref(b: Bytes, from: U8, to: U8): floatParsesInAsRef(b, from.toU64(), to.toU64())
 law int_parse_ref(s: String, b: U8): intParsesAsRef(s, b.toU32() % 38u32)
 law int_parse_in_ref(b: Bytes, from: U8, to: U8): intParsesInAsRef(b, from.toU64(), to.toU64())
 law dec_ref(x: U64): decAsRef(x)
@@ -1260,11 +1288,18 @@ fun f32FormatsAsRef(bits: U32): Bool {
 
 // parseF64 and parseF32 give what the big-integer reference gives on the text `s`: the same
 // bits, or the same error at the same offset
-fun parseTextAsRef(s: &String): Bool {
-  val a = parseF64(s)
-  val b = parseF64Ref(s)
-  val c = parseF32(s)
-  val d = parseF32Ref(s)
+fun parseTextAsRef(s: &String): Bool = floatParsesInAsRef(s.utf8, 0u64, s.utf8.len)
+
+// parseF64In and parseF32In of b[from, to) (clamped to a range of `b`) give what the
+// big-integer reference gives: the same bits, or the same error at the same offset; the
+// bytes around the range change nothing
+fun floatParsesInAsRef(bs: &Bytes, from0: U64, to0: U64): Bool {
+  val to = if (to0 > bs.len) { bs.len } else { to0 }
+  val from = if (from0 > to) { to } else { from0 }
+  val a = parseF64In(bs, from, to)
+  val b = parseF64RefIn(bs, from, to)
+  val c = parseF32In(bs, from, to)
+  val d = parseF32RefIn(bs, from, to)
   val ok64 = when (a) {
     is Ok -> when (b) {
       is Ok -> a.value.toBits() == b.value.toBits()

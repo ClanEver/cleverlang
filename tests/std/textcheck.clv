@@ -207,6 +207,72 @@ export fun parseTexts(seed: U64, n: U64): U64 {
   bad
 }
 
+// one of the bytes a number is made of, or any byte
+fun numByte(r: U64): U8 {
+  val k = r % 16u64
+  if (k < 8u64) { 48u8 + ((r >> 8) % 10u64).truncU8() } else if (k < 10u64) { 46u8 } else if (k == 10u64) { 101u8 }
+  else if (k == 11u64) { 69u8 } else if (k == 12u64) { 45u8 } else if (k == 13u64) { 43u8 } else { (r >> 8).truncU8() }
+}
+
+// parseF64In / parseF32In against the big-integer reference on n numbers inside a buffer, of
+// the shape the parser reads without a scan and around it: a sign one time in four, 0 to 9
+// digits, a point seven times in eight, 0 to 21 digits, an exponent half of the time (e or
+// E, a sign or none, 0 to 7 digits, mostly 1 to 3), one byte in eight texts replaced by a
+// byte numbers are made of, between 0 to 11 such bytes on either side (the word reads of
+// the parser see them and must not use them)
+export fun parseFloatsIn(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    var b = Bytes()
+    for (j in 0u64 until r % 12u64) {
+      r = mix(r)
+      b.push(numByte(r))
+    }
+    val from = b.len
+    r = mix(r)
+    if (r % 4u64 == 0u64) { b.push(if (r % 8u64 == 0u64) { 45u8 } else { 43u8 }) }
+    r = mix(r)
+    val il = if (r % 8u64 == 0u64) { (r >> 8) % 10u64 } else { (r >> 8) % 4u64 }
+    for (j in 0u64 until il) {
+      r = mix(r)
+      b.push(48u8 + (r % 10u64).truncU8())
+    }
+    r = mix(r)
+    if (r % 8u64 != 0u64) { b.push(46u8) }
+    r = mix(r)
+    val fl = (r >> 8) % 22u64
+    for (j in 0u64 until fl) {
+      r = mix(r)
+      b.push(48u8 + (r % 10u64).truncU8())
+    }
+    r = mix(r)
+    if (r % 2u64 == 0u64) {
+      b.push(if (r % 4u64 == 0u64) { 69u8 } else { 101u8 })
+      r = mix(r)
+      if (r % 2u64 == 0u64) { b.push(if (r % 8u64 < 6u64) { 45u8 } else { 43u8 }) }
+      r = mix(r)
+      val el = if (r % 8u64 == 0u64) { (r >> 8) % 8u64 } else { (r >> 8) % 3u64 + 1u64 }
+      // the first digit small: three-digit exponents on both sides of the largest and the
+      // least ones
+      for (j in 0u64 until el) {
+        r = mix(r)
+        b.push(48u8 + (if (j == 0u64) { r % 4u64 } else { r % 10u64 }).truncU8())
+      }
+    }
+    val to = b.len
+    r = mix(r)
+    if (r % 8u64 == 0u64 && to > from) { b[from + (r >> 8) % (to - from)] = numByte(r >> 40) }
+    r = mix(r)
+    for (j in 0u64 until r % 12u64) {
+      r = mix(r)
+      b.push(numByte(r))
+    }
+    if (!floatParsesInAsRef(b, from, to)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
 // parseF64 / parseF32 of `D.000` (k zeros: the big-integer quotient path, x = -k) against
 // `D` (x = 0: exact multiplication, no division) for n integers D of 1 to 45 digits: an
 // oracle independent of parseF64Ref for long decimals (the quotient once overflowed 64

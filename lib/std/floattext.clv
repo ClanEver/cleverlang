@@ -797,16 +797,19 @@ internal fun ftFromDecimal(d: &Buf<U64>, x: I64, p: U64, minE: I64): U64 {
 // which Mushtak and Lemire ("Fast Number Parsing Without Fallback", 2023) show is exact
 // enough for every w below 2^64, so no fallback is needed. Tested, not proven, against
 // `ftFromDecimal` (big integers) by the law `f64_parse_ref` and tests/std/floattext.
-internal inline fun ftEiselLemire(w: U64, q: I64, p: U64): U64 {
+// The exponent is given as qb = q + 342 (below q = -342 the result is 0 for every w, which
+// the caller says itself), so the arithmetic is unsigned and its ranges are the table's.
+internal inline fun ftEiselLemire(w: U64, qb: U64, p: U64): U64 requires w != 0u64 {
   val dbl = p == 53u64
   val infExp = if (dbl) { 0x7ffu64 } else { 0xffu64 }
   val inf = infExp << (p - 1u64)
-  // below these w 10^q rounds to 0, above them to infinity, for every w < 10^19
-  if (q < (if (dbl) { -342i64 } else { -64i64 })) { return 0u64 }
-  if (q > (if (dbl) { 308i64 } else { 38i64 })) { return inf }
-  val lz = clz(w).toU64()
+  // below these w 10^q rounds to 0, above them to infinity, for every w < 10^19 (F32: q
+  // from -64 to 38; F64: to 308)
+  if (qb < (if (dbl) { 0u64 } else { 278u64 })) { return 0u64 }
+  if (qb > (if (dbl) { 650u64 } else { 380u64 })) { return inf }
+  val lz = clz(w) & 63u64
   val x = w << lz
-  val idx = (2i64 * (q + 342i64)).truncU64()
+  val idx = 2u64 * qb
   val t = FT_P5[idx]
   var hi = mulHi(x, t)
   var lo = x *% t
@@ -820,25 +823,25 @@ internal inline fun ftEiselLemire(w: U64, q: I64, p: U64): U64 {
   val upper = hi >> 63
   val shift = upper + 62u64 - p
   var m = hi >> shift
-  // the biased exponent: floor(217706 q / 2^16) + 63 + upper - lz + 1023 (or 127), where
-  // floor(217706 q / 2^16) = floor((217706 q + 1137 2^16) / 2^16) - 1137 for q >= -342
-  val minus = if (dbl) { 1023i64 } else { 127i64 }
-  val pw = ((217706i64 * q + 74514432i64) >> 16) - 1137i64 + 63i64 +
-    upper.truncI64() - lz.truncI64() + minus
-  if (pw <= 0i64) {
+  // the biased exponent pw = floor(217706 q / 2^16) + 63 + upper - lz + 1023 (or 127), and
+  // floor(217706 q / 2^16) = ((217706 qb + 58980) >> 16) - 1137; `pp` is pw + tp with
+  // tp = 1138 - 1023 (or 127), so it is positive
+  val tp = if (dbl) { 115u64 } else { 1011u64 }
+  val pp = ((217706u64 * qb + 58980u64) >> 16) + upper + 64u64 - lz
+  if (pp <= tp) {
     // a subnormal or 0; rounding up to the least normal gives its bits too
-    val s = (1i64 - pw).truncU64()
+    val s = tp + 1u64 - pp
     if (s >= 64u64) { return 0u64 }
     m = m >> s
     return (m + (m & 1u64)) >> 1
   }
-  // a tie to even: the product is exact only for these exponents, and then the bits below
-  // the significand decide
-  val rteLo = if (dbl) { -4i64 } else { -17i64 }
-  val rteHi = if (dbl) { 23i64 } else { 10i64 }
-  if (lo <= 1u64 && q >= rteLo && q <= rteHi && m & 3u64 == 1u64 && m << shift == hi) { m = m & ~1u64 }
+  // a tie to even: the product is exact only for these exponents (q from -4 to 23; F32:
+  // -17 to 10), and then the bits below the significand decide
+  val rteLo = if (dbl) { 338u64 } else { 325u64 }
+  val rteHi = if (dbl) { 365u64 } else { 352u64 }
+  if (lo <= 1u64 && qb >= rteLo && qb <= rteHi && m & 3u64 == 1u64 && m << shift == hi) { m = m & ~1u64 }
   m = (m + (m & 1u64)) >> 1
-  var be = pw.truncU64()
+  var be = pp - tp
   val hidden = 1u64 << (p - 1u64)
   if (m >= hidden << 1) {
     m = hidden
