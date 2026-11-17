@@ -145,7 +145,7 @@ it and no other. The key of one (program, target) is a hash of:
   - js: the module of `clever js F`;
   - lean: the model of `clever lean F` (it imports only Lean's own library);
 * **what turns the artifact into a result and is not in it** (`STATIC_INPUTS`):
-  - every target: `tools/difftest.py`, `tools/clvsig.py`, the options (`--no-opt`,
+  - every target: `CACHE_VERSION` (below), the options (`--no-opt`,
     `--debug-info`, `--poison`, `--interp-max-perms`, `--no-batch`, `--timeout`) and the
     variables `CC`, `CLEVER_CC`, `CLEVER_TV`, `CFLAGS`, `CLEVER_THREADS`,
     `CLEVER_WASM_CFLAGS`, `CLEVER_HEAP_POISON`, `NODE_OPTIONS`;
@@ -157,17 +157,27 @@ it and no other. The key of one (program, target) is a hash of:
     the LSP, the formatter, the Lean tests, `*Proofs.lean`), `Main.lean`, the Lean
     toolchain and lake files, and the text of every type declaration (`enum`, `data`,
     `class`, ...) of `lib/` and `Clever/Prelude/`, whose names `clever run` prints;
-  - c: `runtime/`, `tools/c_harness.py`, `clang --version`;
-  - wasm: `runtime/`, `tools/wasm_run.mjs`, `Clever/Driver.lean` and `Main.lean` (the clang
+  - c: the generated C driver of the program (`c_harness.generate`), `runtime/`,
+    `clang --version`;
+  - wasm: the program's signature table (what `tools/wasm_run.mjs` reads), `runtime/`,
+    `tools/wasm_run.mjs`, `Clever/Driver.lean` and `Main.lean` (the clang
     flags of the route), the versions of each clang `clever wasm` may pick, Node and
     `wasm-validate`;
-  - js: `runtime/`, `tools/wasm_run.mjs`, the Node version;
+  - js: the signature table, `runtime/`, `tools/wasm_run.mjs`, the Node version;
   - lean: the Lean toolchain, `lake-manifest.json`, the `lake` version, the model backend
     (`Backend/LeanModel*`, `LeanKeywords.lean`) and `Clever/Driver.lean` (the `#eval` lines
     of the calls);
 * **the program's own inputs**: its path, source, `.expect`, `.native.expect`, its package's
   sources, and for Poseidon2 the reference vectors (the harness reads the signatures and
   calls from these).
+
+**The harness tools are not hashed** (`tools/difftest.py`, `tools/clvsig.py`,
+`tools/c_harness.py`; `tools/tiers.py` only selects what runs and is never an input), so a
+harness edit leaves the cache warm. **Bump `CACHE_VERSION`** in `tools/difftest.py` with any
+harness change that alters how a result is produced or judged: the comparison (`~ulp`, the
+trap text), the calls a target runs, the native encoding of arguments and results
+(`clvsig.py`), the clang, node or lake flags and builds, or what a record holds. Without a
+bump, such a change reuses results it should not.
 
 A `.err` case is keyed by the `clever` binary, its source, its `.err`, and all of `lib/`
 when it imports a package (each costs about 0.3 s, so the coarse key costs little).

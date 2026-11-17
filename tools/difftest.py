@@ -292,7 +292,19 @@ class Cell:
 # when it imports) and the `.err`. `--no-cache` (or CLEVER_DIFFTEST_CACHE=0) runs everything.
 # The records live in `cache_dir()`, shared by every worktree.
 
-CACHE_VERSION = "3"
+# ############################################################################################
+# CACHE_VERSION: BUMP IT when a change to the harness alters how a result is produced or
+# judged: the comparison (`judge_interp`, `native_expect`, `Ulp`, the JS trap text), the
+# calls a target runs (`trim_targets`, LEAN_LIB_CALLS, `poseidon_calls`, the .native.expect
+# rules), the arguments' native encoding (tools/clvsig.py `native_args` / `native_got`),
+# the clang / node / lake flags and builds (variants, sanitizers, -Wall), or what a record
+# holds. The harness tools (this file, clvsig.py, c_harness.py) are NOT hashed into the keys,
+# so an edit that changes results without a bump reuses results it should not. tiers.py
+# only selects what runs and never needs a bump. The generated C harness and the signature
+# table the Node driver reads are hashed per program (`harness_artifacts`), as is
+# tools/wasm_run.mjs, which runs the wasm and JS calls itself.
+# ############################################################################################
+CACHE_VERSION = "4"
 # One cache for every worktree of the repository (the keys hold no worktree path, so a
 # result recorded in one worktree is sound in another): `clever-difftest-cache` in git's
 # common directory. CLEVER_DIFFTEST_CACHE=0 turns it off; any other value but 1 is the
@@ -450,11 +462,11 @@ def _files(rels):
 # What each target's result depends on besides its artifact (a target's own entry, then the
 # entries every target shares). The toolchain versions and environment are added by
 # `static_keys`.
-COMMON_INPUTS = ("tools/difftest.py", "tools/clvsig.py")
+COMMON_INPUTS = ()  # the harness tools are covered by CACHE_VERSION, not by their bytes
 STATIC_INPUTS = {
     "check": (),
     "interp": ("lean-toolchain", "lakefile.toml", "lake-manifest.json", "Main.lean"),
-    "c": ("runtime/", "tools/c_harness.py"),
+    "c": ("runtime/",),
     # the clang flags of the wasm route are in the driver
     "wasm": ("runtime/", "tools/wasm_run.mjs", "Clever/Driver.lean", "Main.lean"),
     "js": ("runtime/", "tools/wasm_run.mjs"),
@@ -550,6 +562,23 @@ def err_key(statics, src):
 # Source positions in the Flow text: only diagnostics read them (the interpreter never does),
 # and a line added above a function moves every position after it.
 FLOW_POS = re.compile(rb"pos := \{ line := \d+, col := \d+ \}")
+
+
+def harness_artifacts(src, target):
+    """What the harness generates for `target` from the program's signatures: the C driver
+    (`c_harness.generate`) for c, the signature table `wasm_run.mjs` reads for wasm and js;
+    [None] when the signatures do not parse (then the target runs)."""
+    if target not in ("c", "wasm", "js"):
+        return []
+    try:
+        sigs = clvsig.signatures(clvsig.load_source(src))
+    except (ValueError, OSError, subprocess.CalledProcessError):
+        return [None]
+    if target == "c":
+        exports = [x for x in sigs.values() if x.kind == "export" and x.native]
+        externs = [x for x in sigs.values() if x.kind == "extern"]
+        return [c_harness.generate(exports, externs).encode()]
+    return [json.dumps({n: x.json() for n, x in sigs.items()}, sort_keys=True).encode()]
 
 
 def target_key(statics, prog, target, artifacts):
@@ -1264,7 +1293,8 @@ def main(argv):
             return rows_, rec["notes"]
         targets = program_targets(src)
         prog = program_digest(src)
-        tk = keys[src] = {t: target_key(statics, prog, t, r.artifacts(name, rel, t)) for t in targets}
+        tk = keys[src] = {t: target_key(statics, prog, t, r.artifacts(name, rel, t) +
+                                        harness_artifacts(rel, t)) for t in targets}
         got = {t: load(k, rel) for t, k in tk.items() if k}
         got = {t: rec for t, rec in got.items() if rec is not None}
         misses = [t for t in targets if t not in got]
