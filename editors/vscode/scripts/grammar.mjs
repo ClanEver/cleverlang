@@ -53,8 +53,8 @@ export const contextual = {
 };
 
 // ---- attributes (Lexer.lean `lexAttr`, Parser.lean `parseDecl`, statement attributes) ------
-export const attributes = ["hw", "limits", "budget", "derive", "noabort", "world", "consensus",
-  "symbol", "unroll", "rolled"];
+export const attributes = ["hw", "native", "limits", "budget", "derive", "noabort", "world",
+  "consensus", "symbol", "unroll", "rolled"];
 
 // ---- literal suffixes (Lexer.lean `suffixOf?`, `floatAt?`) --------------------------------
 export const intSuffixes = ["u8", "u16", "u32", "u64", "u128", "i8", "i16", "i32", "i64", "i128"];

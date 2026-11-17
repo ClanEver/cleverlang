@@ -246,7 +246,8 @@ Lexing rules (contract for `Lexer.tokenize`):
   inside such a block are kept). The newlines that end the block are then emitted as usual.
   `proof` is otherwise an ordinary identifier.
 * Attributes: `@name` or `@name("text")` (no space inside; the text has no `"` and no line
-  break) is one `attr` token. The only attribute is `@hw` of the intrinsic prelude (v1 §8).
+  break) is one `attr` token: `@hw` of the intrinsic prelude (v1 §8), `@native(name)` of the
+  prelude and the standard library (SPEC-v1 §8.5), and the attributes the parser lists.
 * `eof` is always the last token.
 -/
 inductive Tok where

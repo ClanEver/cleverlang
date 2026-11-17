@@ -5,6 +5,7 @@ import Clever.Pkg.Lock
 import Clever.Core.Elab
 import Clever.Core.Effects
 import Clever.Core.Caps
+import Clever.Core.Native
 import Clever.Core.Ownership
 import Clever.Core.Moves
 import Clever.Core.Secrecy
@@ -204,7 +205,7 @@ def identsOf (toks : Array Syntax.Token) : List String :=
 /-- The text of `Clever/Prelude/text.clv`: the string formatters and UTF-8 checks (SPEC-v3
 §2.2, §2.7). It is part of the same prelude; a program that has a string template or names
 `String` uses the functions its desugaring calls. (`include_str` is not a tracked input: edit
-this comment with the file, rev 9.) -/
+this comment with the file, rev 12.) -/
 def textPrelude : String := include_str "Prelude/text.clv"
 
 /-- The prelude functions a program uses without naming them: the template formatters
@@ -242,7 +243,11 @@ def withPrelude (prog : Syntax.Program) (src : String)
     (pre.decls.zip ends).map fun ((d : Syntax.Decl), (stop : Option Pos)) =>
       let inside := toks.filter fun (t : Syntax.Token) =>
         !t.pos.lt d.pos && (stop.map fun p => t.pos.lt p).getD true
-      (d, identsOf inside)
+      -- `@native(g)` names `g` (SPEC-v1 §8.5): the alternative comes with its reference
+      let natives := inside.toList.filterMap fun (t : Syntax.Token) => match t.tok with
+        | .attr "native" (some g) => some g
+        | _ => none
+      (d, identsOf inside ++ natives)
   let decls := declIdents hwToks hwPre ++ declIdents textToks textPre
   let own := prog.decls.map (·.name)
   let mut want := ((identsOf userToks) ++ implicitPreludeNames userToks).eraseDups.filter fun n =>
@@ -406,12 +411,16 @@ def withUnsafePrelude (prog : Syntax.Program) (toks : Array Syntax.Token) :
   return ⟨prog.decls ++ pre.decls⟩
 
 /-- A resolved package build (`Pkg.resolve`) as a surface AST with the prelude
-declarations it uses, checked for `@hw` outside the prelude. -/
+declarations it uses, checked for `@hw` outside the prelude and for `@native` outside the
+prelude and package `std` (`Pkg.resolve` checked the packages of a combined source). -/
 def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
   for d in prog.decls do
     if let .func f := d then
       if f.hw.isSome then
         throw (f.pos.errorAt "`@hw` is reserved for the compiler's intrinsic prelude (Clever/Prelude/hw.clv)")
+      if let some (np, _) := f.native then
+        unless Pkg.isCombined src do
+          throw (np.errorAt Pkg.nativeReserved)
     if let .data dd := d then
       if dd.capWorld then
         throw (dd.pos.errorAt "`@world` is reserved for the standard capabilities (Clever/Prelude/io.clv)")
@@ -441,6 +450,7 @@ the same way and legalized by `Legalize.legalizeWasmC` (64-bit values, `U128` sp
 def buildMetal (core : Core.Program) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) :
     Except String (Flow.Module × List (Flow.GpuKernel.Kernel × String)) := do
+  let core := if optimize then Core.Native.apply core else core
   let (m, notes) ← Flow.Lower.lowerProgramWith core optimize false optimize
     (if optimize then proven else [])
   let r ← Flow.GpuKernel.extract m notes.gpuLoops
@@ -509,6 +519,8 @@ def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.I
   Core.Kernel.check core
   let core ← Core.Caps.run core hostCaps
   let core ← Core.Effects.run core
+  -- SPEC-v1 §8.5: each `@native(g) fun f` is a well-formed pair
+  Core.Native.check core
   -- SPEC-v3 §5.4: a reduction's `combine` is total, so a parallel run traps exactly when
   -- the reference does
   for (p, c) in core.reduces do
@@ -602,12 +614,20 @@ after legalization.
 
 `proven`: the `ensures` clauses accepted from a proof manifest (`Proof.accepted`,
 `--use-proofs`). Only the optimized pipeline uses them, and only as `Inst.assume` (§6.4);
-the interpreter target and `--no-opt` are the reference path and get none. -/
+the interpreter target and `--no-opt` are the reference path and get none.
+
+Native alternatives (`@native(g) fun f`, SPEC-v1 §8.5): the optimized C build calls `g`
+where the program calls `f` (`Core.Native.apply`). The interpreter, `w32` (JS) and the
+direct wasm backend (neither has vector values: `Flow/Scalarize.lean`), the LLVM wasm
+route (`toFlowWasmC`: a module whose source holds no `Vec` stays wasm MVP, SPEC-v1 §7.4,
+and an alternative written with vectors would make it a SIMD module) and `--no-opt` run
+the reference. -/
 def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
     Except String Built := do
   let core := { core with concSeed := opts.seed }
   let enabled := optimize && t != .interp
+  let core := if enabled && t == .c then Core.Native.apply core else core
   -- `w32` (the JS printer's target, SPEC-v3 §11.1) is optimized without the steps that
   -- grow code (loop expansion, the wasm inlining): its 32-bit limb code is already large,
   -- and V8 compiles huge functions slowly and with gigabytes of memory

@@ -94,6 +94,10 @@ def fileMarker (pkg : String) (deps : List String) (path : String) : String :=
 def entryMarker (pkg : String) (deps : List String) (mode path : String) : String :=
   s!"{markerPrefix}entry pkg={if pkg.isEmpty then "-" else pkg} deps={if deps.isEmpty then "-" else ",".intercalate deps} mode={mode} path={path} ----"
 
+/-- The error for `@native` outside the prelude and package `std` (SPEC-v1 §8.5). -/
+def nativeReserved : String :=
+  "`@native` is reserved for the compiler's prelude and the standard library (package `std`): its claim, that the alternative computes the reference, is assumed (SPEC-v1 §8.5)"
+
 def isCombined (src : String) : Bool :=
   (src.splitOn ("\n" ++ markerPrefix ++ "entry ")).length > 1
 
@@ -392,8 +396,9 @@ def Env.func (env : Env) (f : FunDecl) (name : String) (keepProofs : Bool) : R F
                           step := if keepProofs then li.step else none })
   let decreases ← f.decreases.mapM inner.expr
   let models ← f.models.mapM fun (p, g) => return (p, ← env.name p g)
+  let native ← f.native.mapM fun (p, g) => return (p, ← env.name p g)
   let bounds ← f.bounds.mapM fun (tv, trs) => return (tv, ← trs.mapM (env.name f.pos))
-  return { f with name, params, ret, body, requires, ensures, loopInvs, decreases, models, bounds }
+  return { f with name, params, ret, body, requires, ensures, loopInvs, decreases, models, native, bounds }
 
 /-- The new name of an extension function or operator `R$m`. -/
 def Env.extName (env : Env) (p : Pos) (n : String) : R String := do
@@ -574,6 +579,9 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
         return { v with fields := ← v.fields.mapM fun fd => return { fd with ty := ← env.ty fd.ty } }
       return .enum { e with name := gn e.name, repr := ← e.repr.mapM env.ty, variants }
     | .func fd => do
+      -- `@native` (SPEC-v1 §8.5) is the standard library's
+      if let some (np, _) := fd.native then
+        unless f.seg.pkg == "std" do throw (np.errorAt nativeReserved)
       let name ← if fd.name.contains '$' then env.extName fd.pos fd.name else pure (gn fd.name)
       let fd' ← env.func fd name keepProofs
       return .func { fd' with isExport := fd.isExport && root }

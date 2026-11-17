@@ -335,8 +335,8 @@ def desugar (prog : Program) : Except String (Program × List TraitInfo × List 
           errAt m.pos s!"trait method `{t.name}.{m.name}`: `This` is not a type parameter name"
         if !m.tparams.isEmpty && !m.traitReq then
           errAt m.pos s!"not implemented yet: a default body for `{t.name}.{m.name}`, which has type parameters of its own (each impl gives it, SPEC-v3 §17.11)"
-        if m.isExport || m.isExtern || m.hw.isSome || m.isConst then
-          errAt m.pos s!"trait method `{t.name}.{m.name}` cannot be `export`, `extern`, `const` or `@hw`"
+        if m.isExport || m.isExtern || m.hw.isSome || m.isConst || m.native.isSome then
+          errAt m.pos s!"trait method `{t.name}.{m.name}` cannot be `export`, `extern`, `const`, `@hw` or `@native`"
         if let some q := (m.params.drop 1).find? (·.name == "this") then
           errAt q.pos s!"`this` must be the first parameter of `{t.name}.{m.name}`"
         if m.ret.isNone && !m.traitReq then

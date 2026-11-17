@@ -2645,8 +2645,9 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
     if (d.tparams.filter (·.2 == tn)).length > 1 then
       throwAt tp s!"duplicate type parameter `{tn}` of `{d.name}`"
   unless d.tparams.isEmpty do
-    if d.isExport || d.isExtern || d.hw.isSome || d.isConst then
-      let kw := if d.isExport then "export" else if d.isExtern then "extern" else if d.isConst then "const" else "@hw"
+    if d.isExport || d.isExtern || d.hw.isSome || d.isConst || d.native.isSome then
+      let kw := if d.isExport then "export" else if d.isExtern then "extern" else if d.isConst then "const"
+        else if d.native.isSome then "@native" else "@hw"
       throwAt d.pos s!"a generic function cannot be `{kw}` (`{d.name}`): only its instances exist at run time; call an instance from a monomorphic function"
   modify fun s => { s with funBusy := d.name :: s.funBusy }
   if d.isConst then
@@ -2679,6 +2680,12 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
     throwAt d.pos s!"function `{d.name}`: `inline` cannot be combined with `export` or `extern`"
   if d.hw.isSome && (host || d.isInline || !d.requires.isEmpty || !d.ensures.isEmpty) then
     throwAt d.pos s!"`@hw fun {d.name}`: an intrinsic is a plain `fun` (no `export`, `extern`, `inline`, `requires` or `ensures`)"
+  -- SPEC-v1 §8.5: the reference of a native alternative is a plain function; what the pair
+  -- must agree on is checked on Core (`Core.Native.check`)
+  if let some (np, _) := d.native then
+    if host || d.isInline || d.isConst || d.hw.isSome || d.isPartial || d.isSuspend || d.isKernel ||
+        d.isComptime || !d.requires.isEmpty || !d.ensures.isEmpty then
+      throwAt np s!"`@native fun {d.name}`: the reference of a native alternative is a plain `fun` (no `export`, `extern`, `inline`, `const`, `@hw`, `partial`, `suspend`, `kernel`, `comptime`, `requires` or `ensures`)"
   if d.isPartial && !d.ensures.isEmpty then
     throwAt (d.ensures.headD default).pos
       s!"`ensures` on `partial fun {d.name}`: ensures on a partial fun can be neither proven nor checked (SPEC-v3 §4.2)"
@@ -2805,7 +2812,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
       (q.pos, q.name, q.default, prm))
   let fn : Func := { pos := d.pos, name := d.name, params, ret, body,
                      isExport := d.isExport, isExtern := d.isExtern, isInline := d.isInline,
-                     hw := d.hw, requires, ensures, loopInvs, bindLabels, decreases, tparams,
+                     hw := d.hw, native := d.native.map (·.2), requires, ensures, loopInvs, bindLabels, decreases, tparams,
                      isPartial := d.isPartial, isKernel := d.isKernel, isSuspend := d.isSuspend,
                      noabort := d.noabort, noabortStrict := d.noabortStrict,
                      isPure := d.isPure, models := d.models.map (·.2), comptime := d.isComptime,
@@ -4300,7 +4307,7 @@ partial def tplParams (d : Syntax.FunDecl) :
 function parameters standing for no function, then forgotten (each call site makes a copy).
 `once` parameters are used at most once on every path, never in a loop or a lambda. -/
 partial def checkTemplate (d : Syntax.FunDecl) : ElabM Unit := do
-  if d.isExport || d.isExtern || d.isConst || d.hw.isSome || d.isInline || d.isSuspend ||
+  if d.isExport || d.isExtern || d.isConst || d.hw.isSome || d.native.isSome || d.isInline || d.isSuspend ||
       d.isKernel || d.isComptime || d.isMacro || d.isOperator || d.isPartial then
     throwAt d.pos s!"`{d.name}` takes a function, so it is a template (SPEC-v3 §3.5): only its copies at the call sites exist, and it cannot be `export`, `extern`, `const`, `inline`, `@hw`, `partial`, `suspend`, `kernel`, `comptime`, a macro or an operator"
   if d.ret.isNone then

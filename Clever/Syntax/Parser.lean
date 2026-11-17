@@ -1806,6 +1806,15 @@ partial def parseDecl : P Decl := do
     let n ← peek
     unless n.tok == .kw .fun do failAt n.pos "`@hw(..)` must be followed by `fun`"
     return .func { (← parseFun t.pos false false) with hw := some name }
+  | .attr "native" arg =>
+    -- `@native(g)` on the next `fun` (SPEC-v1 §8.5; accepted only in the prelude and in
+    -- package `std`, see `Driver.finishParse` and `Pkg.resolve`)
+    bump_
+    let some name := arg | failAt t.pos "`@native` needs the name of the alternative: `@native(name)`"
+    skipNls
+    let n ← peek
+    unless n.tok == .kw .fun do failAt n.pos "`@native(..)` must be followed by `fun`"
+    return .func { (← parseFun t.pos false false) with native := some (t.pos, name) }
   | .attr "limits" _ =>
     -- `@limits(heap = N unit, stack = N unit)` (SPEC-v3 §2.1)
     bump_

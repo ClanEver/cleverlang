@@ -381,6 +381,11 @@ structure FunDecl where
   /-- `@hw("name")`: a hardware intrinsic's reference implementation (v1 §8). Only the
   compiler's prelude `Clever/Prelude/hw.clv` may carry it (`Driver.parse`). -/
   hw       : Option String := none
+  /-- `@native(g)` (SPEC-v1 §8.5): the function keeps its body as the reference and names
+  `g`, a function with the same signature that the optimized C build calls instead.
+  Accepted only in the compiler's prelude and in package `std` (`Driver.finishParse`,
+  `Pkg.resolve`). -/
+  native   : Option (Pos × String) := none
   /-- `const fun` (v2 §3.1): may also be evaluated at compile time. -/
   isConst  : Bool := false
   /-- `decreases (m)` / `decreases (m1, m2)` (SPEC-v3 §3.7): the termination measure of a

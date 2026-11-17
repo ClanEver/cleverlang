@@ -1,0 +1,1 @@
+tests/packages/errors/native_package/main.clv:7:1: `@native` is reserved for the compiler's prelude and the standard library (package `std`)

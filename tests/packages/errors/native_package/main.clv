@@ -1,0 +1,10 @@
+package e.native
+
+// `@native` is the standard library's: the claim that the alternative computes the
+// reference is assumed, and only package `std` and the prelude may make it (SPEC-v1 §8.5)
+fun half(x: U64): U64 = x >> 1
+
+@native(half)
+fun halve(x: U64): U64 = x / 2u64
+
+export fun f(x: U64): U64 = halve(x)

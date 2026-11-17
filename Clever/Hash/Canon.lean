@@ -29,7 +29,7 @@ Two hashes per definition:
 * the **code hash** covers everything that can affect run-time behaviour and the code a
   backend prints: parameter types and modes, result type, body, `requires` (a run-time
   check), `decreases` (a run-time check), `export`/`extern`/`inline`/`partial`/`pure`/`kernel`,
-  `@hw`, `models`, export and extern symbol names, data layouts (`repr`, discriminants,
+  `@hw`, `models`, `@native`, export and extern symbol names, data layouts (`repr`, discriminants,
   field types) and the names a value renders with (data and variant names), constant
   values; a Mono instance is its generic's code hash and its type arguments;
 * the **spec hash** covers what does not: `ensures` claims and proofs, `@noabort`, secrecy
@@ -278,6 +278,10 @@ def codeOf : Def → W Unit
       if f.isExport || f.isExtern then text f.name
       opt f.hw text
       opt f.models ref
+      -- `@native(g)` (SPEC-v1 §8.5): written only when present, so the hash of every
+      -- function without one is what it was
+      if let some g := f.native then
+        tag "@native"; ref g
       list f.requires fun r => expr r.clause
       list f.decreases expr
       opt f.body expr

@@ -75,7 +75,7 @@ if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
   lake build clever 2>&1 | tail -n 3
 fi
 # the Lean unit tests that run code, compiled (`lake env lean --run` interprets the compiler)
-lake build test-sched test-optimize test-linear test-validate 2>&1 | tail -n 1
+lake build test-sched test-optimize test-linear test-validate test-native 2>&1 | tail -n 1
 
 # every optimized build in the suite is translation-validated strictly: a function the
 # validator rejects is a compile error (SPEC-v3 §6.12)
@@ -157,6 +157,10 @@ inputs: Clever/Tests/Hw.lean tests/hw/
 lake env lean Clever/Tests/Hw.lean
 python3 tests/hw/check.py
 python3 tests/hw/keccak.py
+
+@@ native alternatives: the pair's rules, which target calls which body (SPEC-v1 §8.5)
+inputs: Clever/Tests/Native.lean Clever/Core/Native.lean Clever/Prelude/text.clv
+.lake/build/bin/test-native | tail -n 1
 
 @@ Flow optimizer: interval samples, promotion, the wasm steps (docs/guides/OPTIMIZER.md)
 inputs: Clever/Tests/Optimize.lean Clever/Tests/PrimBounds.lean

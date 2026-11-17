@@ -1,0 +1,21 @@
+// UTF-8 validation of long inputs (SPEC-v3 §2.2, §17.2.1; SPEC-v1 §8.5). The prelude's
+// validator has two bodies: the state machine every target can run (the reference) and a
+// vector one, 64 bytes a step, that the C build calls instead (`@native`; the state
+// machine again below 64 bytes). The interpreter, wasm and JS run the first, C the second,
+// so every call here compares the two; the expectations are Python's strict decoder
+// (tests/models/expects/utf8.py): valid and invalid texts of 63 to 1000 bytes, a character
+// cut off by the end and at every 16-byte boundary, overlong forms, surrogates, values
+// above U+10FFFF and a stray continuation byte at each of the 16 lane positions.
+
+export fun valid(b: Bytes): Bool = b.isUtf8()
+
+// the checked constructor: the length, or a trap
+export fun strict(b: Bytes): U64 = String(b).len
+
+// String.fromUtf8: the number of characters, or 2^64 - 1 for invalid bytes
+export fun chars(b: Bytes): U64 {
+  val s = String.fromUtf8(b) ?: return 0xffffffffffffffffu64
+  var n = 0u64
+  for (c in s.codepoints()) { n = n + 1u64 }
+  n
+}

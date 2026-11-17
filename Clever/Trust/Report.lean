@@ -523,6 +523,22 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
   unless axs.isEmpty do
     rs := add { sec := "assumed", label := "axioms",
                 text := s!"{axs.length}: " ++ ", ".intercalate axs, items := axs.map .str } rs
+  -- SPEC-v1 §8.5: the optimized C build calls each `@native` alternative in place of its
+  -- reference; that the two agree is a tested law, not a proof
+  let natives := Core.Native.pairs core
+  if i.route == .c && i.optimize && !natives.isEmpty then
+    -- the laws of this program that run both bodies (through the functions they call)
+    let lawsOf (f g : String) : List String := core.laws.filterMap fun l =>
+      let cs := (Core.Recursion.callsOf l.claim).map (·.1)
+      if cs.any (Core.Native.reaches core · f) && cs.any (Core.Native.reaches core · g) then some l.name
+      else none
+    rs := add { sec := "assumed", label := "native alternatives",
+                text := s!"{natives.length}: this build calls the alternative, which computes its " ++
+                  "reference body (the interpreter, the model, wasm and JS run the reference; tested by the " ++
+                  "library's laws and every differential test, SPEC-v1 §8.5): " ++
+                  ", ".intercalate (natives.map fun (f, g) => s!"{f} = {g}"),
+                items := natives.map fun (f, g) => .obj [("reference", .str f), ("alternative", .str g),
+                  ("laws", .arr ((lawsOf f g).map .str))] } rs
   if i.route == .c then
     let hw := core.funcs.filterMap fun f => f.hw.bind Prim.Hw.find?
     unless hw.isEmpty do

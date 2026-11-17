@@ -1000,6 +1000,7 @@ fun utf8DecodeCanonical(b0: U8, b1: U8, b2: U8, b3: U8): Bool {
 law utf8_decode_canonical(b0: U8, b1: U8, b2: U8, b3: U8): utf8DecodeCanonical(b0, b1, b2, b3)
 
 law utf8_valid_ref(b: Bytes): utf8ValidAsRef(b)
+law utf8_native_ref(b: Bytes, seed: U64): utf8NativeAsRef(b, seed)
 law f64_shortest_ref(bits: U64): f64FormatsAsRef(bits)
 law f32_shortest_ref(bits: U32): f32FormatsAsRef(bits)
 law f64_parse_ref(m: U64, e: I16): parsesAsRef(m, e)
@@ -1018,6 +1019,68 @@ fun utf8ValidAsRef(b: &Bytes): Bool {
     if (d == null) { ok = false } else { i = i + d.len }
   }
   b.isUtf8() == ok
+}
+
+// The native alternative of the prelude's validator: the C build calls strIsUtf8Vec
+// (vectors, 64 bytes a step) wherever a program checks UTF-8, every other target and the
+// model run strIsUtf8 (`@native`, SPEC-v1 §8.5). The two agree, and agree
+// with the decoder: on `b`, and on a text of 64 bytes or more built from `seed` (generated
+// inputs are short, and under 64 bytes the alternative is the state machine): ASCII runs
+// and characters of every length, then one byte changed, the end cut off, `b` appended, a
+// surrogate, an overlong form or a value above U+10FFFF put in, or a character split
+// around ASCII blocks. `clever test` runs this
+// in the interpreter, where each name is its own body.
+private fun utf8NativeMix(s: U64): U64 {
+  var z = s +% 0x9e3779b97f4a7c15u64
+  z = (z ^ (z >> 30)) *% 13787848793156543929u64
+  z = (z ^ (z >> 27)) *% 10723151780598845931u64
+  z ^ (z >> 31)
+}
+
+fun utf8NativeText(b: &Bytes, seed: U64): Bytes {
+  var r = utf8NativeMix(seed)
+  val len = 64u64 + r % 256u64
+  var t = Bytes()
+  var k = 0u64
+  while (t.len < len && k < 400u64) decreases (400u64 - k) {
+    k = k + 1u64
+    r = utf8NativeMix(r)
+    val kind = r % 8u64
+    if (kind < 3u64) {
+      for (j in 0u64 until r % 40u64) { t.push(((r >> (j % 8u64)) % 95u64 + 32u64).truncU8()) }
+    } else {
+      val c =
+        if (kind == 3u64) { (r >> 8) % 0x80u64 } else if (kind == 4u64) { 0x80u64 + (r >> 8) % 0x780u64 }
+      else if (kind == 5u64) { 0x800u64 + (r >> 8) % 0xf800u64 } else { 0x10000u64 + (r >> 8) % 0x100000u64 }
+      utf8Encode(t, c.truncU32())
+    }
+  }
+  r = utf8NativeMix(r)
+  val what = r % 9u64
+  if (what == 1u64) { t[(r >> 8) % t.len] = (r >> 16).truncU8() }
+  if (what == 2u64) { t.truncate(t.len - 1u64 - (r >> 8) % 3u64) }
+  if (what == 3u64) { t.append(b"\xed\xa0\x80") }
+  if (what == 4u64) { t.append(b"\xc0\xaf") }
+  if (what == 5u64) { t.append(b"\xf4\x90\x80\x80") }
+  if (what == 6u64) { t.append(b) }
+  if (what == 7u64) {
+    // U+1F600 split around whole ASCII blocks: its first k bytes end a block of 64, one to
+    // four blocks of ASCII follow, then the rest (invalid; the alternative skips an ASCII
+    // block without reading the bytes before it)
+    val k = 1u64 + (r >> 8) % 3u64
+    while ((t.len + k) % 64u64 != 0u64) decreases (64u64 - (t.len + k) % 64u64) { t.push(46u8) }
+    val e = b"\xf0\x9f\x98\x80"
+    t.append(e.sub(0u64, k))
+    for (j in 0u64 until 64u64 * (1u64 + (r >> 16) % 4u64)) { t.push(97u8 + (j % 26u64).truncU8()) }
+    t.append(e.sub(k, 4u64 - k))
+    for (j in 0u64 until (r >> 24) % 80u64) { t.push(48u8 + (j % 10u64).truncU8()) }
+  }
+  t
+}
+
+fun utf8NativeAsRef(b: &Bytes, seed: U64): Bool {
+  val t = utf8NativeText(b, seed)
+  strIsUtf8Vec(b) == strIsUtf8(b) && strIsUtf8Vec(t) == strIsUtf8(t) && utf8ValidAsRef(t)
 }
 
 // Schubfach's text (toStr) is the big-integer reference's (ftShortest)

@@ -757,6 +757,10 @@ structure Func where
   isInline : Bool := false
   /-- `@hw("name")` (v1 §8): the body is the reference of hardware intrinsic `name`. -/
   hw       : Option String := none
+  /-- `@native(g)` (SPEC-v1 §8.5): in the optimized C build every call of this function is
+  a call of `g` (`Core.Native.apply`, from `Driver.buildFlow`); every other target and
+  every model runs the body. `Core.Native.check` checked the pair. -/
+  native   : Option String := none
   /-- Checked at every call, in order, before the body (v1 §6.2). -/
   requires : List Requires := []
   /-- Laws about the function; no run-time effect (v1 §6.2). -/
