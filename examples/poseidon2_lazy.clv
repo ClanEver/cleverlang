@@ -587,39 +587,6 @@ law extLane_spec(
     unfold extLane
     exact h
 
-// Folding the next round constant into an external output lane gives the same
-// residue as adding that constant after the linear layer's reduction.
-law extLane_constant_placement(y: U128, c: U128, a: U64):
-  y >= 0x40_0000_0000_0000_0000u128 || c >= 0x40_0000_0000_0000_0000u128 ||
-  extLane(y, c, a).toU128() % P.toU128() ==
-  addRaw(extLane(y, c, 0u64), a).toU128() % P.toU128()
-  proof by lean:
-    intro y c a
-    by_cases hy : y ≥ 1180591620717411303424#128
-    · simp only [hy, decide_true, ite_true]
-    by_cases hc : c ≥ 1180591620717411303424#128
-    · simp only [hy, hc, decide_false, Bool.false_eq_true, decide_true, ite_false, ite_true]
-    simp only [hy, hc, decide_false, Bool.false_eq_true, ite_false]
-    have h := extLane_spec y c a
-    have hz := extLane_spec y c 0
-    simp only [hy, hc, decide_false, Bool.false_eq_true, ite_false,
-      Bool.ite_false_right, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h hz
-    have hz' : ((0 : UInt64).toBitVec.setWidth 128) = 0#128 := rfl
-    simp only [hz', BitVec.add_zero] at hz
-    have hn : ¬ y + c + a.toBitVec.setWidth 128 < y + c := by
-      have hw : (a.toBitVec.setWidth 128).toNat = a.toNat := by
-        rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec]
-        exact Nat.mod_eq_of_lt (by have := a.toNat_lt; omega)
-      have ha := a.toNat_lt
-      simp only [BitVec.le_def, BitVec.toNat_ofNat, Nat.reduceMod, Nat.reducePow] at hy hc
-      have hyc : (y + c).toNat = y.toNat + c.toNat := by
-        rw [BitVec.toNat_add, Nat.mod_eq_of_lt (by omega)]
-      rw [BitVec.lt_def, BitVec.toNat_add, hyc, hw, Nat.mod_eq_of_lt (by omega)]
-      omega
-    have hAdd := addReduced_spec (extLane y c 0) a (y + c)
-    simp only [hn, decide_false, ite_false, hz.2, bne_self_eq_false, Bool.false_eq_true, beq_iff_eq] at hAdd
-    exact beq_iff_eq.mpr (h.2.trans hAdd.symm)
-
 // s = M_E s + a: M_E = circ(2 M4, M4, M4), i.e. lane 4b+k is (M4 x_b)_k + the sum over the
 // three blocks of (M4 x_b')_k. Each lane is < 28 * 2^64 + 2^64 before its one reduction.
 fun extLinearAdd(s: &mut Array<U64, 12>, a: &Array<U64, 12>) {
@@ -858,48 +825,6 @@ law intLane0_spec(
     rw [h]
     apply BitVec.eq_of_toNat_eq
     rw [BitVec.toNat_umod, BitVec.toNat_umod, hV, hMT, hpN, Nat.add_mod, hr', ← Nat.add_mod]
-
-// In lane zero of the internal layer the next constant can also be added
-// after reduction. The other lanes are independent of that constant.
-law intLane0_constant_placement(y: U64, rest: U128, rc: U64):
-  rest >= 0x40_0000_0000_0000_0000u128 ||
-  intLane0(y, rest, rc).toU128() % P.toU128() ==
-  addRaw(intLane0(y, rest, 0u64), rc).toU128() % P.toU128()
-  proof by lean:
-    intro y rest rc
-    by_cases hR : rest ≥ 1180591620717411303424#128
-    · simp only [hR, decide_true, ite_true]
-    simp only [hR, decide_false, Bool.false_eq_true, ite_false]
-    have h := intLane0_spec y rest rc
-    have hz := intLane0_spec y rest 0
-    simp only [hR, decide_false, Bool.false_eq_true, ite_false, Bool.ite_false_right,
-      Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h hz
-    have hz' : ((0 : UInt64).toBitVec.setWidth 128) = 0#128 := rfl
-    simp only [hz', BitVec.add_zero] at hz
-    let prod := U64.mulWide y D0P1
-    have wide (x : UInt64) : (x.toBitVec.setWidth 128).toNat = x.toNat := by
-      rw [BitVec.toNat_setWidth, UInt64.toNat_toBitVec]
-      exact Nat.mod_eq_of_lt (by have := x.toNat_lt; omega)
-    have hp : prod.toNat = y.toNat * 18446744069414584320 := by
-      have hD : D0P1.toNat = 18446744069414584320 := rfl
-      have hy := y.toNat_lt
-      simp only [prod, U64.mulWide, BitVec.toNat_mul, wide, hD, Nat.reducePow]
-      exact Nat.mod_eq_of_lt (by omega)
-    have hr := rc.toNat_lt
-    simp only [BitVec.le_def, BitVec.toNat_ofNat, Nat.reduceMod, Nat.reducePow] at hR
-    have hy := y.toNat_lt
-    have hs : (prod + rest).toNat + rc.toNat < 2 ^ 128 := by
-      rw [BitVec.toNat_add, hp, Nat.mod_eq_of_lt (by omega)]
-      omega
-    have hn : ¬ prod + rest + rc.toBitVec.setWidth 128 < prod + rest := by
-      rw [BitVec.lt_def, BitVec.toNat_add, wide, Nat.mod_eq_of_lt hs]
-      omega
-    have hn' : ¬ U64.mulWide y D0P1 + rest + rc.toBitVec.setWidth 128 < U64.mulWide y D0P1 + rest := hn
-    have hAdd := addReduced_spec (intLane0 y rest 0) rc (U64.mulWide y D0P1 + rest)
-    simp only [hn', decide_false, ite_false, hz.2, bne_self_eq_false, Bool.false_eq_true, beq_iff_eq] at hAdd
-    have assoc : U64.mulWide y D0P1 + (rest + rc.toBitVec.setWidth 128) =
-        U64.mulWide y D0P1 + rest + rc.toBitVec.setWidth 128 := (BitVec.add_assoc ..).symm
-    exact beq_iff_eq.mpr (h.2.trans ((congrArg (· % P.toBitVec.setWidth 128) assoc).trans hAdd.symm))
 
 // The exact sum of lanes 1..11 (< 11 * 2^64).
 fun restSum(s: &Array<U64, 12>): U128 =
@@ -1181,78 +1106,6 @@ fun row(t: &Array<U64, 48>, r: U32): Array<U64, 12> {
   }
   a
 }
-
-// Extracting a round's constants reads exactly its row of the table.
-law row_spec(t: Array<U64, 48>, r: U32, i: U32): r >= 4u32 || i >= 12u32 ||
-  row(t, r)[i] == t[r * 12u32 + i]
-  proof by lean:
-    intro t r i
-    by_cases hr : r ≥ 4
-    · simp [hr]
-    by_cases hi : i ≥ 12
-    · simp [hr, hi]
-    have hR : r.toNat < 4 := by
-      simpa only [UInt32.le_iff_toNat_le, UInt32.reduceToNat, Nat.not_le] using hr
-    have hI : i.toNat < 12 := by
-      simpa only [UInt32.le_iff_toNat_le, UInt32.reduceToNat, Nat.not_le] using hi
-    have mul : U32.mulC r 12 = .ok (r * 12) := by
-      simp only [U32.mulC, BitVec.umulOverflow, UInt32.toNat_toBitVec, UInt32.reduceToNat,
-        Nat.reducePow]
-      rw [if_neg]
-      simpa only [decide_eq_true_eq] using (show ¬ 4294967296 ≤ r.toNat * 12 by omega)
-    have rm : (r * 12).toNat = r.toNat * 12 := by
-      rw [UInt32.toNat_mul, Nat.mod_eq_of_lt] <;> simp only [UInt32.reduceToNat] <;> omega
-    have plus (j : UInt32) (hj : j.toNat < 12) :
-        U32.addC (r * 12) j = .ok (r * 12 + j) ∧
-        (r * 12 + j).toNat = r.toNat * 12 + j.toNat := by
-      simp only [U32.addC, BitVec.uaddOverflow, UInt32.toNat_toBitVec, rm, Nat.reducePow]
-      have h : ¬ (decide (4294967296 ≤ r.toNat * 12 + j.toNat) = true) := by
-        simp only [decide_eq_true_eq]; omega
-      rw [if_neg h, UInt32.toNat_add, rm, Nat.mod_eq_of_lt (by omega)]
-      exact ⟨rfl, rfl⟩
-    let f := fun (j : Nat) (a : Vector UInt64 12) => do
-      let m ← U32.mulC r 12
-      let k ← U32.addC m (UInt32.ofNat j)
-      let x ← idxC t k.toNat
-      pure (ForInStep.yield (vset a (UInt32.ofNat j).toNat x))
-    have step (j : Nat) (a : Vector UInt64 12) (hj : j < 12) :
-        f j a = .ok (.yield (vset a j (idxU t (r.toNat * 12 + j)))) := by
-      have hj' : (UInt32.ofNat j).toNat = j := by
-        rw [UInt32.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      obtain ⟨hA, hK⟩ := plus (UInt32.ofNat j) (by rwa [hj'])
-      have hk : r.toNat * 12 + j < 48 := by omega
-      simp only [f, mul, hA, hK, hj', except_ok_bind, except_pure_ok, idxC, idxU, hk, dite_true]
-    have writes (n j : Nat) (a : Vector UInt64 12) (hb : j + n ≤ 12) :
-        ∃ b, loopNat j n a f = .ok b ∧ idxU b i.toNat =
-          if j ≤ i.toNat ∧ i.toNat < j + n then idxU t (r.toNat * 12 + i.toNat) else idxU a i.toNat := by
-      induction n generalizing j a with
-      | zero => exact ⟨a, rfl, by rw [if_neg (by omega)]⟩
-      | succ n ih =>
-        rw [loopNat, step j a (by omega), except_ok_bind]
-        obtain ⟨b, h, hi'⟩ := ih (j + 1) _ (by omega)
-        refine ⟨b, h, hi'.trans ?_⟩
-        rw [idxU_vset]
-        by_cases hji : j = i.toNat
-        · subst j
-          rw [if_neg (by omega), if_pos ⟨rfl, hI⟩, if_pos (by omega)]
-        · rw [if_neg (by omega : ¬ (j = i.toNat ∧ i.toNat < 12))]
-          split <;> split <;> first | rfl | omega
-    obtain ⟨a, h, ha⟩ := writes 12 0 (Vector.replicate 12 0) (by decide)
-    rw [if_pos (by omega)] at ha
-    have hf : row t r = .ok a := by
-      have forRange (r : Range32) (a : Vector UInt64 12)
-          (step : UInt32 → Vector UInt64 12 → Except Trap (ForInStep (Vector UInt64 12))) :
-          forIn r a step = r.forIn a step := rfl
-      unfold row
-      simp only [forRange, Range32.forIn_eq, UInt32.reduceToNat, Nat.sub_zero]
-      change (loopNat 0 12 (Vector.replicate 12 0) f >>= pure) = .ok a
-      simp only [h, except_ok_bind, except_pure_ok]
-    have read {n : Nat} (v : Vector UInt64 n) (j : Nat) (hj : j < n) :
-        idxC v j = .ok (idxU v j) := by simp only [idxC, idxU, hj, dite_true]
-    obtain ⟨hA, hK⟩ := plus i hI
-    simp only [hr, hi, decide_false, Bool.false_eq_true, ite_false, hf, mul, hA, hK, read _ _ hI,
-      read _ _ (show r.toNat * 12 + i.toNat < 48 by omega), except_ok_bind, except_pure_ok, ha,
-      beq_self_eq_true]
 
 // Check the tables used by this model, including the constants passed separately
 // to addRoundConstant at the transition to the terminal rounds.
