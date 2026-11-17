@@ -25,19 +25,42 @@ const JSON_PUT_POW10: Array<U64, 20> = [
   1000000000000000000u64, 10000000000000000000u64
 ]
 
-// `v` in decimal: its digit count by comparisons, then the digits from the last, written into
-// the room made for them (a division by the constant 10 is a multiply)
+// the 8 decimal digits of x < 10^8 (leading zeros included) in ASCII, the first in the lowest
+// byte: two 4-digit halves in 32-bit lanes, then pairs in 16-bit lanes, then single digits in
+// bytes (each lane's quotient by 100 or 10 by a multiply and a shift, exact below 10^4 and 10^2)
+fun jsonWordOf8Digits(x: U64): U64 {
+  val hi = x / 10000u64
+  val v4 = hi | ((x - hi * 10000u64) << 32)
+  val h = ((v4 * 10486u64) >> 20) & 0x0000_007F_0000_007Fu64
+  val v2 = h | ((v4 - 100u64 * h) << 16)
+  val t = ((v2 * 103u64) >> 10) & 0x000F_000F_000F_000Fu64
+  (t | ((v2 - 10u64 * t) << 8)) | 0x3030_3030_3030_3030u64
+}
+
+// the m decimal digits of x < 10^m (1 <= m <= 8) at the end of `out`: one 8-byte store, the
+// leading zero bytes shifted out and the store's surplus cut off
+fun jsonPutLowDigits(out: &mut Buf<U8>, x: U64, m: U64) {
+  out.pushLe64(jsonWordOf8Digits(x) >> ((8u64 - m) << 3))
+  out.truncate(out.len - (8u64 - m))
+}
+
+// `v` in decimal: its digit count from its bit length (1233 / 4096 is just above log10 2, so
+// t is the count or one less) and one comparison, then 8 digits per store
 fun jsonPutU64(out: &mut Buf<U8>, v: U64) {
-  var n = 1u64
-  while (n < 20u64 && v >= JSON_PUT_POW10[n]) decreases (20u64 - n) { n = n + 1u64 }
-  val base = out.len
-  out.resize(base + n, 48u8)
-  var x = v
-  var i = n
-  while (i > 0u64) decreases (i) {
-    i = i - 1u64
-    out[base + i] = 48u8 + (x % 10u64).truncU8()
-    x = x / 10u64
+  val t = ((64u64 - clz(v | 1u64).toU64()) * 1233u64) >> 12
+  val n = if (v < JSON_PUT_POW10[t]) { t } else { t + 1u64 }
+  if (n == 0u64) {
+    out.push(48u8)
+  } else if (n > 16u64) {
+    jsonPutLowDigits(out, v / 10_000_000_000_000_000u64, n - 16u64)
+    val r = v % 10_000_000_000_000_000u64
+    out.pushLe64(jsonWordOf8Digits(r / 100_000_000u64))
+    out.pushLe64(jsonWordOf8Digits(r % 100_000_000u64))
+  } else if (n > 8u64) {
+    jsonPutLowDigits(out, v / 100_000_000u64, n - 8u64)
+    out.pushLe64(jsonWordOf8Digits(v % 100_000_000u64))
+  } else {
+    jsonPutLowDigits(out, v, n)
   }
 }
 
@@ -59,7 +82,7 @@ fun jsonRunEnd(b: &Bytes, j0: U64): U64 {
     val q = x ^ 0x2222_2222_2222_2222u64
     val s = x ^ 0x5C5C_5C5C_5C5C_5C5Cu64
     val m = (((q -% 0x0101_0101_0101_0101u64) & ~q) | ((s -% 0x0101_0101_0101_0101u64) & ~s) |
-      ((x -% 0x2020_2020_2020_2020u64) & ~x)) & 0x8080_8080_8080_8080u64
+        ((x -% 0x2020_2020_2020_2020u64) & ~x)) & 0x8080_8080_8080_8080u64
     if (m != 0u64) { return j + (ctz(m).toU64() >> 3) }
     j = j + 8u64
   }

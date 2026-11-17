@@ -1218,6 +1218,17 @@ def _num_texts():
     for _ in range(80):
         ts.append(f"{rnd.randint(0, 10 ** rnd.randint(1, 19))}e{rnd.randint(-340, 320)}")
         ts.append(f"-{rnd.randint(0, 999999)}.{rnd.randint(0, 10 ** 12):012d}")
+    # the 8-digits-at-a-time runs: integer and fraction runs of 7 to 20 digits after 0 to 12
+    # earlier significant digits (around the 19 that fit), after leading fraction zeros, and
+    # ending the text or followed by an exponent
+    digs = "31415926535897932384626433"
+    for k in range(1, 25):
+        ts.append(digs[:k])
+        ts.append("-" + digs[:k] + "e-5")
+    for a in range(0, 13):
+        for k in (7, 8, 9, 16, 17, 20):
+            ts.append((digs[:a] or "0") + "." + digs[a:a + k])
+            ts.append("0." + "0" * a + digs[:k] + "E3")
     return ts
 
 

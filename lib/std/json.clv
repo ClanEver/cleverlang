@@ -449,6 +449,35 @@ private fun jsonEiselLemire(w: U64, qb: U64, neg: Bool): (U64, Bool) {
 // gathered as they are checked; with at most 19 significant digits (and at most 100,000
 // fraction digits) the double comes from `jsonEiselLemire`, otherwise (and beyond the
 // doubles) from `parseF64` on the text, correctly rounded either way.
+// whether the 8 bytes of x (little-endian) are all ASCII digits: each byte's high nibble is 3
+// and adding 6 to it does not carry into the high nibble (simdjson's is_made_of_eight_digits)
+private fun jsonEightDigits(x: U64): Bool {
+  val high = x & 0xF0F0_F0F0_F0F0_F0F0u64
+  val carried = ((x +% 0x0606_0606_0606_0606u64) & 0xF0F0_F0F0_F0F0_F0F0u64) >> 4
+  (high | carried) == 0x3333_3333_3333_3333u64
+}
+
+// the bytewise statement of `jsonEightDigits`, proven equal to it (`json_eight_digits_spec`)
+fun jsonEightDigitsSpec(x: U64): Bool {
+  var ok = true
+  for (j in 0u64 until 8u64) {
+    val c = (x >> (j << 3)) & 0xFFu64
+    if (c < 48u64 || c > 57u64) { ok = false }
+  }
+  ok
+}
+
+law json_eight_digits_spec(x: U64): jsonEightDigits(x) == jsonEightDigitsSpec(x)
+  proof by bv
+
+// the value of 8 ASCII digits, the first in the lowest byte: pairs, then quads, then the
+// whole (simdjson's parse_eight_digits_unrolled; no product overflows a lane)
+private fun jsonEightValue(x: U64): U64 {
+  val a = (((x & 0x0F0F_0F0F_0F0F_0F0Fu64) *% 2561u64) >> 8) & 0x00FF_00FF_00FF_00FFu64
+  val c = ((a *% 6553601u64) >> 16) & 0x0000_FFFF_0000_FFFFu64
+  (c *% 42949672960001u64) >> 32
+}
+
 private fun jsonNumber(b: &Bytes, i: U64): Result<JsonAt, JsonError> {
   var j = i
   val neg = j < b.len && b[j] == 45u8
@@ -461,6 +490,14 @@ private fun jsonNumber(b: &Bytes, i: U64): Result<JsonAt, JsonError> {
   if (b[j] == 48u8) {
     j = j + 1u64
   } else if (isDigit(b[j])) {
+    // 8 digits at a time while they fit in the 19 (the first is not 0, so all are significant)
+    while (nd <= 11u64 && j <= b.len && b.len - j >= 8u64) decreases (b.len - j) {
+      val x = b.loadLe64(j)
+      if (!jsonEightDigits(x)) { break }
+      w = w *% 100_000_000u64 +% jsonEightValue(x)
+      nd = nd + 8u64
+      j = j + 8u64
+    }
     while (j < b.len && isDigit(b[j])) decreases (b.len - j) {
       if (nd < 19u64) {
         w = w *% 10u64 +% (b[j] - 48u8).toU64()
@@ -477,6 +514,15 @@ private fun jsonNumber(b: &Bytes, i: U64): Result<JsonAt, JsonError> {
   if (j < b.len && b[j] == 46u8) {
     j = j + 1u64
     if (j >= b.len || !isDigit(b[j])) { return jsonErr(j, JsonErrorKind.BadNumber) }
+    // 8 digits at a time once a significant digit was seen, while they fit in the 19
+    while (nd > 0u64 && nd <= 11u64 && j <= b.len && b.len - j >= 8u64) decreases (b.len - j) {
+      val x = b.loadLe64(j)
+      if (!jsonEightDigits(x)) { break }
+      w = w *% 100_000_000u64 +% jsonEightValue(x)
+      nd = nd + 8u64
+      frac = frac + 8u64
+      j = j + 8u64
+    }
     while (j < b.len && isDigit(b[j])) decreases (b.len - j) {
       val d = (b[j] - 48u8).toU64()
       // zeros before the first significant digit only scale
@@ -552,7 +598,7 @@ private fun jsonPlainEnd(b: &Bytes, j0: U64): U64 {
     val q = x ^ 0x2222_2222_2222_2222u64
     val s = x ^ 0x5C5C_5C5C_5C5C_5C5Cu64
     val m = (((q -% 0x0101_0101_0101_0101u64) & ~q) | ((s -% 0x0101_0101_0101_0101u64) & ~s) |
-      ((x -% 0x2020_2020_2020_2020u64) & ~x)) & 0x8080_8080_8080_8080u64
+        ((x -% 0x2020_2020_2020_2020u64) & ~x)) & 0x8080_8080_8080_8080u64
     if (m != 0u64) { return j + (ctz(m).toU64() >> 3) }
     j = j + 8u64
   }
@@ -1203,16 +1249,45 @@ private fun jsonToDecimal(q: I64, c: U64): (U64, I64) {
   (if (cmp < 0i128 || (cmp == 0i128 && (s & 1u64) == 0u64)) { s } else { t }, k)
 }
 
-// the n decimal digits of f (n its digit count) at the end of `out`
+// the 8 decimal digits of x < 10^8 (leading zeros included) in ASCII, the first in the lowest
+// byte: two 4-digit halves in 32-bit lanes, then pairs in 16-bit lanes, then single digits in
+// bytes (each lane's quotient by 100 or 10 by a multiply and a shift, exact below 10^4 and 10^2)
+private fun jsonDigits8(x: U64): U64 {
+  val hi = x / 10000u64
+  val v4 = hi | ((x - hi * 10000u64) << 32)
+  val h = ((v4 * 10486u64) >> 20) & 0x0000_007F_0000_007Fu64
+  val v2 = h | ((v4 - 100u64 * h) << 16)
+  val t = ((v2 * 103u64) >> 10) & 0x000F_000F_000F_000Fu64
+  (t | ((v2 - 10u64 * t) << 8)) | 0x3030_3030_3030_3030u64
+}
+
+// the m decimal digits of x < 10^m (1 <= m <= 8) at the end of `out`: one 8-byte store, the
+// leading zero bytes shifted out and the store's surplus cut off
+private fun jsonPutFew(out: &mut Buf<U8>, x: U64, m: U64) {
+  val z = (8u64 - m) << 3
+  out.pushLe64(jsonDigits8(x) >> z)
+  out.truncate(out.len - (8u64 - m))
+}
+
+// the number of decimal digits of x (1 for 0): floor(log10 x) from the bit length (1233 / 4096
+// is just above log10 2, so t is it or one more), then one comparison
+private fun jsonDigitCount(x: U64): U64 {
+  val t = ((64u64 - clz(x | 1u64).toU64()) * 1233u64) >> 12
+  if (x < JSON_POW10[t]) { t } else { t + 1u64 }
+}
+
+// the n decimal digits of f (n its digit count, 1..20) at the end of `out`, 8 at a time
 private fun jsonPutDigits(out: &mut Buf<U8>, f: U64, n: U64) {
-  val base = out.len
-  out.resize(base + n, 48u8)
-  var x = f
-  var i = n
-  while (i > 0u64) decreases (i) {
-    i = i - 1u64
-    out[base + i] = 48u8 + (x % 10u64).truncU8()
-    x = x / 10u64
+  if (n > 16u64) {
+    jsonPutFew(out, f / 10_000_000_000_000_000u64, n - 16u64)
+    val r = f % 10_000_000_000_000_000u64
+    out.pushLe64(jsonDigits8(r / 100_000_000u64))
+    out.pushLe64(jsonDigits8(r % 100_000_000u64))
+  } else if (n > 8u64) {
+    jsonPutFew(out, f / 100_000_000u64, n - 8u64)
+    out.pushLe64(jsonDigits8(f % 100_000_000u64))
+  } else if (n > 0u64) {
+    jsonPutFew(out, f, n)
   }
 }
 
@@ -1249,8 +1324,7 @@ private fun jsonPutF64(out: &mut Buf<U8>, bits: U64): Bool {
     f = f / 10u64
     e = e + 1i64
   }
-  var n = 1u64
-  while (n < 20u64 && f >= JSON_POW10[n]) decreases (20u64 - n) { n = n + 1u64 }
+  val n = jsonDigitCount(f)
   if ((bits >> 63) == 1u64) { out.push(45u8) }
   val k = e + n.truncI64()
   val ni = n.truncI64()

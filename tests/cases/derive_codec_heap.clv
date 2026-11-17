@@ -108,6 +108,7 @@ export fun encBatch(n: U64, k: U8): Bytes {
   out
 }
 
-export fun roundtripBatch(n: U64, k: U8, pre: U8, post: U8): Bool = batch(n, k).roundtrips(pre, post)
+export fun roundtripBatch(n: U64, k: U8, pre: U8, post: U8): Bool =
+  batch(n, k).roundtrips(pre, post)
 
 export fun decBatch(b: &Bytes): String = decodeShow<Batch>(b)
