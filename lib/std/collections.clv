@@ -204,6 +204,11 @@ fun <T: Ord> Buf<T>.sort(&mut this) { this.sortBy { a, b -> a < b } }
 fun <T> Buf<T>.sortBy(&mut this, less: (&T, &T) -> Bool) {
   val n = this.len
   if (n < 2u64) { return }
+  if (isPlain<T>() && n <= 32u64) {
+    var sc = this.copyRange(0u64, n) ?: Buf<T>()
+    if (sc.len == n) { smallSortPlain(this, 0u64, n, sc, 0u64, less) }
+    return
+  }
   if (n <= 20u64) {
     insertionRange(this, 0u64, n, less)
     return
@@ -417,6 +422,172 @@ private fun <T> insertionRange(a: &mut Buf<T>, s: U64, e: U64, less: (&T, &T) ->
   }
 }
 
+// ---- small sorts for plain elements ----------------------------------------------------------
+// (`isPlain<T>()`: an element is copied, one load and one store, and may be held in a local)
+
+// Stable sort of the four elements a[b, b + 4), in place: five comparisons and no branch on
+// the data (Rust's `sort4_stable`). The first two comparisons order the pairs, the next two
+// find the least and the greatest, the last orders the two in between; the four offsets are
+// a permutation of 0 .. 3 whatever `less` answers.
+private fun <T> sort4Plain(a: &mut Buf<T>, b: U64, less: (&T, &T) -> Bool)
+  requires b <= a.len && 4u64 <= a.len - b
+{
+  // offsets from b, each 0 .. 3 (`& 3` says so to the compiler; it changes no value)
+  val c1 = less(a[b + 1u64], a[b])
+  val c2 = less(a[b + 3u64], a[b + 2u64])
+  val oa = if (c1) { 1u64 } else { 0u64 }
+  val ob = oa ^ 1u64
+  val oc = if (c2) { 3u64 } else { 2u64 }
+  val od = oc ^ 1u64
+  val c3 = less(a[b + (oc & 3u64)], a[b + (oa & 3u64)])
+  val c4 = less(a[b + (od & 3u64)], a[b + (ob & 3u64)])
+  val mn = if (c3) { oc } else { oa }
+  val mx = if (c4) { ob } else { od }
+  val ul = if (c3) { oa } else if (c4) { oc } else { ob }
+  val ur = if (c4) { od } else if (c3) { ob } else { oc }
+  val c5 = less(a[b + (ur & 3u64)], a[b + (ul & 3u64)])
+  val l = if (c5) { ur } else { ul }
+  val h = if (c5) { ul } else { ur }
+  val v0 = a[b + (mn & 3u64)]
+  val v1 = a[b + (l & 3u64)]
+  val v2 = a[b + (h & 3u64)]
+  val v3 = a[b + (mx & 3u64)]
+  a[b] = v0
+  a[b + 1u64] = v1
+  a[b + 2u64] = v2
+  a[b + 3u64] = v3
+}
+
+// Merge the sorted runs src[sl, sl + half) and src[sl + half, sl + len) (half = len / 2) into
+// dst[dl, dl + len), stable, from both ends at once (Rust's `bidirectional_merge`): each of
+// the `half` steps writes the least element left at the front and the greatest at the back,
+// its source index chosen by the comparison, so no branch depends on the data and the two
+// chains run in parallel. `nr` counts the front's takes from the right run and `nl` the
+// back's takes from the left run (each at most the step number, so every index is in its
+// run). With a strict weak order both ends meet (nr = nl, or nr = nl + 1 with the middle
+// element of an odd length still in the left run); any other outcome means `less` is no
+// order, and dst gets src's elements as they are (a permutation still).
+private fun <T> mergeBi(
+  src: &Buf<T>,
+  sl: U64,
+  dst: &mut Buf<T>,
+  dl: U64,
+  half: U64,
+  len: U64,
+  less: (&T, &T) -> Bool
+)
+  requires 1u64 <= half && half <= len && 2u64 * half <= len && len <= 2u64 * half + 1u64 &&
+    sl + len <= src.len && dl + len <= dst.len
+{
+  dst.swap(dl, dl)
+  val m = sl + half
+  val top = sl + len - 1u64
+  val dend = dl + len
+  var nr = 0u64
+  var nl = 0u64
+  for (t in 0u64 until half) {
+    val l = sl + (t - nr)
+    val r = m + nr
+    var f = l
+    if (less(src[r], src[l])) {
+      f = r
+      nr = nr + 1u64
+    }
+    val le = m - 1u64 - nl
+    val re = top - (t - nl)
+    var g = re
+    if (less(src[re], src[le])) {
+      g = le
+      nl = nl + 1u64
+    }
+    dst[dend - (t + 1u64)] = src[g]
+    dst[dl + t] = src[f]
+  }
+  var ok = nr == nl
+  if (len > 2u64 * half) {
+    // odd: one element is left, in the left run when the front took one more from the right
+    val inLeft = nr == nl + 1u64
+    ok = ok || inLeft
+    if (ok) { dst[dl + half] = src[if (inLeft) { sl + (half - nr) } else { m + nr }] }
+  }
+  if (!ok) {
+    for (k in 0u64 until len) { dst[dl + k] = src[sl + k] }
+  }
+}
+
+// dst[db, db + pre) is sorted: insert src[sb + pre], .., src[sb + cnt - 1] one by one, so
+// that dst[db, db + cnt) is src[sb, sb + cnt) sorted (stable). Each goes after every element
+// not above it; the elements above it move up one place as the scan passes them.
+private fun <T> insertTail(
+  src: &Buf<T>,
+  sb: U64,
+  dst: &mut Buf<T>,
+  db: U64,
+  pre: U64,
+  cnt: U64,
+  less: (&T, &T) -> Bool
+)
+  requires 1u64 <= pre && pre <= cnt && sb <= src.len && cnt <= src.len - sb && db <= dst.len &&
+    cnt <= dst.len - db
+{
+  dst.swap(db, db)
+  for (i in pre until cnt) {
+    var p = i
+    for (t in 0u64 until i) {
+      val j = i - t
+      if (!less(src[sb + i], dst[db + (j - 1u64)])) { break }
+      dst[db + j] = dst[db + (j - 1u64)]
+      p = j - 1u64
+    }
+    dst[db + p] = src[sb + i]
+  }
+}
+
+// Stable sort of a[lo, hi), at most 32 plain elements, with the scratch s[sb, sb + (hi - lo))
+// (Rust's `small_sort_general`): each half gets a sorted start in the scratch (8 elements
+// from two `sort4Plain` and a merge, 4 from one `sort4Plain`, or 1), the rest of the half is
+// inserted behind it, and the two halves are merged back into a.
+private fun <T> smallSortPlain(
+  a: &mut Buf<T>,
+  lo: U64,
+  hi: U64,
+  s: &mut Buf<T>,
+  sb: U64,
+  less: (&T, &T) -> Bool
+)
+  requires lo <= hi && hi <= a.len && sb <= s.len && hi - lo <= s.len - sb
+{
+  val len = hi - lo
+  if (len < 2u64) { return }
+  val h = len / 2u64
+  val mid = lo + h
+  var pre = 1u64
+  if (len >= 16u64) {
+    sort4Plain(a, lo, less)
+    sort4Plain(a, lo + 4u64, less)
+    mergeBi(a, lo, s, sb, 4u64, 8u64, less)
+    sort4Plain(a, mid, less)
+    sort4Plain(a, mid + 4u64, less)
+    mergeBi(a, mid, s, sb + h, 4u64, 8u64, less)
+    pre = 8u64
+  } else if (len >= 8u64) {
+    sort4Plain(a, lo, less)
+    sort4Plain(a, mid, less)
+    s.swap(sb, sb)
+    for (k in 0u64 until 4u64) {
+      s[sb + k] = a[lo + k]
+      s[sb + h + k] = a[mid + k]
+    }
+    pre = 4u64
+  } else {
+    s[sb] = a[lo]
+    s[sb + h] = a[mid]
+  }
+  insertTail(a, lo, s, sb, pre, h, less)
+  insertTail(a, mid, s, sb + h, pre, len - h, less)
+  mergeBi(s, sb, a, lo, h, len, less)
+}
+
 // the index of the median of a[i], a[j], a[k] (one of the three, whatever `less` says)
 private fun <T> median3(a: &Buf<T>, i: U64, j: U64, k: U64, less: (&T, &T) -> Bool): U64 {
   val x = less(a[i], a[j])
@@ -567,6 +738,8 @@ private fun <T> stableQuicksort(
   work.push(0u64)
   val budget = 4u64 * (hi0 - lo0) + 64u64
   var steps = 0u64
+  // up to this many elements: the small sort (plain elements) or insertion sort
+  val small = if (isPlain<T>()) { 32u64 } else { 20u64 }
   while (work.len >= 4u64 && steps < budget) decreases (budget - steps) {
     steps = steps + 1u64
     val fl = work.pop() ?: 0u64
@@ -579,12 +752,14 @@ private fun <T> stableQuicksort(
     // the ancestor (a stand-in when there is none, never read)
     val anc = if (has) { ancs.pop() ?: a[lo] } else { a[lo] }
     val len = hi - lo
-    if (len <= 20u64 || lim == 0u64) {
+    if (len <= small || lim == 0u64) {
       homeRange(a, s, lo, hi, inS, rev)
-      if (len <= 20u64) {
-        insertionRange(a, lo, hi, less)
-      } else {
+      if (len > small) {
         mergeSortRange(a, s, lo, hi, less)
+      } else if (isPlain<T>()) {
+        smallSortPlain(a, lo, hi, s, lo, less)
+      } else {
+        insertionRange(a, lo, hi, less)
       }
     } else {
       // the pivot: a second reference, so it may move
@@ -779,8 +954,15 @@ fun <T: Ord> Buf<T>.sortUnstable(&mut this) { this.sortUnstableBy { a, b -> a < 
 fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
   val n = this.len
   if (n < 2u64) { return }
-  if (n <= 20u64) {
-    insertionRange(this, 0u64, n, less)
+  // plain elements: ranges of up to 32 go to the small sort, with a scratch of 32 elements
+  val small = if (isPlain<T>()) { 32u64 } else { 20u64 }
+  var sc = if (isPlain<T>()) { this.copyRange(0u64, if (n < 32u64) { n } else { 32u64 }) ?: Buf<T>() } else { Buf<T>() }
+  if (n <= small) {
+    if (isPlain<T>()) {
+      if (sc.len == n) { smallSortPlain(this, 0u64, n, sc, 0u64, less) }
+    } else {
+      insertionRange(this, 0u64, n, less)
+    }
     return
   }
   if (runAt(this, 0u64, n, less) == n) { return }
@@ -807,8 +989,12 @@ fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
     val hi = stack.pop() ?: 0u64
     val lo = stack.pop() ?: 0u64
     val len = hi - lo
-    if (len <= 20u64) {
-      insertionRange(this, lo, hi, less)
+    if (len <= small) {
+      if (isPlain<T>()) {
+        if (hi <= this.len && len <= sc.len) { smallSortPlain(this, lo, hi, sc, 0u64, less) }
+      } else {
+        insertionRange(this, lo, hi, less)
+      }
     } else if (bad == 0u64) {
       heapRange(this, lo, hi, less)
     } else {
