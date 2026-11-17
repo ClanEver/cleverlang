@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The power-of-ten tables of lib/std/floattext.clv (SPEC-v3 §17.2), from exact integers.
 
-  python3 tests/models/floattext_tables.py table   print both tables as Clever constants
+  python3 tests/models/floattext_tables.py table   print the tables as Clever constants
   python3 tests/models/floattext_tables.py check   exit 1 unless floattext.clv holds them
 
 FT_G (Schubfach, Giulietti, "The Schubfach way to render doubles", 2021, §9.8.3, as in the
@@ -12,6 +12,9 @@ and FT_G[2 (k + 324) + 1].
 FT_P5 (Eisel-Lemire, Lemire 2021, and fast_float's table): for q = -342 .. 308, 5^q as 128
 bits with the top bit set, truncated for q >= 0 and rounded up from 2^b / 5^-q for q < 0, the
 high word at FT_P5[2 (q + 342)], the low one after it (the table of bench/json/pow5.py).
+
+FT_EXACT10 (Clinger's fast path): 10^k for k = 0 .. 22 as IEEE binary64 bit patterns, each
+exact (10^k < 2^53 * 2^k and 5^k < 2^53), built here from the integer, not from a float.
 """
 import os
 import re
@@ -82,6 +85,17 @@ def p5_table():
     return words
 
 
+def exact10_table():
+    words = []
+    for k in range(23):
+        v = 10 ** k
+        e = v.bit_length() - 1                 # 2^e <= v < 2^(e+1)
+        assert v % (1 << max(0, e - 52)) == 0  # exact in 53 bits
+        frac = (v << (52 - e)) if e <= 52 else (v >> (e - 52))
+        words.append(((e + 1023) << 52) | (frac & ((1 << 52) - 1)))
+    return words
+
+
 def render(name, words):
     lines = []
     for i in range(0, len(words), 4):
@@ -90,7 +104,7 @@ def render(name, words):
 
 
 def main(argv):
-    tables = [("FT_G", g_table()), ("FT_P5", p5_table())]
+    tables = [("FT_G", g_table()), ("FT_P5", p5_table()), ("FT_EXACT10", exact10_table())]
     if argv[:1] == ["table"]:
         for n, w in tables:
             print(render(n, w))
@@ -105,7 +119,7 @@ def main(argv):
                 print("floattext_tables: %s differs from the exact table" % n)
                 ok = False
         if ok:
-            print("floattext_tables: FT_G and FT_P5 match")
+            print("floattext_tables: FT_G, FT_P5 and FT_EXACT10 match")
         return 0 if ok else 1
     print(__doc__)
     return 2

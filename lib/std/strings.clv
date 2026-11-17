@@ -496,11 +496,19 @@ private fun parseFloatBits(b: &Bytes, from: U64, to: U64, p: U64, w: U64): Resul
     exp = if (eneg) { exp - e } else { exp + e }
   }
   // at most 19 digits: v is exact, and Eisel-Lemire also gives the 0 and the infinity
-  if (total <= 19u64) { return Ok(sign | (if (v == 0u64) { 0u64 } else { ftEiselLemire(
-    v,
-    exp,
-    p
-  ) })) }
+  if (total <= 19u64) {
+    if (v == 0u64) { return Ok(sign) }
+    // Clinger's fast path (F64): v and 10^|exp| are exact F64s, so one IEEE multiply or
+    // divide rounds their product or quotient correctly (law `f64_parse_ref`)
+    if (p == 53u64 && v <= 9007199254740992u64 && exp >= -22i64 && exp <= 22i64) {
+      val x = v.toF64()
+      val r = if (exp < 0i64) { x / F64.fromBits(FT_EXACT10[(0i64 - exp).truncU64()]) } else {
+        x * F64.fromBits(FT_EXACT10[exp.truncU64()])
+      }
+      return Ok(sign | r.toBits())
+    }
+    return Ok(sign | ftEiselLemire(v, exp, p))
+  }
   // the significant digits: without the leading zeros (and the point among them)
   var j = intStart
   var lead = 0u64

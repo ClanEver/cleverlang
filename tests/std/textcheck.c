@@ -11,6 +11,7 @@ uint64_t fmt64Edges(uint64_t n);
 uint64_t fmt32Range(uint64_t lo, uint64_t hi);
 uint64_t parseRandom(uint64_t seed, uint64_t n);
 uint64_t parseTies(uint64_t seed, uint64_t n);
+uint64_t parseClinger(uint64_t seed, uint64_t n);
 uint64_t utf8Random(uint64_t seed, uint64_t n);
 uint64_t parseTexts(uint64_t seed, uint64_t n);
 uint64_t parseInts(uint64_t seed, uint64_t n);
@@ -33,6 +34,7 @@ int main(int argc, char **argv) {
   report("fmt32 subnormals + low", 1 << 24, fmt32Range(0, 1 << 24));
   report("parse random", n, parseRandom(2, n));
   report("parse ties", n, parseTies(3, n));
+  report("parse Clinger range", n + 4 * 49, parseClinger(9, n));
   report("utf8 random", n, utf8Random(4, n));
   report("parse texts", n, parseTexts(5, n));
   report("parse ints", n, parseInts(6, n));
