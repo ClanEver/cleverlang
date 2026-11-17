@@ -357,6 +357,13 @@ inductive SliceOp where
   /-- `s.toBuf()`: places `[s]`, a slice or array place; a new `Buf` with a copy of its
   elements (capacity exactly the length). -/
   | bufOfSlice
+  /-- `isPlain<T>()` (SPEC-v3 §3.2): does a value of type `ty` hold no heap value
+  (`!RecordEnv.holdsHeap ty`: no `Buf`, `String`, `Map`, heap record or heap enum inside), so
+  that copying it is a plain copy of its bytes? No places, no arguments, never traps, pure.
+  It exists only in generic bodies: Mono replaces it by the literal at each instance
+  (`Mono.resolvePlain`), so nothing after Mono sees it; the Lean model's generic definition
+  reads the type's `ElemPlain` instance. -/
+  | plainTy (ty : Ty)
   -- The operations of unsafe code on `RawPtr` (SPEC-v3 §11.4, U1). Places `[perm]`: the
   -- permission token the operation needs (a ghost borrow, for the ownership checks; never
   -- evaluated), or `[]`. Nothing is checked at run time: an access outside a live block is

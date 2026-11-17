@@ -237,10 +237,12 @@ fun <T> Buf<T>.sortBy(&mut this, less: (&T, &T) -> Bool) {
   }
   starts.push(n)
   // the scratch: n elements (second references), exactly n allocated
-  var tmp = Buf<T>.withCapacity(n)
-  for (i in 0u64 until n) {
-    val x = this[i]
-    tmp.push(x)
+  var tmp = if (isPlain<T>()) { this.copyRange(0u64, n) ?: Buf<T>() } else { Buf<T>.withCapacity(n) }
+  if (!isPlain<T>()) {
+    for (i in 0u64 until n) {
+      val x = this[i]
+      tmp.push(x)
+    }
   }
   for (r in 0u64 until sorted.len) {
     if (!sorted[r]) { stableQuicksort(this, tmp, starts[r], starts[r + 1u64], less) }
@@ -304,8 +306,19 @@ fun <T> Buf<T>.sortByKey(&mut this, key: (&T) -> U64) {
     }
   }
   if (inTmp) {
-    for (i in 0u64 until n) { this.swapWith(i, tmp, i) }
+    if (isPlain<T>()) {
+      copyBack(this, tmp, n)
+    } else {
+      for (i in 0u64 until n) { this.swapWith(i, tmp, i) }
+    }
   }
+}
+
+// a[0, n) = s[0, n) for plain elements (a block copy)
+private fun <T> copyBack(a: &mut Buf<T>, s: &Buf<T>, n: U64) requires n <= a.len && n <= s.len {
+  if (n == 0u64) { return }
+  a.swap(0u64, 0u64)
+  for (i in 0u64 until n) { a[i] = s[i] }
 }
 
 // the counts of each byte value of every key, byte d's in cnt[256 d, 256 d + 256)
@@ -335,6 +348,16 @@ private fun <T> radixScatter(
   src.swap(0u64, 0u64)
   dst.swap(0u64, 0u64)
   off.swap(0u64, 0u64)
+  if (isPlain<T>()) {
+    // plain elements: one copy each, the source left as it is
+    for (i in 0u64 until src.len) {
+      val b = (key(src[i]) >> sh) & 255u64
+      val o = off[b]
+      dst[o] = src[i]
+      off[b] = o + 1u64
+    }
+    return
+  }
   for (i in 0u64 until src.len) {
     val b = (key(src[i]) >> sh) & 255u64
     val o = off[b]
@@ -435,12 +458,32 @@ private fun <T> partitionInto(
   pivot: &T,
   goLeft: (&T, &T) -> Bool
 ): U64 requires lo < hi && hi <= src.len && hi <= dst.len {
+  var l = lo
+  val top = hi - 1u64
+  if (isPlain<T>()) {
+    // plain elements (no heap value inside, `isPlain`): one copy each, src left as it is (its
+    // range is dead until a later level writes it again)
+    dst.swap(lo, lo)
+    if (!rev) {
+      for (k in lo until hi) {
+        val left = goLeft(src[k], pivot)
+        dst[if (left) { l } else { top - (k - l) }] = src[k]
+        if (left) { l = l + 1u64 }
+      }
+    } else {
+      for (i in lo until hi) {
+        val k = top - (i - lo)
+        val left = goLeft(src[k], pivot)
+        dst[if (left) { l } else { top - (i - l) }] = src[k]
+        if (left) { l = l + 1u64 }
+      }
+    }
+    return l - lo
+  }
   // both blocks made unique once (a swap of an element with itself): the loop's swaps then
   // skip the copy-on-write check (§2.13)
   src.swap(lo, lo)
   dst.swap(lo, lo)
-  var l = lo
-  val top = hi - 1u64
   if (!rev) {
     for (k in lo until hi) {
       // l - lo elements went left so far, k - l right: the right part's next slot is
@@ -466,7 +509,14 @@ private fun <T> homeRange(a: &mut Buf<T>, s: &mut Buf<T>, lo: U64, hi: U64, inS:
   requires lo < hi && hi <= a.len && hi <= s.len
 {
   val top = hi - 1u64
-  if (inS) {
+  if (inS && isPlain<T>()) {
+    a.swap(lo, lo)
+    if (rev) {
+      for (k in lo until hi) { a[k] = s[top - (k - lo)] }
+    } else {
+      for (k in lo until hi) { a[k] = s[k] }
+    }
+  } else if (inS) {
     a.swap(lo, lo)
     s.swap(lo, lo)
     if (rev) {
@@ -634,6 +684,10 @@ private fun <T> mergeRuns(
   if (lo >= mid || mid >= hi) { return }
   // already in order
   if (!less(a[mid], a[mid - 1u64])) { return }
+  if (isPlain<T>()) {
+    mergePlain(a, s, lo, mid, hi, less)
+    return
+  }
   for (k in lo until hi) { a.swapWith(k, s, k) }
   // each step one swap: the next element of the left run unless that run is done or the
   // right run's next is below it (the two cannot both be done before k reaches hi)
@@ -645,6 +699,41 @@ private fun <T> mergeRuns(
     a.swapWith(k, s, if (left) { i } else { j })
     i = i +% g
     j = j +% (1u64 -% g)
+  }
+}
+
+// mergeRuns for plain elements: both runs copied to s[lo, hi) (a block copy), then merged
+// back, one copy per element; while both runs have elements a step is branch-free (the
+// source index is chosen by the comparison), then the rest of the run left over is copied
+private fun <T> mergePlain(
+  a: &mut Buf<T>,
+  s: &mut Buf<T>,
+  lo: U64,
+  mid: U64,
+  hi: U64,
+  less: (&T, &T) -> Bool
+) requires lo < mid && mid < hi && hi <= a.len && hi <= s.len {
+  a.swap(lo, lo)
+  s.swap(lo, lo)
+  for (k in lo until hi) { s[k] = a[k] }
+  var i = lo
+  var j = mid
+  var k = lo
+  while (i < mid && j < hi) decreases (hi - k) {
+    val left = !less(s[j], s[i])
+    a[k] = s[if (left) { i } else { j }]
+    if (left) { i = i + 1u64 } else { j = j + 1u64 }
+    k = k + 1u64
+  }
+  while (i < mid) decreases (mid - i) {
+    a[k] = s[i]
+    i = i + 1u64
+    k = k + 1u64
+  }
+  while (j < hi) decreases (hi - j) {
+    a[k] = s[j]
+    j = j + 1u64
+    k = k + 1u64
   }
 }
 

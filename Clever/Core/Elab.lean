@@ -2480,7 +2480,7 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
                           generics := reached.filter (!·.tparams.isEmpty),
                           instances := s.instances, traits, impls, genericImpls }
     rounds := rounds + 1
-    match Mono.run p0 >>= Mono.runData with
+    match (Mono.run p0 >>= Mono.runData).map Mono.resolvePlain with
     | .ok p1 =>
       prog := { p1 with consts := s.consts }
       if !more then break
@@ -2923,6 +2923,14 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
       elabRecordCons p d.name args exp (some tas)
     | none =>
       if let some e ← elabUnsafeBuiltin? p f (some tas) args exp then return e
+      if f == "isPlain" then
+        -- `isPlain<T>()` (SPEC-v3 §3.2): does a `T` hold no heap value? Mono gives the
+        -- answer at each instance (`Mono.resolvePlain`)
+        let [ta] := tas | throwAt p "`isPlain` takes one type: `isPlain<T>()`"
+        unless args.isEmpty do throwAt p "`isPlain<T>()` takes no arguments"
+        let t ← resolveTy ta
+        expectTy p exp .bool
+        return .sliceOp .bool p (.plainTy t) [] [] false
       if f == "Channel" then elabChannelNew p tas args exp
       else if f == "Atomic" then elabAtomicNew p tas args exp
       else if f == "Map" || f == "Set" then elabMapNew p f tas args exp
@@ -8678,7 +8686,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       reduces := s.reduces
       warnings := s.warnings }
     -- Mono (SPEC-v3 §3.2): one instance per use; Flow and the backends see no generics
-    let p1 ← match Mono.run p0 >>= Mono.runData with
+    let p1 ← match (Mono.run p0 >>= Mono.runData).map Mono.resolvePlain with
       | .ok p => pure p
       | .error e => throw e
     let funcs ← match Recursion.check p1.funcs id p1.datas with

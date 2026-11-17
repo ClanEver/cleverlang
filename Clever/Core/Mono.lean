@@ -36,82 +36,90 @@ def instName (g : String) (args : List Ty) : String :=
 /-! ## Rewriting types and callees in Core -/
 
 mutual
-partial def mapExpr (ft : Ty → Ty) (fc : String → String) : Expr → Expr
+partial def mapExprX (ft : Ty → Ty) (fc : String → String) (fx : Expr → Expr) (e : Expr) : Expr :=
+  fx <| match e with
   | .lit t n => .lit (ft t) n
   | .boolLit t b => .boolLit (ft t) b
   | .unit t => .unit (ft t)
   | .var t n m => .var (ft t) n m
   | .const t n => .const (ft t) n
-  | .unary t op a => .unary (ft t) op (mapExpr ft fc a)
-  | .binary t p op a b => .binary (ft t) p op (mapExpr ft fc a) (mapExpr ft fc b)
-  | .cast t k a => .cast (ft t) k (mapExpr ft fc a)
-  | .intrinsic t op as => .intrinsic (ft t) op (as.map (mapExpr ft fc))
-  | .call t p c as => .call (ft t) p (fc c) (as.map (mapArg ft fc))
+  | .unary t op a => .unary (ft t) op (mapExprX ft fc fx a)
+  | .binary t p op a b => .binary (ft t) p op (mapExprX ft fc fx a) (mapExprX ft fc fx b)
+  | .cast t k a => .cast (ft t) k (mapExprX ft fc fx a)
+  | .intrinsic t op as => .intrinsic (ft t) op (as.map (mapExprX ft fc fx))
+  | .call t p c as => .call (ft t) p (fc c) (as.map (mapArgX ft fc fx))
   | .field t r rn n i =>
     -- a field of a generic record names the generic until its instance exists (§3.2)
-    let r' := mapExpr ft fc r
+    let r' := mapExprX ft fc fx r
     .field (ft t) r' (match r'.ty with | .record m => m | _ => rn) n i
-  | .index t p a i c => .index (ft t) p (mapExpr ft fc a) (mapExpr ft fc i) c
+  | .index t p a i c => .index (ft t) p (mapExprX ft fc fx a) (mapExprX ft fc fx i) c
   | .record t n fs =>
     let t' := ft t
-    .record t' (match t' with | .record m => m | _ => n) (fs.map (mapExpr ft fc))
-  | .arrayLit t es => .arrayLit (ft t) (es.map (mapExpr ft fc))
-  | .arrayRepeat t e n => .arrayRepeat (ft t) (mapExpr ft fc e) n
-  | .ite t c a b => .ite (ft t) (mapExpr ft fc c) (mapExpr ft fc a) (mapExpr ft fc b)
-  | .block t ss r => .block (ft t) (ss.map (mapStmt ft fc)) (mapExpr ft fc r)
+    .record t' (match t' with | .record m => m | _ => n) (fs.map (mapExprX ft fc fx))
+  | .arrayLit t es => .arrayLit (ft t) (es.map (mapExprX ft fc fx))
+  | .arrayRepeat t e n => .arrayRepeat (ft t) (mapExprX ft fc fx e) n
+  | .ite t c a b => .ite (ft t) (mapExprX ft fc fx c) (mapExprX ft fc fx a) (mapExprX ft fc fx b)
+  | .block t ss r => .block (ft t) (ss.map (mapStmtX ft fc fx)) (mapExprX ft fc fx r)
   | .unreachable t => .unreachable (ft t)
-  | .prim t p as => .prim (ft t) p (as.map (mapExpr ft fc))
-  | .tuple t es => .tuple (ft t) (es.map (mapExpr ft fc))
-  | .ofPlace t pl => .ofPlace (ft t) (mapPlace ft fc pl)
-  | .sliceOp t p op ps as c => .sliceOp (ft t) p op (ps.map (mapPlace ft fc)) (as.map (mapExpr ft fc)) c
-  | .construct t v as => .construct (ft t) v (as.map (mapExpr ft fc))
+  | .prim t p as => .prim (ft t) p (as.map (mapExprX ft fc fx))
+  | .tuple t es => .tuple (ft t) (es.map (mapExprX ft fc fx))
+  | .ofPlace t pl => .ofPlace (ft t) (mapPlaceX ft fc fx pl)
+  | .sliceOp t p op ps as c =>
+    let op := match op with
+      | .plainTy u => .plainTy (ft u)
+      | o => o
+    .sliceOp (ft t) p op (ps.map (mapPlaceX ft fc fx)) (as.map (mapExprX ft fc fx)) c
+  | .construct t v as => .construct (ft t) v (as.map (mapExprX ft fc fx))
   | .cases t sc arms d =>
-    .cases (ft t) (mapExpr ft fc sc) (arms.map fun | .mk vs b => .mk vs (mapExpr ft fc b))
-      (d.map (mapExpr ft fc))
-  | .variantField t e v k => .variantField (ft t) (mapExpr ft fc e) v k
+    .cases (ft t) (mapExprX ft fc fx sc) (arms.map fun | .mk vs b => .mk vs (mapExprX ft fc fx b))
+      (d.map (mapExprX ft fc fx))
+  | .variantField t e v k => .variantField (ft t) (mapExprX ft fc fx e) v k
   | .unwrapFail t p => .unwrapFail (ft t) p
 
-partial def mapArg (ft : Ty → Ty) (fc : String → String) : CallArg → CallArg
-  | .val e => .val (mapExpr ft fc e)
-  | .ref p => .ref (mapPlace ft fc p)
-  | .refMut p => .refMut (mapPlace ft fc p)
-  | .refTemp e => .refTemp (mapExpr ft fc e)
+partial def mapArgX (ft : Ty → Ty) (fc : String → String) (fx : Expr → Expr) : CallArg → CallArg
+  | .val e => .val (mapExprX ft fc fx e)
+  | .ref p => .ref (mapPlaceX ft fc fx p)
+  | .refMut p => .refMut (mapPlaceX ft fc fx p)
+  | .refTemp e => .refTemp (mapExprX ft fc fx e)
 
-partial def mapPlace (ft : Ty → Ty) (fc : String → String) : Place → Place
+partial def mapPlaceX (ft : Ty → Ty) (fc : String → String) (fx : Expr → Expr) : Place → Place
   | .var t n m => .var (ft t) n m
   | .const t n => .const (ft t) n
-  | .index t p b i c => .index (ft t) p (mapPlace ft fc b) (mapExpr ft fc i) c
+  | .index t p b i c => .index (ft t) p (mapPlaceX ft fc fx b) (mapExprX ft fc fx i) c
   | .field t b rn n i =>
-    let b' := mapPlace ft fc b
+    let b' := mapPlaceX ft fc fx b
     .field (ft t) b' (match b'.ty with | .record m => m | _ => rn) n i
-  | .sub t p b o n c => .sub (ft t) p (mapPlace ft fc b) (mapExpr ft fc o) (mapExpr ft fc n) c
-  | .records t p b o n c => .records (ft t) p (mapPlace ft fc b) (mapExpr ft fc o) (mapExpr ft fc n) c
-  | .variantField t b v k => .variantField (ft t) (mapPlace ft fc b) v k
+  | .sub t p b o n c => .sub (ft t) p (mapPlaceX ft fc fx b) (mapExprX ft fc fx o) (mapExprX ft fc fx n) c
+  | .records t p b o n c => .records (ft t) p (mapPlaceX ft fc fx b) (mapExprX ft fc fx o) (mapExprX ft fc fx n) c
+  | .variantField t b v k => .variantField (ft t) (mapPlaceX ft fc fx b) v k
 
-partial def mapStmt (ft : Ty → Ty) (fc : String → String) : Stmt → Stmt
-  | .let p n t m e => .let p n (ft t) m (mapExpr ft fc e)
-  | .assign p pl e => .assign p (mapPlace ft fc pl) (mapExpr ft fc e)
-  | .forRange p v w lo hi b => .forRange p v w (mapExpr ft fc lo) (mapExpr ft fc hi) (b.map (mapStmt ft fc))
-  | .ret p e => .ret p (mapExpr ft fc e)
-  | .expr p e => .expr p (mapExpr ft fc e)
-  | .letTuple p ns e => .letTuple p (ns.map fun (n, t) => (n, ft t)) (mapExpr ft fc e)
+partial def mapStmtX (ft : Ty → Ty) (fc : String → String) (fx : Expr → Expr) : Stmt → Stmt
+  | .let p n t m e => .let p n (ft t) m (mapExprX ft fc fx e)
+  | .assign p pl e => .assign p (mapPlaceX ft fc fx pl) (mapExprX ft fc fx e)
+  | .forRange p v w lo hi b => .forRange p v w (mapExprX ft fc fx lo) (mapExprX ft fc fx hi) (b.map (mapStmtX ft fc fx))
+  | .ret p e => .ret p (mapExprX ft fc fx e)
+  | .expr p e => .expr p (mapExprX ft fc fx e)
+  | .letTuple p ns e => .letTuple p (ns.map fun (n, t) => (n, ft t)) (mapExprX ft fc fx e)
   | .forChunks p par i srcs b =>
-    .forChunks p par i (srcs.map fun | .mk n src el k m => .mk n (mapPlace ft fc src) (ft el) k m)
-      (b.map (mapStmt ft fc))
-  | .while p c m b => .while p (mapExpr ft fc c) (m.map (mapExpr ft fc)) (b.map (mapStmt ft fc))
+    .forChunks p par i (srcs.map fun | .mk n src el k m => .mk n (mapPlaceX ft fc fx src) (ft el) k m)
+      (b.map (mapStmtX ft fc fx))
+  | .while p c m b => .while p (mapExprX ft fc fx c) (m.map (mapExprX ft fc fx)) (b.map (mapStmtX ft fc fx))
   | .brk p => .brk p
 end
 
+/-- `mapExprX` without a rewrite of the nodes. -/
+def mapExpr (ft : Ty → Ty) (fc : String → String) : Expr → Expr := mapExprX ft fc id
+
 /-- Rewrite every type and callee of a function (its signature, body, contracts, measure). -/
-def mapFunc (ft : Ty → Ty) (fc : String → String) (f : Func) : Func :=
+def mapFunc (ft : Ty → Ty) (fc : String → String) (f : Func) (fx : Expr → Expr := id) : Func :=
   { f with
     params := f.params.map fun q => { q with ty := ft q.ty }
     ret := ft f.ret
-    body := f.body.map (mapExpr ft fc)
-    requires := f.requires.map fun r => { r with clause := mapExpr ft fc r.clause }
-    ensures := f.ensures.map fun e => { e with claim := mapExpr ft fc e.claim }
-    loopInvs := f.loopInvs.map fun e => { e with claim := mapExpr ft fc e.claim }
-    decreases := f.decreases.map (mapExpr ft fc) }
+    body := f.body.map (mapExprX ft fc fx)
+    requires := f.requires.map fun r => { r with clause := mapExprX ft fc fx r.clause }
+    ensures := f.ensures.map fun e => { e with claim := mapExprX ft fc fx e.claim }
+    loopInvs := f.loopInvs.map fun e => { e with claim := mapExprX ft fc fx e.claim }
+    decreases := f.decreases.map (mapExprX ft fc fx) }
 
 
 /-- The element type of a `Buf` inside `t` that is not a scalar, if any (generic code may
@@ -367,5 +375,43 @@ partial def runData (p : Program) : Except String Program := do
     laws := p.laws.map fun l =>
       { l with params := l.params.map (fun q => { q with ty := ft q.ty }), claim := mapExpr ft id l.claim }
     ctFuncs := p.ctFuncs.map fun (n, f) => (n, mapFunc ft id f) }
+
+/-! ## `isPlain<T>()` (SPEC-v3 §3.2)
+
+A generic body may ask whether its type parameter holds no heap value and choose how it moves
+elements (one copy of the bytes, or a swap that changes no reference count). The question is
+answered here, per instance, once every type is concrete: `SliceOp.plainTy t` becomes the
+literal `!holdsHeap t`, a `!` of a literal becomes the literal, and an `if` on a literal
+becomes the branch taken (when it has the `if`'s type), so every target compiles the one
+branch and no check, drop or share of the other. The Lean model keeps the question in the
+generic definition (`ElemPlain.plain T`) and each instance's `.mono` theorem proves the
+answer given here equal to the model's (§3.8). -/
+
+/-- The answer of `isPlain<t>()` for a concrete type of `env`. -/
+def plainTy (env : RecordEnv) (t : Ty) : Bool := !env.holdsHeap t
+
+/-- Replace every `isPlain<T>()` of the monomorphic code by its literal (see above). -/
+def resolvePlain (p : Program) : Program :=
+  let env : RecordEnv := p.datas
+  let uses (e : Expr) : Bool := foldExpr (fun acc x => acc || match x with
+    | .sliceOp _ _ (.plainTy _) .. => true
+    | _ => false) false e
+  if !(p.funcs.any fun f => (f.codeExprs ++ f.decreases).any uses) &&
+     !(p.laws.any (uses ·.claim)) && !(p.consts.any (uses ·.init)) &&
+     !(p.ctFuncs.any fun (_, f) => f.codeExprs.any uses) then p else
+  let fx : Expr → Expr
+    | .sliceOp _ _ (.plainTy t) .. => .boolLit .bool (plainTy env t)
+    | .unary t .not (.boolLit _ b) => .boolLit t !b
+    | .ite t (.boolLit _ c) a b =>
+      let r := if c then a else b
+      if r.ty == t then r else .ite t (.boolLit .bool c) a b
+    | e => e
+  let fixF (f : Func) : Func :=
+    if (f.codeExprs ++ f.decreases).any uses then mapFunc id id f fx else f
+  { p with
+    funcs := p.funcs.map fixF
+    consts := p.consts.map fun c => { c with init := mapExprX id id fx c.init }
+    laws := p.laws.map fun l => { l with claim := mapExprX id id fx l.claim }
+    ctFuncs := p.ctFuncs.map fun (n, f) => (n, fixF f) }
 
 end Clever.Core.Mono
