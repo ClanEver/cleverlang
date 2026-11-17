@@ -78,7 +78,9 @@ end <moduleName>
   [Inhabited T]` binders; inside it an instance call `g<T>` is `g (T := T)`. Each instance
   Mono made is its own `def` (`f$U64`), printed from Mono's output, with the theorem
   `f$U64.mono : f$U64 = f (T := UInt64)`: `rfl`, or for recursive instances an induction on
-  the measure (`emitMonos`).
+  the measure (`emitMonos`). `isPlain<T>()` (SPEC-v3 §3.2) is `ElemPlain.plain T` in a generic
+  body, whose definition then takes `[ElemPlain T]` (`plainUsers`); an instance has Mono's
+  literal there, so its `.mono` theorem checks the literal against the class (`preludePlain`).
 * **Traits** (SPEC-v3 §3.4, §3.8): a trait is a `class` whose fields are its methods, all
   returning `Except Trap`; an impl is an `instance` filled with the impl's functions
   (`Tr.m$H`) and the instances of the defaults it does not override; a default body is the

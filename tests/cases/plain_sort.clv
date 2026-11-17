@@ -158,7 +158,7 @@ export fun wordsBoth(n: U64, m: U64, seed: U64): U64 {
   if (a == b) { h } else { 0u64 }
 }
 
-// records wider than a word (40 bytes), stable by the first field
+// records of 32 bytes, stable by the first field
 export fun wideStable(n: U64, m: U64, seed: U64): U64 {
   var b = Buf<Wide>()
   var x = seed

@@ -197,6 +197,8 @@ fun <T> Buf<T>.retain(&mut this, keep: (&T) -> Bool) {
 // elements move, no reference count changes, SPEC-v3 §2.13): within the buffer, or with a
 // scratch buffer of exactly n elements (second references of them, dropped at the end), so
 // the memory needed is the buffer plus n elements and the buffer's capacity is unchanged.
+// Plain elements (`isPlain<T>()`, §3.2: no heap value inside) are copied instead, one load
+// and one store a move, and ranges of up to 32 of them go to a branch-free small sort.
 // O(n log n) comparisons; any `less`, even one that is no strict weak order, gives a
 // permutation (in an unspecified order) and never an access out of bounds.
 fun <T: Ord> Buf<T>.sort(&mut this) { this.sortBy { a, b -> a < b } }
@@ -242,7 +244,8 @@ fun <T> Buf<T>.sortBy(&mut this, less: (&T, &T) -> Bool) {
   }
   starts.push(n)
   // the scratch: n elements (second references), exactly n allocated
-  var tmp = if (isPlain<T>()) { this.copyRange(0u64, n) ?: Buf<T>() } else { Buf<T>.withCapacity(n) }
+  var tmp =
+    if (isPlain<T>()) { this.copyRange(0u64, n) ?: Buf<T>() } else { Buf<T>.withCapacity(n) }
   if (!isPlain<T>()) {
     for (i in 0u64 until n) {
       val x = this[i]
@@ -277,7 +280,8 @@ fun <T> Buf<T>.sortBy(&mut this, less: (&T, &T) -> Bool) {
 // an LSD radix sort: one pass counts the 8 bytes of every key (2048 counters), then one
 // scatter pass per byte from the lowest (a pass is skipped when every key has the same byte
 // there), each element moved by one swap between the buffer and a scratch of n second
-// references (as `sortBy`'s), so the memory needed is the buffer plus n elements. `key` is
+// references (as `sortBy`'s; a plain element by one copy), so the memory needed is the
+// buffer plus n elements. `key` is
 // called 1 + (passes) times per element. (Rust's std has no radix sort; `sort_by_key` is a
 // comparison sort.)
 fun <T> Buf<T>.sortByKey(&mut this, key: (&T) -> U64) {
@@ -478,7 +482,7 @@ private fun <T> mergeBi(
   less: (&T, &T) -> Bool
 )
   requires 1u64 <= half && half <= len && 2u64 * half <= len && len <= 2u64 * half + 1u64 &&
-    sl + len <= src.len && dl + len <= dst.len
+  sl + len <= src.len && dl + len <= dst.len
 {
   dst.swap(dl, dl)
   val m = sl + half
@@ -529,7 +533,7 @@ private fun <T> insertTail(
   less: (&T, &T) -> Bool
 )
   requires 1u64 <= pre && pre <= cnt && sb <= src.len && cnt <= src.len - sb && db <= dst.len &&
-    cnt <= dst.len - db
+  cnt <= dst.len - db
 {
   dst.swap(db, db)
   for (i in pre until cnt) {
@@ -1022,8 +1026,9 @@ private fun <T> mergeSortRange(
 // Lomuto partitions, insertion sort below 21, partitioning equal keys to the left when the
 // pivot equals the element before the range (so many duplicates cost linear time), and
 // heapsort after 2 log2(n) unbalanced partitions (so O(n log n) always). Every move is a swap
-// (no reference count changes, SPEC-v3 §2.13). Any `less` gives a permutation and never an
-// access out of bounds.
+// (no reference count changes, SPEC-v3 §2.13). Plain elements (`isPlain<T>()`): ranges of up
+// to 32 go to the small sort, which copies, with a scratch of 32 elements. Any `less` gives
+// a permutation and never an access out of bounds.
 fun <T: Ord> Buf<T>.sortUnstable(&mut this) { this.sortUnstableBy { a, b -> a < b } }
 
 fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
@@ -1031,7 +1036,8 @@ fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
   if (n < 2u64) { return }
   // plain elements: ranges of up to 32 go to the small sort, with a scratch of 32 elements
   val small = if (isPlain<T>()) { 32u64 } else { 20u64 }
-  var sc = if (isPlain<T>()) { this.copyRange(0u64, if (n < 32u64) { n } else { 32u64 }) ?: Buf<T>() } else { Buf<T>() }
+  val scLen = if (n < 32u64) { n } else { 32u64 }
+  var sc = if (isPlain<T>()) { this.copyRange(0u64, scLen) ?: Buf<T>() } else { Buf<T>() }
   if (n <= small) {
     if (isPlain<T>()) {
       if (sc.len == n) { smallSortPlain(this, 0u64, n, sc, 0u64, less) }

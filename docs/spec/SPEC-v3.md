@@ -7309,7 +7309,7 @@ a method call on a `Bytes` receiver falls back to the `Buf<T>` extension of that
 | Area | Surface |
 |---|---|
 | vector completeness | `Buf` already has `len`, `get`, `[]`, `push`, `pop`, `append`, `resize`, `truncate`, `clear`, `copyRange`, `share`, `withCapacity`, `swap` (built in since 2026-11-15: a move of both elements), `==`, `<`, `for (x in b)` (§2.2); added: `isEmpty`, `first`, `last` (`T?`), `contains`, `indexOf` (`T: Eq`), `insertAt(i, x)` (trap past `len`), `removeAt(i)` (both move the tail by one `swap` per element in a helper whose `requires` lets the fact engine remove every check of the loop, 2026-11-17), `swapRemove(i)` (`T?`, null past the end), `extend(&Buf<T>)`, `retain { x -> Bool }`, `reverse` |
-| sorting | `sort()` (`T: Ord`) and `sortBy { a, b -> a < b }`: **stable**, Rust's driftsort design (2026-11-15): natural runs of at least about sqrt(n) elements (64 up to 4096) are kept, a strictly descending one reversed; the stretches between them are sorted by a **stable quicksort** (median of three, a pseudo-median of nine from 64 elements; branch-free stable partitions into a separate scratch buffer of exactly `n` elements (`swapWith`: the left part from its start, the right part from its end; since 2026-11-17 the next level partitions back the other way instead of moving the parts back, see below), so a sort needs the buffer plus `n` elements and leaves the buffer's capacity unchanged (2026-11-16: a scratch pushed behind the buffer doubled its capacity, 3x the data live during the sort and 2x after it; `tests/cases/heap_sort_memory`); the elements equal to the pivot partitioned off when it is not above its left ancestor pivot; insertion sort up to 20 elements; a bottom-up merge sort after 2 log2(n) partitions), and then the runs are merged pairwise (both runs moved to the scratch, merged back); O(n log n). `sortUnstable()` / `sortUnstableBy`: in place, **pattern-defeating quicksort** (one natural run over everything kept; median of three, of three medians from 64 elements; branch-free Lomuto partitions; insertion sort up to 20; equal keys partitioned left when the pivot equals the element before the range, so many duplicates cost linear time; heapsort after 2 log2(n) unbalanced partitions, so O(n log n) worst case; an explicit stack instead of recursion). Every move in both is a `swap` (§2.2), so sorting heap elements costs no reference counting except the scratch's second references (`n` shares and `n` drops, once). `sortBy` takes a `less` lambda (floats, reversed and keyed orders); one that is no strict weak order gives some permutation and never an out-of-bounds access (`tests/cases/std_collections` `badOrders`, `badStrings`; both quicksorts stop after 4n + 64 steps, which only such a comparator can reach, and the stable one then moves every pending range back from the scratch, so the permutation holds there too: tested with the budget cut to 3 steps in a copy of `std`, not reachable in the shipped code by any comparator tried). Since 2026-11-17 (stream `std-vec-sort`): the stable quicksort partitions **ping-pong** between the buffer and the scratch (`partitionInto`: an element moves once per level, the right part written backward and read back in that direction), a range carries its left ancestor pivot as a second reference on a value stack, both quicksorts are loops over explicit work stacks (the Lean model's `.mono` theorems run out of heartbeats on recursive versions of this size), the insertion sort scans for the place first and then swaps down, and the helpers' `requires` let the fact engine remove every check of the partition, insertion and merge loops. **`sortByKey { x -> k }`** (`k: U64`): a stable LSD radix sort (one counting pass over the 8 key bytes, then a scatter pass per byte whose keys are not all equal there; each element moved by one `swap` between the buffer and an `n`-element scratch; up to 64 elements it is `sortBy`), O(n), the same result as `sortBy { a, b -> k(a) < k(b) }` when `k` is a function of the element (deterministic, no side effects). A key that returns different values for one element between the counting and scatter passes traps `index out of bounds` (the scatter's destination index stays checked, so memory stays safe) |
+| sorting | `sort()` (`T: Ord`) and `sortBy { a, b -> a < b }`: **stable**, Rust's driftsort design (2026-11-15): natural runs of at least about sqrt(n) elements (64 up to 4096) are kept, a strictly descending one reversed; the stretches between them are sorted by a **stable quicksort** (median of three, a pseudo-median of nine from 64 elements; branch-free stable partitions into a separate scratch buffer of exactly `n` elements (`swapWith`: the left part from its start, the right part from its end; since 2026-11-17 the next level partitions back the other way instead of moving the parts back, see below), so a sort needs the buffer plus `n` elements and leaves the buffer's capacity unchanged (2026-11-16: a scratch pushed behind the buffer doubled its capacity, 3x the data live during the sort and 2x after it; `tests/cases/heap_sort_memory`); the elements equal to the pivot partitioned off when it is not above its left ancestor pivot; insertion sort up to 20 elements; a bottom-up merge sort after 2 log2(n) partitions), and then the runs are merged pairwise (both runs moved to the scratch, merged back); O(n log n). `sortUnstable()` / `sortUnstableBy`: in place, **pattern-defeating quicksort** (one natural run over everything kept; median of three, of three medians from 64 elements; branch-free Lomuto partitions; insertion sort up to 20; equal keys partitioned left when the pivot equals the element before the range, so many duplicates cost linear time; heapsort after 2 log2(n) unbalanced partitions, so O(n log n) worst case; an explicit stack instead of recursion). Every move in both is a `swap` (§2.2), so sorting heap elements costs no reference counting except the scratch's second references (`n` shares and `n` drops, once). `sortBy` takes a `less` lambda (floats, reversed and keyed orders); one that is no strict weak order gives some permutation and never an out-of-bounds access (`tests/cases/std_collections` `badOrders`, `badStrings`; both quicksorts stop after 4n + 64 steps, which only such a comparator can reach, and the stable one then moves every pending range back from the scratch, so the permutation holds there too: tested with the budget cut to 3 steps in a copy of `std`, not reachable in the shipped code by any comparator tried). Since 2026-11-17 (stream `std-vec-sort`): the stable quicksort partitions **ping-pong** between the buffer and the scratch (`partitionInto`: an element moves once per level, the right part written backward and read back in that direction), a range carries its left ancestor pivot as a second reference on a value stack, both quicksorts are loops over explicit work stacks (the Lean model's `.mono` theorems run out of heartbeats on recursive versions of this size), the insertion sort scans for the place first and then swaps down, and the helpers' `requires` let the fact engine remove every check of the partition, insertion and merge loops. **`sortByKey { x -> k }`** (`k: U64`): a stable LSD radix sort (one counting pass over the 8 key bytes, then a scatter pass per byte whose keys are not all equal there; each element moved by one `swap` between the buffer and an `n`-element scratch; up to 64 elements it is `sortBy`), O(n), the same result as `sortBy { a, b -> k(a) < k(b) }` when `k` is a function of the element (deterministic, no side effects). A key that returns different values for one element between the counting and scatter passes traps `index out of bounds` (the scatter's destination index stays checked, so memory stays safe). **Plain elements** (2026-11-17, stream `sort-plain`; `isPlain<T>()`, §3.2: no heap value inside, so `a[i] = b[j]` is one load and one store): the stable partition, `homeRange`, the merges and the radix scatter **copy each element once** and leave the source as it is (the swaps stay for every other `T`, whose copies would be a share and a drop); ranges of up to 32 go to a **small sort** with no branch on the data except in its insertions (Rust's `small_sort_general`: `sort4Plain`, five comparisons choosing offsets; `mergeBi`, a merge from both ends at once; `insertTail`), where other elements keep insertion sort up to 20; `sortUnstableBy` uses the same small sort with a scratch of 32 elements (its only memory besides the buffer). A comparator that is no strict weak order still gives a permutation: `sort4Plain` writes a permutation of its four whatever the answers, and `mergeBi` copies its source unmerged when the two ends do not meet. For every `T` since that date: the stable partition of plain elements and the Lomuto partition handle two elements a pass, and both quicksorts keep the current range in locals and the waiting ranges in a local array (at most 128 and 64 of them: the stable one's wait with strictly decreasing budgets, the unstable one continues with the smaller part), where each range used to cost 12 to 14 `Buf` pushes and pops |
 | searching | on a sorted buffer: `lowerBound(x)`, `upperBound(x)` (indices; Rust's `partition_point`: a `[base, base + size)` window halved by a conditional move, no branch on the data; the loop invariant `base <= len && size <= len - base` is **proven by the kernel** at `U64`, so with `--use-proofs` `this[mid]` loses its check, see below), `binarySearch(x): U64?` (the first equal element); `isSorted()`, `isSortedBy(less)`; `dedup()` (`T: Eq`: consecutive equal elements kept once) |
 | `Deque<T>` | `dequeOf<T>()`, `pushBack`, `pushFront`, `popBack`, `popFront` (`T?`), `get(i): T?`, `size()`: a ring buffer, amortised O(1) at both ends. The head and count are fields, written in place by `this = this.copy(head = .., n = ..)` (§2.13, "a record assigned a copy of itself"; until 2026-11-17 they lived in a two-word `Buf<U64>`), so an operation writes one slot and the counters and only growth (capacity `2n + 1`, out of line so that the pushes inline) builds a new buffer; an index wraps by one conditional subtraction |
 | `MinHeap<T>` | `minHeapOf<T>()`, `push(x)`, `pop(): T?` (the least first), `peek()`, `size()` (`T: Ord`): a binary heap, O(log n) |
@@ -7330,7 +7330,10 @@ witness (keys with their index, sorted by key), floats through `sortBy`, bounds 
 duplicates, the deque against Python's `deque` over 5000 random operations, the heap against
 `heapq`, the vector operations, and `Bytes` sorted with the same methods;
 `heap_elem_records`, `heap_elem_strings`, `heap_sort_memory`, `mem_limit_heap_elem` for heap
-elements.
+elements; `tests/cases/plain_sort` (297 calls on every target and in the Lean model, against
+Python's `sorted`) for plain elements: records of two fields and of 32 bytes through the
+stable, unstable and radix sorts at every length around 4, 8, 16, 32, 64 and up to 5000, U64
+through both sorts, and comparators that are no order on plain records.
 
 **Proven** (2026-11-17), for the `U64` instances only (`Buf$lowerBound<U64>`, `Buf$upperBound<U64>`; other element types keep the check): the loop invariants of `lowerBound` and `upperBound` (`invariant
 (data)`, start on every path and step, by the Clever kernel through `clever prove` on a program
@@ -7387,15 +7390,72 @@ Rows whose code did not change (retain, dedup, heap, the pushes, recIter) move b
 which did not reproduce (a disturbed Rust run). Part of the strSort and strSortU gain over
 "before" is the 8-byte comparison of `U8` buffers (`1a1bdab`, §2.2), part the sort itself.
 
+**The sorts after `isPlain`** (2026-11-17 night, stream `sort-plain`; the same host, programs
+and Rust builds, now the faster of the system-allocator and mimalloc builds per cell).
+"Before" is `main` at `17a7669` (compiler and std) on the same benchmark program:
+`OPS="recSort recSortU u64Sort u64SortU u64SortKey recSortKey dupSort strSort"
+BASE=<that build> tools/heavy.sh bench/vec/run.sh 7`, the programs' order rotating per cell,
+run three times; each cell is the median of the three passes' best-of-7. The host lock was
+held but other sessions kept the load at 9-12, so single wall times moved (one recSort cell
+read 0.38 and 2.01 in two passes); the fewest cycles of a run, which the load disturbs
+little, agree with the medians within 0.02 on every cell. Wall time, Clever / Rust at
+10^4 / 10^5 / 10^6:
+
+| op (Rust competitor) | before | after |
+|---|---|---|
+| recSort (`sort_by`, driftsort) | 1.31 / 1.66 / 1.25 | **1.01 / 0.93 / 0.76** |
+| u64Sort (`sort`) | 1.58 / 1.51 / 1.41 | **1.09 / 0.94 / 0.97** |
+| dupSort (`sort`, many duplicates) | 1.28 / 1.21 / 1.09 | 1.19 / 1.17 / 1.06 |
+| recSortU (`sort_unstable_by`, ipnsort) | 1.23 / 1.32 / 1.25 | 1.15 / 1.13 / 1.10 |
+| u64SortU (`sort_unstable`) | 1.41 / 1.61 / 1.45 | 1.19 / 1.24 / 1.15 |
+| recSortKey (radsort 0.1.1) | 1.56 / 1.70 / 1.85 | 1.21 / 1.25 / 1.27 |
+| u64SortKey (voracious_radix_sort 1.2.1) | 1.94 / 1.46 / 1.50 | 1.62 / 1.27 / 1.33 |
+| strSort (`sort`; heap elements: only the driver changed) | 1.00 / 1.37 / 1.23 | 1.04 / 1.31 / 1.20 (noise) |
+
+What each step gave (Clever / Rust at 10^4 / 10^6; each pair from one alternating run, the
+first two steps by wall time at load 3-4, the others by the fewest cycles): one copy per
+element in the partition, merges and scatter: recSort 1.28 -> 1.29 / 1.25 -> 0.98, u64Sort
+1.62 -> 1.46 / 1.43 -> 1.29, recSortKey 1.56 -> 1.20 / 1.80 -> 1.29; then the small sort (a
+later run): u64Sort 1.23 / 1.02, recSort 1.04 / 0.79, and dupSort lost, 1.16 -> 1.32 / 0.95
+-> 1.11 (ranges of 21 to 32 elements with two distinct keys used to be finished by one more
+partition); two elements a pass in the stable partition: u64Sort 1.18 -> 1.13 and recSort
+1.04 -> 1.00 at 10^4, nothing at 10^6; the drivers' local stacks: u64Sort 1.17 -> 1.09 /
+0.99 -> 0.96, recSort 1.04 -> 0.98 at 10^4, dupSort 1.23 -> 1.16 / 1.08 -> 1.05; two
+elements a pass in the Lomuto partition: u64SortU 1.27 -> 1.20 / 1.15 -> 1.13, records
+unchanged. The small sort alone is level with Rust's: before the drivers changed, a whole
+u64Sort run of 16, 32 and 64 elements took 158, 150 and 264 cycles more than Rust's (of
+2,300 to 3,700, the scratch's allocation included); the gap opened from 200 elements on.
+
+Tried and dropped: **four elements a pass** in the stable partition (the fact engine joins
+past 8 paths, so the third and fourth copies kept their checks and clang compiled the
+selection as branches: u64Sort 2.68x Rust at 10^4 and 3.67x at 10^6; three a pass keeps two
+checks; two a pass keeps none, with the T2 template of SPEC-v2 §1.5 extended to a counter
+bumped several times a pass); a **larger pivot sample** (a median of medians over 27 to 729
+elements from 512 elements on, as Rust's `median3_rec`): u64Sort 1.16 against 1.08 at 10^4,
+1.03 against 0.97 at 10^5, 0.99 against 0.98 at 10^6, strSort 1.38 against 1.34 at 10^5 (the
+sampling costs more than the levels it saves here); Mono **folding the `if`** on `isPlain`
+(the instances then differ in shape from their generic and the `.mono` proofs, which are
+`rfl` after unfolding, do not go through: the literal stays and Lower drops the branch).
+
 Where Clever is still behind, and why:
 
-- **The sorts (1.2-2.0x; recSortKey and u64SortKey 1.5-2.1x the radix crates)**: each partition step is a `swapWith` (two loads, two stores) where
-  driftsort copies into uninitialised scratch (one store); safe code never reads uninitialised
-  memory, so the scratch holds real elements and they are swapped. A move that leaves the
-  source unspecified for element types without heap values (as `resizeUninit` does) would close
-  most of it; it needs a new `SliceOp` on every backend and the Lean model. Rust's small sorts
-  (sorting networks, bidirectional merges up to 32 elements) against insertion sort up to 20
-  explain the larger gap at 10^4.
+- **The unstable sorts (1.10-1.24x)**: the Lomuto partition's step is a swap for every `T`
+  (two loads, two stores), as many moves as ipnsort's cyclic partition makes, and the stable
+  ping-pong partition (one copy a step) is as fast on plain elements as the in-place one, so
+  what is left is ipnsort's sorting networks for integers (9 and 13 elements in registers;
+  `isPlain` does not tell a word from a record, and a record's compare-exchange is no
+  `csel`) and the driver's work per range (the helpers' `requires` are checked again after
+  each call that took the buffer by `&mut`, which may have changed its length for all the
+  fact engine knows; the small sort has 26 such checks).
+- **`sortByKey` (1.2-1.3x; 1.6x at 10^4 against voracious)**: the scatter loop is 11
+  instructions an element with its destination check; of recSortKey's time at 10^6 the
+  scatter is 65%, counting 13%, the benchmark's own record pushes 14% (Rust's: 6%) and the
+  scratch's first copy 6% (plain elements need no initial contents, but safe code has no
+  uninitialised `Buf`). What voracious does differently on `u64` was not examined.
+- **dupSort (1.06-1.19x)**: see the small sort above; a range with two distinct keys is
+  cheaper to partition once more than to sort, at 21 to 32 elements too.
+- **strSort (1.2-1.3x from 10^5)**: unchanged code paths (swaps); the ratio is against the
+  mimalloc build of Rust, which makes the benchmark's n strings faster.
 - **`Deque` (2.6-3.4x)**: each operation reloads the two buffers from the record, checks the
   counter buffer's length and uniqueness and calls `pushBack` (not inlined, it contains the
   growth path). A guard on `meta.len` was tried (2026-11-17): the fact engine does not use
@@ -7405,6 +7465,13 @@ Where Clever is still behind, and why:
   (no reference counting, but two stores per element).
 - **binSearch (1.1-1.3x)**: the same branch-free loop as Rust; not explained yet (at 10^6 the
   passes range from 0.71 to 1.48: cache-bound and very load-sensitive).
+
+**Change log.**
+
+- 2026-11-17 (`sort-plain`): `isPlain<T>()` (§3.2) and the sorts' paths for plain elements
+  (one copy a move, a small sort up to 32, partitions of two elements a pass, local range
+  stacks): recSort 1.31 / 1.66 / 1.25 -> 1.01 / 0.93 / 0.76 and u64Sort 1.58 / 1.51 / 1.41
+  -> 1.09 / 0.94 / 0.97 of Rust at 10^4 / 10^5 / 10^6; the table above has every row.
 
 ### 17.5 JSON: `@derive(Codec<Json>)` and `lib/std/json.clv`
 
