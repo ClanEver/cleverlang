@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Container and collections benchmark (SPEC-v3 §2.13, §17.4): bench/vec/vec.clv compiled by
 # `clever c` + clang -O3 -mcpu=native against the same work on Rust's Vec, slice::sort
-# (driftsort), sort_unstable (ipnsort), binary search, VecDeque, BinaryHeap and BTreeMap
-# (bench/vec/rust: cargo --release with fat LTO, codegen-units=1, panic=abort,
-# target-cpu=native: Rust's fastest deployed configuration), built with the system allocator
-# and with mimalloc (`--features mi`); the ratios are against the faster of the two. One
-# thread on both sides. Each cell: best of REPS runs; Clever runs first or last, alternating
-# per cell. Run on a quiet host holding the bench lock.
+# (driftsort), sort_unstable (ipnsort), binary search, VecDeque, BinaryHeap and BTreeMap, and
+# for sortByKey the radix crates radsort 0.1.1 and voracious_radix_sort 1.2.1 (RADIX=radsort|
+# voracious|std picks one; the default is the fastest per row: voracious for U64, radsort for
+# records). bench/vec/rust builds with cargo --release, fat LTO, codegen-units=1,
+# panic=abort and target-cpu=native: Rust's fastest deployed configuration, once with the
+# system allocator and once with mimalloc (`--features mi`); the ratios are against the
+# faster of the two. One thread on both sides. Each cell: best of REPS runs; Clever runs
+# first or last, alternating per cell. Run on a quiet host holding the bench lock.
 #
 #   bench/vec/run.sh [REPS]      (needs lake build, clang, cargo)
 #   OPS="recSort u64Sort" NS="100000 1000000" bench/vec/run.sh 7
@@ -15,7 +17,7 @@ cd "$(dirname "$0")/../.."
 REPS=${1:-5}
 CC=${CC:-clang}
 CFLAGS=${CFLAGS:--O3 -mcpu=native}
-OPS=${OPS:-recPush recIter recSort recSortU strPush strSort strSortU u64Push bytePush capPush mixPush u64Sort u64SortU dupSort binSearch extend retain dedup insRem deque heap mapInsert mapLookup}
+OPS=${OPS:-recPush recIter recSort recSortU recSortKey strPush strSort strSortU u64Push bytePush capPush mixPush u64Sort u64SortU u64SortKey dupSort binSearch extend retain dedup insRem deque heap mapInsert mapLookup}
 NS=${NS:-10000 100000 1000000}
 OUT=out/vecbench
 mkdir -p "$OUT"
