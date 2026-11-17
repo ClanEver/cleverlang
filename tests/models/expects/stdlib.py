@@ -530,12 +530,48 @@ def register_base64(m):
         for k in range(n - 4):
             for c in (b"!", b"\x80", b"\xff", b"="):
                 texts.append(b"A" * k + c + b"A" * (n - 1 - k))
+    # long inputs: the decoder takes 64 characters to 48 bytes at a time in vectors while
+    # the 16 groups are before the last one (texts of 68 characters and more), the encoder
+    # 48 bytes to 64 characters
+    def rnd(n, seed):
+        x, out = seed, []
+        for _ in range(n):
+            x = (x * 6364136223846793005 + 1442695040888963407) & M64
+            out.append(x >> 56)
+        return bytes(out)
+
+    # 64, 128 and 200 characters; one and two blocks and the last group, with 0, 1 and 2 `=`
+    long_b = [rnd(n, n) for n in (48, 96, 150, 51, 50, 49, 99, 98, 97, 148, 149, 300)]
+    long_b += [bytes(150), bytes([255] * 150), bytes(range(256)) * 3]
+    long_t = [base64.b64encode(b) for b in long_b]
+    assert [len(t) for t in long_t[:3]] == [64, 128, 200]
+    one, two = long_t[3], long_t[6]
+    assert len(one) == 68 and len(two) == 132 and b"=" not in one + two
+
+    def put(t, k, c):
+        return t[:k] + bytes([c]) + t[k + 1:]
+
+    # every byte value inside the first block (the byte c at offset c mod 64: every offset
+    # four times; the 64 of the alphabet decode, the other 192 do not)
+    long_dec = [put(one, c % 64, c) for c in range(256)]
+    # `=` at each of the 64 offsets of a full block
+    long_dec += [put(one, k, 61) for k in range(64)]
+    # an invalid character at each offset of the second block
+    bad = [33, 0x80, 0xff, 61, 64, 91, 96, 123, 0x7f, 45, 95, 0]
+    long_dec += [put(two, 64 + k, bad[k % len(bad)]) for k in range(64)]
+    # in the groups after the blocks, a wrong length, padding inside, unused bits set
+    long_dec += [put(one, 64, 33), put(one, 67, 0x80), put(two, 131, 61), put(two, 130, 61),
+                 put(two, 129, 61), one[:-1], one + b"A", two[:-2] + b"==", long_t[4],
+                 long_t[5], put(long_t[5], 65, ord("R")), put(long_t[4], 66, ord("B")),
+                 long_t[4][:-1] + b"A", one + one, two + long_t[5], long_t[5] + two]
     m.CASE["std_base64"] = [
         ("enc", lambda b: StrV(base64.b64encode(bytes(json.loads(b))).decode()),
-         [[bs(b)] for b in rfc + more]),
-        ("dec", lambda t: b64_dec(bytes(json.loads(t))), [[bs(t)] for t in texts]),
+         [[bs(b)] for b in rfc + more + long_b]),
+        ("dec", lambda t: b64_dec(bytes(json.loads(t))), [[bs(t)] for t in texts + long_t + long_dec]),
         # every law holds of the model
-        ("laws", lambda b, t: 7, [[bs(b), bs(t)] for b, t in zip(rfc + more, texts)]),
+        ("laws", lambda b, t: 7, [[bs(b), bs(t)] for b, t in zip(rfc + more, texts)] +
+         [[bs(b), bs(t)] for b, t in zip(long_b, long_t)] +
+         [[bs(b), bs(t)] for b, t in zip(long_b[::-1], long_dec[::29])]),
     ]
 
 

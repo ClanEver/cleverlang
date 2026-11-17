@@ -1,0 +1,48 @@
+// Base64 on the JS target (SPEC-v3 §17.13), timed by bench/text/js/run.py: `clever js` of
+// this file, the exports called from Node. Each export makes its input itself (splitmix64
+// bytes; for decoding, their encoding) and runs the timed function `reps` times; run.py
+// subtracts the time of `reps = 0`.
+import std.*
+
+@limits(heap = 256 MiB)
+
+fun mix(x: U64): U64 {
+  var z = x
+  z = (z ^ (z >> 30)) *% 13787848793156543929u64
+  z = (z ^ (z >> 27)) *% 10723151780598845931u64
+  z ^ (z >> 31)
+}
+
+fun randomBytes(n: U64): Bytes {
+  var b = Bytes.zeros(n)
+  for (i in 0u64 until n) { b[i] = mix(i *% 0x9e3779b97f4a7c15u64).truncU8() }
+  b
+}
+
+fun sumBytes(b: &Bytes): U64 {
+  var h = b.len
+  for (x in b) { h = h *% 31u64 +% x.toU64() }
+  h
+}
+
+// `reps` encodings of `n` bytes: the checksum of the input and the last text
+export fun encLoop(n: U64, reps: U64): U64 {
+  val b = randomBytes(n)
+  var h = sumBytes(b)
+  for (r in 0u64 until reps) {
+    val s = base64Encode(b)
+    if (r + 1u64 == reps) { h = h ^ sumBytes(s.utf8) }
+  }
+  h
+}
+
+// `reps` decodings of the encoding of `n` bytes: the checksum of the text and the last result
+export fun decLoop(n: U64, reps: U64): U64 {
+  val s = base64Encode(randomBytes(n))
+  var h = sumBytes(s.utf8)
+  for (r in 0u64 until reps) {
+    val d = base64Decode(s.utf8) ?: Bytes()
+    if (r + 1u64 == reps) { h = h ^ sumBytes(d) }
+  }
+  h
+}
