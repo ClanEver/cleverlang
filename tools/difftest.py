@@ -1181,8 +1181,17 @@ def main(argv):
                 return program(src, name)
             from_cache.add(src)
             hits[src] = {"err"}
-            return ([(label, kind, {c: cell_from_json(v) for c, v in cells.items()})
-                     for label, kind, cells in rec["rows"]], rec["notes"])
+            # the key does not cover the column set: a record stored by a run without an
+            # extra target (interp-w32) lacks its column, which an .err program skips anyway
+            rows_ = []
+            for label, kind, cells in rec["rows"]:
+                cs = {c: cell_from_json(v) for c, v in cells.items()}
+                for c in cols_all:
+                    if c not in cs:
+                        cs[c] = Cell()
+                        cs[c].skip()
+                rows_.append((label, kind, cs))
+            return rows_, rec["notes"]
         targets = program_targets(src)
         prog = program_digest(src)
         tk = keys[src] = {t: target_key(statics, prog, t, r.artifacts(name, rel, t)) for t in targets}
