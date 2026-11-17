@@ -152,6 +152,9 @@ structure Cfg where
   /-- For each function of the module, the parameters it may keep a pointer to (bit `k`;
   `keptParams`). A function that is not listed keeps every one. -/
   kept    : Std.HashMap String Nat := {}
+  /-- The parameters each function may write through (`ParamUse.written`); a function that
+  is not listed may write through every one. -/
+  written : Std.HashMap String Nat := {}
   /-- The locals of `cert` that are field shadows (`Optimize.shadowCert`): unlike a
   promoted buffer's scalar, a shadow may be stale, so it is related to its cell at the head
   of a loop only where the optimizer says so (`heads`: loop label ↦ shadows), which is
@@ -556,9 +559,11 @@ point into a region, by their terms and by the buffer each local always points i
 no pointer to that parameter may be given one (`Cfg.kept`, `keptParams`); anything else is
 a rejection, as for every other way a buffer's address could leave the function. -/
 def callRegions (side : Nat) (s : Side) (kind : CallKind) (callee : String)
-    (args : List Operand) (ts : List Nat) : M (List LocalId) := do
+    (args : List Operand) (ts : List Nat) : M (List LocalId × List LocalId) := do
   let cfg ← read
   let mut gs : Array LocalId := #[]
+  -- the ones the callee may write (`Cfg.written`)
+  let mut ws : Array LocalId := #[]
   let mut k := 0
   for (v, t) in args.zip ts do
     let byRoot : Option LocalId := match v with
@@ -573,8 +578,12 @@ def callRegions (side : Nat) (s : Side) (kind : CallKind) (callee : String)
         | none => true
       if keeps then throw s!"buffer {g} escapes through the call of {callee}"
       unless gs.contains g do gs := gs.push g
+      let writes := match cfg.written.get? callee with
+        | some wm => wm &&& (1 <<< k) != 0
+        | none => true
+      if writes && !ws.contains g then ws := ws.push g
     k := k + 1
-  return (gs.qsort (· < ·)).toList
+  return ((gs.qsort (· < ·)).toList, (ws.qsort (· < ·)).toList)
 
 /-- A term, to depth `d` (diagnostics). -/
 partial def showTerm (d : Nat) (t : Nat) : M String := do
@@ -811,8 +820,8 @@ partial def writesOf (xs : List Inst) : List LocalId := xs.flatMap fun i => matc
 
 /-- The buffers (regions of `side`) that `xs` may write, and whether it may write the world
 (a store through anything else, a call, a heap operation, `par`). -/
-partial def memWrites (roots : Std.HashMap LocalId LocalId) (xs : List Inst) :
-    List LocalId × Bool :=
+partial def memWrites (roots : Std.HashMap LocalId LocalId) (xs : List Inst)
+    (written : Std.HashMap String Nat := {}) : List LocalId × Bool :=
   let (gs, w) := go xs (#[], false)
   (gs.toList, w)
 where
@@ -826,11 +835,13 @@ where
       match i with
       | .store _ a _ | .vstore _ _ a _ | .memset a .. | .fillBytes a .. | .memcpy a .. | .copyBytes a .. =>
         base a
-      -- a call may write the buffers it is given (and the world)
-      | .call _ _ _ args =>
-        (args.foldl (fun gs v => match v with
+      -- a call may write the buffers it is given at a parameter its callee may write
+      -- through (and the world)
+      | .call _ _ callee args =>
+        let wm := written.get? callee
+        (args.zipIdx.foldl (fun gs (v, k) => match v with
           | .local x => match roots.get? x with
-            | some g => gs.push g
+            | some g => if (wm.map fun m => m &&& (1 <<< k) != 0).getD true then gs.push g else gs
             | none => gs
           | _ => gs) gs, true)
       | .halloc .. | .hfree .. | .hrealloc .. | .par .. => (gs, true)
@@ -1077,10 +1088,10 @@ partial def walk (xs ys : List Inst) (a b : Side) : M (Option (Side × Side)) :=
         let ta ← args.mapM (opnd 0 a)
         eqTerms s!"arguments of {n}" ta (← args'.mapM (opnd 1 b))
         -- the buffers the call is given (a callee that keeps none of them, `callRegions`):
-        -- it reads and writes them, so both sides must hand it the same contents, and
-        -- what they hold afterwards is a result of the call
-        let gs ← callRegions 0 a k n args ta
-        unless gs == (← callRegions 1 b k' n' args' ta) do
+        -- it reads them, so both sides must hand it the same contents, and what the ones
+        -- it may write hold afterwards is a result of the call
+        let (gs, ws) ← callRegions 0 a k n args ta
+        unless (gs, ws) == (← callRegions 1 b k' n' args' ta) do
           throw s!"the call of {n} is given different buffers"
         worldDiff a b s!"at the call of {n}"
         let mut sts : Array Nat := #[]
@@ -1099,8 +1110,9 @@ partial def walk (xs ys : List Inst) (a b : Side) : M (Option (Side × Side)) :=
         let w ← mk (.res e ds.length) anyRng
         a := { a with world := w }
         b := { b with world := w }
+        -- a buffer the callee cannot write keeps its contents
         k := ds.length + 1
-        for g in gs do
+        for g in ws do
           let st ← mk (.res e k) anyRng
           a := setReg a g { (a.regs.find? g).get! with state := st, cells := {}, clean := false }
           b := setReg b g { (b.regs.find? g).get! with state := st, cells := {}, clean := false }
@@ -1173,8 +1185,8 @@ partial def blockBoth (l : String) (body body' : List Inst) (a b : Side) :
 partial def loopBoth (l : String) (body body' : List Inst) (a b : Side) :
     M (Option (Side × Side)) := do
   let cfg ← read
-  let (gIn, worldIn) := memWrites cfg.roots[0]! body
-  let (gOut, worldOut) := memWrites cfg.roots[1]! body'
+  let (gIn, worldIn) := memWrites cfg.roots[0]! body cfg.written
+  let (gOut, worldOut) := memWrites cfg.roots[1]! body' cfg.written
   -- what the body may change, per side; narrowed below to what it does change
   let mut wIn ← mutWrites 0 body
   let mut wOut ← mutWrites 1 body'
@@ -1182,6 +1194,9 @@ partial def loopBoth (l : String) (body body' : List Inst) (a b : Side) :
   let mut gOut := (dedup gOut).filter b.regs.contains
   let mut world := worldIn || worldOut
   let mut round := 0
+  -- cells of the certificate (buffer, offset, width) that no iteration changes, although
+  -- their buffer is written in the loop: they keep the value they had on entry
+  let mut keep : List (LocalId × Nat × W) := []
   repeat
     round := round + 1
     let j ← fresh
@@ -1231,6 +1246,11 @@ partial def loopBoth (l : String) (body body' : List Inst) (a b : Side) :
       let w ← mk (.lphi j (2 ^ 41) 2) anyRng
       a' := { a' with world := w }
       b' := { b' with world := w }
+    for (g, o, w) in keep do
+      if let (some r0, some r) := (a.regs.find? g, a'.regs.find? g) then
+        a' := setReg a' g { r with cells := r.cells.insert o (w.bytes, ← loadReg r0 (← mkImm o) w) }
+      if let (some r0, some r) := (b.regs.find? g, b'.regs.find? g) then
+        b' := setReg b' g { r with cells := r.cells.insert o (w.bytes, ← loadReg r0 (← mkImm o) w) }
     for (x, g, o, w) in certd do
       let some r := a'.regs.find? g | throw s!"buffer {g} missing at loop {l}"
       b' := bind b' x (← loadReg r (← mkImm o) w)
@@ -1255,6 +1275,33 @@ partial def loopBoth (l : String) (body body' : List Inst) (a b : Side) :
     let fixGIn := gIn.filter fun g => regSame 0 g && (!regsBoth.contains g || regSame 1 g)
     let fixGOut := gOut.filter fun g => regSame 1 g && (!regsBoth.contains g || regSame 0 g)
     let fixWorld := world && backs.all fun (ba, bb) => ba.world == a'.world && bb.world == b'.world
+    -- a certificate cell that every back edge leaves as the head had it, whatever that
+    -- was (the head's value of it is a symbol in this walk), is the same in every
+    -- iteration: walk again with its value on entry in place of the symbol, so that what
+    -- follows knows it (a field the loop never writes, beside one it does)
+    let mut more : List (LocalId × Nat × W) := []
+    for (_, (g, o, w)) in cfg.cert.toList do
+      if !gIn.contains g || keep.contains (g, o, w) || more.contains (g, o, w) then continue
+      -- (cells of one buffer may overlap: only disjoint ones are kept)
+      if (keep ++ more).any fun (g', o', w') => g' == g && o' < o + w.bytes && o < o' + w'.bytes then continue
+      let some ra := a'.regs.find? g | continue
+      let off ← mkImm o
+      let ha ← loadReg ra off w
+      let mut same := true
+      for (ba, bb) in backs do
+        match ba.regs.find? g with
+        | some r => if (← loadReg r off w) != ha then same := false
+        | none => same := false
+        if let some rb := b'.regs.find? g then
+          let hb ← loadReg rb off w
+          match bb.regs.find? g with
+          | some r => if (← loadReg r off w) != hb then same := false
+          | none => same := false
+      if same then more := (g, o, w) :: more
+    if !more.isEmpty then
+      keep := keep ++ more
+      modify fun st => { st with exits := before }
+      continue
     if round < 4 && !(fixIn.isEmpty && fixOut.isEmpty && fixGIn.isEmpty && fixGOut.isEmpty && !fixWorld) then
       let fi := setOf fixIn
       let fo := setOf fixOut
@@ -1353,7 +1400,10 @@ value, returned, selected, used in arithmetic or as an index, freed, or passed t
 `extern`, a `par`, a function outside the module, a function whose body is not what runs
 (an intrinsic, the lock, an atomic operation) or a parameter that is kept. Flow has no
 other way to make a pointer into a buffer than to derive it, so a parameter that is not
-kept is gone when the call returns. -/
+kept is gone when the call returns. A parameter is **written** when a pointer derived from
+it is the base of a store, a fill or the destination of a copy, is passed to a parameter
+that is written, or is kept: a callee that neither keeps nor writes a parameter leaves the
+buffer as it found it, so the buffer is an input of the call and not a result. -/
 
 /-- Where the operands of one instruction (not of its nested ones) go: copied into another
 local, handed to a direct call, or anything else a pointer could be kept by. The base of an
@@ -1362,15 +1412,18 @@ structure PtrFlow where
   copies : List (LocalId × Operand) := []
   call   : Option (String × List Operand) := none
   leaks  : List Operand := []
+  /-- The bases of the addresses the instruction writes at. -/
+  writes : List Operand := []
 
 def ptrFlow : Inst → PtrFlow
   | .mov d a => { copies := [(d, a)] }
   | .addr d a => { copies := [(d, a.base)], leaks := a.index.toList }
-  | .load _ _ a | .vload _ _ _ a | .memset a .. => { leaks := a.index.toList }
-  | .store _ a v | .vstore _ _ a v => { leaks := v :: a.index.toList }
-  | .memcpy a b _ => { leaks := a.index.toList ++ b.index.toList }
-  | .copyBytes a b n => { leaks := n :: a.index.toList ++ b.index.toList }
-  | .fillBytes a b n => { leaks := b :: n :: a.index.toList }
+  | .load _ _ a | .vload _ _ _ a => { leaks := a.index.toList }
+  | .memset a .. => { leaks := a.index.toList, writes := [a.base] }
+  | .store _ a v | .vstore _ _ a v => { leaks := v :: a.index.toList, writes := [a.base] }
+  | .memcpy a b _ => { leaks := a.index.toList ++ b.index.toList, writes := [a.base] }
+  | .copyBytes a b n => { leaks := n :: a.index.toList ++ b.index.toList, writes := [a.base] }
+  | .fillBytes a b n => { leaks := b :: n :: a.index.toList, writes := [a.base] }
   | .call .direct _ g vs => { call := some (g, vs) }
   | .call .extern _ _ vs | .ret vs | .prim _ _ vs => { leaks := vs }
   | .bin _ _ _ a b => { leaks := [a, b] }
@@ -1395,16 +1448,47 @@ def bodyReplaced (f : Func) : Bool :=
   f.hw.isSome || f.name == "clv$dispatch" ||
     ["clv$atomic$", "clv$locked$", "clv$sched$"].any fun pre => f.name.startsWith pre
 
-/-- The parameters each function of `m` may keep a pointer to, as a set of positions (bit
-`k`). -/
-def keptParams (m : Module) : Std.HashMap String Nat := Id.run do
-  -- per function: the positions its own instructions keep, and for each direct call the
-  -- positions that reach each argument
-  let mut own : Std.HashMap String Nat := {}
+/-- What the functions of a module may do with their pointer parameters, as sets of
+positions (bit `k`). `kept`: keep a pointer derived from the parameter. `written`: write
+memory through one, or keep it (then the write can come later). -/
+structure ParamUse where
+  kept    : Std.HashMap String Nat := {}
+  written : Std.HashMap String Nat := {}
+
+/-- Close a per-function set under the calls: an argument position the callee has in its
+set puts the parameters that reach that argument into the caller's set. -/
+def closeUnderCalls (own : Std.HashMap String Nat) (calls : Array (String × String × List Nat)) :
+    Std.HashMap String Nat := Id.run do
+  let mut set := own
+  let mut grew := true
+  while grew do
+    grew := false
+    for (caller, callee, srcs) in calls do
+      let ck := set.get? callee
+      let mut add := 0
+      let mut k := 0
+      for src in srcs do
+        let has := match ck with
+          | some km => km &&& 2 ^ k != 0
+          | none => true
+        if has then add := add ||| src
+        k := k + 1
+      let have_ := set.getD caller 0
+      if have_ ||| add != have_ then
+        set := set.insert caller (have_ ||| add)
+        grew := true
+  return set
+
+def paramUse (m : Module) : ParamUse := Id.run do
+  -- per function: the positions its own instructions keep and write through, and for each
+  -- direct call the positions that reach each argument
+  let mut keeps : Std.HashMap String Nat := {}
+  let mut writes : Std.HashMap String Nat := {}
   let mut calls : Array (String × String × List Nat) := #[]
   for f in m.funcs do
     if bodyReplaced f then
-      own := own.insert f.name (2 ^ f.params.length - 1)
+      keeps := keeps.insert f.name (2 ^ f.params.length - 1)
+      writes := writes.insert f.name (2 ^ f.params.length - 1)
       continue
     let insts := everyInst f.body #[]
     -- which parameters each local may point into
@@ -1427,33 +1511,20 @@ def keptParams (m : Module) : Std.HashMap String Nat := Id.run do
     let srcOf (o : Operand) : Nat := match o with
       | .local x => from_.getD x 0
       | _ => 0
-    let mut mine := 0
+    let mut kp := 0
+    let mut wr := 0
     for i in insts do
       let fl := ptrFlow i
-      for o in fl.leaks do mine := mine ||| srcOf o
+      for o in fl.leaks do kp := kp ||| srcOf o
+      for o in fl.writes do wr := wr ||| srcOf o
       if let some (g, vs) := fl.call then
         calls := calls.push (f.name, g, vs.map srcOf)
-    own := own.insert f.name mine
-  -- close under the calls: an argument a callee keeps is kept by the caller
-  let mut kept := own
-  let mut grew := true
-  while grew do
-    grew := false
-    for (caller, callee, srcs) in calls do
-      let ck := kept.get? callee
-      let mut add := 0
-      let mut k := 0
-      for src in srcs do
-        let keeps := match ck with
-          | some km => km &&& 2 ^ k != 0
-          | none => true
-        if keeps then add := add ||| src
-        k := k + 1
-      let have_ := kept.getD caller 0
-      if have_ ||| add != have_ then
-        kept := kept.insert caller (have_ ||| add)
-        grew := true
-  return kept
+    keeps := keeps.insert f.name kp
+    writes := writes.insert f.name (wr ||| kp)
+  return { kept := closeUnderCalls keeps calls, written := closeUnderCalls writes calls }
+
+/-- The parameters each function of `m` may keep a pointer to (bit `k`). -/
+def keptParams (m : Module) : Std.HashMap String Nat := (paramUse m).kept
 
 /-- The stack buffers of `f` that never escape, and the pointer temps into each: a buffer
 escapes when a pointer into it is anything but the base of a memory access or the source
@@ -1684,6 +1755,9 @@ structure Hints where
   computed by the validator): a stack buffer handed to a callee that keeps none is still a
   region. Empty: every call keeps its arguments (as before `shadowCert`). -/
   kept : Std.HashMap String Nat := {}
+  /-- The parameters each function may write through (`ParamUse.written`). Empty: every
+  call may write the buffers it is given. -/
+  written : Std.HashMap String Nat := {}
   /-- The locals of `cert` that are field shadows, and for each loop (by label) the shadows
   that hold their cell's value at its head (`Cfg.shadows`, `Cfg.heads`). -/
   shadows : List LocalId := []
@@ -1707,7 +1781,7 @@ def checkFunc (f g : Func) (h : Hints := {}) : Except String Nat := do
     roots := #[oIn, oOut],
     outReads := (readsOf g.body).foldl (fun s x => s.insert x) {},
     cert := h.cert.foldl (fun m (x, gg, o, w) => m.insert x (gg, o, w)) {},
-    linSites := h.linSites.foldl (fun s k => s.insert k) {}, kept := h.kept,
+    linSites := h.linSites.foldl (fun s k => s.insert k) {}, kept := h.kept, written := h.written,
     shadows := h.shadows.foldl (fun s x => s.insert x) {},
     heads := h.shadowHeads.foldl (fun m (l, x) => m.insert l ((m.getD l {}).insert x)) {} }
   let act : M Unit := do

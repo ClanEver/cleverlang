@@ -48,7 +48,7 @@ def Row.total (r : Row) : Float := r.steps.foldl (fun a (_, t) => a + t) 0
 
 /-- `Optimize.optimizeFunc` for the C target, step by step (keep in step with it). -/
 def profileFunc (m : Module) (opts : Optimize.Options) (sites : Array Site) (f : Func)
-    (kept : Std.HashMap String Nat := {}) : IO (Func × Array Site × Row) := do
+    (kept : Optimize.ParamSets := {}) : IO (Func × Array Site × Row) := do
   let open_ := Optimize.Options.on opts
   let facts : Optimize.Facts := { boolSelect := false, useFacts := open_ "facts" }
   let foldFunc := fun (facts : Optimize.Facts) (f : Func) =>
@@ -98,7 +98,7 @@ def run (file : String) (off : List String) (top : Nat) : IO UInt32 := do
   let mut rows : Array Row := #[]
   let mut funcs : Array Func := #[]
   let mut sites := m.sites
-  let (kept, tKept) ← timed fun _ => if opts.on "shadow" then Optimize.keptParams m else {}
+  let (kept, tKept) ← timed fun _ => if opts.on "shadow" then Optimize.paramSets m else ({} : Optimize.ParamSets)
   for f in m.funcs do
     let (g, s, row) ← profileFunc m opts sites f kept
     sites := s

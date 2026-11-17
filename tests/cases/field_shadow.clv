@@ -46,6 +46,18 @@ fun mix2(p: &mut R, q: &R, k: U64) {
   for (i in 0u64 until k) { p = p.copy(a = p.a +% q.b, b = p.b ^ q.a) }
 }
 
+// reads every field, writes none (a loop: it stays a call)
+fun R.total(&this, k: U64): U64 {
+  var s = 0u64
+  for (i in 0u64 until k) { s = s +% this.a *% (i +% 1u64) +% this.b +% this.n.toU64() }
+  s
+}
+
+// writes the elements of the record's buffer, and the handle when the block is shared
+fun Box.bumpAll(&mut this, by: U64) {
+  for (i in 0u64 until this.items.len) { this.items[i] = this.items[i] +% by }
+}
+
 // ---- helpers that are inlined ---------------------------------------------------------------
 
 fun inc1(x: &mut U64) { x = x +% 1u64 }
@@ -120,6 +132,30 @@ export fun callChange(x: U64, k: U64): U64 {
   r.spin(1u64)
   val flag = if (r.on) { 1u64 } else { 0u64 }
   before +% mid *% 1000u64 +% (r.a +% r.b +% r.n.toU64() +% low(r.w)) *% 1000000u64 +% flag
+}
+
+// calls that only read the record, between writes of its fields in place and by a call
+export fun readers(x: U64, k: U64): U64 {
+  var r = R(x, 1u64, 7u32, false, 9u128)
+  val t0 = r.total(k)
+  r.step()
+  val t1 = r.total(k)
+  r.spin(k)
+  val t2 = r.total(2u64)
+  t0 +% t1 *% 3u64 +% t2 *% 7u64 +% r.a +% r.n.toU64()
+}
+
+// a callee that writes the buffer's elements (and replaces a shared block), not the counters
+export fun boxBump(n: U64): U64 {
+  var b = Box(Buf<U64>(), 0u64, 0u64)
+  for (i in 0u64 until n) { b.add(i) }
+  val before = b.n +% b.head
+  b.bumpAll(5u64)
+  val old = b.items.share()
+  b.bumpAll(100u64)
+  val x = b.take()
+  before +% b.n *% 10u64 +% b.head *% 100u64 +% x *% 1000u64 +% old.len *% 1000000u64 +%
+    (if (n > 1u64) { old[1u64] +% b.items[1u64] } else { 0u64 }) *% 10000000u64
 }
 
 // a loop that writes the fields in place and, every third time, through a call

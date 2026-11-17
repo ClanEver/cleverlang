@@ -896,7 +896,7 @@ when every use of every pointer into it is
 * the base of a memory access (the pointer is dereferenced, not copied),
 * another pointer derived from it (`x := d`, `x := &d[..]`) that points into this buffer
   alone, or
-* an argument of a direct call whose callee does not keep that parameter (`keptParams`:
+* an argument of a direct call whose callee does not keep that parameter (`paramSets`:
   never stores it as a value, returns it, passes it to an `extern`, a `par` or a callee
   that keeps it, or uses it as anything but an address).
 
@@ -906,7 +906,8 @@ fixed-offset scalar the function loads from it gets a *shadow*: a mutable local 
 either *valid* (it holds the cell's value) or *stale*. A load of the cell reads the
 shadow, after a reload if it is stale; a store keeps the store and copies the value into
 the shadow; whatever else may write the cell (a store at an unknown or overlapping offset,
-a fill, a copy, a call given the address) makes the shadow stale. Memory stays as it was,
+a fill, a copy, a call given the address whose callee may write through that parameter)
+makes the shadow stale. Memory stays as it was,
 so callees see every store. Stores through other pointers and calls that are not given the
 address change nothing: that is the rule above, not an assumption about the source
 language. Where a stale path meets a valid one and a read follows, the stale path reloads
@@ -920,8 +921,8 @@ each cell with its buffer, offset and width, as for `promote`. -/
 
 /-- How an instruction uses an operand that may be a pointer. -/
 inductive PUse where
-  /-- The base of a memory access: dereferenced, not copied. -/
-  | base
+  /-- The base of a memory access: dereferenced, not copied. `write`: the access writes. -/
+  | base (write : Bool)
   /-- `d := x` or `d := &x[..]`: `d` points into the same object, `delta` bytes further
   when the distance is fixed. -/
   | derive (d : LocalId) (delta : Option Nat)
@@ -933,18 +934,20 @@ inductive PUse where
 /-- Every operand of `i` itself (not of nested instructions) with its use. -/
 def ptrUses (i : Inst) : List (Operand × PUse) :=
   let o (xs : List Operand) : List (Operand × PUse) := xs.map (·, PUse.other)
-  let ad (a : Addr) : List (Operand × PUse) := (a.base, PUse.base) :: o a.index.toList
+  let ad (a : Addr) (write : Bool := false) : List (Operand × PUse) :=
+    (a.base, PUse.base write) :: o a.index.toList
   match i with
   | .bin _ _ _ a b => o [a, b]
   | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a => o [a]
   | .mov d a => [(a, .derive d (some 0))]
   | .select _ _ c a b => o [c, a, b]
   | .addr d a => (a.base, .derive d (if a.index.isNone then some a.offset else none)) :: o a.index.toList
-  | .load _ _ a | .vload _ _ _ a | .memset a .. => ad a
-  | .store _ a v | .vstore _ _ a v => ad a ++ o [v]
-  | .memcpy a b _ => ad a ++ ad b
-  | .copyBytes a b n => ad a ++ ad b ++ o [n]
-  | .fillBytes a b n => ad a ++ o [b, n]
+  | .load _ _ a | .vload _ _ _ a => ad a
+  | .memset a .. => ad a true
+  | .store _ a v | .vstore _ _ a v => ad a true ++ o [v]
+  | .memcpy a b _ => ad a true ++ ad b
+  | .copyBytes a b n => ad a true ++ ad b ++ o [n]
+  | .fillBytes a b n => ad a true ++ o [b, n]
   | .halloc _ n _ => o [n]
   | .hfree p => o [p]
   | .hrealloc _ p n => o (n :: p.toList)
@@ -972,14 +975,15 @@ def opaqueBody (f : Func) : Bool :=
   f.name.startsWith "clv$locked$" || f.name.startsWith "clv$sched$"
 
 /-- What one function does with its parameters: the ones an instruction of its own keeps
-(bit `k` for parameter `k`), and the calls that receive a pointer into one (the parameters
-it may point into, the callee, the argument position). -/
+(bit `k` for parameter `k`), the ones it writes through, and the calls that receive a
+pointer into one (the parameters it may point into, the callee, the argument position). -/
 structure KeepInfo where
   direct : Nat := 0
+  writes : Nat := 0
   calls  : List (Nat × String × Nat) := []
 
 def keepInfo (f : Func) : KeepInfo := Id.run do
-  if opaqueBody f then return { direct := (1 <<< f.params.length) - 1 }
+  if opaqueBody f then return { direct := (1 <<< f.params.length) - 1, writes := (1 <<< f.params.length) - 1 }
   let insts := allInsts f.body #[]
   -- the parameters each local may point into (through `mov`, `addr`)
   let mut taint : Std.HashMap LocalId Nat := {}
@@ -1006,30 +1010,46 @@ def keepInfo (f : Func) : KeepInfo := Id.run do
       match u with
       | .other => info := { info with direct := info.direct ||| m }
       | .arg g k => info := { info with calls := (m, g, k) :: info.calls }
+      | .base true => info := { info with writes := info.writes ||| m }
       | _ => pure ()
   return info
 
-/-- For each function of `m`, the parameters whose pointer it may keep (bit `k`): the least
-set closed under `keepInfo` and the calls between the functions. A callee outside the
-module keeps everything. -/
-def keptParams (m : Module) : Std.HashMap String Nat := Id.run do
-  let infos := m.funcs.map fun f => (f.name, keepInfo f)
-  let mut kept : Std.HashMap String Nat := infos.foldl (fun h (n, i) => h.insert n i.direct) {}
+/-- The least sets closed under the calls between the functions: an argument position the
+callee has in its set puts the parameters that reach the argument into the caller's. A
+callee outside the module has every position. -/
+def closeParams (infos : List (String × KeepInfo)) (own : KeepInfo → Nat) : Std.HashMap String Nat := Id.run do
+  let mut set : Std.HashMap String Nat := infos.foldl (fun h (n, i) => h.insert n (own i)) {}
   let mut changed := true
   while changed do
     changed := false
     for (n, i) in infos do
-      let old := kept.getD n 0
+      let old := set.getD n 0
       let mut k := old
       for (mask, g, pos) in i.calls do
-        let keeps := match kept.get? g with
+        let has := match set.get? g with
           | some km => km &&& (1 <<< pos) != 0
           | none => true
-        if keeps then k := k ||| mask
+        if has then k := k ||| mask
       if k != old then
-        kept := kept.insert n k
+        set := set.insert n k
         changed := true
-  return kept
+  return set
+
+/-- What the functions of a module may do with their pointer parameters (bit `k`:
+parameter `k`). `kept`: keep a pointer derived from it after the call returns. `written`:
+write memory through a pointer derived from it (or keep it: then anything may write
+later). A function whose parameter is in neither set leaves a buffer it is lent unchanged. -/
+structure ParamSets where
+  kept    : Std.HashMap String Nat := {}
+  written : Std.HashMap String Nat := {}
+
+def paramSets (m : Module) : ParamSets :=
+  let infos := m.funcs.map fun f => (f.name, keepInfo f)
+  { kept := closeParams infos (·.direct)
+    written := closeParams infos fun i => i.direct ||| i.writes }
+
+/-- For each function of `m`, the parameters whose pointer it may keep (bit `k`). -/
+def keptParams (m : Module) : Std.HashMap String Nat := (paramSets m).kept
 
 /-- One shadowed cell: `slot` holds the `w` at offset `off` of its buffer. -/
 structure ShadowCell where
@@ -1043,6 +1063,8 @@ structure ShadowCx where
   root  : Std.HashMap LocalId (LocalId × Option Nat)
   cells : Std.HashMap LocalId (List ShadowCell)
   tys   : LocalIx
+  /-- The parameters each function may write through (`ParamSets.written`). -/
+  written : Std.HashMap String Nat := {}
 
 /-- The qualifying stack buffers of `f` (prologue `alloca`s of at most 256 bytes whose
 address is never kept) with the pointers into each. -/
@@ -1099,7 +1121,7 @@ def shadowRoots (kept : Std.HashMap String Nat) (f : Func) :
       let .local x := o | continue
       let some (g, _) := root.get? x | continue
       let fine : Bool := match u with
-        | .base => true
+        | .base _ => true
         | .derive d _ => (root.get? d).any (·.1 == g)
         | .arg callee k => match kept.get? callee with
           | some km => km &&& (1 <<< k) == 0
@@ -1156,8 +1178,14 @@ def shEff (cx : ShadowCx) (i : Inst) : ShEff :=
   | .memset a _ n => wrote a (some n) none
   | .memcpy a _ n => wrote a (some n) none
   | .copyBytes a .. | .fillBytes a .. => wrote a none none
-  | .call .direct _ _ args =>
-    let gs := (args.filterMap fun v => (rootOf v).map (·.1)).eraseDups
+  | .call .direct _ callee args =>
+    -- only a callee that may write through that parameter changes the buffer
+    let wr := cx.written.get? callee
+    let gs := (args.zipIdx.filterMap fun (v, k) =>
+      let may := match wr with
+        | some wm => wm &&& (1 <<< k) != 0
+        | none => true
+      if may then (rootOf v).map (·.1) else none).eraseDups
     { stale := gs.flatMap fun g => (cx.cells.getD g []).map (·.slot) }
   | _ => {}
 
@@ -1255,7 +1283,10 @@ partial def shadowWalk (cx : ShadowCx) (all : SlotSet) (xs : List Inst) (st : Sl
           out := out ++ (reloads (cur.inter reads)).toArray
           pure (cur.minus reads)
         else pure cur
-      let want : SlotSet := if ghost then {} else (shWanted cx rest all {} 400).2.1
+      -- only a shadow that is stale here or that the block may make stale can arrive stale
+      -- at its end: the look ahead is for those (most blocks have none)
+      let cand : SlotSet := if ghost then {} else shClobbers cx b cur
+      let want : SlotSet := if cand.isEmpty then {} else (shWanted cx rest cand {} 400).2.1
       let saved ← get
       modify fun s => { s with exits := s.exits.erase l, need := s.need.insert l want }
       let (b', endSt) ← shadowWalk cx all b cur
@@ -1273,8 +1304,10 @@ partial def shadowWalk (cx : ShadowCx) (all : SlotSet) (xs : List Inst) (st : Sl
         | some a, none => some a
         | none, e => e
     | .loop l b =>
-      let (_, wantIn, _) := shWanted cx b all {} 400
       let clob := shClobbers cx b {}
+      -- (a shadow valid here that the body never makes stale needs no look ahead)
+      let cand := cur.union clob
+      let wantIn : SlotSet := if cand.isEmpty then {} else (shWanted cx b cand {} 400).2.1
       -- valid at the head: read in the loop before it is written, or valid before the
       -- loop and never made stale in it
       let head := all.fold (fun h x =>
@@ -1328,6 +1361,9 @@ partial def shadowWalk (cx : ShadowCx) (all : SlotSet) (xs : List Inst) (st : Sl
       st := none
     | i =>
       let eff := shEff cx i
+      -- (the set is taken out of `st` while it is changed, so that it is changed in place)
+      let live := st.isSome
+      st := none
       let mut cur := cur
       match eff.read, i with
       | some (_, c), .load d _ _ =>
@@ -1341,16 +1377,16 @@ partial def shadowWalk (cx : ShadowCx) (all : SlotSet) (xs : List Inst) (st : Sl
           out := out.push (.mov c.slot v)
           cur := cur.erase c.slot
         for x in eff.stale do cur := cur.insert x
-      if st.isSome then st := some cur
+      if live then st := some cur
   return (out.toList, st)
 
 /-- Give every fixed-offset scalar loaded from a qualifying stack buffer a shadow local;
 with the certificate for the translation validator: each shadow with its buffer, offset
 and width (as `promoteCert`), and the loops at whose head each shadow holds its cell's
 value. -/
-def shadowCert (kept : Std.HashMap String Nat) (f : Func) :
+def shadowCert (ps : ParamSets) (f : Func) :
     Func × List (LocalId × LocalId × Nat × W) × List (String × LocalId) := Id.run do
-  let (size, root) := shadowRoots kept f
+  let (size, root) := shadowRoots ps.kept f
   if size.isEmpty then return (f, [], [])
   let ix := LocalIx.of f
   -- the cells: every in-range fixed-offset scalar load, by buffer, offset and width
@@ -1362,6 +1398,11 @@ def shadowCert (kept : Std.HashMap String Nat) (f : Func) :
     let off := k + offset
     unless off + w.bytes ≤ size.getD g 0 do continue
     let some ty := (ix.findLocal? d).map (·.ty) | continue
+    -- a handle stays in its cell: a C compiler knows that a pointer it has just loaded
+    -- from a stack slot whose address it never gave away is not a `restrict` parameter's
+    -- object, and loses that for a local that merges several definitions (measured:
+    -- `HashMap.rebuild` reloaded `this.ctrl` in its loop, +3% instructions per insertion)
+    if ty == .ptr then continue
     let key := (g, off, w.bits)
     match seen.get? key with
     | none =>
@@ -1369,11 +1410,29 @@ def shadowCert (kept : Std.HashMap String Nat) (f : Func) :
       order := order.push (g, off, w)
     | some (some ty') => if ty' != ty then seen := seen.insert key none
     | some none => pure ()
+  -- Only a cell this function itself stores to (a scalar store of exactly the cell) is
+  -- worth a shadow: that is where memory costs, a load that waits for the store before it
+  -- (a counter written at the end of one inlined operation and read at the start of the
+  -- next). A cell only callees write is loaded after each of them either way, and a C
+  -- compiler already merges repeated loads of it: shadows of every limb of every
+  -- big-integer temporary (2,400 in one function of lib/crypto/bls12381.clv) made the
+  -- compiler 30% slower on that file for nothing.
+  let mut storedTo : Std.HashSet (LocalId × Nat × Nat) := {}
+  for i in allInsts f.body #[] do
+    let .store w { base := .local x, index := none, offset, .. } v := i | continue
+    let some (g, some k) := root.get? x | continue
+    let key := (g, k + offset, w.bits)
+    let some (some ty) := seen.get? key | continue
+    let fits : Bool := match v with
+      | .imm vw _ => ty == VTy.bv vw
+      | .local y => (ix.findLocal? y).any (·.ty == ty)
+    if fits then storedTo := storedTo.insert key
   let mut next := f.nextLocalId
   let mut locals := f.locals
   let mut cells : Std.HashMap LocalId (List ShadowCell) := {}
   let mut cert : List (LocalId × LocalId × Nat × W) := []
   for (g, off, w) in order do
+    unless storedTo.contains (g, off, w.bits) do continue
     -- a cell loaded at two types (a handle and a word) stays in memory
     let some (some ty) := seen.get? (g, off, w.bits) | continue
     locals := locals ++ [({ id := next, name := s!"field_{off}", ty, mutable := true } : Local)]
@@ -1382,7 +1441,7 @@ def shadowCert (kept : Std.HashMap String Nat) (f : Func) :
     next := next + 1
   if cells.isEmpty then return (f, [], [])
   let all : SlotSet := cert.foldl (fun s (x, _, _, _) => s.insert x) {}
-  let ((body, _), st) := (shadowWalk { root, cells, tys := ix } all f.body all).run {}
+  let ((body, _), st) := (shadowWalk { root, cells, tys := ix, written := ps.written } all f.body all).run {}
   return ({ f with locals, body }, cert, st.heads.toList)
 
 /-! ## If-conversion (wasm)
@@ -1757,7 +1816,7 @@ structure LinearLog where
   tv : List Validate.Verdict := []
 
 def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site) (f : Func)
-    (kept : Std.HashMap String Nat := {}) (vkept : Std.HashMap String Nat := {}) :
+    (kept : ParamSets := {}) (vkept : Validate.ParamUse := {}) :
     ((Func × List Elision) × LinearLog) × Array Site := Id.run do
   let facts : Facts := { boolSelect := wasm, useFacts := opts.on "facts" }
   -- `--opt-off fold` skips the folding passes (SPEC-v2 §7.2)
@@ -1804,7 +1863,7 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
   let f := prune f
   let f := if opts.on "fold" then dropZeroFills f else f
   let ls := l1 ++ l2 ++ ll ++ l3
-  let tv := if opts.validate then [Validate.verdict pre0 pre f { cert, linSites, module := some m, inlAlways, inlBody, kept := vkept, shadows, shadowHeads } opts.tvLog] else []
+  let tv := if opts.validate then [Validate.verdict pre0 pre f { cert, linSites, module := some m, inlAlways, inlBody, kept := vkept.kept, written := vkept.written, shadows, shadowHeads } opts.tvLog] else []
   let lg := { lg with always := (a1 ++ a2 ++ a3).map (f.name, ·), tv }
   if !wasm then return (((f, ls), lg), sites)
   let f := ifConvert f
@@ -1818,8 +1877,8 @@ def optimizeFull (m : Module) (wasm : Bool := false) (opts : Options := {}) :
   let m := if wasm then inlineScalars m else m
   -- which parameters each function may keep a pointer to: once per module, for the pass
   -- (`shadowCert`) and, computed by the validator itself, for its check of it
-  let kept := if opts.on "shadow" then keptParams m else {}
-  let vkept := if opts.validate then Validate.keptParams m else {}
+  let kept : ParamSets := if opts.on "shadow" then paramSets m else {}
+  let vkept : Validate.ParamUse := if opts.validate then Validate.paramUse m else {}
   let (rs, sites) := m.funcs.foldl (fun (rs, sites) f =>
     let (r, sites) := optimizeFunc m wasm opts sites f kept vkept
     (rs.push r, sites)) ((#[] : Array ((Func × List Elision) × LinearLog)), m.sites)

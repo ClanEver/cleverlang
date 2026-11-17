@@ -34,6 +34,24 @@ trap: index out of bounds
 36024016
 >>> callChange 123456789 40
 123581538362807
+>>> readers 0 0
+178
+>>> readers 5 3
+768
+>>> readers 18446744073709551615 4
+652
+>>> readers 31 60
+282860
+>>> boxBump 0
+0
+>>> boxBump 1
+1105101
+>>> boxBump 2
+1122105112
+>>> boxBump 9
+1129105189
+>>> boxBump 300
+1420108390
 >>> loopCall 0
 1
 >>> loopCall 1

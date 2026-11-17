@@ -630,6 +630,35 @@ def register(m):
         flag = 1 if r[3] else 0
         return w64(before + mid * 1000 + tot() * 1000000 + flag)
 
+    def fs_total(r, k):
+        s = 0
+        for i in range(k):
+            s = w64(s + r[0] * (i + 1) + r[1] + r[2])
+        return s
+
+    def fs_readers(x, k):
+        r = [x, 1, 7, False, 9]
+        t0 = fs_total(r, k)
+        fs_step(r)
+        t1 = fs_total(r, k)
+        fs_spin(r, k)
+        t2 = fs_total(r, 2)
+        return w64(t0 + t1 * 3 + t2 * 7 + r[0] + r[2])
+
+    def fs_box_bump(n):
+        items, head, cnt = list(range(n)), 0, n
+        before = cnt + head
+        items = [w64(v + 5) for v in items]
+        old = list(items)
+        items = [w64(v + 100) for v in items]
+        if cnt == 0:
+            x = 0
+        else:
+            x = items[head]
+            head, cnt = head + 1, cnt - 1
+        pair = w64(old[1] + items[1]) if n > 1 else 0
+        return w64(before + cnt * 10 + head * 100 + x * 1000 + len(old) * 1000000 + pair * 10000000)
+
     def fs_loop_call(n):
         r = [1, 1, 0, False, 0]
         s = 0
@@ -734,6 +763,8 @@ def register(m):
         ("arrayField", fs_array_field, [[0, 9], [1, 9], [3, M64], [2, 0], [4, 1], [M64, 1]]),
         ("nested", fs_nested, [[0, 0], [5, 2], [M64, 3], [77, 50]]),
         ("callChange", fs_call_change, [[0, 0], [5, 3], [M64, 1], [123456789, 40]]),
+        ("readers", fs_readers, [[0, 0], [5, 3], [M64, 4], [31, 60]]),
+        ("boxBump", fs_box_bump, [[0], [1], [2], [9], [300]]),
         ("loopCall", fs_loop_call, [[0], [1], [2], [3], [10], [1000]]),
         ("twoRecords", fs_two_records, [[0, 0], [4, 1], [9, 5], [M64, 3]]),
         ("whole", fs_whole, [[0, 0], [3, 2], [M64, 5], [1000, 9]]),

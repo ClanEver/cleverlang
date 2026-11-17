@@ -297,6 +297,21 @@ def shadowOtherCall (kept : Nat) (acc : Bool) : Case :=
   { name := s!"field shadow across a call of another function (h keeps {kept})", accept := acc, f, g,
     hints := { cert := [(9, 1, 8, .w64)], kept := (keptOf kept).insert "k" 0 } }
 
+/-- A call of a function that only reads the record (it neither keeps nor writes its
+parameter) leaves the shadow valid: no reload. `writes`: the callee may write, and then the
+shadow kept across the call is stale. -/
+def shadowReadOnly (writes : Nat) (acc : Bool) : Case :=
+  let ls := [loc 0 b64, loc 1 .ptr, loc 2 b64, loc 3 b64, loc 4 b64, loc 9 b64 true]
+  let f := fn [0] [b64] ls
+    [.alloca 1 16 8, .store .w64 (at_ 1 8) (lv 0), .call .direct [3] "r" [lv 1],
+     .load 2 .w64 (at_ 1 8), .bin 4 .add .w64 (lv 2) (lv 3), .ret [lv 4]]
+  let g := fn [0] [b64] ls
+    [.alloca 1 16 8, .store .w64 (at_ 1 8) (lv 0), .mov 9 (lv 0), .call .direct [3] "r" [lv 1],
+     .mov 2 (lv 9), .bin 4 .add .w64 (lv 2) (lv 3), .ret [lv 4]]
+  let one (n : Nat) : Std.HashMap String Nat := ({} : Std.HashMap String Nat).insert "r" n
+  { name := s!"field shadow across a call that only reads the record (callee writes {writes})", accept := acc, f, g,
+    hints := { cert := [(9, 1, 8, .w64)], kept := one 0, written := one writes, shadows := [9] } }
+
 /-- What each function of a small module keeps (bit `k`: parameter `k`), for `keptParams`
 of the validator and of the optimizer: a store of the pointer, a return, an `extern`, a
 `par`, a pointer derived and passed on, a parameter only read or written through. -/
@@ -317,10 +332,19 @@ def keptModule : Module × List (String × Nat) :=
    [("reads", 0), ("stores", 1), ("returns", 1), ("toExtern", 1), ("toPar", 1), ("passesOn", 1),
     ("lends", 2), ("unknown", 1), ("clv$atomic$add", 1)])
 
+/-- The parameters each function of `keptModule` may write through (or keeps): `reads`
+stores into the block its parameter points to; `stores` writes through parameter 1 and
+keeps parameter 0; `lends` hands parameter 0 to `reads` (written) and parameter 1 to the
+kept position of `stores`. -/
+def writtenWant : List (String × Nat) :=
+  [("reads", 1), ("stores", 3), ("returns", 1), ("toExtern", 1), ("toPar", 1), ("passesOn", 3),
+   ("lends", 3), ("unknown", 1), ("clv$atomic$add", 1)]
+
 def cases : List Case := [
   shadowCall true 0 true, shadowCall false 0 false, shadowCall true 1 false,
   shadowAlias true, shadowAlias false, shadowLoop true, shadowLoop false,
   shadowOtherCall 0 true, shadowOtherCall 1 false,
+  shadowReadOnly 0 true, shadowReadOnly 1 false,
   shadowStaleLoop true false true, shadowStaleLoop false false false, shadowStaleLoop true true false,
   inlined (lv 0) 1 true, inlined (i64 0) 1 false, inlined (lv 0) 2 false,
   foldPrune, rangeGuard true 4 true, rangeGuard true 3 false, rangeGuard false 4 true,
@@ -377,6 +401,11 @@ def main : IO Unit := do
   for (name, bits) in want do
     check (vk.get? name == some bits) s!"keptParams (validator): {name}: {vk.get? name}, expected {bits}"
     check (ok.get? name == some bits) s!"keptParams (optimizer): {name}: {ok.get? name}, expected {bits}"
+  let vw := (Validate.paramUse km).written
+  let ow := (Optimize.paramSets km).written
+  for (name, bits) in writtenWant do
+    check (vw.get? name == some bits) s!"written (validator): {name}: {vw.get? name}, expected {bits}"
+    check (ow.get? name == some bits) s!"written (optimizer): {name}: {ow.get? name}, expected {bits}"
   let mut fns := 0
   for (what, src) in programs do
     for wasm in [false, true] do

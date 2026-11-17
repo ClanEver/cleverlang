@@ -65,6 +65,19 @@ private def shKeep : Func := {
   name := "keep", params := [5, 3], results := [], locals := shLocals
   body := [.store .w64 { base := .local 3 } (.local 5), .ret []] }
 
+/-- `rd(p)`: reads `p[8]`; it neither keeps nor writes its parameter. -/
+private def shRd : Func := {
+  name := "rd", params := [5], results := [.bv .w64], locals := shLocals
+  body := [.load 6 .w64 { base := .local 5, offset := 8 }, .ret [.local 6]] }
+
+/-- A record with a handle at 0, a word at 8 that the function stores to and a word at 16
+that it only loads, lent to `h`. -/
+private def shHandle : Func := {
+  name := "f", params := [], results := [.bv .w64], locals := shLocals
+  body := [.alloca 0 24 8, .load 3 .w64 { base := .local 0 }, .store .w64 { base := .local 0, offset := 8 } (.imm .w64 1),
+           .call .direct [] "h" [.local 0], .load 1 .w64 { base := .local 0, offset := 8 },
+           .load 2 .w64 { base := .local 0, offset := 16 }, .ret [.local 1]] }
+
 /-- `shadowCert` (SPEC-v3 §2.13, "Field shadows"): which stack buffers get shadows, and that
 the rewritten function computes what the original does. -/
 private def shadowTests : IO Unit := do
@@ -75,9 +88,9 @@ private def shadowTests : IO Unit := do
   let mk (body : List Inst) : Func :=
     { name := "f", params := [], results := [.bv .w64], locals := ls, body := .alloca 0 16 8 :: body }
   let m (f : Func) : Module := { funcs := [f, h, keep] }
-  let shadows (f : Func) : Nat := (Optimize.shadowCert (Optimize.keptParams (m f)) f).2.1.length
+  let shadows (f : Func) : Nat := (Optimize.shadowCert (Optimize.paramSets (m f)) f).2.1.length
   let agree (f : Func) (what : String) : IO Unit := do
-    let g := (Optimize.shadowCert (Optimize.keptParams (m f)) f).1
+    let g := (Optimize.shadowCert (Optimize.paramSets (m f)) f).1
     let r := Interp.callFunc (m f) "f" [] ByteArray.empty
     check (r.toOption.isSome) s!"the reference run failed: {what}: {repr (r.map (·.1))}"
     check (same r (Interp.callFunc (m g) "f" [] ByteArray.empty))
@@ -108,6 +121,22 @@ private def shadowTests : IO Unit := do
   check (shadows toPar == 0) "a record passed to a par got a shadow"
   let unknown := mk [.call .direct [] "nowhere" [.local 0], .load 1 .w64 (a 8), .ret [.local 1]]
   check (shadows unknown == 0) "a record passed to a function outside the module got a shadow"
+  -- a callee that only reads the record leaves the shadow valid: no reload after the call
+  let rd := shRd
+  let readOnly := mk [.store .w64 (a 8) (.imm .w64 7), .call .direct [1] "rd" [.local 0],
+    .load 2 .w64 (a 8), .bin 4 .add .w64 (.local 1) (.local 2), .ret [.local 4]]
+  let mr : Module := { funcs := [readOnly, h, keep, rd] }
+  let (ro, roCert, _) := Optimize.shadowCert (Optimize.paramSets mr) readOnly
+  check (roCert.length == 1) "a record lent to a reader got no shadow"
+  let loads := (Optimize.allInsts ro.body #[]).foldl (fun n i => match i with | .load .. => n + 1 | _ => n) 0
+  check (loads == 0) s!"a call that only reads the record made its shadow stale ({loads} loads left)"
+  check (same (Interp.callFunc mr "f" [] ByteArray.empty)
+    (Interp.callFunc { mr with funcs := [ro, h, keep, rd] } "f" [] ByteArray.empty)) "a reader changed the result"
+  -- a handle (a pointer cell) stays in memory
+  let handle := shHandle
+  -- (and so does a word the function never stores to: offset 16)
+  check ((Optimize.shadowCert (Optimize.paramSets (m handle)) handle).2.1.map (·.2.2.1) == [8])
+    "only the word the function stores to gets a shadow, not the handle or the word it only loads"
   -- a load outside the buffer gets no shadow
   let outside := mk [.load 1 .w64 (a 12), .call .direct [] "h" [.local 0], .ret [.local 1]]
   check (shadows outside == 0) "a load reaching outside the buffer got a shadow"
