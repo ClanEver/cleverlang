@@ -50,6 +50,40 @@ export fun parse32(s: String): String {
   }
 }
 
+// parseU64In / parseI64In of the text `s` inside a buffer, after `pre` and before `post`
+export fun parseIntsIn(pre: String, s: String, post: String): String {
+  var b = Bytes()
+  b.append(pre.utf8)
+  b.append(s.utf8)
+  b.append(post.utf8)
+  val from = pre.utf8.len
+  val to = from + s.utf8.len
+  val u = showU(parseU64In(b, from, to, 10u32))
+  val i = showI(parseI64In(b, from, to, 10u32))
+  "$u $i"
+}
+
+// parseF64In / parseF32In of the text `s` inside a buffer: the bits or the error of each
+export fun parseFloatsIn(pre: String, s: String, post: String): String {
+  var b = Bytes()
+  b.append(pre.utf8)
+  b.append(s.utf8)
+  b.append(post.utf8)
+  val from = pre.utf8.len
+  val to = from + s.utf8.len
+  val r = parseF64In(b, from, to)
+  val q = parseF32In(b, from, to)
+  val a = when (r) {
+    is Ok -> "ok ${r.value.toBits()}"
+    is Err -> "err ${r.error}"
+  }
+  val c = when (q) {
+    is Ok -> "ok ${q.value.toBits()}"
+    is Err -> "err ${q.error}"
+  }
+  "$a $c"
+}
+
 // every character of `b` as value/length, and the first error offset
 export fun decode(b: Bytes): String {
   var sb = stringBuilder()

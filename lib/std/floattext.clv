@@ -479,6 +479,15 @@ internal fun ftDigits16(x: U64): (U64, U64) {
   (r.lane(0), r.lane(1))
 }
 
+// ftDigits16 of the 16 digits made of a and c (each taken below 10^8) gives ftDigits8's
+// digits of a and of c (the law `digits16_ref`; tests/std/textcheck runs every a)
+fun digits16AsRef(a0: U64, c0: U64): Bool {
+  val a = a0 % 100000000u64
+  val c = c0 % 100000000u64
+  val (w0, w1) = ftDigits16(a * 100000000u64 + c)
+  w0 == ftDigits8(a) && w1 == ftDigits8(c)
+}
+
 // The text of the double with sign `neg`, exponent field `be` and significand c = 2^52 + its
 // fraction field, appended to `out`; false (and nothing appended) when a decision is too close
 // to call. The layout is ftLayoutDec's (ECMAScript's Number::toString).

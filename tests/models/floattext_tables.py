@@ -15,6 +15,11 @@ high word at FT_P5[2 (q + 342)], the low one after it (the table of bench/json/p
 
 FT_EXACT10 (Clinger's fast path): 10^k for k = 0 .. 22 as IEEE binary64 bit patterns, each
 exact (10^k < 2^53 * 2^k and 5^k < 2^53), built here from the integer, not from a float.
+
+`check` also checks the exponent arithmetic of ftFormat64Fast (the one-product F64 digits)
+for every exponent field be = 1 .. 2045, against exact integers: the table index kb
+(FT_KB), the shift sh (FT_FB and the `& 7`), the scale of the product and the range of the
+half ulp, and that 4 g exceeds the exact scaled power of ten by at most 4.
 """
 import os
 import re
@@ -96,6 +101,55 @@ def exact10_table():
     return words
 
 
+def floor_log10_pow2(q):
+    """floor(log10 2^q), exactly: the largest k with 10^k <= 2^q."""
+    k = (q * 30103) // 100000 - 2
+    while True:
+        # 10^(k+1) <= 2^q ?
+        lhs_num, lhs_den = (10 ** (k + 1), 1) if k + 1 >= 0 else (1, 10 ** -(k + 1))
+        rhs_num, rhs_den = (2 ** q, 1) if q >= 0 else (1, 2 ** -q)
+        if lhs_num * rhs_den <= rhs_num * lhs_den:
+            k += 1
+        else:
+            return k
+
+
+def check_f64_exponents(src):
+    """The exponent arithmetic of ftFormat64Fast for every be; the problems found."""
+    from fractions import Fraction
+    m1 = re.search(r"const FT_KB: U64 = (\d+)u64", src)
+    m2 = re.search(r"const FT_FB: U64 = (\d+)u64", src)
+    if not m1 or not m2:
+        return ["FT_KB or FT_FB not found"]
+    kbc, fbc = int(m1.group(1)), int(m2.group(1))
+    g = g_table()
+    bad = []
+    for be in range(1, 2046):
+        q = be - 1075
+        k = floor_log10_pow2(q)
+        kb = (be * 661971961083 + kbc) >> 41
+        if kb != k + 325 or not 1 <= kb <= 616:
+            bad.append("be %d: kb %d, k %d" % (be, kb, k))
+            continue
+        e = -(k + 1)
+        fb = ((616 - kb) * 913124641741 + fbc) >> 38
+        if fb != flog2pow10(e) + 971:
+            bad.append("be %d: fb %d" % (be, fb))
+            continue
+        sh = (be + fb + 1) & 7
+        # 4 g = 10^e 2^(127 - floor(e log2 10)) + theta, 0 < theta <= 4, and the product
+        # (c << sh) 4g / 2^134 is c 2^q 10^e: 134 - sh = 127 - floor(e log2 10) - q
+        gg = (g[2 * kb] << 63) | g[2 * kb + 1]
+        ex = Fraction(10) ** e * Fraction(2) ** (127 - flog2pow10(e))
+        if not 3 <= sh <= 6 or 134 - sh != 127 - flog2pow10(e) - q or not 0 < 4 * gg - ex <= 4:
+            bad.append("be %d: sh %d" % (be, sh))
+            continue
+        hu = Fraction(2) ** (q - 1) * Fraction(10) ** e
+        if not Fraction(1, 20) <= hu < Fraction(1, 2):
+            bad.append("be %d: half ulp %s" % (be, float(hu)))
+    return bad
+
+
 def render(name, words):
     lines = []
     for i in range(0, len(words), 4):
@@ -118,8 +172,13 @@ def main(argv):
             if got != w:
                 print("floattext_tables: %s differs from the exact table" % n)
                 ok = False
+        bad = check_f64_exponents(src)
+        for line in bad[:5]:
+            print("floattext_tables: ftFormat64Fast: " + line)
+        ok = ok and not bad
         if ok:
-            print("floattext_tables: FT_G, FT_P5 and FT_EXACT10 match")
+            print("floattext_tables: FT_G, FT_P5 and FT_EXACT10 match; the F64 exponent arithmetic "
+                  "holds for be = 1 .. 2045")
         return 0 if ok else 1
     print(__doc__)
     return 2

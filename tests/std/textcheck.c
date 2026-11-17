@@ -19,6 +19,7 @@ uint64_t b64Corrupt(uint64_t seed, uint64_t n);
 uint64_t parseInts(uint64_t seed, uint64_t n);
 uint64_t parseIntsIn(uint64_t seed, uint64_t n);
 uint64_t parseFloatsIn(uint64_t seed, uint64_t n);
+uint64_t digits16Range(uint64_t lo, uint64_t hi);
 uint64_t decRange(uint64_t lo, uint64_t hi);
 uint64_t decRandom(uint64_t seed, uint64_t n);
 uint64_t piecesRandom(uint64_t seed, uint64_t n);
@@ -47,10 +48,13 @@ int main(int argc, char **argv) {
   report("parse ints in a buffer", 5 * n, parseIntsIn(12, 5 * n));
   report("decimal random", 2 * n, decRandom(7, n));
   report("decimal 0 .. 10^6", 1000000, decRange(0, 1000000));
+  report("16 digits, a below 10^6", 1000000, digits16Range(0, 1000000));
+  report("16 digits, a from 9.9 10^7", 1000000, digits16Range(99000000, 100000000));
   report("replace / split / lines", n, piecesRandom(8, n));
   report("base64 one byte changed", n, b64Corrupt(11, n));
   if (all) {
     report("decimal every x < 10^8", 100000000, decRange(0, 100000000));
+    report("16 digits, every a < 10^8", 100000000, digits16Range(0, 100000000));
     report("fmt32 every positive", 0x7f800000ull, fmt32Range(0, 0x7f800000ull));
   }
   return fails;

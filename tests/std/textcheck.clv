@@ -233,7 +233,7 @@ export fun parseFloatsIn(seed: U64, n: U64): U64 {
     r = mix(r)
     if (r % 4u64 == 0u64) { b.push(if (r % 8u64 == 0u64) { 45u8 } else { 43u8 }) }
     r = mix(r)
-    val il = if (r % 8u64 == 0u64) { (r >> 8) % 10u64 } else { (r >> 8) % 4u64 }
+    val il = if (r % 8u64 == 0u64) { (r >> 8) % 26u64 } else { (r >> 8) % 4u64 }
     for (j in 0u64 until il) {
       r = mix(r)
       b.push(48u8 + (r % 10u64).truncU8())
@@ -242,9 +242,12 @@ export fun parseFloatsIn(seed: U64, n: U64): U64 {
     if (r % 8u64 != 0u64) { b.push(46u8) }
     r = mix(r)
     val fl = (r >> 8) % 22u64
+    // zeros first one time in four: few significant digits in a long run, so a digit read
+    // past the end of the range changes the value
+    val zeros = if (r % 4u64 == 0u64) { (r >> 16) % 20u64 } else { 0u64 }
     for (j in 0u64 until fl) {
       r = mix(r)
-      b.push(48u8 + (r % 10u64).truncU8())
+      b.push(if (j < zeros) { 48u8 } else { 48u8 + (r % 10u64).truncU8() })
     }
     r = mix(r)
     if (r % 2u64 == 0u64) {
@@ -269,6 +272,17 @@ export fun parseFloatsIn(seed: U64, n: U64): U64 {
       b.push(numByte(r))
     }
     if (!floatParsesInAsRef(b, from, to)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// ftDigits16 (vector lanes) against ftDigits8 of the two halves (digits16AsRef) for
+// a = lo .. hi - 1 in the first half and 10^8 - 1 - a in the second: every 8-digit number in both lanes when the
+// range is 0 .. 10^8
+export fun digits16Range(lo: U64, hi: U64): U64 {
+  var bad = 0u64
+  for (a in lo until hi) {
+    if (!digits16AsRef(a, 99999999u64 - a)) { bad = bad + 1u64 }
   }
   bad
 }

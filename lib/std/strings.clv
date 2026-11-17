@@ -232,12 +232,25 @@ private fun parseMag(b: &Bytes, start: U64, to: U64, base: U32, max: U64): Resul
   if (start >= to) { return Err(ParseError.Empty) }
   val bs = base.toU64()
   if (bs == 10u64) {
-    val n = to - start
+    val (st, v) = parseDec20(b, start, to, max)
+    if (st == 0u64) { return Ok(v) }
+    if (st == 2u64) { return Err(ParseError.Overflow) }
+  }
+  parseMagLoop(b, start, to, bs, max)
+}
+
+// 1 to 20 decimal digits b[start, to) and nothing else, at most `max`: 0 and their value, or
+// 2 (an overflow); 5 for any other text, and for one that ends within 8 bytes of the end of
+// `b` with fewer than 8 digits (the caller then reads it digit by digit). The digits are
+// read as three words of eight, whatever their number is: the last 8 bytes, the 8 before
+// them and the first ones, each with zeros in place of the bytes that are not its digits (a
+// word read at `start` holds its digits first: they move up).
+private inline fun parseDec20(b: &Bytes, start: U64, to: U64, max: U64): (U64, U64)
+  requires start <= to && to <= b.len
+{
+  val n = to - start
+  if (n >= 1u64) {
     if (n <= 20u64) {
-      // 1 to 20 digits as three words of eight, whatever n is: the last 8 bytes, the 8
-      // before them and the first ones, each with '0's in place of the bytes that are not
-      // its digits (a word read at `start` holds its digits first: they move up). Fewer
-      // than 8 digits are read at `start`, which needs 8 bytes of `b` from there
       var p0 = start
       var h0 = 0u64
       if (n >= 8u64) { p0 = to - 8u64 } else { h0 = 32u64 - 4u64 * n }
@@ -254,20 +267,20 @@ private fun parseMag(b: &Bytes, start: U64, to: U64, base: U32, max: U64): Resul
         val d0 = digitWord(b.loadLe64(p0), h0)
         val d1 = digitWord(b.loadLe64(p1), h1)
         val d2 = digitWord(b.loadLe64(start), h2)
-        // every byte a digit: only an overflow is left to find (another byte: the loop
-        // finds the first, or the overflow before it)
+        // every byte a digit: only an overflow is left to find
         if ((notDigit(d0) | notDigit(d1) | notDigit(d2)) & 0x8080808080808080u64 == 0u64) {
-          val hi = eightValue(d2)
+          // (the first word holds at most 4 digits, in its high half)
+          val hi = fourValue(d2 >> 32)
           val rest = eightValue(d1) * 100000000u64 + eightValue(d0)
-          if (hi > max / 10000000000000000u64) { return Err(ParseError.Overflow) }
+          if (hi > max / 10000000000000000u64) { return (2u64, 0u64) }
           val top = hi * 10000000000000000u64
-          if (rest > max - top) { return Err(ParseError.Overflow) }
-          return Ok(top + rest)
+          if (rest > max - top) { return (2u64, 0u64) }
+          return (0u64, top + rest)
         }
       }
     }
   }
-  parseMagLoop(b, start, to, bs, max)
+  (5u64, 0u64)
 }
 
 // the same digit by digit, in base `bs` (2 .. 36): any number of digits, and the error of the
@@ -374,6 +387,12 @@ fun parseI64(s: &String, base: U32): Result<I64, ParseError> =
 fun parseU64In(b: &Bytes, from: U64, to: U64, base: U32): Result<U64, ParseError>
   requires from <= to && to <= b.len
 {
+  // digits alone first: no test for a sign
+  if (base == 10u32) {
+    val (st, v) = parseDec20(b, from, to, 0xffffffffffffffffu64)
+    if (st == 0u64) { return Ok(v) }
+    if (st == 2u64) { return Err(ParseError.Overflow) }
+  }
   var start = from
   if (from < to) {
     if (b[from] == 43u8) { start = from + 1u64 }
@@ -506,6 +525,12 @@ private inline fun eightValue(d: U64): U64 {
   (quads *% 10000u64 +% (quads >> 32)) & 0xffffffffu64
 }
 
+// the value of 4 digits' values in the low four bytes of `d`, the first in the lowest
+private inline fun fourValue(d: U64): U64 {
+  val pairs = (d *% 10u64 +% (d >> 8)) & 0x00ff00ffu64
+  (pairs *% 100u64 +% (pairs >> 16)) & 0xffffu64
+}
+
 // is b[i ..] the lowercase ASCII word `t`, letters in either case?
 private fun asciiWordIs(b: &Bytes, i: U64, to: U64, t: &Bytes): Bool {
   if (to - i != t.len) { return false }
@@ -615,8 +640,25 @@ private inline fun parseFloatCore(b: &Bytes, from: U64, to: U64, p: U64, w: U64)
   // the digits before and after an optional point; `v` their value mod 2^64 (exact when at
   // most 19 of them follow the leading zeros)
   val intStart = i
-  val (vi, intEnd) = digitsRun(b, i, n, 0u64)
-  var v = vi
+  var v = 0u64
+  var intEnd = i
+  var one = false
+  // one digit and a point (d.ddd): no word for it
+  if (n - i >= 2u64) {
+    if (b[i + 1u64] == 46u8) {
+      val c0 = b[i] -% 48u8
+      if (c0 < 10u8) {
+        v = c0.toU64()
+        intEnd = i + 1u64
+        one = true
+      }
+    }
+  }
+  if (!one) {
+    val (vi, ie) = digitsRun(b, i, n, 0u64)
+    v = vi
+    intEnd = ie
+  }
   i = intEnd
   var fracDigits = 0u64
   if (intEnd < n) {
@@ -1193,6 +1235,7 @@ law f64_parse_in_ref(b: Bytes, from: U8, to: U8): floatParsesInAsRef(b, from.toU
 law int_parse_ref(s: String, b: U8): intParsesAsRef(s, b.toU32() % 38u32)
 law int_parse_in_ref(b: Bytes, from: U8, to: U8): intParsesInAsRef(b, from.toU64(), to.toU64())
 law dec_ref(x: U64): decAsRef(x)
+law digits16_ref(a: U64, c: U64): digits16AsRef(a, c)
 law pieces_ref(s: String, a: String, b: String): piecesAsRef(s, a, b)
 
 // the prelude's validator (String(b), String.fromUtf8, b.isUtf8(): a state machine on two
