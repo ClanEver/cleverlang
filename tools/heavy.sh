@@ -28,9 +28,15 @@ export LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-4}
 
 if [[ ${1:-} == --setup ]]; then
   # the main checkout's build, so the first `lake build` here compiles only what differs
-  if [[ $here != "$main" && ! -x $here/.lake/build/bin/clever ]]; then
-    echo "heavy: copying $main/.lake" >&2
-    rsync -a "$main/.lake/" "$here/.lake/"
+  # (also when this checkout is at main's commit and holds an older copy: a session started
+  # while main was being rebuilt would otherwise recompile what main already has)
+  if [[ $here != "$main" ]]; then
+    if [[ ! -x $here/.lake/build/bin/clever ]] ||
+       { [[ $(git rev-parse HEAD) == $(git -C "$main" rev-parse HEAD) ]] &&
+         ! cmp -s "$here/.lake/build/bin/clever" "$main/.lake/build/bin/clever"; }; then
+      echo "heavy: copying $main/.lake" >&2
+      rsync -a --delete "$main/.lake/" "$here/.lake/"
+    fi
   fi
   set -- lake build clever
 fi
