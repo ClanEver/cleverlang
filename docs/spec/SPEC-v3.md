@@ -8338,6 +8338,29 @@ the word kernel does not finish; the round's equality with the paper is proven i
 `Hash` for `I128`, tuples, floats, `Option`; shrinking the table; laws over the compiled
 tables proven (tested, above).
 
+**HashMap hot path** (2026-11-18, `perf/hashmap-hot`). The map now holds the
+growth budget and tombstone count in private scalar fields updated through
+the in-place record copy of §2.13. The control buffer holds one byte per slot,
+with its group count derived from its length. Probes load eight control bytes
+at a time with checked `loadLe64`, and insertion and removal write one checked
+byte. An insertion decides whether to rebuild before the byte store can
+detach the control buffer. Probing checks the first group before calling the
+multi-group continuation. An empty byte ends the probe after any matching
+tags have been compared, even if an earlier group offered a tombstone.
+The group order and growth policy are the same as above. The slot allocation
+continues to use the existing `resizeUninit` path and full-slot reads.
+
+In a same-host alternating run on the Apple M5 Max against the faster of
+hashbrown 0.16 with foldhash or FxHash, Clever's before → after ratios at
+10^5 / 10^6 were insertion 1.06 → 0.94 / 1.00 → 0.92, reserved insertion
+1.59 → 1.16 / 1.57 → 1.01, lookup 1.07 → 1.01 / 1.09 → 1.06, and removal
+1.44 → 1.50 / 1.18 → 1.10. Reserved insertion at 10^6 retired 165.1 → 118.6 M
+instructions (98.4 M for hashbrown + FxHash). The shared-table workload at
+10^6 took 13.407 → 9.551 ms. Byte keys at 10^5 went from 1.03× to 1.14× and
+at 10^6 from 2.27× to 1.33×. Full results and rejected variants are in
+`docs/perf/HASHMAP.md`. `tests/cases/std_hashmap_share` covers growth, removal,
+heap value replacement, clear and tombstone reuse across snapshots.
+
 **Change log.**
 - 2026-11-15: §17.11 added (stream `std-hash`): `hash.clv`, `hashmap.clv`, the four
   compiler changes above, `bench/hashmap`.
@@ -8629,3 +8652,4 @@ further consumer, Z). Each item: the outcome and where it is fixed, or why it is
 | Z deterministic reduction for MSM | accepted with B3 (§5.4) |
 | Z O(log n) map | rejected for v3: the sorted-array `Map` stays (A20); recorded as a risk (Appendix B) because no v3 consumer needs 10^6-key maps |
 | Z CompactSize `Codec` format | rejected for v3: no consumer named in DESIGN.md, ROADMAP.md or §12; any package can add it as a `Codec` marker with its canonicality law without a spec change |
+- 2026-11-18 (stream `perf/hashmap-hot`): scalar counters, byte control stores, first-group probing and shared-table coverage.

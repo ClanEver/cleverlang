@@ -430,3 +430,58 @@ Two earlier variants of the pass did change it, for the worse, and were replaced
 
 Instructions per item at 10^6, before → after. Times moved with them by 0–7% (insert at
 10^6 13.97 → 15.00 ms in the second variant's run).
+
+## HashMap hot path (2026-11-18, `perf/hashmap-hot`)
+
+Apple M5 Max, Apple clang 21.0.0 at `-O3`, Rust 1.98.1 with fat LTO, host lock
+held, load 8.35–9.56. Before uses main (`9bc6b433ed16`)'s rebuilt compiler and
+`lib/std`. The native driver ran each implementation five times per process in
+three rounds, reversing order in the second round and keeping the fastest time.
+Both hashbrown 0.16 configurations ran in every round. The checksums agreed.
+The timings and retired instructions are for the entire workload, including
+construction for lookup, removal, iteration and the byte-key lookup workload.
+The instructions are from `/usr/bin/time -l` with one repetition at 10^6.
+
+| Workload | Clever ms at 10^5, before → after | Clever / best hashbrown at 10^5 | Clever ms at 10^6, before → after | Clever / best hashbrown at 10^6 | Instructions at 10^6 (M), before → after / fastest hashbrown |
+|---|---:|---:|---:|---:|---:|
+| Insert | 1.035 → 0.920 | 1.055 → 0.938 | 15.437 → 14.122 | 1.001 → 0.916 | 297.5 → 245.0 / 186.4 |
+| Reserved insert | 0.502 → 0.366 | 1.594 → 1.162 | 6.361 → 4.082 | 1.571 → 1.008 | 165.1 → 118.6 / 98.4 |
+| Lookup | 1.512 → 1.420 | 1.072 → 1.007 | 22.274 → 21.681 | 1.092 → 1.063 | 350.7 → 294.6 / 232.2 |
+| Remove | 1.976 → 2.060 | 1.440 → 1.501 | 29.016 → 27.222 | 1.176 → 1.103 | 386.5 → 324.2 / 248.5 |
+| Iterate | 1.558 → 1.487 | 0.699 → 0.667 | 32.206 → 31.216 | 0.924 → 0.895 | 454.2 → 413.5 / 339.8 |
+| Byte keys | 6.121 → 6.831 | 1.025 → 1.144 | 216.667 → 127.236 | 2.268 → 1.332 | 939.1 → 880.2 / 1109.1 |
+
+FxHash was the faster hashbrown configuration in each row except byte keys at
+10^6, where foldhash won. The changes reach the 1.05× goal for insertion at both
+sizes, reserved insertion at 10^6 and lookup at 10^5. Removal at 10^5 and byte keys
+at both sizes have the largest remaining gaps. The byte-key row at 10^5 slowed
+by 11.6% versus before, despite the 41.3% gain at 10^6.
+
+The same driver supports `shared`. It reserves and fills the table once, then
+takes four snapshots and alternates insertion and removal. The original stays
+live, insertion detaches both buffers, and removal detaches the control buffer.
+At 10^5 the workload took 0.827 → 0.654 ms. At 10^6 it took 13.407 → 9.551 ms
+and retired 199.8 → 151.8 M instructions.
+
+The experiments used the same runs as the table. The geomean covers insert,
+reserved, lookup and remove at both sizes, relative to before.
+
+| Candidate | Time geomean vs. before | Reserved at 10^6 / hashbrown | Reserved instructions at 10^6 (M) |
+|---|---:|---:|---:|
+| Before | 1.000 | 1.571 | 165.1 |
+| One uniqueness check via a common header store | 1.023 | 1.710 | 172.4 |
+| Common header store and peeled first group | 0.996 | 1.583 | 150.5 |
+| Scalar counters without peeling | 0.965 | 1.462 | 156.5 |
+| Scalar counters and peeled first group | 0.923 | 1.339 | 139.0 |
+| Scalar counters, peeling and returning the control word with the slot | 0.921 | 1.260 | 133.8 |
+| Byte control buffer with a stored group mask | 0.902 | 1.210 | 128.5 |
+| Byte control buffer with group count from the buffer length | 0.904 | 1.197 | 129.7 |
+| Byte control buffer, group count from the length, inlined `set` | 0.874 | 1.008 | 118.6 |
+
+The common header store alone lost 8.9% on reserved insertion at 10^6. Scalar
+fields removed the header accesses entirely. Returning the word alongside the
+slot improved reserved insertion over the peeled word-buffer version, but
+removal at 10^6 rose from 1.088× to 1.131× hashbrown. Byte stores removed the
+word read-modify-write. Inlining `set` improved reserved insertion at 10^6
+from 4.846 to 4.082 ms and shared mutation from 10.120 to 9.551 ms compared to
+the same byte layout without inlining.
