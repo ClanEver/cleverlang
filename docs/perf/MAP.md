@@ -100,35 +100,52 @@ are 15–80 µs and swing by 2× under load).
 | fremove | 10^6 | 376.0 | 209.1 | 277.7 | 1.35 | 0.75 |
 
 `Map<U64, U64>` now matches or beats `BTreeMap` in every cell but the iteration of a 1,000-key
-map (1.14×; the row includes building it); at 10^4 and more it is 0.6–0.9× for every
-operation. The two Rust builds were within 5% of each other in every cell except 10^4 insert
+map (1.14×); at 10^4 and more it is 0.6–0.9× for every operation. **Every `lookup`,
+`remove` and `iterate` row (and the `f…` ones) includes building the n-key map first**, in
+Rust as in Clever, so the work is equal but a row is not the cost of the operation alone.
+Subtracting the `insert` row of the same session gives estimates (derived, not measured
+separately) at 10^6: lookup alone 82.7 vs 121.1 ms (0.68×), remove alone 91.4 vs 123.5 ms
+(0.74×), ten iterations alone 40.6 vs 87.7 ms (0.46×). At 10^3 the differences are a few µs
+and within the noise. The two Rust builds were within 5% of each other in every cell except 10^4 insert
 (mimalloc 9% faster) and 10^6 iterate (the system allocator 6% faster); the table takes the
 faster in each cell.
 
 **Byte-string keys** (`bench/vec` `mapInsert`/`mapLookup`, `Map<String, Buf<U64>>` with keys
-`k<number>` of 2–7 bytes; same session, best of 7, ms; Rust `BTreeMap<String, Vec<u64>>`, the
-faster of the stock `cargo --release` build and one with fat LTO, one codegen unit,
-`panic = "abort"`, `target-cpu=native`, system allocator; mimalloc not tried here since
-bench/vec's crate has no such feature):
+`k<number>` of 2–7 bytes; Rust `BTreeMap<String, Vec<u64>>`). This workload allocates one
+`String` and one `Vec` per entry, so Rust's allocator matters. bench/vec's crate now has a
+`mi` feature, and `bench/vec/run.sh` compares against the faster of the system-allocator
+and mimalloc builds. The table below (2026-11-17 09:30, bench lock held, load 12.1 → 6.7,
+two runs, best of 7 per run and the minimum of the runs, 10^3 rows best of 201; programs
+alternating, the order flipping every cell; one thread) ran four Rust builds: stock
+`cargo --release` and fat LTO + one codegen unit + `panic = "abort"` + `target-cpu=native`,
+each with the system allocator and with mimalloc. Clever is clang -O3 without
+`-march=native`. **Rust** is the fastest of the four in each cell (always a mimalloc build);
+*vs sys* is against the faster system-allocator build, the competitor of the earlier
+version of this table.
 
-| op | n | before | after | Rust | before / Rust | after / Rust |
+| op | n | Clever | Rust sys | Rust mimalloc | Clever / Rust | vs sys |
 |---|---|---|---|---|---|---|
-| mapInsert | 10^3 | 0.100 | 0.088 | 0.080 | 1.25 | 1.10 |
-| mapInsert | 10^4 | 1.670 | 1.251 | 0.935 | 1.79 | 1.34 |
-| mapInsert | 10^5 | 26.86 | 19.71 | 12.98 | 2.07 | 1.52 |
-| mapInsert | 10^6 | 779.7 | 563.1 | 294.2 | 2.65 | 1.91 |
-| mapLookup | 10^3 | 0.229 | 0.209 | 0.203 | 1.13 | 1.03 (tie) |
-| mapLookup | 10^4 | 3.656 | 2.731 | 2.402 | 1.52 | 1.14 |
-| mapLookup | 10^5 | 76.92 | 70.01 | 36.69 | 2.10 | 1.91 |
-| mapLookup | 10^6 | 1278 | 1102 | 478.4 | 2.67 | 2.30 |
+| mapInsert | 10^3 | 0.082 | 0.069 | 0.055 | 1.49 | 1.19 |
+| mapInsert | 10^4 | 1.231 | 0.904 | 0.748 | 1.65 | 1.36 |
+| mapInsert | 10^5 | 18.19 | 12.68 | 10.65 | 1.71 | 1.43 |
+| mapInsert | 10^6 | 362.7 | 228.0 | 193.3 | 1.88 | 1.59 |
+| mapLookup | 10^3 | 0.142 | 0.133 | 0.102 | 1.39 | 1.07 |
+| mapLookup | 10^4 | 2.082 | 1.699 | 1.446 | 1.44 | 1.23 |
+| mapLookup | 10^5 | 31.83 | 23.60 | 20.52 | 1.55 | 1.35 |
+| mapLookup | 10^6 | 671.8 | 439.3 | 377.3 | 1.78 | 1.53 |
 
-(The same run in a session at load 155–165, the lock held, had the same ordering with ratios
-up to 0.3 apart at 10^6; it is not used.)
+The earlier version of this table compared against the system allocator only. At 10^3–10^6
+it gave `mapInsert` 1.10 / 1.34 / 1.52 / 1.91× and `mapLookup` 1.03 (called a tie) / 1.14 /
+1.91 / 2.30×. In the same run, the compiler of `main` (before this branch) gave `mapInsert`
+1.25 / 1.79 / 2.07 / 2.65× and `mapLookup` 1.13 / 1.52 / 2.10 / 2.67×. With mimalloc, Rust is
+15–30% faster than with the system allocator, and **no byte-string row is a tie**:
+`Map<String, Buf<U64>>` is 1.4–1.9× Rust's fastest build. (A first run of the four-build
+table, at load 17–100, is not used.)
 
 ## Open gaps
 
-- **String keys.** `Map<String, Buf<U64>>` is still 1.1–1.9× (`mapInsert`) and 1.0–2.3×
-  (`mapLookup`) `BTreeMap<String, Vec<u64>>`, the gap growing with n. The prefix word removed
+- **String keys.** `Map<String, Buf<U64>>` is 1.5–1.9× (`mapInsert`) and 1.4–1.8×
+  (`mapLookup`) `BTreeMap<String, Vec<u64>>` with mimalloc, the gap growing with n. The prefix word removed
   the byte loop; what is left is the binary search over blobs (each step a dependent load of
   the slot, then of the blob), the search key built and compared as a `Bytes`, and the wide
   map's `update`, which takes the record apart and rebuilds it around the call. Next steps:

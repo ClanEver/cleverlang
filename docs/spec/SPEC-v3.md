@@ -6898,7 +6898,10 @@ allocates nothing, and iteration order is ascending key order.
   looks it up, ranges to it, removes it and puts it back, and follows rebuilds with more
   insertions and removals (splits, borrows, merges of a bulk-loaded tree) for scalar and
   byte-string keys, and (`odd`) byte-string keys of 0 to 12 bytes from {00, 01, 7f, 80, ff}
-  (zero bytes, proper prefixes, keys on both sides of the prefix word).
+  (zero bytes, proper prefixes, keys on both sides of the prefix word); `oddTail` looks keys
+  up right after each insertion, so the comparison meets a short blob at the very end of the
+  buffer (fewer than 8 bytes after its length) and takes its bytewise path, not the prefix
+  word (making that path skip a byte fails both `odd` and `oddTail`).
 - **Not proven:** that the B+tree code refines `Clever.Model.Map` (the model is proven, the
   compiled code tested), and that the generated Clever code performs the list operations of
   `Clever.Model.MapTree` on its bytes (tested by the cases above on every target). Heap accounting changes (a map's buffer is larger than the sorted
@@ -6936,7 +6939,10 @@ full table, the fresh-key rows and what was tried): `bench/map/run.sh 7 OLD`, th
 held, load 8.4 → 6.3, one thread, ms; *before* is the compiler of `main` at 2187d47; Rust is
 now built with fat LTO, one codegen unit, `target-cpu=native`, twice (system allocator and
 mimalloc), the faster taken per cell. 10^3 rows: best of 301, three alternating rounds, load
-12.6.
+12.6. The `lookup`, `remove` and `iterate` rows (and the fresh-key ones) each **build the
+n-key map first**, in Rust as in Clever. A row is the build plus the operation, not the
+operation alone. By subtracting the `insert` row (derived, not measured), at 10^6 the lookups
+alone are 0.68×, the removals 0.74× and ten iterations 0.46× Rust.
 
 | op | n | before | after | Rust BTreeMap | before / Rust | after / Rust |
 |---|---|---|---|---|---|---|
@@ -6953,9 +6959,12 @@ mimalloc), the faster taken per cell. 10^3 rows: best of 301, three alternating 
 
 `Map<U64, U64>` ties `BTreeMap` at 10^3 (iteration of a 1,000-key map excepted: 1.14×) and is
 0.6–0.9× at 10^4–10^6 for every operation. Byte-string keys (`bench/vec`, `Map<String,
-Buf<U64>>`, same session): `mapInsert` 1.25 / 1.79 / 2.07 / 2.65 → 1.10 / 1.34 / 1.52 / 1.91×
-Rust at 10^3 / 10^4 / 10^5 / 10^6, `mapLookup` 1.13 / 1.52 / 2.10 / 2.67 → 1.03 / 1.14 / 1.91
-/ 2.30× (the prefix word, the padded scan not applying to them; the open gaps are in MAP.md).
+Buf<U64>>` against `BTreeMap<String, Vec<u64>>`, one thread) are slower. Against the fastest
+of four Rust builds (stock and LTO + `target-cpu=native`, each with the system allocator and
+with mimalloc; mimalloc won every cell; load 12.1 → 6.7), at 10^3 / 10^4 / 10^5 / 10^6
+`mapInsert` is 1.49 / 1.65 / 1.71 / 1.88× and `mapLookup` 1.39 / 1.44 / 1.55 / 1.78×. Against
+the system allocator only, they are 1.19–1.59× and 1.07–1.53×. The prefix word improved
+these; the padded scan does not apply to byte-string keys. The open gaps are in MAP.md.
 
 ### 17.2 Strings: `lib/std/strings.clv`, `floattext.clv`, `bignum.clv`
 

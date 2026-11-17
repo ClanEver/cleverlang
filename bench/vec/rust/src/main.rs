@@ -4,6 +4,10 @@ use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::time::Instant;
 
+#[cfg(feature = "mi")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const GOLDEN: u64 = 11400714819323198485;
 
 fn mix(s: u64) -> u64 {
