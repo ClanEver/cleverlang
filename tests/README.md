@@ -114,10 +114,19 @@ Programs run in parallel; `--jobs N` bounds the child processes (default: all co
 
 ### Result cache
 
-Each (program, target) result that passed is recorded in `out/difftest-cache/` under a
-fingerprint of what that result is a function of. A later run, in any tier, reuses a
-recorded result whose fingerprint matches and runs only the targets that have none.
-Failures are never recorded. `--no-cache` (or `CLEVER_DIFFTEST_CACHE=0`) is a cold run.
+Each (program, target) result that passed is recorded under a fingerprint of what that
+result is a function of. A later run, in any tier, reuses a recorded result whose fingerprint
+matches and runs only the targets that have none. Failures are never recorded. `--no-cache`
+(or `CLEVER_DIFFTEST_CACHE=0`) is a cold run.
+
+The records are shared by every worktree of the repository: they live in
+`$(git rev-parse --git-common-dir)/clever-difftest-cache/` (`CLEVER_DIFFTEST_CACHE=DIR`
+puts them in DIR instead). A key holds no worktree path, only contents and paths relative
+to the worktree, so a result recorded in one worktree is sound in any other, and a new
+worktree starts warm. Each record is written to a temporary file and renamed into place,
+so runs in several worktrees at once read whole records only. On first use the directory
+imports a copy of the records each worktree kept in its own `out/difftest-cache/` before
+(the worktrees keep theirs).
 
 The fingerprint is not a hash of the whole tree, so a library edit reruns only the
 programs that reach the edited code. A program's build holds only the functions it reaches,

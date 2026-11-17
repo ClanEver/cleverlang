@@ -290,9 +290,73 @@ class Cell:
 # A target whose artifact cannot be made has no fingerprint and runs. Failures are never
 # recorded. `.err` cases are keyed by the compiler binary, the source (with the library
 # when it imports) and the `.err`. `--no-cache` (or CLEVER_DIFFTEST_CACHE=0) runs everything.
+# The records live in `cache_dir()`, shared by every worktree.
 
 CACHE_VERSION = "3"
-CACHE_DIR = os.path.join(ROOT, "out", "difftest-cache")
+# One cache for every worktree of the repository (the keys hold no worktree path, so a
+# result recorded in one worktree is sound in another): `clever-difftest-cache` in git's
+# common directory. CLEVER_DIFFTEST_CACHE=0 turns it off; any other value but 1 is the
+# directory to use instead.
+OLD_CACHE = os.path.join("out", "difftest-cache")  # where each worktree kept it before
+
+
+def cache_dir():
+    env = os.environ.get("CLEVER_DIFFTEST_CACHE", "1")
+    if env not in ("", "0", "1"):
+        return os.path.abspath(env)
+    try:
+        common = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=ROOT,
+                                capture_output=True, text=True, check=True).stdout.strip()
+        return os.path.join(os.path.abspath(os.path.join(ROOT, common)), "clever-difftest-cache")
+    except (OSError, subprocess.CalledProcessError):
+        return os.path.join(ROOT, OLD_CACHE)
+
+
+def write_atomic(d, name, data):
+    """`d/name` holding `data`, replaced in one rename: a reader (another run, in this
+    worktree or another) sees the old file or the new one, never part of one."""
+    fd, tmp = tempfile.mkstemp(prefix=name + ".", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, os.path.join(d, name))
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def import_old_caches(d):
+    """On the first use of the shared cache `d`: copy in the records every worktree kept in
+    its own out/difftest-cache (copies, the worktrees keep theirs). Records are keyed by
+    content, so a copied one is reused exactly when its key matches."""
+    marker = os.path.join(d, ".imported")
+    if os.path.exists(marker):
+        return
+    os.makedirs(d, exist_ok=True)
+    roots = {ROOT}
+    try:
+        out = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=ROOT,
+                             capture_output=True, text=True, check=True).stdout
+        roots |= {l[len("worktree "):] for l in out.splitlines() if l.startswith("worktree ")}
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    n = 0
+    for root in sorted(roots):
+        old = os.path.join(root, OLD_CACHE)
+        if os.path.realpath(old) == os.path.realpath(d) or not os.path.isdir(old):
+            continue
+        for f in os.listdir(old):
+            if not f.endswith(".json") or os.path.exists(os.path.join(d, f)):
+                continue
+            try:
+                data = open(os.path.join(old, f), "rb").read()
+                json.loads(data)  # a record being written there is skipped, not copied half
+            except (OSError, ValueError):
+                continue
+            write_atomic(d, f, data)
+            n += 1
+    write_atomic(d, ".imported", f"{n} record(s) imported\n".encode())
 
 
 def _digest_files(h, paths):
@@ -438,9 +502,12 @@ def static_keys(o):
         for cmd in versions.get(t, []):
             h.update(_version(cmd).encode())
         out[t] = h.hexdigest()
-    # `.err` cases: the compiler binary decides the error
+    # `.err` cases: the compiler binary decides the error (its bytes, not its path: the
+    # cache is shared by every worktree, and --clever may name another worktree's binary)
     h = h0.copy()
-    _digest_files(h, [o.clever])
+    with open(o.clever, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
     out["err"] = h.hexdigest()
     return out
 
@@ -963,7 +1030,7 @@ def main(argv):
                     help="list the N slowest (program, target) pairs")
     ap.add_argument("-v", "--verbose", action="store_true", help="list every failing call")
     ap.add_argument("--no-cache", dest="cache", action="store_false",
-                    help="run every program, ignoring results recorded in out/difftest-cache")
+                    help="run every program, ignoring the recorded results (cache_dir)")
     o = ap.parse_args(argv)
     clvsig.CLEVER = o.clever
     if o.poison:
@@ -1151,6 +1218,9 @@ def main(argv):
         return rows, notes
 
     use_cache = o.cache and os.environ.get("CLEVER_DIFFTEST_CACHE", "1") != "0"
+    CACHE_DIR = cache_dir()
+    if use_cache:
+        import_old_caches(CACHE_DIR)
     statics = static_keys(o) if use_cache else None
     # keys[src] = {target: key or None}; hits[src] = the targets whose result was reused
     keys, hits = {}, {}
@@ -1265,10 +1335,8 @@ def main(argv):
                         continue
                     rec_rows = [(label, kind, cell_to_json(cells["check"]), cell_to_json(cells[t]))
                                 for label, kind, cells in prog_rows]
-                tmp = os.path.join(CACHE_DIR, k + f".tmp{os.getpid()}")
-                with open(tmp, "w") as f:
-                    json.dump({"src": rel, "target": t, "rows": rec_rows, "notes": prog_notes}, f)
-                os.replace(tmp, os.path.join(CACHE_DIR, k + ".json"))
+                write_atomic(CACHE_DIR, k + ".json", json.dumps(
+                    {"src": rel, "target": t, "rows": rec_rows, "notes": prog_notes}).encode())
                 stored += 1
     took = dict(last)
     for rel in set(rels):
@@ -1318,7 +1386,7 @@ def main(argv):
     if use_cache:
         reused = sum(len(v) for v in hits.values())
         print(f"result cache: {reused} of {sum(len(v) for v in keys.values())} (program, target) "
-              f"result(s) reused from out/difftest-cache, {len(from_cache)} of {len(progs)} "
+              f"result(s) reused from {CACHE_DIR}, {len(from_cache)} of {len(progs)} "
               f"program(s) wholly (--no-cache runs them)")
     total = len(rows)
     print(f"{total - nfail}/{total} programs passed on all targets "
