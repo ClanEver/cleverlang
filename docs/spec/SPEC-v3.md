@@ -7189,53 +7189,64 @@ heap laws are tested, not proven: the kernel's loop invariants have no list lemm
 linear fact engine over the helpers' `requires` (SPEC-v1 §6.4), not from proofs about the sort.
 
 **Benchmarks** (2026-11-17, stream `std-vec-sort`; `bench/vec`, Apple M5 Max, 1 thread on both
-sides, the bench lock held, load 13-14 at the start and end; best of 7 per cell, the three
-programs' order rotating per cell). Rust: `cargo --release` with fat LTO, codegen-units=1,
+sides, the bench lock held). Rust: `cargo --release` with fat LTO, codegen-units=1,
 panic=abort, target-cpu=native; Clever: `clever c` + clang `-O3 -mcpu=native`. "Before" is
-`main` at `2187d47` (its `bench/vec` lacks `sortByKey`, so those rows ran `sortBy` / `sort`
-there). Wall time, Clever / Rust at 10^4 / 10^5 / 10^6 (under 1.05 is a tie or a win):
+`main` at `2187d47` (std and compiler) running the same benchmark program, except that the
+`sortByKey` rows call `sortBy` / `sort` there (main has no `sortByKey`):
+`BASE=<that build> bench/vec/run.sh 7`, the three programs' order rotating per cell. Each
+cell is the median of 5 passes (strSort, strSortU: 7) of best-of-7; the load was 28-117
+during the passes (other streams building; the host never got quiet), so a single pass moves
+by up to 30% and a 5% difference is not significant here: compare the medians, and treat
+anything under about 10% as a tie. Wall time, Clever / Rust at 10^4 / 10^5 / 10^6 (median,
+the fewest cycles agree within 0.1 except where stated):
 
 | op (Rust competitor) | before | after |
 |---|---|---|
-| recSort (`sort_by`, driftsort) | 2.52 / 2.37 / 1.91 | 1.85 / 1.62 / 1.21 |
-| recSortU (`sort_unstable_by`, ipnsort) | 1.43 / 1.35 / 1.37 | 1.40 / 1.34 / 1.30 |
-| recSortKey (radsort 0.1.1, the fastest Rust radix sort for records) | 3.48 / 4.40 / 4.93 | 1.85 / 1.70 / 1.70 |
-| strSort (`sort`) | 1.64 / 2.49 / 1.18 | 1.05 / 1.45 / **0.46** |
-| strSortU (`sort_unstable`) | 1.66 / 2.20 / 1.77 | 1.03 / 1.23 / 1.02 |
-| u64Sort (`sort`) | 3.12 / 2.89 / 3.02 | 1.77 / 1.58 / 1.60 |
-| u64SortU (`sort_unstable`) | 2.14 / 2.53 / 2.34 | 1.51 / 1.66 / 1.48 |
-| u64SortKey (voracious_radix_sort 1.2.1, the fastest here) | 5.78 / 6.62 / 7.33 | 2.08 / 1.53 / 1.66 |
-| dupSort (`sort`, many duplicates) | 3.09 / 2.86 / 2.81 | 1.57 / 1.38 / 1.28 |
-| binSearch (`partition_point` twice) | 2.74 / 2.55 / 1.88 | 1.43 / 1.30 / 1.32 |
-| extend (`extend_from_slice`) | 4.45 / 1.91 / 1.15 | 2.64 / 1.06 / **0.60** |
-| retain | 0.82 / 0.83 / 0.85 | 1.00 / 0.90 / 0.84 |
-| dedup | 1.50 / 1.43 / 0.75 | 1.50 / 1.27 / 0.68 |
-| insRem (`insert` / `remove`, memmove) | 3.52 / 2.24 / 2.27 | 2.29 / 1.58 / 1.63 |
-| deque (`VecDeque`) | 4.66 / 4.32 / 3.87 | 3.69 / 3.78 / 3.43 |
-| heap (`BinaryHeap<Reverse>`) | 1.18 / 1.13 / 1.21 | 1.18 / 1.15 / 1.25 |
-| u64Push (`push`) | 1.40 / 0.84 / 0.66 | 1.40 / 0.82 / 0.61 |
-| recPush (`push` of 24-byte records) | 2.50 / 2.01 / 1.17 | 2.50 / 1.97 / 1.49 (cycles 1.34 → 1.21: same code, noise) |
-| strPush (`format!`) | 0.65 / 0.58 / 0.55 | 0.65 / 0.58 / 0.55 |
-| recIter | 1.46 / 1.36 / 1.01 | 1.71 / 1.32 / 1.11 (same code, noise) |
+| recSort (`sort_by`, driftsort) | 2.58 / 2.49 / 2.01 | 1.74 / 1.59 / 1.28 |
+| recSortU (`sort_unstable_by`, ipnsort) | 1.64 / 1.46 / 1.36 | 1.51 / 1.28 / 1.28 |
+| recSortKey (radsort 0.1.1, the fastest Rust radix sort for records) | 3.60 / 5.22 / 5.51 | 1.85 / 1.85 / 1.83 (cycles 1.54) |
+| strSort (`sort`) | 1.72 / 2.12 / 1.31 | 1.07 / 1.32 / 0.82 (single passes 0.62-1.06) |
+| strSortU (`sort_unstable`) | 1.56 / 2.12 / 2.15 | 1.07 / 1.31 / 1.23 |
+| u64Sort (`sort`) | 3.31 / 3.05 / 2.99 | 1.96 / 1.72 / 1.59 |
+| u64SortU (`sort_unstable`) | 2.46 / 2.26 / 2.29 | 1.59 / 1.58 / 1.46 |
+| u64SortKey (voracious_radix_sort 1.2.1, the fastest here) | 6.15 / 6.78 / 7.17 | 2.13 / 1.79 / 1.55 |
+| dupSort (`sort`, many duplicates) | 3.01 / 2.93 / 2.77 | 1.54 / 1.31 / 1.22 |
+| binSearch (`partition_point` twice) | 1.91 / 2.52 / 1.79 | 1.16 / 1.29 / 1.08 (single passes 0.71-1.48 at 10^6) |
+| extend (`extend_from_slice`) | 3.26 / 2.31 / 1.17 | 1.76 / 1.32 / 0.64 (cycles 0.77) |
+| retain | 0.83 / 1.22 / 1.00 | 0.90 / 1.21 / 0.96 (same code: noise) |
+| dedup | 1.30 / 1.37 / 0.88 | 1.41 / 1.48 / 0.84 (same code: noise) |
+| insRem (`insert` / `remove`, memmove) | 3.32 / 2.45 / 2.34 | 1.78 / 1.45 / 1.52 |
+| deque (`VecDeque`) | 4.59 / 4.46 / 3.85 | 3.39 / 3.26 / 2.62 (cycles 2.98) |
+| heap (`BinaryHeap<Reverse>`) | 1.18 / 1.17 / 1.21 | 1.23 / 1.18 / 1.31 (same code: noise) |
+| u64Push (`push`) | 1.27 / 1.07 / 0.81 | 1.20 / 1.09 / 0.70 (same code: noise) |
+| recPush (`push` of 24-byte records) | 2.46 / 2.05 / 1.15 | 2.91 / 2.06 / 1.13 (same code: noise) |
+| strPush (`format!`) | 0.60 / 0.61 / 0.57 | 0.60 / 0.62 / 0.55 |
+| recIter | 1.41 / 1.35 / 1.05 | 1.47 / 1.34 / 1.10 (same code: noise) |
 
-The strSort win at 10^6 (0.46 wall, 0.67 in cycles) is the word-at-a-time byte comparison
-(`074daa6`, §2.2) against `str::cmp`'s `memcmp` call per comparison. Where Clever is still behind, and why:
+Rows whose code did not change (retain, dedup, heap, the pushes, recIter) move by up to 18%
+(recPush at 10^4) between the two builds: that is the noise floor of these runs. strSort at
+10^6 is a tie or a small win (median 0.82, cycles 0.83); an earlier single pass reported 0.46,
+which did not reproduce (a disturbed Rust run). Part of the strSort and strSortU gain over
+"before" is the 8-byte comparison of `U8` buffers (`074daa6`, §2.2), part the sort itself.
 
-- **The sorts (1.2-1.8x)**: each partition step is a `swapWith` (two loads, two stores) where
+Where Clever is still behind, and why:
+
+- **The sorts (1.2-2.0x; recSortKey and u64SortKey 1.5-2.1x the radix crates)**: each partition step is a `swapWith` (two loads, two stores) where
   driftsort copies into uninitialised scratch (one store); safe code never reads uninitialised
   memory, so the scratch holds real elements and they are swapped. A move that leaves the
   source unspecified for element types without heap values (as `resizeUninit` does) would close
   most of it; it needs a new `SliceOp` on every backend and the Lean model. Rust's small sorts
   (sorting networks, bidirectional merges up to 32 elements) against insertion sort up to 20
   explain the larger gap at 10^4.
-- **`Deque` (3.4-3.8x)**: each operation reloads the two buffers from the record, checks the
+- **`Deque` (2.6-3.4x)**: each operation reloads the two buffers from the record, checks the
   counter buffer's length and uniqueness and calls `pushBack` (not inlined, it contains the
   growth path). A guard on `meta.len` was tried (2026-11-17): the fact engine does not use
   facts about a record field's buffer, so nothing changed and it was dropped. Mutable record
   fields or record invariants are the fix.
-- **insRem (1.6x)**: Rust moves the tail with `memmove`; Clever's tail move is a chain of swaps
+- **insRem (1.5-1.8x)**: Rust moves the tail with `memmove`; Clever's tail move is a chain of swaps
   (no reference counting, but two stores per element).
-- **binSearch at 10^6 (1.3x)**: the same branch-free loop as Rust; not explained yet.
+- **binSearch (1.1-1.3x)**: the same branch-free loop as Rust; not explained yet (at 10^6 the
+  passes range from 0.71 to 1.48: cache-bound and very load-sensitive).
 
 ### 17.5 JSON: `@derive(Codec<Json>)` and `lib/std/json.clv`
 
