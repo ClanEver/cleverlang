@@ -1392,12 +1392,23 @@ def register(m):
             h = (h * 3 + d.get(me_odd_key(i), 5)) & M64
         return h
 
+    def me_odd_tail(n):
+        d = {}
+        h = 0
+        for i in range(n):
+            d[me_odd_key(i)] = i
+            h = (h * 3 + d.get(me_odd_key(i), 5)) & M64
+            h = (h * 3 + d.get(me_odd_key(i + 1), 5)) & M64
+            h = (h * 3 + (1 if me_odd_key(i // 2) in d else 0)) & M64
+        return (h * 131 + len(d)) & M64
+
     CASE["heap_map_edges"] = [
         ("top64", me_top64, [[0, 1], [1, 1], [40, 5], [3000, 1], [3000, 977]]),
         ("tops", me_tops, [[0], [1], [40], [3000]]),
         ("rebuild", me_rebuild, [[0, 0], [100, 5], [6000, 20], [6000, 3000], [2000, 0]]),
         ("rebuildBytes", me_rebuild_bytes, [[0, 0], [50, 3], [3000, 10], [3000, 1500]]),
         ("odd", me_odd, [[0], [13], [200], [3000]]),
+        ("oddTail", me_odd_tail, [[0], [1], [13], [300], [3000]]),
     ]
 
     # ------------------------------------------------------------- heap_map_laws
