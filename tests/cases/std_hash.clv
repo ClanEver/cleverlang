@@ -90,3 +90,28 @@ export fun hashShape(k: U8, a: U8, b: U8): U64 {
     Shape.Box(a, b) }
   sipHashOf(s, K0, K1)
 }
+
+// an explicit key mask (mask 0: foldhash's FixedState keys)
+export fun foldU128Keyed(x: U128, seed: U64, key: U64): U64 = foldHashKeyed(x, seed, key)
+export fun foldBytesKeyed(n: U64, seed: U64, key: U64): U64 = foldHashKeyed(msg(n), seed, key)
+
+// hashMapOf's key mask is foldKeyOf of its seed
+export fun defaultKey(): Bool = foldKeyOf(HASH_DEFAULT_SEED) == HASH_DEFAULT_KEY
+
+// the number of distinct hashes among `n` keys of each family that zeroes a key-side factor
+// under public keys: U128 with high word HASH_LANE_K0, U128 with low word HASH_DEFAULT_SEED
+// (hashMapOf's seed, here under another), 16 bytes ending in HASH_LANE_K1 (as d1 * 10^6 + d2 * 10^3 + d3)
+export fun zeroFamilies(seed: U64, n: U64): U64 {
+  var a = hashSetOf<U64>()
+  var b = hashSetOf<U64>()
+  var c = hashSetOf<U64>()
+  for (i in 1u64 until n + 1u64) {
+    a.add(foldHash(i.toU128() | (0xc0ac29b7c97c50ddu64.toU128() << 64), seed))
+    b.add(foldHash(HASH_DEFAULT_SEED.toU128() | (i.toU128() << 64), seed))
+    var m = Bytes()
+    for (j in 0u64 until 8u64) { m.push(((i >> (8u64 * j)) & 0xFFu64).truncU8()) }
+    for (j in 0u64 until 8u64) { m.push(((0x3f84d5b5b5470917u64 >> (8u64 * j)) & 0xFFu64).truncU8()) }
+    c.add(foldHash(m, seed))
+  }
+  a.len() * 1000000u64 + b.len() * 1000u64 + c.len()
+}

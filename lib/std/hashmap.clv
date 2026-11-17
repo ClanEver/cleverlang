@@ -93,7 +93,7 @@ inline fun probeNext(g: U64, step: U64, groups: U64): U64 = (g +% step) & (group
 
 // the hash of a key under the map's keys and hasher (0: FoldHasher, 1: SipHash-1-3)
 inline fun <K: Hash> tableHash(k: &K, k0: U64, k1: U64, mode: U64): U64 =
-  if (mode == 0u64) { foldHash(k, k0) } else { sipHashOf(k, k0, k1) }
+  if (mode == 0u64) { foldHashKeyed(k, k0, k1) } else { sipHashOf(k, k0, k1) }
 
 // the number of groups for at least `n` items at 7/8 load: a power of two, at least 1
 fun groupsFor(n: U64): U64 {
@@ -116,13 +116,16 @@ data HashMap<K, V>(
   private val mode: U64
 )
 
-// An empty map with the fixed default seed (FoldHasher): deterministic across runs.
+// An empty map with the fixed default seed (FoldHasher): deterministic across runs. The seed
+// is public, so keys an adversary chooses can collide (HASH_DEFAULT_SEED as a key's first
+// word hashes to 0); for those use hashMapWithSeed(io.rng.nextU64()) or hashMapSip.
 fun <K, V> hashMapOf(): HashMap<K, V> =
-  HashMap(Buf<U64>(), Buf<HEntry<K, V>>(), 0u64, HASH_DEFAULT_SEED, 0u64, 0u64)
+  HashMap(Buf<U64>(), Buf<HEntry<K, V>>(), 0u64, HASH_DEFAULT_SEED, HASH_DEFAULT_KEY, 0u64)
 
-// An empty map whose FoldHasher is keyed by `seed` (for example `io.rng.nextU64()`).
+// An empty map whose FoldHasher is keyed by `seed` (for example `io.rng.nextU64()`): the
+// accumulator starts at `seed` and the key mask `foldKeyOf(seed)` is kept beside it (in k1).
 fun <K, V> hashMapWithSeed(seed: U64): HashMap<K, V> =
-  HashMap(Buf<U64>(), Buf<HEntry<K, V>>(), 0u64, seed, 0u64, 0u64)
+  HashMap(Buf<U64>(), Buf<HEntry<K, V>>(), 0u64, seed, foldKeyOf(seed), 0u64)
 
 // An empty map hashing with SipHash-1-3 under (k0, k1): for keys an adversary chooses.
 fun <K, V> hashMapSip(k0: U64, k1: U64): HashMap<K, V> =
@@ -147,7 +150,7 @@ fun <K, V> HashMap<K, V>.capacity(&this): U64 =
 
 // (the FoldHasher path first and alone, so it inlines into the probe loops)
 fun <K: Hash, V> HashMap<K, V>.hashKey(&this, k: &K): U64 {
-  if (this.mode == 0u64) { return foldHash(k, this.k0) }
+  if (this.mode == 0u64) { return foldHashKeyed(k, this.k0, this.k1) }
   sipHashOf(k, this.k0, this.k1)
 }
 

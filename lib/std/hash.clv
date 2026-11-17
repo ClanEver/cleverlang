@@ -3,13 +3,15 @@ package std
 // Hashing (SPEC-v3 §17.11): the `Hash` trait feeds a value into a `Hasher`, as Rust's
 // `Hash::hash<H: Hasher>` does; one impl per type serves every hasher. Two hashers:
 //
-// * `FoldHasher`, the fast default: foldhash 0.2's fast hasher (Orson Peters), with the same
-//   keys, so it computes foldhash's hashes (bench/hash checks it): integer words are packed
-//   into a 128-bit sponge folded into the accumulator by one 64x64->128 multiply whose halves
-//   are xor-ed; byte strings by `hashFoldBytes` (two overlapping words up to 16 bytes, then
-//   two, four or six independent lanes). Keyed by a seed: a fixed one for determinism or one
-//   from `io.rng.nextU64()`. `hashFin`, a bijection of `U64` with its proven inverse
-//   `hashUnfin`, is kept for callers that want a finalizer; `finish` does not apply it.
+// * `FoldHasher`, the fast default: foldhash 0.2's fast hasher (Orson Peters): integer words
+//   are packed into a 128-bit sponge folded into the accumulator by one 64x64->128 multiply
+//   whose halves are xor-ed; byte strings by `hashFoldBytes` (two overlapping words up to 16
+//   bytes, then two, four or six independent lanes). Keyed by a seed (a fixed one for
+//   determinism, or one from `io.rng.nextU64()`): the accumulator starts at the seed and
+//   foldhash's six keys are masked by `foldKeyOf(seed)`, so no key family is zeroed under
+//   every seed. With mask 0 (`foldHasherKeyed`) it computes foldhash's FixedState hashes
+//   (bench/hash checks it). `hashFin`, a bijection of `U64` with its proven inverse
+//   `hashUnfin`, derives the mask; `finish` does not apply it.
 // * `SipHasher`, SipHash-1-3 (Rust's default) or SipHash-2-4 (the reference), for keys an
 //   adversary chooses. `sipHash13` / `sipHash24` hash a byte string directly (the published
 //   vectors are tests/models/expects/hashing.py's).
@@ -123,19 +125,36 @@ fun hashFin(x: U64): U64 = xorShift29(mulFin(xorShift32(x)))
 // Its inverse.
 fun hashUnfin(x: U64): U64 = xorShift32(unMulFin(unXorShift29(x)))
 
-// The fold hasher's state: the accumulator, and up to 128 bits of words not folded in yet
-// (the sponge, `bits` of it used), as foldhash's: integers are packed two `U64`s to a multiply.
-data FoldHasher(val acc: U64, val sponge: U128, val bits: U64)
+// The fold hasher's state: the accumulator, the key mask (xor-ed into the six keys of the
+// byte path and the sponge), and up to 128 bits of words not folded in yet (the sponge, `bits`
+// of it used), as foldhash's: integers are packed two `U64`s to a multiply.
+data FoldHasher(val acc: U64, val key: U64, val sponge: U128, val bits: U64)
 
-fun foldHasherOf(seed: U64): FoldHasher = FoldHasher(seed, 0u128, 0u64)
+// The key mask of a seed. Every folded multiply has a key-side factor (word ^ key); with
+// public keys (foldhash's FixedState) a key family such as "high word = HASH_LANE_K0" makes
+// that factor 0 and hashes to 0 under every seed. Masking the keys with hashFin(seed) makes
+// those families as secret as the seed (foldhash's RandomState randomizes its shared keys
+// for the same reason).
+fun foldKeyOf(seed: U64): U64 = hashFin(seed)
+
+// A fold hasher keyed by `seed`: the accumulator starts at `seed`, the keys are masked by
+// `foldKeyOf(seed)`.
+fun foldHasherOf(seed: U64): FoldHasher = FoldHasher(seed, foldKeyOf(seed), 0u128, 0u64)
+
+// A fold hasher with an explicit key mask: `foldHasherKeyed(s ^ 0x082efa98ec4e6c89, 0u64)`
+// computes what foldhash's `fast::FixedState::with_seed(s)` does (bench/hash checks it on
+// every row). With mask 0 the keys are public: use it only to compare with foldhash.
+fun foldHasherKeyed(seed: U64, key: U64): FoldHasher = FoldHasher(seed, key, 0u128, 0u64)
+
+// `foldKeyOf(HASH_DEFAULT_SEED)`, the key mask of `hashMapOf()` (std_hash checks it)
+const HASH_DEFAULT_KEY: U64 = 0x44864e3db0f4548bu64
 
 // the sponge folded into the accumulator (one multiply), as `finish` and a full sponge do
-inline fun foldSponge(acc: U64, sponge: U128): U64 =
-  foldMul(sponge.truncU64() ^ acc, (sponge >> 64).truncU64() ^ HASH_LANE_K0)
+inline fun foldSponge(acc: U64, key: U64, sponge: U128): U64 =
+  foldMul(sponge.truncU64() ^ acc, (sponge >> 64).truncU64() ^ (HASH_LANE_K0 ^ key))
 
-// The keys of the byte path and the sponge: foldhash 0.2's fixed shared seeds (digits of pi),
-// so `foldHasherOf(s ^ 0x082efa98ec4e6c89)` computes what foldhash's
-// `fast::FixedState::with_seed(s)` does (bench/hash checks it on every row).
+// The keys of the byte path and the sponge before masking: foldhash 0.2's fixed shared seeds
+// (digits of pi).
 const HASH_LANE_K0: U64 = 0xc0ac29b7c97c50ddu64
 const HASH_LANE_K1: U64 = 0x3f84d5b5b5470917u64
 const HASH_LANE_K2: U64 = 0x9216d5d98979fb1bu64
@@ -151,8 +170,10 @@ inline fun foldLd(b: &Bytes, i: U64): U64 = b.loadLe64(i)
 // multiply; longer strings fold pairs of words (one from the front, one from the back) into
 // two lanes, and past 128 bytes into four lanes 64 bytes at a time, past 256 six lanes 96
 // bytes at a time. Every byte is read by some word, so the result depends on all of them.
-fun hashFoldBytes(a0: U64, b: &Bytes): U64 {
+// The keys are foldhash's masked by `key`.
+fun hashFoldBytes(a0: U64, key: U64, b: &Bytes): U64 {
   val n = b.len
+  val k0 = HASH_LANE_K0 ^ key
   val a = rotr(a0, (n & 63u64).truncU32())
   if (n <= 16u64) {
     var lo = 0u64
@@ -167,34 +188,34 @@ fun hashFoldBytes(a0: U64, b: &Bytes): U64 {
       lo = b[0u64].toU64()
       hi = (b[n - 1u64].toU64() << 8) | b[n / 2u64].toU64()
     }
-    return foldMul(a ^ lo, hi ^ HASH_LANE_K1)
+    return foldMul(a ^ lo, hi ^ (HASH_LANE_K1 ^ key))
   }
   var s0 = a
-  var s1 = a +% HASH_LANE_K1
+  var s1 = a +% (HASH_LANE_K1 ^ key)
   var o = 0u64
   if (n > 128u64) {
-    var s2 = a +% HASH_LANE_K2
-    var s3 = a +% HASH_LANE_K3
+    var s2 = a +% (HASH_LANE_K2 ^ key)
+    var s3 = a +% (HASH_LANE_K3 ^ key)
     if (n > 256u64) {
-      var s4 = a +% HASH_LANE_K4
-      var s5 = a +% HASH_LANE_K5
+      var s4 = a +% (HASH_LANE_K4 ^ key)
+      var s5 = a +% (HASH_LANE_K5 ^ key)
       while (n - o > 256u64) decreases (n - o) {
-        s0 = foldMul(foldLd(b, o) ^ s0, foldLd(b, o + 48u64) ^ HASH_LANE_K0)
-        s1 = foldMul(foldLd(b, o + 8u64) ^ s1, foldLd(b, o + 56u64) ^ HASH_LANE_K0)
-        s2 = foldMul(foldLd(b, o + 16u64) ^ s2, foldLd(b, o + 64u64) ^ HASH_LANE_K0)
-        s3 = foldMul(foldLd(b, o + 24u64) ^ s3, foldLd(b, o + 72u64) ^ HASH_LANE_K0)
-        s4 = foldMul(foldLd(b, o + 32u64) ^ s4, foldLd(b, o + 80u64) ^ HASH_LANE_K0)
-        s5 = foldMul(foldLd(b, o + 40u64) ^ s5, foldLd(b, o + 88u64) ^ HASH_LANE_K0)
+        s0 = foldMul(foldLd(b, o) ^ s0, foldLd(b, o + 48u64) ^ k0)
+        s1 = foldMul(foldLd(b, o + 8u64) ^ s1, foldLd(b, o + 56u64) ^ k0)
+        s2 = foldMul(foldLd(b, o + 16u64) ^ s2, foldLd(b, o + 64u64) ^ k0)
+        s3 = foldMul(foldLd(b, o + 24u64) ^ s3, foldLd(b, o + 72u64) ^ k0)
+        s4 = foldMul(foldLd(b, o + 32u64) ^ s4, foldLd(b, o + 80u64) ^ k0)
+        s5 = foldMul(foldLd(b, o + 40u64) ^ s5, foldLd(b, o + 88u64) ^ k0)
         o = o + 96u64
       }
       s0 = s0 ^ s4
       s1 = s1 ^ s5
     }
     while (n - o > 128u64) decreases (n - o) {
-      s0 = foldMul(foldLd(b, o) ^ s0, foldLd(b, o + 32u64) ^ HASH_LANE_K0)
-      s1 = foldMul(foldLd(b, o + 8u64) ^ s1, foldLd(b, o + 40u64) ^ HASH_LANE_K0)
-      s2 = foldMul(foldLd(b, o + 16u64) ^ s2, foldLd(b, o + 48u64) ^ HASH_LANE_K0)
-      s3 = foldMul(foldLd(b, o + 24u64) ^ s3, foldLd(b, o + 56u64) ^ HASH_LANE_K0)
+      s0 = foldMul(foldLd(b, o) ^ s0, foldLd(b, o + 32u64) ^ k0)
+      s1 = foldMul(foldLd(b, o + 8u64) ^ s1, foldLd(b, o + 40u64) ^ k0)
+      s2 = foldMul(foldLd(b, o + 16u64) ^ s2, foldLd(b, o + 48u64) ^ k0)
+      s3 = foldMul(foldLd(b, o + 24u64) ^ s3, foldLd(b, o + 56u64) ^ k0)
       o = o + 64u64
     }
     s0 = s0 ^ s2
@@ -202,17 +223,17 @@ fun hashFoldBytes(a0: U64, b: &Bytes): U64 {
   }
   // the last 17 to 128 bytes: words from the front of the rest and from the end
   val r = n - o
-  s0 = foldMul(foldLd(b, o) ^ s0, foldLd(b, n - 16u64) ^ HASH_LANE_K0)
-  s1 = foldMul(foldLd(b, o + 8u64) ^ s1, foldLd(b, n - 8u64) ^ HASH_LANE_K0)
+  s0 = foldMul(foldLd(b, o) ^ s0, foldLd(b, n - 16u64) ^ k0)
+  s1 = foldMul(foldLd(b, o + 8u64) ^ s1, foldLd(b, n - 8u64) ^ k0)
   if (r >= 32u64) {
-    s0 = foldMul(foldLd(b, o + 16u64) ^ s0, foldLd(b, n - 32u64) ^ HASH_LANE_K0)
-    s1 = foldMul(foldLd(b, o + 24u64) ^ s1, foldLd(b, n - 24u64) ^ HASH_LANE_K0)
+    s0 = foldMul(foldLd(b, o + 16u64) ^ s0, foldLd(b, n - 32u64) ^ k0)
+    s1 = foldMul(foldLd(b, o + 24u64) ^ s1, foldLd(b, n - 24u64) ^ k0)
     if (r >= 64u64) {
-      s0 = foldMul(foldLd(b, o + 32u64) ^ s0, foldLd(b, n - 48u64) ^ HASH_LANE_K0)
-      s1 = foldMul(foldLd(b, o + 40u64) ^ s1, foldLd(b, n - 40u64) ^ HASH_LANE_K0)
+      s0 = foldMul(foldLd(b, o + 32u64) ^ s0, foldLd(b, n - 48u64) ^ k0)
+      s1 = foldMul(foldLd(b, o + 40u64) ^ s1, foldLd(b, n - 40u64) ^ k0)
       if (r >= 96u64) {
-        s0 = foldMul(foldLd(b, o + 48u64) ^ s0, foldLd(b, n - 64u64) ^ HASH_LANE_K0)
-        s1 = foldMul(foldLd(b, o + 56u64) ^ s1, foldLd(b, n - 56u64) ^ HASH_LANE_K0)
+        s0 = foldMul(foldLd(b, o + 48u64) ^ s0, foldLd(b, n - 64u64) ^ k0)
+        s1 = foldMul(foldLd(b, o + 56u64) ^ s1, foldLd(b, n - 56u64) ^ k0)
       }
     }
   }
@@ -225,22 +246,30 @@ impl Hasher for FoldHasher {
     val w = if (n >= 8u64) { 64u64 } else { 8u64 * n }
     val v = if (w == 64u64) { x } else { x & ((1u64 << w) -% 1u64) }
     if (this.bits + w > 128u64) {
-      this = FoldHasher(foldSponge(this.acc, this.sponge), v.toU128(), w)
+      this = FoldHasher(foldSponge(this.acc, this.key, this.sponge), this.key, v.toU128(), w)
     } else {
-      this = FoldHasher(this.acc, this.sponge | (v.toU128() << (this.bits & 127u64)), this.bits + w)
+      this = FoldHasher(this.acc, this.key, this.sponge | (v.toU128() << (this.bits & 127u64)),
+        this.bits + w)
     }
   }
   fun writeBytes(&mut this, b: &Bytes) {
-    this = FoldHasher(hashFoldBytes(this.acc, b), this.sponge, this.bits)
+    this = FoldHasher(hashFoldBytes(this.acc, this.key, b), this.key, this.sponge, this.bits)
   }
   // foldhash's finish: the sponge folded in, if it holds anything
   fun finish(&this): U64 =
-    if (this.bits == 0u64) { this.acc } else { foldSponge(this.acc, this.sponge) }
+    if (this.bits == 0u64) { this.acc } else { foldSponge(this.acc, this.key, this.sponge) }
 }
 
-// The fold hash of a value under a seed.
+// The fold hash of a value under a seed (keys masked by `foldKeyOf(seed)`).
 fun <T: Hash> foldHash(x: &T, seed: U64): U64 {
   var h = foldHasherOf(seed)
+  x.hash(h)
+  h.finish()
+}
+
+// The fold hash under a seed and an explicit key mask (a hash table keeps both).
+fun <T: Hash> foldHashKeyed(x: &T, seed: U64, key: U64): U64 {
+  var h = foldHasherKeyed(seed, key)
   x.hash(h)
   h.finish()
 }

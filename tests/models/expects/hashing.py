@@ -231,21 +231,30 @@ FOLD_LENS = [1, 2, 3, 4, 7, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 96, 97, 1
              192, 193, 255, 256, 257, 352, 353, 449, 1000]
 
 
+def fold_keys(seed):
+    """`foldHasherOf(seed)`'s keys: foldhash's masked by `foldKeyOf(seed)` = fin(seed)."""
+    return [k ^ fin(seed) for k in FOLD_LANE_K]
+
+
+DEFAULT_KEY = 0x44864e3db0f4548b
+assert DEFAULT_KEY == fin(DEFAULT_SEED)
+
+
 def fold_u64(x, seed):
-    h = Fold(seed)
+    h = Fold(seed, fold_keys(seed))
     h.word(x)
     return h.finish()
 
 
-def fold_bytes(b, seed):
-    h = Fold(seed)
+def fold_bytes(b, seed, keys=None):
+    h = Fold(seed, fold_keys(seed) if keys is None else keys)
     h.word(len(b))
     h.bytes(b)
     return h.finish()
 
 
 def fold_point(x, y, n, on, seed):
-    h = Fold(seed)
+    h = Fold(seed, fold_keys(seed))
     h.word(x, 4)
     h.word(y, 8)
     h.word(n, 8)
@@ -254,8 +263,8 @@ def fold_point(x, y, n, on, seed):
     return h.finish()
 
 
-def fold_u128(x, seed):
-    h = Fold(seed)
+def fold_u128(x, seed, keys=None):
+    h = Fold(seed, fold_keys(seed) if keys is None else keys)
     h.word(x & M64)
     h.word(x >> 64)
     return h.finish()
@@ -302,6 +311,24 @@ def register_hash(m):
          [[n, 3] for n in FOLD_LENS]),
         ("foldU128", fold_u128, [[0, 3], [(1 << 128) - 1, 3]]),
         ("foldString", lambda n, s: fold_bytes(text(n), s), [[0, 2], [11, 2]]),
+        # an explicit key mask; mask 0 is foldhash's FixedState (check_model.py checks the model
+        # with those keys against foldhash itself)
+        ("foldU128Keyed", lambda x, s, k: fold_u128(x, s, [c ^ k for c in FOLD_LANE_K]),
+         [[(5 << 64) | 9, 3, 0], [(5 << 64) | 9, 3, 77], [FOLD_LANE_K[0] << 64 | 1, 3, 0]]),
+        ("foldBytesKeyed", lambda n, s, k: fold_bytes(msg(n), s, [c ^ k for c in FOLD_LANE_K]),
+         [[n, 3, k] for n in (5, 16, 100, 300) for k in (0, 1 << 63)]),
+        ("defaultKey", lambda: True, [[]]),
+        # the key families that make a key-side factor 0 under public keys: a U128 whose high
+        # word is HASH_LANE_K0, a U128 whose low word is hashMapOf's seed (zero under that seed,
+        # here under others), a 16-byte string ending in HASH_LANE_K1; `n` of each under `seed`
+        # give n distinct hashes
+        # (as d1 * 10^6 + d2 * 10^3 + d3)
+        ("zeroFamilies", lambda seed, n: sum(10 ** (6 - 3 * j) * len(set(f(i) for i in range(1, n + 1)))
+                                             for j, f in enumerate([
+            lambda i: fold_u128(i | (FOLD_LANE_K[0] << 64), seed),
+            lambda i: fold_u128(DEFAULT_SEED | (i << 64), seed),
+            lambda i: fold_bytes(le(i, 8) + le(FOLD_LANE_K[1], 8), seed)])),
+         [[777, 300], [99999999, 300], [DEFAULT_SEED ^ 1, 300]]),
         ("fin", fin, [[0], [1], [M64], [0x8000000000000000], [0x0123456789ABCDEF]]),
         ("unfin", unfin, [[0], [1], [M64], [fin(0x0123456789ABCDEF)]]),
         ("finRoundTrip", lambda x: unfin(fin(x)) == x and fin(unfin(x)) == x, [[0], [77], [M64], [1 << 40]]),
