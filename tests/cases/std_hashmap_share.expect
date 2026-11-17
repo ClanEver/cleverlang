@@ -1,0 +1,6 @@
+>>> shared false
+true
+>>> shared true
+true
+>>> sharedTombstone
+true

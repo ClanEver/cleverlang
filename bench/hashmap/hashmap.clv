@@ -133,3 +133,26 @@ export fun insertReserved(n: U64, mode: U64): U64 {
   for (i in 0u64 until n) { m.set(mix(1u64 +% i *% golden), i) }
   m.len()
 }
+
+// Build once and mutate four snapshots of the same table. The seed-1 key at n
+// was not inserted. Alternate detaching both buffers on insert and only ctrl
+// on remove. Keep the original live across each mutation.
+export fun mutateShared(n: U64, mode: U64): U64 {
+  var original = hm(mode)
+  original.reserve(n + 1u64)
+  for (i in 0u64 until n) { original.set(mix(1u64 +% i *% golden), i) }
+  val first = mix(1u64)
+  val absent = mix(1u64 +% n *% golden)
+  var sum = 0u64
+  for (i in 0u64 until 4u64) {
+    var edited = original.share()
+    if (i % 2u64 == 0u64) {
+      edited.set(absent, n)
+      sum = sum +% (edited.get(absent) ?: 0u64)
+    } else {
+      edited.remove(first)
+      sum = sum +% edited.len()
+    }
+  }
+  sum +% original.len()
+}
