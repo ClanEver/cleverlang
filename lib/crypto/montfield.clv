@@ -458,8 +458,10 @@ module MontField(N: U32, M: Array<U64, N>) {
       val k = t[0]
       val lo = k << 32
       val up = k >> 32
-      val (w2, b) = subBorrow(k, lo, false)
-      val (w3, _) = subBorrow(k, up, b)
+      // k (2^64 - 2^32 + 1) as one 128-bit difference (a subtract-with-borrow pair)
+      val v = ((k.toU128() << 64) | k.toU128()) -% (k.toU128() << 32)
+      val w2 = v.truncU64()
+      val w3 = (v >> 64).truncU64()
       val (s0, c0) = addCarry(t[1], lo, false)
       val (s1, c1) = addCarry(t[2], up, c0)
       val (s2, c2) = addCarry(t[N - 1], w2, c1)
