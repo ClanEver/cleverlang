@@ -1809,6 +1809,26 @@ fun gcd(a: U64, b: U64): U64 decreases (b) = if (b == 0u64) a else gcd(b, a % b)
   the others with the difference observed, on every target and in the Lean model),
   `err_isplain_args`, `err_isplain_types`. Not built: the Lean model of a trait method
   with type parameters of its own that asks (its class field has no `ElemPlain` binder).
+- **`isWord<T>()`** (2026-11-18, stream `perf/sort-2`): a `Bool`, true when a value of `T`
+  is one machine word: `Bool`, an integer of at most 64 bits, a float, `RawPtr`. Everything
+  else is not, a 128-bit integer and a record of one word too. Generic code asks it where a
+  comparison and a choice between two values must cost no branch: that holds for a word (a
+  compare and a conditional move) and not for a record, so the unstable sort gives words
+  sorting networks and wider plain elements a partition that moves fewer of them (§17.4).
+  It is answered as `isPlain<T>()` is: `SliceOp.wordTy T` in the generic body, Mono's
+  literal in each instance (`Mono.wordTy`, put there by `Mono.resolvePlain`), the `if` kept
+  and only its taken branch compiled. **Nothing is assumed**: in the Lean model the question
+  is `ElemWord.word T`, a class with instances for `Bool`, `UInt8` to `UInt64` (which
+  `RawPtr` is there), `BitVec n` when `n ≤ 64` (the signed integers; `BitVec 128` is not a
+  word), `F32` and `F64`, and any other type is not a word; a generic function that asks
+  either question takes `[ElemPlain T] [ElemWord T]`, and each instance's `.mono` theorem
+  proves Mono's literal equal to the model's answer. The trust report has no entry for it.
+  A function the program itself names `isWord` is an ordinary function (`isScalar` was not
+  free: `std.strings` has a function of that name). Tests: `tests/cases/plain_sort`
+  (`words`: 18 types asked in generic code; `wordsDirect`: concrete types, negated),
+  `err_isword_args`, `err_isword_types`, on interp, interp-spec, C, wasm and JS. Not yet
+  run: the Lean model of a program that asks (its text is generated; Lean has not checked
+  the `ElemWord` instances and the `.mono` theorems of the functions that ask).
 
 ### 3.3 Inference rule (local, no search)
 
@@ -7962,12 +7982,161 @@ build at each size, with host load 53–57.
 | insRem | 2.15 / 1.62 / 1.50 | 1.08 / 1.07 / 1.04 |
 | retain | 0.75 / 0.82 / 0.86 | 0.56 / 0.25 / 0.26 |
 | dedup | 0.91 / 1.01 / 0.81 | 0.82 / 0.93 / 0.81 |
+**The radix sort and the unstable sorts** (2026-11-18, stream `perf/sort-2`; this paragraph
+replaces what the table of surfaces and the list above say of `sortByKey`, of the unstable
+sorts and of the scratch of plain elements).
+
+- **`sortByKey` is a diverting LSD radix sort.** One pass finds the bits in which the keys
+  differ at all (the OR and the AND of every key). The 8-bit digits are taken from the
+  highest differing bit down, and only as many as make the groups of equal digits small:
+  the least `p` with 256^p >= 4n (2 up to 16,383 elements, 3 up to 4,194,303), where the
+  sort used to count all 8 bytes and scatter once per byte that differed. One pass counts
+  those `p` digits, `p` stable scatter passes follow (one skipped when every key has the
+  same digit there), and the buffer is then sorted by the keys' top bits. A last scan
+  compares each key with the one before it; where one is below, the group of equal top
+  bits around the two is sorted by the whole key: two elements by one comparison, up to 20
+  by insertion, up to 512 by the stable quicksort, a larger group (keys crowding into few
+  groups: small numbers and one huge one) by radix passes over the bits in which its own
+  keys differ. Keys whose differing bits fit `p` digits get no last scan. The result is the
+  one of `sortBy { a, b -> key(a) < key(b) }` as before; `key` is called about 3 + `p`
+  times per element. A key that gives one element different values still cannot reach
+  memory outside the buffers (the scatter's destination index stays checked; the scans and
+  the group sorts index within their loops' bounds): it traps or leaves elements out of
+  order.
+- **The scratch of plain elements has no first copy**, in `sortByKey` and in `sortBy`: it
+  is `resize(n, this[0])`, n copies of one element, where it was a copy of the buffer
+  (every slot is written before it is read, so its contents do not matter; a
+  `Buf<T>.zeros(n)` in generic code is refused at the instances whose `T` holds a heap
+  value, and unsafe `resizeUninit` would make an inconsistent key read different bytes on
+  different targets).
+- **`sortUnstableBy` asks `isWord<T>()`** (§3.2). Ranges of up to 32 machine words go to
+  `smallSortNet`, Rust's `small_sort_network`: up to 17 elements in place, from 18 on the
+  two halves in the scratch and a merge back; each region by a sorting network over its
+  first 13 or 9 elements (`net13`, `net9`: 45 and 25 compare-exchanges, the orders of
+  Rust's `sort13_optimal` and `sort9_optimal`, checked on every 0/1 input by the script
+  that wrote them, each a conditional swap of two locals, which compiles to a compare and
+  two conditional moves) and the rest inserted. Plain elements wider than a word keep the
+  general small sort and are partitioned, from 256 elements on, by `blockPartition`
+  (BlockQuicksort): a block of 64 at each end is compared with the pivot without a branch
+  on the data, the offsets of the elements on the wrong side are paired off by swaps, and
+  the last stretch under 128 elements is finished by Lomuto steps. Only an element on the
+  wrong side moves, where the Lomuto partition swaps for every element (two records read
+  and written). Every move in both is a swap or a conditional swap, so any `less` still
+  gives a permutation.
+
+- **The stable sort splits equal elements off short ranges too.** A range of 21 to 32
+  plain elements that has an ancestor pivot and whose middle element is not above it holds
+  elements equal to the ancestor; they are split off in one pass (`splitEqual`) and only
+  what is above them goes to the small sort. Keys that repeat pay one partition where they
+  paid a small sort of the whole range; distinct keys pay one comparison per such range.
+
+Tests: `tests/cases/plain_sort` (390 calls against Python's `sorted`; interp, C, wasm and JS
+on all of them, interp-spec on those it finishes in its time limit): `ptKeyWide`,
+`taggedKey` (records with a `String`: every move a swap) and `wordsKey` put random 64-bit
+keys, small keys with huge outliers (one crowded group), 16 clusters and two-valued keys
+through `sortByKey` at 65 to 17,000 elements (three digits from 16,384), with the index in
+the digest so a wrong order of equal keys shows; `wordsNarrow` sorts `U8`, `I32` and `F64`
+through the networks at every length around 9, 13, 18 and 32; `wideUnstable` sorts 32-byte
+records through the block partition around 256 elements; `ptBad` and `std_collections`'
+`badOrders` give comparators that are no order to the networks and the block partition
+(a permutation comes back). The laws of `collections.clv` pass unchanged.
+
+**Benchmarks** (2026-11-18, stream `perf/sort-2`; `bench/vec`, the same host, programs and
+Rust builds as above). One compiler on both sides (this stream's): "before" is its build of
+the benchmark against the base commit's `lib/std` (`9bc6b43`), "after" against this
+stream's. The method is `bench/vec/run.sh`'s (best of 7 runs per process, the faster of the
+two Rust builds, the programs' order rotating per cell) with every build in one loop
+(`before`, the code before the stable sort's split, and the final code), a row run at least
+2,000,000 / n times per process, the median of five passes. The lock was held, but the host
+load was 104 to 120 throughout (other sessions), so two builds with the same code for a row
+differ by up to 0.07 in wall time; "cycles" is the fewest cycles of a run, which the load
+disturbs less. Clever / Rust at 10^4 / 10^5 / 10^6:
+
+| op (Rust competitor) | before | after | after, cycles |
+|---|---|---|---|
+| u64SortKey (voracious_radix_sort 1.2.1) | 1.50 / 1.26 / 1.41 | **0.68 / 0.72 / 0.83** | 0.78 / 0.68 / 0.72 |
+| recSortKey (radsort 0.1.1) | 1.11 / 1.19 / 0.98 | **0.50 / 0.71 / 0.69** | 0.53 / 0.78 / 0.87 |
+| u64SortU (`sort_unstable`, ipnsort) | 1.22 / 1.27 / 1.27 | 1.09 / 1.08 / 1.08 | 1.06 / 0.98 / 1.05 |
+| recSortU (`sort_unstable_by`) | 1.27 / 1.11 / 1.14 | 1.19 / 1.07 / 0.94 | 1.02 / 0.97 / 0.91 |
+| dupSort (`sort`, many duplicates) | 1.31 / 1.10 / 1.15 | 1.07 / 1.07 / 1.02 | 1.07 / 1.02 / 0.95 |
+| u64Sort (`sort`) | 1.12 / 1.12 / 1.18 | 1.11 / 1.08 / 1.11 | 1.09 / 1.00 / 1.11 |
+| recSort (`sort_by`) | 0.92 / 0.93 / 0.84 | 1.02 / 0.97 / 0.79 | 0.97 / 0.98 / 0.82 |
+| strSort (heap elements: code unchanged; three passes at load 30-50, before the split) | 1.18 / 1.59 / 1.07 | 0.94 / 1.48 / 1.21 (noise) | 0.92 / 1.51 / 1.17 |
+| strSortU (the same) | 1.00 / 1.46 / 1.64 | 1.01 / 1.47 / 1.61 (noise) | 0.76 / 1.64 / 1.65 |
+
+A quieter run the night before (load 7, three passes, 7 runs per process, "before" built by
+the main checkout's compiler of the same commit) gave u64SortKey 1.62 / 1.28 / 1.33 ->
+0.75 / 0.71 / 0.76 and recSortKey 1.19 / 1.26 / 1.28 -> 0.51 / 0.78 / 0.80, and on trial
+builds (before `isWord`: the networks for every plain type, the block partition for every
+plain type) u64SortU 1.22 / 1.19 / 1.18 -> 1.06 / 1.04 / 1.00 and recSortU 1.13 / 1.14 /
+1.10 -> 1.01 / 0.97 / 0.90. The stable sort's split, in the two runs that have it: dupSort
+1.35 / 1.18 / 1.19 -> 1.27 / 1.13 / 1.12 (load 40-100) and 1.38 / 1.16 / 1.13 -> 1.07 / 1.07
+/ 1.02 (the table's run; cycles 1.14 / 1.12 / 0.98 -> 1.07 / 1.02 / 0.95), u64Sort and
+recSort within the noise of the two runs. The scratch without its first copy, alone (the
+quieter run): u64Sort 1.12 / 0.99 / 0.98 -> 1.03 / 1.01 / 0.97, dupSort and recSort within
+0.02.
+
+`sortByKey` on other key shapes (`Buf<U64>`, identity key; after / before in wall time at
+10^4 / 10^5 / 10^6, three passes at load 38-40): keys of 16 bits 0.76 / 0.79 / 0.75, of 32
+bits 0.74 / 0.83 / 0.84, numbers below 2^20 with every thousandth key huge 0.70 / 0.80 /
+0.86, 1000 distinct values 0.78 / 0.83 / 0.84, already sorted 0.94 / 0.95 / 0.99, and
+**slower** on 16 clusters (4 high bits, 24 low bits, constant bits between): 1.11 / 1.06 /
+1.06. There the digits from the top differing bit fall on the constant bits (one pass
+separates the clusters, the other two are skipped), each cluster is then a large group
+sorted by radix passes over its own bits, and the scans that find the groups and their
+differing bits are passes the old sort did not make.
+
+Tried and dropped:
+
+- **Radix scatter with buffered writes** (software write-combining: 4, 8 or 16 elements
+  staged per bucket and flushed in blocks). A C prototype of both scatters with no checks
+  (the flush an inlined block copy), under the lock: an 8-pass sort of U64 takes 4.2 / 4.5 /
+  4.9 ns an element with the direct scatter and 5.6 / 8.7 / 10.9 with 8 staged (16 staged:
+  5.9 / 6.5 / 7.9); 24-byte records 7.9 / 7.4 / 8.0 against 10.7 / 12.6 / 15.0; on the
+  3-pass diverting sort 2.9 / 2.9 / 3.2 against 3.4 / 3.3 / 5.5. The direct scatter costs
+  about 0.6 ns per element and pass on this host (128 KiB of L1, 16 KiB pages), so staging
+  only adds work. Not written in Clever.
+- **Sorting networks for every plain type**: recSortU 1.11 / 1.25 / 1.17 against 1.13 / 1.14
+  / 1.10 (a record's conditional swap is several conditional moves and loads); hence
+  `isWord`. **The block partition for words**: u64SortU 1.48 / 1.41 / 1.37 against 1.22 /
+  1.19 / 1.18 (a word's swap costs as little as noting its offset). Block partition from
+  130 or from 600 elements instead of 256: within 5% by cycle counts, 256 the best or tied.
+- **A scratch with no initial contents at all**: `Buf<T>.zeros(n)` in generic code is an
+  error at the instances whose `T` holds a heap value even in a branch they never take, and
+  unsafe `resizeUninit` would let a key that is no function of the element read slots no
+  pass wrote, with different bytes on different targets. `resize(n, this[0])` writes the
+  scratch once without reading the buffer.
+- **The helpers' `requires` checked again after each call** (the small sort has 26 such
+  checks in its C): `inline fun` would substitute the helpers before the fact analysis, but
+  a function that takes a function (`less`) is a template and cannot be `inline`, and a
+  local `Array<T, 32>` scratch (whose length is static) is refused at the instances whose
+  `T` holds a heap value. A build with every precondition check deleted from the generated
+  C (a ceiling, not a legal build) was measured once at load 40-100 and showed nothing
+  above the noise (u64SortU 1.08 / 1.11 / 1.26 with the checks, 1.09 / 1.20 / 1.13 without);
+  not pursued.
+
+What is left: **u64SortU** is at 1.05 to 1.09 by wall time under load and 0.98 to 1.06 by
+cycles, at Rust's algorithm (networks, branch-free Lomuto); **recSortU and recSortKey**
+carry the benchmark's own record pushes, which cost about twice Rust's (recPush row);
+**dupSort** at 10^4 and 10^5 (1.07); the **clustered keys** of `sortByKey` above (digits
+that skip the constant bits between the differing ones would make four passes and no group
+scans); the **Lean model** of `isWord` (generated, not yet checked by Lean: the `ElemWord`
+instances and the `.mono` theorems of the new functions, `net13` with its 45 conditional
+swaps among them).
 
 **Change log.**
 
 - 2026-11-18 (`perf/heap-deque-s`): bottom-up pop and hole-based push for plain heap elements,
   plus bulk copy and fill for plain deque growth. Median heap times reached 1.04×, 1.05×, and
   1.01× Rust at 10,000, 100,000, and 1,000,000 elements.
+- 2026-11-18 (`perf/sort-2`): `sortByKey` a diverting radix sort, `isWord<T>()` (§3.2) with
+  sorting networks for words and a block partition for wider plain elements in
+  `sortUnstableBy`, no first copy of the plain scratch, equal elements split off short
+  ranges of the stable sort: u64SortKey 1.50 / 1.26 / 1.41 -> 0.68 / 0.72 / 0.83, recSortKey
+  1.11 / 1.19 / 0.98 -> 0.50 / 0.71 / 0.69, u64SortU 1.22 / 1.27 / 1.27 -> 1.09 / 1.08 /
+  1.08, recSortU 1.27 / 1.11 / 1.14 -> 1.19 / 1.07 / 0.94, dupSort 1.31 / 1.10 / 1.15 ->
+  1.07 / 1.07 / 1.02 of Rust at 10^4 / 10^5 / 10^6 (host load 104-120; the paragraph above
+  has the cycle counts and a quieter run).
 - 2026-11-17 (`sort-plain`): `isPlain<T>()` (§3.2) and the sorts' paths for plain elements
   (one copy a move, a small sort up to 32, partitions of two elements a pass, local range
   stacks): recSort 1.31 / 1.66 / 1.25 -> 1.01 / 0.93 / 0.76 and u64Sort 1.58 / 1.51 / 1.41
