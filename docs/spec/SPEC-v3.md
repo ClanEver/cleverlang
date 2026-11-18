@@ -6671,8 +6671,9 @@ in the commit.
   `half`, `fullOrder`, P-256's reduction without a product; §16.3 [k] P in Jacobian
   coordinates on curves of cofactor 1 (`mulJac`, the incomplete addition and why it is
   enough); §16.4 products of the towers reduced once per coefficient, operands by
-  reference; §16.7 the numbers: P-256 ECDH 1.62 to 1.13 of AWS-LC's assembly, the
-  BLS12-381 pairing 1.28 to 0.99 of blst.
+  reference; §16.7 the numbers: P-256 ECDH 1.62 to 1.12 of AWS-LC's assembly (1.10 by
+  cycles; the goal of 1.1 not met), the BLS12-381 pairing 1.28 to 0.99 and 1.02 of blst
+  (a tie).
 
 ## 16. curvekit: fields and curves
 
@@ -6954,72 +6955,104 @@ reduces once per coefficient (§16.2 the wide domain, §16.4), and [k] P on P-25
 stays in Jacobian coordinates with ecp_nistz256's reduction, doubling and addition
 (§16.2, §16.3). `bench/scoreboard.py --rows p256-ecdh,k256-ecdh` and `--rows
 bls12381-pairing`, each with `--competitors --checkout before=<the sources of 9bc6b43
-through the same compiler>`, 15 alternating rounds, on a host that was not quiet (load 184
-to 197 for the ECDH rows, 83 to 86 for the pairing; the ratios are paired, the times are
-inflated):
+through the same compiler>`, 15 alternating rounds, run twice on a host that was not quiet
+(the ratios are paired; the times are inflated and differ between the runs): at 953ebbf9,
+load 184 to 197 for the ECDH rows and 83 to 86 for the pairing, and at 8ecbec41 (the same
+code with `mul` choosing `mulJac` itself), load 146 to 150 and 134.
 
-| Row | now | before | Competitor | now / it |
-|---|---|---|---|---|
-| P-256 ECDH | 55.10 us | 71.01 us (0.720x, 15/15) | AWS-LC (P-256 assembly): 47.79 us | 1.131 (loss, 4/15; was 1.62) |
-| P-256 ECDH | 55.10 us | | RustCrypto p256: 147.8 us | 0.370 (win) |
-| secp256k1 ECDH | 44.96 us | 45.53 us (1.038x, 6/15: the same) | RustCrypto k256: 54.88 us | 0.898 (win) |
-| BLS12-381 pairing | 793.6 us | 1,084 us (0.746x, 15/15) | blst 0.3.16 with assembly: 812.8 us | 0.986 (tie, 10/15; was 1.28) |
+| Row | Run | now | before | Competitor | now / it |
+|---|---|---|---|---|---|
+| P-256 ECDH | 1 | 55.10 us | 71.01 us (0.720x, 15/15) | AWS-LC (P-256 assembly): 47.79 us | 1.131 (loss, 4/15) |
+| P-256 ECDH | 2 | 38.61 us | 54.47 us (0.703x, 15/15) | AWS-LC: 34.84 us | 1.121 (loss, 3/15; was 1.62) |
+| P-256 ECDH | 2 | 38.61 us | | RustCrypto p256: 112.0 us | 0.340 (win; run 1: 0.370) |
+| secp256k1 ECDH | 1 | 44.96 us | 45.53 us (1.038x, 6/15: the same) | RustCrypto k256: 54.88 us | 0.898 (win) |
+| secp256k1 ECDH | 2 | 28.25 us | 28.56 us (0.986x, 9/15: the same) | RustCrypto k256: 34.75 us | 0.834 (win) |
+| BLS12-381 pairing | 1 | 793.6 us | 1,084 us (0.746x, 15/15) | blst 0.3.16 with assembly: 812.8 us | 0.986 (tie, 10/15) |
+| BLS12-381 pairing | 2 | 510.6 us | 647.0 us (0.780x, 15/15) | blst: 498.1 us | 1.016 (tie, 4/15; was 1.28) |
 
-Hardware counters of the same binaries (`proc_pid_rusage`, the fewest cycles of 20 short
-runs, per call), which the load disturbs less: P-256 ECDH 96.2k cycles and 444k
-instructions against AWS-LC's 86.9k and 434k (1.107 and 1.023; before: 138.7k and 542k);
-the pairing 1.584M cycles and 7.17M instructions against blst's 1.575M and 7.02M (1.005
-and 1.021; before: 1.912M and 9.77M). Where it came from, one step at a time:
+Hardware counters of the same workload (`/usr/bin/time -l`: the fewest cycles of 15
+alternating short runs under the host lock, load 60 to 67, per call), which the load
+disturbs less than it does the times: P-256 ECDH 96.5k cycles and 444k instructions against
+AWS-LC's 87.4k and 434k (1.104 and 1.023; before: 139.1k and 542k, 1.591 and 1.248); the
+pairing 1.291M cycles and 7.16M instructions against blst's 1.264M and 7.00M (1.022 and
+1.023; before: 1.596M and 9.76M, 1.263 and 1.394); secp256k1 ECDH 72.3k against 73.1k
+before. Where it came from, one step at a time, in the same run:
 
-- Pairing, cycles per call: 1.912M; unreduced Fp2, Fp6 and Fp12 products, the sparse line
-  product and the Fp4 squarings 1.640M (a locked A/B at load 10: 1.290 to 1.092 of blst);
-  operands by reference 7.54M to 7.47M instructions, no measurable change in cycles; no
-  inversions for decoded points 7.36M; Fp2 squaring through `sqW`, Fp12 squaring combined
-  after the reductions and the cheaper Frobenius constant 7.17M and 1.584M.
-- P-256, locked A/B at load 10, time over AWS-LC's: 1.587; Jacobian windows alone 1.407;
-  the shift reduction alone 1.530; both 1.371. Then by counters: the doubling as 4M + 4S
-  with ten small operations instead of 3M + 5S with sixteen, in ecp_nistz256's order, 517k
-  to 485k instructions; the reduction round as one 128-bit difference (a product 130 to 115
-  instructions, 23 to 20 cycles in four independent chains, AWS-LC's 23; a square 106 to
-  93 and 20 to 17, AWS-LC's 19) 485k to 445k instructions and 104.4k to 96.2k cycles.
-  Five doublings are 1,144 cycles (AWS-LC's `point_double` five times: 1,182), an addition
-  423 (405), [k] P 89.1k.
+| P-256 ECDH | Cycles | Instructions | Cycles / AWS-LC |
+|---|---:|---:|---:|
+| base | 139.1k | 542k | 1.591 |
+| Jacobian windows alone | 122.1k | 488k | 1.397 |
+| the shift reduction alone | 131.4k | 572k | 1.503 |
+| both | 117.1k | 516k | 1.340 |
+| the doubling as 4M + 4S with ten small operations, in ecp_nistz256's order | 104.7k | 484k | 1.198 |
+| the reduction round as one 128-bit difference | 96.5k | 444k | 1.104 |
 
-Tried and not kept: the five doublings inlined into the window loop (1.328 against 1.229
-of AWS-LC in a locked A/B at load 40, and 13 MB of C instead of 12); the P-256 product with
-the reduction interleaved row by row, as the assembly has it (five doublings 1,267 cycles
-against 1,245); the field products as calls inside the doubling (1,313 against 1,241);
-ecp_nistz256's statement order for the addition (481 cycles against 471), the addition
-without the identity selection (488) and with reference parameters (470); the Fp12
-squaring combined in the wide domain (17,669 instructions against 16,894). The formula's
-textbook order of the doubling costs 5% under the scheduling pass (1,303 cycles; 1,247
-with `--opt-off sched`); ecp_nistz256's order is the same either way (1,237 and 1,238).
-Not built because the count does not pay: an affine table (one inversion and the
-normalisation cost what the 51 mixed additions save), a table with a common Z (one
-product per window), cached Z^2 and Z^3 (the scan of 20 words instead of 12 costs what the
-two products save).
+| BLS12-381 pairing | Cycles | Instructions | Cycles / blst |
+|---|---:|---:|---:|
+| base | 1.596M | 9.76M | 1.263 |
+| unreduced Fp2, Fp6, Fp12 products, the sparse line product, the Fp4 squarings | 1.368M | 7.54M | 1.083 |
+| operands by reference | 1.326M | 7.45M | 1.049 |
+| no inversions for decoded points | 1.303M | 7.34M | 1.031 |
+| Fp2 squaring through `sqW`, Fp12 squaring combined after the reductions, the Frobenius constant in Fp2 | 1.291M | 7.16M | 1.022 |
 
-What is left for P-256 against the assembly: the inversion (4.9k cycles against 3.2k for
-s2n-bignum's `bignum_montinv_p256`, whose divsteps keep f, g and the matrix in one word;
-`lib/crypto/safegcd.clv` is shared with X25519 and Vesta), the addition's 423 cycles
-against 405 at fewer instructions (2,060 against 2,131; the cause is not found), and the
-table scan (about 470 instructions a window against 228 with NEON, the same cycles). For
-the pairing: the towers still copy coefficients in and out of flat arrays (§16.8 item 2),
+The pieces, in the same locked run (cycles, the fewest of 15 or 9 runs of a loop; the
+competitors' own primitives called through their C symbols): a P-256 product in four
+independent chains 20 cycles and 115 instructions (AWS-LC's `mul_mont` 23 and 137; before
+the last step 23 and 130), a square 17 and 93 (19 and 109), five doublings 1,140 (five
+`point_double`: 1,182), an addition 421 (`point_add`: 405), [k] P 88.6k; the inversion
+4,925 (s2n-bignum's `bignum_montinv_p256`: 3,160). The Miller loop 539k cycles and 3.05M
+instructions (blst's 513k and 2.93M), the final exponentiation 727k and 4.09M (723k and
+3.99M), an Fp12 product 4,306 (3,896), an Fp12 square 2,952 (2,808), a cyclotomic square
+1,756 (1,784), the sparse product 2,638 (2,582), an Fp2 product 199 (214).
+
+Tried and not kept (same run unless a load is given): the five doublings inlined into
+the window loop (time over AWS-LC's 1.328 against 1.229 as a call, a locked A/B at load
+40, and a megabyte more of C); the P-256 product with the reduction interleaved row by
+row, as the assembly has it (five doublings 1,197 cycles against 1,134; alone it is 23
+cycles against 20); the field products as calls inside the doubling (1,214); ecp_nistz256's
+statement order for the addition (440 cycles against 421), the addition without the
+identity selection (447) and with reference parameters (430); the Fp12 squaring combined
+in the wide domain (17,669 instructions against 16,894, a count, which the load does not
+change). The formula's textbook order of
+the doubling cost 5% under the scheduling pass (1,303 cycles against 1,247 with `--opt-off
+sched`, measured outside the lock before the last step); ecp_nistz256's order is the same
+either way (1,237 and 1,238). Not built because the count does not pay: an affine table
+(one inversion and the normalisation cost what the 51 mixed additions save), a table with
+a common Z (one product per window), cached Z^2 and Z^3 (the scan of 20 words instead of
+12 costs what the two products save).
+
+What is left for P-256 against the assembly (the goal of 1.1 is not met by the scoreboard's
+times): the inversion (4.9k cycles against 3.2k; s2n-bignum's divsteps keep f, g and the
+matrix in one word; `lib/crypto/safegcd.clv` is shared with X25519 and Vesta), the
+addition's 421 cycles against 405 at fewer instructions (2,059 against 2,130; the cause is
+not found), and the table scan (about 470 instructions a window against 228 with NEON, at
+about the same cycles). For the pairing: the towers still copy coefficients in and out of
+flat arrays (§16.8 item 2: an Fp12 product is 24.0k instructions against blst's 22.9k),
 the modulus is rematerialised as immediates in every product and wide addition (106 of
 the 450 instructions of the 6-limb Montgomery product), the Fp12 inverse and Frobenius map
 are 83k and 10.8k instructions against blst's 68k and 7.4k, and compressed cyclotomic
 squarings (Karabina) are not tried. [k1] P + [k2] Q and secp256k1's endomorphism keep the
-projective accumulator.
+projective accumulator. The complete last addition of `mulJac` is never needed on P-256
+(n mod 32 = 17) or P-384 (19), so no test reaches its exceptional case; a curve that
+needs it (n mod 32 in 1 .. 16, cofactor 1, no endomorphism) is not instantiated.
 
 Constant time and trust: `mulJac`, `addJ`, `dbl5JJ` and the field code they inline compile
 to arm64 with no conditional branch other than loop counters and the stack check (read
-from clang's assembly; `clever secrets` has nothing to check, §16.8 item 8). `clever trust`
-lists no new assumption for `ecdsa.clv` or `bls12381.clv`; the new functions add checked
-trap sites on public index arithmetic (327 to 375 and 140 to 149). Tests: the strict
+from clang's assembly of the final sources; the ECDH exports keep the base's one branch
+on the result flag; `clever secrets` has nothing to check, §16.8 item 8). `clever trust`
+lists no new assumption. Checked trap sites: 327 to 336 in `ecdsa.clv`, the `x + 1` of
+`lookup` at the three lookups of `mulJac` on each curve (x is the six window bits, so it
+is below 64, but it comes from the scalar and the compiler does not see the bound; the
+base has the same site twice in `mulPlain`, and clang folds it: no branch in the
+generated code); 140 to 149 in `bls12381.clv`, the same six in the `mulJac` of G1 and G2,
+which is not called there, and three on the public coefficient index of `partW`, as
+`part` has. The trust goldens of `tests/trust/golden` for the programs over these modules
+are not regenerated in this stream (they need the merged compiler). Tests: the strict
 differential run on interp, C, wasm and JS of `ecdsa`, `bls12381`, `montfield`, `x448`,
 `ed448`, `towers` and `weierstrass`; 75 new [k] G calls on the edges of the Jacobian
 windows (k = n - 2 j, k below 32, zero low digits, the top window's digit 2). The Lean
 model target and `tests/run.sh` were not run in this stream (left to the batch run).
+`x25519.clv` compiles to the same C as before.
 
 ### 16.8 What the language made awkward (findings of the curve kit)
 
