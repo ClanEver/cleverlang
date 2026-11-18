@@ -1080,15 +1080,35 @@ private fun <T> stableQuicksort(
     val len = hi - lo
     var done = false
     if (len <= small || lim == 0u64 || sp + 3u64 > 390u64) {
-      homeRange(a, s, lo, hi, inS, rev)
-      if (len > small) {
-        mergeSortRange(a, s, lo, hi, less)
-      } else if (isPlain<T>()) {
-        smallSortPlain(a, lo, hi, s, lo, less)
-      } else {
-        insertionRange(a, lo, hi, less)
+      // A short range whose middle element is not above its ancestor holds elements equal
+      // to the ancestor (many of them when keys repeat): they are split off in one pass,
+      // which costs less than sorting them, and what is above them is sorted next.
+      var split = false
+      if (has && len > 20u64 && len <= small && lim > 0u64) {
+        val mid = if (inS) { s[lo + len / 2u64] } else { a[lo + len / 2u64] }
+        if (!less(anc, mid)) {
+          split = true
+          val ne = splitEqual(a, s, lo, hi, inS, rev, mid, less)
+          if (ne < len) {
+            lo = lo + ne
+            lim = lim - 1u64
+            fl = if (inS) { 2u64 } else { 3u64 }
+          } else {
+            done = true
+          }
+        }
       }
-      done = true
+      if (!split) {
+        homeRange(a, s, lo, hi, inS, rev)
+        if (len > small) {
+          mergeSortRange(a, s, lo, hi, less)
+        } else if (isPlain<T>()) {
+          smallSortPlain(a, lo, hi, s, lo, less)
+        } else {
+          insertionRange(a, lo, hi, less)
+        }
+        done = true
+      }
     } else {
       // the pivot: a second reference, so it may move
       val pivot =
