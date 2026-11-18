@@ -405,7 +405,8 @@ fun <T> Buf<T>.sortByKey(&mut this, key: (&T) -> U64) {
   // the scratch: second references of the elements; plain elements need none (every slot is
   // written before it is read), so theirs is n copies of the first one, with no pass over
   // the buffer
-  var tmp = if (isPlain<T>()) { Buf<T>.withCapacity(n) } else { this.copyRange(0u64, n) ?: Buf<T>() }
+  var tmp =
+    if (isPlain<T>()) { Buf<T>.withCapacity(n) } else { this.copyRange(0u64, n) ?: Buf<T>() }
   if (isPlain<T>()) { tmp.resize(n, this[0u64]) }
   if (want < full) {
     val base = top - 8u64 * want
