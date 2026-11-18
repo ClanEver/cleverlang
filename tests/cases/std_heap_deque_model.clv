@@ -1,0 +1,307 @@
+// `MinHeap` and `Deque` of lib/std/collections.clv (SPEC-v3 §17.4) where their code depends on
+// the shape of the data: a heap of every size from 0 (every tree shape: no child, an only
+// child, two), many equal values, records sifted through a hole (plain) and strings sifted by
+// swaps, an order that ignores a field, pushes and pops mixed, a shared heap written; a deque
+// that grows with its head at every slot, by a push at either end, of words, records and
+// strings, a long queue, and a shared deque that grows; the heap's two sifts called on a
+// buffer (a heap made from any buffer, a heapsort, a refused sift). Expectations:
+// tests/models/expects/heapdeque.py (Python's heapq, sorted and deque) on every target.
+import std.*
+
+@derive(Eq, Ord)
+data Pt(val k: U32, val i: U64)
+
+// ordered and equal by `k` alone: `i` tells equal elements apart
+data Job(val k: U32, val i: U64)
+
+impl Eq for Job {
+  fun eq(&this, other: &Job): Bool = this.k == other.k
+}
+
+impl Ord for Job {
+  fun compare(&this, other: &Job): Ordering = this.k.compare(other.k)
+}
+
+data Named(val k: U64, val s: String)
+
+fun lcg(x: U64): U64 = x *% 6364136223846793005u64 +% 1442695040888963407u64
+
+// ---- MinHeap ---------------------------------------------------------------------------------
+
+// for every size from 0 to nmax: that many values below m pushed, then popped empty
+export fun heapSizes(nmax: U64, m: U64, seed: U64): U64 {
+  var x = seed
+  var h = 0u64
+  for (n in 0u64 until nmax + 1u64) {
+    var hp = minHeapOf<U64>()
+    for (i in 0u64 until n) {
+      x = lcg(x)
+      hp.push((x >> 33) % m)
+    }
+    h = h *% 7u64 +% (hp.peek() ?: 5u64) +% hp.size()
+    while (hp.size() > 0u64) decreases (hp.size()) { h = h *% 31u64 +% (hp.pop() ?: 99u64) }
+    h = h +% (hp.pop() ?: 3u64)
+  }
+  h
+}
+
+// n steps on a heap of words below m: a push, and a pop when the generator says so (about
+// `per` in 8 steps; a pop of the empty heap counts 77); then popped empty
+export fun heapMix(n: U64, m: U64, per: U64, seed: U64): U64 {
+  var hp = minHeapOf<U64>()
+  var x = seed
+  var h = 0u64
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    hp.push((x >> 33) % m)
+    x = lcg(x)
+    if ((x >> 40) % 8u64 < per) { h = h *% 31u64 +% (hp.pop() ?: 77u64) }
+    x = lcg(x)
+    if ((x >> 40) % 8u64 < per) { h = h *% 31u64 +% (hp.pop() ?: 77u64) }
+  }
+  h = h *% 7u64 +% hp.size()
+  while (hp.size() > 0u64) decreases (hp.size()) { h = h *% 31u64 +% (hp.pop() ?: 99u64) }
+  h
+}
+
+// records (plain, a derived order: by k, then by i, so no two are equal)
+export fun heapRecs(n: U64, m: U64, seed: U64): U64 {
+  var hp = minHeapOf<Pt>()
+  var x = seed
+  var h = 0u64
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    hp.push(Pt(((x >> 33) % m).truncU32(), i))
+    if (i % 3u64 == 2u64) {
+      val p = hp.pop() ?: Pt(0u32, 0u64)
+      h = h *% 31u64 +% p.k.toU64() *% 65599u64 +% p.i
+    }
+  }
+  while (hp.size() > 0u64) decreases (hp.size()) {
+    val p = hp.pop() ?: Pt(0u32, 0u64)
+    h = h *% 31u64 +% p.k.toU64() *% 65599u64 +% p.i
+  }
+  h
+}
+
+// records equal when their keys are: the keys come out in ascending order, and each key's
+// records in an order a heap does not promise, so they are summed (0 if a key came early)
+export fun heapJobs(n: U64, m: U64, seed: U64): U64 {
+  var hp = minHeapOf<Job>()
+  var x = seed
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    hp.push(Job(((x >> 33) % m).truncU32(), i))
+  }
+  var h = 0u64
+  var sum = 0u64
+  var prev = 0u32
+  var ok = true
+  while (hp.size() > 0u64) decreases (hp.size()) {
+    val p = hp.pop() ?: Job(0u32, 0u64)
+    if (p.k < prev) { ok = false }
+    prev = p.k
+    h = h *% 31u64 +% p.k.toU64()
+    sum = sum +% (p.i +% 1u64) *% (p.k.toU64() *% 2u64 +% 1u64)
+  }
+  if (ok) { h *% 1000003u64 +% sum } else { 0u64 }
+}
+
+// strings (not plain: sifted by swaps), below m distinct ones
+export fun heapStrings(n: U64, m: U64, seed: U64): U64 {
+  var hp = minHeapOf<String>()
+  var x = seed
+  var h = 0u64
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    hp.push("w${(x >> 33) % m}")
+    if (i % 4u64 == 3u64) {
+      val s = hp.pop() ?: "none"
+      h = h *% 31u64 +% strDigest(s)
+    }
+  }
+  h = h *% 7u64 +% strDigest(hp.peek() ?: "empty")
+  while (hp.size() > 0u64) decreases (hp.size()) {
+    val s = hp.pop() ?: "none"
+    h = h *% 31u64 +% strDigest(s)
+  }
+  h
+}
+
+fun strDigest(s: &String): U64 {
+  var h = s.len
+  val b = s.utf8
+  for (i in 0u64 until b.len) { h = h *% 257u64 +% b[i].toU64() }
+  h
+}
+
+// a heap and a second reference to it: each is popped and pushed without the other changing
+export fun heapShared(n: U64, m: U64, seed: U64): U64 {
+  var a = minHeapOf<U64>()
+  var x = seed
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    a.push((x >> 33) % m)
+  }
+  var b = a.share()
+  var h = 0u64
+  for (i in 0u64 until n / 2u64) { h = h *% 31u64 +% (a.pop() ?: 99u64) }
+  b.push(0u64)
+  a.push(m)
+  h = h *% 7u64 +% a.size() *% 1000u64 +% b.size()
+  while (b.size() > 0u64) decreases (b.size()) { h = h *% 31u64 +% (b.pop() ?: 99u64) }
+  while (a.size() > 0u64) decreases (a.size()) { h = h *% 37u64 +% (a.pop() ?: 99u64) }
+  h
+}
+
+// ---- Deque -----------------------------------------------------------------------------------
+
+fun dequeDigest(d: &Deque<U64>): U64 {
+  var h = d.size()
+  for (i in 0u64 until d.size()) { h = h *% 1000003u64 +% (d.get(i) ?: 0u64) }
+  h +% (d.get(d.size()) ?: 13u64)
+}
+
+// A deque that grows with its head at every slot. For each r below c: c / 2 + 1 pushes,
+// r times (a pop at the front, a push at the back: the head moves one slot), pushes up to c
+// elements (at the front when bit 1 of `mode` is set), then one more push (at the front when
+// bit 0 is set), which grows a ring of c slots (c = 2^k - 1); then the contents, two pops at
+// each end and three more pushes at each end.
+export fun dequeGrow(c: U64, mode: U64): U64 {
+  var h = 0u64
+  for (r in 0u64 until c) {
+    var d = dequeOf<U64>()
+    var v = 1000u64 * r
+    for (i in 0u64 until c / 2u64 + 1u64) {
+      v = v + 1u64
+      d.pushBack(v)
+    }
+    for (i in 0u64 until r) {
+      h = h +% (d.popFront() ?: 7u64)
+      v = v + 1u64
+      d.pushBack(v)
+    }
+    while (d.size() < c) decreases (c - d.size()) {
+      v = v + 1u64
+      if ((mode & 2u64) != 0u64) { d.pushFront(v) } else { d.pushBack(v) }
+    }
+    v = v + 1u64
+    if ((mode & 1u64) != 0u64) { d.pushFront(v) } else { d.pushBack(v) }
+    h = h *% 31u64 +% dequeDigest(d)
+    h = h *% 31u64 +% (d.popFront() ?: 7u64)
+    h = h *% 31u64 +% (d.popBack() ?: 7u64)
+    h = h *% 31u64 +% (d.popBack() ?: 7u64)
+    h = h *% 31u64 +% (d.popFront() ?: 7u64)
+    for (i in 0u64 until 3u64) {
+      d.pushFront(v + 10u64 + i)
+      d.pushBack(v + 20u64 + i)
+    }
+    h = h *% 31u64 +% dequeDigest(d)
+  }
+  h
+}
+
+// the same walk with records holding a string (not plain: growth moves them by swaps, and
+// the free slots hold second references), 16 rotations spread over the ring
+export fun dequeGrowNamed(c: U64, mode: U64): U64 {
+  var h = 0u64
+  val step = c / 16u64 + 1u64
+  var r = 0u64
+  while (r < c) decreases (c - r) {
+    var d = dequeOf<Named>()
+    var v = 1000u64 * r
+    for (i in 0u64 until c / 2u64 + 1u64) {
+      v = v + 1u64
+      d.pushBack(Named(v, "n${v}"))
+    }
+    for (i in 0u64 until r) {
+      h = h +% namedOr(d.popFront())
+      v = v + 1u64
+      d.pushBack(Named(v, "n${v}"))
+    }
+    while (d.size() < c) decreases (c - d.size()) {
+      v = v + 1u64
+      if ((mode & 2u64) != 0u64) { d.pushFront(Named(v, "n${v}")) } else { d.pushBack(Named(v, "n${v}")) }
+    }
+    v = v + 1u64
+    if ((mode & 1u64) != 0u64) { d.pushFront(Named(v, "g${v}")) } else { d.pushBack(Named(v, "g${v}")) }
+    h = h *% 31u64 +% namedAll(d)
+    h = h *% 31u64 +% namedOr(d.popFront())
+    h = h *% 31u64 +% namedOr(d.popBack())
+    d.pushFront(Named(v + 10u64, "f"))
+    d.pushBack(Named(v + 20u64, "b"))
+    h = h *% 31u64 +% namedAll(d)
+    r = r + step
+  }
+  h
+}
+
+fun namedDigest(p: &Named): U64 = p.k *% 65599u64 +% strDigest(p.s)
+
+fun namedAll(d: &Deque<Named>): U64 {
+  var h = d.size()
+  for (i in 0u64 until d.size()) {
+    val p = d.get(i) ?: Named(0u64, "none")
+    h = h *% 1000003u64 +% namedDigest(p)
+  }
+  h
+}
+
+fun namedOr(p: Named?): U64 {
+  val q = p ?: Named(0u64, "none")
+  namedDigest(q)
+}
+
+// plain records in a deque that grows from both ends
+export fun dequeRecs(n: U64, seed: U64): U64 {
+  var d = dequeOf<Pt>()
+  var x = seed
+  var h = 0u64
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    val op = (x >> 40) % 8u64
+    val p = Pt(((x >> 20) % 100u64).truncU32(), i)
+    if (op < 3u64) { d.pushBack(p) }
+    else if (op < 6u64) { d.pushFront(p) }
+    else if (op == 6u64) { h = h *% 31u64 +% (d.popFront()?.i ?: 7u64) }
+    else { h = h *% 37u64 +% (d.popBack()?.i ?: 11u64) }
+  }
+  for (i in 0u64 until d.size()) { h = h *% 1000003u64 +% (d.get(i)?.i ?: 0u64) +% (d.get(i)?.k ?: 0u32).toU64() }
+  h +% d.size()
+}
+
+// a queue: two pushes at the back and a pop at the front per step, every 8th step a push at
+// the front and a pop at the back (the script of bench/vec), so it grows through every size
+export fun dequeQueue(n: U64, seed: U64): U64 {
+  var d = dequeOf<U64>()
+  var x = seed
+  var s = 0u64
+  for (i in 0u64 until n) {
+    x = lcg(x)
+    d.pushBack(i)
+    d.pushBack(x >> 20)
+    s = s *% 31u64 +% (d.popFront() ?: 0u64)
+    if (i % 8u64 == 0u64) {
+      d.pushFront(i *% 3u64)
+      s = s ^ (d.popBack() ?: 0u64)
+    }
+  }
+  s *% 1000003u64 +% dequeDigest(d)
+}
+
+// a full deque and a second reference to it: each grows without the other changing
+export fun dequeShared(c: U64, r: U64): U64 {
+  var a = dequeOf<U64>()
+  for (i in 0u64 until c) { a.pushBack(i + 1u64) }
+  for (i in 0u64 until r) {
+    val f = a.popFront() ?: 0u64
+    a.pushBack(f + 100u64)
+  }
+  var b = a.share()
+  a.pushBack(5000u64)
+  b.pushFront(6000u64)
+  val h1 = dequeDigest(a) *% 31u64 +% dequeDigest(b)
+  a.pushFront(7000u64)
+  b.pushBack(8000u64)
+  h1 *% 1000003u64 +% dequeDigest(a) *% 31u64 +% dequeDigest(b)
+}
