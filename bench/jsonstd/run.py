@@ -3,8 +3,9 @@
 
 Builds jsonstd.clv (`clever c`, clang -O3 -mcpu=native) and bench/jsonstd/rust (cargo --release,
 -C target-cpu=native, fat LTO). Rows: parse and stringify of simdjson's twitter, canada and
-citm_catalog files (a JsonValue / serde_json::Value / sonic_rs::Value), and typed encode and
-decode of a batch of 10,000 records (People). Every sample is a fresh process taking the best of
+citm_catalog files (a JsonValue / serde_json::Value / sonic_rs::Value), parse of twitter and
+citm_catalog without their whitespace (`.min`, made by wsruns.py: what the whitespace costs
+each parser), and typed encode and decode of a batch of 10,000 records (People). Every sample is a fresh process taking the best of
 REPS calls (bench/jsonstd/driver.c says what one call is); `rounds` rounds alternate the order
 of the implementations; a row's time is its best sample. Checks before timing: stringify's
 output parses (Python's json, integers as floats) to the input's value for every
@@ -12,7 +13,9 @@ implementation, encode's bytes equal serde_json's, and decode re-encodes serde's
 itself. Holds the host bench lock while timing.
 
   run.py --data DIR [--rounds 5] [--lock ../.hostbench.lock] [--base-compiler CLEVER]
-         [--base-std DIR]
+         [--base-std DIR] [--std DIR] [--rows parse,stringify:canada]
+
+--rows: only the rows whose `op:arg` contains one of these (comma-separated) texts.
 
 --data: simdjson-data's jsonexamples. --base-compiler / --base-std: also time jsonstd.clv built
 by another compiler (its derive prelude) against another lib/std, as `base`.
@@ -23,6 +26,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FILES = ["twitter.json", "canada.json", "citm_catalog.json"]
+# parsed only: the same values without the whitespace outside strings
+MIN_FILES = ["twitter.min.json", "citm_catalog.min.json"]
 
 
 def sh(*a, **k):
@@ -49,6 +54,10 @@ def main():
     p.add_argument("--out", type=Path, default=ROOT / "out/jsonstd")
     p.add_argument("--base-compiler")
     p.add_argument("--base-std", type=Path)
+    p.add_argument("--std", type=Path, default=ROOT / "lib/std",
+                   help="the standard library of the `clever` column (default: this checkout's; "
+                        "a copy keeps a queued run from seeing later edits)")
+    p.add_argument("--rows", default="")
     p.add_argument("--base-src", type=Path,
                    help="the bench source for the base build (a lib/std without parseJsonBytes "
                         "needs the version of commit 8e9c8ba, which parses a String; one from "
@@ -56,9 +65,9 @@ def main():
                         "commit 17a76692: `git show 17a76692:bench/jsonstd/jsonstd.clv`)")
     o = p.parse_args()
     o.out.mkdir(parents=True, exist_ok=True)
-    exes = {"clever": build(o.compiler, ROOT / "lib/std", o.out, "new")}
+    exes = {"clever": build(o.compiler, o.std, o.out, "new")}
     if o.base_compiler or o.base_std:
-        exes["base"] = build(o.base_compiler or o.compiler, o.base_std or ROOT / "lib/std", o.out, "base",
+        exes["base"] = build(o.base_compiler or o.compiler, o.base_std or o.std, o.out, "base",
                              o.base_src)
     subprocess.check_call(["cargo", "build", "--release", "-q"], cwd=HERE / "rust")
     rust = HERE / "rust/target/release/jsonstd_bench"
@@ -66,6 +75,8 @@ def main():
     work.mkdir(exist_ok=True)
     for f in FILES:
         (work / f).write_bytes((o.data / f).read_bytes())
+    for f in MIN_FILES:
+        sh(sys.executable, HERE / "wsruns.py", "--minify", work / f.replace(".min", ""), work / f)
 
     def run(impl, op, arg, reps):
         if impl in ("serde", "sonic"):
@@ -77,8 +88,11 @@ def main():
 
     impls = list(exes) + ["serde", "sonic"]
     # correctness first
-    for f in FILES:
+    for f in FILES + MIN_FILES:
         want = json.loads((work / f).read_bytes(), parse_int=float)
+        if f in MIN_FILES and want != json.loads((work / f.replace(".min", "")).read_bytes(),
+                                                 parse_int=float):
+            raise SystemExit(f"{f}: not the value of the file it was made from")
         for impl in impls:
             run(impl, "stringify", f, 1)
             tag = "clever" if impl in exes else impl
@@ -101,8 +115,10 @@ def main():
             raise SystemExit(f"decode {impl}: re-encoding differs from serde_json's text")
     print("checks passed (serde_json's default float parsing is not correctly rounded on "
           "canada.json; its stringify there is not compared)", flush=True)
-    rows = [("parse", f) for f in FILES] + [("stringify", f) for f in FILES] + \
+    rows = [("parse", f) for f in FILES + MIN_FILES] + [("stringify", f) for f in FILES] + \
         [("encode", "10000"), ("decode", "people-10000.serde")]
+    if o.rows:
+        rows = [r for r in rows if any(w in f"{r[0]}:{r[1]}" for w in o.rows.split(","))]
     if o.lock:
         while True:
             try:
