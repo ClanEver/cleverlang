@@ -1,0 +1,75 @@
+import std.*
+
+@limits(heap = 512 MiB)
+
+const iterations: U64 = 1000000u64
+
+fun <W: Write> writeLines(dst: &mut W, h: U64): U64 {
+  var writer = bufWriter(h)
+  val line = b"hello world!\n"
+  var size = 0u64
+  for (i in 0u64 until iterations) {
+    val n = writer.write(dst, line)
+    if (n != line.len) { return 0u64 }
+    size = size + n
+  }
+  if (writer.flush(dst) != 0u64) { return 0u64 }
+  size
+}
+
+fun <R: Read> readLines(src: &mut R, h: U64): U64 {
+  var reader = bufReader(h)
+  var line = Bytes()
+  var size = 0u64
+  for (i in 0u64 until iterations) {
+    line.clear()
+    val n = reader.readLine(src, line)
+    if (n != 60u64 || line.len != n || line[n - 1u64] != 10u8) { return 0u64 }
+    size = size + n
+  }
+  size
+}
+
+partial fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  val mode = args.envString("BENCH_IO") ?: ""
+  var elapsed = 0u64
+  var size = 0u64
+  if (mode == "write-mem") {
+    var dst = memStream(b"", 0u64)
+    val start = clock.now()
+    size = writeLines(dst, 0u64)
+    elapsed = clock.now() - start
+    if (dst.bytes.len != size || size < 13u64) { return 1u8 }
+    val expected = b"hello world!\n"
+    for (i in 0u64 until expected.len) {
+      if (dst.bytes[size - expected.len + i] != expected[i]) { return 1u8 }
+    }
+  } else if (mode == "read-mem") {
+    val line = "0123456789012345678901234567890123456789012345678901234567X\n"
+    val input = line.repeat(iterations)
+    var src = memStream(input.utf8, 0u64)
+    val start = clock.now()
+    size = readLines(src, 0u64)
+    elapsed = clock.now() - start
+  } else if (mode == "write-file") {
+    val h = fs.open(b"output.txt", 1u64)
+    if (h == fsFail) { return 1u8 }
+    val start = clock.now()
+    size = writeLines(fs, h)
+    elapsed = clock.now() - start
+    fs.close(h)
+  } else if (mode == "read-file") {
+    val h = fs.open(b"input.txt", 0u64)
+    if (h == fsFail) { return 1u8 }
+    val start = clock.now()
+    size = readLines(fs, h)
+    elapsed = clock.now() - start
+    fs.close(h)
+  } else {
+    return 1u8
+  }
+  val result = "$size $elapsed"
+  out.println(result.utf8)
+  0u8
+}

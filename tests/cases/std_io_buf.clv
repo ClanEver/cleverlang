@@ -116,3 +116,52 @@ export fun laws(b: Bytes, chunk: U64, cap: U64, n: U64): U8 {
 
 // a wall-clock reading as a calendar time
 export fun calendar(ns: U64): String = dateTimeOfNanos(ns).toIso()
+
+// A sink that accepts a prefix, then fails until its budget is replenished.
+data LimitedSink(val bytes: Bytes, val remaining: U64)
+
+impl Write for LimitedSink {
+  fun writeSome(&mut this, h: U64, src: &Bytes): U64 {
+    if (this.remaining == 0u64) { return fsFail }
+    val n = if (src.len < this.remaining) { src.len } else { this.remaining }
+    this.bytes.append(src.sub(0u64, n))
+    this = this.copy(remaining = this.remaining - n)
+    n
+  }
+}
+
+export fun failedFlush(cap: U64, budget: U64): String {
+  var sink = LimitedSink(Bytes(), budget)
+  var writer = bufWriterWith(0u64, cap)
+  // With cap <= 6 the direct write can fail too, and must keep the same suffix.
+  val write = writer.write(sink, b"abcdef") != fsFail
+  val first = writer.flush(sink) == 0u64
+  val pending = writer.buffered()
+  val prefix = shown(sink.bytes)
+  sink = sink.copy(remaining = 10u64)
+  val retry = writer.flush(sink) == 0u64
+  val result = shown(sink.bytes)
+  "$write $first $pending [$prefix] $retry [$result]"
+}
+
+export fun overwrite(chunk: U64): String {
+  var stream = memStream(b"abcde", chunk)
+  var head = Bytes.zeros(3u64)
+  val start = stream.readSome(0u64, head)
+  val written = stream.writeSome(0u64, b"WXYZ")
+  val result = shown(stream.bytes)
+  "$start $written $result"
+}
+
+export fun seededLines(seed: U64, chunk: U8, cap: U8): Bool =
+  ioLinesConcat(ioBytesOfSeed(seed), (chunk % 5u8).toU64(), (cap % 7u8).toU64())
+
+// A short read writes its prefix and leaves the rest of the destination alone.
+export fun readPrefix(b: Bytes, chunk: U64, cap: U64): String {
+  var stream = memStream(b, chunk)
+  var reader = bufReaderWith(0u64, cap)
+  var dest = b"....."
+  val n = reader.read(stream, dest)
+  val text = shown(dest)
+  "$n $text"
+}

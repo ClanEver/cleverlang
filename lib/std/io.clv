@@ -82,7 +82,7 @@ impl Read for MemStream {
     var n = this.bytes.len - this.pos
     if (n > buf.len) { n = buf.len }
     if (this.chunk > 0u64 && n > this.chunk) { n = this.chunk }
-    for (k in 0u64 until n) { buf[k] = this.bytes[this.pos + k] }
+    buf.sub(0u64, n).copyFrom(this.bytes.sub(this.pos, n))
     this = this.copy(pos = this.pos + n)
     n
   }
@@ -92,11 +92,12 @@ impl Write for MemStream {
   fun writeSome(&mut this, h: U64, src: &Bytes): U64 {
     var n = src.len
     if (this.chunk > 0u64 && n > this.chunk) { n = this.chunk }
-    var b = this.bytes.share()
-    for (k in 0u64 until n) {
-      if (this.pos + k < b.len) { b[this.pos + k] = src[k] } else { b.push(src[k]) }
-    }
-    this = MemStream(b, this.pos + n, this.chunk)
+    val pos = this.pos
+    val available = if (pos < this.bytes.len) { this.bytes.len - pos } else { 0u64 }
+    val k = if (n < available) { n } else { available }
+    if (k > 0u64) { this.bytes.sub(pos, k).copyFrom(src.sub(0u64, k)) }
+    if (k < n) { this.bytes.append(src.sub(k, n - k)) }
+    this = this.copy(pos = pos + n)
     n
   }
 }
@@ -136,10 +137,10 @@ const ioBudget: U64 = 18446744073709551615u64
 
 // an empty buffer refilled from the stream: what `readSome` answered
 fun <R: Read> BufReader.refill(&mut this, src: &mut R): U64 {
-  var b = this.buf.share()
-  val n = src.readSome(this.h, b)
-  val got = if (n > b.len) { 0u64 } else { n }
-  this = BufReader(this.h, b, 0u64, got)
+  val h = this.h
+  val n = src.readSome(h, this.buf)
+  val got = if (n > this.buf.len) { 0u64 } else { n }
+  this = this.copy(start = 0u64, end = got)
   n
 }
 
@@ -154,7 +155,7 @@ fun <R: Read> BufReader.read(&mut this, src: &mut R, buf: &mut Bytes): U64 {
   }
   var k = this.end - this.start
   if (k > buf.len) { k = buf.len }
-  for (i in 0u64 until k) { buf[i] = this.buf[this.start + i] }
+  buf.sub(0u64, k).copyFrom(this.buf.sub(this.start, k))
   this = this.copy(start = this.start + k)
   k
 }
@@ -172,15 +173,13 @@ fun <R: Read> BufReader.readUntil(&mut this, src: &mut R, delim: U8, out: &mut B
       if (n == 0u64) { return total }
       if (n > this.buf.len) { return n }
     }
-    // take up to the delimiter, or the whole buffer
-    var i = this.start
-    var found = false
-    while (i < this.end && !found) decreases (this.end - i) {
-      if (this.buf[i] == delim) { found = true }
-      i = i + 1u64
-    }
-    for (j in this.start until i) { out.push(this.buf[j]) }
-    total = total + (i - this.start)
+    val start = this.start
+    val end = this.end
+    val hit = byteFindTo(this.buf, delim, start, end)
+    val found = hit < end
+    val i = if (found) { hit + 1u64 } else { end }
+    out.append(this.buf.sub(start, i - start))
+    total = total + (i - start)
     this = this.copy(start = i)
     if (found) { return total }
   }
@@ -204,7 +203,7 @@ fun <R: Read> BufReader.readExact(&mut this, src: &mut R, out: &mut Buf<U8>, n: 
     }
     var k = this.end - this.start
     if (k > n - total) { k = n - total }
-    for (j in 0u64 until k) { out.push(this.buf[this.start + j]) }
+    out.append(this.buf.sub(this.start, k))
     this = this.copy(start = this.start + k)
     total = total + k
   }
@@ -223,7 +222,7 @@ fun <R: Read> BufReader.readAll(&mut this, src: &mut R, out: &mut Buf<U8>): U64 
       if (r == 0u64) { return total }
       if (r > this.buf.len) { return r }
     }
-    for (j in this.start until this.end) { out.push(this.buf[j]) }
+    out.append(this.buf.sub(this.start, this.end - this.start))
     total = total + (this.end - this.start)
     this = this.copy(start = this.end)
   }
@@ -236,10 +235,13 @@ fun <R: Read> BufReader.readAll(&mut this, src: &mut R, out: &mut Buf<U8>): U64 
 data BufWriter(val h: U64, val buf: Bytes, val cap: U64)
 
 // a writer to stream `h` with an 8 KiB buffer
-fun bufWriter(h: U64): BufWriter = BufWriter(h, Bytes(), 8192u64)
+fun bufWriter(h: U64): BufWriter = bufWriterWith(h, 8192u64)
 // with a buffer of `cap` bytes (at least 1)
-fun bufWriterWith(h: U64, cap: U64): BufWriter =
-  BufWriter(h, Bytes(), if (cap == 0u64) { 1u64 } else { cap })
+fun bufWriterWith(h: U64, cap: U64): BufWriter {
+  val limit = if (cap == 0u64) { 1u64 } else { cap }
+  val reserve = if (limit > 65536u64) { 65536u64 } else { limit }
+  BufWriter(h, Bytes.withCapacity(reserve), limit)
+}
 
 fun BufWriter.buffered(&this): U64 = this.buf.len
 
@@ -247,11 +249,16 @@ fun BufWriter.buffered(&this): U64 = this.buf.len
 // the bytes that did not go stay buffered.
 fun <W: Write> BufWriter.flush(&mut this, dst: &mut W): U64 {
   val n = writeAll(dst, this.h, this.buf)
-  var rest = Bytes()
-  for (j in n until this.buf.len) { rest.push(this.buf[j]) }
-  val ok = rest.len == 0u64
-  this = BufWriter(this.h, rest, this.cap)
-  if (ok) { 0u64 } else { fsFail }
+  if (n == this.buf.len) {
+    this.buf.clear()
+    return 0u64
+  }
+  if (n > 0u64) {
+    var rest = Bytes()
+    rest.append(this.buf.sub(n, this.buf.len - n))
+    this = this.copy(buf = rest)
+  }
+  fsFail
 }
 
 // `src` for the stream: buffered, after a flush when it does not fit; written directly when
@@ -264,14 +271,10 @@ fun <W: Write> BufWriter.write(&mut this, dst: &mut W, src: &Bytes): U64 {
   if (src.len >= this.cap) {
     val n = writeAll(dst, this.h, src)
     if (n == src.len) { return n }
-    var rest = Bytes()
-    for (j in n until src.len) { rest.push(src[j]) }
-    this = BufWriter(this.h, rest, this.cap)
+    this.buf.append(src.sub(n, src.len - n))
     return fsFail
   }
-  var b = this.buf.share()
-  b.append(src)
-  this = BufWriter(this.h, b, this.cap)
+  this.buf.append(src)
   src.len
 }
 
@@ -305,6 +308,22 @@ law io_lines_seeded(seed: U64, chunk: U8, cap: U8): ioLinesConcat(
   (chunk % 5u8).toU64(),
   (cap % 7u8).toU64()
 )
+
+law io_mem_overwrite_ref(input: Bytes, src: Bytes, pos: U8, chunk: U8):
+  ioMemOverwriteAsRef(input, src, pos.toU64(), chunk.toU64())
+
+private fun ioMemOverwriteAsRef(input: &Bytes, src: &Bytes, pos: U64, chunk: U64): Bool {
+  val start = if (pos < input.len) { pos } else { input.len }
+  var expected = input.sub(0u64, input.len).toBuf()
+  val n = if (chunk > 0u64 && chunk < src.len) { chunk } else { src.len }
+  for (i in 0u64 until n) {
+    val off = start + i
+    if (off < expected.len) { expected[off] = src[i] } else { expected.push(src[i]) }
+  }
+  var stream = MemStream(input.sub(0u64, input.len).toBuf(), start, chunk)
+  val written = stream.writeSome(0u64, src)
+  written == n && stream.pos == start + n && stream.bytes == expected
+}
 
 // `seed % 23` bytes, each a line break or `x` by a bit of `seed / 23`
 fun ioBytesOfSeed(seed: U64): Bytes {

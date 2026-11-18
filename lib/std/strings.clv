@@ -804,6 +804,44 @@ private fun bytesAt(h: &Bytes, i: U64, n: &Bytes): Bool {
   true
 }
 
+// First matching byte in [from, end), or end. Readers can have stale bytes beyond end.
+internal fun byteFindTo(h: &Bytes, c: U8, from: U64, end: U64): U64 {
+  var i = from
+  if (i >= end) { return end }
+  val v = Vec<U8, 64>.splat(c)
+  while (end - i >= 64u64) decreases (end - i) {
+    val hits = maskBits(Vec<U8, 64>.loadLe(h, i).eq(v))
+    if (hits != 0u64) { return i + ctz(hits).toU64() }
+    i = i + 64u64
+  }
+  val repeated = c.toU64() * 0x0101010101010101u64
+  while (end - i >= 8u64) decreases (end - i) {
+    val hits = zeroBytes(h.loadLe64(i) ^ repeated)
+    if (hits != 0u64) { return i + (ctz(hits).toU64() >> 3) }
+    i = i + 8u64
+  }
+  while (i < end) decreases (end - i) {
+    if (h[i] == c) { return i }
+    i = i + 1u64
+  }
+  end
+}
+
+private fun byteFindRef(h: &Bytes, c: U8, from: U64, end: U64): U64 {
+  for (i in from until end) {
+    if (h[i] == c) { return i }
+  }
+  end
+}
+
+internal fun byteFindAsRef(h: &Bytes, c: U8, from: U64, limit: U64): Bool {
+  val end = if (limit < h.len) { limit } else { h.len }
+  byteFindTo(h, c, from, end) == byteFindRef(h, c, from, end)
+}
+
+law byte_find_ref(h: Bytes, c: U8, from: U8, limit: U8):
+  byteFindAsRef(h, c, from.toU64(), limit.toU64())
+
 // Approximate English letter frequency, indexed by the low five bits of an ASCII letter.
 // A lower rank is a better candidate for ruling out whole blocks of starting offsets.
 private const SEARCH_LETTER_RANK: Array<U8, 32> = [

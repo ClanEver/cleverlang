@@ -245,6 +245,8 @@ TEXTS = [b"", b"a", b"\n", b"a\nbb\n\nc", b"line one\nline two\n", b"abcdefghij"
 
 def register_io(m):
     rec_args = [[bs(t), d, ch, cap] for t in TEXTS for d in (10, 98) for (ch, cap) in ((0, 1), (1, 3), (2, 8), (3, 2))]
+    rec_args += [[bs(b"x" * i + b"\ny\n" + b"x" * 71), 10, chunk, cap]
+                 for i in (7, 8, 63, 64, 65, 127, 128) for chunk, cap in ((0, 256), (64, 256), (0, 64))]
     m.CASE["std_io_buf"] = [
         ("records", lambda b, d, ch, cap: StrV(b_records(eval_bytes(b), d)), rec_args),
         ("exact", lambda b, n, ch, cap: StrV(exact(eval_bytes(b), n)),
@@ -259,9 +261,35 @@ def register_io(m):
          [[bs(t), ch] for t in (b"abcde", b"", b"x") for ch in (0, 1, 2, 7)]),
         ("laws", lambda b, ch, cap, n: 15,
          [[bs(t), ch, cap, n] for t in TEXTS for (ch, cap, n) in ((0, 1, 0), (1, 2, 3), (3, 5, 2), (2, 1, 9))]),
+        ("readPrefix", lambda b, chunk, cap: StrV(read_prefix(eval_bytes(b), chunk, cap)),
+         [[bs(b), chunk, cap] for b in (b"", b"abc", b"abcd\nef")
+          for chunk, cap in ((0, 2), (1, 2), (2, 8), (0, 8))]),
+        ("failedFlush", lambda cap, budget: StrV(failed_flush(cap, budget)),
+         [[cap, budget] for cap in (2, 6, 8, 18446744073709551615) for budget in (0, 2, 6)]),
+        ("overwrite", lambda chunk: StrV(overwrite(chunk)), [[k] for k in (0, 1, 2, 3, 4)]),
+        ("seededLines", lambda seed, chunk, cap: True,
+         [[s, ch, cap] for s in (0, 22, 961, 123456) for ch, cap in ((0, 7), (1, 3), (17, 18))]),
         ("calendar", lambda ns: StrV(calendar(ns)),
          [[0], [1763018465123000000], [951825600000000001], [4102444800999999999]]),
     ]
+
+
+def read_prefix(b, chunk, cap):
+    size = min(len(b), 5, chunk or 5)
+    return f"{size} {shown(b[:size] + b'.' * (5 - size))}"
+
+
+def failed_flush(cap, budget):
+    pending = 6 - budget
+    write = cap > 6 or pending == 0
+    prefix = "abcdef"[:budget]
+    return f"{str(write).lower()} {str(pending == 0).lower()} {pending} [{prefix}] true [abcdef]"
+
+
+def overwrite(chunk):
+    k = min(chunk or 3, 3)
+    n = min(chunk or 4, 4)
+    return f"{k} {n} {'abcde'[:k] + 'WXYZ'[:n] + 'abcde'[k + n:]}"
 
 
 def eval_bytes(text):

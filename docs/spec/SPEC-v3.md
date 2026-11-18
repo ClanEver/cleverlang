@@ -8447,6 +8447,25 @@ memory.
   directory; `logOpen` keeps the whole valid records inside the committed length and
   truncates the file after them (a torn tail and uncommitted records go).
 
+**Buffered I/O (2026-11-18, branch `perf/io-text`).** `MemStream` overwrites in place
+and appends only the suffix that grows the stream. `BufReader` refills in place, searches
+only the valid bytes, and appends or copies contiguous ranges. A successful `BufWriter.flush`
+keeps the existing storage for reuse. On partial success it retains the unwritten suffix in
+order. Construction reserves up to 64 KiB while keeping the requested flush threshold.
+
+Seven alternating rounds on the Apple M5 Max host (`bench/io/run.py`, the same cached compiler
+for both libraries, base `43dc4840`). Each round writes one million 13-byte records or reads
+one million 60-byte lines. Ratios are median paired Clever time divided by Rust time.
+
+| Workload | Rust | Before | After |
+|---|---|---:|---:|
+| Memory writes | `BufWriter<Vec<u8>>` | 108.31× | 1.35× |
+| File writes | `BufWriter<File>` | 12.88× | 1.13× |
+| Memory reads | `BufReader<Cursor<_>>::read_until` | 9.41× | 0.63× |
+| File reads | `BufReader<File>::read_until` | 7.65× | 0.68× |
+| Memory reads | `BufReader<Cursor<_>>::lines` | 3.31× | 0.23× |
+| File reads | `BufReader<File>::lines` | 3.12× | 0.30× |
+
 **Proven, tested.** No law here is proven: the Clever kernel's fragment is scalar (§9.7:
 no strings, buffers or run-time loops), and loop invariants are another stream's (§9.7);
 until they land these are tested `law`s, `clever test` (tests/std/run.sh), plus the chosen
@@ -8464,6 +8483,7 @@ and exhaustive inputs of the cases below on every target.
 | `io_lines_concat`, `io_lines_seeded` | the lines read, concatenated, are the stream (any chunk, any buffer) | tested |
 | `io_exact_rest` | `readExact(n)` then `readAll` is the stream | tested |
 | `io_writer_concat`, `io_write_all` | buffered or `writeAll` writes leave exactly the bytes | tested |
+| `io_mem_overwrite_ref` | a memory write overwrites and extends like scalar byte writes | tested |
 | `log_crash_recovers` | after a crash after any number of units, recovery gives exactly the records committed before it, and the log takes a new commit | tested; every crash point of eight workloads in `std_log`; a mutant recovery that ignores the pointer is refuted |
 
 **Tests.** `tests/cases/std_path.clv`, `std_io_buf.clv`, `std_log.clv` on interp, C, wasm,
@@ -8475,6 +8495,9 @@ for the capabilities on the three hosts.
 
 **Change log.**
 - 2026-11-15: §17.12 added (stream `std-sys`).
+- 2026-11-18 (branch `perf/io-text`): in-place buffer updates, partial-flush retry coverage
+  and paired buffered I/O measurements.
+
 
 
 ### 17.13 Base64: `lib/std/base64.clv`
