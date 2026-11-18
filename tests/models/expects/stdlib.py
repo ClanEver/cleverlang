@@ -1907,6 +1907,18 @@ def _json_scan_errors():
     return ts
 
 
+def _json_scan_bytes():
+    """Byte strings for `parseBytes`: a byte that differs from the whitespace byte being
+    skipped in its top bit only (0xA0 after spaces, 0x89 after tabs, 0x8A after line
+    feeds), after runs of 2 to 19 of it."""
+    out = []
+    for k in (2, 3, 7, 8, 9, 10, 15, 16, 17, 18, 19):
+        out.append(b"[" + b" " * k + bytes([0xA0]) + b"1]")
+        out.append(b"[1," + b"\n" + b"\t" * k + bytes([0x89]) + b"]")
+        out.append(b"[" + b"\n" * k + bytes([0x8A]) + b" 2]")
+    return out
+
+
 def _num_layout_bits():
     """Doubles for every layout of the printer's in-place writer (2026-11-18): 1, 2, 8, 9,
     16 and 17 significant digits with the point at every place from 7 zeros after `0.` to
@@ -2048,7 +2060,7 @@ def register_json(m):
          [[10 ** k, 10 ** min(k, 18) + 7, js("x" * (3 * k))] for k in range(0, 20)] +
          [[M64, -(1 << 63), js("")], [0, (1 << 63) - 1, js("é\t" * 9)]]),
         ("parseBytes", lambda b: StrV(_jparse_model(bytes(b))),
-         [[list(t)] for t, _ in _parse_bytes_cases()] + [[list(t)] for t in _json_arena_bytes()]),
+         [[list(t)] for t, _ in _parse_bytes_cases()] + [[list(t)] for t in _json_arena_bytes() + _json_scan_bytes()]),
         ("numText", lambda b: StrV(fmt(64, b)), [[b] for b in _num_bits() + _num_layout_bits()]),
         ("numBits", lambda t: _num_parse_bits(t), [[js(t)] for t in _num_texts()]),
         ("numAgrees", lambda seed, n: True, [[1, 300], [2, 300], [3, 1500]]),

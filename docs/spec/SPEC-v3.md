@@ -7457,6 +7457,7 @@ b.len`; an `InvalidDigit` offset is an offset into `b`) and `StringBuilder.clear
 | Function | Fast path | Reference (law) |
 |---|---|---|
 | `toStr`, `addF64`, `json` numbers | F64 (2026-11-18, `perf/number-text`): the digits of a regular double from **one 192-bit product** (zmij's `to_decimal`; the scaling by 10^-(k+1) is Xiang JunBo's): x = v / 10^(k+1) in fixed point with 64 fraction bits, from `FT_G`'s power as 128 bits; `floor(x) + 1` or `floor(x)` when it lies in the rounding interval (frac(x) + hu >= 1, frac(x) <= hu, hu the half ulp), else `10 floor(x) + round(10 frac(x))`. A comparison within 16 units of 2^-64 of its threshold (256 for the rounding of the last digit), an exact tie included, is left to Schubfach, as are powers of two, subnormals and the largest exponent: the digits are Schubfach's for every input. The 16 digits by doubling multiply-high in vector lanes (`ftDigits16`: `Vec<U32, 4>`, `Vec<U16, 8>`; lane by lane on the JS target), the point inserted into the two digit words by masks and shifts, the text written in a local array and appended as one 32-byte copy, the length cut back. F32 and the fallback: Schubfach (Giulietti 2021, as the JDK's `DoubleToDecimal` / `FloatToDecimal`, except that one digit fewer is tried from `s >= 10`, not the JDK's two-digit minimum), 126-bit table `FT_G` (617 powers), digits 8 at a time (`ftDigits8`) into a local array, appended once. Both: the integer fast path; the least 2 (F64) / 7 (F32) subnormals and NaN / infinities / zeros keep the reference | `ftFormatRef` = Burger–Dybvig on big integers (`f64_shortest_ref`, `f32_shortest_ref`); Schubfach for the one-product digits (`f64_fast_schubfach`), `ftDigits8` for the vector digits (`digits16_ref`) |
+| `F64.toFixed(d)` | (2026-11-18, `perf/json-2`) `ftFixed64`, for a double below 2^64 with at most 22 digits (a double without a fraction bit prints as its integer by `ftPushDec` and d zeros, any d): with the value f / 2^sh, m = f 10^d is one U128 (a widening product by at most 10^19, then times 10, 100 or 1000 by halves; below 2^127), n = (m + 2^(sh-1)) >> sh for sh up to 127 and 0 beyond, split once by 10^19 (not at all below 2^64), written with zeros first to max(its digits, d + 1) places in a local array, the last d moved up one place for the point (whole words, loaded before any is stored), appended as one 48-byte copy and the length cut back: no allocation but the output's. F32, a magnitude of 2^64 or more and more than 22 digits keep the big integers | `ftFixedRef`, the big integers (`f64_fixed_ref`: both signs, 0 to 25 digits, exponents drawn from where the fast path branches (the shifts 120 to 135, the fields 1070 to 1089, subnormals), fractions within 64 of the least and the largest, and doubles of few binary places with the digit count that leaves exactly one half) |
 | `parseF64`, `parseF32`, `…In` | digit runs by words (2026-11-18, `perf/number-text`): the leading digits of 8 bytes (`digitRun`: the first byte that is not a digit, by a SWAR test whose lowest mark is exact), all 8 or the last ones; after a full word the next 16 bytes at once (a fraction of 15 or of 16 digits takes one path); one digit and a point without a word; an exponent of up to 6 digits from one word; within 8 bytes of the end of the buffer one digit at a time. Then F64 with a value v <= 2^53 and an exponent -22 .. 22: Clinger's fast path (one IEEE multiply or divide by an exact `FT_EXACT10[k]`); otherwise up to 19 significant digits: Eisel–Lemire as fast_float computes it (table `FT_P5`, 5^q for q = -342..308; no fallback, Mushtak and Lemire 2023), in unsigned arithmetic on q + 342; more digits keep the big integers. The core is inlined per format and returns one status word and the bits, so the `Result` is built once | `parseF64Ref` / `parseF32Ref` = `ftFromDecimal` (`f64_parse_ref`, `f64_parse_text_ref`, and on a range of a buffer with arbitrary bytes around it `f64_parse_in_ref`: same bits or the same error at the same offset) |
 | `parseU64`, `parseI64`, `…In` | base 10, 1 to 20 digits (2026-11-18, `perf/number-text`): three words of eight digits (the last 8 bytes, the 8 before them, the first ones; the bytes that are not their digits zeroed by shifts), one test that every byte is a digit, no branch on the length; `parseU64In` tries this before it looks for a `+`. Everything else (other bases, more digits, any error, fewer than 8 digits within 8 bytes of the buffer's end): the loop, overflow against one precomputed cutoff (base 10: the first 18 digits unchecked) | a division per digit (`int_parse_ref`; on a range of a buffer `int_parse_in_ref`) |
 | `addU64`, `addI64`, `toStringRadix(10)`, templates `"$x"` | std (2026-11-18, `perf/number-text`): 20 digits in a local array (`ftDigits16` for the low 16, two divisions for the 4 high ones), the last n appended as one 24-byte copy and the length cut back, no branch on the length. Templates (the prelude's `strFmtU64`): 8 digits per word by reciprocal multiplies, `pushLe64` | the digit loop `sbRadixGen` (`dec_ref`; the template's text in `tests/std/textcheck`) |
@@ -7666,6 +7667,32 @@ a scalar reference with the base library, which predates the public hex API.
 The combined 64 KiB ASCII case workload on Node ran 2.1× faster.
 The malformed UTF-8 row measures the fallback. The valid-input row measures the
 shortcut and gained 25.3×.
+**JSON numbers and `toFixed` (2026-11-18, `perf/json-2`).** `lib/std/json.clv` prints a
+regular double with `ftFormat64At`: `ftFormat64Fast`'s digits and layout, line for line,
+written in place into the printer's output view (it `requires` 32 bytes of room, which
+`jsonNumAt` checks once per number; its word stores then carry no bounds check).
+*Trusted* (extended): the text of a JSON number therefore rests on the argument named
+above, that the one-product digits equal Schubfach's, where it rested on Schubfach's own
+digits; `ftFormat64Fast` is unchanged (the generated C of its body is byte for byte what
+it was, so the F64 text rows above stand). Nothing else is trusted: no `unsafe`, no
+assumption, no check removed by hand. Laws, all tested, none proven:
+`f64_format_at_ref` (the in-place writer gives the appending one's text and gives up on
+the same doubles; `textcheck`: 4·10^6 doubles, both signs), `json_num_text_ref` (§17.5),
+`f64_fixed_ref` (the table's row; `textcheck`: 10^6 draws; `tests/cases/std_fixed`: 533
+calls against the model's exact rationals on every target, with the fast path's limits
+from both sides, ties, negative values that round to zero and the result at 10^19 and
+2^64). Mutants: 4 of the in-place writer (an exponent's length, a zero count, the point's
+shift, a give-up not taken) and 10 of `ftFixed64` (no rounding, the shift's and the
+digits' limit off by one, 2^64 let in, no carry into the high half, the point moved by
+too few words, the sign of a zero result, the place count, the zeros of an integer) each
+fail the sweeps or trap. Measured in one process with the cycle counters of
+`proc_pid_rusage` (the host busy, no lock; values appended to one buffer): `toFixed(2)`
+of prices, of uniform values below 10^6 and of doubles between 2^-20 and 2^40 takes
+55-70 cycles a value where the big integers took 260-290 (4 to 5 times), `toFixed(6)`
+71-91 against 295-316, `toFixed(22)` 171-201 against 534-557 (its split by 10^19 is a
+128-bit division). Not measured against Rust's `{:.2}`: the `StringBuilder` method and the
+`bench/text` row are stream 5's, whose entry point is `ftFixed(out, bits, 64, 53, -1074,
+digits)` (internal to `std`; it appends to a `Buf<U8>`).
 
 **Change log.**
 - 2026-11-17 (night, stream `utf8-native`): `@native(g)` (SPEC-v1 §8.5); the vector UTF-8
@@ -7673,6 +7700,10 @@ shortcut and gained 25.3×.
   `err_native_user`, `Clever/Tests/Native.lean`; the numbers above.
 - 2026-11-18 (branch `perf/io-text`): reverse search, byte search, fixed-point appending,
   text conversion fast paths and paired Rust measurements.
+- 2026-11-18 (`perf/json-2`): `ftFormat64At` (the one-product digits written in place, for
+  JSON numbers) and `ftFixed64` (`F64.toFixed` in one U128; the big integers are
+  `ftFixedRef`); laws `f64_format_at_ref`, `f64_fixed_ref`; `tests/cases/std_fixed`;
+  `textcheck` sweeps `fmt64At`, `jsonNumText`, `fixedRef`.
 
 ### 17.3 Math: `lib/std/math.clv`
 
@@ -8027,11 +8058,16 @@ text.
 - **How it is fast.** Parsing is one loop with a stack of the open arrays and objects in a
   local array (two words a level), so it never recurses; it writes nodes into the node
   buffer as a fixed view whose length grows 8,192 words at a time ahead of it (no capacity
-  test per node). Whitespace: the next byte is tested first, then 16 bytes at a time
-  (`Vec<U8, 16>`, four comparisons, `maskBits`, `ctz`). Strings: 16 bytes, then 64 at a
-  time (`Vec<U8, 64>`): `"`, `\` and, with one signed comparison, control characters and bytes
-  that are not ASCII together, so a plain ASCII string (the usual key) costs three
-  comparisons a block, is not copied and needs no UTF-8 check; a string with other bytes is
+  test per node). Whitespace (2026-11-18, `perf/json-2`; before it 16 bytes at a time in a
+  vector): the next byte is tested first and the one after it second (the one space after
+  a colon or a comma), then the spaces of a longer run are skipped 8 at a time: a word XOR
+  eight spaces is 0 when all are, and else its lowest set bit is in the first byte that is
+  not a space, which ends the run unless it is other whitespace, which is stepped over.
+  Strings (the same date): the first 8 bytes as one word (`jsonStrStops8`, a borrow test
+  for `"`, `\`, control characters and bytes that are not ASCII, whose lowest flag is
+  exact), three more words, then 64 bytes at a time (`Vec<U8, 64>`: `"`, `\` and, with one
+  signed comparison, control characters and bytes that are not ASCII together), so a plain
+  ASCII string (the usual key) is not copied and needs no UTF-8 check; a string with other bytes is
   checked as UTF-8 once it is known to end (the validator of `String`), one with escapes is
   unescaped in place, its plain runs found 32 bytes at a time and moved down by whole words.
   The padding ends every scan: a zero byte is no whitespace, digit, quote or letter.
@@ -8044,7 +8080,10 @@ text.
   fixed view: one test of the room per node, the buffer's length kept 64 KiB ahead of the
   text and cut back at the end, its capacity taken at once from the document's size. A
   string marked plain is copied between quotes (one 32-byte load and store when it is that
-  short), any other goes through the escaping scan. Numbers out: Schubfach (Giulietti 2020)
+  short), any other goes through the escaping scan. Numbers out (2026-11-18,
+  `perf/json-2`): a regular double by `ftFormat64At` (§17.2.1: the one-product digits of
+  `F64.toStr`, laid out in the output buffer by three word stores); when that gives up (a
+  decision too close to call), and for powers of two and subnormals: Schubfach (Giulietti 2020)
   without Java's two-digit minimum, its four candidates all computed and chosen by `select`
   (which one is right depends on the float's low bits, and a branch on that mispredicts),
   a shorter candidate returned without its zero; the digit count from the bit length
@@ -8067,6 +8106,9 @@ text.
   | Fact | Status |
   |---|---|
   | `json_not_digits_exact`: the digit scan's flags (`jsonNotDigits`, a borrow and a carry test on 8 bytes at once) are exact up to and including the first byte that is not a digit, so the lowest flag is that byte | proven (kernel, `bv`; 2026-11-18) |
+  | `json_str_stops_exact`: the flags of the string scan's word (`jsonStrStops8`: `"`, `\`, a control character or a byte that is not ASCII, by three borrow tests and the top bits) are exact up to and including the first byte that ends a plain ASCII run, so the lowest flag is that byte | proven (kernel, `bv`; 2026-11-18) |
+  | `json_scans_ref`, `json_scans_seeded`: the parser's two scans (`jsonWs`: two bytes, then spaces by words with other whitespace stepped over; `jsonAsciiEnd`: four words, then 64-byte vectors) find, from every offset of a padded text of runs, what a scan byte by byte finds (`jsonWsRef`, `jsonAsciiEndRef`); the texts are runs of spaces, letters, every kind of whitespace and every kind of byte that ends a string's plain run, 1 to 8 bytes each from generated bytes and up to hundreds from a seed | tested (`clever test`, tests/std; 2026-11-18: four mutants, a tab that ends a run, no top-bit test, a word's last byte unflagged, no backslash in the vector step, each fail both) |
+  | `json_num_text_ref`: a number's text is `F64.toStr`'s (`null` for NaN and the infinities), whichever of `ftFormat64At` and `jsonToDecimal` makes its digits | tested (`clever test`; `tests/std/textcheck`: 10^6 doubles of the one-product sweep's kinds, both signs; `numAgrees` of `tests/cases/std_json` on every target) |
   | `json_leading_digits_spec`: the number of digits before the first byte that is not one (`ctz` of the flags, 8 when there is none) equals its bytewise statement | tested (`clever test`, tests/std); `bv` refuses the claim (it is no claim over words: `ctz`), which is why the flags have their own law above |
   | `jsonDigits8(x)` is the 8 ASCII digits of x, and `jsonEightValue` reads them back, for every x < 10^8 | tested exhaustively on a C transcription (`bench/jsonstd/digits8_check.c`); `bv` timed out at 60 s, so not proven |
   | `json_digits16_spec`: `jsonDigits16(x)` (vector lanes) equals `jsonDigits8` on the two halves of x, for x < 10^16 | tested (`clever test`, tests/std; 3,216 inputs in one run here) and by every printed number of the suite; its quotients by 100 and by 10 are exact for the lanes' ranges (below 10^4 and below 100) by the bounds in the code's comment, not proven |
@@ -8102,6 +8144,16 @@ text.
   `probe` (`getOf`, `atOf`, `valueOf`, `keyOf` against the handle's readers) and `grow`
   (`plus` and `with` on parsed values and sub-values, whose strings move to a new
   document).
+  Added with the word scans and the in-place numbers (2026-11-18, `perf/json-2`; 911 calls,
+  2,782 in all): whitespace runs of a line feed, CR LF or nothing and 0 to 34 spaces at
+  every place whitespace may stand, runs with one tab, line feed or carriage return at
+  every offset of 18 bytes, runs of pairs; strings and keys whose plain run is 0 to 41 and
+  94 to 98 bytes before each kind of byte that ends it; texts the scans must stop in (a
+  control character, a byte that is not ASCII or a letter after 0 to 17 spaces; a control
+  character or the end of the text after a plain run of every such length), each with the
+  reference parser's error; 360 doubles of 1, 2, 8, 9, 16 and 17 digits with the point at
+  every place from `0.0000001` to 22 digits before it, both signs (every layout of the
+  number writer); `numAgrees` on 1,500 more doubles.
 - **Benchmark** (`bench/jsonstd/run.py --rounds 7`, 2026-11-18, Apple M5 Max, the host
   lock of `tools/heavy.sh` held (no other build, test run or benchmark on the host; other
   sessions were editing), load 9.8-11.6; one thread everywhere). Clever: `clever c` + clang
@@ -8174,15 +8226,108 @@ text.
   contract, not a win on equal work. (2026-11-17, the linked list after the review fixes,
   at load 9.7-19.5: parse 1.14, 1.80, 1.31 of serde_json and 3.4-4.2 of sonic-rs, stringify
   1.51, 2.26, 2.72 of serde_json.)
+- **Word scans and in-place numbers** (2026-11-18, branch `perf/json-2`; same host and
+  competitors). *Why.* Without their whitespace (`twitter.min`, `citm_catalog.min`, made by
+  `bench/jsonstd/wsruns.py`; `run.py` has the rows) the parser already took 0.86 and 0.90
+  of sonic-rs's cycles; with it, 1.53 and 1.27. So the gap was the whitespace: twitter has
+  28,826 runs (13,346 of one byte, 15,088 of 5 to 16, 388 longer), citm_catalog 76,337
+  (25,870 of one byte, 44,957 of 17 to 29), and the copy of the larger text is 2% of it.
+  What a run cost was the *latency* of the vector scan: the offset of the next token
+  waits for a load, four comparisons, `maskBits` and `ctz`, however short the run, and
+  the same for every string (a wider vector step changed nothing, below). *What was built.* One or two whitespace bytes
+  are tested as bytes; a longer run is skipped by words (a word XOR the run's byte eight
+  times; a tab, a line feed or a carriage return inside it becomes the byte to skip
+  next); a string's plain run ends at the lowest flag of a borrow test on its first 8
+  bytes. A number prints through `ftFormat64At` (§17.2.1). *Measured.* Before is this
+  compiler with the standard library of the branch's base (43dc4840); `run.py --rounds 7
+  --base-std`, the host lock held, load 38.6 to 47.8 (other sessions' builds and proofs
+  were queued behind the lock, and something on the host was not behind it: the rows
+  that did not change moved by up to 15%, so a difference below that says nothing):
+
+  | row | before | Clever | serde_json | sonic-rs | before / sonic | Clever / sonic | Clever / serde |
+  |---|---|---|---|---|---|---|---|
+  | parse twitter | 0.528 ms | 0.316 ms | 1.546 ms | 0.425 ms | 1.24 | **0.74** | **0.20** |
+  | parse citm_catalog | 1.235 ms | 0.803 ms | 3.050 ms | 0.916 ms | 1.35 | **0.88** | **0.26** |
+  | parse canada | 2.718 ms | 2.831 ms | 5.826 ms | 2.546 ms | 1.07 | 1.11 | **0.49** |
+  | parse twitter.min | 0.279 ms | 0.260 ms | 1.370 ms | 0.322 ms | 0.87 | **0.81** | **0.19** |
+  | parse citm_catalog.min | 0.651 ms | 0.609 ms | 2.411 ms | 0.648 ms | 1.00 | 0.94 | **0.25** |
+  | stringify twitter | 0.121 ms | 0.119 ms | 0.321 ms | 0.198 ms | 0.61 | **0.60** | **0.37** |
+  | stringify canada | 2.188 ms | 1.928 ms | 1.957 ms | 1.743 ms | 1.26 | 1.11 | 0.99 (tie) |
+  | stringify citm_catalog | 0.205 ms | 0.220 ms | 0.329 ms | 0.301 ms | 0.68 | **0.73** | **0.67** |
+  The same rows in **cycles per call** (`proc_pid_rusage`; Clever in one process as
+  (T(11 calls) - T(1)) / 10, the Rust programs as the difference of two whole processes of
+  100 and 300 calls; best of 3; no lock, the host busy, which the counters show far less
+  than the clock does), in millions:
+
+  | row | before | Clever | serde_json | sonic-rs | before / sonic | Clever / sonic |
+  |---|---|---|---|---|---|---|
+  | parse twitter | 1.755 | 0.878 | 4.396 | 1.151 | 1.53 | **0.76** |
+  | parse citm_catalog | 4.041 | 2.114 | 9.690 | 3.183 | 1.27 | **0.66** |
+  | parse canada | 7.023 | 7.200 | 18.623 | 8.418 | 0.83 | 0.86 |
+  | parse twitter.min | 0.917 | 0.726 | 4.549 | 1.068 | 0.86 | **0.68** |
+  | parse citm_catalog.min | 1.742 | 1.586 | 8.294 | 1.935 | 0.90 | **0.82** |
+  | stringify twitter | 0.338 | 0.326 | 1.093 | 0.556 | 0.61 | 0.59 |
+  | stringify citm_catalog | 0.774 | 0.800 | 1.381 | 1.349 | 0.57 | 0.59 |
+  | stringify canada | 6.197 | 4.932 | 6.734 | 6.174 | 1.00 | **0.80** |
+
+  So parsing twitter and citm_catalog went from 1.5 and 1.3 times sonic-rs to about three
+  quarters of it (0.74 and 0.88 by the clock in that run, 0.76 and 0.66 by cycles; a run
+  of 7 rounds at load 214 with the parser before its last two changes gave 0.75 and 0.77),
+  and printing canada takes 20% fewer cycles (43.8 M instructions a call to 34.9 M), which
+  by cycles is 0.80 of sonic-rs and 0.73 of serde_json; by the clock that row's ratios to
+  the Rust libraries did not settle at this load (the same run has the unchanged printer
+  at 1.26 of sonic-rs where the quiet run above had 1.03), so the table above this one
+  still stands as the quiet measurement of the other rows. The printed text is the same:
+  the three files print byte for byte what the base printed, and canada's 111,126
+  numbers are Python's `repr` digit for digit. Tab-indented and CR LF copies of the two
+  files parse as fast (cycles: twitter 0.871 M with tabs and 0.902 M with CR LF,
+  citm_catalog 1.988 M and 2.161 M; the base took 1.75 M and 3.95-4.05 M on them).
+  **The other targets** (Node 24, fresh processes, best of 150 calls after 30, best of 3
+  processes; before -> after): JS parse twitter 3.88 -> 2.37 ms, citm_catalog 7.96 -> 5.09,
+  canada 20.0 -> 19.8, twitter.min 2.71 -> 2.08; wasm 1.92 -> 0.80, 3.83 -> 1.57, 4.78 -> 4.65,
+  1.23 -> 0.72. JS stringify canada 160 -> 55.7 ms, wasm 11.5 -> 5.9.
+  **Tried and taken back** (cycles per parse call in one process, twitter / citm_catalog,
+  from 1.76 M / 4.06 M): the byte test of the second byte alone, 1.38-1.45 / 3.36 (-18%:
+  kept as the first step); a 32-byte vector step after it, 1.42 / 3.48, and instead of it,
+  1.82 / 4.24 (nothing: the latency is the vector's); **block masks**, the masks of two
+  aligned 64-byte blocks (bytes that are not whitespace, bytes that end a string's plain
+  run) kept by the parser and asked with a shift and a `ctz`, the second block's computed
+  a block ahead: 0.80 / 2.07, the best native numbers (-55%, -49%), but on the JS target,
+  where a vector runs lane by lane and the masks classify every byte, parse went from 4.27
+  to 7.89 ms on twitter, 9.80 to 13.79 on citm_catalog and 3.19 to 5.57 on twitter.min,
+  and wasm lost 33% on citm_catalog: taken back for that (commit 79b101a5 of the branch
+  has it; it needs a choice per target, `@native`, to come back). As locals of the
+  parser's loop the masks also cost canada 5 M instructions a call (the optimizer's field
+  shadows of a local array are carried through every step; an array of the caller's is
+  not). An exact word test for all four whitespace bytes (16 operations a word) gave 1.00
+  / 2.68, and two or four of those words joined by `select` without a branch 1.04 / 2.72
+  and 1.23 / 3.10 (the loop's predicted branch is cheaper than the wider dependency).
+  Skipping spaces only (the first form of the XOR) was 0.874 / 2.10 but made tab-indented
+  text slower than the base (citm_catalog with tabs 4.32 M against 3.89 M), so the byte to
+  skip follows the run.
+  **Left.** Parse canada is where it was (1.11 of sonic-rs by the clock): a number of
+  its kind (17 digits) takes about 300 instructions of the parser's loop (traced: three
+  digit words, Eisel-Lemire, the dispatch and the node), with no step that stands out.
+  The typed rows were not touched.
 - **Trusted.** Nothing new: no `unsafe` block, no assumption, no check removed by hand.
   Every index into `nodes`, `text` and the output is checked where it is used, the
   arithmetic on offsets and counts is the checked kind, and bytes are only read after they
   were written (the text's padding and the buffers' growth are zero-filled; `difftest
   --poison` on `std_json` passes on C, wasm and JS).
+  Since 2026-11-18 (`perf/json-2`) a number's digits come from `ftFormat64At`, so their
+  equality with Schubfach's rests on the hand argument of §17.2.1 (listed there as
+  trusted, as for `F64.toStr`); the room it `requires` is one executed check per number.
+  The word scans removed no check and added none to the parser's loop (66 check sites in
+  `jsonParse` before and after).
 - **Change log.** 2026-11-18, branch `perf/json-arena`: `JsonValue` is a node buffer over a
   copy of the text (was an enum with linked lists); `jsonNull/jsonBool/jsonNum/jsonStr`
   and `kind()` replace the variants, node ids (`firstOf`, `nextOf`, `sizeOf`, ...) walk a
   document; parse 2.4-3.5x and stringify 2.1-4.1x faster, every refusal unchanged.
+  2026-11-18, branch `perf/json-2`: whitespace and string ends scanned by words (parse
+  twitter and citm_catalog 1.5-1.7x faster, 0.74 and 0.88 of sonic-rs), numbers printed by
+  `ftFormat64At` (stringify canada 20% fewer cycles); laws `json_str_stops_exact` (proven),
+  `json_scans_ref`, `json_scans_seeded`, `json_num_text_ref`; `bench/jsonstd`: `.min` rows,
+  `wsruns.py`, `--rows`, `--std`.
 - Found: a 256-deep recursion of the parser overflowed the real stack on wasm-c
   (`memory access out of bounds`) where interp, C and JS were fine, although §2.5 says the
   real stack is at least as deep as the abstract one; the parser stops at 128 levels.

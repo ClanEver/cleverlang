@@ -3116,6 +3116,72 @@
 "JsonError(1, JsonErrorKind.BadString)"
 >>> parseBytes [123,34,195,169,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,107,34,58,34,240,159,152,128,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,118,92,116,34,125]
 "{\"ékkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\":\"😀vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\\t\"}"
+>>> parseBytes [91,32,32,160,49,93]
+"JsonError(3, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,49,44,10,9,9,137,93]
+"JsonError(6, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,10,10,138,32,50,93]
+"JsonError(3, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,32,32,32,160,49,93]
+"JsonError(4, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,49,44,10,9,9,9,137,93]
+"JsonError(7, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,10,10,10,138,32,50,93]
+"JsonError(4, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,32,32,32,32,32,32,32,160,49,93]
+"JsonError(8, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,49,44,10,9,9,9,9,9,9,9,137,93]
+"JsonError(11, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,10,10,10,10,10,10,10,138,32,50,93]
+"JsonError(8, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,32,32,32,32,32,32,32,32,160,49,93]
+"JsonError(9, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,49,44,10,9,9,9,9,9,9,9,9,137,93]
+"JsonError(12, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,10,10,10,10,10,10,10,10,138,32,50,93]
+"JsonError(9, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,32,32,32,32,32,32,32,32,32,160,49,93]
+"JsonError(10, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,49,44,10,9,9,9,9,9,9,9,9,9,137,93]
+"JsonError(13, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,10,10,10,10,10,10,10,10,10,138,32,50,93]
+"JsonError(10, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,32,32,32,32,32,32,32,32,32,32,160,49,93]
+"JsonError(11, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,49,44,10,9,9,9,9,9,9,9,9,9,9,137,93]
+"JsonError(14, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,10,10,10,10,10,10,10,10,10,10,138,32,50,93]
+"JsonError(11, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,160,49,93]
+"JsonError(16, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,49,44,10,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,137,93]
+"JsonError(19, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,138,32,50,93]
+"JsonError(16, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,160,49,93]
+"JsonError(17, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,49,44,10,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,137,93]
+"JsonError(20, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,138,32,50,93]
+"JsonError(17, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,160,49,93]
+"JsonError(18, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,49,44,10,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,137,93]
+"JsonError(21, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,138,32,50,93]
+"JsonError(18, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,160,49,93]
+"JsonError(19, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,49,44,10,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,137,93]
+"JsonError(22, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,138,32,50,93]
+"JsonError(19, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,160,49,93]
+"JsonError(20, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,49,44,10,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,137,93]
+"JsonError(23, JsonErrorKind.Unexpected)"
+>>> parseBytes [91,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,138,32,50,93]
+"JsonError(20, JsonErrorKind.Unexpected)"
 >>> numText 4607182418800017408
 "1"
 >>> numText 13830554455654793216

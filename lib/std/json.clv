@@ -78,26 +78,30 @@ private inline fun jsonIsWs(c: U8): Bool = c == 32u8 || c == 10u8 || c == 13u8 |
 //
 // Where a whitespace run or a string ends is a scan whose result the parser needs before it
 // can read the next token, so the scan's latency is paid once per run and per string however
-// short they are. A 16-byte vector scan (a load, the comparisons, `maskBits`, `ctz`) costs
-// about 28 cycles of latency on an Apple M5; the same question about the 8 bytes of one word,
-// asked with word arithmetic, about 13, and it costs the JS target (where a vector runs lane
-// by lane) a third as many operations. So both scans start with words.
+// short they are. A vector scan (a load, the comparisons, `maskBits`, `ctz`) has a long
+// one, and on the JS target a vector runs lane by lane; the same question about the 8 bytes
+// of one word, asked with word arithmetic, is answered sooner on both. So both scans start
+// with words (SPEC-v3 §17.5 has the measurements).
 
 // The offset of the first byte from `i` on that is not whitespace (`i` at most the text's
-// length: the padding's zero byte ends the scan). A run is mostly spaces (indentation), so
-// the spaces are skipped 8 at a time: a word XOR eight spaces is 0 when all are, and else
-// its lowest set bit is in the first byte that is not a space. That byte ends the run
-// unless it is other whitespace, which is stepped over.
-private fun jsonWsRun(t: &Bytes, i: U64): U64 {
+// length: the padding's zero byte ends the scan). A run is mostly one byte repeated
+// (indentation), so it is skipped 8 bytes at a time: a word XOR that byte eight times is 0
+// when all eight are it, and else its lowest set bit is in the first byte that is not. That
+// byte ends the run unless it is whitespace too, and then it is the byte to skip next. The
+// first one to skip is a tab when `before`, the byte before `i`, is one (the caller has
+// read it), else a space. A step that does not move changes the byte, and the next one moves.
+private fun jsonWsRun(t: &Bytes, i: U64, before: U8): U64 {
   var j = i
-  for (k in 0u64 until t.len) {
-    val y = t.loadLe64(j) ^ 0x2020_2020_2020_2020u64
+  var same = if (before == 9u8) { 0x0909_0909_0909_0909u64 } else { 0x2020_2020_2020_2020u64 }
+  for (k in 0u64 until t.len * 2u64) {
+    val y = t.loadLe64(j) ^ same
     if (y == 0u64) {
       j = j + 8u64
     } else {
       j = j + (ctz(y).toU64() >> 3)
-      if (!jsonIsWs(t[j])) { break }
-      j = j + 1u64
+      val c = t[j]
+      if (!jsonIsWs(c)) { break }
+      same = c.toU64() * 0x0101_0101_0101_0101u64
     }
   }
   j
@@ -107,11 +111,12 @@ private fun jsonWsRun(t: &Bytes, i: U64): U64 {
 // one after it second (one space after a colon or a comma), so only a longer run is scanned.
 private inline fun jsonWs(t: &Bytes, i: U64): U64 {
   if (!jsonIsWs(t[i])) { return i }
-  if (!jsonIsWs(t[i + 1u64])) { return i + 1u64 }
-  jsonWsRun(t, i + 2u64)
+  val c = t[i + 1u64]
+  if (!jsonIsWs(c)) { return i + 1u64 }
+  jsonWsRun(t, i + 2u64, c)
 }
 
-// `jsonWs` a byte at a time: its reference (`json_ws_ref`)
+// `jsonWs` a byte at a time: its reference (`json_scans_ref`)
 private fun jsonWsRef(t: &Bytes, i: U64): U64 {
   var j = i
   for (k in 0u64 until t.len - i) {
@@ -930,7 +935,7 @@ private fun jsonAsciiRun(t: &Bytes, j0: U64): U64 {
   j
 }
 
-// `jsonAsciiEnd` a byte at a time: its reference (`json_ascii_end_ref`)
+// `jsonAsciiEnd` a byte at a time: its reference (`json_scans_ref`)
 private fun jsonAsciiEndRef(t: &Bytes, j0: U64): U64 {
   var j = j0
   for (k in 0u64 until t.len - j0) {
@@ -2291,10 +2296,10 @@ fun jsonNumTextAsRef(bits: U64): Bool {
   t == x.toStr()
 }
 
-// whitespace of every kind, and the bytes that end a string's plain run (with two that do
-// not: 0x7F and a letter)
-private const JSON_SCAN_WS: Array<U8, 8> = [32u8, 10u8, 13u8, 9u8, 32u8, 32u8, 10u8, 32u8]
-private const JSON_SCAN_STOPS: Array<U8, 8> = [34u8, 92u8, 1u8, 31u8, 128u8, 195u8, 255u8, 127u8]
+// whitespace of every kind, and the bytes that end a string's plain run (with one that does
+// not, 0x7F): 0xA0 and 0x89 differ from a space and from a tab in the top bit only
+private const JSON_SCAN_WS: Array<U8, 8> = [32u8, 10u8, 13u8, 9u8, 32u8, 9u8, 10u8, 32u8]
+private const JSON_SCAN_STOPS: Array<U8, 8> = [34u8, 92u8, 1u8, 31u8, 128u8, 160u8, 137u8, 127u8]
 
 // A padded text for the scans' laws: each byte of `b` is a run. Its low two bits say of what
 // (spaces, a letter, whitespace of any kind, a byte that ends a string's plain run), the next
