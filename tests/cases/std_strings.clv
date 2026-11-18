@@ -227,7 +227,7 @@ export fun fixedBuilder(x: F64, digits: U32): String {
   sb.build()
 }
 
-export fun vectorPieces(seed: U64): Bool = singleBytePiecesSeeded(seed)
+export fun seededPieces(seed: U64): Bool = singleBytePiecesSeeded(seed)
 
 export fun findByte(b: Bytes, delimiter: U8, from: U64): U64 = b.findByte(delimiter, from)
 

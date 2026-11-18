@@ -1135,10 +1135,6 @@ fun String.replace(&this, from: &String, to: &String): String {
   val h = this.utf8
   val f = from.utf8
   if (f.len == 0u64) { return String(h.share()) }
-  if (f.len == 1u64) {
-    val (bytes, ends) = singleBytePieces(h, f[0u64], to.utf8, false, true)
-    return String(bytes)
-  }
   var out = Bytes.withCapacity(h.len)
   var i = 0u64
   var go = true
@@ -1370,44 +1366,6 @@ fun StringList.join(&this, sep: &String): String {
   String(out)
 }
 
-// Find the hits once per vector block. start carries the unsent piece across blocks.
-private fun singleBytePieces(h: &Bytes, delim: U8, replacement: &Bytes, lines: Bool, replace: Bool): StringList {
-  var bytes = Bytes.withCapacity(h.len)
-  var ends = Buf<U64>()
-  var start = 0u64
-  var block = 0u64
-  val byte = Vec<U8, 64>.splat(delim)
-  while (block < h.len) decreases (h.len - block) {
-    val left = h.len - block
-    val width = if (left >= 64u64) { 64u64 } else { left }
-    var hits = 0u64
-    if (width == 64u64) {
-      hits = maskBits(Vec<U8, 64>.loadLe(h, block).eq(byte))
-    } else {
-      for (j in 0u64 until width) {
-        if (h[block + j] == delim) { hits = hits | (1u64 << (j & 63u64)) }
-      }
-    }
-    while (hits != 0u64) decreases (hits) {
-      val i = block + ctz(hits).toU64()
-      var stop = i
-      if (lines && stop > start && h[stop - 1u64] == 13u8) { stop = stop - 1u64 }
-      bytes.append(h.sub(start, stop - start))
-      if (replace) { bytes.append(replacement) } else { ends.push(bytes.len) }
-      start = i + 1u64
-      hits = hits & (hits - 1u64)
-    }
-    block = block + width
-  }
-  if (!lines || start < h.len) {
-    var stop = h.len
-    if (lines && stop > start && h[stop - 1u64] == 13u8) { stop = stop - 1u64 }
-    bytes.append(h.sub(start, stop - start))
-    if (!replace) { ends.push(bytes.len) }
-  }
-  StringList(bytes, ends)
-}
-
 // The pieces between the occurrences of `sep` (left to right, not overlapping): n
 // occurrences give n + 1 pieces, empty ones included; an empty `sep` gives the characters.
 fun String.split(&this, sep: &String): StringList {
@@ -1425,7 +1383,6 @@ fun String.split(&this, sep: &String): StringList {
     }
     return l
   }
-  if (sb.len == 1u64) { return singleBytePieces(h, sb[0u64], b"", false, false) }
   // the separators dropped: the text without them, an end after each piece
   var out = Bytes.withCapacity(h.len)
   var ends = Buf<U64>()
@@ -1446,7 +1403,24 @@ fun String.split(&this, sep: &String): StringList {
 
 // The lines: pieces between `\n`, each without a final `\r`; a final `\n` ends the last line
 // instead of starting an empty one.
-fun String.lines(&this): StringList = singleBytePieces(this.utf8, 10u8, b"", true, false)
+fun String.lines(&this): StringList {
+  val h = this.utf8
+  var out = Bytes.withCapacity(h.len)
+  var ends = Buf<U64>()
+  var start = 0u64
+  var go = start < h.len
+  while (go) decreases (h.len + 1u64 - start) {
+    val nl = bytesFind(h, b"\n", start)
+    val end = if (nl == null) { h.len } else { nl }
+    var stop = end
+    if (stop > start && h[stop - 1u64] == 13u8) { stop = stop - 1u64 }
+    out.append(h.sub(start, stop - start))
+    ends.push(out.len)
+    start = end + 1u64
+    go = nl != null && start < h.len
+  }
+  StringList(out, ends)
+}
 
 // ---- references: the byte-at-a-time forms the laws compare the fast ones with --------------
 

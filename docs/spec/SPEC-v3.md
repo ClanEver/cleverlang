@@ -7456,6 +7456,59 @@ F64 shortest output uses each formatter's own display conventions.
 | U128 decimal, uniform | `itoa` | 45.707× | 46.334× |
 | U128 decimal, mixed lengths | `std` | 11.421× | 11.562× |
 | U128 decimal, mixed lengths | `itoa` | 11.756× | 11.790× |
+| F64 fixed, cents to two places | `std` | 1.013× | 1.013× |
+
+The short ASCII rows time Clever's owned `String.fromUtf8` beside Rust's borrowed
+`str::from_utf8` and allocating `String::from_utf8`. The latter also copies its input.
+The times per call are medians and the ratios are paired medians.
+
+| Bytes | Clever after | Before / Rust borrowed | After / Rust borrowed | Before / Rust owned | After / Rust owned |
+|---|---:|---:|---:|---:|---:|
+| 8 | 14.2 ns | 3.288× | 3.287× | 0.505× | 0.509× |
+| 16 | 17.4 ns | 5.680× | 5.668× | 0.658× | 0.667× |
+| 24 | 21.5 ns | 4.324× | 4.361× | 0.701× | 0.748× |
+| 48 | 17.6 ns | 4.754× | 4.733× | 0.616× | 0.616× |
+
+Reverse search on a 1 MiB corpus with a single six-byte needle at the front took
+60.0 µs, a 9.82× speedup. It went from 4.354× to 0.439× `memrmem` and from 5.007×
+to 0.498× Rust `str::rfind`. On Node, the 64 KiB reverse-search workload was 6.3×
+faster (`bench/text/js/run.py --scans`, five alternating rounds).
+
+An experimental delimiter mask for one-byte `lines`, `split` and `replace` gained
+1.06×, 1.13× and 1.23×, respectively, on short pieces on the C target. The paths
+were dropped at the 30% native cutoff. Their 64 KiB Node workloads ran 6.8×, 7.6×
+and 5.3× faster, respectively. `Bytes.findByte` uses the same bounded byte search as
+the buffered reader.
+
+ASCII case conversion copies the bytes once, then changes ASCII letters in place.
+Power-of-two radix formatting derives the digit count from the leading zeros, then
+extracts digits with shifts and masks. Valid input to `fromUtf8Lossy` uses
+`String.fromUtf8`; malformed input uses the scalar repair path. Hex conversion
+uses 16-lane blocks and word tails, and decode reruns the scalar reference to
+localize a bad digit. The conversion reference laws are tested.
+
+The conversion rows use the same paired host protocol. The hex "before" rows use
+a scalar reference with the base library, which predates the public hex API.
+
+| Workload | Rust | Before | After |
+|---|---|---:|---:|
+| upper ASCII 1 MiB | `std` | 17.167× | 1.538× |
+| lower ASCII 1 MiB | `std` | 17.058× | 1.568× |
+| lossy valid latin 1 MiB | `std` | 2.942× | 0.116× |
+| lossy invalid latin 1 MiB | `std` | 3.035× | 2.484× |
+| fmt_radix base 2 | `std` | 5.031× | 0.658× |
+| fmt_radix base 8 | `std` | 2.058× | 0.751× |
+| fmt_radix base 16 | `std` | 3.785× | 0.617× |
+| hex encode 1 MiB | `hex` | 0.634× | 0.046× |
+| hex encode 1 MiB | `faster_hex` | 2.305× | 0.164× |
+| hex encode 1 MiB | `const_hex` | 31.111× | 2.216× |
+| hex decode 1 MiB | `hex` | 1.026× | 0.024× |
+| hex decode 1 MiB | `faster_hex` | 5.934× | 0.138× |
+| hex decode 1 MiB | `const_hex` | 56.673× | 1.316× |
+
+The combined 64 KiB ASCII case workload on Node ran 2.1× faster.
+The malformed UTF-8 row measures the fallback. The valid-input row measures the
+shortcut and gained 25.3×.
 
 **Change log.**
 - 2026-11-17 (night, stream `utf8-native`): `@native(g)` (SPEC-v1 §8.5); the vector UTF-8
@@ -8495,6 +8548,9 @@ one million 60-byte lines. Ratios are median paired Clever time divided by Rust 
 | File reads | `BufReader<File>::read_until` | 7.65× | 0.68× |
 | Memory reads | `BufReader<Cursor<_>>::lines` | 3.31× | 0.23× |
 | File reads | `BufReader<File>::lines` | 3.12× | 0.30× |
+
+On Node, reading 64 KiB of 60-byte lines from memory went from 854.8 to 180.8 µs
+(`bench/text/js/run.py --scans`, five alternating rounds).
 
 **Proven, tested.** No law here is proven: the Clever kernel's fragment is scalar (§9.7:
 no strings, buffers or run-time loops), and loop invariants are another stream's (§9.7);

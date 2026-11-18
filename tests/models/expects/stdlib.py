@@ -620,7 +620,7 @@ def register(m):
         ("fixedBuilder", lambda x, d: StrV("[" + fixed(64, fm.bits(64, x), d) + "]"),
          [[f64(0x3FC0000000000000), 2], [f64(0x8000000000000000), 2],
           [f64(0x7FEFFFFFFFFFFFFF), 0]]),
-        ("vectorPieces", lambda seed: True, [[x] for x in (0, 1, 0x5555555555555555, M64)]),
+        ("seededPieces", lambda seed: True, [[x] for x in (0, 1, 0x5555555555555555, M64)]),
         ("findByte", lambda b, c, start: find_byte_arg(eval_hex_bytes(b), c, start),
          [[bs([120] * pos + [10] + [120] * 68), 10, off]
           for pos in (7, 8, 63, 64, 65, 127) for off in (0, pos, pos + 1, M64)]),
