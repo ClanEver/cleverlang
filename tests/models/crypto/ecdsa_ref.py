@@ -275,6 +275,11 @@ def edge_scalars(C, top):
     ks = [C.n, C.n + 1, C.n + 2, top - 1, top - 2, C.n // 2, C.n // 2 + 1, top // 2,
           sum(16 << (5 * i) for i in range(52)) % top, sum(15 << (5 * i) for i in range(52)) % top,
           sum(31 << (5 * i) for i in range(52)) % top, 2**128 - 1, 2**128, 2**129 + 1]
+    # the Jacobian windows of a cofactor-1 curve (SPEC-v3 §16.3, `mulJac`): scalars whose last
+    # window meets, or just misses, the accumulator (k = n - 2 j), an identity accumulator
+    # up to the last window (k below 32), zero digits at the bottom, the top window's digit 2
+    ks += [C.n - 2 * j for j in range(3, 18)] + [16, 17, 31, 32, 33, 64, C.n - 32, C.n - 33,
+                                                 C.n - 64, 3 << (8 * C.size - 2)]
     if C.p == CURVES["k256"]["p"]:
         g = K256_GLV
         assert pow(g["lam"], 3, C.n) == 1 and pow(g["beta"], 3, C.p) == 1
