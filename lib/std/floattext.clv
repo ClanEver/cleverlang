@@ -792,8 +792,107 @@ internal fun ftFormatRef(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64
 }
 
 // `digits` digits after the point, the exact value rounded half away from zero (ECMAScript's
-// toFixed, for any magnitude: no exponent form)
+// toFixed, for any magnitude: no exponent form), appended to `out`: an F64 below 2^64 with at
+// most 22 digits by `ftFixed64`, everything else by the big integers of `ftFixedRef`
 internal fun ftFixed(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64, digits: U64) {
+  if (p == 53u64) {
+    if (ftFixed64(out, bits, digits)) { return }
+  }
+  ftFixedRef(out, bits, w, p, minE, digits)
+}
+
+// `ftFixedRef` for the F64 `bits` without big integers; false (and nothing appended) when it
+// is not finite, 2^64 or more in magnitude, or has a fraction and `digits` is above 22.
+//   * No fraction bit (the exponent field is 1075 .. 1086): the integer f 2^e in a U64 by
+//     `ftPushDec`, then the point and `digits` zeros (any number of them).
+//   * Otherwise the value is f / 2^sh with sh = 1 .. 1074 and f < 2^53, and the text is the
+//     digits of n = round(f 10^digits / 2^sh), half away from zero. m = f 10^digits is below
+//     2^53 10^22 < 2^127, so it is one U128, n = (m + 2^(sh-1)) >> sh for sh <= 127 (the sum
+//     is below 2^128), and n = 0 from sh = 128 on (m / 2^sh is below 1/2). n is below 10^38:
+//     two halves of 19 digits, written with zeros first to max(its digits, digits + 1)
+//     places in a local array; the last `digits` of them then move up one place for the
+//     point (whole words, loaded before any is stored), and the array is appended at once.
+internal fun ftFixed64(out: &mut Buf<U8>, bits: U64, digits: U64): Bool {
+  val be = (bits >> 52) & 0x7ffu64
+  val frac = bits & 0xfffffffffffffu64
+  val neg = bits >> 63 == 1u64
+  if (be >= 1075u64) {
+    if (be > 1086u64) { return false }
+    if (neg) { out.push(45u8) }
+    ftPushDec(out, (frac + 0x10000000000000u64) << (be - 1075u64))
+    if (digits > 0u64) {
+      out.push(46u8)
+      out.resize(out.len + digits, 48u8)
+    }
+    return true
+  }
+  if (digits > 22u64) { return false }
+  val f = if (be == 0u64) { frac } else { frac + 0x10000000000000u64 }
+  val sh = if (be == 0u64) { 1074u64 } else { 1075u64 - be }
+  var hi = 0u64
+  var lo = 0u64
+  if (sh <= 127u64) {
+    // m = f 10^digits: f 10^19 at most as one product, then times 10, 100 or 1000 by halves
+    // (the high half is below 2^53, so its product stays in a word)
+    val low = if (digits > 19u64) { 19u64 } else { digits }
+    var m = mulWide(f, FT_POW10[low])
+    if (digits > 19u64) {
+      val k = FT_POW10[digits - 19u64]
+      m = mulWide(m.truncU64(), k) + (((m >> 64u64).truncU64() * k).toU128() << 64u64)
+    }
+    val n = (m + (1u128 << (sh - 1u64))) >> sh
+    if (n >> 64u64 == 0u128) {
+      // (below 2^64, which is less than 2 10^19)
+      lo = n.truncU64()
+      if (lo >= 10000000000000000000u64) {
+        hi = 1u64
+        lo = lo - 10000000000000000000u64
+      }
+    } else {
+      hi = (n / 10000000000000000000u128).truncU64()
+      lo = (n % 10000000000000000000u128).truncU64()
+    }
+  }
+  val len = if (hi != 0u64) { ftDecLen(hi) + 19u64 } else { ftDecLen(lo) }
+  val places = if (len > digits) { len } else { digits + 1u64 }
+  var t: Array<U8, 48> = [0u8; 48]
+  var p = 0u64
+  if (neg && (hi | lo) != 0u64) {
+    t[0u64] = 45u8
+    p = 1u64
+  }
+  var end = 0u64
+  if (places > 19u64) {
+    val q = ftWriteDigits(t, p, hi, places - 19u64)
+    end = ftWriteDigits(t, q, lo, 19u64)
+  } else {
+    end = ftWriteDigits(t, p, lo, places)
+  }
+  if (digits > 0u64) {
+    val src = end - digits
+    val x0 = t.loadLe64(src)
+    if (digits > 8u64) {
+      val x1 = t.loadLe64(src + 8u64)
+      if (digits > 16u64) {
+        val x2 = t.loadLe64(src + 16u64)
+        t.storeLe64(src + 17u64, x2)
+      }
+      t.storeLe64(src + 9u64, x1)
+    }
+    t.storeLe64(src + 1u64, x0)
+    t[src] = 46u8
+    end = end + 1u64
+  }
+  val at = out.len
+  out.append(t.sub(0u64, 48u64))
+  out.truncate(at + end)
+  true
+}
+
+// The same by big integers, for any float, magnitude and number of digits: the reference
+// the law `f64_fixed_ref` compares `ftFixed` with, and the path of F32, of F64 from 2^64 on
+// and of more than 22 digits.
+internal fun ftFixedRef(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64, digits: U64) {
   val neg = (bits >> (w - 1u64)) & 1u64 == 1u64
   val emask = (1u64 << (w - p)) - 1u64
   val be = (bits >> (p - 1u64)) & emask
@@ -845,6 +944,64 @@ internal fun ftFixed(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64, di
     for (i in ip until text.len) { out.push(text[i]) }
   }
 }
+
+// `ftFixed` gives the text of the big integers for the F64 `bits`
+fun ftFixedAsRef(bits: U64, digits: U64): Bool {
+  var a = Bytes()
+  var b = Bytes()
+  ftFixed(a, bits, 64u64, 53u64, -1074i64, digits)
+  ftFixedRef(b, bits, 64u64, 53u64, -1074i64, digits)
+  a == b
+}
+
+// A double for the law `f64_fixed_ref` from two words, its exponent field drawn from where
+// `ftFixed64` branches (`r`'s low three bits say how): any; 940 .. 955 (the shift 135 ..
+// 120, around the U128's last); 1070 .. 1089 (around the first double without a fraction
+// bit, 1075, and 2^64, 1087); 0 (subnormals); 1000 .. 1079 (2^-23 .. 2^56); 1013 .. 1036
+// with only the top 14 fraction bits (few binary places: exact ties); 1023 .. 1062 (1 ..
+// 2^40); any, with a fraction within 64 of its least or largest.
+fun ftFixedProbe(r: U64, frac0: U64): U64 {
+  val kind = r % 8u64
+  val x = r >> 8
+  var be = x % 2047u64
+  var frac = frac0 & 0xfffffffffffffu64
+  if (kind == 1u64) {
+    be = 940u64 + x % 16u64
+  } else if (kind == 2u64) {
+    be = 1070u64 + x % 20u64
+  } else if (kind == 3u64) {
+    be = 0u64
+  } else if (kind == 4u64) {
+    be = 1000u64 + x % 80u64
+  } else if (kind == 5u64) {
+    be = 1013u64 + x % 24u64
+    frac = frac & 0xfffc000000000u64
+  } else if (kind == 6u64) {
+    be = 1023u64 + x % 40u64
+  } else if (kind == 7u64) {
+    frac = if ((x >> 16) % 2u64 == 0u64) { frac % 64u64 } else { 0xfffffffffffffu64 - frac % 64u64 }
+  }
+  (be << 52) | frac
+}
+
+// `ftFixedAsRef` on the double of `ftFixedProbe`, both signs, with 0 .. 25 digits (22 is the
+// fast path's last); for the doubles of few binary places with the number of digits that
+// leaves exactly one half, when there is one (the value is a / 2^j with a odd: j - 1 digits)
+fun ftFixedLaw(r: U64, frac0: U64, d: U8): Bool {
+  val bits = ftFixedProbe(r, frac0)
+  var digits = d.toU64() % 26u64
+  if (r % 8u64 == 5u64) {
+    val be = bits >> 52
+    val low = ctz((bits & 0xfffffffffffffu64) | 0x10000000000000u64).toU64()
+    if (be + low < 1075u64) {
+      val j = 1075u64 - be - low
+      if (j <= 23u64) { digits = j - 1u64 }
+    }
+  }
+  ftFixedAsRef(bits, digits) && ftFixedAsRef(bits | 0x8000000000000000u64, digits)
+}
+
+law f64_fixed_ref(r: U64, frac: U64, d: U8): ftFixedLaw(r, frac, d)
 
 // the float nearest n * 2^sh (ties to even; `sticky`: the true value is a little above it),
 // as bits of the format (p, minE)

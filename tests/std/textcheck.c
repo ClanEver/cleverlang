@@ -14,6 +14,7 @@ uint64_t fmt64Edges(uint64_t n);
 uint64_t fmt64Fast(uint64_t seed, uint64_t n);
 uint64_t fmt64At(uint64_t seed, uint64_t n);
 uint64_t jsonNumText(uint64_t seed, uint64_t n);
+uint64_t fixedRef(uint64_t seed, uint64_t n);
 uint64_t fmt32Range(uint64_t lo, uint64_t hi);
 uint64_t parseRandom(uint64_t seed, uint64_t n);
 uint64_t parseTies(uint64_t seed, uint64_t n);
@@ -56,6 +57,7 @@ int main(int argc, char **argv) {
   report("fmt64 product vs Schubfach", 10 * n, fmt64Fast(14, 10 * n));
   report("fmt64 in place vs appended", 4 * n, fmt64At(16, 2 * n));
   report("JSON number vs F64.toStr", 2 * n, jsonNumText(17, n));
+  report("toFixed vs big integers", 2 * n, fixedRef(18, n));
   report("fmt32 subnormals + low", 1 << 24, fmt32Range(0, 1 << 24));
   report("parse random", n, parseRandom(2, n));
   report("parse ties", n, parseTies(3, n));

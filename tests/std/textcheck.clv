@@ -112,6 +112,18 @@ export fun jsonNumText(seed: U64, n: U64): U64 {
   bad
 }
 
+// F64.toFixed's fast path against the big integers (`ftFixedLaw`: both signs, 0 to 25
+// digits, exponents from where the fast path branches, exact ties) on n draws
+export fun fixedRef(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    val r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    val r2 = mix(r)
+    if (!ftFixedLaw(r, r2, (r2 >> 56).truncU8())) { bad = bad + 1u64 }
+  }
+  bad
+}
+
 // the F64s near every power of two and of ten, and the least subnormals: `n` bit patterns on
 // either side of each
 export fun fmt64Edges(n: U64): U64 {

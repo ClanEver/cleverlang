@@ -1,0 +1,29 @@
+// F64.toFixed (lib/std/floattext.clv, SPEC-v3 §17.2.1): the fast path (the value times
+// 10^digits in one U128; an F64 below 2^64 with at most 22 digits) and the big integers
+// around it, at every place the fast path branches; every text compared with the exact
+// rational arithmetic of tests/models/expects/stdlib.py (`fixed`), and the law
+// `f64_fixed_ref` run on chosen draws (`fixedLaw`).
+import std.*
+
+// the text of the double `bits` with `d` digits after the point
+export fun fixed(bits: U64, d: U32): String = F64.fromBits(bits).toFixed(d)
+
+// the fast path against the big integers on `n` draws of the law's generator from `seed`
+// (splitmix64): how many differ
+export fun fixedLaw(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  var s = seed
+  for (i in 0u64 until n) {
+    s = s +% 0x9E3779B97F4A7C15u64
+    var z = s
+    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9u64
+    z = (z ^ (z >> 27)) *% 0x94D049BB133111EBu64
+    z = z ^ (z >> 31)
+    var y = z +% 0x9E3779B97F4A7C15u64
+    y = (y ^ (y >> 30)) *% 0xBF58476D1CE4E5B9u64
+    y = (y ^ (y >> 27)) *% 0x94D049BB133111EBu64
+    y = y ^ (y >> 31)
+    if (!ftFixedLaw(z, y, (y >> 56).truncU8())) { bad = bad + 1u64 }
+  }
+  bad
+}

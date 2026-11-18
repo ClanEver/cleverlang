@@ -463,6 +463,7 @@ def register(m):
     register_math(m)
     register_collections(m)
     register_json(m)
+    register_fixed(m)
     register_time(m)
     m.CASE["std_strings"] = [
         ("radix", lambda x, b: StrV(radix(x, b)),
@@ -2051,6 +2052,78 @@ def register_json(m):
         ("numText", lambda b: StrV(fmt(64, b)), [[b] for b in _num_bits() + _num_layout_bits()]),
         ("numBits", lambda t: _num_parse_bits(t), [[js(t)] for t in _num_texts()]),
         ("numAgrees", lambda seed, n: True, [[1, 300], [2, 300], [3, 1500]]),
+    ]
+
+
+# ---- F64.toFixed's fast path (SPEC-v3 §17.2.1; tests/cases/std_fixed) -------------------------
+
+def _fixed_cases():
+    """(bits, digits) for tests/cases/std_fixed: every branch of `ftFixed64` from both sides.
+    Exponent fields 946 .. 950 (the U128's shift is 129 .. 125; 127 is its last, and from
+    128 on the result is 0) and 1073 .. 1088 (1075 is the first double without a fraction
+    bit, 1087 is 2^64) with the least, a middle and the largest significand; 0, 1, 2, 8, 9,
+    16, 17, 19, 20, 21, 22, 23 and 25 digits (the point moves by one, two or three words;
+    10^19 and 10^22 are the U128 product's limits; 23 is the big integers'); results at
+    and around 10^19 and 2^64 (the split by 10^19); exact ties, which round away from
+    zero; negative values that round to zero (no sign); subnormals, zeros, NaN and the
+    infinities; and doubles from a fixed generator."""
+    import random
+    import struct
+    rnd = random.Random(41)
+
+    def bits(x):
+        return struct.unpack("<Q", struct.pack("<d", x))[0]
+
+    cs = []
+    ones = (1 << 52) - 1
+    for be in (946, 947, 948, 949, 950):
+        for frac in (0, 1 << 51, ones):
+            for d in (0, 21, 22, 23):
+                cs.append(((be << 52) | frac, d))
+    for be in (1073, 1074, 1075, 1076, 1085, 1086, 1087, 1088):
+        for frac in (0, 0x3243F6A8885A3, ones):
+            for d in (0, 1, 22, 23):
+                cs.append(((be << 52) | frac, d))
+    for x in (1.0, 1.5, 123.456, 0.1, 2.0 / 3, 1e15 + 0.5, 987654321.123456789):
+        for d in (0, 1, 2, 8, 9, 16, 17, 19, 20, 21, 22, 23, 25):
+            cs.append((bits(x), d))
+            cs.append((bits(-x), d))
+    # results around 10^19 and 2^64: 0.999.. and 1.0 .. 1.9 with 19 digits, 18.4467.. with 18
+    for x, d in ((1.0, 19), (0.9999999999999999, 19), (1.5, 19), (1.8446744073709552, 19),
+                 (1.8446744073709553, 19), (1.9, 19), (18.446744073709553, 18), (9.999999999999998, 18),
+                 (10.0, 18), (184.46744073709553, 17), (123456789012.5, 8), (1e19, 3), (1.8e19, 2)):
+        cs.append((bits(x), d))
+        cs.append((bits(-x), d))
+    # exact ties (the value is a / 2^j with a odd: j - 1 digits leave one half), both signs
+    for x, d in ((0.5, 0), (1.5, 0), (2.5, 0), (0.125, 2), (0.375, 2), (0.0625, 3), (1.03125, 4),
+                 (4503599627370496.5, 0), (0.000030517578125, 14), (1.0000000000000002, 15),
+                 (2.0 ** -22, 21), (2.0 ** -23 * 3, 22), (2.0 ** -24, 23)):
+        cs.append((bits(x), d))
+        cs.append((bits(-x), d))
+    # negative values that round to zero, zeros, subnormals, the largest, NaN, the infinities
+    for x, d in ((-0.001, 2), (-0.004999, 2), (-0.005, 2), (-0.49, 0), (-0.5, 0), (-1e-30, 22), (-1e-300, 5),
+                 (0.0, 0), (0.0, 3), (-0.0, 0), (-0.0, 22), (5e-324, 0), (5e-324, 22), (5e-324, 25),
+                 (2.2250738585072014e-308, 22), (-2.225073858507201e-308, 1), (1.7976931348623157e308, 0),
+                 (-1.7976931348623157e308, 2), (float("nan"), 2), (float("inf"), 0), (float("-inf"), 22)):
+        cs.append((bits(x), d))
+    for _ in range(120):
+        kind = rnd.randint(0, 3)
+        if kind == 0:
+            b = rnd.getrandbits(64)
+        elif kind == 1:
+            b = bits(rnd.randint(-10 ** 9, 10 ** 9) / 10 ** rnd.randint(0, 6))
+        elif kind == 2:
+            b = bits(rnd.uniform(-1.0, 1.0) * 10.0 ** rnd.randint(-25, 19))
+        else:
+            b = bits(rnd.randint(1, 1 << 30) / 2.0 ** rnd.randint(1, 30))
+        cs.append((b, rnd.choice((0, 1, 2, 3, 6, 9, 15, 17, 20, 22, 23))))
+    return cs
+
+
+def register_fixed(m):
+    m.CASE["std_fixed"] = [
+        ("fixed", lambda b, n: StrV(fixed(64, b, n)), [[b, n] for b, n in _fixed_cases()]),
+        ("fixedLaw", lambda seed, n: 0, [[1, 400], [2, 400]]),
     ]
 
 
