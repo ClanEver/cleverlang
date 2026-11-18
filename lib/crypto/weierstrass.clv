@@ -402,14 +402,14 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
   fun dbl5J(p: Point): Point = fromJac(dbl5JJ(toJac(p)))
 
   // [k] p for a plain integer k (S.W little-endian limbs, any value), constant time in k
-  // and p: by the endomorphism where the curve has one, else `mulPlain`.
+  // and p: by the endomorphism where the curve has one, else in Jacobian coordinates
+  // throughout where the group allows it (`JAC`, `mulJac`), else `mulPlain`.
   fun mul(p: Point, k: Array<U64, S.W>): Point =
-    if (HAS_GLV) { mulGlv(p, k) } else { mulPlain(p, k) }
+    if (HAS_GLV) { mulGlv(p, k) } else if (JAC) { mulJac(p, k) } else { mulPlain(p, k) }
 
   // [k] p: signed 5-bit windows from the top, five doublings and one table addition per
-  // window; in Jacobian coordinates throughout where the group allows it (`JAC`).
+  // window.
   fun mulPlain(p: Point, k: Array<U64, S.W>): Point {
-    if (JAC) { return mulJac(p, k) }
     val t = table(p)
     var r = lookup(t, window(k, NW - 1))
     for (w in 1u32 until NW) {
