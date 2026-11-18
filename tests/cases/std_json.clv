@@ -125,8 +125,8 @@ export fun laws(s: String): U8 {
   r
 }
 
-// a number printed by `stringify` (the Schubfach path, and `ftFormat` for 0 and the two least
-// subnormals), from its bits
+// a number printed by `stringify` (the one-product digits in place, Schubfach's when those
+// give up, and `ftFormat` for 0 and the two least subnormals), from its bits
 export fun numText(bits: U64): String = jsonNum(F64.fromBits(bits)).stringify()
 
 // the bits of the number a text parses to (Eisel-Lemire, or `parseF64` past 19 digits and

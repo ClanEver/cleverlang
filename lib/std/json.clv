@@ -4,8 +4,9 @@ package std
 // (whitespace, any key order, duplicate keys kept in order, `\u` escapes with surrogate
 // pairs, nesting up to 128 levels) and a compact printer. Numbers are F64: parsed correctly
 // rounded (Eisel-Lemire for up to 19 significant digits, `parseF64` beyond), printed as the
-// shortest text that reads back (Schubfach; the layout of F64.toStr, which it agrees with;
-// NaN and infinities print as `null`). Typed JSON is `@derive(Codec<Json>)` (the json
+// shortest text that reads back (floattext's one-product digits written in place,
+// Schubfach's when those give up; the text of F64.toStr; NaN and infinities print as
+// `null`). Typed JSON is `@derive(Codec<Json>)` (the json
 // prelude, §17.5).
 //
 // A document is two buffers, whatever its size: `nodes`, two words per value in document
