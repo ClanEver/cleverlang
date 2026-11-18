@@ -8001,8 +8001,10 @@ sorts and of the scratch of plain elements).
   one of `sortBy { a, b -> key(a) < key(b) }` as before; `key` is called about 3 + `p`
   times per element. A key that gives one element different values still cannot reach
   memory outside the buffers (the scatter's destination index stays checked; the scans and
-  the group sorts index within their loops' bounds): it traps or leaves elements out of
-  order.
+  the group sorts index within their loops' bounds): it traps, or the buffer comes back in
+  some order, and for plain elements, which are copied and whose scratch starts as copies
+  of the first element, possibly with elements duplicated and others lost (as before this
+  stream, when the scratch started as a copy of the buffer). No test gives such a key.
 - **The scratch of plain elements has no first copy**, in `sortByKey` and in `sortBy`: it
   is `resize(n, this[0])`, n copies of one element, where it was a copy of the buffer
   (every slot is written before it is read, so its contents do not matter; a
@@ -8030,8 +8032,8 @@ sorts and of the scratch of plain elements).
   what is above them goes to the small sort. Keys that repeat pay one partition where they
   paid a small sort of the whole range; distinct keys pay one comparison per such range.
 
-Tests: `tests/cases/plain_sort` (390 calls against Python's `sorted`; interp, C, wasm and JS
-on all of them, interp-spec on those it finishes in its time limit): `ptKeyWide`,
+Tests: `tests/cases/plain_sort` (390 calls against Python's `sorted`, on interp,
+interp-spec, C, wasm and JS; not yet in the Lean model): `ptKeyWide`,
 `taggedKey` (records with a `String`: every move a swap) and `wordsKey` put random 64-bit
 keys, small keys with huge outliers (one crowded group), 16 clusters and two-valued keys
 through `sortByKey` at 65 to 17,000 elements (three digits from 16,384), with the index in
@@ -8045,7 +8047,8 @@ records through the block partition around 256 elements; `ptBad` and `std_collec
 Rust builds as above). One compiler on both sides (this stream's): "before" is its build of
 the benchmark against the base commit's `lib/std` (`9bc6b43`), "after" against this
 stream's. The method is `bench/vec/run.sh`'s (best of 7 runs per process, the faster of the
-two Rust builds, the programs' order rotating per cell) with every build in one loop
+two Rust builds, the programs' order rotating per cell), by a script of this stream that
+is not in the repository, with every build in one loop
 (`before`, the code before the stable sort's split, and the final code), a row run at least
 2,000,000 / n times per process, the median of five passes. The lock was held, but the host
 load was 104 to 120 throughout (other sessions), so two builds with the same code for a row
@@ -8072,9 +8075,9 @@ plain type) u64SortU 1.22 / 1.19 / 1.18 -> 1.06 / 1.04 / 1.00 and recSortU 1.13 
 1.10 -> 1.01 / 0.97 / 0.90. The stable sort's split, in the two runs that have it: dupSort
 1.35 / 1.18 / 1.19 -> 1.27 / 1.13 / 1.12 (load 40-100) and 1.38 / 1.16 / 1.13 -> 1.07 / 1.07
 / 1.02 (the table's run; cycles 1.14 / 1.12 / 0.98 -> 1.07 / 1.02 / 0.95), u64Sort and
-recSort within the noise of the two runs. The scratch without its first copy, alone (the
-quieter run): u64Sort 1.12 / 0.99 / 0.98 -> 1.03 / 1.01 / 0.97, dupSort and recSort within
-0.02.
+recSort within the noise of the two runs. The scratch without its first copy, alone:
+neutral (the quieter run read u64Sort 1.12 -> 1.03 at 10^4 and nothing elsewhere; the
+table's run, whose "before" has the copy, reads 1.12 -> 1.11 there).
 
 `sortByKey` on other key shapes (`Buf<U64>`, identity key; after / before in wall time at
 10^4 / 10^5 / 10^6, three passes at load 38-40): keys of 16 bits 0.76 / 0.79 / 0.75, of 32
@@ -8094,12 +8097,11 @@ Tried and dropped:
   4.9 ns an element with the direct scatter and 5.6 / 8.7 / 10.9 with 8 staged (16 staged:
   5.9 / 6.5 / 7.9); 24-byte records 7.9 / 7.4 / 8.0 against 10.7 / 12.6 / 15.0; on the
   3-pass diverting sort 2.9 / 2.9 / 3.2 against 3.4 / 3.3 / 5.5. The direct scatter costs
-  about 0.6 ns per element and pass on this host (128 KiB of L1, 16 KiB pages), so staging
-  only adds work. Not written in Clever.
+  about 0.6 ns per element and pass on this host, so staging only adds work here. This is
+  a ceiling from C, not a pair of Clever builds: it was not written in Clever.
 - **Sorting networks for every plain type**: recSortU 1.11 / 1.25 / 1.17 against 1.13 / 1.14
-  / 1.10 (a record's conditional swap is several conditional moves and loads); hence
-  `isWord`. **The block partition for words**: u64SortU 1.48 / 1.41 / 1.37 against 1.22 /
-  1.19 / 1.18 (a word's swap costs as little as noting its offset). Block partition from
+  / 1.10 with the general small sort; hence `isWord`. **The block partition for words**:
+  u64SortU 1.48 / 1.41 / 1.37 against 1.22 / 1.19 / 1.18 with Lomuto. Block partition from
   130 or from 600 elements instead of 256: within 5% by cycle counts, 256 the best or tied.
 - **A scratch with no initial contents at all**: `Buf<T>.zeros(n)` in generic code is an
   error at the instances whose `T` holds a heap value even in a branch they never take, and
@@ -8110,15 +8112,17 @@ Tried and dropped:
   checks in its C): `inline fun` would substitute the helpers before the fact analysis, but
   a function that takes a function (`less`) is a template and cannot be `inline`, and a
   local `Array<T, 32>` scratch (whose length is static) is refused at the instances whose
-  `T` holds a heap value. A build with every precondition check deleted from the generated
-  C (a ceiling, not a legal build) was measured once at load 40-100 and showed nothing
-  above the noise (u64SortU 1.08 / 1.11 / 1.26 with the checks, 1.09 / 1.20 / 1.13 without);
-  not pursued.
+  `T` holds a heap value. What the checks cost is not settled: a build with every
+  precondition check deleted from the generated C (a ceiling, not a legal build) was
+  measured once, at load 40-100, where the noise was larger than any difference (u64SortU
+  1.08 / 1.11 / 1.26 with the checks, 1.09 / 1.20 / 1.13 without).
 
-What is left: **u64SortU** is at 1.05 to 1.09 by wall time under load and 0.98 to 1.06 by
-cycles, at Rust's algorithm (networks, branch-free Lomuto); **recSortU and recSortKey**
-carry the benchmark's own record pushes, which cost about twice Rust's (recPush row);
-**dupSort** at 10^4 and 10^5 (1.07); the **clustered keys** of `sortByKey` above (digits
+What is left. The aim of 1.05 is **not met by wall time** in the table's run for u64SortU
+(1.09 / 1.08 / 1.08; cycles 1.06 / 0.98 / 1.05), dupSort at 10^4 and 10^5 (1.07; cycles 1.07 /
+1.02) and recSortU at 10^4 (1.19; cycles 1.02; the trial build read 1.01 on the quieter
+host); a run on a quiet host has to settle these. The record rows carry the benchmark's
+own record pushes, which cost about twice Rust's in quick single readings (recPush row).
+Also left: the cost of the repeated `requires` checks (above); the **clustered keys** of `sortByKey` above (digits
 that skip the constant bits between the differing ones would make four passes and no group
 scans); the **Lean model** of `isWord` (generated, not yet checked by Lean: the `ElemWord`
 instances and the `.mono` theorems of the new functions, `net13` with its 45 conditional
