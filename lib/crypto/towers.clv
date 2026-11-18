@@ -207,7 +207,8 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
   fun toMont(a: &Array<U64, W>): Array<U64, W> = join(F.toMont(c0(a)), F.toMont(c1(a)))
 
   inline fun isZero(a: &Array<U64, W>): Bool = F.isZero(c0(a)) && F.isZero(c1(a))
-  inline fun eq(a: &Array<U64, W>, b: &Array<U64, W>): Bool = F.eq(c0(a), c0(b)) && F.eq(c1(a), c1(b))
+  inline fun eq(a: &Array<U64, W>, b: &Array<U64, W>): Bool =
+    F.eq(c0(a), c0(b)) && F.eq(c1(a), c1(b))
   inline fun choose(c: Bool, a: &Array<U64, W>, b: &Array<U64, W>): Array<U64, W> {
     var out: Array<U64, W> = [0; W]
     for (j in 0u32 until W) { out[j] = select(c, a[j], b[j]) }
@@ -369,7 +370,11 @@ module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
     for (i in 0u32 until F.WW) { r[i] = x[k * F.WW + i] }
     r
   }
-  inline fun join3W(x: &Array<U64, F.WW>, y: &Array<U64, F.WW>, z: &Array<U64, F.WW>): Array<U64, WW> {
+  inline fun join3W(
+    x: &Array<U64, F.WW>,
+    y: &Array<U64, F.WW>,
+    z: &Array<U64, F.WW>
+  ): Array<U64, WW> {
     var r: Array<U64, WW> = [0; WW]
     for (i in 0u32 until F.WW) {
       r[i] = x[i]

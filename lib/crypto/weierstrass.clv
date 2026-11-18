@@ -13,8 +13,14 @@ package crypto
 // formulas for prime order elliptic curves", EUROCRYPT 2016): Algorithm 7 for a = 0,
 // Algorithm 4 for a = -3, Algorithm 1 otherwise. Complete means no exceptional cases (P = Q,
 // P = -Q, the identity), so doubling is addition and scalar multiplication is constant time
-// by construction: a fixed 4-bit window over every bit of the scalar, the table read by a
+// by construction: signed 5-bit windows over every bit of the scalar, the table read by a
 // scan that touches every entry.
+//
+// On a curve of cofactor 1 with a = 0 or a = -3 and no endomorphism (P-256, P-384) the
+// windows of [k] P run in Jacobian coordinates throughout (`mulJac`): cheaper doublings
+// and a 12M + 4S addition that is not complete, with the reason why no window but the last
+// can meet its exceptional cases written at `mulJac`, and the last window complete. The
+// other curves, and [k1] P + [k2] Q, keep the complete additions.
 
 module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array<U64, F.W>,
   GX: Array<U64, F.W>, GY: Array<U64, F.W>, BETA: Array<U64, F.W>, LAMBDA: Array<U64, S.W>, MB1: Array<U64, S.W>, MB2: Array<U64, S.W>,
@@ -362,7 +368,7 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
     }
   }
   // [32] p, Jacobian
-  inline fun dbl5JJ(p: Point): Point {
+  fun dbl5JJ(p: Point): Point {
     var r = p
     for (i in 0u32 until 5) { r = dblJ(r) }
     r
