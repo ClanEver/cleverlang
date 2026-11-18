@@ -1321,8 +1321,11 @@ private fun <T> mergeSortRange(
 // pivot equals the element before the range (so many duplicates cost linear time), and
 // heapsort after 2 log2(n) unbalanced partitions (so O(n log n) always). Every move is a swap
 // (no reference count changes, SPEC-v3 §2.13). Plain elements (`isPlain<T>()`): ranges of up
-// to 32 go to the small sort, which copies, with a scratch of 32 elements. Any `less` gives
-// a permutation and never an access out of bounds.
+// to 32 go to the small sort, which copies, with a scratch of 32 elements. Machine words
+// (`isWord<T>()`): that small sort is Rust's `small_sort_network` (sorting networks of 9 and
+// 13 elements, `smallSortNet`). Plain elements wider than a word: from 256 elements on a
+// range is partitioned by `blockPartition`, which moves only the elements on the wrong side.
+// Any `less` gives a permutation and never an access out of bounds.
 fun <T: Ord> Buf<T>.sortUnstable(&mut this) { this.sortUnstableBy { a, b -> a < b } }
 
 fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
@@ -1971,7 +1974,13 @@ private fun <T> lomuto(a: &mut Buf<T>, lo: U64, hi: U64, eq: Bool, less: (&T, &T
 // element on the wrong side moves, and a block whose list is used up is done. The last
 // stretch of fewer than 128 elements (with what the blocks left unpaired) is finished by
 // Lomuto steps. Every move is a swap, so any `less` gives a permutation.
-private fun <T> blockPartition(a: &mut Buf<T>, lo: U64, hi: U64, eq: Bool, less: (&T, &T) -> Bool): U64
+private fun <T> blockPartition(
+  a: &mut Buf<T>,
+  lo: U64,
+  hi: U64,
+  eq: Bool,
+  less: (&T, &T) -> Bool
+): U64
   requires lo < hi && hi <= a.len
 {
   a.swap(lo, lo)
