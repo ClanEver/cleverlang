@@ -364,6 +364,12 @@ inductive SliceOp where
   (`Mono.resolvePlain`), so nothing after Mono sees it; the Lean model's generic definition
   reads the type's `ElemPlain` instance. -/
   | plainTy (ty : Ty)
+  /-- `isWord<T>()` (SPEC-v3 §3.2): is a value of type `ty` one machine word: a `Bool`, an
+  integer of at most 64 bits, a float or a `RawPtr`? No places, no arguments, never traps,
+  pure. As `plainTy`, it exists only in generic bodies: Mono replaces it by the literal at
+  each instance (`Mono.resolvePlain`), and the Lean model's generic definition reads the
+  type's `ElemWord` instance. -/
+  | wordTy (ty : Ty)
   -- The operations of unsafe code on `RawPtr` (SPEC-v3 §11.4, U1). Places `[perm]`: the
   -- permission token the operation needs (a ghost borrow, for the ownership checks; never
   -- evaluated), or `[]`. Nothing is checked at run time: an access outside a live block is

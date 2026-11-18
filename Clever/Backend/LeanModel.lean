@@ -402,6 +402,7 @@ partial def plainUsers (p : Program) : List String :=
   let asks (f : Func) : Bool := (f.codeExprs ++ f.decreases).any fun e =>
     foldExpr (fun acc x => acc || match x with
       | .sliceOp _ _ (.plainTy _) .. => true
+      | .sliceOp _ _ (.wordTy _) .. => true
       | _ => false) false e
   let callees (f : Func) : List String :=
     ((f.codeExprs ++ f.decreases).flatMap Expr.callees).map (normCallee p) |>.eraseDups
@@ -417,7 +418,7 @@ def tparamBinders (tps : List String) (bounds : List (String × List String) := 
     (plain : Bool := false) : String :=
   " ".intercalate (tps.map fun t =>
     s!"\{{quoteIdent t} : Type} [Inhabited {quoteIdent t}]" ++
-      (if plain then s!" [ElemPlain {quoteIdent t}]" else "") ++
+      (if plain then s!" [ElemPlain {quoteIdent t}] [ElemWord {quoteIdent t}]" else "") ++
       String.join (((bounds.lookup t).getD []).map fun b => s!" [{quoteIdent b} {quoteIdent t}]"))
 
 /-- Is `n` a trait method (the generic `Tr.m`, SPEC-v3 §3.4)? Its (trait, method). -/
@@ -1118,6 +1119,8 @@ partial def compileExpr2 (fc : FCtx) : Expr → CM CE
     -- `isPlain<T>()` in a generic body (SPEC-v3 §3.2): the type's `ElemPlain` instance (an
     -- instance of the function has the literal Mono put there)
     | .plainTy t, _, _ => pure { term := s!"(ElemPlain.plain (α := {tyStr fc.env t}))" }
+    -- `isWord<T>()`, the same way: the type's `ElemWord` instance
+    | .wordTy t, _, _ => pure { term := s!"(ElemWord.word (α := {tyStr fc.env t}))" }
     | .len, [p], [] =>
       let (pl, root, path) ← compilePlace fc p
       pure { lines := pl, term := s!"(UInt64.ofNat {sizeTerm p.ty (getPath fc.env root path)})",
@@ -3024,6 +3027,22 @@ instance {α : Type} [ElemPlain α] : ElemPlain (Option α) := ⟨ElemPlain.plai
   ⟨ElemPlain.plain (α := α) && ElemPlain.plain (α := ε)⟩
 " else "") ++ (if floats then "instance : ElemPlain F32 := ⟨true⟩
 instance : ElemPlain F64 := ⟨true⟩
+" else "") ++ "
+/-- Is a value of the type one machine word (Clever's `isWord<T>()`): a `Bool`, an integer of
+at most 64 bits (`UInt8` .. `UInt64`, which `RawPtr` is too, and the signed `BitVec n`), a
+float? Every other type is not (the first instance). -/
+class ElemWord (α : Type) where
+  word : Bool
+
+instance (priority := low) {α : Type} : ElemWord α := ⟨false⟩
+instance : ElemWord Bool := ⟨true⟩
+instance : ElemWord UInt8 := ⟨true⟩
+instance : ElemWord UInt16 := ⟨true⟩
+instance : ElemWord UInt32 := ⟨true⟩
+instance : ElemWord UInt64 := ⟨true⟩
+instance {n : Nat} : ElemWord (BitVec n) := ⟨decide (n ≤ 64)⟩
+" ++ (if floats then "instance : ElemWord F32 := ⟨true⟩
+instance : ElemWord F64 := ⟨true⟩
 " else "")
 
 /-- The `ElemPlain` instance of a record or enum (see `preludePlain`): plain when every field

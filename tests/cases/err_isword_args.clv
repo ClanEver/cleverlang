@@ -1,0 +1,2 @@
+// `isWord<T>()` (SPEC-v3 §3.2) takes one type and no arguments
+export fun f(x: U32): Bool = isWord<U32>(x)

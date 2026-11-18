@@ -338,7 +338,7 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
     let pl (k : Nat) : Labels := elemOf ((prs[k]?.map (·.2)).getD .pub)
     let al (k : Nat) : Labels := (ars[k]?.map (·.2)).getD .pub
     match op with
-    | .len | .plainTy _ => pure (e', .pub)
+    | .len | .plainTy _ | .wordTy _ => pure (e', .pub)
     | .load .. =>
       if sec (al 0) then reject "no secret addresses" "secret load offset"
       pure (e', norm t (pl 0))

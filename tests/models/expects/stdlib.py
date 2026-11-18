@@ -1200,6 +1200,37 @@ def p_words_key(n, pat, seed):
     return h
 
 
+def p_words_narrow(n, seed):
+    import struct
+    a, b, c, x = [], [], [], seed
+    for _ in range(n):
+        x = _lcg(x)
+        a.append((x >> 40) & 0xFF)
+        v = (x >> 24) & 0xFFFFFFFF
+        b.append(v - (1 << 32) if v >= (1 << 31) else v)
+        c.append(float(x >> 40) - 8388608.0)
+    a.sort()
+    b.sort()
+    c.sort()
+    h = n
+    for i in range(n):
+        h = (((h * 1000003 + a[i]) & M64) * 1000003 + b[i] + 2147483648) & M64
+        h = (h * 1000003 + struct.unpack("<Q", struct.pack("<d", c[i]))[0]) & M64
+    return h
+
+
+def p_wide_unstable(n, mm, seed):
+    b, x = [], seed
+    for i in range(n):
+        x = _lcg(x)
+        b.append(((x >> 33) % mm, i, x, i % 251))
+    b.sort(key=lambda r: (r[0], r[1]))
+    h = n
+    for a, bb, c, d in b:
+        h = (((((h * 1000003 + a) & M64) * 1000003 + bb) & M64) * 31 + c + d) & M64
+    return h
+
+
 def register_plain(m):
     lens = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 20, 21, 31, 32, 33, 34, 47, 63, 64, 65, 66, 100,
             129, 257, 700]
@@ -1225,6 +1256,12 @@ def register_plain(m):
          [[16500, 2, 16543]]),
         ("wordsKey", p_words_key, [[n, p, 51 + n + p] for n in (65, 700, 3000) for p in range(4)] +
          [[16400, 0, 16451]]),
+        ("words", lambda: 255, [[]]),
+        ("wordsDirect", lambda: 11, [[]]),
+        ("wordsNarrow", p_words_narrow, [[n, 61 + n] for n in (0, 1, 2, 5, 8, 9, 12, 13, 17, 18, 25, 26, 31, 32, 33,
+                                                                 40, 100, 700, 3000)]),
+        ("wideUnstable", p_wide_unstable, [[n, mm, 71 + n] for n in (0, 5, 33, 255, 256, 257, 600, 3000)
+                                           for mm in (9, 1000000007)]),
         ("wordsBoth", p_words, [[n, mm, 17 + n] for n in lens + [1000, 4000] for mm in (3, 1000000007)]),
         ("wideStable", p_wide, [[n, 9, 23 + n] for n in (0, 1, 4, 8, 15, 16, 17, 32, 33, 64, 65, 200, 1500)]),
         ("ptBad", p_bad, [[n, w, s] for (n, s) in [(0, 1), (2, 2), (5, 9), (9, 8), (17, 7), (21, 3), (32, 6),

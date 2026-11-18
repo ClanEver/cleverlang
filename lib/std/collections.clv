@@ -1333,7 +1333,9 @@ fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
   val scLen = if (n < 32u64) { n } else { 32u64 }
   var sc = if (isPlain<T>()) { this.copyRange(0u64, scLen) ?: Buf<T>() } else { Buf<T>() }
   if (n <= small) {
-    if (isPlain<T>()) {
+    if (isWord<T>()) {
+      if (sc.len == n) { smallSortNet(this, 0u64, n, sc, less) }
+    } else if (isPlain<T>()) {
       if (sc.len == n) { smallSortPlain(this, 0u64, n, sc, 0u64, less) }
     } else {
       insertionRange(this, 0u64, n, less)
@@ -1367,7 +1369,9 @@ fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
     val len = hi - lo
     var done = false
     if (len <= small) {
-      if (isPlain<T>()) {
+      if (isWord<T>()) {
+        if (hi <= this.len && len <= sc.len) { smallSortNet(this, lo, hi, sc, less) }
+      } else if (isPlain<T>()) {
         if (hi <= this.len && len <= sc.len) { smallSortPlain(this, lo, hi, sc, 0u64, less) }
       } else {
         insertionRange(this, lo, hi, less)
@@ -1382,10 +1386,10 @@ fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
       if (hasPred && lo > 0u64 && !less(this[lo - 1u64], this[lo])) {
         // the pivot equals the element before the range: everything equal to it goes left
         // and is done
-        val p = lomuto(this, lo, hi, true, less)
+        val p = partitionAt(this, lo, hi, true, less)
         lo = p + 1u64
       } else {
-        val p = lomuto(this, lo, hi, false, less)
+        val p = partitionAt(this, lo, hi, false, less)
         val l = p - lo
         val r = hi - p - 1u64
         // an unbalanced split uses up one unit of the budget
@@ -1420,6 +1424,496 @@ fun <T> Buf<T>.sortUnstableBy(&mut this, less: (&T, &T) -> Bool) {
       }
     }
   }
+}
+
+// ---- the small sort of machine words (unstable) -----------------------------------------------
+// (`isWord<T>()`, §3.2: a Bool, an integer of at most 64 bits, a float; a comparison and a
+// choice between two of them are a compare and a conditional move, with no branch)
+
+// Unstable sort of the 9 elements a[b, b + 9) by a sorting network: 25 compare-exchanges in
+// a fixed order (the one of Rust's `sort9_optimal`), each an exchange of two elements when
+// the second is below the first, on copies held in locals. Whatever `less` answers, the nine
+// come back permuted.
+// (The exchanges are written by a script that first checks the network on every 0/1 input,
+// which shows that it sorts every input.)
+private fun <T> net9(a: &mut Buf<T>, b: U64, less: (&T, &T) -> Bool)
+  requires b <= a.len && 9u64 <= a.len - b
+{
+  var v0 = a[b]
+  var v1 = a[b + 1u64]
+  var v2 = a[b + 2u64]
+  var v3 = a[b + 3u64]
+  var v4 = a[b + 4u64]
+  var v5 = a[b + 5u64]
+  var v6 = a[b + 6u64]
+  var v7 = a[b + 7u64]
+  var v8 = a[b + 8u64]
+  if (less(v3, v0)) {
+    val t = v0
+    v0 = v3
+    v3 = t
+  }
+  if (less(v7, v1)) {
+    val t = v1
+    v1 = v7
+    v7 = t
+  }
+  if (less(v5, v2)) {
+    val t = v2
+    v2 = v5
+    v5 = t
+  }
+  if (less(v8, v4)) {
+    val t = v4
+    v4 = v8
+    v8 = t
+  }
+  if (less(v7, v0)) {
+    val t = v0
+    v0 = v7
+    v7 = t
+  }
+  if (less(v4, v2)) {
+    val t = v2
+    v2 = v4
+    v4 = t
+  }
+  if (less(v8, v3)) {
+    val t = v3
+    v3 = v8
+    v8 = t
+  }
+  if (less(v6, v5)) {
+    val t = v5
+    v5 = v6
+    v6 = t
+  }
+  if (less(v2, v0)) {
+    val t = v0
+    v0 = v2
+    v2 = t
+  }
+  if (less(v3, v1)) {
+    val t = v1
+    v1 = v3
+    v3 = t
+  }
+  if (less(v5, v4)) {
+    val t = v4
+    v4 = v5
+    v5 = t
+  }
+  if (less(v8, v7)) {
+    val t = v7
+    v7 = v8
+    v8 = t
+  }
+  if (less(v4, v1)) {
+    val t = v1
+    v1 = v4
+    v4 = t
+  }
+  if (less(v6, v3)) {
+    val t = v3
+    v3 = v6
+    v6 = t
+  }
+  if (less(v7, v5)) {
+    val t = v5
+    v5 = v7
+    v7 = t
+  }
+  if (less(v1, v0)) {
+    val t = v0
+    v0 = v1
+    v1 = t
+  }
+  if (less(v4, v2)) {
+    val t = v2
+    v2 = v4
+    v4 = t
+  }
+  if (less(v5, v3)) {
+    val t = v3
+    v3 = v5
+    v5 = t
+  }
+  if (less(v8, v6)) {
+    val t = v6
+    v6 = v8
+    v8 = t
+  }
+  if (less(v3, v2)) {
+    val t = v2
+    v2 = v3
+    v3 = t
+  }
+  if (less(v5, v4)) {
+    val t = v4
+    v4 = v5
+    v5 = t
+  }
+  if (less(v7, v6)) {
+    val t = v6
+    v6 = v7
+    v7 = t
+  }
+  if (less(v2, v1)) {
+    val t = v1
+    v1 = v2
+    v2 = t
+  }
+  if (less(v4, v3)) {
+    val t = v3
+    v3 = v4
+    v4 = t
+  }
+  if (less(v6, v5)) {
+    val t = v5
+    v5 = v6
+    v6 = t
+  }
+  a[b] = v0
+  a[b + 1u64] = v1
+  a[b + 2u64] = v2
+  a[b + 3u64] = v3
+  a[b + 4u64] = v4
+  a[b + 5u64] = v5
+  a[b + 6u64] = v6
+  a[b + 7u64] = v7
+  a[b + 8u64] = v8
+}
+
+// The same for the 13 elements a[b, b + 13): 45 compare-exchanges (Rust's `sort13_optimal`).
+private fun <T> net13(a: &mut Buf<T>, b: U64, less: (&T, &T) -> Bool)
+  requires b <= a.len && 13u64 <= a.len - b
+{
+  var v0 = a[b]
+  var v1 = a[b + 1u64]
+  var v2 = a[b + 2u64]
+  var v3 = a[b + 3u64]
+  var v4 = a[b + 4u64]
+  var v5 = a[b + 5u64]
+  var v6 = a[b + 6u64]
+  var v7 = a[b + 7u64]
+  var v8 = a[b + 8u64]
+  var v9 = a[b + 9u64]
+  var v10 = a[b + 10u64]
+  var v11 = a[b + 11u64]
+  var v12 = a[b + 12u64]
+  if (less(v12, v0)) {
+    val t = v0
+    v0 = v12
+    v12 = t
+  }
+  if (less(v10, v1)) {
+    val t = v1
+    v1 = v10
+    v10 = t
+  }
+  if (less(v9, v2)) {
+    val t = v2
+    v2 = v9
+    v9 = t
+  }
+  if (less(v7, v3)) {
+    val t = v3
+    v3 = v7
+    v7 = t
+  }
+  if (less(v11, v5)) {
+    val t = v5
+    v5 = v11
+    v11 = t
+  }
+  if (less(v8, v6)) {
+    val t = v6
+    v6 = v8
+    v8 = t
+  }
+  if (less(v6, v1)) {
+    val t = v1
+    v1 = v6
+    v6 = t
+  }
+  if (less(v3, v2)) {
+    val t = v2
+    v2 = v3
+    v3 = t
+  }
+  if (less(v11, v4)) {
+    val t = v4
+    v4 = v11
+    v11 = t
+  }
+  if (less(v9, v7)) {
+    val t = v7
+    v7 = v9
+    v9 = t
+  }
+  if (less(v10, v8)) {
+    val t = v8
+    v8 = v10
+    v10 = t
+  }
+  if (less(v4, v0)) {
+    val t = v0
+    v0 = v4
+    v4 = t
+  }
+  if (less(v2, v1)) {
+    val t = v1
+    v1 = v2
+    v2 = t
+  }
+  if (less(v6, v3)) {
+    val t = v3
+    v3 = v6
+    v6 = t
+  }
+  if (less(v8, v7)) {
+    val t = v7
+    v7 = v8
+    v8 = t
+  }
+  if (less(v10, v9)) {
+    val t = v9
+    v9 = v10
+    v10 = t
+  }
+  if (less(v12, v11)) {
+    val t = v11
+    v11 = v12
+    v12 = t
+  }
+  if (less(v6, v4)) {
+    val t = v4
+    v4 = v6
+    v6 = t
+  }
+  if (less(v9, v5)) {
+    val t = v5
+    v5 = v9
+    v9 = t
+  }
+  if (less(v11, v8)) {
+    val t = v8
+    v8 = v11
+    v11 = t
+  }
+  if (less(v12, v10)) {
+    val t = v10
+    v10 = v12
+    v12 = t
+  }
+  if (less(v5, v0)) {
+    val t = v0
+    v0 = v5
+    v5 = t
+  }
+  if (less(v8, v3)) {
+    val t = v3
+    v3 = v8
+    v8 = t
+  }
+  if (less(v7, v4)) {
+    val t = v4
+    v4 = v7
+    v7 = t
+  }
+  if (less(v11, v6)) {
+    val t = v6
+    v6 = v11
+    v11 = t
+  }
+  if (less(v10, v9)) {
+    val t = v9
+    v9 = v10
+    v10 = t
+  }
+  if (less(v1, v0)) {
+    val t = v0
+    v0 = v1
+    v1 = t
+  }
+  if (less(v5, v2)) {
+    val t = v2
+    v2 = v5
+    v5 = t
+  }
+  if (less(v9, v6)) {
+    val t = v6
+    v6 = v9
+    v9 = t
+  }
+  if (less(v8, v7)) {
+    val t = v7
+    v7 = v8
+    v8 = t
+  }
+  if (less(v11, v10)) {
+    val t = v10
+    v10 = v11
+    v11 = t
+  }
+  if (less(v3, v1)) {
+    val t = v1
+    v1 = v3
+    v3 = t
+  }
+  if (less(v4, v2)) {
+    val t = v2
+    v2 = v4
+    v4 = t
+  }
+  if (less(v6, v5)) {
+    val t = v5
+    v5 = v6
+    v6 = t
+  }
+  if (less(v10, v9)) {
+    val t = v9
+    v9 = v10
+    v10 = t
+  }
+  if (less(v2, v1)) {
+    val t = v1
+    v1 = v2
+    v2 = t
+  }
+  if (less(v4, v3)) {
+    val t = v3
+    v3 = v4
+    v4 = t
+  }
+  if (less(v7, v5)) {
+    val t = v5
+    v5 = v7
+    v7 = t
+  }
+  if (less(v8, v6)) {
+    val t = v6
+    v6 = v8
+    v8 = t
+  }
+  if (less(v3, v2)) {
+    val t = v2
+    v2 = v3
+    v3 = t
+  }
+  if (less(v5, v4)) {
+    val t = v4
+    v4 = v5
+    v5 = t
+  }
+  if (less(v7, v6)) {
+    val t = v6
+    v6 = v7
+    v7 = t
+  }
+  if (less(v9, v8)) {
+    val t = v8
+    v8 = v9
+    v9 = t
+  }
+  if (less(v4, v3)) {
+    val t = v3
+    v3 = v4
+    v4 = t
+  }
+  if (less(v6, v5)) {
+    val t = v5
+    v5 = v6
+    v6 = t
+  }
+  a[b] = v0
+  a[b + 1u64] = v1
+  a[b + 2u64] = v2
+  a[b + 3u64] = v3
+  a[b + 4u64] = v4
+  a[b + 5u64] = v5
+  a[b + 6u64] = v6
+  a[b + 7u64] = v7
+  a[b + 8u64] = v8
+  a[b + 9u64] = v9
+  a[b + 10u64] = v10
+  a[b + 11u64] = v11
+  a[b + 12u64] = v12
+}
+
+// a[lo, lo + pre) is sorted: insert a[lo + pre], .., a[lo + cnt - 1] one by one, in place.
+// Each goes after every element not above it; the elements above it move up one place as
+// the scan passes them.
+private fun <T> insertRest(a: &mut Buf<T>, lo: U64, pre: U64, cnt: U64, less: (&T, &T) -> Bool)
+  requires 1u64 <= pre && pre <= cnt && lo <= a.len && cnt <= a.len - lo
+{
+  a.swap(lo, lo)
+  for (i in pre until cnt) {
+    val x = a[lo + i]
+    var p = i
+    for (t in 0u64 until i) {
+      val j = i - t
+      if (!less(x, a[lo + (j - 1u64)])) { break }
+      a[lo + j] = a[lo + (j - 1u64)]
+      p = j - 1u64
+    }
+    a[lo + p] = x
+  }
+}
+
+// sort a[lo, lo + cnt): a network over the first 13 or 9 elements, the rest inserted
+private fun <T> netRegion(a: &mut Buf<T>, lo: U64, cnt: U64, less: (&T, &T) -> Bool)
+  requires lo <= a.len && cnt <= a.len - lo
+{
+  if (cnt < 2u64) { return }
+  var pre = 1u64
+  if (cnt >= 13u64) {
+    net13(a, lo, less)
+    pre = 13u64
+  } else if (cnt >= 9u64) {
+    net9(a, lo, less)
+    pre = 9u64
+  }
+  if (lo <= a.len && cnt <= a.len - lo) { insertRest(a, lo, pre, cnt, less) }
+}
+
+// Unstable sort of a[lo, hi), at most 32 machine words, with the scratch s[0, hi - lo)
+// (Rust's `small_sort_network`): up to 17 elements are sorted in place by `netRegion`; from
+// 18 on the two halves are copied to the scratch, each sorted there, and merged back into a.
+private fun <T> smallSortNet(
+  a: &mut Buf<T>,
+  lo: U64,
+  hi: U64,
+  s: &mut Buf<T>,
+  less: (&T, &T) -> Bool
+)
+  requires lo <= hi && hi <= a.len && hi - lo <= s.len
+{
+  val len = hi - lo
+  if (len < 18u64) {
+    netRegion(a, lo, len, less)
+    return
+  }
+  val h = len / 2u64
+  s.swap(0u64, 0u64)
+  for (k in 0u64 until len) { s[k] = a[lo + k] }
+  netRegion(s, 0u64, h, less)
+  if (h <= s.len && len - h <= s.len - h) { netRegion(s, h, len - h, less) }
+  mergeBi(s, 0u64, a, lo, h, len, less)
+}
+
+// The partition of the unstable sort: a[lo, hi) around the pivot a[lo], the elements below
+// it (`eq`: at most it) to its left, the rest to its right; its final index. Machine words
+// and elements with a heap value inside (which move as one word) by `lomuto`; plain elements
+// wider than a word by `blockPartition` from 256 elements on.
+private fun <T> partitionAt(a: &mut Buf<T>, lo: U64, hi: U64, eq: Bool, less: (&T, &T) -> Bool): U64
+  requires lo < hi && hi <= a.len
+{
+  if (isWord<T>()) { return lomuto(a, lo, hi, eq, less) }
+  if (isPlain<T>()) {
+    if (hi - lo >= 256u64) { return blockPartition(a, lo, hi, eq, less) }
+  }
+  lomuto(a, lo, hi, eq, less)
 }
 
 // Branch-free Lomuto partition of a[lo, hi) around the pivot a[lo]: the elements below it
@@ -1467,6 +1961,110 @@ private fun <T> lomuto(a: &mut Buf<T>, lo: U64, hi: U64, eq: Bool, less: (&T, &T
   }
   a.swap(lo, l - 1u64)
   l - 1u64
+}
+
+// The partition of `lomuto` (a[lo, hi) around the pivot a[lo]; its final index) for plain
+// elements wider than a machine word, where a swap for every element costs more than the
+// comparisons: BlockQuicksort's partition. A block of 64 elements at each end is compared
+// with the pivot without a branch on the data (`scanLeft`, `scanRight` note the offsets of
+// the elements on the wrong side), then the two lists are paired off by swaps, so only an
+// element on the wrong side moves, and a block whose list is used up is done. The last
+// stretch of fewer than 128 elements (with what the blocks left unpaired) is finished by
+// Lomuto steps. Every move is a swap, so any `less` gives a permutation.
+private fun <T> blockPartition(a: &mut Buf<T>, lo: U64, hi: U64, eq: Bool, less: (&T, &T) -> Bool): U64
+  requires lo < hi && hi <= a.len
+{
+  a.swap(lo, lo)
+  val pivot = a[lo]
+  // a[lo + 1, first) goes left and a[last, hi) does not
+  var first = lo + 1u64
+  var last = hi
+  // the offsets still unpaired: offL[sl, sl + nl) from `first` up, offR[sr, sr + nr) from
+  // `last - 1` down
+  var offL = [0u64; 64]
+  var offR = [0u64; 64]
+  var nl = 0u64
+  var nr = 0u64
+  var sl = 0u64
+  var sr = 0u64
+  while (first <= last && last <= a.len && last - first >= 128u64) decreases (last - first) {
+    if (nl == 0u64) {
+      sl = 0u64
+      nl = scanLeft(a, first, pivot, eq, offL, less)
+    }
+    if (nr == 0u64) {
+      sr = 0u64
+      nr = scanRight(a, last, pivot, eq, offR, less)
+    }
+    val num = if (nl < nr) { nl } else { nr }
+    for (j in 0u64 until num) {
+      a.swap(first + offL[(sl + j) & 63u64], last - 1u64 - offR[(sr + j) & 63u64])
+    }
+    nl = nl - num
+    nr = nr - num
+    sl = sl + num
+    sr = sr + num
+    if (nl == 0u64) { first = first + 64u64 }
+    if (nr == 0u64) { last = last - 64u64 }
+  }
+  var l = first
+  for (k in first until last) {
+    val left = if (eq) { !less(pivot, a[k]) } else { less(a[k], pivot) }
+    a.swap(l, k)
+    if (left) { l = l + 1u64 }
+  }
+  a.swap(lo, l - 1u64)
+  l - 1u64
+}
+
+// the offsets i, ascending, of the elements a[b + i] of a[b, b + 64) that do not go left of
+// the pivot (`eq`: those above it; else those not below it), in off[0, result)
+private fun <T> scanLeft(
+  a: &Buf<T>,
+  b: U64,
+  pivot: &T,
+  eq: Bool,
+  off: &mut Array<U64, 64>,
+  less: (&T, &T) -> Bool
+): U64 requires b <= a.len && 64u64 <= a.len - b {
+  var n = 0u64
+  if (eq) {
+    for (i in 0u64 until 64u64) {
+      off[n & 63u64] = i
+      if (less(pivot, a[b + i])) { n = n + 1u64 }
+    }
+  } else {
+    for (i in 0u64 until 64u64) {
+      off[n & 63u64] = i
+      if (!less(a[b + i], pivot)) { n = n + 1u64 }
+    }
+  }
+  n
+}
+
+// the offsets i, ascending, of the elements a[e - 1 - i] of a[e - 64, e) that go left of the
+// pivot (`eq`: those not above it; else those below it), in off[0, result)
+private fun <T> scanRight(
+  a: &Buf<T>,
+  e: U64,
+  pivot: &T,
+  eq: Bool,
+  off: &mut Array<U64, 64>,
+  less: (&T, &T) -> Bool
+): U64 requires 64u64 <= e && e <= a.len {
+  var n = 0u64
+  if (eq) {
+    for (i in 0u64 until 64u64) {
+      off[n & 63u64] = i
+      if (!less(pivot, a[e - 1u64 - i])) { n = n + 1u64 }
+    }
+  } else {
+    for (i in 0u64 until 64u64) {
+      off[n & 63u64] = i
+      if (less(a[e - 1u64 - i], pivot)) { n = n + 1u64 }
+    }
+  }
+  n
 }
 
 // heapsort of [lo, hi)

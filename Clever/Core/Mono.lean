@@ -67,6 +67,7 @@ partial def mapExprX (ft : Ty → Ty) (fc : String → String) (fx : Expr → Ex
   | .sliceOp t p op ps as c =>
     let op := match op with
       | .plainTy u => .plainTy (ft u)
+      | .wordTy u => .wordTy (ft u)
       | o => o
     .sliceOp (ft t) p op (ps.map (mapPlaceX ft fc fx)) (as.map (mapExprX ft fc fx)) c
   | .construct t v as => .construct (ft t) v (as.map (mapExprX ft fc fx))
@@ -306,6 +307,7 @@ def funcTys (f : Func) : List Ty :=
         | _ => acc) acc
     -- the type `isPlain<T>()` asks about (its instance must exist to be looked at)
     | .sliceOp _ _ (.plainTy u) .. => u :: acc
+    | .sliceOp _ _ (.wordTy u) .. => u :: acc
     | _ => acc
   f.params.map (·.ty) ++ [f.ret] ++ (f.codeExprs ++ f.decreases).foldl (foldExpr fromE) []
 
@@ -413,17 +415,30 @@ where
         !fs.any (·.boxed) && fs.all fun f => go f.ty
       | none => false
 
-/-- Replace every `isPlain<T>()` of the monomorphic code by its literal (see above). -/
+/-- The answer of `isWord<t>()` for a concrete type (SPEC-v3 §3.2): a `Bool`, an integer of
+at most 64 bits, a float or a `RawPtr`, the types whose value is one machine word, so that a
+comparison and a choice between two of them need no branch. Everything else (a record of one
+word too) is not. The Lean model's `ElemWord` instances say the same of each type, and an
+instance's `.mono` theorem proves the literal put here equal to them. -/
+def wordTy : Ty → Bool
+  | .bool | .float .. | .rawPtr => true
+  | .uint w | .sint w => w != .w128
+  | _ => false
+
+/-- Replace every `isPlain<T>()` and `isWord<T>()` of the monomorphic code by its literal
+(see above). -/
 def resolvePlain (p : Program) : Program :=
   let env : RecordEnv := p.datas
   let uses (e : Expr) : Bool := foldExpr (fun acc x => acc || match x with
     | .sliceOp _ _ (.plainTy _) .. => true
+    | .sliceOp _ _ (.wordTy _) .. => true
     | _ => false) false e
   if !(p.funcs.any fun f => (f.codeExprs ++ f.decreases).any uses) &&
      !(p.laws.any (uses ·.claim)) && !(p.consts.any (uses ·.init)) &&
      !(p.ctFuncs.any fun (_, f) => f.codeExprs.any uses) then p else
   let fx : Expr → Expr
     | .sliceOp _ _ (.plainTy t) .. => .boolLit .bool (plainTy env t)
+    | .sliceOp _ _ (.wordTy t) .. => .boolLit .bool (wordTy t)
     | .unary t .not (.boolLit _ b) => .boolLit t !b
     | e => e
   let fixF (f : Func) : Func :=

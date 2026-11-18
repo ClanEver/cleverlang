@@ -2931,6 +2931,14 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
         let t ← resolveTy ta
         expectTy p exp .bool
         return .sliceOp .bool p (.plainTy t) [] [] false
+      if f == "isWord" then
+        -- `isWord<T>()` (SPEC-v3 §3.2): is a `T` one machine word (a `Bool`, an integer of
+        -- at most 64 bits, a float, a `RawPtr`)? Answered by Mono as `isPlain` is
+        let [ta] := tas | throwAt p "`isWord` takes one type: `isWord<T>()`"
+        unless args.isEmpty do throwAt p "`isWord<T>()` takes no arguments"
+        let t ← resolveTy ta
+        expectTy p exp .bool
+        return .sliceOp .bool p (.wordTy t) [] [] false
       if f == "Channel" then elabChannelNew p tas args exp
       else if f == "Atomic" then elabAtomicNew p tas args exp
       else if f == "Map" || f == "Set" then elabMapNew p f tas args exp
