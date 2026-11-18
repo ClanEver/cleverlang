@@ -6667,6 +6667,12 @@ in the commit.
   parameters computed per module) and §6.12 (a buffer lent to a call is a region; loads look
   through disjoint writes and joins; a certificate cell no back edge changes keeps its entry
   value); §17.4 deque 1.89 / 1.69 / 1.73× → 1.44 / 1.40 / 1.34× Rust at 10^4 / 10^5 / 10^6; §17.11 HashMap unchanged by it (numbers and why).
+- 2026-11-18 (`perf/curves`): §16.2 the wide domain (`mulW`, `sqW`, `addW`, `subW`, `redc`),
+  `half`, `fullOrder`, P-256's reduction without a product; §16.3 [k] P in Jacobian
+  coordinates on curves of cofactor 1 (`mulJac`, the incomplete addition and why it is
+  enough); §16.4 products of the towers reduced once per coefficient, operands by
+  reference; §16.7 the numbers: P-256 ECDH 1.62 to 1.13 of AWS-LC's assembly, the
+  BLS12-381 pairing 1.28 to 0.99 of blst.
 
 ## 16. curvekit: fields and curves
 
@@ -6709,10 +6715,13 @@ instance, sizes from `F.W`; model in `tests/models/expects/generics.py`),
 canonical between operations; every operation is constant time in the elements (square
 roots and `pow` branch on public exponents only). The field interface, which the curve
 and tower modules use: `W`, `BITS`, `BYTES`, `ZERO`, `ONE`, `add`, `sub`, `neg`, `dbl`,
-`mul`, `sq`, `inv` (safegcd), `invFermat`, `pow`, `sqrt` and `legendre`, `sgn0`,
+`half`, `mul`, `sq`, `inv` (safegcd), `invFermat`, `pow`, `sqrt` and `legendre`, `sgn0`,
 `choose`, `eq`, `isZero`, `toMont`/`fromMont`, `toBytes`/`fromBytes` (big-endian,
-canonical; `Checked(ok, v)` for what can fail), and the compile-time twins `cmont`,
-`cofU64`, `cadd`, `csub`, `cneg`, `cmul`, `cpow`, `ceq`.
+canonical; `Checked(ok, v)` for what can fail), the wide domain below (`WW`, `HASW`,
+`mulW`, `sqW`, `addW`, `subW`, `subWK`, `redc`), the compile-time twins `cmont`,
+`cofU64`, `cadd`, `csub`, `cneg`, `cmul`, `cpow`, `ceq`, and `fullOrder(n)`: whether a
+curve over the field with a subgroup of prime order n has cofactor 1, by Hasse's bound
+(2 n > m + 1 + 2 sqrt(m)), evaluated at compile time.
 
 - Products: CIOS Montgomery multiplication written as two carry chains per row (low
   halves of the products through one, `mulHi` through the other). Moduli whose top limb is
@@ -6723,10 +6732,23 @@ canonical; `Checked(ok, v)` for what can fail), and the compile-time twins `cmon
   R = 2^RB with RB = 0) and reduces the full product by two folds by c, with a dedicated
   squaring (cross products once, doubled); M[0] = 2^64 - 1 (P-256, Ed448, P-521) has
   -m^-1 = 1 mod 2^64, so each CIOS round adds k ((m + 1) >> 64) to t >> 64 with k the low
-  word (P-256: two products per round instead of eight). Other moduli square by the
+  word (P-256: two products per round instead of eight). For P-256's prime itself the
+  round has no product at all (`redcP256`): k ((m + 1) >> 64) is the words k << 32,
+  k >> 32, k - (k << 32) and k - (k >> 32) - borrow, added in one carry chain (the
+  reduction of OpenSSL's ecp_nistz256, Gueron and Krasnov 2014). Other moduli square by the
   product (a dedicated squaring was not faster on Pasta). The final conditional
   subtraction selects by a mask (no `&&`: clang compiled that into a branch on the
   secret comparison).
+- The wide domain (lazy reduction; Aranha, Karabina, Longa, Gebotys and Lopez, EUROCRYPT
+  2011, as in blst's `fp12_tower.c`), offered when 4 m < R (`HASW`; BLS12-381's p): a
+  wide value is 2N words, an integer below m R that stands for itself modulo m. `mulW`
+  and `sqW` are the full products, `addW` and `subW` add and subtract modulo m R (a
+  conditional subtraction or addition of m in the high half), `subWK` is the plain
+  difference for Karatsuba's middle term (which cannot borrow), and `redc` is one
+  Montgomery reduction, w / R mod m: N rounds on the low half, then the high half and one
+  conditional subtraction. A sum of products pays one reduction instead of one per
+  product. The bounds are kept by construction and stated at each function; nothing is
+  checked at run time and nothing is assumed (no entry in a trust report).
 - Inversion: Bernstein-Yang safegcd generalised to L = BITS / 62 + 1 signed 62-bit limbs
   with libsecp256k1's half-delta divsteps in batches of 59: 590 divsteps up to 256 bits
   (libsecp256k1's bound), else Bernstein-Yang Theorem 11.2's floor((49 d + 57) / 17) + 1,
@@ -6752,14 +6774,33 @@ MB1, MB2, G1, G2)` over a field instance F with scalars in S. Projective coordin
 the complete addition formulas of Renes, Costello and Batina (EUROCRYPT 2016): Algorithm 7
 for a = 0, 4 for a = -3, 1 otherwise, and their complete doublings (Algorithms 9, 6, 3:
 6 to 8 products instead of 12). In the windowed multiplications the five doublings of a
-window run in Jacobian coordinates for a = 0 and a = -3 (dbl-2009-l, dbl-2001-b of the
-Explicit-Formulas Database; doubling has no exceptional case in a prime-order group, and
-the identity, which becomes (0, 0, 0) there, is mapped back explicitly), entered and left
-once per window; the table additions stay complete. Scalar multiplication by signed 5-bit windows (Booth
+window run in Jacobian coordinates for a = 0 and a = -3 (dbl-2009-l, and dbl-2001-b
+arranged as 4M + 4S with ten small operations in the order of OpenSSL's ecp_nistz256;
+doubling has no exceptional case in a group of odd order, and the identity, which has
+Z = 0 there, is mapped back explicitly). Scalar multiplication by signed 5-bit windows (Booth
 recoding, digits in [-16, 16], a 16-entry table of [1] P .. [16] P read by a full scan and
 a conditional negation; constant time), Shamir's trick for [k1] P + [k2] Q, SEC 1 point
 encodings (uncompressed and compressed), ECDSA verification (SEC 1 §4.1.4) and ECDH
 (SEC 1 §3.3.1).
+
+Two forms of the windows. With the endomorphism, for [k1] P + [k2] Q, and on a curve with a
+cofactor (BLS12-381's G1 and G2), the accumulator is projective between windows, the
+doublings are entered and left once per window, and the table additions are the complete
+formulas. On a curve of cofactor 1 with a = 0 or a = -3 and n >= 2^(64 S.W - 1) (`JAC`,
+decided at compile time by `F.fullOrder`: P-256 and P-384), [k] P stays in Jacobian
+coordinates (`mulJac`): the scalar is reduced modulo n by one conditional subtraction, the
+table is Jacobian, and a window is five doublings and the 12M + 4S addition
+add-1998-cmo-2, which is not complete. It is enough: with A_i = floor(k / 32^i) +
+b(5 i - 1) the accumulator's scalar after window i, window i adds [d_i] P to
+[32 A_(i+1)] P, and for a point of prime order n the two are equal or opposite only if
+32 A_(i+1) = +-d_i modulo n; as integers that forces both to be the identity (Z = 0,
+selected without a branch), and modulo n it needs 32 A_(i+1) >= n - 16, impossible for
+i >= 1 since 32 A_(i+1) <= k / 32^i + 32. Only the last window can meet it (k = n + 2 d_0
+on curves with n mod 32 in 1 .. 16), so the last addition is the complete one. The
+argument is in the source at `mulJac`; it rests on the curve's parameters (n prime, the
+order of the group) like everything else in the kit, and on nothing checked or assumed
+at run time. The generated arm64 code of `mulJac`, `addJ` and `dbl5JJ` has no conditional
+branch other than loop counters.
 
 The GLV endomorphism (Gallant, Lambert and Vanstone 2001): BETA, a cube root of unity in
 F, with LAMBDA in S such that (x, y) -> (beta x, y) is [lambda], and libsecp256k1's split
@@ -6783,7 +6824,14 @@ they provide it themselves, so they stack. Squares: complex squaring in `QuadExt
 products of F), Chung and Hasan's SQR2 in `CubicExt` (two products and three squares).
 `QuadExt` feeds its products' sums unreduced (`F.addLazy`) when the prime field has
 4 m < R (BLS12-381's p): a Montgomery product of operands below 2 m is then still below
-2 m before its final subtraction; the extension fields' `addLazy` is the reduced sum. An element is the flat array of its
+2 m before its final subtraction; the extension fields' `addLazy` is the reduced sum.
+Over a field with a wide domain (§16.2) the towers have one too (a wide value is the wide
+values of the coefficients; `QuadExt` for beta = -1 and beta = the generator below,
+`CubicExt` for xi = 1 + that generator) and reduce a product once per coefficient: an Fp2
+product is three full products and two reductions of Fp, an Fp6 product eighteen and six
+(blst's `mul_fp6x2`), an Fp12 product fifty-four and twelve instead of fifty-four
+Montgomery products; Fp2 squares by `sqW` and two reductions in one function. The tower
+functions take their operands by reference (by value, every call copied them). An element is the flat array of its
 coefficients' words (`Array<U64, W>`, c0 first). BK and XK pick how to multiply by beta
 and xi (a negation for beta = -1, a coefficient shuffle for beta = the generator of the
 field below, a multiplication by 1 + that generator, or a general product). Products are
@@ -6799,13 +6847,17 @@ and G2 (the M-type sextic twist over Fp2) as `ShortWeierstrass` instances over F
 Fp2, and the optimal ate pairing: the Miller loop over |x| = 0xd201000000010000 with T
 in Jacobian coordinates on the twist (the doubling and addition steps of Costello, Lange
 and Naehrig, ePrint 2010/354 Algorithms 26 and 27, as zkcrypto/bls12_381: no inversion)
-and each line multiplied in as a 014-sparse element (13 Fp2 products instead of 18),
+and each line multiplied in as a 014-sparse element (13 Fp2 products instead of 18, kept
+unreduced until the two Fp6 coefficients are complete: 12 reductions of Fp),
 conjugated for x < 0, then the final exponentiation: the easy part by a conjugation, an inversion and
 the Frobenius map, the hard part as (x - 1)^2 (x + p) (x^2 + p^2 - 1) + 3 (Hayashida,
 Hayasaka and Teruya, ePrint 2020/875), which raises to 3 (p^4 - p^2 + 1) / r, with its
 315 squarings in the cyclotomic subgroup done by Granger and Scott's formulas (PKC 2010:
 three Fp4 squarings instead of a full Fp12 squaring, about 1.9 times faster pairing,
-measured under load). So the
+measured under load; each Fp4 squaring is three unreduced Fp2 squares and four
+reductions). The Frobenius map of Fp12 multiplies by its constant in Fp2 (three Fp2
+products, `mulFrobGen`) instead of as an Fp6 element. `bls_pair`, which pairs two decoded
+points, takes their affine coordinates as decoded (`blsPairing` would invert Z = 1 twice). So the
 result is the cube of the reduced pairing, as in zkcrypto/bls12_381 and blst (cubing is
 a bijection on GT), and e(G1, G2) equals zkcrypto's published `Gt::generator`.
 
@@ -6896,6 +6948,78 @@ latency of the dependent reduction and the group formulas, not the instruction s
 Other shapes (N > 4, Ed448 and P-521) keep `mulFriendly` through `mulCall`. Pasta stays on `PastaField` (§16.2): neither
 specialised shape covers its primes. Remaining work: those, hash to curve, signing, the
 GLV endomorphism of BLS12-381's G1, the laws of §16.6 as proofs.
+
+**Unreduced towers, Jacobian windows** (stream `perf/curves`, 2026-11-18). The pairing
+reduces once per coefficient (§16.2 the wide domain, §16.4), and [k] P on P-256 and P-384
+stays in Jacobian coordinates with ecp_nistz256's reduction, doubling and addition
+(§16.2, §16.3). `bench/scoreboard.py --rows p256-ecdh,k256-ecdh` and `--rows
+bls12381-pairing`, each with `--competitors --checkout before=<the sources of 9bc6b43
+through the same compiler>`, 15 alternating rounds, on a host that was not quiet (load 184
+to 197 for the ECDH rows, 83 to 86 for the pairing; the ratios are paired, the times are
+inflated):
+
+| Row | now | before | Competitor | now / it |
+|---|---|---|---|---|
+| P-256 ECDH | 55.10 us | 71.01 us (0.720x, 15/15) | AWS-LC (P-256 assembly): 47.79 us | 1.131 (loss, 4/15; was 1.62) |
+| P-256 ECDH | 55.10 us | | RustCrypto p256: 147.8 us | 0.370 (win) |
+| secp256k1 ECDH | 44.96 us | 45.53 us (1.038x, 6/15: the same) | RustCrypto k256: 54.88 us | 0.898 (win) |
+| BLS12-381 pairing | 793.6 us | 1,084 us (0.746x, 15/15) | blst 0.3.16 with assembly: 812.8 us | 0.986 (tie, 10/15; was 1.28) |
+
+Hardware counters of the same binaries (`proc_pid_rusage`, the fewest cycles of 20 short
+runs, per call), which the load disturbs less: P-256 ECDH 96.2k cycles and 444k
+instructions against AWS-LC's 86.9k and 434k (1.107 and 1.023; before: 138.7k and 542k);
+the pairing 1.584M cycles and 7.17M instructions against blst's 1.575M and 7.02M (1.005
+and 1.021; before: 1.912M and 9.77M). Where it came from, one step at a time:
+
+- Pairing, cycles per call: 1.912M; unreduced Fp2, Fp6 and Fp12 products, the sparse line
+  product and the Fp4 squarings 1.640M (a locked A/B at load 10: 1.290 to 1.092 of blst);
+  operands by reference 7.54M to 7.47M instructions, no measurable change in cycles; no
+  inversions for decoded points 7.36M; Fp2 squaring through `sqW`, Fp12 squaring combined
+  after the reductions and the cheaper Frobenius constant 7.17M and 1.584M.
+- P-256, locked A/B at load 10, time over AWS-LC's: 1.587; Jacobian windows alone 1.407;
+  the shift reduction alone 1.530; both 1.371. Then by counters: the doubling as 4M + 4S
+  with ten small operations instead of 3M + 5S with sixteen, in ecp_nistz256's order, 517k
+  to 485k instructions; the reduction round as one 128-bit difference (a product 130 to 115
+  instructions, 23 to 20 cycles in four independent chains, AWS-LC's 23; a square 106 to
+  93 and 20 to 17, AWS-LC's 19) 485k to 445k instructions and 104.4k to 96.2k cycles.
+  Five doublings are 1,144 cycles (AWS-LC's `point_double` five times: 1,182), an addition
+  423 (405), [k] P 89.1k.
+
+Tried and not kept: the five doublings inlined into the window loop (1.328 against 1.229
+of AWS-LC in a locked A/B at load 40, and 13 MB of C instead of 12); the P-256 product with
+the reduction interleaved row by row, as the assembly has it (five doublings 1,267 cycles
+against 1,245); the field products as calls inside the doubling (1,313 against 1,241);
+ecp_nistz256's statement order for the addition (481 cycles against 471), the addition
+without the identity selection (488) and with reference parameters (470); the Fp12
+squaring combined in the wide domain (17,669 instructions against 16,894). The formula's
+textbook order of the doubling costs 5% under the scheduling pass (1,303 cycles; 1,247
+with `--opt-off sched`); ecp_nistz256's order is the same either way (1,237 and 1,238).
+Not built because the count does not pay: an affine table (one inversion and the
+normalisation cost what the 51 mixed additions save), a table with a common Z (one
+product per window), cached Z^2 and Z^3 (the scan of 20 words instead of 12 costs what the
+two products save).
+
+What is left for P-256 against the assembly: the inversion (4.9k cycles against 3.2k for
+s2n-bignum's `bignum_montinv_p256`, whose divsteps keep f, g and the matrix in one word;
+`lib/crypto/safegcd.clv` is shared with X25519 and Vesta), the addition's 423 cycles
+against 405 at fewer instructions (2,060 against 2,131; the cause is not found), and the
+table scan (about 470 instructions a window against 228 with NEON, the same cycles). For
+the pairing: the towers still copy coefficients in and out of flat arrays (§16.8 item 2),
+the modulus is rematerialised as immediates in every product and wide addition (106 of
+the 450 instructions of the 6-limb Montgomery product), the Fp12 inverse and Frobenius map
+are 83k and 10.8k instructions against blst's 68k and 7.4k, and compressed cyclotomic
+squarings (Karabina) are not tried. [k1] P + [k2] Q and secp256k1's endomorphism keep the
+projective accumulator.
+
+Constant time and trust: `mulJac`, `addJ`, `dbl5JJ` and the field code they inline compile
+to arm64 with no conditional branch other than loop counters and the stack check (read
+from clang's assembly; `clever secrets` has nothing to check, §16.8 item 8). `clever trust`
+lists no new assumption for `ecdsa.clv` or `bls12381.clv`; the new functions add checked
+trap sites on public index arithmetic (327 to 375 and 140 to 149). Tests: the strict
+differential run on interp, C, wasm and JS of `ecdsa`, `bls12381`, `montfield`, `x448`,
+`ed448`, `towers` and `weierstrass`; 75 new [k] G calls on the edges of the Jacobian
+windows (k = n - 2 j, k below 32, zero low digits, the top window's digit 2). The Lean
+model target and `tests/run.sh` were not run in this stream (left to the batch run).
 
 ### 16.8 What the language made awkward (findings of the curve kit)
 

@@ -244,3 +244,22 @@ elements through `bench/scoreboard/vecops.c` (Clever against itself across check
 guard). Their Rust side (Vec, driftsort, ipnsort, the radix crates, VecDeque, BinaryHeap, in its
 fastest configuration) is `bench/vec/run.sh`; the before/after table against it is in SPEC-v3
 §17.4 ("Benchmarks").
+
+## Curves (`p256-ecdh`, `bls12381-pairing`, 2026-11-18)
+
+Branch `perf/curves` at 953ebbf9 against its base 9bc6b43's `lib/crypto` through the same
+compiler (`--checkout before=out/base-src`), `--competitors`, 15 alternating rounds, one
+lock slot per source file. The host was not quiet: load 184 to 197 during the ECDH rows and
+83 to 86 during the pairing, so the times are inflated and only the paired ratios carry
+over; the quiet-run table above is not updated from this run.
+
+| Workload | Clever | before | Competitor | Its time | Ratio | Rounds won | Verdict |
+|---|---:|---:|---|---:|---:|---:|---|
+| P-256 ECDH | 55.10 us | 71.01 us (0.720, 15/15) | RustCrypto `p256` / AWS-LC (P-256 asm) | 147.8 / 47.79 us | 0.370 / 1.131 | 15 / 4 | **win** / loss (was 1.616) |
+| secp256k1 ECDH (guard) | 44.96 us | 45.53 us (1.038, 6/15) | RustCrypto `k256` / AWS-LC | 54.88 / 227.5 us | 0.898 / 0.206 | 12 / 15 | **win** / **win** |
+| BLS12-381 pairing | 793.6 us | 1,084 us (0.746, 15/15) | `blst` 0.3.16 asm | 812.8 us | 0.986 | 10 | tie (was 1.276) |
+
+Cycles and instructions per call of the same binaries (`proc_pid_rusage`, fewest of 20
+short runs): P-256 ECDH 96.2k and 444k, AWS-LC 86.9k and 434k (1.107, 1.023), before 138.7k
+and 542k; the pairing 1.584M and 7.17M, blst 1.575M and 7.02M (1.005, 1.021), before 1.912M
+and 9.77M. What changed, what was tried and rejected, and what is left: SPEC-v3 §16.7.
