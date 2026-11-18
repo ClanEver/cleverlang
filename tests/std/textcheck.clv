@@ -61,6 +61,57 @@ export fun fmt64Fast(seed: U64, n: U64): U64 {
   bad
 }
 
+// the i-th double of `fmt64Fast`'s kinds for a seed (random bits; few set bits; near the
+// ends of the significand; near a short decimal), for the checks below
+fun f64Probe(seed: U64, i: U64): U64 {
+  val r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+  val kind = r % 4u64
+  val r2 = mix(r)
+  var bits = r2
+  if (kind == 1u64) {
+    val frac =
+      (1u64 << (r2 % 52u64)) | (1u64 << ((r2 >> 8) % 52u64)) | (1u64 << ((r2 >> 16) % 52u64))
+    bits = ((r2 >> 24) % 2047u64) << 52 | frac
+  } else if (kind == 2u64) {
+    val near = (r2 >> 8) % 64u64
+    val frac = if (r2 % 2u64 == 0u64) { near } else { 0xfffffffffffffu64 - near }
+    bits = ((r2 >> 24) % 2047u64) << 52 | frac
+  } else if (kind == 3u64) {
+    val digits = r2 % 17u64 + 1u64
+    var m = (r2 >> 8) % 100000000000000000u64
+    for (d in digits until 17u64) { m = m / 10u64 }
+    var x = m.toF64()
+    for (j in 0u64 until (r2 >> 56) % 23u64) { x = x / 10.0f64 }
+    bits = x.toBits() +% (r2 >> 40) % 3u64 -% 1u64
+  }
+  if ((bits >> 52) & 0x7ffu64 == 0x7ffu64) { bits = bits ^ (1u64 << 62) }
+  bits
+}
+
+// the in-place one-product writer (`ftFormat64At`, which lib/std/json.clv prints with)
+// against the one that appends (`ftFormat64Fast`): the same text and the same give-ups, both
+// signs
+export fun fmt64At(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    val bits = f64Probe(seed, i)
+    if (!ftFormat64AtAsRef(bits)) { bad = bad + 1u64 }
+    if (!ftFormat64AtAsRef(bits ^ (1u64 << 63))) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// a JSON number's text against `F64.toStr`'s on the same doubles, both signs
+export fun jsonNumText(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    val bits = f64Probe(seed, i)
+    if (!jsonNumTextAsRef(bits)) { bad = bad + 1u64 }
+    if (!jsonNumTextAsRef(bits ^ (1u64 << 63))) { bad = bad + 1u64 }
+  }
+  bad
+}
+
 // the F64s near every power of two and of ten, and the least subnormals: `n` bit patterns on
 // either side of each
 export fun fmt64Edges(n: U64): U64 {

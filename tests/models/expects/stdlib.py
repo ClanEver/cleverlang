@@ -1862,6 +1862,65 @@ def _json_arena_texts():
     return ts
 
 
+def _json_scan_texts():
+    """Texts for the parser's word scans (2026-11-18: one or two whitespace bytes as bytes,
+    then spaces 8 at a time with any other whitespace byte stepped over; a string's plain
+    run by a word, three more words, then 64 bytes at a time): whitespace runs of a line
+    feed, CR LF or nothing and 0 to 34 spaces at every place whitespace may stand, runs
+    with one other whitespace byte at every offset of 18, runs of pairs, and strings and
+    keys whose plain run is 0 to 41 and 94 to 98 bytes before each kind of byte that ends
+    it (0x7F does not)."""
+    e_acute = chr(0xE9)
+    ts = []
+    for k in range(0, 35):
+        for lead in (chr(10), chr(13) + chr(10), ""):
+            w = lead + " " * k
+            ts.append("[" + w + "1," + w + '"s"' + w + "," + w + "{" + w + '"k"' + w + ":" + w + "null" + w +
+                      "}" + w + "]" + w)
+    for k in range(0, 18):
+        for mid in (chr(9), chr(10), chr(13)):
+            w = " " * k + mid + " " * (17 - k)
+            ts.append("[" + w + "true" + w + "," + w + '{"a"' + w + ":" + w + "[" + w + "]" + w + "}" + w + "]")
+        ts.append("[" + (chr(10) + chr(9)) * k + "0" + (" " + chr(13)) * k + "]")
+    tails = ["", _B + "n", _B + '"', e_acute, _U + "0041", chr(0x7F) + "q"]
+    for n in list(range(0, 42)) + [94, 95, 96, 97, 98]:
+        ts.append("[" + ",".join('"' + "p" * n + x + '"' for x in tails) + "]")
+        ts.append("{" + ",".join('"' + "k" * n + x + '":' + str(i) for i, x in enumerate(tails)) + "}")
+    return ts
+
+
+def _json_scan_errors():
+    """Texts the word scans must stop in: a byte that is no whitespace (a control character,
+    a byte that is not ASCII, a letter) after 0 to 17 spaces, alone and behind a line feed,
+    and a control character or the end of the text after a plain run of 0 to 41 and 95 to
+    97 bytes."""
+    ts = []
+    for k in range(0, 18):
+        for bad in (chr(1), chr(0x0C), chr(0xA0), "x"):
+            ts.append("[" + " " * k + bad + " " * 3 + "1]")
+            ts.append("[1" + chr(10) + " " * k + bad + "]")
+    for n in list(range(0, 42)) + [95, 96, 97]:
+        ts.append('["' + "p" * n + chr(0x1F) + '"]')
+        ts.append('"' + "p" * n)
+        ts.append('{"' + "k" * n + chr(9) + '":1}')
+    return ts
+
+
+def _num_layout_bits():
+    """Doubles for every layout of the printer's in-place writer (2026-11-18): 1, 2, 8, 9,
+    16 and 17 significant digits with the point at every place from 7 zeros after `0.` to
+    22 digits before it (so every plain layout and both exponent forms), both signs."""
+    import struct
+    out = []
+    for n in (1, 2, 8, 9, 16, 17):
+        digits = "12345678901234567"[:n - 1] + "3"
+        for k in range(-7, 23):
+            x = float(digits + "e" + str(k - n))
+            for v in (x, -x):
+                out.append(struct.unpack("<Q", struct.pack("<d", v))[0])
+    return out
+
+
 def _json_arena_errors():
     """Texts the parser refuses, for `errorOf` (the reference above gives each one's error)."""
     e_acute = chr(0xE9)
@@ -1950,13 +2009,16 @@ def register_json(m):
     # every hand-written error above is also what the reference parser says
     for t, e in errs:
         assert _jref_error(t.encode("utf-8")) == e, (t, e, _jref_error(t.encode("utf-8")))
-    errs = errs + [(t, _jref_error(t.encode("utf-8"))) for t in _json_arena_errors()]
-    assert all(_jref_error(t.encode("utf-8")) != "ok" for t in _json_arena_errors()), "an accepted text among the errors"
+    errs = errs + [(t, _jref_error(t.encode("utf-8"))) for t in _json_arena_errors() + _json_scan_errors()]
+    assert all(_jref_error(t.encode("utf-8")) != "ok" for t in _json_arena_errors() + _json_scan_errors()), \
+        "an accepted text among the errors"
     texts = texts + _json_arena_texts()
+    # (not walked by `shape`: the scans are the parser's, and `compact` runs it)
+    scans = _json_scan_texts()
     probes = ['{"k":[10,"s",[1],{"a":null},true,false,null],"o":{"x":1,"y":[2,3],"z":{"w":"v"}},"e":[],"n":5}',
               '{"k":{"a":[],"b":{},"' + chr(0xE9) + '":"' + _U + '00e9","' + _B + 'n":[[1],[2,[3]]]},"k":0}']
     m.CASE["std_json"] = [
-        ("compact", lambda s: j_compact(s), [[js(t)] for t in texts]),
+        ("compact", lambda s: j_compact(s), [[js(t)] for t in texts + scans]),
         ("errorOf", lambda s: StrV(dict(errs)[json.loads(s)]), [[js(t)] for t, _ in errs]),
         ("shape", lambda s: j_shape(s), [[js(t)] for t in texts if len(t) < 400] + [[js("[1,")]]),
         ("probe", lambda s, k, i: j_probe(s, k, i),
@@ -1986,9 +2048,9 @@ def register_json(m):
          [[M64, -(1 << 63), js("")], [0, (1 << 63) - 1, js("é\t" * 9)]]),
         ("parseBytes", lambda b: StrV(_jparse_model(bytes(b))),
          [[list(t)] for t, _ in _parse_bytes_cases()] + [[list(t)] for t in _json_arena_bytes()]),
-        ("numText", lambda b: StrV(fmt(64, b)), [[b] for b in _num_bits()]),
+        ("numText", lambda b: StrV(fmt(64, b)), [[b] for b in _num_bits() + _num_layout_bits()]),
         ("numBits", lambda t: _num_parse_bits(t), [[js(t)] for t in _num_texts()]),
-        ("numAgrees", lambda seed, n: True, [[1, 300], [2, 300]]),
+        ("numAgrees", lambda seed, n: True, [[1, 300], [2, 300], [3, 1500]]),
     ]
 
 
