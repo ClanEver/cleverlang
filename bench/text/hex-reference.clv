@@ -1,0 +1,24 @@
+// Scalar comparison for releases without the public hex API. The benchmark provides
+// valid lowercase input to decode; errors are outside the timed workload.
+private fun benchHexEncode(b: &Bytes): String {
+  var out = Bytes()
+  val alphabet = b"0123456789abcdef"
+  for (c in b) {
+    out.push(alphabet[(c >> 4).toU64()])
+    out.push(alphabet[(c & 15u8).toU64()])
+  }
+  String(out)
+}
+
+private fun benchHexDecode(text: &Bytes): Result<Bytes, U64> {
+  var out = Bytes()
+  var hi = 0u8
+  for (i in 0u64 until text.len) {
+    val c = text[i]
+    val d = if (c >= 48u8 && c <= 57u8) { c - 48u8 } else {
+      if (c >= 97u8 && c <= 102u8) { c - 87u8 } else { return Err(i) }
+    }
+    if (i % 2u64 == 0u64) { hi = d } else { out.push((hi << 4) | d) }
+  }
+  if (text.len % 2u64 == 0u64) { Ok(out) } else { Err(text.len - 1u64) }
+}

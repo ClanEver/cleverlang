@@ -14,6 +14,10 @@ atoi_simd = "=0.16.1"
 base64 = "=0.22.1"
 base64-simd = "=0.8.0"
 
+hex = "=0.4.3"
+faster-hex = "=0.10.0"
+const-hex = "=1.19.3"
+
 [profile.release]
 opt-level = 3
 lto = true

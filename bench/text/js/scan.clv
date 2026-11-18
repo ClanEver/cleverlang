@@ -1,0 +1,68 @@
+// The scanner workloads for run.py. Reps = 0 measures setup.
+import std.*
+
+@limits(heap = 256 MiB)
+
+export fun rfindLoop(n: U64, reps: U64): U64 {
+  val text = "needle ".padEnd(n, 120u32)
+  var sum = 0u64
+  for (i in 0u64 until reps) { sum = sum + (text.rfind("needle") ?: n) + 1u64 }
+  sum
+}
+
+export fun linesLoop(n: U64, reps: U64): U64 {
+  val text = "alpha\nb\ngamma\ndelta\n".repeat(n / 19u64)
+  var sum = 0u64
+  for (i in 0u64 until reps) {
+    val p = text.lines()
+    sum = sum + p.size() + p.bytes.len
+  }
+  sum
+}
+
+export fun splitLoop(n: U64, reps: U64): U64 {
+  val text = "alpha\nb\ngamma\ndelta\n".repeat(n / 19u64)
+  var sum = 0u64
+  for (i in 0u64 until reps) {
+    val p = text.split("\n")
+    sum = sum + p.size() + p.bytes.len
+  }
+  sum
+}
+
+export fun replaceLoop(n: U64, reps: U64): U64 {
+  val text = "alpha\nb\ngamma\ndelta\n".repeat(n / 19u64)
+  var sum = 0u64
+  for (i in 0u64 until reps) {
+    val result = text.replace("\n", "!")
+    sum = sum + result.utf8.len
+  }
+  sum
+}
+
+export fun caseLoop(n: U64, reps: U64): U64 {
+  val text = "MiXeD téXT!".repeat(n / 12u64)
+  var sum = 0u64
+  for (i in 0u64 until reps) {
+    val upper = text.toUpperAscii()
+    val lower = text.toLowerAscii()
+    sum = sum + upper.utf8.len + lower.utf8.len
+  }
+  sum
+}
+
+export fun readLoop(n: U64, reps: U64): U64 {
+  val text = "0123456789012345678901234567890123456789012345678901234567X\n"
+  val input = text.repeat(n / 60u64)
+  var sum = 0u64
+  for (i in 0u64 until reps) {
+    var src = memStream(input.utf8, 0u64)
+    var reader = bufReader(0u64)
+    var out = Bytes()
+    for (j in 0u64 until n / 60u64) {
+      out.clear()
+      sum = sum + reader.readLine(src, out)
+    }
+  }
+  sum
+}

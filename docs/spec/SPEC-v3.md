@@ -7429,10 +7429,40 @@ one (a character split around a skipped ASCII block), which is why those inputs 
 `clever trust` lists the pair under `assumed` for a C build (§6.1). Not done: the wasm
 route (a module without a `Vec` in its source stays MVP), `parseU64` against atoi_simd.
 
+**Buffered I/O and text scans (2026-11-18, branch `perf/io-text`).** `Bytes.findByte(c, from)`
+returns the first matching byte offset at or after `from`, with the byte length as the
+sentinel. Reverse substring search tests first-and-last candidates from right to left,
+verifying each candidate against the full needle. `StringBuilder.addFixed(x, digits)`
+appends fixed-point F64 text with the same rounding as `x.toFixed(digits)`.
+`hexEncode(b)` emits lowercase hex. `hexDecode(text)` accepts either case and
+returns the first invalid byte offset, or the offset of the final unpaired digit.
+
+The owned formatting baselines time 100,000 values with one fresh string per value:
+seven alternating rounds, best of five per round, Apple M5 Max, Clever base `43dc4840`
+and the same cached compiler. Ratios are paired median Clever time divided by Rust time.
+F64 shortest output uses each formatter's own display conventions.
+
+| Owned format | Rust | Before | After |
+|---|---|---:|---:|
+| U64 decimal, uniform | `std` | 0.834× | 0.880× |
+| U64 decimal, uniform | `itoa` | 0.818× | 0.874× |
+| U64 decimal, mixed lengths | `std` | 0.658× | 0.643× |
+| U64 decimal, mixed lengths | `itoa` | 0.677× | 0.682× |
+| F64 shortest, random bits | `std` | 0.174× | 0.170× |
+| F64 shortest, random bits | `ryu` | 0.773× | 0.764× |
+| F64 shortest, cents | `std` | 0.396× | 0.376× |
+| F64 shortest, cents | `ryu` | 0.555× | 0.564× |
+| U128 decimal, uniform | `std` | 43.813× | 43.306× |
+| U128 decimal, uniform | `itoa` | 45.707× | 46.334× |
+| U128 decimal, mixed lengths | `std` | 11.421× | 11.562× |
+| U128 decimal, mixed lengths | `itoa` | 11.756× | 11.790× |
+
 **Change log.**
 - 2026-11-17 (night, stream `utf8-native`): `@native(g)` (SPEC-v1 §8.5); the vector UTF-8
   validator `strIsUtf8Vec` on the C target, law `utf8_native_ref`, `tests/cases/utf8_long`,
   `err_native_user`, `Clever/Tests/Native.lean`; the numbers above.
+- 2026-11-18 (branch `perf/io-text`): reverse search, byte search, fixed-point appending,
+  text conversion fast paths and paired Rust measurements.
 
 ### 17.3 Math: `lib/std/math.clv`
 

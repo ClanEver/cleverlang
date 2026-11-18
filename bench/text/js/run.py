@@ -7,6 +7,9 @@ with `reps` repetitions (best of 5 after a warm-up) and with 0 (the setup), and 
 median time per call and the checksums, which must agree across the pairs.
 
   python3 bench/text/js/run.py [--pair NAME=CLEVER_BIN:STD_DIR ...] [--rounds N] [--n BYTES]
+                               [--scans]
+
+--scans times reverse search, one-byte text operations, ASCII case and buffered reads.
 """
 import argparse
 import os
@@ -45,6 +48,7 @@ def main():
     ap.add_argument("--pair", action="append", default=[])
     ap.add_argument("--rounds", type=int, default=5)
     ap.add_argument("--n", type=int, default=1 << 20)
+    ap.add_argument("--scans", action="store_true", help="time text scans instead of Base64")
     ap.add_argument("--reps", type=int, default=20)
     o = ap.parse_args()
     pairs = o.pair or ["here=%s:%s" % (os.path.join(ROOT, ".lake", "build", "bin", "clever"),
@@ -54,17 +58,19 @@ def main():
     with open(node, "w") as f:
         f.write(NODE)
     mods = {}
+    stem = "scan" if o.scans else "b64"
+    funcs = ("rfindLoop", "linesLoop", "splitLoop", "replaceLoop", "caseLoop", "readLoop") if o.scans else ("encLoop", "decLoop")
     for p in pairs:
         name, rest = p.split("=", 1)
         clever, std = rest.split(":", 1)
         d = os.path.join(OUT, name)
         os.makedirs(d, exist_ok=True)
-        shutil.copy(os.path.join(HERE, "b64.clv"), d)
+        shutil.copy(os.path.join(HERE, stem + ".clv"), d)
         with open(os.path.join(d, "clever.toml"), "w") as f:
             f.write('[deps]\nstd = { path = "%s" }\n' % os.path.abspath(std))
-        subprocess.check_call([clever, "js", os.path.join(d, "b64.clv"), "-o", os.path.join(d, "b64.mjs")])
-        mods[name] = os.path.join(d, "b64.mjs")
-    for fn in ("encLoop", "decLoop"):
+        subprocess.check_call([clever, "js", os.path.join(d, stem + ".clv"), "-o", os.path.join(d, stem + ".mjs")])
+        mods[name] = os.path.join(d, stem + ".mjs")
+    for fn in funcs:
         times = {k: [] for k in mods}
         sums = {}
         for r in range(o.rounds):

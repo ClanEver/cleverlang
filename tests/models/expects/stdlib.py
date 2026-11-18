@@ -440,6 +440,24 @@ def more_doubles():
     return bits
 
 
+def eval_hex_bytes(arg):
+    return bytes(json.loads(arg))
+
+
+def find_byte_arg(data, c, start):
+    index = data.find(bytes([c]), min(start, len(data)))
+    return index if index >= 0 else len(data)
+
+
+def decode_hex_arg(text):
+    for i, char in enumerate(text):
+        if char not in b"0123456789abcdefABCDEF":
+            return f"invalid {i}"
+    if len(text) % 2:
+        return f"invalid {len(text) - 1}"
+    return "ok " + bytes.fromhex(text.decode()).hex()
+
+
 def register(m):
     register_base64(m)
     register_math(m)
@@ -448,7 +466,8 @@ def register(m):
     register_time(m)
     m.CASE["std_strings"] = [
         ("radix", lambda x, b: StrV(radix(x, b)),
-         [[0, 10], [255, 16], [M64, 36], [M64, 2], [12345, 7], [35, 36]]),
+         [[0, 10], [255, 16], [M64, 36], [M64, 2], [12345, 7], [35, 36],
+          *[[x, base] for base in (2, 4, 8, 16, 32) for x in (1, 31, 32, 1 << 63, M64)]]),
         ("radixSigned", lambda x, b: StrV(radix_signed(x, b)),
          [[0, 10], [-(1 << 63), 2], [(1 << 63) - 1, 36], [-255, 16], [-1, 10]]),
         ("parseU", lambda s, b: StrV(parse_u(json.loads(s), b)),
@@ -545,7 +564,8 @@ def register(m):
                             [0xE2, 0x82], [0xF0, 0x9F, 0x98], [0xEF, 0xBF, 0xBF], [0x7F, 0x80]]]),
         ("lossy", lambda b: StrV(bytes(json.loads(b)).decode("utf-8", "replace")),
          [[bs(b)] for b in [[65, 255, 66, 224, 128, 226, 130], [], [0xF0, 0x9F, 0x98, 0x41],
-                            [0xED, 0xA0, 0x80], [0xC2], [0xF4, 0x90], [0xE0, 0xA0, 0x80]]]),
+                            [0xED, 0xA0, 0x80], [0xC2], [0xF4, 0x90], [0xE0, 0xA0, 0x80],
+                            list(("aé😁" * 30).encode()), [97] * 65 + [0xFF]]]),
         ("encode", encode, [[0], [127], [128], [0x7FF], [0x800], [0xD7FF], [0xD800], [0xDFFF],
                             [0xE000], [0xFFFF], [0x10000], [0x10FFFF], [0x110000], [M64 >> 32]]),
         ("search", lambda s, n: search(json.loads(s), json.loads(n)),
@@ -572,6 +592,9 @@ def register(m):
           [js("a" * 512 + "needle"), js("needle")],
           [js("l" + "a" * 600 + "needle"), js("needle")],
           [js("x" * 512 + "résumé"), js("résumé")],
+          # Reverse vector and word boundaries, including a failed later candidate.
+          *[[js("needle" + "a" * n), js("needle")] for n in (6, 7, 8, 62, 63, 64, 65, 127, 128)],
+          [js("a" * 60 + "needle" + "n1234e" * 32), js("needle")],
           [js("a" * 511 + "needl"), js("needle")]]),
         ("slice", lambda s, a, b: slice_(json.loads(s), a, b),
          [[js("héllo"), 1, 3], [js("héllo"), 1, 2], [js("héllo"), 0, 6], [js("héllo"), 3, 7],
@@ -592,7 +615,20 @@ def register(m):
          [[js("é"), 4, 46], [js("abc"), 2, 48], [js(""), 3, 0x1F600], [js("x"), 3, 0xD800]]),
         ("cases", lambda s, n: StrV(f"{upper_ascii(json.loads(s))} {lower_ascii(json.loads(s))} "
                                     f"{json.loads(s) * n} {len(json.loads(s))}"),
-         [[js("Héllo"), 2], [js(""), 3], [js("ÀZaz09"), 0]]),
+         [[js("Héllo"), 2], [js(""), 3], [js("ÀZaz09"), 0],
+          *[[js(("AazZ[{" + "é") * n), 1] for n in (8, 9, 16, 17)]]),
+        ("fixedBuilder", lambda x, d: StrV("[" + fixed(64, fm.bits(64, x), d) + "]"),
+         [[f64(0x3FC0000000000000), 2], [f64(0x8000000000000000), 2],
+          [f64(0x7FEFFFFFFFFFFFFF), 0]]),
+        ("vectorPieces", lambda seed: True, [[x] for x in (0, 1, 0x5555555555555555, M64)]),
+        ("findByte", lambda b, c, start: find_byte_arg(eval_hex_bytes(b), c, start),
+         [[bs([120] * pos + [10] + [120] * 68), 10, off]
+          for pos in (7, 8, 63, 64, 65, 127) for off in (0, pos, pos + 1, M64)]),
+        ("encodeHex", lambda b: StrV(eval_hex_bytes(b).hex()),
+         [[bs(list(range(n)))] for n in (0, 1, 4, 15, 16, 17, 31, 32, 33, 72)]),
+        ("decodeHex", lambda b: StrV(decode_hex_arg(eval_hex_bytes(b))),
+         [[bs(list(b))] for b in (b"", b"AaBb00FF", b"1", b"Z", b"12 34",
+           b"abcdef01" * 4, b"AaFf" * 12, b"aB" * 16 + b"pq", b"AB" * 33 + b"A", b"12" * 8 + b"0\xff" + b"12" * 8)]),
         ("builder", lambda n, x, f, c: builder(n, x, fm.bits(64, f), c),
          [[42, -7, f64(0x3FB999999999999A), 233], [0, -(1 << 63), f64(0x7FF0000000000000), 0x110000],
           [M64, 0, f64(1), 0x1F600]]),

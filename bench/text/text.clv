@@ -36,6 +36,73 @@ export fun fmtU64(v: &Bytes, check: Bool): U64 {
   if (check) { sumBytes(sb.bytes) } else { sb.size() }
 }
 
+// A fresh allocation for every formatted result, consumed inside the timed loop.
+export fun fmtU64Owned(v: &Bytes, check: Bool): U64 {
+  var sum = 0u64
+  for (i in 0u64 until v.len / 8u64) {
+    val s = v.loadLe64(i * 8u64).toStringRadix(10u32)
+    sum = sum +% (if (check) { sumBytes(s.utf8) } else { s.utf8.len })
+  }
+  sum
+}
+
+export fun fmtF64Owned(v: &Bytes, check: Bool): U64 {
+  var sum = 0u64
+  for (i in 0u64 until v.len / 8u64) {
+    val s = F64.fromBits(v.loadLe64(i * 8u64)).toStr()
+    sum = sum +% (if (check) { sumBytes(s.utf8) } else { s.utf8.len })
+  }
+  sum
+}
+
+export fun fmtF64Fixed(v: &Bytes, check: Bool): U64 {
+  var sum = 0u64
+  for (i in 0u64 until v.len / 8u64) {
+    val s = F64.fromBits(v.loadLe64(i * 8u64)).toFixed(2u32)
+    sum = sum +% (if (check) { sumBytes(s.utf8) } else { s.utf8.len })
+  }
+  sum
+}
+
+export fun fmtU128Owned(v: &Bytes, check: Bool): U64 {
+  var sum = 0u64
+  for (i in 0u64 until v.len / 16u64) {
+    val offset = i * 16u64
+    val x = v.loadLe64(offset).toU128() | (v.loadLe64(offset + 8u64).toU128() << 64)
+    val s = "$x"
+    sum = sum +% (if (check) { sumBytes(s.utf8) } else { s.utf8.len })
+  }
+  sum
+}
+
+export fun fmtU64Radix(v: &Bytes, base: U32, check: Bool): U64 {
+  var sum = 0u64
+  for (i in 0u64 until v.len / 8u64) {
+    val s = v.loadLe64(i * 8u64).toStringRadix(base)
+    sum = sum +% (if (check) { sumBytes(s.utf8) } else { s.utf8.len })
+  }
+  sum
+}
+
+private fun textSample(b: &Bytes): U64 {
+  val n = if (b.len < 64u64) { b.len } else { 64u64 }
+  sumBytes(b.sub(b.len - n, n)) ^ b.len
+}
+
+export fun prepareText(b: &Bytes): String = String(b.sub(0u64, b.len).toBuf())
+
+export fun asciiCaseRow(text: &String, upper: Bool): U64 {
+  val s = if (upper) { text.toUpperAscii() } else { text.toLowerAscii() }
+  textSample(s.utf8)
+}
+
+export fun lossyRow(b: &Bytes): U64 {
+  val s = fromUtf8Lossy(b)
+  textSample(s.utf8)
+}
+
+export fun fromUtf8(b: &Bytes): Bool = String.fromUtf8(b.sub(0u64, b.len).toBuf()) != null
+
 // every line of `b` read as a number: the checksum of the values (bits for doubles)
 export fun parseF64s(b: &Bytes): U64 {
   var h = 0u64
@@ -96,6 +163,22 @@ export fun findCount(b: &Bytes, n: &Bytes, reps: U64): U64 {
     }
   }
   count
+}
+
+export fun rfindOffset(h: &String, needle: &String): U64 {
+  val i = h.rfind(needle)
+  if (i == null) { 0u64 } else { i + 1u64 }
+}
+
+export fun oneBytePieces(text: &String, op: U32): U64 {
+  if (op == 2u32) {
+    val replaced = text.replace("\n", "!")
+    val bytes = replaced.utf8
+    return bytes.len + bytes[bytes.len / 2u64].toU64()
+  }
+  val pieces = if (op == 0u32) { text.lines() } else { text.split("\n") }
+  val count = pieces.size()
+  pieces.ends[count - 1u64] + count
 }
 
 // Base64 of `b` (encode) and of its encoding (decode): the length and the last 64 bytes' sum

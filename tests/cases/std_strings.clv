@@ -218,3 +218,28 @@ export fun laws(x: U64, b: U8, bits: U64, s: String, t: String, c: U32): U64 {
   if (utf8RoundTrips(c)) { r = r | 256u64 }
   r
 }
+
+export fun fixedBuilder(x: F64, digits: U32): String {
+  var sb = stringBuilder()
+  sb.add("[")
+  sb.addFixed(x, digits)
+  sb.add("]")
+  sb.build()
+}
+
+export fun vectorPieces(seed: U64): Bool = singleBytePiecesSeeded(seed)
+
+export fun findByte(b: Bytes, delimiter: U8, from: U64): U64 = b.findByte(delimiter, from)
+
+export fun encodeHex(b: Bytes): String = hexEncode(b)
+
+export fun decodeHex(b: Bytes): String {
+  val decoded = hexDecode(b)
+  when (decoded) {
+    is Ok -> {
+      val bytes = decoded.value.share()
+      "ok $bytes"
+    }
+    is Err -> "invalid ${decoded.error}"
+  }
+}

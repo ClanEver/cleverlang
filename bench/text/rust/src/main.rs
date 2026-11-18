@@ -47,6 +47,19 @@ fn sum_bytes(b: &[u8]) -> u64 {
     h
 }
 
+fn fmt_owned<T>(xs: &[T], reps: u32, mut format: impl FnMut(&T) -> String) -> (u64, f64) {
+    let mut run = |check| {
+        xs.iter().fold(0u64, |sum, x| {
+            let s = format(x);
+            black_box(&s);
+            sum.wrapping_add(if check { sum_bytes(s.as_bytes()) } else { s.len() as u64 })
+        })
+    };
+    let sum = run(true);
+    let (_, ns) = time(reps, || run(false));
+    (sum, ns)
+}
+
 fn time<F: FnMut() -> u64>(reps: u32, mut f: F) -> (u64, f64) {
     let mut best = f64::MAX;
     let mut r = 0;
@@ -183,6 +196,34 @@ fn main() {
             let (_, ns) = time(reps, || run(false));
             (sum, ns)
         }
+        "fmt_u64_owned" => {
+            let mode = arg.parse().unwrap();
+            let xs: Vec<_> = (0..N).map(|i| gen_u64(i, mode)).collect();
+            let mut buf = itoa::Buffer::new();
+            fmt_owned(&xs, reps, |x| if imp == "itoa" { buf.format(*x).to_owned() } else { x.to_string() })
+        }
+        "fmt_u128_owned" => {
+            let mode: u64 = arg.parse().unwrap();
+            let xs: Vec<_> = (0..N).map(|i| {
+                let lo = gen_u64(i, 0);
+                let hi = mix(lo ^ 0xcd361fea6d708165);
+                let x = (hi as u128) << 64 | lo as u128;
+                x >> if mode == 0 { 0 } else { mix(lo) % 128 }
+            }).collect();
+            let mut buf = itoa::Buffer::new();
+            fmt_owned(&xs, reps, |x| if imp == "itoa" { buf.format(*x).to_owned() } else { x.to_string() })
+        }
+        "fmt_f64_owned" => {
+            let mode = arg.parse().unwrap();
+            let xs: Vec<_> = (0..N).map(|i| gen_f64(i, mode)).collect();
+            let mut buf = ryu::Buffer::new();
+            fmt_owned(&xs, reps, |x| if imp == "ryu" { buf.format_finite(*x).to_owned() } else { x.to_string() })
+        }
+        "fmt_f64_fixed" => {
+            let mode = arg.parse().unwrap();
+            let xs: Vec<_> = (0..N).map(|i| gen_f64(i, mode)).collect();
+            fmt_owned(&xs, reps, |x| format!("{x:.2}"))
+        }
         "parse_f64" | "parse_u64" => {
             let text = std::fs::read(arg).unwrap();
             time(reps, || {
@@ -202,7 +243,7 @@ fn main() {
                 h
             })
         }
-        "utf8" => {
+        "utf8" | "from_utf8" => {
             let text = std::fs::read(arg).unwrap();
             // short inputs: enough calls for about 1 MiB, the time per call (as driver.c)
             let passes = if text.len() < (1 << 20) { (1 << 20) / text.len() } else { 1 };
@@ -210,7 +251,11 @@ fn main() {
                 let mut ok = 0u64;
                 for _ in 0..passes {
                     let t = black_box(&text[..]);
-                    ok += (if imp == "simdutf8" { simdutf8::basic::from_utf8(t).is_ok() } else { std::str::from_utf8(t).is_ok() }) as u64;
+                    ok += match imp {
+                        "simdutf8" => simdutf8::basic::from_utf8(t).is_ok(),
+                        "owned" => black_box(String::from_utf8(t.to_vec())).is_ok(),
+                        _ => std::str::from_utf8(t).is_ok(),
+                    } as u64;
                 }
                 ok / passes as u64
             });
@@ -230,6 +275,96 @@ fn main() {
                     let n = unsafe { std::str::from_utf8_unchecked(&needle) };
                     s.matches(n).count() as u64
                 }
+            })
+        }
+        "fmt_radix" => {
+            let xs: Vec<_> = (0..N).map(|i| gen_u64(i, 0)).collect();
+            let base: u32 = arg.parse().unwrap();
+            fmt_owned(&xs, reps, |x| match base {
+                2 => format!("{x:b}"),
+                8 => format!("{x:o}"),
+                16 => format!("{x:x}"),
+                _ => panic!("unsupported benchmark radix"),
+            })
+        }
+        "upper" | "lower" | "lossy" => {
+            let input = std::fs::read(arg).unwrap();
+            let text = if op == "lossy" { "" } else { std::str::from_utf8(&input).unwrap() };
+            time(reps, || {
+                let s = if op == "lossy" {
+                    String::from_utf8_lossy(black_box(&input)).into_owned()
+                } else {
+                    let text = black_box(text);
+                    if op == "upper" { text.to_ascii_uppercase() } else { text.to_ascii_lowercase() }
+                };
+                let s = black_box(s);
+                sum_bytes(&s.as_bytes()[s.len().saturating_sub(64)..]) ^ s.len() as u64
+            })
+        }
+        "rfind" => {
+            let (file, needle) = arg.split_once(':').unwrap();
+            let text = std::fs::read_to_string(file).unwrap();
+            let finder = memchr::memmem::FinderRev::new(needle);
+            let (r, ns) = time(reps, || {
+                (0..100).map(|_| {
+                    let h = black_box(&text);
+                    let hit = if imp == "memrmem" {
+                        finder.rfind(h.as_bytes())
+                    } else {
+                        h.rfind(needle)
+                    };
+                    hit.map_or(0, |i| i as u64 + 1)
+                }).sum::<u64>() / 100
+            });
+            (r, ns / 100.0)
+        }
+        "lines" | "split" | "replace" => {
+            let input = std::fs::read_to_string(arg).unwrap();
+            time(reps, || {
+                let text = black_box(&input);
+                if op == "replace" {
+                    let out = black_box(text.replace('\n', "!"));
+                    (out.len() + out.as_bytes()[out.len() / 2] as usize) as u64
+                } else {
+                    let pieces: Vec<_> = if op == "lines" {
+                        text.lines().collect()
+                    } else {
+                        text.split('\n').collect()
+                    };
+                    let pieces = black_box(pieces);
+                    (pieces.iter().map(|s| s.len()).sum::<usize>() + pieces.len()) as u64
+                }
+            })
+        }
+        "hexenc" | "hexdec" => {
+            let bytes = std::fs::read(arg).unwrap();
+            let encoded = hex::encode(&bytes);
+            time(reps, || {
+                let out = if op == "hexenc" {
+                    let input = black_box(&bytes);
+                    match imp {
+                        "faster_hex" => {
+                            let mut out = vec![0; input.len() * 2];
+                            faster_hex::hex_encode(input, &mut out).unwrap();
+                            out
+                        }
+                        "const_hex" => const_hex::encode(input).into_bytes(),
+                        _ => hex::encode(input).into_bytes(),
+                    }
+                } else {
+                    let text = black_box(encoded.as_bytes());
+                    match imp {
+                        "faster_hex" => {
+                            let mut out = vec![0; text.len() / 2];
+                            faster_hex::hex_decode(text, &mut out).unwrap();
+                            out
+                        }
+                        "const_hex" => const_hex::decode(text).unwrap(),
+                        _ => hex::decode(text).unwrap(),
+                    }
+                };
+                let out = black_box(out);
+                sum_bytes(&out[out.len().saturating_sub(64)..]) ^ out.len() as u64
             })
         }
         "b64enc" | "b64dec" => {
@@ -256,5 +391,5 @@ fn main() {
         }
         _ => panic!("unknown op {op}"),
     };
-    println!("{op} {imp} {r} {ns:.0}");
+    println!("{op} {imp} {r} {ns:.3}");
 }

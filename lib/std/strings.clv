@@ -99,6 +99,12 @@ private fun utf8Maximal(b: &Bytes, i: U64): U64 {
 // `b` as text, each maximal subpart of an invalid sequence replaced by one U+FFFD (Unicode
 // §3.9's recommended practice, as the WHATWG decoder does).
 fun fromUtf8Lossy(b: &Bytes): String {
+  val text = String.fromUtf8(b.sub(0u64, b.len).toBuf())
+  if (text != null) { return text }
+  fromUtf8LossyRef(b)
+}
+
+private fun fromUtf8LossyRef(b: &Bytes): String {
   var out = Bytes.withCapacity(b.len)
   var i = 0u64
   while (i < b.len) decreases (b.len - i) {
@@ -162,6 +168,11 @@ fun StringBuilder.addF64(&mut this, x: F64) { ftFormat(
   -1074i64
 ) }
 
+// Append a fixed-point value with exactly digits fractional digits.
+fun StringBuilder.addFixed(&mut this, x: F64, digits: U32) {
+  ftFixed(this.bytes, x.toBits(), 64u64, 53u64, -1074i64, digits.toU64())
+}
+
 // empty again, keeping the room it has
 fun StringBuilder.clear(&mut this) { this.bytes.clear() }
 
@@ -174,7 +185,27 @@ fun StringBuilder.build(&this): String = String(this.bytes.share())
 
 // digits of `v` in `base` (2..36, lowercase letters), most significant first
 private fun sbRadix(out: &mut Buf<U8>, v: U64, base: U32) {
-  if (base == 10u32) { ftPushDec(out, v) } else { sbRadixGen(out, v, base) }
+  if (base == 10u32) {
+    ftPushDec(out, v)
+  } else if ((base & (base - 1u32)) == 0u32) {
+    sbRadixBits(out, v, base)
+  } else {
+    sbRadixGen(out, v, base)
+  }
+}
+
+private fun sbRadixBits(out: &mut Buf<U8>, v: U64, base: U32) {
+  val step = ctz(base).toU64()
+  val top = 63u64 - clz(v | 1u64).toU64()
+  val len = top / step + 1u64
+  val mask = (base - 1u32).toU64()
+  var digits: Array<U8, 64> = [0u8; 64]
+  for (i in 0u64 until len) {
+    val shift = (len - i - 1u64) * step
+    val digit = ((v >> (shift & 63u64)) & mask).truncU8()
+    digits[i] = if (digit < 10u8) { digit + 48u8 } else { digit + 87u8 }
+  }
+  out.append(digits.sub(0u64, len))
 }
 
 // the same one digit at a time, by divisions (the reference of `dec_ref` for base 10)
@@ -827,6 +858,9 @@ internal fun byteFindTo(h: &Bytes, c: U8, from: U64, end: U64): U64 {
   end
 }
 
+// The first matching byte at or after from, or this.len when absent.
+fun Bytes.findByte(&this, c: U8, from: U64): U64 = byteFindTo(this, c, from, this.len)
+
 private fun byteFindRef(h: &Bytes, c: U8, from: U64, end: U64): U64 {
   for (i in from until end) {
     if (h[i] == c) { return i }
@@ -836,7 +870,8 @@ private fun byteFindRef(h: &Bytes, c: U8, from: U64, end: U64): U64 {
 
 internal fun byteFindAsRef(h: &Bytes, c: U8, from: U64, limit: U64): Bool {
   val end = if (limit < h.len) { limit } else { h.len }
-  byteFindTo(h, c, from, end) == byteFindRef(h, c, from, end)
+  byteFindTo(h, c, from, end) == byteFindRef(h, c, from, end) &&
+    h.findByte(c, from) == byteFindRef(h, c, from, h.len)
 }
 
 law byte_find_ref(h: Bytes, c: U8, from: U8, limit: U8):
@@ -967,10 +1002,49 @@ fun String.find(&this, n: &String): U64? = bytesFind(this.utf8, n.utf8, 0u64)
 // The first occurrence at or after byte `from`.
 fun String.findFrom(&this, n: &String, from: U64): U64? = bytesFind(this.utf8, n.utf8, from)
 
-// The byte offset of the last occurrence of `n`.
-fun String.rfind(&this, n: &String): U64? {
-  val h = this.utf8
-  val nb = n.utf8
+// The last occurrence of n, filtering candidate starts from right to left.
+private fun bytesRfind(h: &Bytes, n: &Bytes): U64? {
+  if (n.len == 0u64) { return h.len }
+  if (n.len > h.len) { return null }
+  val last = n.len - 1u64
+  val c1 = n[0u64]
+  val c2 = n[last]
+  var end = h.len - last
+  val v1 = Vec<U8, 64>.splat(c1)
+  val v2 = Vec<U8, 64>.splat(c2)
+  while (end >= 64u64) decreases (end) {
+    end = end - 64u64
+    val lanes = Vec<U8, 64>.loadLe(h, end).eq(v1) & Vec<U8, 64>.loadLe(h, end + last).eq(v2)
+    if (maxLane(lanes) != 0u8) {
+      var hits = maskBits(lanes)
+      while (hits != 0u64) decreases (hits) {
+        val bit = 63u64 - clz(hits).toU64()
+        val i = end + bit
+        if (bytesAt(h, i, n)) { return i }
+        hits = hits ^ (1u64 << (bit & 63u64))
+      }
+    }
+  }
+  val b1 = c1.toU64() * 0x0101010101010101u64
+  val b2 = c2.toU64() * 0x0101010101010101u64
+  while (end >= 8u64) decreases (end) {
+    end = end - 8u64
+    var hits = zeroBytes(h.loadLe64(end) ^ b1) & zeroBytes(h.loadLe64(end + last) ^ b2)
+    while (hits != 0u64) decreases (hits) {
+      val bit = 63u64 - clz(hits).toU64()
+      val i = end + (bit >> 3)
+      if (bytesAt(h, i, n)) { return i }
+      hits = hits ^ (1u64 << (bit & 63u64))
+    }
+  }
+  while (end > 0u64) decreases (end) {
+    end = end - 1u64
+    if (bytesAt(h, end, n)) { return end }
+  }
+  null
+}
+
+private fun bytesRfindRef(h: &Bytes, nb: &Bytes): U64? {
   if (nb.len > h.len) { return null }
   var i = h.len - nb.len + 1u64
   while (i > 0u64) decreases (i) {
@@ -979,6 +1053,11 @@ fun String.rfind(&this, n: &String): U64? {
   }
   null
 }
+
+// The byte offset of the last occurrence of n.
+fun String.rfind(&this, n: &String): U64? = bytesRfind(this.utf8, n.utf8)
+
+law rfindFinds(s: String, n: String): s.rfind(n) == bytesRfindRef(s.utf8, n.utf8)
 
 fun String.contains(&this, n: &String): Bool = bytesFind(this.utf8, n.utf8, 0u64) != null
 
@@ -1056,6 +1135,10 @@ fun String.replace(&this, from: &String, to: &String): String {
   val h = this.utf8
   val f = from.utf8
   if (f.len == 0u64) { return String(h.share()) }
+  if (f.len == 1u64) {
+    val (bytes, ends) = singleBytePieces(h, f[0u64], to.utf8, false, true)
+    return String(bytes)
+  }
   var out = Bytes.withCapacity(h.len)
   var i = 0u64
   var go = true
@@ -1078,20 +1161,163 @@ fun String.repeat(&this, n: U64): String {
   String(out)
 }
 
+// ASCII letters changed; every other character stays as it is.
+fun String.toUpperAscii(&this): String = asciiCase(this.utf8, 97u8)
+
+fun String.toLowerAscii(&this): String = asciiCase(this.utf8, 65u8)
+
+private fun asciiCase(b: &Bytes, first: U8): String {
+  var out = b.sub(0u64, b.len).toBuf()
+  val blocks = b.len / 64u64
+  val lo = Vec<U8, 64>.splat(first)
+  val width = Vec<U8, 64>.splat(26u8)
+  val bit = Vec<U8, 64>.splat(32u8)
+  for (i, chunk in out.sub(0u64, blocks * 64u64).chunksExact(64)) {
+    val v = Vec<U8, 64>.loadLe(chunk, 0u64)
+    (v ^ ((v -% lo).lt(width) & bit)).storeLe(chunk, 0u64)
+  }
+  for (i in blocks * 64u64 until b.len) {
+    val v = b[i]
+    if (v >= first && v < first + 26u8) { out[i] = v ^ 32u8 }
+  }
+  String(out)
+}
+
 // ASCII letters changed; every other character as it is.
-fun String.toUpperAscii(&this): String {
-  val b = this.utf8
+private fun upperAsciiRef(b: &Bytes): String {
   var out = Bytes.withCapacity(b.len)
   for (c in b) { out.push(if (c >= 97u8 && c <= 122u8) { c - 32u8 } else { c }) }
   String(out)
 }
 
-fun String.toLowerAscii(&this): String {
-  val b = this.utf8
+private fun lowerAsciiRef(b: &Bytes): String {
   var out = Bytes.withCapacity(b.len)
   for (c in b) { out.push(if (c >= 65u8 && c <= 90u8) { c + 32u8 } else { c }) }
   String(out)
 }
+
+// Lowercase hexadecimal, two digits per byte.
+fun hexEncode(b: &Bytes): String {
+  var out = Bytes.zeros(b.len * 2u64)
+  val blocks = b.len / 16u64
+  val table = Vec<U8, 16>(48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102)
+  for (i, src in b.sub(0u64, blocks * 16u64).chunksExact(16),
+         dst in out.sub(0u64, blocks * 32u64).chunksExact(32)) {
+    val v = Vec<U8, 16>.loadLe(src, 0u64)
+    val hi = lookup16(table, v >> 4)
+    val lo = lookup16(table, v & Vec<U8, 16>.splat(15u8))
+    shuffle2(hi, lo, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23).storeLe(dst, 0u64)
+    shuffle2(hi, lo, 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31).storeLe(dst, 16u64)
+  }
+  var i = blocks * 16u64
+  while (b.len - i >= 4u64) decreases (b.len - i) {
+    val word = b.loadLe32(i)
+    var encoded = 0u64
+    for (j in 0u64 until 4u64) {
+      val c = (word >> ((j * 8u64) & 31u64).truncU32()).truncU8()
+      val pair = hexChar(c >> 4).toU64() | (hexChar(c & 15u8).toU64() << 8)
+      encoded = encoded | (pair << ((j * 16u64) & 63u64))
+    }
+    out.storeLe64(i * 2u64, encoded)
+    i = i + 4u64
+  }
+  for (j in i until b.len) {
+    val c = b[j]
+    out[j * 2u64] = hexChar(c >> 4)
+    out[j * 2u64 + 1u64] = hexChar(c & 15u8)
+  }
+  String(out)
+}
+
+private fun hexChar(d: U8): U8 = if (d < 10u8) { d + 48u8 } else { d + 87u8 }
+
+// Decode either case. The error is the byte offset of the first invalid digit
+// or the final unpaired digit.
+fun hexDecode(text: &Bytes): Result<Bytes, U64> {
+  if (text.len % 2u64 != 0u64) { return hexDecodeRef(text) }
+  var out = Bytes.zeros(text.len / 2u64)
+  val blocks = text.len / 32u64
+  var valid = true
+  for (i, src in text.sub(0u64, blocks * 32u64).chunksExact(32),
+         dst in out.sub(0u64, blocks * 16u64).chunksExact(16)) {
+    val first = hexDigits16(Vec<U8, 16>.loadLe(src, 0u64))
+    val next = hexDigits16(Vec<U8, 16>.loadLe(src, 16u64))
+    if (maxLane(first | next) >= 16u8) { valid = false; break }
+    val hi = shuffle2(first, next, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30)
+    val lo = shuffle2(first, next, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31)
+    ((hi << 4) | lo).storeLe(dst, 0u64)
+  }
+  if (!valid) { return hexDecodeRef(text) }
+  var i = blocks * 32u64
+  while (text.len - i >= 8u64) decreases (text.len - i) {
+    val word = text.loadLe64(i)
+    var decoded = 0u32
+    for (j in 0u64 until 4u64) {
+      val hi = digitValue((word >> ((j * 16u64) & 63u64)).truncU8())
+      val lo = digitValue((word >> ((j * 16u64 + 8u64) & 63u64)).truncU8())
+      if (hi >= 16u64 || lo >= 16u64) { return hexDecodeRef(text) }
+      val byte = ((hi << 4) | lo).truncU32()
+      decoded = decoded | (byte << ((j * 8u64) & 31u64).truncU32())
+    }
+    out.storeLe32(i / 2u64, decoded)
+    i = i + 8u64
+  }
+  while (i < text.len) decreases (text.len - i) {
+    val hi = digitValue(text[i])
+    val lo = digitValue(text[i + 1u64])
+    if (hi >= 16u64 || lo >= 16u64) { return hexDecodeRef(text) }
+    out[i / 2u64] = ((hi << 4) | lo).truncU8()
+    i = i + 2u64
+  }
+  Ok(out)
+}
+
+private inline fun hexDigits16(chars: Vec<U8, 16>): Vec<U8, 16> {
+  val nums = chars -% Vec<U8, 16>.splat(48u8)
+  val alpha = (chars | Vec<U8, 16>.splat(32u8)) -% Vec<U8, 16>.splat(97u8)
+  val numOK = nums.lt(Vec<U8, 16>.splat(10u8))
+  val alphaOK = alpha.lt(Vec<U8, 16>.splat(6u8))
+  val invalid = (numOK | alphaOK) ^ Vec<U8, 16>.splat(255u8)
+  (nums & numOK) | ((alpha +% Vec<U8, 16>.splat(10u8)) & alphaOK) | invalid
+}
+
+private fun hexEncodeRef(b: &Bytes): String {
+  var out = Bytes()
+  for (c in b) { out.push(hexChar(c >> 4)); out.push(hexChar(c & 15u8)) }
+  String(out)
+}
+
+private fun hexDecodeRef(text: &Bytes): Result<Bytes, U64> {
+  var out = Bytes()
+  var hi = 0u64
+  for (i in 0u64 until text.len) {
+    val d = digitValue(text[i])
+    if (d >= 16u64) { return Err(i) }
+    if (i % 2u64 == 0u64) { hi = d } else { out.push(((hi << 4) | d).truncU8()) }
+  }
+  if (text.len % 2u64 != 0u64) { Err(text.len - 1u64) } else { Ok(out) }
+}
+
+private fun hexDecodedEqual(a: Result<Bytes, U64>, b: Result<Bytes, U64>): Bool {
+  when (a) {
+    is Ok -> when (b) {
+      is Ok -> a.value == b.value
+      is Err -> false
+    }
+    is Err -> when (b) {
+      is Ok -> false
+      is Err -> a.error == b.error
+    }
+  }
+}
+
+fun hexAsRef(b: &Bytes): Bool {
+  val encoded = hexEncode(b)
+  hexDecodedEqual(hexDecode(encoded.utf8), Ok(b.sub(0u64, b.len).toBuf())) &&
+    hexDecodedEqual(hexDecode(b), hexDecodeRef(b)) && encoded == hexEncodeRef(b)
+}
+
+law hex_ref(b: Bytes): hexAsRef(b)
 
 // `fill` repeated before the string until it has `width` characters (nothing when it has
 // that many already; a fill that is not a scalar value is U+FFFD).
@@ -1144,6 +1370,44 @@ fun StringList.join(&this, sep: &String): String {
   String(out)
 }
 
+// Find the hits once per vector block. start carries the unsent piece across blocks.
+private fun singleBytePieces(h: &Bytes, delim: U8, replacement: &Bytes, lines: Bool, replace: Bool): StringList {
+  var bytes = Bytes.withCapacity(h.len)
+  var ends = Buf<U64>()
+  var start = 0u64
+  var block = 0u64
+  val byte = Vec<U8, 64>.splat(delim)
+  while (block < h.len) decreases (h.len - block) {
+    val left = h.len - block
+    val width = if (left >= 64u64) { 64u64 } else { left }
+    var hits = 0u64
+    if (width == 64u64) {
+      hits = maskBits(Vec<U8, 64>.loadLe(h, block).eq(byte))
+    } else {
+      for (j in 0u64 until width) {
+        if (h[block + j] == delim) { hits = hits | (1u64 << (j & 63u64)) }
+      }
+    }
+    while (hits != 0u64) decreases (hits) {
+      val i = block + ctz(hits).toU64()
+      var stop = i
+      if (lines && stop > start && h[stop - 1u64] == 13u8) { stop = stop - 1u64 }
+      bytes.append(h.sub(start, stop - start))
+      if (replace) { bytes.append(replacement) } else { ends.push(bytes.len) }
+      start = i + 1u64
+      hits = hits & (hits - 1u64)
+    }
+    block = block + width
+  }
+  if (!lines || start < h.len) {
+    var stop = h.len
+    if (lines && stop > start && h[stop - 1u64] == 13u8) { stop = stop - 1u64 }
+    bytes.append(h.sub(start, stop - start))
+    if (!replace) { ends.push(bytes.len) }
+  }
+  StringList(bytes, ends)
+}
+
 // The pieces between the occurrences of `sep` (left to right, not overlapping): n
 // occurrences give n + 1 pieces, empty ones included; an empty `sep` gives the characters.
 fun String.split(&this, sep: &String): StringList {
@@ -1161,6 +1425,7 @@ fun String.split(&this, sep: &String): StringList {
     }
     return l
   }
+  if (sb.len == 1u64) { return singleBytePieces(h, sb[0u64], b"", false, false) }
   // the separators dropped: the text without them, an end after each piece
   var out = Bytes.withCapacity(h.len)
   var ends = Buf<U64>()
@@ -1181,24 +1446,7 @@ fun String.split(&this, sep: &String): StringList {
 
 // The lines: pieces between `\n`, each without a final `\r`; a final `\n` ends the last line
 // instead of starting an empty one.
-fun String.lines(&this): StringList {
-  val h = this.utf8
-  var out = Bytes.withCapacity(h.len)
-  var ends = Buf<U64>()
-  var start = 0u64
-  var go = start < h.len
-  while (go) decreases (h.len + 1u64 - start) {
-    val nl = bytesFind(h, b"\n", start)
-    val end = if (nl == null) { h.len } else { nl }
-    var stop = end
-    if (stop > start && h[stop - 1u64] == 13u8) { stop = stop - 1u64 }
-    out.append(h.sub(start, stop - start))
-    ends.push(out.len)
-    start = end + 1u64
-    go = nl != null && start < h.len
-  }
-  StringList(out, ends)
-}
+fun String.lines(&this): StringList = singleBytePieces(this.utf8, 10u8, b"", true, false)
 
 // ---- references: the byte-at-a-time forms the laws compare the fast ones with --------------
 
@@ -1271,6 +1519,43 @@ fun piecesAsRef(s: &String, a: &String, b: &String): Bool {
 }
 
 // ---- laws ---------------------------------------------------------------------------------
+
+private fun fixedBuilderAsRef(bits: U64, digits: U8): Bool {
+  val x = F64.fromBits(bits)
+  val precision = (digits % 20u8).toU32()
+  var sb = stringBuilder()
+  sb.addFixed(x, precision)
+  sb.build() == x.toFixed(precision)
+}
+
+law fixed_builder_ref(bits: U64, digits: U8): fixedBuilderAsRef(bits, digits)
+
+law lossy_ref(b: Bytes): fromUtf8Lossy(b) == fromUtf8LossyRef(b)
+
+law ascii_case_ref(s: String):
+  s.toUpperAscii() == upperAsciiRef(s.utf8) && s.toLowerAscii() == lowerAsciiRef(s.utf8)
+
+fun radixBitsAsRef(x: U64, b: U8): Bool {
+  val base = 2u32 << (b % 5u8).toU32()
+  var expected = Bytes()
+  sbRadixGen(expected, x, base)
+  val actual = x.toStringRadix(base)
+  actual.utf8 == expected
+}
+
+law radix_bits_ref(x: U64, b: U8): radixBitsAsRef(x, b)
+
+law single_byte_pieces_seeded(seed: U64): singleBytePiecesSeeded(seed)
+
+fun singleBytePiecesSeeded(seed: U64): Bool {
+  var bytes = Bytes.withCapacity(141u64)
+  for (i in 0u64 until 141u64) {
+    val bit = (seed >> (i & 63u64)) & 1u64
+    bytes.push(if (i % 7u64 < 2u64 || bit != 0u64) { 10u8 } else { 120u8 })
+  }
+  val text = String(bytes)
+  piecesAsRef(text, "\n", "!")
+}
 
 law radix_roundtrip(x: U64, b: U8): parseU64(
   x.toStringRadix(b.toU32() % 35u32 + 2u32),
