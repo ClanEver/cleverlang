@@ -1,0 +1,18 @@
+>>> moveWords
+true
+>>> moveRecords
+true
+>>> moveStrings 7
+true
+>>> insertPastEnd
+trap: index out of bounds
+>>> dedupLastKept
+true
+>>> retainWords
+true
+>>> emptyAndSingleton
+true
+>>> dedupWords
+true
+>>> filterStrings 7
+true

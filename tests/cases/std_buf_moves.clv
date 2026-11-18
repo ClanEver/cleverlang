@@ -1,0 +1,155 @@
+import std.*
+
+@derive(Eq)
+data MoveRecord(val x: U64, val y: U64, val z: U64)
+
+fun <T: Eq> removedValue(actual: T?, expected: &T): Bool {
+  if (actual == null) { return false }
+  val removed: T = actual
+  removed == expected
+}
+
+fun <T: Eq> checkMoves(original: &Buf<T>, extra: T): Bool {
+  var value = Buf<T>()
+  value.push(extra)
+  for (i in 0u64 until original.len + 1u64) {
+    var b = original.share()
+    b.insertAt(i, value[0u64])
+    if (b.len != original.len + 1u64 || b[i] != value[0u64]) { return false }
+    for (j in 0u64 until original.len) {
+      val k = if (j < i) { j } else { j + 1u64 }
+      if (b[k] != original[j]) { return false }
+    }
+    val inserted = b.share()
+    if (!removedValue(b.removeAt(i), value[0u64]) || b != original || inserted[i] != value[0u64]) {
+      return false
+    }
+  }
+
+  // Start each removal from an independently shared buffer, including the last element.
+  for (i in 0u64 until original.len) {
+    var b = original.share()
+    if (!removedValue(b.removeAt(i), original[i]) || b.len != original.len - 1u64) {
+      return false
+    }
+    for (j in 0u64 until b.len) {
+      val k = if (j < i) { j } else { j + 1u64 }
+      if (b[j] != original[k]) { return false }
+    }
+  }
+  var b = original.share()
+  b.removeAt(b.len) == null && b == original
+}
+
+export fun moveWords(): Bool {
+  var b = Buf<U64>()
+  b.push(10u64)
+  b.push(20u64)
+  b.push(30u64)
+  checkMoves(b, 90u64) && checkMoves(Buf<U64>(), 90u64)
+}
+
+export fun moveRecords(): Bool {
+  var b = Buf<MoveRecord>()
+  b.push(MoveRecord(10u64, 50u64, 80u64))
+  b.push(MoveRecord(20u64, 60u64, 70u64))
+  b.push(MoveRecord(30u64, 70u64, 60u64))
+  checkMoves(b, MoveRecord(90u64, 91u64, 92u64))
+}
+
+export fun moveStrings(suffix: U64): Bool {
+  var b = Buf<String>()
+  b.push("alpha${suffix}")
+  b.push("beta${suffix}")
+  b.push("gamma${suffix}")
+  checkMoves(b, "extra${suffix}") && b[0u64] == "alpha${suffix}" &&
+    b[1u64] == "beta${suffix}" && b[2u64] == "gamma${suffix}"
+}
+
+export fun insertPastEnd() {
+  var b = Buf<U64>()
+  b.insertAt(1u64, 90u64)
+}
+
+// Neighbors compare equal, while values two apart compare unequal.
+data Near(val value: U64)
+impl Eq for Near {
+  fun eq(&this, other: &Near): Bool = if (this.value >= other.value) {
+    this.value - other.value <= 1u64
+  } else {
+    other.value - this.value <= 1u64
+  }
+}
+
+export fun dedupLastKept(): Bool {
+  var b = Buf<Near>()
+  for (i in 0u64 until 5u64) { b.push(Near(i)) }
+  b.dedup()
+  b.len == 3u64 && b[0u64].value == 0u64 && b[1u64].value == 2u64 && b[2u64].value == 4u64
+}
+
+export fun retainWords(): Bool {
+  var b = Buf<U64>()
+  for (i in 0u64 until 6u64) { b.push(i) }
+  val original = b.share()
+  b.retain { true }
+  if (b != original) { return false }
+  b.retain { x -> x % 2u64 == 0u64 }
+  if (b.len != 3u64 || b[0u64] != 0u64 || b[1u64] != 2u64 || b[2u64] != 4u64) {
+    return false
+  }
+  b.retain { false }
+  b.len == 0u64 && original.len == 6u64 && original[1u64] == 1u64 && original[5u64] == 5u64
+}
+
+export fun emptyAndSingleton(): Bool {
+  var b = Buf<U64>()
+  b.retain { true }
+  b.dedup()
+  if (b.len != 0u64) { return false }
+  b.push(42u64)
+  b.retain { true }
+  b.dedup()
+  if (b.len != 1u64 || b[0u64] != 42u64) { return false }
+  b.retain { false }
+  b.len == 0u64
+}
+
+export fun dedupWords(): Bool {
+  var b = Buf<U64>()
+  for (i in 0u64 until 6u64) { b.push(i / 2u64) }
+  val original = b.share()
+  b.dedup()
+  if (b.len != 3u64 || b[0u64] != 0u64 || b[1u64] != 1u64 || b[2u64] != 2u64) {
+    return false
+  }
+  val unique = b.share()
+  b.dedup()
+  if (b != unique || original.len != 6u64 || original[1u64] != 0u64) { return false }
+  b.clear()
+  for (i in 0u64 until 6u64) { b.push(42u64) }
+  b.dedup()
+  b.len == 1u64 && b[0u64] == 42u64
+}
+
+export fun filterStrings(suffix: U64): Bool {
+  val a = "a${suffix}"
+  val removed = "remove${suffix}"
+  val other = "b${suffix}"
+  var b = Buf<String>()
+  b.push(a.share())
+  b.push(removed.share())
+  b.push(a.share())
+  b.push(other.share())
+  b.push(other.share())
+  b.push(a.share())
+  val original = b.share()
+  b.retain { x -> x != removed }
+  if (b.len != 5u64 || b[0u64] != a || b[1u64] != a || b[4u64] != a) { return false }
+  val kept = b.share()
+  b.dedup()
+  if (b.len != 3u64 || b[0u64] != a || b[1u64] != other || b[2u64] != a) { return false }
+  b.retain { false }
+  b.len == 0u64 && original.len == 6u64 && original[1u64] == removed &&
+    kept.len == 5u64 && kept[1u64] == a
+}

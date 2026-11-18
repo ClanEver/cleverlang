@@ -72,8 +72,46 @@ fun <T: Ord> Buf<T>.binarySearch(&this, x: &T): U64? {
 
 // ---- editing -------------------------------------------------------------------------------
 
-// Remove every element equal to the one before it (a sorted buffer keeps one of each).
+// Remove every element equal to the last one kept (a sorted buffer keeps one of each).
 fun <T: Eq> Buf<T>.dedup(&mut this) {
+  if (this.len < 2u64) { return }
+  if (isPlain<T>()) {
+    dedupPlain(this)
+  } else {
+    dedupHeap(this)
+  }
+}
+
+// The write cursor always follows the last kept element. A rejected element can be
+// written there too: it will be overwritten by the next accepted element or truncated.
+private fun <T: Eq> dedupPlain(b: &mut Buf<T>) requires b.len >= 2u64 {
+  var last = b[0u64]
+  b.swap(0u64, 0u64)
+  var w = 1u64
+  for (i in 1u64 until b.len) {
+    val x = b[i]
+    // Keep x for the comparison after the generic element assignment.
+    b[w] = b[i]
+    if (x != last) {
+      last = x
+      w = w + 1u64
+    }
+  }
+  b.truncate(w)
+}
+
+private fun <T: Eq> dedupHeap(b: &mut Buf<T>) requires b.len >= 2u64 {
+  b.swap(0u64, 0u64)
+  var w = 1u64
+  for (i in 1u64 until b.len) {
+    val keep = b[i] != b[w - 1u64]
+    b.swap(w, i)
+    if (keep) { w = w + 1u64 }
+  }
+  b.truncate(w)
+}
+
+private fun <T: Eq> dedupRef(this: &mut Buf<T>) {
   if (this.len < 2u64) { return }
   var w = 1u64
   for (i in 1u64 until this.len) {
@@ -135,9 +173,28 @@ fun <T> Buf<T>.insertAt(&mut this, i: U64, x: T) {
   shiftUp(this, i, this.len - 1u64)
 }
 
-// a[i, e] rotated up by one: a[e] moves to i, a[i, e) to a[i + 1, e]. One swap per element
-// (no reference counting); the `requires` lets the fact engine drop every check of the loop.
+// Move a[e] to i and a[i, e) to a[i + 1, e]. The self-swap establishes uniqueness
+// before the copy loop, whose bounds let the compiler eliminate the per-element checks.
 private fun <T> shiftUp(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a.len {
+  if (isPlain<T>()) {
+    shiftUpPlain(a, i, e)
+  } else {
+    shiftUpSwaps(a, i, e)
+  }
+}
+
+private fun <T> shiftUpPlain(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a.len {
+  a.swap(e, e)
+  val x = a[e]
+  for (t in 0u64 until e - i) {
+    val j = e - t
+    a[j] = a[j - 1u64]
+  }
+  a[i] = x
+}
+
+// Swap-based tail moves preserve ownership of heap elements.
+private fun <T> shiftUpSwaps(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a.len {
   a.swap(e, e)
   for (t in 0u64 until e - i) {
     val j = e - t
@@ -145,8 +202,14 @@ private fun <T> shiftUp(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a
   }
 }
 
-// a[i, e] rotated down by one: a[i] moves to e, a[i + 1, e] to a[i, e)
+// Move a[i + 1, e] to a[i, e), leaving the last element for the caller to truncate.
 private fun <T> shiftDown(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a.len {
+  a.swap(i, i)
+  for (j in i until e) { a[j] = a[j + 1u64] }
+}
+
+// Rotate a[i, e] down by one, leaving the removed element at e for pop.
+private fun <T> shiftDownSwaps(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a.len {
   a.swap(i, i)
   for (j in i until e) { a.swap(j, j + 1u64) }
 }
@@ -154,8 +217,16 @@ private fun <T> shiftDown(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e <
 // Remove the element at `i`, moving the rest down: the element, or null past the end.
 fun <T> Buf<T>.removeAt(&mut this, i: U64): T? {
   if (i >= this.len) { return null }
-  shiftDown(this, i, this.len - 1u64)
-  this.pop()
+  val e = this.len - 1u64
+  if (isPlain<T>()) {
+    val x = this[i]
+    shiftDown(this, i, e)
+    this.truncate(e)
+    x
+  } else {
+    shiftDownSwaps(this, i, e)
+    this.pop()
+  }
 }
 
 // Remove the element at `i`, the last one taking its place (O(1), order not kept).
@@ -175,6 +246,27 @@ fun <T> Buf<T>.extend(&mut this, other: &Buf<T>) {
 
 // Keep only the elements for which `keep` holds, in order.
 fun <T> Buf<T>.retain(&mut this, keep: (&T) -> Bool) {
+  if (this.len == 0u64) { return }
+  this.swap(0u64, 0u64)
+  var w = 0u64
+  if (isPlain<T>()) {
+    for (i in 0u64 until this.len) {
+      val x = this[i]
+      val k = keep(x)
+      this[w] = x
+      if (k) { w = w + 1u64 }
+    }
+  } else {
+    for (i in 0u64 until this.len) {
+      val k = keep(this[i])
+      this.swap(w, i)
+      if (k) { w = w + 1u64 }
+    }
+  }
+  this.truncate(w)
+}
+
+private fun <T> retainRef(this: &mut Buf<T>, keep: (&T) -> Bool) {
   var w = 0u64
   for (i in 0u64 until this.len) {
     val x = this[i]
@@ -1602,6 +1694,75 @@ fun binarySearchLaw(b: &Buf<U64>, x: U64): Bool {
 
 // (tested, with bounds_split below for the searches themselves)
 law binary_search_spec(b: Buf<U64>, x: U64): binarySearchLaw(b, x)
+
+private fun insertAtMatchesSwaps(b: &Buf<U64>, index: U64, x: U64): Bool {
+  val i = if (index <= b.len) { index } else { index % (b.len + 1u64) }
+  var actual = b.share()
+  var expected = b.share()
+  actual.insertAt(i, x)
+  expected.push(x)
+  shiftUpSwaps(expected, i, expected.len - 1u64)
+  actual == expected
+}
+
+private fun removeAtMatchesSwaps(b: &Buf<U64>, index: U64): Bool {
+  val i = if (b.len == 0u64) { index } else { index % (b.len + 1u64) }
+  var actual = b.share()
+  var expected = b.share()
+  val removed = actual.removeAt(i)
+  if (i >= expected.len) { return removed == null && actual == expected }
+  shiftDownSwaps(expected, i, expected.len - 1u64)
+  val old = expected.pop()
+  removed == old && actual == expected
+}
+
+law insert_at_matches_swaps(b: Buf<U64>, index: U64, x: U64): insertAtMatchesSwaps(b, index, x)
+law remove_at_matches_swaps(b: Buf<U64>, index: U64): removeAtMatchesSwaps(b, index)
+
+private fun retainMatchesRef(b: &Buf<U64>, cutoff: U64): Bool {
+  val threshold = cutoff % 257u64
+  var actual = b.share()
+  var expected = b.share()
+  actual.retain { x -> x % 256u64 < threshold }
+  retainRef(expected) { x -> x % 256u64 < threshold }
+  actual == expected
+}
+
+private fun dedupMatchesRef(b: &Buf<U64>, mask: U64): Bool {
+  var actual = Buf<U64>()
+  for (i in 0u64 until b.len) { actual.push(b[i] & (mask % 8u64)) }
+  var expected = actual.share()
+  actual.dedup()
+  dedupRef(expected)
+  actual == expected
+}
+
+law retain_matches_ref(b: Buf<U64>, cutoff: U64): retainMatchesRef(b, cutoff)
+law dedup_matches_ref(b: Buf<U64>, mask: U64): dedupMatchesRef(b, mask)
+
+private fun retainStringsMatchesRef(b: &Buf<String>, cutoff: U64): Bool {
+  val threshold = cutoff % 32u64
+  var actual = b.share()
+  var expected = b.share()
+  actual.retain { x -> x.len < threshold }
+  retainRef(expected) { x -> x.len < threshold }
+  actual == expected
+}
+
+private fun dedupStringsMatchesRef(b: &Buf<String>): Bool {
+  var actual = Buf<String>()
+  for (i in 0u64 until b.len) {
+    actual.push(b[i].share())
+    if (i % 3u64 != 0u64) { actual.push(b[i].share()) }
+  }
+  var expected = actual.share()
+  actual.dedup()
+  dedupRef(expected)
+  actual == expected
+}
+
+law retain_strings_matches_ref(b: Buf<String>, cutoff: U64): retainStringsMatchesRef(b, cutoff)
+law dedup_strings_matches_ref(b: Buf<String>): dedupStringsMatchesRef(b)
 
 law sort_sorted_permutation(b: Buf<U64>): sortLaw(b)
 law sort_by_key_matches_sort_by(b: Buf<U64>, m: U64): sortByKeyLaw(b, m)
