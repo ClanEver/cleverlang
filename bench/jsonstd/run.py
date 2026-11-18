@@ -64,6 +64,8 @@ def main():
                         "before the node buffer, whose JsonValue is an enum, the version of "
                         "commit 17a76692: `git show 17a76692:bench/jsonstd/jsonstd.clv`)")
     o = p.parse_args()
+    # (the benchmarks run in out/work: every path is made absolute first)
+    o.out, o.data, o.std = o.out.resolve(), o.data.resolve(), o.std.resolve()
     o.out.mkdir(parents=True, exist_ok=True)
     exes = {"clever": build(o.compiler, o.std, o.out, "new")}
     if o.base_compiler or o.base_std:
