@@ -8350,16 +8350,18 @@ tags have been compared, even if an earlier group offered a tombstone.
 The group order and growth policy are the same as above. The slot allocation
 continues to use the existing `resizeUninit` path and full-slot reads.
 
-In a same-host alternating run on the Apple M5 Max against the faster of
-hashbrown 0.16 with foldhash or FxHash, Clever's before → after ratios at
-10^5 / 10^6 were insertion 1.06 → 0.94 / 1.00 → 0.92, reserved insertion
-1.59 → 1.16 / 1.57 → 1.01, lookup 1.07 → 1.01 / 1.09 → 1.06, and removal
-1.44 → 1.50 / 1.18 → 1.10. Reserved insertion at 10^6 retired 165.1 → 118.6 M
-instructions (98.4 M for hashbrown + FxHash). The shared-table workload at
-10^6 took 13.407 → 9.551 ms. Byte keys at 10^5 went from 1.03× to 1.14× and
-at 10^6 from 2.27× to 1.33×. Full results and rejected variants are in
-`docs/perf/HASHMAP.md`. `tests/cases/std_hashmap_share` covers growth, removal,
-heap value replacement, clear and tombstone reuse across snapshots.
+In a same-host alternating run on the Apple M5 Max, both sides used the
+worktree compiler, with the archived base library (`9bc6b433ed16`) as before.
+Against the faster of hashbrown 0.16 with foldhash or FxHash, Clever's
+before → after ratios at 10^5 / 10^6 were insertion 1.038 → 0.928 / 0.911 → 0.875,
+reserved insertion 1.637 → 1.203 / 1.556 → 1.076, lookup 1.094 → 1.086 /
+1.099 → 1.109, and removal 1.434 → 1.466 / 1.131 → 1.058. Reserved insertion
+at 10^6 retired 164.5 → 120.3 M instructions (101.2 M for hashbrown + FxHash).
+The shared-table workload at 10^6 took 7.302 → 5.742 ms. Byte keys at 10^5
+went from 0.904× to 0.887× and at 10^6 from 1.292× to 1.250×. Full results
+and rejected variants are in `docs/perf/HASHMAP.md`. `tests/cases/std_hashmap_share`
+covers growth, removal, heap value replacement, clear and tombstone reuse
+across snapshots.
 
 **Change log.**
 - 2026-11-15: §17.11 added (stream `std-hash`): `hash.clv`, `hashmap.clv`, the four
@@ -8375,6 +8377,7 @@ heap value replacement, clear and tombstone reuse across snapshots.
 - 2026-11-17, after review (stream `std-alloc-hashmap`): `tri_distinct_pow2_18` (proven,
   covers the 10^6-key tables); the instruction-bound remark corrected; the quiet rerun
   above; `Buf` growth policy (§2.4) fixes the in-process regression of plain `realloc`.
+- 2026-11-18 (stream `perf/hashmap-hot`): scalar counters, byte control stores, first-group probing and shared-table coverage.
 
 ### 17.12 System I/O: `lib/std/io.clv`, `path.clv`, `log.clv`
 
@@ -8652,4 +8655,3 @@ further consumer, Z). Each item: the outcome and where it is fixed, or why it is
 | Z deterministic reduction for MSM | accepted with B3 (§5.4) |
 | Z O(log n) map | rejected for v3: the sorted-array `Map` stays (A20); recorded as a risk (Appendix B) because no v3 consumer needs 10^6-key maps |
 | Z CompactSize `Codec` format | rejected for v3: no consumer named in DESIGN.md, ROADMAP.md or §12; any package can add it as a `Codec` marker with its canonicality law without a spec change |
-- 2026-11-18 (stream `perf/hashmap-hot`): scalar counters, byte control stores, first-group probing and shared-table coverage.
