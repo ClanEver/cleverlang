@@ -5481,6 +5481,24 @@ removed: their programs are legal now and their shapes run in `conc_nested` (`ne
 `conc_nested` through `tests/par/nested_driver.c` at sizes that fork deeply, on 1, 2, 16
 and all threads, with and without ThreadSanitizer, against the sequential build.
 
+**Parallel radix sort** (2026-11-18, `bench/forkjoin`). For U64, up to 64 chunks of
+size ceil(n/64) use independent LSD radix sorts, counting all eight digits in one
+pass and skipping constant digits. Six parallel levels merge from one buffer into the
+other. Each output chunk uses a co-rank search to find its input cursors and merges with
+ties from the left. The sixth level writes back to the original buffer.
+
+On 10M U64s (2026-11-18, `bench/forkjoin/run.sh 7`, paired runs in both orders
+on the 18-core M-series host), the original mergesort took 921–954 ms on one
+thread and 165–178 ms on 18. The new sort took 247–249 ms and 68–69 ms, or
+0.92–0.98× and 1.78–1.88× the paired Rayon `par_sort_unstable` times. Both
+drivers replenish the input outside the timer. In the same session, the 18-thread
+stage measurements were 18 ms for the leaves, 29 ms through the first merge and
+56 ms through the second. A later trial on 18 threads measured 14.6–17.0 ms for
+the two-way sort, 17.0–18.2 ms for the four-way prototype and 30.2 ms for Rayon.
+The benchmark keeps the two-way sort. The `psort_matches_sequential` law is tested
+by `clever test`, and `run.sh --check-psort` compares both runtime builds with
+sequential `qsort` over 20 lengths and four input patterns.
+
 **Measured** (2026-11-12, `bench/forkjoin/run.sh 7`, the 18-core M-series host: 6
 performance and 12 efficiency cores, load below 8 under the bench lock; best of 7; Clever
 through `clever c` + `clang -O3` on this runtime, Rust 1.98.1 `--release`, LTO, rayon 1.12;
@@ -7681,7 +7699,7 @@ build at each size, with host load 53–57.
   (one copy a move, a small sort up to 32, partitions of two elements a pass, local range
   stacks): recSort 1.31 / 1.66 / 1.25 -> 1.01 / 0.93 / 0.76 and u64Sort 1.58 / 1.51 / 1.41
   -> 1.09 / 0.94 / 0.97 of Rust at 10^4 / 10^5 / 10^6; the table above has every row.
-- 2026-11-18 (`perf/buf-moves`): plain tail copies and branch-free compaction (§17.4).
+- 2026-11-18 (`perf/buf-moves`): plain tail copies and branch-free compaction (§17.4), and parallel radix sorting with co-ranked merges (§10.9).
 
 ### 17.5 JSON: `@derive(Codec<Json>)` and `lib/std/json.clv`
 

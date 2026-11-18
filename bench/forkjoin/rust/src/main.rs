@@ -147,15 +147,17 @@ fn main() {
         "sort" | "sortstd" => {
             let mut s = 1u64;
             let src: Vec<u64> = (0..n).map(|_| sm(&mut s)).collect();
-            let mut v = src.clone();
-            let mut t = vec![0u64; n as usize];
             let std = p == "sortstd";
-            time(&mut || {
+            let mut v = vec![0u64; src.len()];
+            let mut t = if std { Vec::new() } else { vec![0u64; src.len()] };
+            for _ in 0..reps {
                 v.copy_from_slice(&src);
+                let t0 = Instant::now();
                 if std { use rayon::prelude::*; v.par_sort_unstable() } else { msort(&mut v, &mut t, cut as usize) }
-                v[v.len() / 2]
-            });
+                best = best.min(t0.elapsed().as_secs_f64());
+            }
             assert!(v.windows(2).all(|w| w[0] <= w[1]));
+            res = v.get(v.len() / 2).copied().unwrap_or(0);
         }
         "tree" => {
             let m = 1usize << n;

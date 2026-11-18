@@ -1,5 +1,5 @@
 // Fork-join benchmarks (SPEC-v3 §10.9): recursive divide-and-conquer on the work-stealing
-// runtime. Every program takes a `cut`: below it the recursion is sequential (no `par`),
+// runtime. The recursive programs take a `cut`: below it the recursion is sequential,
 // so the runtime's own grain and an explicit cutoff can be compared. bench/forkjoin/run.sh
 // drives them against Rust rayon.
 
@@ -71,6 +71,139 @@ fun msortPar(a: &mut Slice<U64>, t: &mut Slice<U64>, cut: U64, d: U64) decreases
 }
 
 export fun msort(a: &mut Slice<U64>, t: &mut Slice<U64>, cut: U64) { msortPar(a, t, cut, 64u64) }
+
+// ---- radix-sorted chunks and co-ranked parallel merges ----
+fun radixPass(
+  src: &Slice<U64>, dst: &mut Slice<U64>, count: &mut Array<U64, 256>, shift: U64
+) requires (src.len == dst.len && shift < 64u64) {
+  var start = 0u64
+  for (d in 0u64 until 256u64) {
+    val size = count[d]
+    count[d] = start
+    start = start + size
+  }
+  for (i in 0u64 until src.len) {
+    val x = src[i]
+    val d = (x >> shift) & 255u64
+    val j = count[d]
+    dst[j] = x
+    count[d] = j + 1u64
+  }
+}
+
+fun radixLeaf(a: &mut Slice<U64>, t: &mut Slice<U64>) requires (a.len == t.len) {
+  val n = a.len
+  if (n < 2u64) { return }
+  var counts = [[0u64; 256]; 8]
+  for (i in 0u64 until n) {
+    val x = a[i]
+    val d0 = x & 255u64
+    val d1 = (x >> 8u64) & 255u64
+    val d2 = (x >> 16u64) & 255u64
+    val d3 = (x >> 24u64) & 255u64
+    val d4 = (x >> 32u64) & 255u64
+    val d5 = (x >> 40u64) & 255u64
+    val d6 = (x >> 48u64) & 255u64
+    val d7 = x >> 56u64
+    counts[0u64][d0] = counts[0u64][d0] + 1u64
+    counts[1u64][d1] = counts[1u64][d1] + 1u64
+    counts[2u64][d2] = counts[2u64][d2] + 1u64
+    counts[3u64][d3] = counts[3u64][d3] + 1u64
+    counts[4u64][d4] = counts[4u64][d4] + 1u64
+    counts[5u64][d5] = counts[5u64][d5] + 1u64
+    counts[6u64][d6] = counts[6u64][d6] + 1u64
+    counts[7u64][d7] = counts[7u64][d7] + 1u64
+  }
+  val first = a[0u64]
+  var inScratch = false
+  for (d in 0u64 until 8u64) {
+    val shift = 8u64 * d
+    if (counts[d][(first >> shift) & 255u64] != n) {
+      if (inScratch) { radixPass(t, a, counts[d], shift) } else { radixPass(a, t, counts[d], shift) }
+      inScratch = !inScratch
+    }
+  }
+  if (inScratch) { a.copyFrom(t) }
+}
+
+// Count the left-run elements among the first k of the merge. Equality takes the
+// left run, including when a run of equal values crosses two output chunks.
+fun coRank(src: &Slice<U64>, lo: U64, mid: U64, hi: U64, k: U64): U64
+  requires (lo <= mid && mid <= hi && hi <= src.len && k <= hi - lo)
+{
+  val nl = mid - lo
+  val nr = hi - mid
+  var a = if (k > nr) { k - nr } else { 0u64 }
+  var b = if (k < nl) { k } else { nl }
+  while (a < b) decreases (b - a) {
+    val i = a + (b - a) / 2u64
+    val j = k - i
+    if (j > 0u64 && src[lo + i] <= src[mid + j - 1u64]) { a = i + 1u64 } else { b = i }
+  }
+  a
+}
+
+fun mergeChunk(
+  src: &Slice<U64>, lo: U64, mid: U64, hi: U64, skip: U64, out: &mut Slice<U64>
+) requires (lo <= mid && mid <= hi && hi <= src.len && skip <= hi - lo)
+{
+  val left = coRank(src, lo, mid, hi, skip)
+  var i = lo + left
+  var j = mid + (skip - left)
+  var k = 0u64
+  val n = out.len
+  while (k < n && i < mid && j < hi) decreases (n - k) {
+    val x = src[i]
+    val y = src[j]
+    val takeLeft = x <= y
+    out[k] = if (takeLeft) { x } else { y }
+    i = i + takeLeft.toU64()
+    j = j + (!takeLeft).toU64()
+    k = k + 1u64
+  }
+  if (k < n) {
+    val start = if (i < mid) { i } else { j }
+    val tail = n - k
+    out.sub(k, tail).copyFrom(src.sub(start, tail))
+  }
+}
+
+fun mergeLevel(src: &Slice<U64>, dst: &mut Slice<U64>, r: U64, g: U64) {
+  val n = src.len
+  val pair = 2u64 * r
+  par for (c, out in dst.chunks(g)) {
+    val k = c * g
+    val lo = (k / pair) * pair
+    val mid = lo + (if (r < n - lo) { r } else { n - lo })
+    val hi = mid + (if (r < n - mid) { r } else { n - mid })
+    mergeChunk(src, lo, mid, hi, k - lo, out)
+  }
+}
+
+export fun parallelSort(a: &mut Slice<U64>, t: &mut Slice<U64>) {
+  val n = a.len
+  if (t.len != n || n < 2u64) { return }
+  val g = (n - 1u64) / 64u64 + 1u64
+  par for (i, ca in a.chunks(g), ct in t.chunks(g)) { radixLeaf(ca, ct) }
+  // Six merge levels, alternating the destination so the final result lands in a.
+  for (p in 0u64 until 3u64) {
+    val r = g * (1u64 << (2u64 * p))
+    mergeLevel(a, t, r, g)
+    mergeLevel(t, a, 2u64 * r, g)
+  }
+}
+
+fun psortMatchesSequential(input: Array<U64, 65>, len: U64): Bool {
+  val n = len % 66u64
+  var actual = input
+  var expected = input
+  var scratch = [0u64; 65]
+  parallelSort(actual.sub(0u64, n), scratch.sub(0u64, n))
+  msortSeq(expected.sub(0u64, n), scratch.sub(0u64, n), 64u64)
+  actual == expected
+}
+
+law psort_matches_sequential(input: Array<U64, 65>, len: U64): psortMatchesSequential(input, len)
 
 // ---- binary tree sum: node i has children l[i] and r[i] (0 = none), value v[i] ----
 fun tsumSeq(l: &Slice<U32>, r: &Slice<U32>, v: &Slice<U64>, i: U64, d: U64): U64 decreases (d) {
