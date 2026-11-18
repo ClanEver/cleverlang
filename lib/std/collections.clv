@@ -1740,29 +1740,35 @@ private fun dedupMatchesRef(b: &Buf<U64>, mask: U64): Bool {
 law retain_matches_ref(b: Buf<U64>, cutoff: U64): retainMatchesRef(b, cutoff)
 law dedup_matches_ref(b: Buf<U64>, mask: U64): dedupMatchesRef(b, mask)
 
-private fun retainStringsMatchesRef(b: &Buf<String>, cutoff: U64): Bool {
-  val threshold = cutoff % 32u64
-  var actual = b.share()
-  var expected = b.share()
+private fun compactionStrings(b: &Buf<U64>): Buf<String> {
+  var strings = Buf<String>()
+  for (i in 0u64 until b.len) {
+    val text = "${b[i] % 128u64}"
+    strings.push(text.share())
+    if (i % 3u64 != 0u64) { strings.push(text) }
+  }
+  strings
+}
+
+private fun retainStringsMatchesRef(b: &Buf<U64>, cutoff: U64): Bool {
+  val threshold = cutoff % 5u64
+  var actual = compactionStrings(b)
+  var expected = actual.share()
   actual.retain { x -> x.len < threshold }
   retainRef(expected) { x -> x.len < threshold }
   actual == expected
 }
 
-private fun dedupStringsMatchesRef(b: &Buf<String>): Bool {
-  var actual = Buf<String>()
-  for (i in 0u64 until b.len) {
-    actual.push(b[i].share())
-    if (i % 3u64 != 0u64) { actual.push(b[i].share()) }
-  }
+private fun dedupStringsMatchesRef(b: &Buf<U64>): Bool {
+  var actual = compactionStrings(b)
   var expected = actual.share()
   actual.dedup()
   dedupRef(expected)
   actual == expected
 }
 
-law retain_strings_matches_ref(b: Buf<String>, cutoff: U64): retainStringsMatchesRef(b, cutoff)
-law dedup_strings_matches_ref(b: Buf<String>): dedupStringsMatchesRef(b)
+law retain_strings_matches_ref(b: Buf<U64>, cutoff: U64): retainStringsMatchesRef(b, cutoff)
+law dedup_strings_matches_ref(b: Buf<U64>): dedupStringsMatchesRef(b)
 
 law sort_sorted_permutation(b: Buf<U64>): sortLaw(b)
 law sort_by_key_matches_sort_by(b: Buf<U64>, m: U64): sortByKeyLaw(b, m)
