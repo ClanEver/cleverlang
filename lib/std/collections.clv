@@ -335,10 +335,13 @@ fun <T> Buf<T>.sortBy(&mut this, less: (&T, &T) -> Bool) {
     }
   }
   starts.push(n)
-  // the scratch: n elements (second references), exactly n allocated
-  var tmp =
-    if (isPlain<T>()) { this.copyRange(0u64, n) ?: Buf<T>() } else { Buf<T>.withCapacity(n) }
-  if (!isPlain<T>()) {
+  // the scratch: n elements (second references), exactly n allocated; plain elements need
+  // no second references (every slot is written before it is read), so theirs is n copies
+  // of the first element, with no pass over the buffer
+  var tmp = Buf<T>.withCapacity(n)
+  if (isPlain<T>()) {
+    tmp.resize(n, this[0u64])
+  } else {
     for (i in 0u64 until n) {
       val x = this[i]
       tmp.push(x)

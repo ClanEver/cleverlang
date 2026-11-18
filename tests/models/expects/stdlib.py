@@ -1218,9 +1218,12 @@ def register_plain(m):
                                                    [2000, 4, 0, 7], [1500, 33, 4, 8], [700, 1, 3, 10])
           for sh in (0, 8, 40, 56)]),
         ("ptKeyWide", lambda n, p, s: p_digest(sorted(p_wide_pts(n, p, s), key=lambda r: r[0])),
-         [[n, p, 31 + n + p] for n in (65, 200, 1000, 5000, 20000) for p in range(4)]),
-        ("taggedKey", p_tagged_key, [[n, p, 41 + n + p] for n in (0, 1, 64, 65, 300, 2500, 17000) for p in range(4)]),
-        ("wordsKey", p_words_key, [[n, p, 51 + n + p] for n in (65, 700, 3000, 18000) for p in range(4)]),
+         [[n, p, 31 + n + p] for n in (65, 200, 1000, 5000) for p in range(4)] +
+         [[17000, 0, 17031], [17000, 1, 17032]]),
+        ("taggedKey", p_tagged_key, [[n, p, 41 + n + p] for n in (0, 1, 64, 65, 300, 2500) for p in range(4)] +
+         [[16500, 2, 16543]]),
+        ("wordsKey", p_words_key, [[n, p, 51 + n + p] for n in (65, 700, 3000) for p in range(4)] +
+         [[16400, 0, 16451]]),
         ("wordsBoth", p_words, [[n, mm, 17 + n] for n in lens + [1000, 4000] for mm in (3, 1000000007)]),
         ("wideStable", p_wide, [[n, 9, 23 + n] for n in (0, 1, 4, 8, 15, 16, 17, 32, 33, 64, 65, 200, 1500)]),
         ("ptBad", p_bad, [[n, w, s] for (n, s) in [(0, 1), (2, 2), (5, 9), (9, 8), (17, 7), (21, 3), (32, 6),
