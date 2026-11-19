@@ -403,6 +403,22 @@ uint64_t clever_fs_size(uint8_t *fs, uint8_t *p, uint64_t n) {
   return r;
 }
 
+uint64_t clever_fs_file_size(uint8_t *fs, uint8_t *p, uint64_t n) {
+  clv_fs_op(fs);
+  char *path = clv_fs_path(clv_io_ld(fs), p, n);
+  if (!path) return CLV_FAIL;
+  struct stat st;
+  uint64_t result = CLV_FAIL;
+  if (stat(path, &st) == 0) {
+    if (S_ISREG(st.st_mode) && st.st_size >= 0) result = (uint64_t)st.st_size;
+  } else if (errno == ENOENT) {
+    /* A dangling final symbolic link is a present but unusable entry. */
+    if (lstat(path, &st) != 0 && errno == ENOENT) result = CLV_FAIL - 1;
+  }
+  free(path);
+  return result;
+}
+
 uint64_t clever_fs_is_dir(uint8_t *fs, uint8_t *p, uint64_t n) {
   clv_fs_op(fs);
   char *path = clv_fs_path(clv_io_ld(fs), p, n);

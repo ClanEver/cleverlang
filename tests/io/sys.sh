@@ -63,6 +63,15 @@ for h in interp interp2 native wasm; do
   cmp -s "$OUT/fs.tree" "$d/tree" || { diff "$OUT/fs.tree" "$d/tree"; fail "sysfs ($h): files differ"; }
   n=$((n + 1))
 done
+# POSIX and Node probe real symbolic links. The interpreter tree has no link entries.
+d=$OUT/fs.links
+mkdir -p "$d/root"
+printf 1234567 > "$d/root/file"
+if ln -s file "$d/root/linked" && ln -s missing "$d/root/dangling" && ln -s cyclic "$d/root/cyclic"; then
+  CLEVER_ROOT="$d/root" "$OUT/sysfs" links || fail "sysfs links (native)"
+  CLEVER_ROOT="$d/root" "$NODE" tests/io/main.mjs "$OUT/sysfs.wasm" links || fail "sysfs links (wasm)"
+  n=$((n + 2))
+fi
 # the network oracle, twice in the interpreter
 for h in interp interp2 native wasm; do
   d=$OUT/net.$h

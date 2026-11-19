@@ -15,8 +15,18 @@ fun say(out: &mut Out, what: &Bytes, v: U64) {
 
 partial fun main(io: Io): U8 {
   val (out, err, inp, fs, clock, rng, net, args) = io
+  if (args.len() == 1u64 && args.bytes(0u64) == b"links") {
+    val linked = fs.fileSize(b"linked")
+    if (!(linked is FileSize.Found) || linked.bytes != 7u64 ||
+        !(fs.fileSize(b"dangling") is FileSize.Failed) ||
+        !(fs.fileSize(b"cyclic") is FileSize.Failed) ||
+        fs.size(b"linked") != 7u64 || fs.size(b"dangling") != fsFail) { return 6u8 }
+    return 0u8
+  }
   // random access in a file opened to read and write
   val h = fs.open(b"data.bin", 3)
+  val empty = fs.fileSize(b"data.bin")
+  if (!(empty is FileSize.Found) || empty.bytes != 0u64) { return 6u8 }
   say(out, b"writeAt", fs.writeAt(h, 4, b"WXYZ"))
   say(out, b"writeAt", fs.writeAt(h, 0, b"ab"))
   var buf = Bytes.zeros(8)
@@ -36,6 +46,15 @@ partial fun main(io: Io): U8 {
   fs.write(a, b"!")
   fs.close(a)
   say(out, b"size", fs.size(b"moved.bin"))
+  val moved = fs.fileSize(b"moved.bin")
+  if (!(moved is FileSize.Found) || moved.bytes != 7u64 ||
+      !(fs.fileSize(b"data.bin") is FileSize.Missing) ||
+      !(fs.fileSize(b"absent/child") is FileSize.Missing) ||
+      !(fs.fileSize(b"moved.bin/child") is FileSize.Failed) ||
+      !(fs.fileSize(b"../invalid") is FileSize.Failed)) { return 6u8 }
+  if (fs.mkdir(b"directory") != 0u64 ||
+      !(fs.fileSize(b"directory") is FileSize.Failed) ||
+      fs.remove(b"directory") != 0u64) { return 6u8 }
   say(out, b"readAt on append", fs.readAt(a, 0, buf))
   // buffered lines through a file
   val w = fs.open(b"lines.txt", 1)
