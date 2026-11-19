@@ -4,6 +4,7 @@ import crypto.BnPair
 import crypto.bn254DecodeG1
 import crypto.bn254PairingProductIsOne
 import crypto.bn254FixedPairingProductIsOne
+import crypto.bn254FixedPairingProductIsOneFast
 import std.hexDecode
 
 private fun checkProducts(pairs: &Array<BnPair, 3>, count: U64, expected: Bool): Bool
@@ -12,7 +13,8 @@ private fun checkProducts(pairs: &Array<BnPair, 3>, count: U64, expected: Bool):
   var dynamic = Buf<BnPair>()
   for (i in 0u64 until count) { dynamic.push(pairs[i]) }
   bn254PairingProductIsOne(dynamic) == expected &&
-    bn254FixedPairingProductIsOne(pairs, count) == expected
+    bn254FixedPairingProductIsOne(pairs, count) == expected &&
+    bn254FixedPairingProductIsOneFast(pairs, count) == expected
 }
 
 // The alpha-A point from the historical Sprout verification key

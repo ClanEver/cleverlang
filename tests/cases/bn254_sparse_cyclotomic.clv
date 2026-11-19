@@ -1,0 +1,78 @@
+import crypto.BnFp
+import crypto.BnFp2
+import crypto.BnFp6
+import crypto.BnFp12
+import crypto.bnMul014
+import crypto.bnCycSq
+
+private fun sampleWord(state: &mut U64): U64 {
+  val a = state ^ (state << 13u64)
+  val b = a ^ (a >> 7u64)
+  state = b ^ (b << 17u64)
+  state
+}
+
+private fun sampleFp(state: &mut U64): Array<U64, 4> {
+  val a = sampleWord(state)
+  val b = sampleWord(state)
+  val c = sampleWord(state)
+  val d = sampleWord(state) & 0x1fffffffffffffffu64
+  BnFp.toMont([a, b, c, d])
+}
+
+private fun sampleFp2(state: &mut U64): Array<U64, 8> {
+  val a = sampleFp(state)
+  val b = sampleFp(state)
+  BnFp2.join(a, b)
+}
+
+private fun sampleFp6(state: &mut U64): Array<U64, 24> {
+  val a = sampleFp2(state)
+  val b = sampleFp2(state)
+  val c = sampleFp2(state)
+  BnFp6.join3(a, b, c)
+}
+
+private fun sampleFp12(state: &mut U64): Array<U64, 48> {
+  val c0 = sampleFp6(state)
+  val c1 = sampleFp6(state)
+  BnFp12.join(c0, c1)
+}
+
+export fun bn254_sparse_product(): Bool {
+  var state = 20261119u64
+  val negative = BnFp.neg(BnFp.ONE)
+  for (i in 0u64 until 64u64) {
+    val product = sampleFp12(state)
+    val d0 = when (i % 4u64) {
+      0u64 -> BnFp.ZERO
+      1u64 -> negative
+      else -> sampleFp(state)
+    }
+    val d1 = if (i % 4u64 == 1u64) { BnFp2.ZERO } else { sampleFp2(state) }
+    val d4 = if (i % 4u64 == 2u64) { BnFp2.ZERO } else { sampleFp2(state) }
+    val line = BnFp12.join(
+      BnFp6.join3(BnFp2.join(d0, BnFp.ZERO), d1, BnFp2.ZERO),
+      BnFp6.join3(BnFp2.ZERO, d4, BnFp2.ZERO))
+    if (!BnFp12.eq(BnFp12.mul(product, line), bnMul014(product, d0, d1, d4))) { return false }
+  }
+  true
+}
+
+export fun bn254_cyclotomic_square(): Bool {
+  var state = 2401u64
+  for (i in 0u64 until 16u64) {
+    val f = if (i == 0u64) { BnFp12.ONE } else { sampleFp12(state) }
+    if (BnFp12.isZero(f)) { return false }
+    // Project into the subgroup before comparing exact field elements. Repeat
+    // on outputs as in the hard final exponent, where this domain is closed.
+    val first = BnFp12.mul(BnFp12.conj(f), BnFp12.inv(f))
+    var power = BnFp12.mul(BnFp12.frob(BnFp12.frob(first)), first)
+    for (j in 0u64 until 16u64) {
+      val expected = BnFp12.sq(power)
+      if (!BnFp12.eq(expected, bnCycSq(power))) { return false }
+      power = expected
+    }
+  }
+  true
+}
