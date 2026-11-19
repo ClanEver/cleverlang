@@ -198,43 +198,92 @@ private fun bnLine(step: &BnStep, q: &BnG2.Point): Array<U64, 48> =
 data BnPair(val p: BnG1.Point, val q: BnG2.Point)
 private data BnMillerTerm(val p: BnG1.Point, val q: BnG2.Point, val r: BnJacobian)
 
+private fun prepareBnMillerTerm(pair: &BnPair): BnMillerTerm? {
+  val left = BnG1.toAffine(pair.p)
+  val right = BnG2.toAffine(pair.q)
+  if (!left.ok || !right.ok) { return None }
+  Some(BnMillerTerm(left.p, right.p, BnJacobian(left.p.x, left.p.y, BnFp.ONE)))
+}
+
+private fun bnMillerHasAddition(bit: U64): Bool =
+  // The last addition would combine inverse points. Its line is vertical.
+  bit != 0u64 && ((BnFr.M[bit / 64u64] >> (bit % 64u64)) & 1u64) != 0u64
+
 // Reduced Tate pairing with the Miller loop on the prime-field point.
 // Share the accumulator squaring among all terms of one equation.
 private fun bnMiller(pairs: &Buf<BnPair>): Array<U64, 48> {
   var terms = Buf<BnMillerTerm>.withCapacity(pairs.len)
   for (i in 0u64 until pairs.len) {
-    val pair = pairs[i].share()
-    val left = BnG1.toAffine(pair.p)
-    val right = BnG2.toAffine(pair.q)
-    if (left.ok && right.ok) {
-      terms.push(BnMillerTerm(left.p, right.p, BnJacobian(left.p.x, left.p.y, BnFp.ONE)))
-    }
+    val term = prepareBnMillerTerm(pairs[i])
+    if (term != null) { terms.push(term) }
   }
   if (terms.len == 0u64) { return BnFp12.ONE }
   var product = BnFp12.ONE
   for (i in 0u64 until 253u64) {
     val bit = 252u64 - i
-    // The last addition would combine inverse points. Its line is vertical.
-    val addBit = bit != 0u64 && ((BnFr.M[bit / 64u64] >> (bit % 64u64)) & 1u64) != 0u64
+    val addBit = bnMillerHasAddition(bit)
     product = BnFp12.sq(product)
     for (j in 0u64 until terms.len) {
       val term = terms[j].share()
-      val dbl = bnDouble(term.r)
-      product = BnFp12.mul(product, bnLine(dbl, term.q))
-      val next = if (addBit) {
-        val add = bnAdd(dbl.next, term.p) ?: return BnFp12.ZERO
-        product = BnFp12.mul(product, bnLine(add, term.q))
-        add.next
-      } else { dbl.next }
-      terms[j] = BnMillerTerm(term.p, term.q, next)
+      terms[j] = bnMillerStep(term, product, addBit) ?: return BnFp12.ZERO
     }
   }
   product
 }
 
+private fun bnMillerStep(
+  term: &BnMillerTerm, product: &mut Array<U64, 48>, addBit: Bool
+): BnMillerTerm? {
+  val dbl = bnDouble(term.r)
+  product = BnFp12.mul(product, bnLine(dbl, term.q))
+  val next = if (addBit) {
+    val add = bnAdd(dbl.next, term.p)?
+    product = BnFp12.mul(product, bnLine(add, term.q))
+    add.next
+  } else { dbl.next }
+  Some(BnMillerTerm(term.p, term.q, next))
+}
+
 // The caller supplies points in the prime-order curve and twist subgroups.
 fun bn254PairingProductIsOne(pairs: &Buf<BnPair>): Bool {
-  val miller = bnMiller(pairs)
+  bnMillerIsOne(bnMiller(pairs))
+}
+
+// Check up to three pairs in fixed-size scratch without allocating. Only the
+// first count entries participate. As with the buffer API, an empty product
+// is one, identity points are skipped, and inputs must be in the subgroups.
+fun bn254FixedPairingProductIsOne(pairs: &Array<BnPair, 3>, count: U64): Bool
+  requires count <= 3u64
+{
+  val empty = BnMillerTerm(BnG1.IDENTITY, BnG2.IDENTITY, BnJacobian(BnFp.ZERO, BnFp.ZERO, BnFp.ZERO))
+  var terms: Array<BnMillerTerm, 3> = [empty; 3]
+  var used = 0u64
+  for (i in 0u64 until count) {
+    val term = prepareBnMillerTerm(pairs[i])
+    when (term) {
+      is Some -> {
+        terms[used] = term.value
+        used = used + 1u64
+      }
+      is None -> {}
+    }
+  }
+  if (used == 0u64) { return true }
+  var product = BnFp12.ONE
+  for (i in 0u64 until 253u64) {
+    val bit = 252u64 - i
+    val addBit = bnMillerHasAddition(bit)
+    product = BnFp12.sq(product)
+    for (j in 0u64 until used) {
+      val term = terms[j]
+      val updated = bnMillerStep(term, product, addBit) ?: return false
+      terms[j] = updated
+    }
+  }
+  bnMillerIsOne(product)
+}
+
+private fun bnMillerIsOne(miller: &Array<U64, 48>): Bool {
   if (BnFp12.isZero(miller)) { return false }
   if (BnFp12.eq(miller, BnFp12.ONE)) { return true }
   val first = BnFp12.mul(BnFp12.conj(miller), BnFp12.inv(miller))

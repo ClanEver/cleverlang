@@ -1,0 +1,76 @@
+import crypto.BnG1
+import crypto.BnG2
+import crypto.BnPair
+import crypto.bn254DecodeG1
+import crypto.bn254PairingProductIsOne
+import crypto.bn254FixedPairingProductIsOne
+import std.hexDecode
+
+private fun checkProducts(pairs: &Array<BnPair, 3>, count: U64, expected: Bool): Bool
+  requires count <= 3u64
+{
+  var dynamic = Buf<BnPair>()
+  for (i in 0u64 until count) { dynamic.push(pairs[i]) }
+  bn254PairingProductIsOne(dynamic) == expected &&
+    bn254FixedPairingProductIsOne(pairs, count) == expected
+}
+
+// The alpha-A point from the historical Sprout verification key
+// https://download.z.cash/downloads/sprout-verifying.key
+private fun alphaA(): BnG2.Point =
+  BnG2.fromAffine(
+    [
+      0x80fb170b60395307,
+      0x2f3b6cefc8ce0ccf,
+      0x3dc50249aa118aed,
+      0x1b52ddfa0f175688,
+      0xd6f006a5f645c385,
+      0xa949aa5f127fb2e3,
+      0xd38926ffb33d9def,
+      0x17ffeae92e447a34
+    ],
+    [
+      0x3b169eeee378a531,
+      0xfbe2b27c9951cacb,
+      0xced11805ce04f149,
+      0x020613e261eded2b,
+      0x3c118dc1faa124dc,
+      0x6a6feeb588570534,
+      0x9c45b90cae97ba11,
+      0x23cc1832cc2efc16
+    ]
+  )
+
+private fun firstSproutEquation(aHex: &Bytes, primeHex: &Bytes): Bool {
+  val aRaw = hexDecode(aHex).ok() ?: return false
+  val primeRaw = hexDecode(primeHex).ok() ?: return false
+  val a = bn254DecodeG1(aRaw) ?: return false
+  val prime = bn254DecodeG1(primeRaw) ?: return false
+  val left = BnPair(a, alphaA())
+  val ignored = BnPair(BnG1.G, BnG2.IDENTITY)
+  val right = BnPair(BnG1.neg(prime), BnG2.G)
+  checkProducts([left, right, left], 2u64, true) &&
+    checkProducts([left, ignored, right], 3u64, true) &&
+    checkProducts([left, BnPair(prime, BnG2.G), ignored], 2u64, false)
+}
+
+// Compressed A and A-prime points in two authentic Sprout JoinSplit proofs.
+// Mainnet height 396, txid ec31a1b3e18533702c74a67d91c49d622717bd53d6192c5cb23b9bdf080416a5.
+export fun fixed_pairing_sprout_first(): Bool =
+  firstSproutEquation(b"022cbbb59465c880f50d42d0d49d6422197b5f823c2b3ffdb341869b98ed2eb2fd",
+    b"031b271702bda61ff885788363a7cf980a134c09a24c9911dc94cbe970bd613b70")
+
+// Mainnet height 347499, txid f0d641d82bbccf78bac001af0511ef56c29077cc278c4fb0a275803d0494f50a.
+export fun fixed_pairing_sprout_second(): Bool =
+  firstSproutEquation(b"022f5bc5d1c79648e188e549dabb86af74fcf6215917ee6313af4a45ae086bb941",
+    b"022a2fe135164f5be9002d58bd136a1e52d89df83202cf7da857540c285f315f4a")
+
+export fun fixed_pairing_empty_and_identity(): Bool {
+  val nonidentity = BnPair(BnG1.G, BnG2.G)
+  val leftIdentity = BnPair(BnG1.IDENTITY, BnG2.G)
+  val rightIdentity = BnPair(BnG1.G, BnG2.IDENTITY)
+  checkProducts([nonidentity, nonidentity, nonidentity], 0u64, true) &&
+    checkProducts([leftIdentity, rightIdentity, nonidentity], 2u64, true) &&
+    checkProducts([leftIdentity, rightIdentity, rightIdentity], 3u64, true) &&
+    checkProducts([leftIdentity, nonidentity, rightIdentity], 3u64, false)
+}
