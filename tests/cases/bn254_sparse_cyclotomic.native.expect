@@ -1,0 +1,4 @@
+>>> bn254_sparse_product
+true
+>>> bn254_cyclotomic_square
+true
