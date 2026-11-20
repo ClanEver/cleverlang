@@ -233,6 +233,21 @@ const imports = { env: {
     const s = rel === null ? null : statOf(host(rel));
     return s && s.isFile() ? BigInt(s.size) : FAIL;
   },
+  clever_fs_file_size: (o, p, n) => {
+    fsOp(o);
+    const rel = relPath(ld(o), p, n);
+    if (rel === null) return FAIL;
+    try {
+      const s = fs.statSync(host(rel), { bigint: true });
+      return s.isFile() && s.size >= 0n ? s.size : FAIL;
+    } catch (error) {
+      if (error.code !== "ENOENT") return FAIL;
+    }
+    // The name can itself be a dangling symbolic link.
+    try { fs.lstatSync(host(rel)); }
+    catch (error) { if (error.code === "ENOENT") return FAIL - 1n; }
+    return FAIL;
+  },
   clever_fs_is_dir: (o, p, n) => {
     fsOp(o);
     const rel = relPath(ld(o), p, n);

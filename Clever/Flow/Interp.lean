@@ -1084,6 +1084,13 @@ def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
   | "clever_fs_size", [.ptr x, .bv _ n] =>
     let some p ← path x n | ret M ws fsFail
     ret M ws (((fileAt ws p).map (·.size)).getD fsFail)
+  | "clever_fs_file_size", [.ptr x, .bv _ n] =>
+    let some p ← path x n | ret M ws fsFail
+    if let some file := fileAt ws p then return ← ret M ws file.size
+    if isDir ws p || ws.files.any (fun f => p.startsWith (f.1 ++ "/")) then
+      ret M ws fsFail
+    else
+      ret M ws (fsFail - 1)
   | "clever_fs_is_dir", [.ptr x, .bv _ n] =>
     let some p ← path x n | ret M ws 0
     ret M ws (if ws.dirs.contains p then 1 else 0)

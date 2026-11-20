@@ -195,48 +195,192 @@ private fun bnLine(step: &BnStep, q: &BnG2.Point): Array<U64, 48> =
     BnFp6.join3(BnFp2.ZERO, BnFp2.mulBase(step.y, q.y), BnFp2.ZERO)
   )
 
+// a (b0 + b1 v) in Fp6, with b0 in the base field.
+private fun bnMul01(a: &Array<U64, 24>, b0: &Array<U64, 4>, b1: &Array<U64, 8>): Array<U64, 24> {
+  val a0 = BnFp6.part(a, 0u32)
+  val a1 = BnFp6.part(a, 1u32)
+  val a2 = BnFp6.part(a, 2u32)
+  val v0 = BnFp2.mulBase(b0, a0)
+  val v1 = BnFp2.mul(a1, b1)
+  val b0PlusB1 = BnFp2.add(BnFp2.join(b0, BnFp.ZERO), b1)
+  val c0 = BnFp2.add(v0, BnFp6.mulXi(BnFp2.mul(a2, b1)))
+  val c1 = BnFp2.sub(BnFp2.sub(BnFp2.mul(BnFp2.add(a0, a1), b0PlusB1), v0), v1)
+  val c2 = BnFp2.add(BnFp2.mulBase(b0, a2), v1)
+  BnFp6.join3(c0, c1, c2)
+}
+
+// a (b1 v) in Fp6.
+private fun bnMul1(a: &Array<U64, 24>, b1: &Array<U64, 8>): Array<U64, 24> =
+  BnFp6.join3(BnFp6.mulXi(BnFp2.mul(BnFp6.part(a, 2u32), b1)),
+    BnFp2.mul(BnFp6.part(a, 0u32), b1), BnFp2.mul(BnFp6.part(a, 1u32), b1))
+
+// f ((d0 + d1 v) + d4 v w), where w^2 = v and d0 is in the base field.
+fun bnMul014(
+  f: &Array<U64, 48>, d0: &Array<U64, 4>, d1: &Array<U64, 8>, d4: &Array<U64, 8>
+): Array<U64, 48> {
+  val f0 = BnFp12.c0(f)
+  val f1 = BnFp12.c1(f)
+  val aa = bnMul01(f0, d0, d1)
+  val bb = bnMul1(f1, d4)
+  val mixed = bnMul01(BnFp6.add(f0, f1), d0, BnFp2.add(d1, d4))
+  val c1 = BnFp6.sub(BnFp6.sub(mixed, aa), bb)
+  BnFp12.join(BnFp6.add(aa, BnFp6.mulByGen(bb)), c1)
+}
+
+private fun bnMultiplyMillerLine(
+  product: &Array<U64, 48>, step: &BnStep, q: &BnG2.Point, fast: Bool
+): Array<U64, 48> =
+  if (fast) {
+    bnMul014(product, step.c, BnFp2.mulBase(step.x, q.x), BnFp2.mulBase(step.y, q.y))
+  } else { BnFp12.mul(product, bnLine(step, q)) }
+
 data BnPair(val p: BnG1.Point, val q: BnG2.Point)
 private data BnMillerTerm(val p: BnG1.Point, val q: BnG2.Point, val r: BnJacobian)
+
+private fun prepareBnMillerTerm(pair: &BnPair): BnMillerTerm? {
+  val left = BnG1.toAffine(pair.p)
+  val right = BnG2.toAffine(pair.q)
+  if (!left.ok || !right.ok) { return None }
+  Some(BnMillerTerm(left.p, right.p, BnJacobian(left.p.x, left.p.y, BnFp.ONE)))
+}
+
+// The last addition would combine inverse points. Its line is vertical.
+private fun bnMillerHasAddition(bit: U64): Bool =
+  bit != 0u64 && ((BnFr.M[bit / 64u64] >> (bit % 64u64)) & 1u64) != 0u64
 
 // Reduced Tate pairing with the Miller loop on the prime-field point.
 // Share the accumulator squaring among all terms of one equation.
 private fun bnMiller(pairs: &Buf<BnPair>): Array<U64, 48> {
   var terms = Buf<BnMillerTerm>.withCapacity(pairs.len)
   for (i in 0u64 until pairs.len) {
-    val pair = pairs[i].share()
-    val left = BnG1.toAffine(pair.p)
-    val right = BnG2.toAffine(pair.q)
-    if (left.ok && right.ok) {
-      terms.push(BnMillerTerm(left.p, right.p, BnJacobian(left.p.x, left.p.y, BnFp.ONE)))
-    }
+    val term = prepareBnMillerTerm(pairs[i])
+    if (term != null) { terms.push(term) }
   }
   if (terms.len == 0u64) { return BnFp12.ONE }
   var product = BnFp12.ONE
   for (i in 0u64 until 253u64) {
     val bit = 252u64 - i
-    // The last addition would combine inverse points. Its line is vertical.
-    val addBit = bit != 0u64 && ((BnFr.M[bit / 64u64] >> (bit % 64u64)) & 1u64) != 0u64
+    val addBit = bnMillerHasAddition(bit)
     product = BnFp12.sq(product)
     for (j in 0u64 until terms.len) {
       val term = terms[j].share()
-      val dbl = bnDouble(term.r)
-      product = BnFp12.mul(product, bnLine(dbl, term.q))
-      val next = if (addBit) {
-        val add = bnAdd(dbl.next, term.p) ?: return BnFp12.ZERO
-        product = BnFp12.mul(product, bnLine(add, term.q))
-        add.next
-      } else { dbl.next }
-      terms[j] = BnMillerTerm(term.p, term.q, next)
+      terms[j] = bnMillerStep(term, product, addBit, false) ?: return BnFp12.ZERO
     }
   }
   product
 }
 
+private fun bnMillerStep(
+  term: &BnMillerTerm, product: &mut Array<U64, 48>, addBit: Bool, fast: Bool
+): BnMillerTerm? {
+  val dbl = bnDouble(term.r)
+  product = bnMultiplyMillerLine(product, dbl, term.q, fast)
+  val next = if (addBit) {
+    val add = bnAdd(dbl.next, term.p)?
+    product = bnMultiplyMillerLine(product, add, term.q, fast)
+    add.next
+  } else { dbl.next }
+  Some(BnMillerTerm(term.p, term.q, next))
+}
+
 // The caller supplies points in the prime-order curve and twist subgroups.
 fun bn254PairingProductIsOne(pairs: &Buf<BnPair>): Bool {
-  val miller = bnMiller(pairs)
+  bnMillerIsOne(bnMiller(pairs), false)
+}
+
+// Check up to three pairs in fixed-size scratch without allocating. Only the
+// first count entries participate. As with the buffer API, an empty product
+// is one, identity points are skipped, and inputs must be in the subgroups.
+fun bn254FixedPairingProductIsOne(pairs: &Array<BnPair, 3>, count: U64): Bool
+  requires count <= 3u64
+{ bn254FixedPairingProductIsOneWith(pairs, count, false) }
+
+// Same pairing product and subgroup requirements, using sparse Miller lines
+// and cyclotomic squaring in the hard final exponent.
+fun bn254FixedPairingProductIsOneFast(pairs: &Array<BnPair, 3>, count: U64): Bool
+  requires count <= 3u64
+{ bn254FixedPairingProductIsOneWith(pairs, count, true) }
+
+private fun bn254FixedPairingProductIsOneWith(
+  pairs: &Array<BnPair, 3>,
+  count: U64,
+  fast: Bool
+): Bool
+  requires count <= 3u64
+{
+  val empty =
+    BnMillerTerm(BnG1.IDENTITY, BnG2.IDENTITY, BnJacobian(BnFp.ZERO, BnFp.ZERO, BnFp.ZERO))
+  var terms: Array<BnMillerTerm, 3> = [empty; 3]
+  var used = 0u64
+  for (i in 0u64 until count) {
+    val term = prepareBnMillerTerm(pairs[i])
+    when (term) {
+      is Some -> {
+        terms[used] = term.value
+        used = used + 1u64
+      }
+      is None -> {}
+    }
+  }
+  if (used == 0u64) { return true }
+  var product = BnFp12.ONE
+  for (i in 0u64 until 253u64) {
+    val bit = 252u64 - i
+    val addBit = bnMillerHasAddition(bit)
+    product = BnFp12.sq(product)
+    for (j in 0u64 until used) {
+      val term = terms[j]
+      val updated = bnMillerStep(term, product, addBit, fast) ?: return false
+      terms[j] = updated
+    }
+  }
+  bnMillerIsOne(product, fast)
+}
+
+private data BnFp4Square(val c0: Array<U64, 8>, val c1: Array<U64, 8>)
+
+// Fp4 is Fp2[s] with s^2 = 9 + u. Squaring takes three Fp2 squares.
+private fun bnFp4Sq(a: &Array<U64, 8>, b: &Array<U64, 8>): BnFp4Square {
+  val aa = BnFp2.sq(a)
+  val bb = BnFp2.sq(b)
+  val c0 = BnFp2.add(aa, BnFp6.mulXi(bb))
+  val c1 = BnFp2.sub(BnFp2.sub(BnFp2.sq(BnFp2.add(a, b)), aa), bb)
+  BnFp4Square(c0, c1)
+}
+
+private fun bnCycMinus(t: &Array<U64, 8>, z: &Array<U64, 8>): Array<U64, 8> =
+  BnFp2.add(BnFp2.dbl(BnFp2.sub(t, z)), t)
+
+private fun bnCycPlus(t: &Array<U64, 8>, z: &Array<U64, 8>): Array<U64, 8> =
+  BnFp2.add(BnFp2.dbl(BnFp2.add(t, z)), t)
+
+// Granger and Scott cyclotomic squaring for the same (quadratic, cubic,
+// quadratic) tower as BLS12-381. The caller supplies an element of the
+// cyclotomic subgroup, after applying the easy final exponent.
+fun bnCycSq(f: &Array<U64, 48>): Array<U64, 48> {
+  val f0 = BnFp12.c0(f)
+  val f1 = BnFp12.c1(f)
+  val z0 = BnFp6.part(f0, 0u32)
+  val z4 = BnFp6.part(f0, 1u32)
+  val z3 = BnFp6.part(f0, 2u32)
+  val z2 = BnFp6.part(f1, 0u32)
+  val z1 = BnFp6.part(f1, 1u32)
+  val z5 = BnFp6.part(f1, 2u32)
+  val a = bnFp4Sq(z0, z1)
+  val b = bnFp4Sq(z2, z3)
+  val c = bnFp4Sq(z4, z5)
+  BnFp12.join(
+    BnFp6.join3(bnCycMinus(a.c0, z0), bnCycMinus(b.c0, z4), bnCycMinus(c.c0, z3)),
+    BnFp6.join3(bnCycPlus(BnFp6.mulXi(c.c1), z2), bnCycPlus(a.c1, z1),
+      bnCycPlus(b.c1, z5))
+  )
+}
+
+private fun bnMillerIsOne(miller: &Array<U64, 48>, fast: Bool): Bool {
   if (BnFp12.isZero(miller)) { return false }
   if (BnFp12.eq(miller, BnFp12.ONE)) { return true }
+  // Nonzero values raised to (p^6 - 1)(p^2 + 1) are in the cyclotomic
+  // subgroup: multiplying by its order p^4 - p^2 + 1 gives p^12 - 1.
   val first = BnFp12.mul(BnFp12.conj(miller), BnFp12.inv(miller))
   val easy = BnFp12.mul(BnFp12.frob(BnFp12.frob(first)), first)
   var powers: Array<Array<U64, 48>, 16> = [BnFp12.ONE; 16]
@@ -247,7 +391,9 @@ fun bn254PairingProductIsOne(pairs: &Buf<BnPair>): Bool {
   for (i in 0u64 until 190u64) {
     val bit = (189u64 - i) * 4u64
     val nibble = (BnHardExponent[bit / 64u64] >> (bit % 64u64)) & 15u64
-    for (j in 0u64 until 4u64) { hard = BnFp12.sq(hard) }
+    for (j in 0u64 until 4u64) {
+      hard = if (fast) { bnCycSq(hard) } else { BnFp12.sq(hard) }
+    }
     if (nibble != 0u64) {
       hard = BnFp12.mul(hard, powers[nibble])
     }

@@ -2718,6 +2718,14 @@ Landed by stream `lang-effects` (2026-11-12):
   whose model gives the halves the answer streams `2s + 1` and `2s + 2`. `args: Args` with
   `len()` and `bytes(i): Bytes` (pure externs `ioArgCount`, `ioArgLen`, `ioArgByte`; a
   `Buf<String>` as §4.4 says waits for `Buf` of heap elements, §2.12).
+  `Fs.fileSize(path): FileSize` reads a regular file's size and distinguishes an absent
+  path from other failures. `FileSize.Found(bytes)` carries its size, including zero.
+  `FileSize.Missing` means the host lookup reported an absent path. Invalid paths,
+  path components that are files, unusable final symbolic links, directories and other
+  lookup errors give `FileSize.Failed`. Native and Wasm hosts follow symbolic links
+  to regular files. They report absence only when both `stat` and `lstat` report
+  `ENOENT`, so a dangling final link is a failure. `Fs.size` still reports `fsFail`
+  for all lookup failures.
   Hosts: the interpreter (`clever run F main --root DIR --net FILE -- ARGS`: the tree below
   `--root` is loaded, changed in memory and written back after the run; without `--root` the
   file system starts empty and stays in memory; the network is always the **oracle** of

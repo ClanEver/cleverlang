@@ -164,6 +164,12 @@ pure extern fun ioFsByte(n: U64, k: U64): U64
 // operations were made through it
 data FsAt(val dir: U64, val ro: U64, val ops: U64)
 
+enum FileSize {
+  Found(val bytes: U64),
+  Missing,
+  Failed
+}
+
 // the next answer, written into `buf` as far as it fits
 fun FsAt.answer(&mut this): U64 {
   val r = ioFsAnswer(this.ops)
@@ -183,6 +189,7 @@ fun FsAt.read(&mut this, h: U64, buf: &mut Bytes): U64 = this.answerInto(buf)
 fun FsAt.write(&mut this, h: U64, src: &Bytes): U64 = this.answer()
 fun FsAt.close(&mut this, h: U64): U64 = this.answer()
 fun FsAt.size(&mut this, path: &Bytes): U64 = this.answer()
+fun FsAt.fileSizeCode(&mut this, path: &Bytes): U64 = this.answer()
 fun FsAt.isDir(&mut this, path: &Bytes): U64 = this.answer()
 fun FsAt.mkdir(&mut this, path: &Bytes): U64 = this.answer()
 fun FsAt.remove(&mut this, path: &Bytes): U64 = this.answer()
@@ -210,8 +217,19 @@ cap class Fs models FsAt {
   // `src` at the file's position: how many bytes were written
   extern fun write(&mut this, h: U64, src: &Bytes): U64 = "clever_fs_write"
   extern fun close(&mut this, h: U64): U64 = "clever_fs_close"
-  // the size of a file (fsFail: no such file)
+  // the size of a file, or fsFail on failure
   extern fun size(&mut this, path: &Bytes): U64 = "clever_fs_size"
+  // Host ABI of fileSize. The top two U64 values encode Failed and Missing.
+  extern fun fileSizeCode(&mut this, path: &Bytes): U64 = "clever_fs_file_size"
+  // Size of a regular file, following symbolic links.
+  // Missing means no entry at the path. Invalid paths, unusable final links,
+  // other entry types and other lookup errors return Failed.
+  fun fileSize(&mut this, path: &Bytes): FileSize {
+    val size = this.fileSizeCode(path)
+    if (size == fsFail) { return FileSize.Failed }
+    if (size == fsFail - 1u64) { return FileSize.Missing }
+    FileSize.Found(size)
+  }
   // 1 for a directory, else 0
   extern fun isDir(&mut this, path: &Bytes): U64 = "clever_fs_is_dir"
   extern fun mkdir(&mut this, path: &Bytes): U64 = "clever_fs_mkdir"
