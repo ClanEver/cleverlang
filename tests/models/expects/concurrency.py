@@ -571,6 +571,11 @@ def register(m):
         t = 9 + k * (0 + 1 + 2)
         return add(64, add(64, mul(64, size, 1000), t), 1)
 
+    def hrecordloan(n):
+        # The spawned task writes 4 into the lent words and n + 2 into the lent report.
+        # Both leaves are detached before the spawn, so the parent's aliases still read n.
+        return add(64, add(64, add(64, 4, add(64, n, 2)), n), n)
+
     CASE["conc_heapmsg"] = [
         ("results", hresults, [[0], [1], [5], [300]]),
         ("siblings", hsiblings, [[0], [4], [100]]),
@@ -583,6 +588,7 @@ def register(m):
         ("loopMove", hloopmove, [[0], [1], [5], [60]]),
         ("lent", hlent, [[0], [1], [10], [300]]),
         ("logs", hlogs, [[0], [1], [4], [60]]),
+        ("recordLoan", hrecordloan, [[0], [7]]),
     ]
 
     # ------------------------------------------------------------------ conc_types

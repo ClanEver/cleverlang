@@ -20,12 +20,16 @@
 # functions and test wrappers (vesta_msm_par_canon, vesta_msm_fixed_par_canon), and
 # vesta_fq_inv_var. The per-function pins (roundBuckets 37, finishLevel 9) and every count
 # pin are unchanged.
+# Re-pinned 2026-11-21: vesta 793 -> 890, new code only. 26bfe251 added the opt-in Booth
+# window MSM (vesta_msm_booth, vesta_msm_booth_window, vesta_msm_booth_scratch_len,
+# pairLevelChords and the complete-formula retry). The per-function pins and every count pin
+# are unchanged.
 
 [[expect]]
 name  = "vesta static trap sites"
 kind  = "static"
 build = "clever c lib/crypto/vesta.clv"
-value = 793
+value = 890
 tolerance = 0
 
 [[expect]]
