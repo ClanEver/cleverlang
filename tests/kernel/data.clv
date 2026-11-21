@@ -345,3 +345,21 @@ law growZero(): grow(0u64) == 0u64
 // false: grow(1) is not 1
 law wrongGrow(): grow(1u64) == 1u64
   proof by decide
+
+// ---- the right operand of `&&` assigns a local: where it runs, the new value stays (until
+// 2026-11-22 the data kernel dropped it and proved `hAlwaysZero`; FromCoreSound found it) ----
+
+enum Box { Mk(val v: U64) }
+
+fun andAssign(bx: Box, x: U64): U64 {
+  var y = 0u64
+  val b = (x > 3u64) && (if (x > 5u64) { y = 1u64; true } else { false })
+  y
+}
+
+law andAssignTen(bx: Box): andAssign(bx, 10u64) == 1u64
+  proof by simp
+
+// false: andAssign(_, 10) = 1
+law hAlwaysZero(bx: Box, x: U64): andAssign(bx, x) == 0u64
+  proof by simp

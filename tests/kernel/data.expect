@@ -45,3 +45,5 @@ FAILED         wrongCases  simp cannot close the goal
 proven (clever kernel)  len3Cons [hash; script (data)]
 proven (clever kernel)  growZero [hash; script (data)]
 FAILED         wrongGrow  the kernel rejected the proof
+proven (clever kernel)  andAssignTen [hash; script (data)]
+FAILED         hAlwaysZero  simp cannot close the goal

@@ -64,6 +64,7 @@ import Clever.Kernel.Kernel
 import Clever.Kernel.FromCore
 import Clever.Kernel.CoreSem
 import Clever.Kernel.FromCoreSound
+import Clever.Kernel.Rec.FromCoreSound
 import Clever.Kernel.LeanRoute
 import Clever.Cli.Kernel
 import Clever.Cli.Core
