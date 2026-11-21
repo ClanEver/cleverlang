@@ -143,6 +143,7 @@ def scheduleRegion (env : Env) (items : Array Inst) (lats sizes : Array Nat)
   let mut lastWrite : Std.HashMap LocalId Nat := {}
   let mut readsSince : Std.HashMap LocalId (Array Nat) := {}
   let mut lastTrapper : Option Nat := none
+  let mut writesSinceTrapper : Array Nat := #[]
   let mut lastBarrier : Option Nat := none
   let mut sinceBarrier : Array Nat := #[]
   let mut lastCall : Option Nat := none
@@ -162,6 +163,7 @@ def scheduleRegion (env : Env) (items : Array Inst) (lats sizes : Array Nat)
       dataPreds := dataPreds ++ readsSince.getD w #[]
     -- trap order
     if ib.ordered then if let some a := lastTrapper then preds := preds.push a
+    if ib.trapper then preds := preds ++ writesSinceTrapper
     -- barriers
     if ib.barrier then
       preds := preds ++ sinceBarrier
@@ -190,7 +192,10 @@ def scheduleRegion (env : Env) (items : Array Inst) (lats sizes : Array Nat)
       readsSince := readsSince.insert w #[]
     for r in ib.reads do
       readsSince := readsSince.insert r ((readsSince.getD r #[]).push b)
-    if ib.trapper then lastTrapper := some b
+    if ib.trapper then
+      lastTrapper := some b
+      writesSinceTrapper := #[]
+    if ib.mem.any (·.write) then writesSinceTrapper := writesSinceTrapper.push b
     if ib.barrier then
       lastBarrier := some b
       sinceBarrier := #[]

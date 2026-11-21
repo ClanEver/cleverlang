@@ -1,0 +1,42 @@
+// Regression test for JS backend int32 canonicalization: float-to-I32 conversions,
+// neg/abs/toBits/fromBits/fma must keep 32-bit locals as signed int32 so ==, <, /, % agree
+// across interp, c, wasm, and js.
+
+export fun f64NegOps(x: F64, d: I32): (Bool, Bool, Bool, I32, I32, I32, I32) {
+  val n = x.truncI32()
+  val eqNeg1 = n == -1i32
+  val ltZero = n < 0i32
+  val gtNeg100 = n > -100i32
+  val q = n / d
+  val r = n % d
+  val negN = -n
+  val absN = if (n < 0i32) { -n } else { n }
+  (eqNeg1, ltZero, gtNeg100, q, r, negN, absN)
+}
+
+export fun f32NegOps(x: F32, d: I32): (Bool, Bool, I32, I32, I32) {
+  val n = x.truncI32()
+  (n == -1i32, n < 0i32, n / d, n % d, -n)
+}
+
+export fun f32BitsOps(x: F32): (Bool, Bool, Bool, U32) {
+  val b = x.toBits()
+  val n = (-x).toBits()
+  val a = x.abs().toBits()
+  val rt = F32.fromBits(b).toBits()
+  (b == rt, n == (b ^ 0x8000_0000u32), a == (b & 0x7fff_ffffu32), a)
+}
+
+export fun f64BitsOps(x: F64): (Bool, Bool, Bool, U64) {
+  val b = x.toBits()
+  val n = (-x).toBits()
+  val a = x.abs().toBits()
+  val rt = F64.fromBits(b).toBits()
+  (b == rt, n == (b ^ 0x8000_0000_0000_0000u64), a == (b & 0x7fff_ffff_ffff_ffffu64), a)
+}
+
+export fun f64FmaNegI32(a: F64, b: F64, c: F64): (Bool, I32) {
+  val r = a.fma(b, c)
+  val n = r.truncI32()
+  (n < 0i32, n / 3i32)
+}

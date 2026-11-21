@@ -374,6 +374,9 @@ def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
   let x := opnd fc a
   let y := opnd fc b
   let bits := w.bits
+  let sh := match b with
+    | .imm _ n => s!"({t}){n % bits}"
+    | _ => s!"(({t}){y} & ({t}){bits - 1})"
   match op with
   | .add => pure s!"{x} + {y}"
   | .sub => pure s!"{x} - {y}"
@@ -384,15 +387,15 @@ def binExpr (fc : FCtx) (op : BinOp) (w : W) (a b : Operand) : M String := do
   | .mulhiS => pure s!"({t})mulhi(({sTyOf t}){x}, ({sTyOf t}){y})"
   | .sdiv => pure s!"({t})(({sTyOf t}){x} / ({sTyOf t}){y})"
   | .srem => pure s!"({t})(({sTyOf t}){x} % ({sTyOf t}){y})"
-  | .ashr => pure s!"({t})(({sTyOf t}){x} >> {y})"
+  | .ashr => pure s!"({t})(({sTyOf t}){x} >> {sh})"
   | .slt | .sle | .sgt | .sge => pure s!"({sTyOf t}){x} {cmpOp op} ({sTyOf t}){y}"
   | .udiv => pure s!"{x} / {y}"
   | .urem => pure s!"{x} % {y}"
   | .and => pure s!"{x} & {y}"
   | .or => pure s!"{x} | {y}"
   | .xor => pure s!"{x} ^ {y}"
-  | .shl => pure s!"{x} << {y}"
-  | .lshr => pure s!"{x} >> {y}"
+  | .shl => pure s!"{x} << {sh}"
+  | .lshr => pure s!"{x} >> {sh}"
   | .rotl =>
     match b with
     | .imm _ n => pure s!"rotate(({t}){x}, ({t}){n % bits})"
@@ -474,7 +477,12 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     else emit s!"{ind}l{d} = ({ty}){opnd fc a} & {t.mask}u;"
   | .select d _ c a b => emit s!"{ind}l{d} = ({opnd fc c} != 0) ? {opnd fc a} : {opnd fc b};"
   | .mov d s => emit s!"{ind}l{d} = {opnd fc s};"
-  | .alloca d _ _ => emit s!"{ind}l{d} = m{d};"
+  | .alloca d size _ => do
+    let e := fc.elems.getD (.stack fc.fname d) 1
+    let n := max 1 (size / e)
+    if size > 0 then
+      emit s!"{ind}for (uint clv_i = 0u; clv_i < {n}u; clv_i++) m{d}[clv_i] = 0;"
+    emit s!"{ind}l{d} = m{d};"
   | .dataAddr d seg => emit s!"{ind}l{d} = clv_d_{sanitize seg};"
   | .addr d a => do emit s!"{ind}l{d} = {(← addrExpr fc a).1};"
   | .load d w a => do
@@ -1011,7 +1019,7 @@ def emitMSL (k : Kernel) (m : Module) : Except String String := do
       | _ => throw s!"Metal backend: kernel `{k.entry}`: capture {i} is not a scalar"
     args := args ++ [s!"({t})clv_caps[{i + 1}]"]
   params := params ++ [s!"constant ulong* clv_caps [[buffer({nb})]]",
-    s!"device uint* clv_trap [[buffer({nb + 1})]]",
+    s!"device atomic_uint* clv_trap [[buffer({nb + 1})]]",
     "uint clv_gid [[thread_position_in_grid]]"]
   if canTrap then args := args ++ ["&clv_tfv"]
   let kernel := [
@@ -1019,7 +1027,7 @@ def emitMSL (k : Kernel) (m : Module) : Except String String := do
     "  ulong clv_i = clv_caps[0] + (ulong)clv_gid;"] ++
     (if canTrap then ["  uint clv_tfv = 0u;"] else []) ++
     [s!"  {instName k.entry 0}({", ".intercalate args});"] ++
-    (if canTrap then ["  if (clv_tfv != 0u) clv_trap[0] = 1u;"] else []) ++
+    (if canTrap then ["  if (clv_tfv != 0u) atomic_store_explicit(clv_trap, 1u, memory_order_relaxed);"] else []) ++
     ["}"]
   let header := [
     s!"// Clever kernel {k.name}: the body of the par(gpu) for at {k.pos} in `{k.host}`.",

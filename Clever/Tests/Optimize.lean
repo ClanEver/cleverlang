@@ -1,4 +1,7 @@
 import Clever.Driver
+import Clever.Flow.NoAbort
+import Clever.Flow.Checks
+import Clever.Flow.Coro
 
 /-! Optimizer safety boundaries and abstract arithmetic checks.
 Run: `lake env lean --run Clever/Tests/Optimize.lean`.
@@ -337,6 +340,110 @@ private def expandTests : IO Unit := do
       (Interp.callFunc built.module f [.bv .w64 x] ByteArray.empty)) s!"expansion changed {f}"
   IO.println "loop expansion cost model and hints: ok"
 
+private def noAbortAndChecksTests : IO Unit := do
+  -- 1. `@noabort` calling a `par for` whose body traps MUST fail; a wrapping `par for` succeeds
+  let parSrc :=
+    "@noabort\n" ++
+    "export fun badPar(a: &mut Slice<U64>) {\n" ++
+    "  par for (i, o in a.chunksExact(1)) { o[0] = o[0] + 1u64 }\n" ++
+    "}\n" ++
+    "@noabort\n" ++
+    "export fun goodPar(a: &mut Slice<U64>) {\n" ++
+    "  par for (i, o in a.chunksExact(1)) { o[0] = o[0] +% 1u64 }\n" ++
+    "}\n"
+  let .ok corePar := Clever.Driver.frontend parSrc | throw (IO.userError "noabort par frontend failed")
+  let .ok builtPar := Clever.Driver.buildFlow corePar .c | throw (IO.userError "noabort par build failed")
+  let (linesPar, okPar) := NoAbort.report corePar builtPar.module
+  check (!okPar) s!"@noabort accepted a trapping par for: {linesPar}"
+  check (linesPar.any fun l => (l.splitOn "badPar: FAILED").length > 1)
+    s!"expected badPar to fail noabort: {linesPar}"
+  check (linesPar.any fun l => (l.splitOn "goodPar: noabort").length > 1)
+    s!"expected goodPar to pass noabort: {linesPar}"
+  -- 2. `NoAbort.reach` handles `.par`, `.trap .outOfMemory`, and `.trap .boundary`
+  let mNA : Module := {
+    funcs := [
+      { name := "oom", params := [], results := [], locals := [], body := [.trap .outOfMemory 0] },
+      { name := "bnd", params := [], results := [], locals := [], body := [.trap .boundary 1] }
+    ]
+    sites := #[{ reason := .outOfMemory }, { reason := .boundary }]
+  }
+  let rOom := NoAbort.reach mNA ["oom"]
+  check (rOom.sites.isEmpty && rOom.allocates) "NoAbort.reach missed .trap .outOfMemory allocates flag"
+  let rBnd := NoAbort.reach mNA ["bnd"]
+  check (rBnd.sites.isEmpty && rBnd.checkPoints == 1) "NoAbort.reach missed .trap .boundary checkPoints count"
+  -- 3. `Checks.report` backward slice includes `.sext`, `.load`, and `.prim`
+  let fSlice : Func := {
+    name := "slice", params := [0], results := [],
+    locals := [⟨0, "p", .ptr, false⟩, ⟨1, "x", .bv .w32, false⟩, ⟨2, "s", .bv .w64, false⟩,
+               ⟨3, "c", .bv .w64, false⟩, ⟨4, "g", .bv .w1, false⟩],
+    body := [
+      .load 1 .w32 { base := .local 0 },
+      .sext 2 .w32 .w64 (.local 1),
+      .prim [3] (.scalar default) [.local 2],
+      .bin 4 .eq .w64 (.local 3) (.imm .w64 0),
+      .ite (.local 4) [.trap .overflow 0] []
+    ]
+  }
+  let rows := Checks.report { funcs := [fSlice], sites := #[{ reason := .overflow }] } {}
+  check (rows.length == 1 && rows[0]!.cost == 5)
+    s!"Checks.report backward slice expected cost 5 (guard + bin + prim + sext + load), got {repr rows}"
+  -- 4. `Legalize.legalize .c` validates the module (not just checkMulhi)
+  let badMod : Module := {
+    funcs := [{ name := "bad", params := [], results := [.bv .w64], locals := [], body := [.ret [.local 99]] }]
+  }
+  match Legalize.legalize .c badMod with
+  | .ok _ => throw (IO.userError "Legalize.legalize .c accepted an undeclared local")
+  | .error _ => pure ()
+  -- 5. `Coro.run` with >16-byte result (`Vec<U64, 4>` = 32 bytes) in suspend fun & actor
+  let vty : VTy := .vec .w64 4
+  let actorMember : Func := {
+    name := "A$mix", params := [0, 1, 2], results := [vty],
+    locals := [⟨0, "st", .ptr, false⟩, ⟨1, "v", vty, false⟩, ⟨2, "tag", .bv .w64, false⟩],
+    body := [.store .w64 { base := .local 0 } (.local 2), .ret [.local 1]]
+  }
+  let sender : Func := {
+    name := "runActor", params := [0, 1], results := [vty], export_ := some "runActor",
+    locals := [⟨0, "v", vty, false⟩, ⟨1, "tag", .bv .w64, false⟩, ⟨2, "st", .ptr, false⟩,
+               ⟨3, "aid", .bv .w64, false⟩, ⟨4, "res", vty, false⟩],
+    body := [
+      .alloca 2 8 8,
+      .call .extern [3] "clv$start$A" [.local 2],
+      .call .extern [4] "clv$send$A$mix" [.local 3, .local 0, .local 1],
+      .ret [.local 4]
+    ]
+  }
+  let coroMod : Module := {
+    funcs := [actorMember, sender],
+    imports := [
+      { name := "clv$start$A", params := [.ptr], results := [.bv .w64] },
+      { name := "clv$send$A$mix", params := [.bv .w64, vty, .bv .w64], results := [vty] }
+    ]
+  }
+  let aInfo : Coro.ActorInfo := { name := "A", size := 8, offsets := [0], members := ["mix"] }
+  let .ok coroOut := Coro.run coroMod ["runActor"] [] 0 [aInfo]
+    | throw (IO.userError "Coro.run failed on wide-vector actor")
+  let .ok () := Legalize.validate none coroOut
+    | throw (IO.userError "Coro.run wide-vector output failed Flow validation")
+  let sampleVec : Interp.Val := .vec .w64 #[11, 22, 33, 44]
+  match Interp.callFunc coroOut "runActor" [sampleVec, .bv .w64 99] ByteArray.empty with
+  | .ok (.returned [r], _) =>
+    check (r == sampleVec) s!"Coro wide-vector actor corrupted result: {repr r}"
+  | other => throw (IO.userError s!"Coro wide-vector actor failed in Interp: {repr (other.map (·.1))}")
+  -- Channel with >16-byte element must be rejected cleanly
+  let badChan : Func := {
+    name := "badCh", params := [0, 1], results := [], export_ := some "badCh",
+    locals := [⟨0, "ch", .bv .w64, false⟩, ⟨1, "v", vty, false⟩],
+    body := [.call .extern [] "clv$chsend$v" [.local 0, .local 1], .ret []]
+  }
+  let badChanMod : Module := {
+    funcs := [badChan],
+    imports := [{ name := "clv$chsend$v", params := [.bv .w64, vty], results := [] }]
+  }
+  match Coro.run badChanMod ["badCh"] [] 0 [] with
+  | .ok _ => throw (IO.userError "Coro.run accepted >16-byte channel element")
+  | .error _ => pure ()
+  IO.println "noabort, checks slice, legalize .c, and coro >16B validation: ok"
+
 def main : IO Unit := do
   memoryTests
   shadowTests
@@ -345,4 +452,5 @@ def main : IO Unit := do
   wasmStepTests
   loopBoundTests
   expandTests
+  noAbortAndChecksTests
   IO.println "optimizer tests: ALL OK"

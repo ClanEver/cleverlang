@@ -1344,6 +1344,7 @@ def legalize (t : Target) (m : Module) (shortMulhi : Bool := true) : Except Stri
   | .interp => .ok { m with target := some .interp }
   | .c => do
     checkMulhi m
+    validate (some .c) m
     pure { m with target := some .c }
   | .wasm => do
     -- the reference emitter has no SIMD: vectors become lanes first (`Scalarize`)

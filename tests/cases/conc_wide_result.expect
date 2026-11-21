@@ -1,0 +1,4 @@
+>>> testWide 10
+742
+>>> testWide 0
+422

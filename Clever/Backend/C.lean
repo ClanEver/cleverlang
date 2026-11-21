@@ -659,10 +659,10 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
   | .copyBytes dst src n => do
     let d ← addrExpr fc dst
     let s ← addrExpr fc src
-    emit s!"{ind}__builtin_memcpy({d}, {s}, (size_t){← plain fc n});"
+    emit s!"{ind}\{ size_t clv_n = (size_t){← plain fc n}; if (clv_n > 0) __builtin_memcpy({d}, {s}, clv_n); }"
   | .fillBytes dst byte n => do
     let d ← addrExpr fc dst
-    emit s!"{ind}__builtin_memset({d}, (int){← plain fc byte}, (size_t){← plain fc n});"
+    emit s!"{ind}\{ size_t clv_n = (size_t){← plain fc n}; if (clv_n > 0) __builtin_memset({d}, (int){← plain fc byte}, clv_n); }"
   | .halloc dst size al => do
     let d ← expectDst fc dst .ptr "halloc"
     emit s!"{ind}{d} = clv_halloc((uint64_t){← plain fc size}, {al}u);"
@@ -1070,8 +1070,12 @@ check, so a wrong one is a trap in tests instead of undefined behaviour. -/
 def assumePrelude : List String := [
   "#ifdef CLEVER_CHECK_ASSUMES",
   "#define CLV_ASSUME(c) ((c) ? (void)0 : __builtin_trap())",
-  "#else",
+  "#elif defined(__clang__)",
   "#define CLV_ASSUME(c) __builtin_assume(c)",
+  "#elif defined(__GNUC__)",
+  "#define CLV_ASSUME(c) do { if (!(c)) __builtin_unreachable(); } while (0)",
+  "#else",
+  "#define CLV_ASSUME(c) ((void)(c))",
   "#endif"]
 
 /-- `Inst.par` (SPEC-v1 §10.4): the runtime entry point of `runtime/clever_rt.c`. Declared
@@ -1261,10 +1265,14 @@ def trapPrelude (wasm : Bool) : List String :=
    s!"#define CLV_STATUS_OUT_OF_MEMORY {TrapReason.outOfMemory.status}u",
    "static uint32_t clv_trapped;"] ++
   (if wasm then
-    ["#define CLV_TRAPPED __builtin_expect(clv_trapped != 0, 0)",
+    ["#define CLV_TRAP_LOAD() clv_trapped",
+     "#define CLV_TRAP_CLEAR() (clv_trapped = 0)",
+     "#define CLV_TRAPPED __builtin_expect(clv_trapped != 0, 0)",
      "static inline __attribute__((unused)) void clv_trap_set(uint32_t s) { if (!clv_trapped) clv_trapped = s; }"]
    else
-    ["#define CLV_TRAPPED __builtin_expect(__atomic_load_n(&clv_trapped, __ATOMIC_RELAXED) != 0, 0)",
+    ["#define CLV_TRAP_LOAD() __atomic_load_n(&clv_trapped, __ATOMIC_RELAXED)",
+     "#define CLV_TRAP_CLEAR() __atomic_store_n(&clv_trapped, 0, __ATOMIC_RELAXED)",
+     "#define CLV_TRAPPED __builtin_expect(CLV_TRAP_LOAD() != 0, 0)",
      "static inline __attribute__((unused)) void clv_trap_set(uint32_t s) {",
      "  uint32_t z = 0;",
      "  __atomic_compare_exchange_n(&clv_trapped, &z, s, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);",
@@ -1307,8 +1315,8 @@ def trapWrapper (name cname : String) (f : Func) : Except String (String × List
     | [] => [s!"  {call};"]
     | rs => [s!"  {retTyName rs} clv_r = {call};"]
   pure (sig, [s!"/* export {commentSafe f.name} (--trap=return) */", sig ++ " {",
-    s!"  if (clv_trapped) return {statusResetRequired}u;"] ++ body ++
-    ["  if (clv_trapped) return clv_trapped;"] ++
+    s!"  if (CLV_TRAP_LOAD()) return {statusResetRequired}u;"] ++ body ++
+    ["  { uint32_t clv_ts = CLV_TRAP_LOAD(); if (clv_ts) return clv_ts; }"] ++
     (if f.results.isEmpty then [] else ["  *clv_out = clv_r;"]) ++ ["  return 0;", "}", ""])
 
 /-- Print a legalized module as one self-contained C11 translation unit.
@@ -1488,8 +1496,10 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
         | some k => ((locals.get? k).map lname).getD "0"
         | none => "0"
       let call := (call0.replace "KEY" key).replace "STATE" st
+      let ignores := pnames.map fun p => s!"  (void){p};"
+      let elseIgnores := if (call0.splitOn "STATE").length > 1 then [] else [s!"  (void){st};"]
       bodies := bodies ++ [s!"/* Flow function {f.name}: the task mutex (SPEC-v3 §10.9 C5) */",
-        sig ++ " {", simGuard, "#else", "  " ++ call, "#endif", "}", ""]
+        sig ++ " {", simGuard] ++ ignores ++ ["#else"] ++ elseIgnores ++ ["  " ++ call, "#endif", "}", ""]
     else if tasksPar && f.name == "clv$sched$run" then
       let some (dname, _) := funcs.get? "clv$dispatch" | throw "C backend: a scheduler without `clv$dispatch`"
       let simName := cname ++ "_sim"
@@ -1523,11 +1533,11 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
     let attr (e : String) := if wasm then s!"__attribute__((export_name(\"{e}\"))) " else ""
     bodies := bodies ++ [
       "/* --trap=return (SPEC-v3 §2.4): the status of the trapped call, 0 when none */",
-      attr "clv_trap_status" ++ "uint32_t clv_trap_status(void) { return clv_trapped; }",
+      attr "clv_trap_status" ++ "uint32_t clv_trap_status(void) { return CLV_TRAP_LOAD(); }",
       "/* the host must call this after a trap, before the next call: it frees every live heap",
       "   block and restores the state right after initialisation */",
       attr "clv_reset" ++ "void clv_reset(void) {" ++ (if heapReset then " clv_heap_reset();" else "") ++
-        " clv_trapped = 0; }", ""]
+        " CLV_TRAP_CLEAR(); }", ""]
     exportSigs := exportSigs ++ ["uint32_t clv_trap_status(void);", "void clv_reset(void);"]
   let header := if wasm then wasm32AbiComment exportSigs importDoc ++ wasm32Prelude
     else abiComment exportSigs importDoc ++ runtimePrelude

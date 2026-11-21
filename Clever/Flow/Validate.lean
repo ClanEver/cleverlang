@@ -1736,8 +1736,9 @@ def expandInlined (m : Module) (f : Func) (always body : List InlinedCall) : Exc
     if log.isEmpty then continue
     let (b, st) ← (replay m pfx f.body).run { todo := log }
     unless st.todo.isEmpty do throw s!"the inliner names {st.todo.length} calls the input does not have"
-    let locals := f.locals.map fun l => if st.slots.contains l.id then { l with mutable := true } else l
-    f := { f with body := st.hoisted.toList ++ b, locals := locals ++ st.locals.toList }
+    let locals := (f.locals ++ st.locals.toList).map fun l =>
+      if st.slots.contains l.id then { l with mutable := true } else l
+    f := { f with body := st.hoisted.toList ++ b, locals }
   return f
 
 /-- What the optimizer hands the validator besides the two functions. -/
@@ -1823,7 +1824,7 @@ and `f`, the function after it. The passes after inlining are checked symbolical
 def verdict (f0 f g : Func) (h : Hints := {}) (keep : Bool := false) : Verdict :=
   let (inlining, inlWhy) : Bool × String := match h.module with
     | some m => match expandInlined m f0 h.inlAlways h.inlBody with
-      | .ok e => if e.body == f.body then (true, "")
+      | .ok e => if e.body == f.body && e.locals == f.locals then (true, "")
           else (false, "the expansion of the logged calls differs from the inliners' output")
       | .error e => (false, e)
     | none => (false, "no log")

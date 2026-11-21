@@ -1,0 +1,20 @@
+>>> f64NegOps f64:0xbff0000000000000 1
+(true, true, true, -1, 0, 1, 1)
+>>> f64NegOps f64:0xc045400000000000 5
+(false, true, true, -8, -2, 42, 42)
+>>> f64NegOps f64:0xc059000000000000 -7
+(false, true, false, 14, -2, 100, 100)
+>>> f64NegOps f64:0x4022000000000000 4
+(false, false, true, 2, 1, -9, 9)
+>>> f32NegOps f32:0xbf800000 1
+(true, true, -1, 0, 1)
+>>> f32NegOps f32:0xc22a0000 5
+(false, true, -8, -2, 42)
+>>> f32BitsOps f32:0xbf800000
+(true, true, true, 1065353216)
+>>> f32BitsOps f32:0x3f800000
+(true, true, true, 1065353216)
+>>> f64BitsOps f64:0xbff0000000000000
+(true, true, true, 4607182418800017408)
+>>> f64FmaNegI32 f64:0xc008000000000000 f64:0x4014000000000000 f64:0xbff0000000000000
+(true, -5)

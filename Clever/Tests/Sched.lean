@@ -91,12 +91,17 @@ def rejectTests : IO Unit := do
   let ad := Inst.addr 6 { base := l 100, offset := 8 }
   t (!accepts [g1, ad] [ad, g1]) "address moved above its bounds guard accepted"
   t (!accepts [g1, s1] [s1, g1]) "store moved above a guard accepted"
+  t (!accepts [s1, g1] [g1, s1]) "guard hoisted above a preceding store accepted"
   t (accepts [g1, a] [a, g1]) "pure operation past a guard rejected"
   t (accepts [ld 5 100, g1] [g1, ld 5 100]) "load moved below a guard rejected"
   t (!accepts [g1, .bin 7 .udiv .w64 (l 0) (l 1)] [.bin 7 .udiv .w64 (l 0) (l 1), g1])
     "division moved above a guard accepted"
   t (!accepts [g1, .bin 7 .shl .w64 (l 0) (l 1)] [.bin 7 .shl .w64 (l 0) (l 1), g1])
     "shift by a variable moved above a guard accepted"
+  t (!accepts [g1, .bin 7 .shl .w64 (l 0) (u64 64)] [.bin 7 .shl .w64 (l 0) (u64 64), g1])
+    "out-of-range immediate shift moved above a guard accepted"
+  t (!accepts [g1, .bin 7 .ashr .w64 (l 0) (u64 99)] [.bin 7 .ashr .w64 (l 0) (u64 99), g1])
+    "out-of-range immediate ashr moved above a guard accepted"
   t (accepts [g1, .bin 7 .shl .w64 (l 0) (u64 3)] [.bin 7 .shl .w64 (l 0) (u64 3), g1])
     "shift by a constant past a guard rejected"
   -- barriers and calls

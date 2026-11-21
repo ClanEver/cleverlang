@@ -132,19 +132,20 @@ def Env.access (env : Env) (write : Bool) (a : Addr) (size : Option Nat) : Acces
   { write, root := env.rootOf a.base, base := a.base, index := a.index.map (·, a.scale),
     off := a.offset, size }
 
-/-- Binary operations with a backend precondition (§6.1): division and remainder, and
-shifts by a non-constant amount. -/
-def precondBin : BinOp → Operand → Bool
-  | .udiv, _ | .urem, _ | .sdiv, _ | .srem, _ => true
-  | .shl, .local _ | .lshr, .local _ | .ashr, .local _ => true
-  | _, _ => false
+/-- Binary operations with a backend precondition (§6.1): division and remainder, shifts by
+a non-constant amount, and shifts by an out-of-range constant (`n ≥ w.bits`). -/
+def precondBin : BinOp → W → Operand → Bool
+  | .udiv, _, _ | .urem, _, _ | .sdiv, _, _ | .srem, _, _ => true
+  | .shl, _, .local _ | .lshr, _, .local _ | .ashr, _, .local _ => true
+  | .shl, w, .imm _ n | .lshr, w, .imm _ n | .ashr, w, .imm _ n => n ≥ w.bits
+  | _, _, _ => false
 
 /-- `Info` of one instruction, units and nested lists included (a container is the union of
 its contents plus what its own fields read). -/
 partial def info (env : Env) (i : Inst) : Info :=
   match i with
-  | .bin d op _ a b =>
-    { reads := opLocals a ++ opLocals b, writes := #[d], ordered := precondBin op b }
+  | .bin d op w a b =>
+    { reads := opLocals a ++ opLocals b, writes := #[d], ordered := precondBin op w b }
   | .not d _ a | .zext d _ _ a | .trunc d _ _ a | .sext d _ _ a | .mov d a =>
     { reads := opLocals a, writes := #[d] }
   | .select d _ c a b => { reads := opLocals c ++ opLocals a ++ opLocals b, writes := #[d] }
@@ -244,8 +245,9 @@ def depends (env : Env) (a b : Info) : Bool :=
   intersects b.reads a.writes || intersects b.writes a.writes || intersects b.writes a.reads ||
   -- barrier
   a.barrier || b.barrier ||
-  -- trap order and guarded operations
-  (a.trapper && b.ordered) ||
+  -- trap order and guarded operations (symmetric trap-store ordering: neither hoist a store
+  -- above a trap nor hoist a trap above a preceding store)
+  (a.trapper && b.ordered) || (b.trapper && a.mem.any (·.write)) ||
   -- calls against memory
   (a.call && !b.mem.isEmpty) || (b.call && !a.mem.isEmpty) ||
   -- memory

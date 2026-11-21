@@ -34,17 +34,16 @@ structure Reach where
   sites      : List SiteRef := []
   /-- resource traps (`out of memory`) and allocation instructions -/
   allocates  : Bool := false
-  /-- stack check points (`stack overflow`) -/
+  /-- boundary and stack check points -/
   checkPoints : Nat := 0
   /-- calls of host externs (and capability members in host mode) -/
   hostCalls  : Nat := 0
   deriving Inhabited
 
-/-- Is this trap reason excluded from the obligation (resource and boundary traps)? -/
-def excluded (r : TrapReason) : Bool :=
-  -- by the rendered reason (SPEC-v3 §0.3 rule 7), so the reasons F4 adds need no change here
-  let s := toString r
-  s == "out of memory" || s == "stack overflow" || s == "invalid value at a boundary"
+/-- Is this trap reason excluded from the plain `@noabort` obligation (resource and boundary traps)? -/
+def excluded : TrapReason → Bool
+  | .outOfMemory | .boundary => true
+  | _ => false
 
 mutual
 partial def scan (m : Module) (fn : String) (acc : Reach × List String) :
@@ -53,6 +52,8 @@ partial def scan (m : Module) (fn : String) (acc : Reach × List String) :
   | i :: rest =>
     let (r, seen) := acc
     let (r, seen, next) : Reach × List String × List String := match i with
+      | .trap .outOfMemory _ => ({ r with allocates := true }, seen, [])
+      | .trap .boundary _ => ({ r with checkPoints := r.checkPoints + 1 }, seen, [])
       | .trap reason site =>
         if excluded reason then (r, seen, [])
         else
@@ -61,6 +62,7 @@ partial def scan (m : Module) (fn : String) (acc : Reach × List String) :
       | .call .extern _ _ _ => ({ r with hostCalls := r.hostCalls + 1 }, seen, [])
       | .halloc .. | .hrealloc .. => ({ r with allocates := true }, seen, [])
       | .call .direct _ callee _ => (r, seen, [callee])
+      | .par callee _ _ => (r, seen, [callee])
       | .block _ b | .loop _ b =>
         let (r, seen, n) := scan m fn (r, seen) b
         (r, seen, n)

@@ -406,6 +406,20 @@ def main : IO Unit := do
   for (name, bits) in writtenWant do
     check (vw.get? name == some bits) s!"written (validator): {name}: {vw.get? name}, expected {bits}"
     check (ow.get? name == some bits) s!"written (optimizer): {name}: {ow.get? name}, expected {bits}"
+  -- verdict must check `e.locals == f.locals` for inlining validation
+  let callee : Func := Func.mk "h" [0] [b64] [loc 0 b64, loc 1 b64]
+    [.bin 1 .add .w64 (lv 0) (i64 1), .ret [lv 1]] none false none [] true
+  let mInl : Module := { funcs := [callee] }
+  let f0 := fn [0] [b64] [loc 0 b64, loc 1 b64] [.call .direct [1] "h" [lv 0], .ret [lv 1]]
+  let fInlBody : List Inst := [.mov 100 (lv 0),
+    .block "inl_100_exit" [.bin 101 .add .w64 (lv 100) (i64 1), .mov 1 (lv 101), .br "inl_100_exit"],
+    .ret [lv 1]]
+  let fInlGood := fn [0] [b64] [loc 0 b64, loc 1 b64 true, { id := 100, name := "x0", ty := b64 }, { id := 101, name := "x1", ty := b64 }] fInlBody
+  let fInlBadLocals := fn [0] [b64] [loc 0 b64, loc 1 b64 false, { id := 100, name := "x0", ty := b64 }, { id := 101, name := "x1", ty := b64 }] fInlBody
+  let vGood := Validate.verdict f0 fInlGood fInlGood { module := some mInl, inlAlways := [(0, 100, 0)] }
+  check (vGood.ok && vGood.inlining) s!"verdict rejected valid inlining: {vGood.why} / {vGood.inlWhy}"
+  let vBadLoc := Validate.verdict f0 fInlBadLocals fInlBadLocals { module := some mInl, inlAlways := [(0, 100, 0)] }
+  check (!vBadLoc.inlining) "verdict accepted inlining with mismatched locals"
   let mut fns := 0
   for (what, src) in programs do
     for wasm in [false, true] do
@@ -416,6 +430,7 @@ def main : IO Unit := do
       match Driver.buildFlow core t true [] { tvStrict := true } with
       | .ok b =>
         check (!b.linear.tv.isEmpty) s!"{what}: nothing validated"
+        check (b.linear.tv.all fun v => v.ok && v.inlining) s!"{what}: verdict missing ok or inlining"
         fns := fns + b.linear.tv.length
       | .error e => throw (IO.userError s!"FAIL: {what} ({t}): {e}")
   IO.println s!"validator: {cases.length} rewrite cases ({(cases.filter (·.accept)).length} correct, {(cases.filter (!·.accept)).length} wrong), {fns} optimized functions validated strictly: ok"

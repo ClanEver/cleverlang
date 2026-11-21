@@ -111,13 +111,13 @@ def run (env : RecordEnv) (m : Module) : Except String Module := do
 /-- The C body of the lock helpers (SPEC-v3 §10.12), or none: a test-and-test-and-set lock,
 acquire on taking it and release on leaving it, yielding the thread after a short spin. -/
 def cBody? (name : String) (ps : List String) : Option String :=
-  let w := s!"(uint64_t *)(void *){ps.getD 0 "0"}"
+  let decl := s!"typedef uint64_t __attribute__((__may_alias__)) clv_lk; clv_lk *w = (clv_lk *)(void *){ps.getD 0 "0"};"
   if name == lockFn then
-    some s!"uint64_t *w = {w}; unsigned spins = 0; extern int sched_yield(void); \
+    some s!"{decl} unsigned spins = 0; extern int sched_yield(void); \
 for (;;) {"{"} if (!__atomic_exchange_n(w, 1, __ATOMIC_ACQUIRE)) return; \
 while (__atomic_load_n(w, __ATOMIC_RELAXED)) {"{"} if (++spins > 256) {"{"} sched_yield(); spins = 0; {"}"} {"}"} {"}"}"
   else if name == unlockFn then
-    some s!"__atomic_store_n({w}, 0, __ATOMIC_RELEASE);"
+    some s!"{decl} __atomic_store_n(w, 0, __ATOMIC_RELEASE);"
   else none
 
 end Clever.Flow.Locked

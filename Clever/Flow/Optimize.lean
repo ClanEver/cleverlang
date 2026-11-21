@@ -1864,6 +1864,9 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
   let f := if opts.on "fold" then dropZeroFills f else f
   let ls := l1 ++ l2 ++ ll ++ l3
   let tv := if opts.validate then [Validate.verdict pre0 pre f { cert, linSites, module := some m, inlAlways, inlBody, kept := vkept.kept, written := vkept.written, shadows, shadowHeads } opts.tvLog] else []
+  let tvRejected := tv.any fun v => !v.ok || !v.inlining
+  if tvRejected && !opts.tvStrict then
+    return (((pre0, []), { errors := lg.errors, tv }), sites)
   let lg := { lg with always := (a1 ++ a2 ++ a3).map (f.name, ·), tv }
   if !wasm then return (((f, ls), lg), sites)
   let f := ifConvert f
@@ -1889,8 +1892,9 @@ def optimizeFull (m : Module) (wasm : Bool := false) (opts : Options := {}) :
   unless lg.errors.isEmpty do
     throw s!"internal error: {lg.errors.headD ""}"
   if opts.tvStrict then
-    if let some v := lg.tv.find? (!·.ok) then
-      throw s!"translation validation: {v.func}: {v.why}"
+    if let some v := lg.tv.find? (fun v => !v.ok || !v.inlining) then
+      let why := if !v.ok then v.why else s!"inlining: {v.inlWhy}"
+      throw s!"translation validation: {v.func}: {why}"
   Legalize.validate none m
   return (m, rs.flatMap (·.1.2), lg)
 

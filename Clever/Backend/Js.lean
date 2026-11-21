@@ -40,7 +40,7 @@ open Clever.Flow
 
 /-- The runtime (`runtime/clever_rt.mjs`): its module-level part and its instance part.
 Lake does not track `include_str`: after editing the runtime, rebuild this file (any edit
-here, or `lake build` after removing its `.olean`; rev 2: geometric heap growth). -/
+here, or `lake build` after removing its `.olean`; rev 3: canonical int32 floats, per-instance clvFV/clvFH). -/
 def runtimeText : String := include_str "../../runtime/clever_rt.mjs"
 
 def runtimeParts : String × String :=
@@ -108,21 +108,21 @@ def opnd (fc : FCtx) : Operand → M String
 
 def lname (fc : FCtx) (id : LocalId) : M String := opnd fc (.local id)
 
-/-- The address `base + index·scale + offset`. -/
-def addr (fc : FCtx) (a : Addr) : M String := do
-  let b ← opnd fc a.base
-  let idx ← match a.index with
-    | none => pure ""
-    | some i =>
-      let x ← opnd fc i
-      pure (if a.scale == 1 then s!" + {x}" else s!" + {x} * {a.scale}")
-  let off := if a.offset == 0 then "" else s!" + {num a.offset}"
-  pure (b ++ idx ++ off)
-
 /-- An operand read as unsigned (`uint32`): an immediate as written, a local `x >>> 0`. -/
 def uopnd (fc : FCtx) : Operand → M String
   | .imm _ n => pure (num (n % 2 ^ 32))
   | o => do pure s!"({← opnd fc o} >>> 0)"
+
+/-- The address `base + index·scale + offset` (unsigned 32-bit base and index). -/
+def addr (fc : FCtx) (a : Addr) : M String := do
+  let b ← uopnd fc a.base
+  let idx ← match a.index with
+    | none => pure ""
+    | some i =>
+      let x ← uopnd fc i
+      pure (if a.scale == 1 then s!" + {x}" else s!" + {x} * {a.scale}")
+  let off := if a.offset == 0 then "" else s!" + {num a.offset}"
+  pure (b ++ idx ++ off)
 
 /-- The expression of `a op b` at 32 bits. Every local and intermediate value is kept as a
 JS `int32` (the bits of the `bv 32`, read as two's complement): V8 holds those unboxed, so
@@ -213,7 +213,7 @@ where
   | .dataAddr d seg => do
     let some a := fc.datas.get? seg | jfail fc s!"unknown data segment {seg}"
     emit ind s!"{← lname fc d} = {num a};"
-  | .addr d a => do emit ind s!"{← lname fc d} = {← addr fc a};"
+  | .addr d a => do emit ind s!"{← lname fc d} = ({← addr fc a}) | 0;"
   | .load d w a => do
     let x ← addr fc a
     let e := match w with
@@ -265,11 +265,11 @@ where
       | .sqrt w => pure s!"clvFSqrt{w.bits}({A})"
       | .fma w => pure s!"clvFFma{w.bits}({A})"
       | .neg w =>
-        if f32? w then pure s!"({as[0]!} ^ 0x80000000) >>> 0"
-        else do emit ind s!"clvFH = ({as[1]!} ^ 0x80000000) >>> 0;"; pure s!"{as[0]!} >>> 0"
+        if f32? w then pure s!"({as[0]!} ^ 0x80000000)"
+        else do emit ind s!"clvFH = {as[1]!} ^ 0x80000000;"; pure s!"{as[0]!} | 0"
       | .abs w =>
-        if f32? w then pure s!"({as[0]!} & 0x7fffffff) >>> 0"
-        else do emit ind s!"clvFH = ({as[1]!} & 0x7fffffff) >>> 0;"; pure s!"{as[0]!} >>> 0"
+        if f32? w then pure s!"({as[0]!} & 0x7fffffff)"
+        else do emit ind s!"clvFH = {as[1]!} & 0x7fffffff;"; pure s!"{as[0]!} | 0"
       | .cmp op w =>
         let k := match op with | .eq => 0 | .ne => 1 | .lt => 2 | .le => 3 | .gt => 4 | .ge => 5
         pure s!"clvFCmp({k}, {num w 0}, {num w (if f32? w then 1 else 2)})"
@@ -282,8 +282,8 @@ where
       | .toBits w => pure s!"clvFToBits{w.bits}({A})"
       | .fast _ => jfail fc "a fast float primitive is not exact"
       | .fromBits w | .relabel w =>
-        if f32? w then pure s!"{as[0]!} >>> 0"
-        else do emit ind s!"clvFH = {as[1]!} >>> 0;"; pure s!"{as[0]!} >>> 0"
+        if f32? w then pure s!"{as[0]!} | 0"
+        else do emit ind s!"clvFH = {as[1]!} | 0;"; pure s!"{as[0]!} | 0"
     match dn with
     | [d] => emit ind s!"{d} = {call};"
     | [d0, d1] => emit ind s!"{d0} = {call};"; emit ind s!"{d1} = clvFH;"
@@ -352,10 +352,10 @@ where
       for (y, k) in rest.zipIdx do emit ind s!"R{k + 1} = {y};"
       emit ind s!"return {x};"
   | .halloc d n al => do emit ind s!"{← lname fc d} = halloc({← uopnd fc n}, {al});"
-  | .hfree p => do emit ind s!"hfree({← opnd fc p});"
+  | .hfree p => do emit ind s!"hfree({← uopnd fc p});"
   | .hrealloc d p n => do
     let q ← match p with
-      | some p => opnd fc p
+      | some p => uopnd fc p
       | none => pure "0"
     emit ind s!"{← lname fc d} = hrealloc({q}, {← uopnd fc n});"
 
