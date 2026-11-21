@@ -4208,4 +4208,203 @@ theorem walk_ip {E : Env} {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {resul
                     rw [fb' x hx'.2, fb2 x hte p hp, (hpaths p hp).2.2 x hte, frb1 x hx]
               · exact absurd h thrown2
 
+theorem TySide.congr {E E' : Env} {tm : Std.HashMap LocalId VTy} {S : Store} {s : Side}
+    (h : TySide E tm S s) (he : ∀ i, val E' S.nodes i = val E S.nodes i) : TySide E' tm S s :=
+  fun x t hx => by obtain ⟨h1, h2⟩ := h x t hx; exact ⟨h1, by rw [he]; exact h2⟩
+
+/-- `E'` gives the nodes of `S` the values `E` does. -/
+def Agrees (E E' : Env) (S : Store) : Prop := ∀ i, val E' S.nodes i = val E S.nodes i
+
+theorem Agrees.prefix {E E' : Env} {S S' : Store} (h : Agrees E E' S') (hp : Prefix S.nodes S'.nodes) :
+    Agrees E E' S := fun i => by
+  rcases Nat.lt_or_ge i S.nodes.size with hi | hi
+  · rw [← val_prefix E' hp i hi, ← val_prefix E hp i hi]; exact h i
+  · -- beyond the graph both are 0
+    have hn : S.nodes[i]? = none := Array.getElem?_eq_none hi
+    rw [val, val, hn]
+
+theorem Agrees.trans {E E1 E2 : Env} {S : Store} (h1 : Agrees E E1 S) (h2 : Agrees E1 E2 S) :
+    Agrees E E2 S := fun i => (h2 i).trans (h1 i)
+
+/-- The input's run of a branch's list: the arm its condition picks, then the rest. -/
+theorem reach_ite_split {c : Operand} {t e rest : List Inst} {σ : FlowSem.State} {v : Nat}
+    {o : FlowSem.Out} (hc : FlowSem.opnd σ c = some v) (h : FlowSem.Reach (Inst.ite c t e :: rest) σ o) :
+    ∃ r, FlowSem.Reach (if v ≠ 0 then t else e) σ r ∧
+      ((∃ σ', r = .next σ' ∧ FlowSem.Reach rest σ' o) ∨ (FlowSem.Stops r ∧ r = o)) :=
+  FlowSem.reach_append.mp ((FlowSem.reach_ite hc).mp h)
+
+theorem reach_ite_join {c : Operand} {t e rest : List Inst} {σ : FlowSem.State} {v : Nat}
+    {o : FlowSem.Out} (hc : FlowSem.opnd σ c = some v) (r : FlowSem.Out)
+    (hr : FlowSem.Reach (if v ≠ 0 then t else e) σ r)
+    (h : (∃ σ', r = .next σ' ∧ FlowSem.Reach rest σ' o) ∨ (FlowSem.Stops r ∧ r = o)) :
+    FlowSem.Reach (Inst.ite c t e :: rest) σ o :=
+  (FlowSem.reach_ite hc).mpr (FlowSem.reach_append.mpr ⟨r, hr, h⟩)
+
+theorem outMatch_stops {o o' : FlowSem.Out} (h : OutMatch o o') (hs : FlowSem.Stops o) : FlowSem.Stops o' := by
+  cases o <;> cases o' <;> simp_all [OutMatch, FlowSem.Stops]
+
+theorem reach_nil {σ : FlowSem.State} {o : FlowSem.Out} (h : FlowSem.Reach [] σ o) : o = .next σ := by
+  obtain ⟨N, hN, ho⟩ := h
+  cases N with
+  | zero => simp [FlowSem.exec] at hN; exact absurd hN.symm ho
+  | succ N => simp [FlowSem.exec] at hN; exact hN.symm
+
+theorem reach_nil' (σ : FlowSem.State) : FlowSem.Reach [] σ (.next σ) := ⟨1, rfl, by simp⟩
+
+theorem reach_ret {vs : List Operand} {rest : List Inst} {σ : FlowSem.State} {o : FlowSem.Out} :
+    FlowSem.Reach (Inst.ret vs :: rest) σ o ↔
+      ∃ vals, vs.mapM (FlowSem.opnd σ) = some vals ∧ o = .ret vals σ := by
+  constructor
+  · rintro ⟨N, hN, ho⟩
+    cases N with
+    | zero => simp [FlowSem.exec] at hN; exact absurd hN.symm ho
+    | succ N =>
+      simp only [FlowSem.exec] at hN
+      cases hv : vs.mapM (FlowSem.opnd σ) with
+      | none => rw [hv] at hN; exact absurd hN.symm ho
+      | some vals => rw [hv] at hN; exact ⟨vals, rfl, hN.symm⟩
+  · rintro ⟨vals, hv, rfl⟩
+    exact ⟨1, by simp [FlowSem.exec, hv], by simp⟩
+
+theorem reach_trap {r : TrapReason} {k : Nat} {rest : List Inst} {σ : FlowSem.State} {o : FlowSem.Out} :
+    FlowSem.Reach (Inst.trap r k :: rest) σ o ↔ o = .trap r σ := by
+  constructor
+  · rintro ⟨N, hN, ho⟩
+    cases N with
+    | zero => simp [FlowSem.exec] at hN; exact absurd hN.symm ho
+    | succ N => simp only [FlowSem.exec] at hN; exact hN.symm
+  · rintro rfl; exact ⟨1, rfl, by simp⟩
+
+theorem advance_br {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {results : List VTy}
+    {strict : Bool} (hlin : ∀ k, cfg.linSites.contains k = false) {st st' : St} {side : Nat}
+    {xs : List Inst} {s s' : Side} {oi : Option Inst} {rest : List Inst} {σ : FlowSem.State}
+    (hbr : BrL xs) (hty' : FlowSem.AllTy tm results xs) (hinv : Inv E st.store)
+    (hp : PathOK E st.store s) (hrel : SideRel E st.store s σ strict) (hty : TyEnv tm σ)
+    (h : Ok (advance side xs s) cfg st (oi, rest, s') st') :
+    ∃ σ', (∀ o, FlowSem.Reach xs σ o ↔ FlowSem.Reach (pushBack oi rest) σ' o) ∧
+      Stepped E tm st st' s' σ' strict ∧ s'.regs = s.regs ∧ s'.world = s.world ∧ StopB oi rest ∧
+      BrL (pushBack oi rest) ∧ FlowSem.AllTy tm results (pushBack oi rest) := by
+  unfold advance at h
+  ok_step h as c st1 h1
+  rw [ok_read] at h1; obtain ⟨rfl, rfl⟩ := h1
+  obtain ⟨σ', h1, h2, h3, h4, h5, h6, h7, -⟩ := advanceF_br hlin _ hbr hty' hinv hp hrel hty h
+  exact ⟨σ', h1, h2, h3, h4, h5, h6, h7⟩
+
+/-- The relation a walk leaves between the two sides and their runs when both fall through. -/
+structure After (E : Env) (tm0 tm1 : Std.HashMap LocalId VTy) (S : Store) (w : Nat)
+    (a b : Side) (σ1 σ2 : FlowSem.State) (strict : Bool) : Prop where
+  pa : PathOK E S a
+  pb : PathOK E S b
+  ra : SideRel E S a σ1 strict
+  rb : SideRel E S b σ2 strict
+  ta : TyEnv tm0 σ1
+  tb : TyEnv tm1 σ2
+  ga : a.regs = ∅
+  gb : b.regs = ∅
+  wa : a.world = w
+  wb : b.world = w
+
+theorem SideRel.of_joined {E : Env} {S : Store} {p s : Side} {σ : FlowSem.State}
+    (hj : JoinedAs E S p s) (hp : SideRel E S p σ false) : SideRel E S s σ false where
+  vals x t hx := by
+    obtain ⟨tk, h1, h2, h3⟩ := hj x t hx
+    exact ⟨h2, by rw [h3]; exact (hp.vals x tk h1).2⟩
+  unb h := by cases h
+
+theorem PathOK.of_fields {E : Env} {S : Store} {s s' : Side} (h : PathOK E S s)
+    (h1 : s'.rng = s.rng) (h2 : s'.truth = s.truth) (h3 : s'.rel = s.rel) : PathOK E S s' where
+  rng t r ht := h.rng t r (by rw [← h1]; exact ht)
+  truth t v ht := h.truth t v (by rw [← h2]; exact ht)
+  rel a p hm := h.rel a p (by simp only [facts] at hm ⊢; rw [← h3]; exact hm)
+
+theorem Agrees.setPick {E : Env} {S : Store} {n : Nat} (hf : Fresh S n) (k : Nat) :
+    Agrees E (E.setPick n k) S := hf.setPick E k
+
+theorem Agrees.refl (E : Env) (S : Store) : Agrees E E S := fun _ => rfl
+
+theorem SideRel.of_vals {E : Env} {S : Store} {s s' : Side} {σ : FlowSem.State}
+    (h : SideRel E S s σ false) (hv : s'.vals = s.vals) : SideRel E S s' σ false :=
+  ⟨fun x t hx => h.vals x t (by rw [← hv]; exact hx), fun h => by cases h⟩
+
+theorem TySide.of_vals {E : Env} {tm : Std.HashMap LocalId VTy} {S : Store} {s s' : Side}
+    (h : TySide E tm S s) (hv : s'.vals = s.vals) : TySide E tm S s' :=
+  fun x t hx => h x t (by rw [← hv]; exact hx)
+
+/-- The join of a branch on the path the run took (at index `k` of the paths): with the
+join's choice set to `k`, the joined sides describe the run. -/
+theorem join_live {E1 : Env} {cfg : Cfg} {st st' : St} {a1 b1 : Side}
+    {paths : List (Side × Side)} {kIn kOut wIn wOut : List LocalId} {a2 b2 : Side}
+    {tm0 tm1 : Std.HashMap LocalId VTy} {w : Nat} {k : Nat} {aL bL : Side} {σ1 σ2 : FlowSem.State}
+    (htm0 : cfg.ty[0]! = tm0) (htm1 : cfg.ty[1]! = tm1)
+    (hinv : Inv E1 st.store) (hfr : Fresh st.store st.next)
+    (hk : paths[k]? = some (aL, bL))
+    (hok : ∀ p ∈ paths, SideOk E1 tm0 st.store w p.1 ∧ SideOk E1 tm1 st.store w p.2)
+    (hun0 : ∀ x, x ∉ wIn → ∀ p ∈ paths, ∀ q ∈ paths, p.1.vals[x]? = q.1.vals[x]?)
+    (hun1 : ∀ x, x ∉ wOut → ∀ p ∈ paths, ∀ q ∈ paths, p.2.vals[x]? = q.2.vals[x]?)
+    (hra : SideRel E1 st.store aL σ1 false) (hrb : SideRel E1 st.store bL σ2 false)
+    (hta : TyEnv tm0 σ1) (htb : TyEnv tm1 σ2)
+    (hpL : PathOK E1 st.store aL) (hpR : PathOK E1 st.store bL)
+    (hpa : PathOK E1 st.store a1) (hpb : PathOK E1 st.store b1)
+    (h : Ok (joinPaths (a1, b1) paths kIn kOut wIn wOut) cfg st (some (a2, b2)) st') :
+    ∃ E2, Agrees E1 E2 st.store ∧ Inv E2 st'.store ∧ Fresh st'.store st'.next ∧
+      After E2 tm0 tm1 st'.store w a2 b2 σ1 σ2 false := by
+  have hLm : (aL, bL) ∈ paths := List.mem_of_getElem? hk
+  unfold joinPaths at h
+  split at h
+  · rw [ok_pure] at h; cases h.1
+  · rw [ok_pure] at h; obtain ⟨hab, rfl⟩ := h
+    simp only [Option.some.injEq] at hab
+    rename_i p
+    have : p = (aL, bL) := by simpa using List.mem_singleton.mp hLm |>.symm
+    subst this
+    simp only [Prod.mk.injEq] at hab; obtain ⟨rfl, rfl⟩ := hab
+    obtain ⟨⟨-, ga, wa⟩, ⟨-, gb, wb⟩⟩ := hok _ hLm
+    exact ⟨E1, Agrees.refl _ _, hinv, hfr, ⟨hpL, hpR, hra, hrb, hta, htb, ga, gb, wa, wb⟩⟩
+  · next hne1 hne2 =>
+    obtain ⟨p0, rest, hp0⟩ := List.exists_cons_of_ne_nil (fun he => hne1 he)
+    have hp0m : p0 ∈ paths := by rw [hp0]; exact List.mem_cons_self ..
+    ok_step h as j st1 h1
+    obtain ⟨rfl, hs1, hn1⟩ := fresh_spec h1
+    -- the run took path `k` at this join
+    let E2 := E1.setPick st.next k
+    have hag : Agrees E1 E2 st.store := Agrees.setPick hfr k
+    have hinv2 : Inv E2 st1.store := by rw [hs1]; exact hinv.congr hag
+    have hfr1 : Fresh st1.store st1.next := by rw [hs1, hn1]; exact hfr.mono (Nat.le_succ _)
+    have hj : st.next < st1.next := by rw [hn1]; exact Nat.lt_succ_self _
+    have hok2 : ∀ p ∈ paths, SideOk E2 tm0 st1.store w p.1 ∧ SideOk E2 tm1 st1.store w p.2 := by
+      intro p hp; rw [hs1]
+      obtain ⟨⟨t1, g1, w1⟩, ⟨t2, g2, w2⟩⟩ := hok p hp
+      exact ⟨⟨t1.congr hag, g1, w1⟩, ⟨t2.congr hag, g2, w2⟩⟩
+    ok_step h as a st2 h2
+    obtain ⟨ga, ta, rega, wora, rnga, trua, rela, jla⟩ := joinSide_spec (h := h2) (p0 := p0.1)
+      (rest := rest.map (·.1)) (by rw [hp0]; rfl) htm0 hinv2 hj hfr1
+      (fun q hq => by obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq; exact (hok2 p hp).1.1)
+      (hok2 p0 hp0m).1.2.1
+      (fun q hq => by obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq; exact (hok2 p hp).1.2.2)
+      (fun x hx q hq => by obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq; exact hun0 x hx p hp p0 hp0m)
+    ok_step h as b st3 h3
+    obtain ⟨gb, tb, regb, worb, rngb, trub, relb, jlb⟩ := joinSide_spec (h := h3) (p0 := p0.2)
+      (rest := rest.map (·.2)) (by rw [hp0]; rfl) htm1 ga.inv (Nat.lt_of_lt_of_le hj ga.next)
+      (ga.fresh hfr1)
+      (fun q hq => by
+        obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq
+        exact (hok2 p hp).2.1.prefix ga.pre)
+      (hok2 p0 hp0m).2.2.1
+      (fun q hq => by obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq; exact (hok2 p hp).2.2.2)
+      (fun x hx q hq => by obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq; exact hun1 x hx p hp p0 hp0m)
+    rw [ok_pure] at h; obtain ⟨hab, rfl⟩ := h
+    simp only [Option.some.injEq, Prod.mk.injEq] at hab; obtain ⟨rfl, rfl⟩ := hab
+    have hpick : E2.pick st.next = k := by simp [E2, Env.setPick]
+    have hk1 : (paths.map (·.1))[k]? = some aL := by simp [hk]
+    have hk2 : (paths.map (·.2))[k]? = some bL := by simp [hk]
+    have p01 : Prefix st.store.nodes st1.store.nodes := by rw [hs1]; exact Prefix.refl _
+    have p03 : Prefix st.store.nodes _ := (p01.trans ga.pre).trans gb.pre
+    have tyL : ∀ (x tk : Nat), aL.vals[x]? = some tk → tk < st2.store.nodes.size := fun x tk hx =>
+      ((hok2 _ hLm).1.1.prefix ga.pre x tk hx).1
+    refine ⟨E2, hag, gb.inv, gb.fresh (ga.fresh hfr1), ⟨?_, ?_, ?_, ?_, hta, htb, rega, regb, wora, worb⟩⟩
+    · exact ((hpa.congr hag).prefix p03).of_fields rnga trua rela
+    · exact ((hpb.congr hag).prefix p03).of_fields rngb trub relb
+    · exact SideRel.of_joined ((jla k aL hk1 hpick).prefix gb.pre tyL) ((hra.congr hag).prefix p03)
+    · exact SideRel.of_joined (jlb k bL hk2 hpick) ((hrb.congr hag).prefix p03)
+
 end Clever.Flow.Validate
