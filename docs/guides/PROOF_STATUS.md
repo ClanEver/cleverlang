@@ -487,7 +487,7 @@ compiler's `__atomic` builtins are sequentially consistent; both are tested (Thr
 |---|---|---|---|
 | `poly_fold` | **kernel** | the reduction step of `polyBlock`: (d >> 2) + (d & ~3) = 5 (d >> 2) for every d that does not wrap, so folding 2^130 ≡ 5 adds exactly 5q | `bv` |
 | `clamp_s1` | **kernel** | for a clamped r1, s1 = r1 + (r1 >> 2) = 5 r1 / 4 exactly | `bv` |
-| `rot8_is_rotl` | tested (`tests/std/run.sh`, 60 generated inputs; before 2026-11-17 no suite ran it) | the byte-shuffle `rot8` equals `rotl` by 8 in a lane | vectors are outside the kernel fragment |
+| `rot8_is_rotl` | proven (2026-11-22; tested by `tests/std/run.sh` before) | every x: lane 2 of the byte-shuffle `rot8` of (x, x ^ 1, x, x) equals `rotl(x, 8)` | Lean against the model (vectors are outside the kernel fragment): lane 2 of `rot8 v` is bits 64..95 of the image of the shuffled bytes (`rfl` for a vector variable), i.e. bytes 11, 8, 9, 10 of v's image, which are the bytes of x (`omega` per byte); `rotl` as `(x mod 2^24) * 256 + x / 2^24`. Axioms `propext`, `Quot.sound`; `tests/crypto/sha2_proofs.py` (run by `proofs/check.sh`) requires the status and plants a mutant (two bytes of lane 2 swapped) that breaks it |
 
 Not proven: Poly1305 and ChaCha20 as a whole, the AEAD construction; tested against RFC 8439's
 AEAD vectors (§2.8.2 and Appendix A.5, `tests/crypto/chacha20poly1305.expect`). These verdicts were not listed here before 2026-11-17.

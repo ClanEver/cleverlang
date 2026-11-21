@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Proof check for the laws in lib/crypto/sha256.clv, sha512.clv and mlkem768.clv.
+"""Proof check for the laws in lib/crypto/sha256.clv, sha512.clv, mlkem768.clv and
+chacha20poly1305.clv.
 
 For each file:
   1. `clever prove` must report exactly the statuses in EXPECTED below: `proven (clever
@@ -11,7 +12,7 @@ For each file:
   2. Mutants: one-token bugs planted in the optimized code must each make a law fail, so
      the laws do constrain the code (skip with --no-mutants).
 
-  python3 tests/crypto/sha2_proofs.py [sha256] [sha512] [mlkem768] [--no-mutants]
+  python3 tests/crypto/sha2_proofs.py [sha256] [sha512] [mlkem768] [chacha20poly1305] [--no-mutants]
 
 Exit 1 on any difference.
 """
@@ -36,9 +37,15 @@ EXPECTED = {
     "mlkem768": {**{n: KERNEL for n in ["fqCsub_spec", "fqBarrett_spec", "compress10_spec",
                                         "compress4_spec", "compress1_spec"]},
                  "fqShoup_spec": "proven", "fqMontRed_spec": "proven"},
+    # rot8_is_rotl: Lean against the model (vectors are outside the kernel fragment)
+    "chacha20poly1305": {"poly_fold": KERNEL, "clamp_s1": KERNEL, "rot8_is_rotl": "proven"},
 }
 # (text in the source, replacement): each must occur exactly once and break a proof
 MUTANTS = {
+    "chacha20poly1305": [
+        # rot8's byte shuffle with two bytes of lane 2 swapped (rot8_is_rotl reads lane 2)
+        ("    11,\n    8,\n    9,\n    10,\n", "    11,\n    9,\n    8,\n    10,\n"),
+    ],
     "sha256": [
         ("= z ^ (x & (y ^ z))", "= z ^ (x | (y ^ z))"),
         ("= (x & y) | (z & (x | y))", "= (x & y) | (z & (x & y))"),

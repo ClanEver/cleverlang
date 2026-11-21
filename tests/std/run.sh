@@ -57,7 +57,8 @@ export CLEVER N
   # transitivity and antisymmetry are exercised (on random strings they hold vacuously)
   for l in tiny_text_eq_ord tiny_bytes_eq_ord; do echo "law tests/cases/std_collections.clv $l"; done
   # lib/crypto's laws with no proof (docs/guides/PROOF_STATUS.md calls them tested; the proven
-  # ones are checked by tests/kernel and proofs/): chacha20poly1305's rot8_is_rotl
+  # ones are checked by tests/kernel and proofs/: rot8_is_rotl since 2026-11-22, by
+  # tests/crypto/sha2_proofs.py); none at present
   for f in lib/crypto/*.clv; do
     for l in $(awk '/^law /{if (n != "") print n; n=$2; sub(/\(.*/, "", n); next}
         /^  proof by/{n=""} END{if (n != "") print n}' "$f"); do echo "law $f $l"; done
