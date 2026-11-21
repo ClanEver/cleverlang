@@ -12,6 +12,8 @@ Clever's kernel checks, `Clever/Kernel/Kernel.lean`):
 * `bv`, `bv(timeout = N)` — certificate-checked bit-blasting (closes);
 * `linear` — certificate-checked Farkas linear integer arithmetic over words (closes);
 * `ring` — certificate-checked polynomial ring identities over `ℤ / 2^w ℤ` (closes);
+* `modp` — certificate-checked modular/quotient-witness arithmetic (Euclidean quotients, masks,
+  bit-slices, and bilinear cuts) over words (closes);
 * `decide` — evaluation: a claim without variables is evaluated, one with at most 16 input
   bits is split into every value of every input (closes);
 * `rfl` — `s == s` (closes);
@@ -44,6 +46,7 @@ inductive Tactic where
   | bv (timeout : Nat)
   | linear
   | ring
+  | modp
   | decide
   | rfl
   | exact (law : String) (args : Option (List String))
@@ -60,6 +63,7 @@ def Tactic.render : Tactic → String
   | .bv t => s!"bv(timeout = {t})"
   | .linear => "linear"
   | .ring => "ring"
+  | .modp => "modp"
   | .decide => "decide"
   | .rfl => "rfl"
   | .exact l none => s!"exact {l}"
@@ -118,7 +122,7 @@ def parseApp (s : String) : Except String (String × Option (List String)) := do
 
 def unknownTactic (txt : String) : String :=
   s!"unknown Clever proof `{txt}`: the Clever kernel knows `bv`, `bv(timeout = N)`, `linear`, \
-  `ring`, `decide`, `rfl`, `exact L`, `use L(..)`, `rewrite L, ..`, `simp [L, ..]`, `intro`, \
+  `ring`, `modp`, `decide`, `rfl`, `exact L`, `use L(..)`, `rewrite L, ..`, `simp [L, ..]`, `intro`, \
   `cases e` and `induction x`; a Lean proof starts with `lean:`"
 
 /-- Parse one tactic. -/
@@ -133,6 +137,7 @@ def parseTactic (txt : String) : Except String Tactic := do
     throw (unknownTactic t)
   if nows == "linear" then return .linear
   if nows == "ring" then return .ring
+  if nows == "modp" then return .modp
   if nows == "decide" then return .decide
   if nows == "rfl" then return .rfl
   if nows == "intro" then return .intro

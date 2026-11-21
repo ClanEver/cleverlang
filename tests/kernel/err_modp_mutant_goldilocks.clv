@@ -1,0 +1,23 @@
+// 1-token mutant of Goldilocks `reduce128`: drops the `canon(r)` reduction (returns `r`),
+// so the output can be >= P. `proof by modp` MUST reject this mutant!
+
+const P: U64 = 0xFFFF_FFFF_0000_0001
+const EPSILON: U64 = 0xFFFF_FFFF
+
+fun reduce128Buggy(lo: U64, hi: U64): U64 {
+  val hiHi = hi >> 32
+  val hiLo = hi & EPSILON
+  var t0 = lo -% hiHi
+  if (lo < hiHi) {
+    t0 = t0 - EPSILON
+  }
+  val t1 = hiLo * EPSILON
+  val t2 = t0 +% t1
+  if (t2 < t1) { t2 + EPSILON } else { t2 }
+}
+
+law reduce128_buggy_spec(lo: U64, hi: U64):
+  reduce128Buggy(lo, hi).toU128() == ((hi.toU128() << 64) | lo.toU128()) % P.toU128()
+  proof by modp
+
+fun main(): U64 = 0u64

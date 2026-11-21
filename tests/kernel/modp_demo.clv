@@ -1,0 +1,105 @@
+// Native modular / quotient-witness arithmetic (`proof by modp`) demo:
+// Proves real 128-bit Goldilocks, ML-KEM-768, and Mersenne-61 modular field laws
+// natively inside Clever's kernel in milliseconds without starting Lean!
+
+// ---- 1. Goldilocks 64-bit prime field (p = 2^64 - 2^32 + 1) ----
+
+const P: U64 = 0xFFFF_FFFF_0000_0001
+const EPSILON: U64 = 0xFFFF_FFFF
+
+fun canon(x: U64): U64 = if (x >= P) { x - P } else { x }
+
+fun add(a: U64, b: U64): U64 {
+  val s = a +% b
+  if (s < a) { s + EPSILON } else { canon(s) }
+}
+
+fun sub(a: U64, b: U64): U64 {
+  val d = a -% b
+  if (a < b) { d - EPSILON } else { d }
+}
+
+fun reduce128(lo: U64, hi: U64): U64 {
+  val hiHi = hi >> 32
+  val hiLo = hi & EPSILON
+  var t0 = lo -% hiHi
+  if (lo < hiHi) {
+    t0 = t0 - EPSILON
+  }
+  val t1 = hiLo * EPSILON
+  val t2 = t0 +% t1
+  val r = if (t2 < t1) { t2 + EPSILON } else { t2 }
+  canon(r)
+}
+
+fun mul(a: U64, b: U64): U64 = reduce128(a *% b, mulHi(a, b))
+
+law goldilocks_canon_lt(x: U64): canon(x) < P
+  proof by modp
+
+law goldilocks_add_spec(a: U64, b: U64): a >= P || b >= P ||
+  add(a, b).toU128() == (a.toU128() + b.toU128()) % P.toU128()
+  proof by modp
+
+law goldilocks_sub_spec(a: U64, b: U64): a >= P || b >= P ||
+  sub(a, b).toU128() == (a.toU128() + (P - b).toU128()) % P.toU128()
+  proof by modp
+
+law goldilocks_reduce128_spec(lo: U64, hi: U64):
+  reduce128(lo, hi).toU128() == ((hi.toU128() << 64) | lo.toU128()) % P.toU128()
+  proof by modp
+
+law goldilocks_mul_spec(a: U64, b: U64):
+  mul(a, b).toU128() == (a.toU128() * b.toU128()) % P.toU128()
+  proof by modp
+
+// ---- 2. ML-KEM-768 prime field (q = 3329) ----
+
+const MLKEM_Q: U16 = 3329
+const MLKEM_2Q: U16 = 6658
+const MLKEM_QINV_NEG: U16 = 3327
+
+fun fqCsub(x: U16): U16 = if (x >= MLKEM_Q) { x - MLKEM_Q } else { x }
+
+fun fqMontRed(x: U32): U16 {
+  val m = x.truncU16() *% MLKEM_QINV_NEG
+  ((x +% m.toU32() *% MLKEM_Q.toU32()) >> 16).truncU16()
+}
+
+fun fqShoup(a: U16, w: U16, ws: U16): U16 {
+  val t = ((a.toU32() *% ws.toU32()) >> 16).truncU16()
+  a *% w -% t *% MLKEM_Q
+}
+
+fun fqBarrett(x: U16): U16 {
+  val t = ((x.toU32() * 19) >> 16).truncU16()
+  fqCsub(x -% t *% MLKEM_Q)
+}
+
+law mlkem_fqMontRed_spec(x: U32): x >= 3329u32 << 16 ||
+  (fqMontRed(x) < MLKEM_2Q && (fqMontRed(x).toU32() << 16) % 3329 == x % 3329)
+  proof by modp
+
+law mlkem_fqShoup_spec(a: U16, w: U16, ws: U16):
+  w >= MLKEM_Q || ws.toU32() != (w.toU32() << 16) / 3329 ||
+  (fqShoup(a, w, ws) < MLKEM_2Q && fqShoup(a, w, ws).toU32() % 3329 == (a.toU32() * w.toU32()) % 3329)
+  proof by modp
+
+law mlkem_fqBarrett_spec(x: U16): fqBarrett(x) == x % MLKEM_Q
+  proof by modp
+
+// ---- 3. Mersenne-61 field (p = 2^61 - 1) ----
+
+const M61: U64 = 0x1FFF_FFFF_FFFF_FFFF
+
+fun reduceM61(x: U64): U64 {
+  val lo = x & M61
+  val hi = x >> 61
+  val s = lo + hi
+  if (s >= M61) { s - M61 } else { s }
+}
+
+law mersenne61_reduce_spec(x: U64): reduceM61(x) == x % M61
+  proof by modp
+
+fun main(): U64 = 0u64

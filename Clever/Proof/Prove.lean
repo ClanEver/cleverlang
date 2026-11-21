@@ -327,6 +327,14 @@ def checkLawsWithParts (core : Core.Program) (cacheDir : System.FilePath) (verif
   let parts ← match modelParts core modelName with
     | .ok p => pure p
     | .error e => throw (IO.userError e)
+  -- Fast path: if every law is unproved or discharged by Clever's kernel, never start Lean.
+  if parts.laws.all (·.unproved) then
+    let ver := Lean.versionString
+    let ks := keys ver parts
+    let entries := ks.map fun k =>
+      { name := k.law.name, kind := k.law.kind, function := k.law.function, key := k.key,
+        status := "unproven", axioms := [], message := "" : Entry }
+    return (ver, entries, false, parts)
   -- without a runnable Lean the cache is still read, under the version clever was built
   -- with (its results were checked by that Lean); a law missing from it then needs Lean
   let found ← leanVersion?
@@ -353,33 +361,70 @@ def checkLawsWithParts (core : Core.Program) (cacheDir : System.FilePath) (verif
       else cached := cached ++ [none]
   if cached.all (·.isSome) then return (ver, cached.filterMap id, false, parts)
   if let .error why := found then throw (IO.userError (leanNotFound why))
-  let (failed, alines, extras) ← runModel parts (ks.map fun k => (k.law.name, k.law.lean))
+  -- Slice `Model.lean` to keep only uncached Lean proofs and their transitive proven dependencies
+  -- so already-cached independent Lean theorems are not re-elaborated.
+  let cachedProven : Std.HashSet String :=
+    (ks.zip cached).foldl (fun s (k, c?) =>
+      match c? with
+      | some e => if !k.law.unproved && e.status.startsWith "proven" then s.insert k.law.name else s
+      | none => s) {}
+  let mut keepProofs : Std.HashSet String :=
+    (ks.zip cached).foldl (fun s (k, c?) =>
+      match c? with
+      | none => s.insert k.law.name
+      | some _ => if k.law.early && cachedProven.contains k.law.name then s.insert k.law.name else s) {}
+  let hasSubstr (hay needle : String) : Bool :=
+    !needle.isEmpty && (hay.splitOn needle).length > 1
+  let mut changed := true
+  while changed do
+    changed := false
+    for (u, ui) in parts.laws.zipIdx do
+      if keepProofs.contains u.name then
+        let txt := "\n".intercalate u.proof
+        for (d, di) in parts.laws.zipIdx do
+          if di < ui && !d.unproved && !d.kernel && !keepProofs.contains d.name &&
+              cachedProven.contains d.name then
+            if hasSubstr txt d.lean || hasSubstr txt (stripQuotes d.lean) then
+              keepProofs := keepProofs.insert d.name
+              changed := true
+  let slicedParts : ModelParts := { parts with
+    laws := parts.laws.map fun l =>
+      if l.unproved || l.kernel || keepProofs.contains l.name then l
+      else { l with unproved := true } }
+  let (failed, alines, extras) ← runModel slicedParts (ks.map fun k => (k.law.name, k.law.lean))
   let mut entries : List Entry := []
-  for k in ks do
-    if k.law.unproved then entries := entries ++ [entryOf k "unproven" []]
-    else if (failed.find? (·.1 == k.law.name)).isSome then
-      let msg := ((failed.find? (·.1 == k.law.name)).map (·.2)).getD ""
-      entries := entries ++ [entryOf k "failed" [] msg]
-    else if !extras.isEmpty then
-      -- proof text must not declare anything: nothing in this model is trusted then
-      entries := entries ++ [entryOf k "failed" []
-        s!"proof text adds declaration {extras.headD ""}"]
-    else
-      let pfx := s!"LAW {modelName}.{k.law.lean} "
-      match alines.find? (·.startsWith pfx) with
-      | some l =>
-        let rest := (l.drop pfx.length).toString
-        if rest.startsWith "ok" then
-          let axioms := ((rest.drop 2).toString.splitOn " ").filter (· != "")
-          let st := statusOf axioms core
-          entries := entries ++ [entryOf k st axioms
-            (if st == "failed" then s!"axioms: {" ".intercalate axioms}" else "")]
-        else entries := entries ++ [entryOf k "failed" [] (rest.drop 4).toString]
-      | none => entries := entries ++ [entryOf k "failed" [] "not reported by the audit"]
-  -- cache what was decided by Lean
-  IO.FS.createDirAll cacheDir
-  for (k, e) in ks.zip entries do
-    unless k.law.unproved do
+  let mut toCache : List (Keyed × Entry) := []
+  for (k, c?) in ks.zip cached do
+    match c? with
+    | some e => entries := entries ++ [e]
+    | none =>
+      let e :=
+        if k.law.unproved then entryOf k "unproven" []
+        else if (failed.find? (·.1 == k.law.name)).isSome then
+          let msg := ((failed.find? (·.1 == k.law.name)).map (·.2)).getD ""
+          entryOf k "failed" [] msg
+        else if !extras.isEmpty then
+          -- proof text must not declare anything: nothing in this model is trusted then
+          entryOf k "failed" [] s!"proof text adds declaration {extras.headD ""}"
+        else
+          let pfx := s!"LAW {modelName}.{k.law.lean} "
+          match alines.find? (·.startsWith pfx) with
+          | some l =>
+            let rest := (l.drop pfx.length).toString
+            if rest.startsWith "ok" then
+              let axioms := ((rest.drop 2).toString.splitOn " ").filter (· != "")
+              let st := statusOf axioms core
+              entryOf k st axioms
+                (if st == "failed" then s!"axioms: {" ".intercalate axioms}" else "")
+            else entryOf k "failed" [] (rest.drop 4).toString
+          | none => entryOf k "failed" [] "not reported by the audit"
+      entries := entries ++ [e]
+      unless k.law.unproved do
+        toCache := toCache ++ [(k, e)]
+  -- cache what was freshly decided by Lean
+  unless toCache.isEmpty do
+    IO.FS.createDirAll cacheDir
+    for (k, e) in toCache do
       IO.FS.writeFile (cacheFile k) (cacheEntryJson e)
   pure (ver, entries, true, parts)
 
@@ -830,6 +875,7 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
             | [.bv _] => "bv"
             | [.linear] => "linear"
             | [.ring] => "ring"
+            | [.modp] => "modp"
             | _ => "script"
           let msg := tacticLabel ++ (if lem.isEmpty then "" else s!"; uses {formatLemmas kernelLeanDeps lem}")
           out := out.insert n { e with

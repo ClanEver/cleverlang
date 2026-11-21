@@ -12,6 +12,7 @@ tests/kernel/run.sh, which accepts only `propext`, `Classical.choice` and `Quot.
 #print axioms Clever.Kernel.checkBV_sound
 #print axioms Clever.Kernel.checkLinear_sound
 #print axioms Clever.Kernel.checkRing_sound
+#print axioms Clever.Kernel.checkModP_sound
 #print axioms Clever.Kernel.checkLaw_sound
 #print axioms Clever.Kernel.consistent_kernel
 #print axioms Clever.Kernel.derives_valid
@@ -53,6 +54,7 @@ simplifier and the bridge to the word kernel. -/
 #print axioms Clever.Kernel.Rec.valid_measure
 #print axioms Clever.Kernel.Rec.valid_minduct
 #print axioms Clever.Kernel.Rec.valid_ecases
+#print axioms Clever.Kernel.Rec.valid_rwLaw
 #print axioms Clever.Kernel.Rec.checkGoals_sound
 
 /-! The word translation `fromCore` preserves the meaning of Core (`CoreSem`), traps

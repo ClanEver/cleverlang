@@ -25,6 +25,29 @@ theorem holds_eq_inv {S : Sig} {B : Env} {s₁ s₂ : Tm} (h : Holds S B (.eq s�
     · cases h
   · cases h
 
+theorem holds_cmp_eq_inv {S : Sig} {B : Env} {s₁ s₂ : Tm} (h : Holds S B (.op2 (.cmp .eq) s₁ s₂)) :
+    ∃ v, (∃ n, den S n B s₁ = .ok v) ∧ (∃ n, den S n B s₂ = .ok v) := by
+  obtain ⟨n, hn⟩ := h
+  simp only [den, denWith] at hn
+  rcases Res.bind_inv hn (by simp) with ⟨x, hx, hf⟩ | ⟨_, h⟩
+  · rcases Res.bind_inv hf (by simp) with ⟨y, hy, hg⟩ | ⟨_, h⟩
+    · cases x with
+      | bv w1 x1 =>
+        cases y with
+        | bv w2 y2 =>
+          simp only [Op2.eval] at hg
+          split at hg
+          · rename_i hw; subst hw
+            simp only [Res.ofOption, Res.ok.injEq, Val.bool.injEq, Clever.Kernel.COp.eval,
+              beq_iff_eq] at hg
+            subst hg
+            exact ⟨.bv _ x1, ⟨n, hx⟩, ⟨n, hy⟩⟩
+          · simp [Res.ofOption] at hg
+        | _ => simp [Op2.eval, Res.ofOption] at hg
+      | _ => simp [Op2.eval, Res.ofOption] at hg
+    · cases h
+  · cases h
+
 theorem holds_isBool_inv {S : Sig} {B : Env} {b : Tm} (h : Holds S B b.isBool) :
     ∃ bb, ∃ n, den S n B b = .ok (.bool bb) := by
   obtain ⟨n, hn⟩ := h
@@ -152,6 +175,17 @@ theorem valid_rw {S : Sig} {Δ : List Law} {Γ : List Ty} {H : List Tm} {P s₁ 
     Goal.Valid S ⟨Δ, Γ, H, P.subst1 y (if rev then s₂ else s₁)⟩ := by
   intro B hB hΔ hH
   obtain ⟨v, h1, h2⟩ := holds_eq_inv (he B hB hΔ hH)
+  have hb' := hb B hB hΔ hH
+  cases rev with
+  | true => exact (subst1_refines P y (refines_of_same h1 h2)).holds hb'
+  | false => exact (subst1_refines P y (refines_of_same h2 h1)).holds hb'
+
+theorem valid_rwCmpEq {S : Sig} {Δ : List Law} {Γ : List Ty} {H : List Tm} {P s₁ s₂ : Tm} {y : Nat}
+    (rev : Bool) (he : Goal.Valid S ⟨Δ, Γ, H, .op2 (.cmp .eq) s₁ s₂⟩)
+    (hb : Goal.Valid S ⟨Δ, Γ, H, P.subst1 y (if rev then s₁ else s₂)⟩) :
+    Goal.Valid S ⟨Δ, Γ, H, P.subst1 y (if rev then s₂ else s₁)⟩ := by
+  intro B hB hΔ hH
+  obtain ⟨v, h1, h2⟩ := holds_cmp_eq_inv (he B hB hΔ hH)
   have hb' := hb B hB hΔ hH
   cases rev with
   | true => exact (subst1_refines P y (refines_of_same h1 h2)).holds hb'
@@ -307,6 +341,25 @@ theorem valid_inst {S : Sig} (hS : S.ok = true) {Δ : List Law} {Γ : List Ty} {
   have r := map_refine S .var _ A B bwd L.claim
   rw [mapVars_var] at r
   exact r.holds hc
+
+/-- Opaque equational lemma rewriting: instantiates an equational lemma `L ∈ Δ` (`s₁ == s₂`)
+and rewrites without unfolding any callee. -/
+theorem valid_rwLaw {S : Sig} (hS : S.ok = true) {Δ : List Law} {Γ : List Ty} {H : List Tm}
+    {L : Law} {P s₁ s₂ : Tm} {y : Nat} {σ : List Tm} (rev : Bool)
+    (hL : L ∈ Δ) (hclaim : L.claim = .op2 .eq s₁ s₂ ∨ L.claim = .op2 (.cmp .eq) s₁ s₂)
+    (hlen : σ.length = L.tys.length)
+    (hrig : ∀ i ∈ L.rigid, σ[i]? = some (.var i))
+    (hwt : ∀ i (h : i < σ.length) T, L.tys[i]? = some T → wt S Γ σ[i] = some T)
+    (hdef : ∀ s ∈ σ, Goal.Valid S ⟨Δ, Γ, H, s.defined⟩)
+    (hhyp : ∀ h ∈ L.hyps, Goal.Valid S ⟨Δ, Γ, H, h.subst σ⟩)
+    (hb : Goal.Valid S ⟨Δ, Γ, H, P.subst1 y (if rev then s₁.subst σ else s₂.subst σ)⟩) :
+    Goal.Valid S ⟨Δ, Γ, H, P.subst1 y (if rev then s₂.subst σ else s₁.subst σ)⟩ := by
+  have hinst := valid_inst hS hL hlen hrig hwt hdef hhyp
+  rcases hclaim with hc | hc
+  · rw [hc] at hinst
+    exact valid_rw rev hinst hb
+  · rw [hc] at hinst
+    exact valid_rwCmpEq rev hinst hb
 
 /-! ## Generalization -/
 
@@ -1075,6 +1128,61 @@ theorem check_sound (S : Sig) (hS : S.ok = true) : ∀ (p : Proof) (Δ : List La
     obtain ⟨⟨hc, he⟩, hb⟩ := h
     subst hc
     exact valid_rw rev (check_sound S hS peq _ _ _ _ he) (check_sound S hS pbody _ _ _ _ hb)
+  | .rwLaw rev P y k σ pds phs pbody, Δ, Γ, H, c, h => by
+    simp only [check] at h
+    split at h
+    · rename_i L hL
+      cases hcl : L.claim with
+      | op2 o s₁ s₂ =>
+        cases o with
+        | eq =>
+          rw [hcl] at h
+          simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+          obtain ⟨⟨⟨⟨⟨⟨hlen, hrig⟩, hwt⟩, hc⟩, hds⟩, hhs⟩, hpb⟩ := h
+          subst hc
+          refine valid_rwLaw hS rev (List.mem_of_getElem? hL) (Or.inl hcl) hlen hrig ?_ ?_ ?_
+            (check_sound S hS pbody _ _ _ _ hpb)
+          · intro i hi T hT
+            have hiT : i < L.tys.length := (List.getElem?_eq_some_iff.mp hT).1
+            have hm : (σ[i], L.tys[i]) ∈ σ.zip L.tys := by
+              have : (σ.zip L.tys)[i]? = some (σ[i], L.tys[i]) := by
+                simp [List.getElem?_zip_eq_some, hi, hiT]
+              exact List.mem_of_getElem? this
+            have := hwt _ hm
+            rw [List.getElem?_eq_getElem hiT] at hT
+            cases hT
+            exact this
+          · intro s hs
+            exact checkList_sound S hS _ pds Δ Γ H hds s.defined (List.mem_map.mpr ⟨s, hs, rfl⟩)
+          · intro hy hhy
+            exact checkList_sound S hS _ phs Δ Γ H hhs _ (List.mem_map.mpr ⟨hy, hhy, rfl⟩)
+        | cmp cop =>
+          cases cop with
+          | eq =>
+            rw [hcl] at h
+            simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+            obtain ⟨⟨⟨⟨⟨⟨hlen, hrig⟩, hwt⟩, hc⟩, hds⟩, hhs⟩, hpb⟩ := h
+            subst hc
+            refine valid_rwLaw hS rev (List.mem_of_getElem? hL) (Or.inr hcl) hlen hrig ?_ ?_ ?_
+              (check_sound S hS pbody _ _ _ _ hpb)
+            · intro i hi T hT
+              have hiT : i < L.tys.length := (List.getElem?_eq_some_iff.mp hT).1
+              have hm : (σ[i], L.tys[i]) ∈ σ.zip L.tys := by
+                have : (σ.zip L.tys)[i]? = some (σ[i], L.tys[i]) := by
+                  simp [List.getElem?_zip_eq_some, hi, hiT]
+                exact List.mem_of_getElem? this
+              have := hwt _ hm
+              rw [List.getElem?_eq_getElem hiT] at hT
+              cases hT
+              exact this
+            · intro s hs
+              exact checkList_sound S hS _ pds Δ Γ H hds s.defined (List.mem_map.mpr ⟨s, hs, rfl⟩)
+            · intro hy hhy
+              exact checkList_sound S hS _ phs Δ Γ H hhs _ (List.mem_map.mpr ⟨hy, hhy, rfl⟩)
+          | ult | ule => rw [hcl] at h; simp at h
+        | bin _ | pair => rw [hcl] at h; simp at h
+      | _ => rw [hcl] at h; simp at h
+    · cases h
   | .rwBool rev val P y b pb pbody, Δ, Γ, H, c, h => by
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨hc, hp⟩, hb⟩ := h

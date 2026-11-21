@@ -1,0 +1,36 @@
+// 1-token mutant of `binarySearch`: checks `b[i] != x` instead of `b[i] == x`.
+// Clever's data kernel MUST reject `binary_search_spec`.
+
+fun lowerBound(b: &Buf<U64>, x: U64): U64 {
+  var base = 0u64
+  var size = b.len
+  while (size > 1u64)
+    invariant (base <= b.len && size <= b.len - base)
+    decreases (size)
+  {
+    val half = size / 2u64
+    val mid = base +% half
+    if (b[mid] < x) { base = mid }
+    size = size - half
+  }
+  if (size == 1u64 && b[base] < x) { base + 1u64 } else { base }
+}
+
+fun binarySearch(b: &Buf<U64>, x: U64): U64? {
+  val i = lowerBound(b, x)
+  if (i < b.len && b[i] != x) { i } else { null }
+}
+
+law lower_bound_spec(b: Buf<U64>, x: U64): lowerBound(b, x) <= b.len
+  proof by simp
+
+fun binarySearchLaw(b: &Buf<U64>, x: U64): Bool {
+  val r = binarySearch(b, x)
+  val i = lowerBound(b, x)
+  if (r == null) { i == b.len || b[i] != x } else { r == i && i < b.len && b[i] == x }
+}
+
+law binary_search_spec(b: Buf<U64>, x: U64): binarySearchLaw(b, x)
+  proof by simp [lower_bound_spec]
+
+fun main(): U64 = 0u64

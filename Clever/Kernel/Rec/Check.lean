@@ -97,6 +97,7 @@ inductive Proof where
   | absurd (p : Proof)
   | inst (k : Nat) (σ : List Tm) (pds phs : List Proof)
   | rw (rev : Bool) (P : Tm) (y : Nat) (s₁ s₂ : Tm) (peq pbody : Proof)
+  | rwLaw (rev : Bool) (P : Tm) (y k : Nat) (σ : List Tm) (pds phs : List Proof) (pbody : Proof)
   | rwBool (rev val : Bool) (P : Tm) (y : Nat) (b : Tm) (pb pbody : Proof)
   | unfold (rev : Bool) (P : Tm) (y : Nat) (f : Nat) (a : Tm) (pd pbody : Proof)
   | norm (c' : Tm) (p : Proof)
@@ -218,6 +219,26 @@ def check (S : Sig) (Δ : List Law) (Γ : List Ty) (H : List Tm) (c : Tm) : Proo
     decide (c = P.subst1 y (if rev then s₂ else s₁)) &&
     check S Δ Γ H (.eq s₁ s₂) peq &&
     check S Δ Γ H (P.subst1 y (if rev then s₁ else s₂)) pbody
+  | .rwLaw rev P y k σ pds phs pbody =>
+    match Δ[k]? with
+    | some L =>
+      let sides? : Option (Tm × Tm) := match L.claim with
+        | .op2 .eq s₁ s₂ => some (s₁, s₂)
+        | .op2 (.cmp .eq) s₁ s₂ => some (s₁, s₂)
+        | _ => none
+      match sides? with
+      | some (s₁, s₂) =>
+        let lσ := s₁.subst σ
+        let rσ := s₂.subst σ
+        decide (σ.length = L.tys.length) &&
+        L.rigid.all (fun i => decide (σ[i]? = some (.var i))) &&
+        (σ.zip L.tys).all (fun st => decide (wt S Γ st.1 = some st.2)) &&
+        decide (c = P.subst1 y (if rev then rσ else lσ)) &&
+        checkList S Δ Γ H (σ.map Tm.defined) pds &&
+        checkList S Δ Γ H (L.hyps.map (Tm.subst σ)) phs &&
+        check S Δ Γ H (P.subst1 y (if rev then lσ else rσ)) pbody
+      | none => false
+    | none => false
   | .rwBool rev val P y b pb pbody =>
     decide (c = P.subst1 y (if rev then .lit (.bool val) else b)) &&
     check S Δ Γ H (if val then b else b.bnot) pb &&
