@@ -151,7 +151,10 @@ theorem binRng_sound (op : BinOp) (w : W) (a b : Rng) (x y : Nat)
         rw [Nat.mod_eq_of_lt hy]
         have : x + (w.modulus - y) = (x - y) + w.modulus := by omega
         rw [this, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
-      simp only [binNat, hv, Rng.Mem]; omega
+      simp only [binNat, hv, Rng.Mem]
+      have := modulus_pos w
+      refine ⟨by omega, Nat.le_min.mpr ⟨by omega, ?_⟩⟩
+      rw [← lt_modulus_iff]; omega
     · exact full
   case mul =>
     simp only [binRng]; split
@@ -211,8 +214,9 @@ theorem binRng_sound (op : BinOp) (w : W) (a b : Rng) (x y : Nat)
     · next h =>
       have hy0 : y ≠ 0 := by omega
       simp only [binNat, hy0, ↓reduceIte, Rng.Mem]
-      exact ⟨Nat.le_trans (Nat.div_le_div_right ha.1) (Nat.div_le_div_left hb.2 (by omega)),
-        Nat.le_trans (Nat.div_le_div_right ha.2) (Nat.div_le_div_left hb.1 h)⟩
+      refine ⟨Nat.le_trans (Nat.div_le_div_right ha.1) (Nat.div_le_div_left hb.2 (by omega)),
+        Nat.le_min.mpr ⟨Nat.le_trans (Nat.div_le_div_right ha.2) (Nat.div_le_div_left hb.1 h), ?_⟩⟩
+      rw [← lt_modulus_iff]; exact Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hx
     · exact full
   case urem =>
     simp only [binRng]; split
@@ -366,5 +370,81 @@ theorem meet_sound (a b : Rng) (x : Nat) (ha : a.Mem x) (hb : b.Mem x) : (Rng.me
 
 theorem hull_sound (a b : Rng) (x : Nat) (h : a.Mem x ∨ b.Mem x) : (Rng.hull a b).Mem x := by
   unfold Rng.Mem at *; unfold Rng.hull; simp only; omega
+
+/-! ## Path facts
+
+`holdsRelL` and `decideCmpL` decide comparisons from the order facts known on a path. They
+are sound for every valuation `ν` of the terms under which every recorded fact holds. -/
+
+/-- A comparison's truth from an order fact: the converse of `cmpRel_sound`. -/
+theorem cmpRel_complete (op : BinOp) (w : W) (x y : Nat) (truth : Bool) (r : Rel) (flip : Bool)
+    (hc : cmpRel op truth = some (r, flip)) (h : if flip then relSem r y x else relSem r x y) :
+    binNat op w x y = truth.toNat := by
+  cases op <;> cases truth <;> simp only [cmpRel, Option.some.injEq, Prod.mk.injEq,
+    reduceCtorEq] at hc <;> obtain ⟨rfl, rfl⟩ := hc <;>
+    simp only [relSem, Bool.false_eq_true, ↓reduceIte] at h <;> simp only [binNat] <;>
+    (by_cases hxy : x = y <;> by_cases hlt : x < y <;> simp_all <;> omega)
+
+theorem holdsRelL_sound (look : Nat → List (Rel × Nat)) (ν : Nat → Nat)
+    (hl : ∀ a p, p ∈ look a → relSem p.1 (ν a) (ν p.2)) (r : Rel) (x y : Nat)
+    (h : holdsRelL look r x y = true) : relSem r (ν x) (ν y) := by
+  unfold holdsRelL at h
+  simp only [Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true] at h
+  rcases h with (⟨⟨r', y'⟩, hm, hy, hi⟩ | ⟨hr, ⟨r', x'⟩, hm, hx, hs⟩) |
+      ⟨⟨r1, m⟩, hm, ⟨r2, y'⟩, hm2, hy, hc⟩
+  · rw [beq_iff_eq] at hy; subst hy
+    exact implies_sound _ _ _ _ hi (hl _ _ hm)
+  · rw [beq_iff_eq] at hx; subst hx
+    have h' := hl _ _ hm
+    simp only at h' hs
+    cases r <;> cases r' <;> simp only [relSem] at h' ⊢ <;>
+      first | omega | exact absurd hr (by decide) | exact absurd hs (by decide)
+  · rw [beq_iff_eq] at hy; subst hy
+    simp only at hc
+    split at hc
+    · next r3 hr3 =>
+      exact implies_sound _ _ _ _ hc (chain_sound _ _ _ _ _ _ hr3 (hl _ _ hm) (hl _ _ hm2))
+    · exact absurd hc (by decide)
+
+theorem cmpSide_sound (look : Nat → List (Rel × Nat)) (ν : Nat → Nat)
+    (hl : ∀ a p, p ∈ look a → relSem p.1 (ν a) (ν p.2)) (op : BinOp) (w : W) (a b : Nat)
+    (truth : Bool) (h : cmpSide look op a b truth = true) :
+    binNat op w (ν a) (ν b) = truth.toNat := by
+  unfold cmpSide at h
+  split at h
+  · next r flip hc =>
+    apply cmpRel_complete op w _ _ truth r flip hc
+    cases flip <;> simp only [Bool.false_eq_true, ↓reduceIte] at h ⊢ <;>
+      exact holdsRelL_sound look ν hl _ _ _ h
+  · exact absurd h (by decide)
+
+/-- `decideCmpL` settles `a op b` only as it is. -/
+theorem decideCmpL_sound (look : Nat → List (Rel × Nat)) (ν : Nat → Nat)
+    (hl : ∀ a p, p ∈ look a → relSem p.1 (ν a) (ν p.2)) (op : BinOp) (w : W) (a b : Nat)
+    (v : Bool) (h : decideCmpL look op a b = some v) : binNat op w (ν a) (ν b) = v.toNat := by
+  unfold decideCmpL at h
+  by_cases ht : cmpSide look op a b true = true
+  · rw [if_pos ht] at h; cases h; exact cmpSide_sound look ν hl op w a b true ht
+  · rw [if_neg ht] at h
+    by_cases hf : cmpSide look op a b false = true
+    · rw [if_pos hf] at h; cases h; exact cmpSide_sound look ν hl op w a b false hf
+    · rw [if_neg hf] at h; cases h
+
+theorem one_le_mask (w : W) : 1 ≤ w.mask := by cases w <;> decide
+
+theorem truthRng_hi (yes no : Bool) : (truthRng yes no).hi ≤ 1 := by
+  unfold truthRng; cases yes <;> cases no <;> simp
+
+/-- The upper bound of `binRng` is a value of the width, whatever the operands' intervals. -/
+theorem binRng_hi_le (op : BinOp) (w : W) (a b : Rng) : (binRng op w a b).hi ≤ w.mask := by
+  have h1 := one_le_mask w
+  cases op <;> simp only [binRng]
+  all_goals first
+    | (split <;> simp_all [Rng.full] <;> omega)
+    | (simp only [Rng.full]; omega)
+    | exact Nat.min_le_right _ _
+    | exact Nat.le_trans (truthRng_hi _ _) h1
+    | omega
+    | skip
 
 end Clever.Flow.Validate

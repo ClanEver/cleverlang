@@ -13,7 +13,7 @@ buffer, a value cached across a call that can change it (also a field shadow not
 again after a call given its record, after a store through another pointer into it, or
 at a loop's back edge, and a record lent to a callee that keeps it), a loop-carried value treated as
 invariant, a different trap reason or call argument, an inlined copy with a wrong argument
-or result). Then the optimizer itself, with the
+or result, a temp written in one arm of an `if` read after it). Then the optimizer itself, with the
 validator in strict mode, on Clever programs that exercise every validated step.
 -/
 
@@ -183,6 +183,17 @@ def callArgs : Case :=
     f := fn [0] [] ls [.bin 1 .add .w64 (lv 0) (i64 1), .call .direct [] "h" [lv 1], .ret []]
     g := fn [0] [] ls [.call .direct [] "h" [lv 0], .ret []] }
 
+/-- A temp written in one arm of an `if` only, read after the join: when the other arm
+runs, the output reads a local it never wrote (an interpreter error) while the input
+returns 5. The join must not keep the first arm's binding (it once did, from the first
+path's locals). A slot both arms write is still joined (accepted). -/
+def oneArmTemp (both : Bool) : Case :=
+  let ls := [loc 0 b1, loc 1 b64 both]
+  { name := s!"temp written in {if both then "both arms" else "one arm"}", accept := both
+    f := fn [0] [b64] ls [.ite (lv 0) [] [], .ret [i64 5]]
+    g := fn [0] [b64] ls
+      [.ite (lv 0) [.mov 1 (i64 5)] (if both then [.mov 1 (i64 5)] else []), .ret [lv 1]] }
+
 /-- Inlining checked against the input before it, from the inliner's log: the right copy,
 and copies with a wrong argument or a wrong return value. -/
 def inlined (arg : Operand) (k : Nat) (acc : Bool) : Case :=
@@ -351,7 +362,7 @@ def cases : List Case := [
   promoteLoop 8 true, promoteLoop 0 false, zeroFill false, zeroFill true,
   ghostLinear [7] true, ghostLinear [] false, invariantSlot,
   wrongConst, offByOne, storeOrder true false, storeOrder false true, cachedAcrossCall,
-  loopCarried, trapReason, callArgs]
+  loopCarried, trapReason, callArgs, oneArmTemp false, oneArmTemp true]
 
 /-! ## The optimizer, validated strictly -/
 
