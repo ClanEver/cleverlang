@@ -31,7 +31,7 @@ clever lean F [-o Model.lean] [--calls CALLS]
                                with --calls, append an `#eval` per line `fn args...` of CALLS
                                that prints `>>> fn args...` and the call's `clever run` output
 clever js F [-o out.mjs]       emit an ES module (SPEC-v3 §11.2)
-clever wgsl F                  fails: WGSL is not built in v3 (SPEC-v3 §5.8)
+clever wgsl F [-o out.wgsl]    emit WebGPU WGSL compute shaders (SPEC-v3 §5.8)
 clever ast F | core F | flow F [--target T]   debug dumps (Repr)
 clever expand F                the program's source: for a file of a package (SPEC-v3 §8.1), the
                                entry file and every other file of its build after a marker line
@@ -64,6 +64,7 @@ def usage : String :=
       [--env NAME=VALUE ...]                       its environment (nothing else is visible)
   clever lean F [-o Model.lean] [--calls CALLS]
   clever js F [-o out.mjs] [--no-opt] [--opt-off P1,P2,...]
+  clever wgsl F [-o out.wgsl] [--no-opt] [--use-proofs M]
   clever ast F | clever core F | clever flow F [--target c|wasm|w32|interp] [--no-opt]
   clever expand F
     --opt-off phases: inline, fold, facts, linear, promote, shadow, expand, sched (SPEC-v2 §7.2)"
@@ -524,7 +525,8 @@ def mainCompiler (argv : List String) : IO UInt32 := do
       pure (match host.debugFile with
         | some f => Driver.withSourceMap js f
         | none => js)
-  | ["wgsl", file] => emitWith file out (Driver.compileWGSL · optimize)
+  | ["wgsl", file] => emitProven file out useProofs fun src proven =>
+      Driver.compileWGSL src optimize proven
   | ["expand", file] => emitWith file out fun src => pure src
   | ["ast", file] => emitWith file out fun src => do
       return s!"{repr (← Driver.parse src)}\n"

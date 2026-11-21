@@ -67,9 +67,9 @@ echo "ok script entry"
   || { echo "clever flow --target w32: module not legalized for w32"; exit 1; }
 
 if msg=$("$C" wgsl tests/js/api.clv 2>&1); then
-  echo "clever wgsl succeeded; SPEC-v3 §5.8 says it fails"; exit 1
+  echo "clever wgsl succeeded on non-GPU file tests/js/api.clv"; exit 1
 fi
-grep -q "WGSL is not built in v3 (SPEC-v3 §5.8)" <<<"$msg" \
+grep -q "no GPU kernels" <<<"$msg" \
   || { echo "clever wgsl: unexpected message: $msg"; exit 1; }
 
 python3 tools/difftest.py --targets interp-w32 --clever "$C" \
