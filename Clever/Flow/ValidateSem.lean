@@ -204,6 +204,7 @@ def InstTy (tm : Std.HashMap LocalId VTy) (results : List VTy) : Inst → Prop
       tm.get? d = some ty
   | .mov d a => ∃ t, OpTy tm a t ∧ tm.get? d = some t
   | .ret vs => vs.length = results.length ∧ ∀ p ∈ vs.zip results, OpTy tm p.1 p.2
+  | .ite c _ _ => ∃ v, OpTy tm c (.bv v)
   | _ => True
 
 /-- Every instruction of `xs` (at any depth) is well typed. -/

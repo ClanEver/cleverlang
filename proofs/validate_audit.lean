@@ -79,6 +79,9 @@ def required : List Name := [
   `Clever.Flow.Validate.assumeCond_spec, `Clever.Flow.Validate.ok_forIn_pure,
   `Clever.Flow.Validate.ok_forIn_inv, `Clever.Flow.Validate.join_erase,
   `Clever.Flow.Validate.mapM_opnd_bound, `Clever.Flow.Validate.joinSide_spec,
+  -- branches: a side follows the branches it decides
+  `Clever.Flow.Validate.RO.showTerm, `Clever.Flow.Validate.exec1_frame,
+  `Clever.Flow.Validate.reach_step, `Clever.Flow.Validate.advanceF_br,
   -- the bounds of primitive results the validator, the optimizer and the linear engine use
   `Clever.Prim.Bounds.resultMax_sound, `Clever.Prim.Bounds.ctz_le,
   `Clever.Prim.Bounds.clz_le, `Clever.Prim.Bounds.compress_count_le,
