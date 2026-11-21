@@ -30,8 +30,13 @@
  * accepted and changes nothing (the pool is the only implementation on every OS).
  * Environment: CLEVER_THREADS=N; CLEVER_SLACK=K, the tasks a deque keeps before its owner
  * stops forking (default 8). */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "clever_rt.h"
 
+#include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 #ifndef CLEVER_RT_SEQUENTIAL
@@ -94,7 +99,7 @@ unsigned clv_rt_threads(void) {
 }
 
 static clv_worker *clv_pool = 0;  /* clv_threads deques; [0] is the root's */
-static unsigned clv_npool = 0;    /* deques in use (1 + workers started) */
+static _Atomic unsigned clv_npool = 0; /* deques in use (1 + workers started) */
 static uint64_t clv_g8 = 8;       /* threads * 8: count / clv_g8 is the grain */
 static pthread_once_t clv_pool_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t clv_root = PTHREAD_MUTEX_INITIALIZER; /* one root at a time */
@@ -172,7 +177,7 @@ static inline uint64_t clv_next(clv_worker *w) {
 
 /* one round over the other deques, from a random one */
 static clv_task *clv_steal_any(clv_worker *w) {
-  unsigned n = clv_npool;
+  unsigned n = atomic_load_explicit(&clv_npool, memory_order_acquire);
   if (n <= 1) return 0;
   unsigned start = (unsigned)(clv_next(w) % n);
   for (unsigned k = 0; k < n; k++) {
@@ -248,9 +253,10 @@ static void *clv_worker_main(void *arg) {
   for (;;) {
     if (idle > 4096 && !atomic_load_explicit(&clv_active, memory_order_acquire)) {
       pthread_mutex_lock(&clv_mu);
-      atomic_fetch_add(&clv_parked, 1);
-      while (!atomic_load(&clv_active)) pthread_cond_wait(&clv_wake, &clv_mu);
-      atomic_fetch_sub(&clv_parked, 1);
+      atomic_fetch_add_explicit(&clv_parked, 1, memory_order_seq_cst);
+      while (!atomic_load_explicit(&clv_active, memory_order_seq_cst))
+        pthread_cond_wait(&clv_wake, &clv_mu);
+      atomic_fetch_sub_explicit(&clv_parked, 1, memory_order_seq_cst);
       pthread_mutex_unlock(&clv_mu);
       idle = 0;
     }
@@ -279,16 +285,18 @@ static void clv_start_pool(void) {
     for (unsigned j = 0; j < CLV_DEQ; j++) atomic_init(&clv_pool[k].buf[j], 0);
     clv_pool[k].rng = 0x9E3779B97F4A7C15ull * (k + 1);
   }
-  clv_npool = 1;
+  atomic_store_explicit(&clv_npool, 1, memory_order_release);
   pthread_attr_t a;
   pthread_attr_init(&a);
   pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
   /* recursion runs on the workers too: give them a main-thread-sized stack */
   pthread_attr_setstacksize(&a, (size_t)64 << 20);
+  unsigned started = 1;
   for (unsigned k = 1; k < t; k++) {
     pthread_t th;
     if (pthread_create(&th, &a, clv_worker_main, &clv_pool[k]) != 0) break;
-    clv_npool++;
+    started++;
+    atomic_store_explicit(&clv_npool, started, memory_order_release);
   }
   pthread_attr_destroy(&a);
 }
@@ -313,20 +321,21 @@ void clv_par_for(uint64_t count, void *ctx, void (*fn)(void *ctx, uint64_t lo, u
   }
   pthread_once(&clv_pool_once, clv_start_pool);
   /* no pool, or another host thread holds it: run on this thread instead of waiting */
-  if (clv_npool <= 1 || pthread_mutex_trylock(&clv_root) != 0) {
+  if (atomic_load_explicit(&clv_npool, memory_order_acquire) <= 1 ||
+      pthread_mutex_trylock(&clv_root) != 0) {
     fn(ctx, 0, count);
     return;
   }
   w = &clv_pool[0];
   clv_self = w;
-  atomic_store_explicit(&clv_active, 1, memory_order_release);
-  if (atomic_load(&clv_parked) != 0) {
+  atomic_store_explicit(&clv_active, 1, memory_order_seq_cst);
+  if (atomic_load_explicit(&clv_parked, memory_order_seq_cst) != 0) {
     pthread_mutex_lock(&clv_mu);
     pthread_cond_broadcast(&clv_wake);
     pthread_mutex_unlock(&clv_mu);
   }
   clv_range(w, fn, ctx, 0, count, grain);
-  atomic_store_explicit(&clv_active, 0, memory_order_release);
+  atomic_store_explicit(&clv_active, 0, memory_order_seq_cst);
   clv_self = 0;
   pthread_mutex_unlock(&clv_root);
 }
@@ -401,8 +410,9 @@ typedef struct {
 
 static void clv_ids_push(clv_ids *q, uint64_t id) {
   if (q->len == q->cap) {
+    if (q->cap > (uint64_t)(SIZE_MAX / (2 * sizeof *q->v))) abort();
     uint64_t c = q->cap ? 2 * q->cap : 256;
-    uint64_t *v = malloc(c * sizeof *v);
+    uint64_t *v = malloc((size_t)c * sizeof *v);
     if (!v) abort();
     for (uint64_t k = 0; k < q->len; k++) v[k] = q->v[(q->head + k) % (q->cap ? q->cap : 1)];
     free(q->v);
@@ -443,11 +453,13 @@ static uint64_t clv_keymap_get(clv_keymap *m, uint64_t key) {
 
 /* the counter of `key`, made 0 if new */
 static uint64_t *clv_keymap_at(clv_keymap *m, uint64_t key) {
+  if (m->len >= UINT64_MAX / 2) abort();
   if (2 * (m->len + 1) > m->cap) {
+    if (m->cap > (uint64_t)(SIZE_MAX / (2 * sizeof(uint64_t)))) abort();
     clv_keymap o = *m;
     m->cap = o.cap ? 2 * o.cap : 256;
-    m->k = calloc(m->cap, 8);
-    m->v = calloc(m->cap, 8);
+    m->k = calloc((size_t)m->cap, sizeof(uint64_t));
+    m->v = calloc((size_t)m->cap, sizeof(uint64_t));
     if (!m->k || !m->v) abort();
     m->len = 0;
     for (uint64_t i = 0; i < o.cap; i++)
@@ -468,11 +480,18 @@ typedef struct {
 
 static uint64_t *clv_dense_at(clv_dense *d, uint64_t i) {
   if (i >= d->cap) {
+    if (i >= (uint64_t)(SIZE_MAX / sizeof(uint64_t))) abort();
     uint64_t c = d->cap ? d->cap : 256;
-    while (c <= i) c *= 2;
-    uint64_t *v = realloc(d->v, c * 8);
+    while (c <= i) {
+      if (c > (uint64_t)(SIZE_MAX / (2 * sizeof(uint64_t)))) {
+        c = i + 1;
+        break;
+      }
+      c *= 2;
+    }
+    uint64_t *v = realloc(d->v, (size_t)c * sizeof(uint64_t));
     if (!v) abort();
-    __builtin_memset(v + d->cap, 0, (c - d->cap) * 8);
+    __builtin_memset(v + d->cap, 0, (size_t)(c - d->cap) * sizeof(uint64_t));
     d->v = v;
     d->cap = c;
   }
@@ -528,9 +547,9 @@ void clv_tasks_unlock(void *s) {
     /* what the section added is queued before another thread looks (alone, the loop
      * itself absorbs it after the poll) */
     clv_tasks_absorb(t);
-    atomic_store_explicit(&t->nrun, t->running, memory_order_relaxed);
-    atomic_store_explicit(&t->astop, t->stop, memory_order_relaxed);
-    atomic_store_explicit(&t->avail, t->ready.len, memory_order_relaxed);
+    atomic_store_explicit(&t->nrun, t->running, memory_order_release);
+    atomic_store_explicit(&t->astop, t->stop, memory_order_release);
+    atomic_store_explicit(&t->avail, t->ready.len, memory_order_release);
   }
   atomic_store_explicit(&clv_tasks_mu, 0, memory_order_release);
 }
@@ -553,13 +572,13 @@ static int clv_tasks_idle(clv_tasks_t *t) {
   int r;
   atomic_fetch_add_explicit(&t->spinning, 1, memory_order_seq_cst);
   for (unsigned k = 0;; k++) {
-    uint64_t a = atomic_load_explicit(&t->avail, memory_order_seq_cst);
+    uint64_t a = atomic_load_explicit(&t->avail, memory_order_acquire);
     if (a) {
       /* no more idle threads go for the lock than there are tasks to take */
-      if (atomic_fetch_add_explicit(&t->searching, 1, memory_order_relaxed) < a) { r = 1; break; }
-      atomic_fetch_sub_explicit(&t->searching, 1, memory_order_relaxed);
-    } else if (atomic_load_explicit(&t->astop, memory_order_relaxed) ||
-               !atomic_load_explicit(&t->nrun, memory_order_relaxed)) {
+      if (atomic_fetch_add_explicit(&t->searching, 1, memory_order_acq_rel) < a) { r = 1; break; }
+      atomic_fetch_sub_explicit(&t->searching, 1, memory_order_acq_rel);
+    } else if (atomic_load_explicit(&t->astop, memory_order_acquire) ||
+               !atomic_load_explicit(&t->nrun, memory_order_acquire)) {
       r = 0;
       break;
     }
@@ -568,22 +587,28 @@ static int clv_tasks_idle(clv_tasks_t *t) {
     else {
       pthread_mutex_lock(&t->pm);
       atomic_fetch_add_explicit(&t->sleepers, 1, memory_order_seq_cst);
-      if (atomic_fetch_sub_explicit(&t->spinning, 1, memory_order_seq_cst) > 1 &&
-          !atomic_load_explicit(&t->avail, memory_order_seq_cst) &&
-          !atomic_load_explicit(&t->astop, memory_order_seq_cst) &&
-          atomic_load_explicit(&t->nrun, memory_order_seq_cst)) {
+      unsigned prev_spin = atomic_fetch_sub_explicit(&t->spinning, 1, memory_order_seq_cst);
+      int still_idle = !atomic_load_explicit(&t->avail, memory_order_acquire) &&
+                       !atomic_load_explicit(&t->astop, memory_order_acquire) &&
+                       atomic_load_explicit(&t->nrun, memory_order_acquire);
+      if (prev_spin > 1 && still_idle) {
         pthread_cond_wait(&t->pc, &t->pm);
         k = 0;
-      } else {
-        /* the last spinning thread (or something changed): stay up, a little slower */
-        struct timespec ts = {0, 2000};
+        atomic_fetch_sub_explicit(&t->sleepers, 1, memory_order_seq_cst);
+        atomic_fetch_add_explicit(&t->spinning, 1, memory_order_seq_cst);
         pthread_mutex_unlock(&t->pm);
-        nanosleep(&ts, 0);
-        pthread_mutex_lock(&t->pm);
+      } else {
+        atomic_fetch_sub_explicit(&t->sleepers, 1, memory_order_seq_cst);
+        atomic_fetch_add_explicit(&t->spinning, 1, memory_order_seq_cst);
+        pthread_mutex_unlock(&t->pm);
+        if (still_idle) {
+          /* the last spinning thread: stay up, a little slower */
+          struct timespec ts = {0, 2000};
+          nanosleep(&ts, 0);
+        } else {
+          k = 0;
+        }
       }
-      atomic_fetch_sub_explicit(&t->sleepers, 1, memory_order_seq_cst);
-      atomic_fetch_add_explicit(&t->spinning, 1, memory_order_seq_cst);
-      pthread_mutex_unlock(&t->pm);
     }
   }
   if (atomic_fetch_sub_explicit(&t->spinning, 1, memory_order_seq_cst) == 1 && r)
@@ -685,7 +710,7 @@ static void clv_tasks_loop(clv_tasks_t *t) {
       clv_tasks_unlock(t->s);
       int searching = clv_tasks_idle(t);
       clv_tasks_lock(t->s);
-      if (searching) atomic_fetch_sub_explicit(&t->searching, 1, memory_order_relaxed);
+      if (searching) atomic_fetch_sub_explicit(&t->searching, 1, memory_order_acq_rel);
       continue;
     }
     uint64_t id = clv_ids_pop(&t->ready);
@@ -710,9 +735,12 @@ static void clv_tasks_loop(clv_tasks_t *t) {
       } else {
         clv_st(tbl + 32 * id + 24, 1);
         if (t->blocked.len == t->bkeycap) {
-          t->bkeycap = t->bkeycap ? 2 * t->bkeycap : 256;
-          t->bkey = realloc(t->bkey, t->bkeycap * 8);
-          if (!t->bkey) abort();
+          if (t->bkeycap > (uint64_t)(SIZE_MAX / (2 * sizeof(uint64_t)))) abort();
+          uint64_t nc = t->bkeycap ? 2 * t->bkeycap : 256;
+          uint64_t *nb = realloc(t->bkey, (size_t)nc * sizeof(uint64_t));
+          if (!nb) abort();
+          t->bkey = nb;
+          t->bkeycap = nc;
         }
         t->bkey[t->blocked.len] = clv_twait;
         if (!clv_twait) t->nany++;
@@ -834,5 +862,266 @@ void clv_par_for(uint64_t count, void *ctx, void (*fn)(void *ctx, uint64_t lo, u
 }
 
 unsigned clv_rt_threads(void) { return 1; }
+
+typedef uint64_t (*clv_dispatch_fn)(uint64_t fn, uint8_t *frame, uint8_t *s);
+
+typedef struct {
+  uint64_t *v;
+  uint64_t head, len, cap;
+} clv_seq_ids;
+
+static void clv_seq_ids_push(clv_seq_ids *q, uint64_t id) {
+  if (q->len == q->cap) {
+    if (q->cap > (uint64_t)(SIZE_MAX / (2 * sizeof *q->v))) abort();
+    uint64_t c = q->cap ? 2 * q->cap : 256;
+    uint64_t *v = malloc((size_t)c * sizeof *v);
+    if (!v) abort();
+    for (uint64_t k = 0; k < q->len; k++) v[k] = q->v[(q->head + k) % (q->cap ? q->cap : 1)];
+    free(q->v);
+    q->v = v;
+    q->head = 0;
+    q->cap = c;
+  }
+  q->v[(q->head + q->len) % q->cap] = id;
+  q->len++;
+}
+
+static uint64_t clv_seq_ids_pop(clv_seq_ids *q) {
+  uint64_t id = q->v[q->head];
+  q->head = (q->head + 1) % q->cap;
+  q->len--;
+  return id;
+}
+
+typedef struct {
+  uint64_t *k, *v;
+  uint64_t cap, len;
+} clv_seq_keymap;
+
+static uint64_t *clv_seq_keymap_slot(clv_seq_keymap *m, uint64_t key) {
+  uint64_t h = key * 0x9E3779B97F4A7C15u;
+  for (uint64_t i = h >> 40;; i++) {
+    uint64_t *k = &m->k[i & (m->cap - 1)];
+    if (*k == key || *k == 0) return k;
+  }
+}
+
+static uint64_t clv_seq_keymap_get(clv_seq_keymap *m, uint64_t key) {
+  if (!m->cap) return 0;
+  uint64_t *k = clv_seq_keymap_slot(m, key);
+  return *k == key ? m->v[k - m->k] : 0;
+}
+
+static uint64_t *clv_seq_keymap_at(clv_seq_keymap *m, uint64_t key) {
+  if (m->len >= UINT64_MAX / 2) abort();
+  if (2 * (m->len + 1) > m->cap) {
+    if (m->cap > (uint64_t)(SIZE_MAX / (2 * sizeof(uint64_t)))) abort();
+    clv_seq_keymap o = *m;
+    m->cap = o.cap ? 2 * o.cap : 256;
+    m->k = calloc((size_t)m->cap, sizeof(uint64_t));
+    m->v = calloc((size_t)m->cap, sizeof(uint64_t));
+    if (!m->k || !m->v) abort();
+    m->len = 0;
+    for (uint64_t i = 0; i < o.cap; i++)
+      if (o.k[i]) {
+        uint64_t *k = clv_seq_keymap_slot(m, o.k[i]);
+        *k = o.k[i];
+        m->v[k - m->k] = o.v[i];
+        m->len++;
+      }
+    free(o.k);
+    free(o.v);
+  }
+  uint64_t *k = clv_seq_keymap_slot(m, key);
+  if (*k == 0) { *k = key; m->v[k - m->k] = 0; m->len++; }
+  return &m->v[k - m->k];
+}
+
+typedef struct {
+  uint64_t *v;
+  uint64_t cap;
+} clv_seq_dense;
+
+static uint64_t *clv_seq_dense_at(clv_seq_dense *d, uint64_t i) {
+  if (i >= d->cap) {
+    if (i >= (uint64_t)(SIZE_MAX / sizeof(uint64_t))) abort();
+    uint64_t c = d->cap ? d->cap : 256;
+    while (c <= i) {
+      if (c > (uint64_t)(SIZE_MAX / (2 * sizeof(uint64_t)))) {
+        c = i + 1;
+        break;
+      }
+      c *= 2;
+    }
+    uint64_t *v = realloc(d->v, (size_t)c * sizeof(uint64_t));
+    if (!v) abort();
+    __builtin_memset(v + d->cap, 0, (size_t)(c - d->cap) * sizeof(uint64_t));
+    d->v = v;
+    d->cap = c;
+  }
+  return &d->v[i];
+}
+
+typedef struct {
+  uint8_t *s;
+  clv_dispatch_fn dispatch;
+  clv_seq_ids ready, blocked;
+  uint64_t *bkey;
+  uint64_t bkeycap, nany;
+  clv_seq_keymap sigs;
+  clv_seq_dense tsig, ssig, live;
+  uint64_t known, epoch, sigseq;
+} clv_seq_tasks_t;
+
+static clv_seq_tasks_t *clv_seq_tcur;
+static uint64_t clv_seq_twait, clv_seq_twait_seq;
+
+static inline uint64_t clv_seq_ld(const uint8_t *p) { uint64_t v; __builtin_memcpy(&v, p, 8); return v; }
+static inline void clv_seq_st(uint8_t *p, uint64_t v) { __builtin_memcpy(p, &v, 8); }
+static inline uint8_t *clv_seq_tbl(const uint8_t *s) { return (uint8_t *)(uintptr_t)clv_seq_ld(s + 24); }
+
+static uint64_t clv_seq_sig_get(clv_seq_tasks_t *t, uint64_t key) {
+  uint64_t tag = key >> 60, i = key & (((uint64_t)1 << 60) - 1);
+  if (tag == 1) return i < t->tsig.cap ? t->tsig.v[i] : 0;
+  if (tag == 2) return i < t->ssig.cap ? t->ssig.v[i] : 0;
+  return clv_seq_keymap_get(&t->sigs, key);
+}
+
+static uint64_t *clv_seq_sig_at(clv_seq_tasks_t *t, uint64_t key) {
+  uint64_t tag = key >> 60, i = key & (((uint64_t)1 << 60) - 1);
+  if (tag == 1) return clv_seq_dense_at(&t->tsig, i);
+  if (tag == 2) return clv_seq_dense_at(&t->ssig, i);
+  return clv_seq_keymap_at(&t->sigs, key);
+}
+
+static void clv_seq_absorb(clv_seq_tasks_t *t) {
+  uint64_t n = clv_seq_ld(t->s + 8);
+  if (t->known == n) return;
+  uint8_t *tbl = clv_seq_tbl(t->s);
+  for (; t->known < n; t->known++)
+    if (clv_seq_ld(tbl + 32 * t->known + 24) == 0) {
+      clv_seq_ids_push(&t->ready, t->known);
+      (*clv_seq_dense_at(&t->live, clv_seq_ld(tbl + 32 * t->known + 16)))++;
+    }
+}
+
+static void clv_seq_wake(clv_seq_tasks_t *t, uint64_t key) {
+  uint8_t *tbl = clv_seq_tbl(t->s);
+  uint64_t k = 0;
+  for (uint64_t i = 0; i < t->blocked.len; i++) {
+    uint64_t id = t->blocked.v[i], bk = t->bkey[i];
+    if (key == 0 || bk == 0 || bk == key) {
+      clv_seq_st(tbl + 32 * id + 24, 0);
+      clv_seq_ids_push(&t->ready, id);
+    } else {
+      t->blocked.v[k] = id;
+      t->bkey[k++] = bk;
+    }
+  }
+  t->blocked.len = k;
+  t->nany = 0;
+}
+
+static void clv_seq_wake_one(clv_seq_tasks_t *t, uint64_t key) {
+  uint8_t *tbl = clv_seq_tbl(t->s);
+  uint64_t k = 0;
+  int woke = 0;
+  for (uint64_t i = 0; i < t->blocked.len; i++) {
+    uint64_t id = t->blocked.v[i], bk = t->bkey[i];
+    if (bk == 0 || (bk == key && !woke)) {
+      woke |= bk == key;
+      clv_seq_st(tbl + 32 * id + 24, 0);
+      clv_seq_ids_push(&t->ready, id);
+    } else {
+      t->blocked.v[k] = id;
+      t->bkey[k++] = bk;
+    }
+  }
+  t->blocked.len = k;
+  t->nany = 0;
+}
+
+void clv_tasks_lock(void *s) { (void)s; }
+void clv_tasks_unlock(void *s) { (void)s; }
+
+void clv_tasks_wait_key(uint64_t key) {
+  clv_seq_tasks_t *t = clv_seq_tcur;
+  if (!t) return;
+  clv_seq_twait = key;
+  clv_seq_twait_seq = clv_seq_sig_get(t, key);
+}
+
+void clv_tasks_signal(uint64_t key) {
+  clv_seq_tasks_t *t = clv_seq_tcur;
+  if (!t) return;
+  *clv_seq_sig_at(t, key) = ++t->sigseq;
+  if (!t->blocked.len) return;
+  uint64_t tag = key >> 60;
+  if (tag == 3 || tag == 4) clv_seq_wake_one(t, key);
+  else clv_seq_wake(t, key);
+}
+
+void clv_tasks_run(uint8_t *s, clv_dispatch_fn dispatch) {
+  clv_seq_tasks_t t;
+  __builtin_memset(&t, 0, sizeof t);
+  t.s = s;
+  t.dispatch = dispatch;
+  clv_seq_tasks_t *prev = clv_seq_tcur;
+  clv_seq_tcur = &t;
+  for (;;) {
+    clv_seq_absorb(&t);
+    if (clv_seq_ld(clv_seq_tbl(t.s) + 24) >= 2) break;
+    if (t.ready.len == 0) __builtin_trap(); /* deadlock */
+    uint64_t id = clv_seq_ids_pop(&t.ready);
+    uint8_t *tbl = clv_seq_tbl(t.s);
+    uint64_t epoch = t.epoch;
+    uint8_t *frame = (uint8_t *)(uintptr_t)clv_seq_ld(tbl + 32 * id);
+    uint64_t fn = clv_seq_ld(tbl + 32 * id + 8);
+    clv_seq_twait = 0;
+    uint64_t res = t.dispatch(fn, frame, t.s);
+    tbl = clv_seq_tbl(t.s);
+    if (res == 2) {
+      int changed = clv_seq_twait ? clv_seq_sig_get(&t, clv_seq_twait) != clv_seq_twait_seq
+                                  : t.epoch != epoch;
+      if (changed) {
+        clv_seq_ids_push(&t.ready, id);
+      } else {
+        clv_seq_st(tbl + 32 * id + 24, 1);
+        if (t.blocked.len == t.bkeycap) {
+          if (t.bkeycap > (uint64_t)(SIZE_MAX / (2 * sizeof(uint64_t)))) abort();
+          uint64_t nc = t.bkeycap ? 2 * t.bkeycap : 256;
+          uint64_t *nb = realloc(t.bkey, (size_t)nc * sizeof(uint64_t));
+          if (!nb) abort();
+          t.bkey = nb;
+          t.bkeycap = nc;
+        }
+        t.bkey[t.blocked.len] = clv_seq_twait;
+        if (!clv_seq_twait) t.nany++;
+        clv_seq_ids_push(&t.blocked, id);
+      }
+    } else {
+      t.epoch++;
+      if (res == 0) {
+        clv_seq_st(tbl + 32 * id + 24, 2);
+        clv_tasks_signal(((uint64_t)1 << 60) + id);
+        uint64_t sc = clv_seq_ld(tbl + 32 * id + 16);
+        uint64_t *live = clv_seq_dense_at(&t.live, sc);
+        if (--*live == 0) clv_tasks_signal(((uint64_t)2 << 60) + sc);
+      } else {
+        clv_seq_ids_push(&t.ready, id);
+      }
+      if (t.nany) clv_seq_wake(&t, ((uint64_t)7 << 60));
+    }
+  }
+  clv_seq_tcur = prev;
+  free(t.ready.v);
+  free(t.blocked.v);
+  free(t.bkey);
+  free(t.sigs.k);
+  free(t.sigs.v);
+  free(t.live.v);
+  free(t.tsig.v);
+  free(t.ssig.v);
+}
 
 #endif

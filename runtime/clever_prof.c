@@ -29,6 +29,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,8 +58,8 @@ __attribute__((weak)) void clv_counts_freeze(void) {}
 
 #define CLV_MAX_SAMPLES (1u << 20)
 static uintptr_t clv_samples[CLV_MAX_SAMPLES];
-static volatile size_t clv_nsamples, clv_dropped;
-static volatile sig_atomic_t clv_sampling;
+static _Atomic size_t clv_nsamples, clv_dropped;
+static _Atomic int clv_sampling;
 static int clv_on, clv_region, clv_running, clv_done;
 static long clv_hz = 1000;
 static const char *clv_out;
@@ -87,10 +88,20 @@ static uintptr_t clv_pc(void *ucv) {
 
 static void clv_on_sigprof(int sig, siginfo_t *si, void *uc) {
   (void)sig; (void)si;
-  if (!clv_sampling) return;
-  size_t n = clv_nsamples;
-  if (n < CLV_MAX_SAMPLES) { clv_samples[n] = clv_pc(uc); clv_nsamples = n + 1; }
-  else clv_dropped = clv_dropped + 1;
+  if (!atomic_load_explicit(&clv_sampling, memory_order_acquire)) return;
+  size_t n = atomic_load_explicit(&clv_nsamples, memory_order_relaxed);
+  for (;;) {
+    if (n >= CLV_MAX_SAMPLES) {
+      atomic_fetch_add_explicit(&clv_dropped, 1, memory_order_relaxed);
+      return;
+    }
+    if (atomic_compare_exchange_weak_explicit(&clv_nsamples, &n, n + 1,
+                                              memory_order_acq_rel,
+                                              memory_order_relaxed)) {
+      clv_samples[n] = clv_pc(uc);
+      return;
+    }
+  }
 }
 
 /* ---- hardware counters ---- */
@@ -189,18 +200,21 @@ static void clv_counters_stop(void) {}
 static void clv_timer(long usec) {
   struct itimerval it;
   memset(&it, 0, sizeof it);
-  it.it_interval.tv_usec = usec;
-  it.it_value.tv_usec = usec;
+  it.it_interval.tv_sec = usec / 1000000;
+  it.it_interval.tv_usec = usec % 1000000;
+  it.it_value.tv_sec = usec / 1000000;
+  it.it_value.tv_usec = usec % 1000000;
   setitimer(ITIMER_PROF, &it, 0);
 }
 
 static void clv_start(void) {
-  clv_nsamples = 0;
-  clv_dropped = 0;
+  atomic_store_explicit(&clv_nsamples, 0, memory_order_relaxed);
+  atomic_store_explicit(&clv_dropped, 0, memory_order_relaxed);
   clv_counters_start();
   clock_gettime(CLOCK_MONOTONIC, &clv_t0);
-  clv_sampling = 1;
-  long usec = 1000000 / (clv_hz > 0 ? clv_hz : 1000);
+  atomic_store_explicit(&clv_sampling, 1, memory_order_release);
+  long hz = clv_hz > 0 ? clv_hz : 1000;
+  long usec = 1000000 / hz;
   clv_timer(usec > 0 ? usec : 1);
   clv_running = 1;
 }
@@ -208,7 +222,7 @@ static void clv_start(void) {
 static void clv_stop(void) {
   if (!clv_running) return;
   clv_timer(0);
-  clv_sampling = 0;
+  atomic_store_explicit(&clv_sampling, 0, memory_order_release);
   struct timespec t1;
   clock_gettime(CLOCK_MONOTONIC, &t1);
   clv_counters_stop();
@@ -253,8 +267,10 @@ static void clv_report(void) {
   clv_stop();
   FILE *f = fopen(clv_out, "w");
   if (!f) { perror(clv_out); return; }
-  size_t n = clv_nsamples;
-  qsort(clv_samples, n, sizeof clv_samples[0], clv_cmp_pc);
+  size_t n = atomic_load_explicit(&clv_nsamples, memory_order_acquire);
+  if (n > CLV_MAX_SAMPLES) n = CLV_MAX_SAMPLES;
+  if (n > 1) qsort(clv_samples, n, sizeof clv_samples[0], clv_cmp_pc);
+  size_t dropped = atomic_load_explicit(&clv_dropped, memory_order_acquire);
   Dl_info self;
   memset(&self, 0, sizeof self);
   dladdr((void *)&clv_prof_begin, &self);
@@ -268,7 +284,7 @@ static void clv_report(void) {
     if (clv_have[i]) fprintf(f, "{\"value\": %llu}", clv_value[i]);
     else { fprintf(f, "{\"error\": "); clv_json_str(f, clv_why[i]); fprintf(f, "}"); }
   }
-  fprintf(f, "},\n \"samples\": %zu, \"dropped\": %zu,\n \"pcs\": [", n, (size_t)clv_dropped);
+  fprintf(f, "},\n \"samples\": %zu, \"dropped\": %zu,\n \"pcs\": [", n, dropped);
   int first = 1;
   for (size_t i = 0; i < n;) {
     size_t j = i;

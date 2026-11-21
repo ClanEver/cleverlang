@@ -25,6 +25,14 @@ void clv_par_for(uint64_t count, void *ctx, void (*fn)(void *ctx, uint64_t lo, u
  * number, the number of online CPUs otherwise (1 in a sequential build). */
 unsigned clv_rt_threads(void);
 
+/* Multi-core (or sequential under -DCLEVER_RT_SEQUENTIAL) suspend-task executor
+ * (SPEC-v3 §10.9 C5). */
+void clv_tasks_lock(void *s);
+void clv_tasks_unlock(void *s);
+void clv_tasks_wait_key(uint64_t key);
+void clv_tasks_signal(uint64_t key);
+void clv_tasks_run(uint8_t *s, uint64_t (*dispatch)(uint64_t fn, uint8_t *frame, uint8_t *s));
+
 #ifdef __cplusplus
 }
 #endif

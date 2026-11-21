@@ -11,37 +11,39 @@
  * exactly the allocation where the interpreter traps. A real allocation failure below the
  * limit is a runtime abort (an undersized host), never a trap.
  *
- * Native: blocks of up to 512 bytes come from size-class slabs (below); larger blocks, and
- * every block of a unit whose tasks run on several threads, from calloc/malloc/realloc/free
- * with the block size in a 16-byte prefix (for the accounting at free). wasm32
- * (freestanding): size-class free lists (powers of two from 32 bytes) over a region that
- * starts at the end of linear memory at the first allocation and grows with `memory.grow`,
- * so buffers a host placed above `__heap_base` before calling in are never reused. Blocks
- * are 16-byte aligned; `clv_halloc`'s are zero-filled.
+ * Native: blocks of up to 512 bytes (with align <= 16) come from size-class slabs (below);
+ * larger blocks, over-aligned blocks (align > 16), and every block of a unit whose tasks
+ * run on several threads, from calloc/malloc/realloc/free with a 16-byte prefix right
+ * before the returned pointer (size + offset/alignment metadata for accounting, alignment
+ * preservation on realloc, and freeing). wasm32 (freestanding): size-class free lists
+ * (powers of two from 32 bytes) over a region that starts at the end of linear memory at
+ * the first allocation and grows with `memory.grow`, so buffers a host placed above
+ * `__heap_base` before calling in are never reused. Blocks are at least 16-byte aligned
+ * (and aligned to `align` when `align > 16`); `clv_halloc`'s are zero-filled.
  *
  * `clv_hrealloc(p, size)` is `Inst.hrealloc` (SPEC-v3 §2.4, "Uninitialized capacity"): a
  * block of `size` bytes holding the first min(size, old size) bytes of `p`, the other bytes
  * unspecified (never cleared), and `p` released; `p = 0` gives a fresh block whose bytes are
  * all unspecified (malloc). The limit check is `halloc`'s with the old block still counted,
  * so it traps exactly where `halloc(size)` then `hfree(p)` would; then the counter moves by
- * cost(size) - cost(old). Native: `realloc` for a malloc'd block (or, for growth to 1 MiB
- * or more once a block that large was freed, malloc + copy + free: see clv_hrealloc); a
- * slab block stays where it is while the size keeps its class, else moves (copy) to the
- * right one. wasm32: a block
+ * cost(size) - cost(old). Native: `realloc` for a standard malloc'd block (or, for growth
+ * to 1 MiB or more once a block that large was freed, malloc + copy + free: see
+ * clv_hrealloc); over-aligned blocks preserve their alignment; a slab block stays where it
+ * is while the size keeps its class, else moves (copy) to the right one. wasm32: a block
  * stays where it is while it fits its power of two.
  *
  * Poison. With `-DCLEVER_HEAP_POISON` every unspecified byte is 0xA5 instead (fresh,
  * reused and grown regions of `hrealloc`, and the slack of a zero-filled slab block past
- * its requested size, which a growth within the class hands out): tests/run.sh runs the heap and std programs so
- * against the interpreter (whose unspecified bytes are zero), so any reader of memory that
- * nothing wrote shows up as a difference.
+ * its requested size, which a growth within the class hands out): tests/run.sh runs the
+ * heap and std programs so against the interpreter (whose unspecified bytes are zero), so
+ * any reader of memory that nothing wrote shows up as a difference.
  */
 #ifndef CLV_HEAP_LIMIT
 #define CLV_HEAP_LIMIT (UINT64_C(64) << 20)
 #endif
 
 #ifdef CLEVER_HEAP_POISON
-#define CLV_POISON(p, n) __builtin_memset((p), 0xA5, (size_t)(n))
+#define CLV_POISON(p, n) do { size_t clv_pn_ = (size_t)(n); if (clv_pn_ != 0) __builtin_memset((p), 0xA5, clv_pn_); } while (0)
 #else
 #define CLV_POISON(p, n) ((void)0)
 #endif
@@ -51,8 +53,42 @@
 
 static uint64_t clv_heap_used;
 
+static inline __attribute__((unused)) uint8_t *clv_ptr_ld(const uint8_t *p) {
+  uint8_t *v;
+  __builtin_memcpy(&v, p, sizeof v);
+  return v;
+}
+static inline __attribute__((unused)) void clv_ptr_st(uint8_t *p, uint8_t *v) {
+  __builtin_memcpy(p, &v, sizeof v);
+}
+static inline __attribute__((unused)) uint32_t clv_u32_ld(const uint8_t *p) {
+  uint32_t v;
+  __builtin_memcpy(&v, p, sizeof v);
+  return v;
+}
+static inline __attribute__((unused)) void clv_u32_st(uint8_t *p, uint32_t v) {
+  __builtin_memcpy(p, &v, sizeof v);
+}
+
 static inline __attribute__((unused)) uint64_t clv_heap_cost(uint64_t s) {
   return ((s + 15u) & ~(uint64_t)15u) + 16u;
+}
+
+/* Compute cost(s) without uint64_t wraparound; returns 0 if cost overflows or exceeds CLV_HEAP_LIMIT. */
+static inline __attribute__((unused)) int clv_heap_cost_checked(uint64_t s, uint64_t *out) {
+  if (s > UINT64_MAX - 31u) return 0;
+  uint64_t c = ((s + 15u) & ~(uint64_t)15u) + 16u;
+  if (c > (uint64_t)CLV_HEAP_LIMIT) return 0;
+  *out = c;
+  return 1;
+}
+
+static inline __attribute__((unused)) uint32_t clv_norm_align(uint32_t align) {
+  if (align <= 16u) return 16u;
+  if (align > (1u << 30)) return 0;
+  uint32_t a = 16u;
+  while (a < align) a <<= 1;
+  return a;
 }
 
 #if defined(__wasm32__)
@@ -62,15 +98,19 @@ static uint8_t *clv_heap_free[32];
 
 static __attribute__((noinline)) void clv_heap_abort(void) { __builtin_trap(); }
 
-/* A block of `size` bytes (not counted here): zero-filled when `zero`, else unspecified. */
-static uint8_t *clv_wblock(uint64_t size, int zero) {
-  uint64_t total = size + 16u;
+/* A block of `size` bytes aligned to `align` (not counted here): zero-filled when `zero`. */
+static uint8_t *clv_wblock(uint64_t size, uint32_t align, int zero) {
+  uint32_t a = clv_norm_align(align);
+  if (!a) clv_heap_abort();
+  uint64_t extra = a > 16u ? (uint64_t)(a - 1u) : 0u;
+  if (size > UINT64_MAX - 16u - extra) clv_heap_abort();
+  uint64_t total = size + 16u + extra;
   unsigned k = 5;
-  while (((uint64_t)1 << k) < total) k++;
+  while (k < 32 && ((uint64_t)1 << k) < total) k++;
   if (k >= 32) clv_heap_abort();
   uint8_t *blk = clv_heap_free[k];
   if (blk) {
-    clv_heap_free[k] = *(uint8_t **)(blk + 16);
+    clv_heap_free[k] = clv_ptr_ld(blk + 16);
     if (zero) __builtin_memset(blk, 0, (size_t)1 << k);
     else CLV_POISON(blk + 16, ((size_t)1 << k) - 16u);
   } else {
@@ -88,50 +128,61 @@ static uint8_t *clv_wblock(uint64_t size, int zero) {
     clv_heap_top += need;
     if (!zero) CLV_POISON(blk + 16, need - 16u);
   }
-  /* prefix: the size class, then the requested size (for the accounting at free) */
-  *(uint32_t *)blk = k;
-  __builtin_memcpy(blk + 8, &size, 8);
-  return blk + 16;
+  uintptr_t base = (uintptr_t)blk + 16u;
+  uintptr_t aligned = a > 16u ? ((base + (uintptr_t)(a - 1u)) & ~(uintptr_t)(a - 1u)) : base;
+  uint8_t *p = (uint8_t *)aligned;
+  uint32_t off = (uint32_t)(aligned - (uintptr_t)blk);
+  /* 16-byte prefix right before p: {size class k (4B), offset from blk (4B), requested size (8B)} */
+  clv_u32_st(p - 16, k);
+  clv_u32_st(p - 12, off);
+  __builtin_memcpy(p - 8, &size, 8);
+  return p;
 }
 
 static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align) {
-  (void)align;
-  if (size > CLV_HEAP_LIMIT || clv_heap_used + clv_heap_cost(size) > CLV_HEAP_LIMIT)
+  uint64_t cost;
+  if (!clv_heap_cost_checked(size, &cost) || cost > (uint64_t)CLV_HEAP_LIMIT - clv_heap_used)
     __builtin_trap();
-  clv_heap_used += clv_heap_cost(size);
-  return clv_wblock(size, 1);
+  clv_heap_used += cost;
+  return clv_wblock(size, align, 1);
 }
 
 static __attribute__((unused)) void clv_hfree(uint8_t *p) {
-  uint8_t *blk = p - 16;
-  unsigned k = *(uint32_t *)blk;
+  if (!p) return;
+  unsigned k = clv_u32_ld(p - 16);
+  uint32_t off = clv_u32_ld(p - 12);
   uint64_t size;
-  __builtin_memcpy(&size, blk + 8, 8);
+  __builtin_memcpy(&size, p - 8, 8);
+  uint8_t *blk = p - off;
   clv_heap_used -= clv_heap_cost(size);
-  *(uint8_t **)(blk + 16) = clv_heap_free[k];
+  clv_ptr_st(blk + 16, clv_heap_free[k]);
   clv_heap_free[k] = blk;
 }
 
 static __attribute__((unused)) uint8_t *clv_hrealloc(uint8_t *p, uint64_t size) {
-  if (size > CLV_HEAP_LIMIT || clv_heap_used + clv_heap_cost(size) > CLV_HEAP_LIMIT)
+  uint64_t cost;
+  if (!clv_heap_cost_checked(size, &cost) || cost > (uint64_t)CLV_HEAP_LIMIT - clv_heap_used)
     __builtin_trap();
   if (!p) {
-    clv_heap_used += clv_heap_cost(size);
-    return clv_wblock(size, 0);
+    clv_heap_used += cost;
+    return clv_wblock(size, 16u, 0);
   }
-  uint8_t *blk = p - 16;
-  unsigned k = *(uint32_t *)blk;
+  unsigned k = clv_u32_ld(p - 16);
+  uint32_t off = clv_u32_ld(p - 12);
   uint64_t old;
-  __builtin_memcpy(&old, blk + 8, 8);
-  clv_heap_used = clv_heap_used + clv_heap_cost(size) - clv_heap_cost(old);
-  if (size + 16u <= ((uint64_t)1 << k)) {
-    __builtin_memcpy(blk + 8, &size, 8);
+  __builtin_memcpy(&old, p - 8, 8);
+  uint8_t *blk = p - off;
+  clv_heap_used = clv_heap_used + cost - clv_heap_cost(old);
+  uint64_t cap = ((uint64_t)1 << k) - (uint64_t)off;
+  if (size <= cap) {
+    __builtin_memcpy(p - 8, &size, 8);
     if (size > old) CLV_POISON(p + old, size - old);
     return p;
   }
-  uint8_t *n = clv_wblock(size, 0);
-  __builtin_memcpy(n, p, (size_t)(old < size ? old : size));
-  *(uint8_t **)(blk + 16) = clv_heap_free[k];
+  uint32_t preserve_align = off > 16u ? off : 16u;
+  uint8_t *n = clv_wblock(size, preserve_align, 0);
+  if (old && size) __builtin_memcpy(n, p, (size_t)(old < size ? old : size));
+  clv_ptr_st(blk + 16, clv_heap_free[k]);
   clv_heap_free[k] = blk;
   return n;
 }
@@ -148,20 +199,20 @@ static __attribute__((unused)) uint8_t *clv_hrealloc(uint8_t *p, uint64_t size) 
 #define CLV_HEAP_ATOMIC 1
 #endif
 
-/* Slabs (SPEC-v3 §2.4, "Allocators"). A block of 1 to 512 bytes is in class
- * c = (size - 1) / 16 and takes exactly 16 (c + 1) bytes: no prefix, since the class
+/* Slabs (SPEC-v3 §2.4, "Allocators"). A block of 1 to 512 bytes (with align <= 16) is in
+ * class c = (size - 1) / 16 and takes exactly 16 (c + 1) bytes: no prefix, since the class
  * gives the accounting at free (cost(size) = 16 (c + 1) + 16 for every size of the class).
  * At the first such allocation the unit reserves (PROT_NONE, no backing store) one span of
  * 2^k >= CLV_HEAP_LIMIT bytes per class, so a block's class is its offset in the reservation
  * shifted right by k; a class never needs more than its span, since its live blocks cost
  * more than they take and the class reuses its freed blocks first. A class bumps through
  * its span, made readable and writable 1 MiB at a time, and keeps its freed blocks on a
- * list threaded through their first word; a reused block is zeroed again (by `halloc`). Not with tasks
- * on several threads (CLV_HEAP_ATOMIC: the lists are not shared), nor under AddressSanitizer
- * or MemorySanitizer (calloc's blocks keep their redzones and checks), nor when the reservation
- * fails or would exceed 2^44 bytes (a heap limit above 512 GiB) or the host has no
- * anonymous mmap: then every block comes from calloc. The slabs never return memory to the
- * system; the accounting is unchanged. */
+ * list threaded through their first word; a reused block is zeroed again (by `halloc`). Not
+ * with tasks on several threads (CLV_HEAP_ATOMIC: the lists are not shared), nor under
+ * AddressSanitizer or MemorySanitizer (calloc's blocks keep their redzones and checks), nor
+ * when the reservation fails or would exceed 2^44 bytes (a heap limit above 512 GiB) or the
+ * host has no anonymous mmap: then every block comes from calloc. The slabs never return
+ * memory to the system; the accounting is unchanged. */
 #if defined(__SANITIZE_ADDRESS__)
 #define CLV_HEAP_NO_SLABS 1
 #elif defined(__has_feature)
@@ -200,7 +251,7 @@ static __attribute__((noinline)) uint8_t *clv_slab_refill(unsigned c) {
   if (!clv_slab_tried) {
     clv_slab_tried = 1;
     unsigned sh = 20;
-    while (((uint64_t)1 << sh) < (uint64_t)CLV_HEAP_LIMIT) sh++;
+    while (sh <= 39 && ((uint64_t)1 << sh) < (uint64_t)CLV_HEAP_LIMIT) sh++;
     if (sh <= 39) {
       void *m = mmap(0, (size_t)CLV_SLAB_CLASSES << sh, PROT_NONE,
                      MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
@@ -227,32 +278,38 @@ static __attribute__((noinline)) uint8_t *clv_slab_refill(unsigned c) {
 }
 #endif
 
-/* Count a block of `size` bytes in place of one that cost `refund` (0: none): the trap
- * `out of memory` when the counter plus cost(size) exceeds the limit (the old block still
- * counted), else counter += cost(size) - refund. The caller checked size <= limit. */
-static inline __attribute__((unused)) void clv_heap_charge(uint64_t size, uint64_t refund) {
+/* Count a block costing `cost` bytes in place of one that cost `refund` (0: none): the trap
+ * `out of memory` when the counter plus cost exceeds the limit (the old block still
+ * counted), else counter += cost - refund. The caller checked cost <= CLV_HEAP_LIMIT. */
+static inline __attribute__((unused)) void clv_heap_charge_cost(uint64_t cost, uint64_t refund) {
 #ifdef CLV_HEAP_ATOMIC
   uint64_t old = __atomic_load_n(&clv_heap_used, __ATOMIC_RELAXED);
   do {
-    if (old + clv_heap_cost(size) > CLV_HEAP_LIMIT) __builtin_trap();
+    if (cost > (uint64_t)CLV_HEAP_LIMIT - old) __builtin_trap();
   } while (!__atomic_compare_exchange_n(&clv_heap_used, &old,
-                                        old + clv_heap_cost(size) - refund, 1,
+                                        old + cost - refund, 1,
                                         __ATOMIC_RELAXED, __ATOMIC_RELAXED));
 #else
-  if (clv_heap_used + clv_heap_cost(size) > CLV_HEAP_LIMIT) __builtin_trap();
-  clv_heap_used = clv_heap_used + clv_heap_cost(size) - refund;
+  if (cost > (uint64_t)CLV_HEAP_LIMIT - clv_heap_used) __builtin_trap();
+  clv_heap_used = clv_heap_used + cost - refund;
 #endif
 }
 
-/* A block of `size` bytes (counted by the caller): zero-filled when `zero`, else
- * unspecified. */
-static inline __attribute__((unused)) uint8_t *clv_hblock(uint64_t size, int zero) {
+static inline __attribute__((unused)) uint64_t clv_heap_pack_meta(uint32_t align, uint32_t off) {
+  return ((uint64_t)align << 32) | (uint64_t)off;
+}
+
+/* A block of `size` bytes aligned to `align` (counted by the caller): zero-filled when
+ * `zero`, else unspecified. */
+static inline __attribute__((unused)) uint8_t *clv_hblock(uint64_t size, uint32_t align, int zero) {
+  uint32_t a = clv_norm_align(align);
+  if (!a) abort();
 #ifdef CLV_HEAP_SLABS
-  if (size - 1u < 16u * CLV_SLAB_CLASSES) {
+  if (a <= 16u && size - 1u < 16u * CLV_SLAB_CLASSES) {
     unsigned c = (unsigned)((size - 1u) >> 4);
     uint8_t *b = clv_slab_free[c];
     if (b) {
-      clv_slab_free[c] = *(uint8_t **)(void *)b;
+      clv_slab_free[c] = clv_ptr_ld(b);
       if (zero) {
         __builtin_memset(b, 0, (size_t)(c + 1) * 16u);
         CLV_POISON_SLACK(b, size, (c + 1) * 16u);
@@ -275,18 +332,37 @@ static inline __attribute__((unused)) uint8_t *clv_hblock(uint64_t size, int zer
     }
   }
 #endif
-  uint8_t *raw = (uint8_t *)(zero ? calloc(1, (size_t)size + 16u) : malloc((size_t)size + 16u));
+  if (a <= 16u) {
+    if (size > (uint64_t)SIZE_MAX - 16u) abort();
+    uint8_t *raw = (uint8_t *)(zero ? calloc(1, (size_t)size + 16u) : malloc((size_t)size + 16u));
+    if (!raw) abort();
+    uint64_t meta = clv_heap_pack_meta(16u, 16u);
+    __builtin_memcpy(raw, &size, 8);
+    __builtin_memcpy(raw + 8, &meta, 8);
+    if (!zero) CLV_POISON(raw + 16, size);
+    return raw + 16;
+  }
+  uint64_t pad = (uint64_t)(a - 1u);
+  if (size > (uint64_t)SIZE_MAX - 16u - pad) abort();
+  size_t total = (size_t)(size + 16u + pad);
+  uint8_t *raw = (uint8_t *)(zero ? calloc(1, total) : malloc(total));
   if (!raw) abort();
-  __builtin_memcpy(raw, &size, 8);
-  if (!zero) CLV_POISON(raw + 16, size);
-  return raw + 16;
+  uintptr_t base = (uintptr_t)raw + 16u;
+  uintptr_t aligned = (base + (uintptr_t)pad) & ~(uintptr_t)pad;
+  uint8_t *p = (uint8_t *)aligned;
+  uint32_t off = (uint32_t)(aligned - (uintptr_t)raw);
+  uint64_t meta = clv_heap_pack_meta(a, off);
+  __builtin_memcpy(p - 16, &size, 8);
+  __builtin_memcpy(p - 8, &meta, 8);
+  if (!zero) CLV_POISON(p, size);
+  return p;
 }
 
 static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align) {
-  (void)align;
-  if (size > CLV_HEAP_LIMIT) __builtin_trap();
-  clv_heap_charge(size, 0);
-  return clv_hblock(size, 1);
+  uint64_t cost;
+  if (!clv_heap_cost_checked(size, &cost)) __builtin_trap();
+  clv_heap_charge_cost(cost, 0);
+  return clv_hblock(size, align, 1);
 }
 
 /* The largest malloc'd block freed so far, once it is CLV_BIG_COPY bytes or more: growth up
@@ -295,53 +371,68 @@ static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align
 static uint64_t clv_big_freed;
 
 static __attribute__((unused)) void clv_hfree(uint8_t *p) {
+  if (!p) return;
 #ifdef CLV_HEAP_SLABS
-  uint64_t off = (uint64_t)((uintptr_t)p - (uintptr_t)clv_slab_base);
-  if (off < clv_slab_size) {
-    unsigned c = (unsigned)(off >> clv_slab_shift);
+  uint64_t off_slab = (uint64_t)((uintptr_t)p - (uintptr_t)clv_slab_base);
+  if (off_slab < clv_slab_size) {
+    unsigned c = (unsigned)(off_slab >> clv_slab_shift);
     clv_heap_used -= (uint64_t)(c + 1) * 16u + 16u;
-    *(uint8_t **)(void *)p = clv_slab_free[c];
+    clv_ptr_st(p, clv_slab_free[c]);
     clv_slab_free[c] = p;
     return;
   }
 #endif
-  uint64_t size;
+  uint64_t size, meta;
   __builtin_memcpy(&size, p - 16, 8);
+  __builtin_memcpy(&meta, p - 8, 8);
+  uint32_t off = (uint32_t)meta;
 #ifdef CLV_HEAP_ATOMIC
   __atomic_fetch_sub(&clv_heap_used, clv_heap_cost(size), __ATOMIC_RELAXED);
 #else
   clv_heap_used -= clv_heap_cost(size);
 #endif
-  free(p - 16);
+  free(p - off);
   if (size >= CLV_BIG_COPY && size > __atomic_load_n(&clv_big_freed, __ATOMIC_RELAXED))
     __atomic_store_n(&clv_big_freed, size, __ATOMIC_RELAXED);
 }
 
 /* `Inst.hrealloc` (the comment at the top). */
 static __attribute__((unused)) uint8_t *clv_hrealloc(uint8_t *p, uint64_t size) {
-  if (size > CLV_HEAP_LIMIT) __builtin_trap();
+  uint64_t cost;
+  if (!clv_heap_cost_checked(size, &cost)) __builtin_trap();
   if (!p) {
-    clv_heap_charge(size, 0);
-    return clv_hblock(size, 0);
+    clv_heap_charge_cost(cost, 0);
+    return clv_hblock(size, 16u, 0);
   }
 #ifdef CLV_HEAP_SLABS
-  uint64_t off = (uint64_t)((uintptr_t)p - (uintptr_t)clv_slab_base);
-  if (off < clv_slab_size) {
-    unsigned c = (unsigned)(off >> clv_slab_shift);
+  uint64_t off_slab = (uint64_t)((uintptr_t)p - (uintptr_t)clv_slab_base);
+  if (off_slab < clv_slab_size) {
+    unsigned c = (unsigned)(off_slab >> clv_slab_shift);
     uint64_t have = (uint64_t)(c + 1) * 16u;
-    clv_heap_charge(size, have + 16u);
+    clv_heap_charge_cost(cost, have + 16u);
     /* the same class: the block has the room already (all sizes of a class cost the same) */
     if (size - 1u < 16u * CLV_SLAB_CLASSES && (unsigned)((size - 1u) >> 4) == c) return p;
-    uint8_t *n = clv_hblock(size, 0);
-    __builtin_memcpy(n, p, (size_t)(have < size ? have : size));
-    *(uint8_t **)(void *)p = clv_slab_free[c];
+    uint8_t *n = clv_hblock(size, 16u, 0);
+    if (have && size) __builtin_memcpy(n, p, (size_t)(have < size ? have : size));
+    clv_ptr_st(p, clv_slab_free[c]);
     clv_slab_free[c] = p;
     return n;
   }
 #endif
-  uint64_t old;
+  uint64_t old, meta;
   __builtin_memcpy(&old, p - 16, 8);
-  clv_heap_charge(size, clv_heap_cost(old));
+  __builtin_memcpy(&meta, p - 8, 8);
+  uint32_t off = (uint32_t)meta;
+  uint32_t align = (uint32_t)(meta >> 32);
+  clv_heap_charge_cost(cost, clv_heap_cost(old));
+  if (align > 16u || off != 16u) {
+    uint8_t *n = clv_hblock(size, align > 16u ? align : 16u, 0);
+    if (old && size) __builtin_memcpy(n, p, (size_t)(old < size ? old : size));
+    free(p - off);
+    if (size > old) CLV_POISON(n + old, size - old);
+    return n;
+  }
+  if (size > (uint64_t)SIZE_MAX - 16u) abort();
   /* Large growth. realloc extends a block in place where it can (no copy), but on macOS
    * the extension is fresh pages, each a zero-fill fault; malloc hands out a freed block of
    * the size whose pages are still mapped. So: realloc until this process has freed a block
@@ -356,7 +447,9 @@ static __attribute__((unused)) uint8_t *clv_hrealloc(uint8_t *p, uint64_t size) 
     }
   } else raw = (uint8_t *)realloc(p - 16, (size_t)size + 16u);
   if (!raw) abort();
+  uint64_t new_meta = clv_heap_pack_meta(16u, 16u);
   __builtin_memcpy(raw, &size, 8);
+  __builtin_memcpy(raw + 8, &new_meta, 8);
   if (size > old) CLV_POISON(raw + 16 + old, size - old);
   return raw + 16;
 }
