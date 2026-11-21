@@ -486,3 +486,111 @@ removal at 10^6 rose from 1.078× to 1.096× hashbrown. Byte stores removed the
 word read-modify-write. Inlining `set` improved reserved insertion at 10^6
 from 4.475 to 4.165 ms and reduced shared-mutation instructions at 10^6 from
 161.6 to 145.5 M compared to the same byte layout without inlining.
+
+## Small-`Buf` cold-start allocator fix (2026-11-21, `perf/heap-small-alloc`)
+
+**Root cause.** Previously, `clv_slab_refill` in `runtime/clever_heap.h` eagerly
+reserved `32 × 2^sh` bytes of virtual address space (`64 GiB` under
+`@limits(heap = 2048 MiB)`) with `mmap(..., PROT_NONE)` on the very first small
+allocation (`1..512 B`), and called `mprotect(..., 1 MiB, PROT_READ | PROT_WRITE)`
+the first time each size class was touched. A single growing `Buf` (`u64Push`,
+`bytePush`, `recPush`) starts at `64 B` or `80 B` and doubles across four distinct
+size classes (`64 → 96 → 160 → 288 B` or `80 → 128 → 224 → 416 B`) before leaving
+the slab at `544 B`/`800 B` — triggering 1 `mmap`, 4 `mprotect` VMA splits, 4 page
+faults (with separate L2/L3 kernel page-table allocations across 2 GiB-apart spans),
+and 4 slab-to-slab/slab-to-malloc copies, only to abandon those 4 blocks immediately.
+`capPush` avoided this because its single `withCapacity(n)` allocation exceeded
+`512 B`; `strPush` amortized it across 10k–10M allocations in one class (class 2).
+
+**Fix.** `runtime/clever_heap.h` now activates slabs lazily per size class after
+`CLV_SLAB_WARM = 32` allocations in that class (`clv_slab_warm[32]`). Earlier small
+blocks come from `calloc`/`malloc` and grow in place via `realloc` without any
+`mmap`, `mprotect`, or slab-to-malloc copy. Once a class crosses `CLV_SLAB_WARM`
+(e.g., `strPush`, `mapInsert`, `HashMap<Bytes>`), the slab reservation and that hot
+class's 1 MiB step activate on demand while cold classes stay on `malloc`/`realloc`.
+Early `malloc` blocks lie outside `[clv_slab_base, clv_slab_base + clv_slab_size)`
+and coexist cleanly with slab blocks of the same class; `CLV_HEAP_LIMIT` accounting,
+`align > 16`, `CLEVER_HEAP_POISON` (`0xA5`), strict-aliasing safety, and
+`CLV_HEAP_ATOMIC` are unchanged.
+
+**Measurements.** Host: Apple Silicon Linux aarch64 VM (18 cores, kernel 7.2.12),
+clang 23.1.5 `-O3 -mcpu=native`, rustc 1.98.1 (`opt-level=3`, `lto=fat`,
+`codegen-units=1`, `panic=abort`, `target-cpu=native`), 1 thread, load 9.5–16.8.
+Before = `main` `23dee9a7`, after = `perf/heap-small-alloc` (both built with the
+worktree `.lake/build/bin/clever`). Exact checksums agreed on every row.
+
+```
+== Buf growth, fresh process (best of 15 processes, REPS=1) ==
+op                n |     before      after       rust | aft/bef  bef/rs  aft/rs
+u64Push       10000 |    0.029ms    0.015ms    0.013ms |    0.52    2.23    1.15
+u64Push      100000 |    0.130ms    0.125ms    0.104ms |    0.96    1.25    1.20
+u64Push     1000000 |    1.567ms    1.583ms    1.449ms |    1.01    1.08    1.09
+u64Push    10000000 |   20.693ms   21.434ms   20.429ms |    1.04    1.01    1.05
+bytePush      10000 |    0.025ms    0.011ms    0.006ms |    0.44    4.17    1.83
+bytePush     100000 |    0.071ms    0.058ms    0.044ms |    0.82    1.61    1.32
+bytePush    1000000 |    0.611ms    0.587ms    0.499ms |    0.96    1.22    1.18
+bytePush   10000000 |    9.030ms    8.716ms    8.134ms |    0.97    1.11    1.07
+recPush       10000 |    0.039ms    0.024ms    0.024ms |    0.62    1.62    1.00
+recPush      100000 |    0.289ms    0.256ms    0.244ms |    0.89    1.18    1.05
+recPush     1000000 |    2.449ms    2.469ms    2.626ms |    1.01    0.93    0.94
+recPush    10000000 |   25.476ms   25.220ms   26.707ms |    0.99    0.95    0.94
+capPush       10000 |    0.012ms    0.011ms    0.008ms |    0.92    1.50    1.38
+capPush      100000 |    0.095ms    0.097ms    0.081ms |    1.02    1.17    1.20
+capPush     1000000 |    1.605ms    1.446ms    1.390ms |    0.90    1.15    1.04
+capPush    10000000 |   18.217ms   17.601ms   17.581ms |    0.97    1.04    1.00
+strPush       10000 |    0.160ms    0.153ms    0.373ms |    0.96    0.43    0.41
+strPush      100000 |    1.492ms    1.411ms    3.703ms |    0.95    0.40    0.38
+strPush     1000000 |   14.281ms   14.682ms   36.883ms |    1.03    0.39    0.40
+strPush    10000000 |  148.155ms  146.417ms  368.704ms |    0.99    0.40    0.40
+
+== Buf growth, one process (best of 7 per process, 4 rounds) ==
+op                n |     before      after       rust | aft/bef  bef/rs  aft/rs
+u64Push       10000 |    0.006ms    0.005ms    0.004ms |    0.83    1.50    1.25
+u64Push      100000 |    0.093ms    0.076ms    0.036ms |    0.82    2.58    2.11
+u64Push     1000000 |    1.003ms    1.017ms    1.227ms |    1.01    0.82    0.83
+u64Push    10000000 |   21.223ms   20.206ms   17.169ms |    0.95    1.24    1.18
+bytePush      10000 |    0.005ms    0.005ms    0.004ms |    1.00    1.25    1.25
+bytePush     100000 |    0.047ms    0.047ms    0.038ms |    1.00    1.24    1.24
+bytePush    1000000 |    0.632ms    0.575ms    0.379ms |    0.91    1.67    1.52
+bytePush   10000000 |    6.150ms    5.553ms   10.899ms |    0.90    0.56    0.51
+recPush       10000 |    0.008ms    0.007ms    0.009ms |    0.88    0.89    0.78
+recPush      100000 |    0.168ms    0.174ms    0.176ms |    1.04    0.95    0.99
+recPush     1000000 |    1.432ms    1.351ms    2.068ms |    0.94    0.69    0.65
+recPush    10000000 |   30.303ms   27.211ms   26.646ms |    0.90    1.14    1.02
+capPush       10000 |    0.005ms    0.005ms    0.003ms |    1.00    1.67    1.67
+capPush      100000 |    0.049ms    0.049ms    0.034ms |    1.00    1.44    1.44
+capPush     1000000 |    1.527ms    1.272ms    1.274ms |    0.83    1.20    1.00
+capPush    10000000 |   17.859ms   18.033ms   17.985ms |    1.01    0.99    1.00
+strPush       10000 |    0.117ms    0.117ms    0.339ms |    1.00    0.35    0.35
+strPush      100000 |    1.203ms    1.198ms    3.705ms |    1.00    0.32    0.32
+strPush     1000000 |   11.587ms   11.878ms   37.773ms |    1.03    0.31    0.31
+strPush    10000000 |  100.275ms   99.995ms  306.158ms |    1.00    0.33    0.33
+
+== HashMap A/B (FoldHasher, best of 7 per process, 4 rounds) ==
+op                n |     before      after | aft/bef
+insert        10000 |    0.087ms    0.087ms |    1.00
+insert       100000 |    0.965ms    0.968ms |    1.00
+insert      1000000 |   16.263ms   16.424ms |    1.01
+lookup        10000 |    0.109ms    0.110ms |    1.01
+lookup       100000 |    1.548ms    1.531ms |    0.99
+lookup      1000000 |   25.546ms   24.748ms |    0.97
+remove        10000 |    0.129ms    0.121ms |    0.94
+remove       100000 |    2.022ms    2.052ms |    1.01
+remove      1000000 |   30.205ms   30.268ms |    1.00
+iterate       10000 |    0.140ms    0.141ms |    1.01
+iterate      100000 |    1.619ms    1.604ms |    0.99
+iterate     1000000 |   34.818ms   34.617ms |    0.99
+bytes         10000 |    0.296ms    0.300ms |    1.01
+bytes        100000 |    4.524ms    4.301ms |    0.95
+bytes       1000000 |  128.527ms  129.851ms |    1.01
+reserved      10000 |    0.030ms    0.030ms |    1.00
+reserved     100000 |    0.370ms    0.372ms |    1.01
+reserved    1000000 |    5.535ms    5.672ms |    1.02
+```
+
+Fresh-process `10k` `Buf` growth improves by 1.62–2.27× (`bytePush` 4.17× → 1.83×
+Rust, `u64Push` 2.23× → 1.15× Rust, `recPush` 1.62× → 1.00× Rust; on macOS, where
+`mmap` + 4× `mprotect` + 4× 16 KiB page faults previously cost ~100–150 µs, the same
+syscalls are eliminated completely). `strPush` retains its 2.5–3.2× advantage over
+Rust (`0.31–0.41×`) and even speeds up 4–5% on fresh `10k`/`100k` runs, and all
+`HashMap` workloads show zero regression (`0.94–1.02×`).
