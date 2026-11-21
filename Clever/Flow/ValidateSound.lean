@@ -3530,4 +3530,244 @@ theorem advanceF_br {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {result
               fun _ _ => rfl, fun _ h => h⟩
             unfold FlowSem.AllTy; exact ⟨hti, hty'', htyi⟩
 
+theorem advanceF_ip {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {results : List VTy}
+    (hlin : ∀ k, cfg.linSites.contains k = false) :
+    ∀ (fuel : Nat) {st st' : St} {side : Nat} {xs : List Inst} {s s' : Side}
+      {oi : Option Inst} {rest : List Inst},
+    BrL xs → FlowSem.AllTy tm results xs → Inv E st.store → TySide E tm st.store s →
+    Ok (advanceF fuel side xs s) cfg st (oi, rest, s') st' →
+    Grown E st st' ∧ TySide E tm st'.store s' ∧ s'.regs = s.regs ∧ s'.world = s.world ∧
+      StopB oi rest ∧ BrL (pushBack oi rest) ∧ FlowSem.AllTy tm results (pushBack oi rest) ∧
+      (∀ x, x ∉ writesOf xs → s'.vals[x]? = s.vals[x]?) ∧
+      (∀ x, x ∈ writesOf (pushBack oi rest) → x ∈ writesOf xs) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro st st' side xs s s' oi rest _ _ _ _ h
+    rw [advanceF.eq_def] at h; exact absurd h not_ok_throw
+  | succ fuel ih =>
+    intro st st' side xs s s' oi rest hbr hty' hinv hs h
+    cases xs with
+    | nil =>
+      rw [advanceF.eq_def] at h
+      simp only at h
+      rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+      simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+      exact ⟨Grown.refl hinv, hs, rfl, rfl, rfl, by simp [pushBack, BrL],
+        by simp [pushBack, FlowSem.AllTy], fun _ _ => rfl, fun _ h => h⟩
+    | cons i xs =>
+      obtain ⟨hbi, hbr'⟩ := hbr
+      unfold FlowSem.AllTy at hty'
+      obtain ⟨hti, hty'', htyi⟩ := hty'
+      rw [advanceF.eq_def] at h
+      simp only at h
+      ok_step h as u st1 h1
+      obtain ⟨hs1, he1, hn1⟩ := step_spec h1
+      have g0 : Grown E st st1 := Grown.same hinv hs1 hn1
+      have hs0 : TySide E tm st1.store s := by rw [hs1]; exact hs
+      have stop_here : ∀ (h : Ok (pure (some i, xs, s)) cfg st1 (oi, rest, s') st'),
+          (∃ vs, i = .ret vs) ∨ (∃ r k, i = .trap r k) ∨ (∃ c t e, i = .ite c t e) →
+          Grown E st st' ∧ TySide E tm st'.store s' ∧ s'.regs = s.regs ∧ s'.world = s.world ∧
+            StopB oi rest ∧ BrL (pushBack oi rest) ∧ FlowSem.AllTy tm results (pushBack oi rest) ∧
+            (∀ x, x ∉ writesOf (i :: xs) → s'.vals[x]? = s.vals[x]?) ∧
+            (∀ x, x ∈ writesOf (pushBack oi rest) → x ∈ writesOf (i :: xs)) := by
+        intro h hk
+        rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+        simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+        refine ⟨g0, hs0, rfl, rfl, hk, ⟨hbi, hbr'⟩, ?_, fun _ _ => rfl, fun _ h => h⟩
+        unfold FlowSem.AllTy; exact ⟨hti, hty'', htyi⟩
+      rcases brI_cases hbi with hsc | ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ | ⟨c, t, e, rfl, hbt, hbe⟩
+      · have hloc : isLocal i = true := isLocal_of_scalar hsc
+        split at h
+        · next c t e => exact absurd rfl (scalar_not_ite hsc (c := c) (t := t) (e := e))
+        · next c l => exact absurd rfl (scalar_not_brIf hsc (c := c) (l := l))
+        · simp only [hloc, ↓reduceIte] at h
+          ok_step h as s1 st2 h2
+          obtain ⟨g2, hs2, hr2⟩ := exec1_ip hsc g0.inv hs0 hti h2
+          obtain ⟨hfr, -, hwor⟩ := exec1_frame hsc h2
+          obtain ⟨g', hs', hr', hw', hstop, hb', ht', hfr', hwr'⟩ := ih hbr' hty'' g2.inv hs2 h
+          refine ⟨(g0.trans g2).trans g', hs', by rw [hr', hr2], by rw [hw', hwor], hstop, hb', ht',
+            fun x hx => ?_, fun x hx => ?_⟩
+          · simp only [writesOf, List.mem_append, not_or] at hx
+            rw [hfr' x hx.2, hfr x hx.1]
+          · simp only [writesOf, List.mem_append]; exact Or.inr (hwr' x hx)
+      · simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
+        exact stop_here h (Or.inl ⟨vs, rfl⟩)
+      · simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
+        exact stop_here h (Or.inr (Or.inl ⟨r, k, rfl⟩))
+      · simp only at h
+        obtain ⟨vw, htc⟩ := hti
+        split at h
+        · split at h
+          · next k hk =>
+            ok_step h as cf st1' h1'
+            rw [ok_read] at h1'; obtain ⟨hcf, hs1'⟩ := h1'
+            rw [hcf, hs1', hlin k] at h
+            simp only [Bool.false_eq_true, ↓reduceIte] at h
+            ok_step h as ct st2 h2
+            obtain ⟨g2, l2, -⟩ := use_ip g0.inv hs0 htc h2
+            ok_step h as dc st3 h3
+            rw [RO.decideCond s ct cfg st2 dc st3 h3] at h
+            split at h
+            · next v =>
+              ok_step h as str st4 h4
+              rw [RO.showTerm 3 ct cfg st2 str st4 h4] at h
+              ok_step h as u st5 h5
+              obtain ⟨hs5, hn5, -⟩ := note_spec h5
+              have g5 : Grown E st st5 := (g0.trans g2).trans (Grown.same g2.inv hs5 hn5)
+              obtain ⟨g', hs', hr', hw', hstop, hb', ht', hfr', hwr'⟩ :=
+                ih (xs := (if v = true then t else e) ++ xs) (BrL.append (by split <;> assumption) hbr')
+                  (allTy_append (by split <;> first | exact htyi.1 | exact htyi.2) hty'') g5.inv
+                  (hs.prefix g5.pre) h
+              exact ⟨g5.trans g', hs', hr', hw', hstop, hb', ht',
+                fun x hx => hfr' x (fun hm => hx (writes_arm hm)), fun x hx => writes_arm (hwr' x hx)⟩
+            · rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+              simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+              refine ⟨g0.trans g2, hs0.prefix g2.pre, rfl, rfl, Or.inr (Or.inr ⟨c, t, e, rfl⟩),
+                ⟨⟨hbt, hbe⟩, hbr'⟩, ?_, fun _ _ => rfl, fun _ h => h⟩
+              unfold FlowSem.AllTy; exact ⟨⟨vw, htc⟩, hty'', htyi⟩
+          · ok_step h as ct st2 h2
+            obtain ⟨g2, l2, -⟩ := use_ip g0.inv hs0 htc h2
+            ok_step h as dc st3 h3
+            rw [RO.decideCond s ct cfg st2 dc st3 h3] at h
+            split at h
+            · next v =>
+              ok_step h as str st4 h4
+              rw [RO.showTerm 3 ct cfg st2 str st4 h4] at h
+              ok_step h as u st5 h5
+              obtain ⟨hs5, hn5, -⟩ := note_spec h5
+              have g5 : Grown E st st5 := (g0.trans g2).trans (Grown.same g2.inv hs5 hn5)
+              obtain ⟨g', hs', hr', hw', hstop, hb', ht', hfr', hwr'⟩ :=
+                ih (xs := (if v = true then t else e) ++ xs) (BrL.append (by split <;> assumption) hbr')
+                  (allTy_append (by split <;> first | exact htyi.1 | exact htyi.2) hty'') g5.inv
+                  (hs.prefix g5.pre) h
+              exact ⟨g5.trans g', hs', hr', hw', hstop, hb', ht',
+                fun x hx => hfr' x (fun hm => hx (writes_arm hm)), fun x hx => writes_arm (hwr' x hx)⟩
+            · rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+              simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+              refine ⟨g0.trans g2, hs0.prefix g2.pre, rfl, rfl, Or.inr (Or.inr ⟨c, t, e, rfl⟩),
+                ⟨⟨hbt, hbe⟩, hbr'⟩, ?_, fun _ _ => rfl, fun _ h => h⟩
+              unfold FlowSem.AllTy; exact ⟨⟨vw, htc⟩, hty'', htyi⟩
+        · ok_step h as ct st2 h2
+          obtain ⟨g2, l2, -⟩ := use_ip g0.inv hs0 htc h2
+          ok_step h as dc st3 h3
+          rw [RO.decideCond s ct cfg st2 dc st3 h3] at h
+          split at h
+          · next v =>
+            ok_step h as str st4 h4
+            rw [RO.showTerm 3 ct cfg st2 str st4 h4] at h
+            ok_step h as u st5 h5
+            obtain ⟨hs5, hn5, -⟩ := note_spec h5
+            have g5 : Grown E st st5 := (g0.trans g2).trans (Grown.same g2.inv hs5 hn5)
+            obtain ⟨g', hs', hr', hw', hstop, hb', ht', hfr', hwr'⟩ :=
+              ih (xs := (if v = true then t else e) ++ xs) (BrL.append (by split <;> assumption) hbr')
+                (allTy_append (by split <;> first | exact htyi.1 | exact htyi.2) hty'') g5.inv
+                (hs.prefix g5.pre) h
+            exact ⟨g5.trans g', hs', hr', hw', hstop, hb', ht',
+              fun x hx => hfr' x (fun hm => hx (writes_arm hm)), fun x hx => writes_arm (hwr' x hx)⟩
+          · rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+            simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+            refine ⟨g0.trans g2, hs0.prefix g2.pre, rfl, rfl, Or.inr (Or.inr ⟨c, t, e, rfl⟩),
+              ⟨⟨hbt, hbe⟩, hbr'⟩, ?_, fun _ _ => rfl, fun _ h => h⟩
+            unfold FlowSem.AllTy; exact ⟨⟨vw, htc⟩, hty'', htyi⟩
+
+theorem eraseStep_keep (paths : List Side) (y x : LocalId) (s : Side) (h : y ≠ x) :
+    (eraseStep paths y s).vals[x]? = s.vals[x]? := by
+  unfold eraseStep; simp only; split
+  · rfl
+  · simp only [treeMap_getElem?_erase, h, ↓reduceIte]
+
+theorem foldl_eraseStep_keep (paths : List Side) (x : LocalId) :
+    ∀ (ws : List LocalId) (s0 : Side), x ∉ ws →
+      (ws.foldl (fun s y => eraseStep paths y s) s0).vals[x]? = s0.vals[x]? := by
+  intro ws
+  induction ws with
+  | nil => intro s0 _; rfl
+  | cons y ws ih =>
+    intro s0 hx
+    simp only [List.foldl_cons]
+    simp only [List.mem_cons, not_or] at hx
+    rw [ih _ hx.2, eraseStep_keep paths y x s0 (fun he => hx.1 he.symm)]
+
+/-- A local no path of a join writes keeps the binding it had (on every path). -/
+theorem joinSide_frame {cfg : Cfg} {st st' : St} {side j : Nat} {base : Side}
+    {paths : List Side} {p0 : Side} {rest : List Side} {keys written : List LocalId} {s' : Side}
+    (hp0 : paths = p0 :: rest)
+    (hunw : ∀ x, x ∉ written → ∀ q ∈ paths, q.vals[x]? = p0.vals[x]?)
+    (h : Ok (joinSide side j base paths keys written) cfg st s' st') :
+    ∀ x, x ∉ written → s'.vals[x]? = p0.vals[x]? := by
+  have hfirst : paths.head! = p0 := by rw [hp0]; rfl
+  unfold joinSide at h
+  simp only at h
+  ok_step h as s1 st1 h1
+  obtain ⟨hs1, rfl⟩ := ok_forIn_pure (eraseStep paths) (fun x s cfg st r st' hb => by
+      split at hb
+      · next hc => rw [ok_pure] at hb; obtain ⟨rfl, rfl⟩ := hb; simp only [eraseStep, hc, ↓reduceIte]; trivial
+      · next hc =>
+        rw [ok_pure] at hb; obtain ⟨rfl, rfl⟩ := hb; simp only [eraseStep, hc]; trivial) h1
+  rw [hs1] at h
+  have hk1 : ∀ x, x ∉ written → (written.foldl (fun s x => eraseStep paths x s)
+      { vals := paths.head!.vals, regs := base.regs, world := base.world, rng := base.rng,
+        truth := base.truth, rel := base.rel }).vals[x]? = p0.vals[x]? := by
+    intro x hx; rw [foldl_eraseStep_keep paths x _ _ hx, hfirst]
+  generalize written.foldl (fun s x => eraseStep paths x s)
+    { vals := paths.head!.vals, regs := base.regs, world := base.world, rng := base.rng,
+      truth := base.truth, rel := base.rel } = S1 at hk1 h
+  ok_step h as s2 st2 h2
+  have hk2 : ∀ x, x ∉ written → s2.vals[x]? = p0.vals[x]? :=
+    ok_forIn_inv (fun (sc : Side) (_ : St) => ∀ x, x ∉ written → sc.vals[x]? = p0.vals[x]?)
+      (fun y sc stc r stc' hI hb => by
+        try simp only at hb
+        split at hb
+        · next hc =>
+          have hcon : ∀ q ∈ paths, q.vals.contains y = true := by simpa using hc
+          ok_step hb as vs stc1 hv
+          obtain ⟨hs1', hlen, hvk⟩ := mapM_opnd_bound paths hcon hv
+          rw [hs1'] at hb
+          have hv0 : vs[0]? = p0.vals[y]? := by rw [hvk 0 p0 (by rw [hp0]; rfl)]
+          split at hb
+          · rw [ok_pure] at hb; obtain ⟨rfl, rfl⟩ := hb
+            refine ⟨_, rfl, fun x hx => ?_⟩
+            simp only [Validate.bind, treeMap_getElem?_insert]
+            by_cases hyx : y = x
+            · subst hyx; simp only [↓reduceIte]
+              rw [← hv0]; cases vs with
+              | nil => simp [hp0] at hlen
+              | cons v vs => rfl
+            · simp only [hyx, ↓reduceIte]; exact hI x hx
+          · next hne =>
+            -- every path binds `y` alike unless a path writes it
+            have hy : y ∈ written := by
+              refine Classical.byContradiction fun hyw => ?_
+              apply hne
+              simp only [List.all_eq_true, beq_iff_eq]
+              intro a ha
+              obtain ⟨k, hk⟩ := List.getElem?_of_mem ha
+              have hkp : k < paths.length := by rw [← hlen]; exact (List.getElem?_eq_some_iff.mp hk).1
+              obtain ⟨q, hq⟩ : ∃ q, paths[k]? = some q := ⟨paths[k], by simp [hkp]⟩
+              have e1 := hvk k q hq
+              rw [hk, hunw y hyw q (List.mem_of_getElem? hq), ← hv0] at e1
+              cases vs with
+              | nil => simp at ha
+              | cons v vs => simp at e1 ⊢; exact e1.symm
+            ok_step hb as ty stc2 hty2
+            ok_step hb as t stc3 hmk
+            rw [ok_pure] at hb; obtain ⟨rfl, rfl⟩ := hb
+            refine ⟨_, rfl, fun x hx => ?_⟩
+            simp only [Validate.bind, treeMap_getElem?_insert]
+            have : y ≠ x := fun he => hx (he ▸ hy)
+            simp only [this, ↓reduceIte]; exact hI x hx
+        · rw [ok_pure] at hb; obtain ⟨rfl, rfl⟩ := hb
+          exact ⟨sc, rfl, hI⟩) hk1 h2
+  intro x hx
+  split at h
+  · ok_step h as wv st3 h3
+    ok_step h as rg st4 h4
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    exact hk2 x hx
+  · ok_step h as wv st3 h3
+    ok_step h as rg st4 h4
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    exact hk2 x hx
+
 end Clever.Flow.Validate
