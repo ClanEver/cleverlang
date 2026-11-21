@@ -130,18 +130,29 @@ input. `proofs/check_poseidon2_loops.sh` checks the emitted models and axiom use
 `Poseidon2.loopSimulation`. That lemma lifts a relation preserved by one pair of successful
 loop steps to two completed loops with shifted indices.
 
-The missing step theorem must show that if the canonical state is normalized and the lazy
-state projects to that canonical state plus the current round constant, then both round
-bodies succeed, the new canonical state is normalized, and the new lazy state projects to
-the new canonical state plus the next constant. It must connect the emitted canonical
-S-box and linear-layer code to the lazy lane laws. The 4 initial, 22 internal and 4 terminal
-rounds also need the phase-boundary applications, including the separate first-terminal
-constant addition and the zero constant at the final output.
+**The whole permutation is proven** (2026-11-22, `proofs/poseidon2_loops.lean`, checked by
+`proofs/check_poseidon2_loops.sh` against the models of both files):
 
-The direct model proofs check with Lean's kernel. The `clever prove --via lean` audit
-rejects automatically generated equation declarations such as `Model.loopNat.eq_def`
-and `Model.meCoef.eq_1`. The kernel's bounded whole-permutation `simp` attempt timed out.
-The canonical and lazy code are also checked against the recorded vectors.
+| theorem | status | statement | method |
+|---|---|---|---|
+| `Poseidon2.permute_equiv` | proven | for every canonical state `s` (all lanes < p), `Canonical.permute s` (`examples/poseidon2.clv`) and `Lazy.permuteLazy s` both succeed through all 4 + 22 + 4 rounds, the canonical result is canonical, and every lane of the lazy result is congruent mod p to the canonical lane (so `canon` of it, what `perm_chain_out_fast` returns, is the canonical lane) | `loopSimulation` with `stepE` (initial rounds 0..2 against lazy 1..3, terminal likewise) and `stepI` (internal 0..20 against lazy 1..21), the phase boundaries applied directly; axioms `propext`, `Classical.choice`, `Quot.sound` |
+| `Poseidon2.stepE`, `Poseidon2.stepI` | proven | the step theorems: if the canonical state is normalized and the lazy state projects to it plus the current round's constants, both round bodies succeed, the new canonical state is normalized and the new lazy state projects to it plus the next round's constants | `stepE_core` / `stepI_core`: the canonical round (exact) and the lazy lane laws below |
+| `c_add`, `c_reduce128`, `c_mul`, `c_exp7` | proven | the canonical field code of `examples/poseidon2.clv` is `x mod p` and does not trap (on canonical inputs for `add`; `reduce128` is the proof of `reduce128_spec` in `examples/goldilocks_laws.clv`, the same FIELD code) | carry cases, `omega` |
+| `c_extLinear`, `c_intLinear`, `c_extRound`, `c_intRound` | proven | the canonical layers are M_E = circ(2 M4, M4, M4) and M_I = diag(DIAG) + 1 mod p, lane by lane, and the rounds add the constants and apply x^7 | `mat4` per block, the lane loops by induction (`c_lane_loop`, `c_fold_add`), a linear identity per lane (`omega`) |
+| `lz_ext`, `lz_int`, `lz_exp7`, `lz_arc`, `lz_row` | proven | the lazy layers in numbers: lane k of `extLinearAdd s a` ≡ (M_E s)_k + a_k, of `intRound s y rc` ≡ (M_I t)_k (+ rc on lane 0) with t = (y, s1..s11), `exp7Raw x` ≡ x^7, `addRoundConstant a b` ≡ a + b (b < p), `row t r` is row r | from the lazy laws above (`extLinearAdd_spec`, `intRound_spec`, `exp7Raw_spec`, `addRoundConstant_spec`, `row_spec`); `meCoef` evaluated by `decide` |
+
+The phase boundaries: the fourth initial round pairs with the lazy S-box and M_E carrying the
+first internal constant in lane 0; the last internal round with the lazy round whose next
+constant is 0, followed by the separate `addRoundConstant` of the first terminal constants;
+the last terminal round with the lazy S-box and M_E with zero constants. The proof file checks
+in about 15 s.
+
+The direct model proofs check with Lean's kernel. They are a separate Lean file, not law
+text: the `clever prove --via lean` audit rejects automatically generated equation
+declarations such as `Model.loopNat.eq_def` and `Model.meCoef.eq_1`, which the loop proofs
+need, so `permute_equiv` is checked by `proofs/check_poseidon2_loops.sh` (Lean's kernel and the
+axiom audit), not by `clever prove`. Not proven: that the C, wasm and JS backends compute
+the models (tested: the canonical and lazy code are checked against the recorded vectors).
 
 ## `lib/crypto/sha256.clv` and `lib/crypto/sha512.clv` (SHA-2, laws in the source)
 
