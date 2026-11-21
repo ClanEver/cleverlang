@@ -1,0 +1,64 @@
+// 64-bit limb legalization (`Target.w32`), signed/unsigned integer ops, narrow widths,
+// constant data segments, stack buffers, and checked-trap kernels for WGSL.
+
+const MIX_KEYS: Array<U64, 4> = [
+  0x9e3779b97f4a7c15u64,
+  0xbf58476d1ce4e5b9u64,
+  0x94d049bb133111ebu64,
+  0x2545f4914f6cdd1du64
+]
+
+// 64-bit splitmix step as a standalone `kernel fun` (exercises 64-bit add, mul, xor,
+// lshr, rotl, mulHi, and data segment access — all lowered to pure 32-bit WGSL limbs).
+kernel fun splitmix64(i: U64, out: &mut U64, seeds: &Slice<U64>, salt: U64) {
+  var z = seeds[i] +% MIX_KEYS[i % 4u64] +% salt
+  z = (z ^ (z >> 30u64)) *% 0xbf58476d1ce4e5b9u64
+  z = (z ^ (z >> 27u64)) *% 0x94d049bb133111ebu64
+  val hi = mulHi(z, salt | 1u64)
+  out = rotl(z ^ (z >> 31u64), 17u64) +% hi
+}
+
+// 64-bit signed & unsigned `par(gpu) for` kernel with division and checked overflow (traps).
+export fun accumSigned64(out: &mut Slice<I64>, a: &Slice<I64>, scale: I64) {
+  par(gpu) for (i, o in out.elements()) {
+    val v = a[i]
+    val q = if (scale != 0i64) { v / scale } else { v }
+    o = o + q
+  }
+}
+
+// Narrow widths (`U8`, `U16`, `Bool`) exercising byte-packed atomic storage buffers and 32-bit rotate.
+export fun packNarrow(out8: &mut Slice<U8>, out16: &mut Slice<U16>, src: &Slice<U32>) {
+  par(gpu) for (i, b in out8.elements(), h in out16.elements()) {
+    val v = rotl(src[i], 3u32)
+    val odd: Bool = (v & 1u32) != 0u32
+    b = ((v & 0xfeu32) | (if (odd) { 1u32 } else { 0u32 })).truncU8()
+    h = ((v >> 8u32) & 0xffffu32).truncU16()
+  }
+}
+
+// Bool-returning kernel fun
+kernel fun isOdd64(x: U64): Bool = (x & 1u64) != 0u64
+
+// CPU test entry points for differential testing on `interp`, `interp-w32`, and `c`.
+export fun runSplitmix(seed: U64, salt: U64): U64 {
+  val seeds: Array<U64, 4> = [seed, seed +% 1u64, seed +% 2u64, seed +% 3u64]
+  var res = 0u64
+  splitmix64(2u64, res, seeds, salt)
+  res
+}
+
+export fun runSigned(x: I64, y: I64, scale: I64): I64 {
+  var out: Array<I64, 2> = [x, y]
+  val inp: Array<I64, 2> = [100i64, -75i64]
+  accumSigned64(out, inp, scale)
+  out[0] +% out[1]
+}
+
+export fun runNarrow(v0: U32, v1: U32): U32 {
+  var o8: Array<U8, 2> = [0u8, 0u8]
+  var o16: Array<U16, 2> = [0u16, 0u16]
+  val src: Array<U32, 2> = [v0, v1]
+  packNarrow(o8, o16, src)
+  o8[0].toU32() +% (o16[1].toU32() << 8u32) +% (if (isOdd64(v0.toU64())) { 1u32 } else { 0u32 })
+}

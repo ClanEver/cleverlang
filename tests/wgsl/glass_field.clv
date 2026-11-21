@@ -1,0 +1,106 @@
+// Refractive-glass procedural field shader written as Clever `kernel fun`s.
+// Compiles to WebGPU WGSL (`clever wgsl`) AND runs identically on CPU (`interp` & `c`).
+// Evaluates a physically inspired glass lens SDF + Snell normal perturbation + Fresnel
+// Schlick reflection + caustic dispersion for each pixel (RGBA F32).
+
+// Fast 5th-order odd polynomial sine approximation on [-pi, pi] using FMA.
+fun approxSin(x: F32): F32 {
+  val x2 = x * x
+  val t = (-0.008333333f32).fma(x2, 0.16666667f32)
+  val s = (-t).fma(x2, 1.0f32)
+  x * s
+}
+
+// Fast 4th-order even polynomial cosine approximation on [-pi, pi] using FMA.
+fun approxCos(x: F32): F32 {
+  val x2 = x * x
+  val t = (0.041666668f32).fma(x2, -0.5f32)
+  t.fma(x2, 1.0f32)
+}
+
+fun clamp01(v: F32): F32 {
+  if (v < 0.0f32) { 0.0f32 } else if (v > 1.0f32) { 1.0f32 } else { v }
+}
+
+// Evaluate one RGBA pixel of the refractive glass field at thread index `idx`.
+// Writes 4 floats (R, G, B, A) at `out[4*idx .. 4*idx+3]`.
+kernel fun glassField(
+  idx: U32,
+  out: &mut Slice<F32>,
+  width: U32,
+  height: U32,
+  time: F32,
+  ior: F32
+) {
+  if (width == 0u32 || height == 0u32) { return }
+  val total = width *% height
+  if (idx >= total) { return }
+  val base = (idx *% 4u32).toU64()
+  if (base +% 3u64 >= out.len) { return }
+
+  val px = idx % width
+  val py = idx / width
+  val u = ((px.toF32() + 0.5f32) / width.toF32()) * 2.0f32 - 1.0f32
+  val v = ((py.toF32() + 0.5f32) / height.toF32()) * 2.0f32 - 1.0f32
+
+  // Animated glass orb center
+  val cx = 0.25f32 * approxCos(time)
+  val cy = 0.20f32 * approxSin(time)
+  val dx = u - cx
+  val dy = v - cy
+  val r2 = dx.fma(dx, dy * dy)
+  val r = (r2 + 0.0001f32).sqrt()
+
+  // Surface height & normal of spherical glass lens (radius 0.72)
+  val radius = 0.72f32
+  val inside = radius * radius - r2
+  val nz = if (inside > 0.0f32) { (inside + 0.0001f32).sqrt() / radius } else { 1.0f32 }
+  val nx = if (inside > 0.0f32) { dx / radius } else { 0.0f32 }
+  val ny = if (inside > 0.0f32) { dy / radius } else { 0.0f32 }
+
+  // Schlick Fresnel approximation: F0 + (1 - F0) * (1 - nz)^5
+  val f0num = (ior - 1.0f32) / (ior + 1.0f32)
+  val f0 = f0num * f0num
+  val om = clamp01(1.0f32 - nz)
+  val om2 = om * om
+  val fresnel = f0.fma(1.0f32 - om2 * om2 * om, om2 * om2 * om)
+
+  // Chromatic dispersion shift along refracted ray
+  val refractScale = if (inside > 0.0f32) { (1.0f32 - 1.0f32 / ior) } else { 0.0f32 }
+  val rx = u - nx * refractScale
+  val ry = v - ny * refractScale
+
+  // Procedural caustic interference pattern
+  val waveR = 0.5f32 + 0.5f32 * approxSin(rx * 2.4f32 + time * 0.5f32)
+  val waveG = 0.5f32 + 0.5f32 * approxCos(ry * 2.6f32 - rx * 1.1f32)
+  val waveB = 0.5f32 + 0.5f32 * approxSin((rx + ry) * 1.9f32 + 0.4f32)
+
+  // Rim specular highlight
+  val rim = clamp01(1.0f32 - (r - radius).abs() * 6.0f32)
+  val spec = fresnel * 0.65f32 + rim * 0.35f32
+
+  out[base] = clamp01(waveR * 0.65f32 + spec)
+  out[base +% 1u64] = clamp01(waveG * 0.75f32 + spec * 0.92f32)
+  out[base +% 2u64] = clamp01(waveB * 0.90f32 + spec * 1.05f32)
+  out[base +% 3u64] = 1.0f32
+}
+
+// FastF32 single-value kernel returning F32 directly (tests value-returning kernel fun).
+kernel fun glassCausticFast(u: FastF32, v: FastF32): FastF32 {
+  val d2 = u * u + v * v + 0.05
+  val inv = 1.0 / d2.sqrt()
+  inv * inv * 0.25
+}
+
+// CPU test driver for differential testing on interp & C.
+export fun renderSample(width: U32, height: U32, idx: U32, time: F32, ior: F32): U32 {
+  var buf: Array<F32, 16> = [0.0f32; 16]
+  glassField(idx, buf, width, height, time, ior)
+  val base = ((idx % 4u32) *% 4u32).toU64()
+  // Pack quantized RGBA8 into a single U32 for exact cross-target comparison
+  val r = (buf[base] * 255.0f32).truncU32()
+  val g = (buf[base +% 1u64] * 255.0f32).truncU32()
+  val b = (buf[base +% 2u64] * 255.0f32).truncU32()
+  val a = (buf[base +% 3u64] * 255.0f32).truncU32()
+  (r << 24u32) | (g << 16u32) | (b << 8u32) | a
+}

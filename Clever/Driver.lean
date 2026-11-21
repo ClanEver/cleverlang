@@ -875,9 +875,39 @@ def withSourceMap (js file : String) : String := Id.run do
   return js ++ (if js.endsWith "\n" then "" else "\n") ++
     s!"//# sourceMappingURL=data:application/json;base64,{base64 map}\n"
 
-/-- `clever wgsl` is dormant (SPEC-v3 §5.8): WGSL is not built in v3. -/
-def compileWGSL (_src : String) (_optimize : Bool := true) : Except String String :=
-  .error "WGSL is not built in v3 (SPEC-v3 §5.8)"
+/-- Build all WGSL kernels of a checked program (`par(gpu) for` loops AND `kernel fun`
+declarations), each optimized and legalized via `Flow.Legalize.legalize .w32` (32-bit limbs). -/
+def buildWGSL (core : Core.Program) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) :
+    Except String (List Backend.WGSL.WgslKernel) := do
+  let (m, notes) ← Flow.Lower.lowerProgramWith core false false optimize
+    (if optimize then proven else [])
+  let optOpts : Flow.Optimize.Options := { inlineCap := some 60, off := ["inline"] }
+  let legalizeKernel (km : Flow.Module) : Except String Flow.Module := do
+    let km ← if optimize then Flow.Optimize.optimize km true optOpts else pure km
+    let km ← Flow.Legalize.legalize .w32 km optimize
+    if optimize then Flow.Optimize.cleanup km else pure km
+  let r ← Flow.GpuKernel.extract m notes.gpuLoops
+  let mut wks : List Backend.WGSL.WgslKernel := []
+  for k in r.kernels do
+    let km ← legalizeKernel k.module
+    wks := wks ++ [← Backend.WGSL.ofGpuKernel k km]
+  for cf in core.funcs do
+    if cf.isKernel then
+      let fs := Flow.GpuKernel.reachable m [cf.name]
+      let km0 : Flow.Module := { funcs := fs, imports := [], datas := m.datas, sites := m.sites }
+      Flow.GpuKernel.checkProfile cf.pos km0 s!"kernel fun {cf.name}"
+      let km ← legalizeKernel km0
+      wks := wks ++ [← Backend.WGSL.ofKernelFun core cf km]
+  pure wks
+
+/-- `clever wgsl` (SPEC-v3 §5.8): compile every `par(gpu) for` and `kernel fun` of `src` to
+WebGPU WGSL 1.0 (32-bit limbs). -/
+def compileWGSL (src : String) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) : Except String String := do
+  let core ← frontend src
+  let wks ← buildWGSL core optimize proven
+  Backend.WGSL.emitWGSLKernels wks
 
 /-- `frontend` for the Lean model: the same checks, and every parallel `let` in its
 sequential reading (`ParOutline.sequential`, SPEC-v3 §10.4) instead of outlined. -/
