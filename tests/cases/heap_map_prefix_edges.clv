@@ -1,0 +1,189 @@
+// Edge cases of inline 8-byte prefix words for byte-string B+tree keys and in-place wide-map
+// operations:
+// 1. Keys whose 8-byte prefix equals the sentinel pad `0xFFFF_FFFF_FFFF_FFFF` (8, 9, 10, 16
+//    bytes of 0xff, plus 0xff*8 followed by 0x00..0xfe) mixed into multi-level trees with
+//    splits, lookups, ranges, removals, borrows, merges and compaction.
+// 2. Keys whose 8-byte prefix equals `0` (`b""`, `b"\x00"`, ..., 12 zero bytes) in multi-level
+//    trees.
+// 3. Long keys (> 8 bytes) sharing identical 8-byte prefixes (`"prefix00" + suffix`) exercising
+//    multi-slot tie-breaking in both `lb` and `ub`, splits, merges and compaction.
+// 4. Wide `Map<String, Buf<U64>>` and `Map<String, String>` copy-on-write (`share()` before
+//    `set` insert/replace, `update` hit/miss, `remove` hit/miss/empty-and-refill, free-list
+//    reuse).
+
+fun makeFf(n: U64, tail: U8): Bytes {
+  var b = Bytes.withCapacity(n)
+  for (j in 0u64 until n) {
+    b.push(if (j + 1u64 == n && n > 8u64) { tail } else { 255u8 })
+  }
+  b
+}
+
+fun makeZero(n: U64): Bytes {
+  var b = Bytes.withCapacity(n)
+  for (j in 0u64 until n) { b.push(0u8) }
+  b
+}
+
+fun makeShared(grp: U64, suf: U64): Bytes {
+  val s = "pref000${grp}_tail_${suf}"
+  s.utf8
+}
+
+// 1. Sentinel-colliding keys (prefix == U64_MAX) and zero-prefix keys in a multi-level tree
+export fun sentinelAndZero(n: U64): U64 {
+  var m = Map<Bytes, U64>()
+  // Populate enough normal keys to force height >= 1
+  for (i in 0u64 until n) {
+    val s = "m${i *% 2654435761u64 % 100000u64}"
+    m.set(s.utf8, i +% 1000u64)
+  }
+  // Insert all zero-prefix lengths 0..12
+  for (l in 0u64 until 13u64) { m.set(makeZero(l), 100u64 + l) }
+  // Insert sentinel-prefix keys: 0xff*7, 0xff*8, 0xff*9 (tail 0, 1, 255), 0xff*10, 0xff*16
+  m.set(makeFf(7u64, 255u8), 207u64)
+  m.set(makeFf(8u64, 255u8), 208u64)
+  m.set(makeFf(9u64, 0u8), 209u64)
+  m.set(makeFf(9u64, 1u8), 210u64)
+  m.set(makeFf(9u64, 255u8), 211u64)
+  m.set(makeFf(10u64, 0u8), 212u64)
+  m.set(makeFf(16u64, 255u8), 216u64)
+  var h = m.len
+  // Verify exact lookups (hits and misses around 0xff*8 and zero prefixes)
+  h = h *% 31u64 +% (m.get(makeFf(8u64, 255u8)) ?: 999u64)
+  h = h *% 31u64 +% (m.get(makeFf(9u64, 0u8)) ?: 999u64)
+  h = h *% 31u64 +% (m.get(makeFf(9u64, 2u8)) ?: 999u64)
+  h = h *% 31u64 +% (m.get(makeFf(16u64, 255u8)) ?: 999u64)
+  h = h *% 31u64 +% (m.get(makeZero(0u64)) ?: 999u64)
+  h = h *% 31u64 +% (m.get(makeZero(8u64)) ?: 999u64)
+  h = h *% 31u64 +% (m.get(makeZero(9u64)) ?: 999u64)
+  h = h *% 31u64 +% (m.get(makeZero(13u64)) ?: 999u64)
+  // Verify first/last and strict ascending order on full iteration
+  var prev = Bytes()
+  var havePrev = false
+  for ((k, v) in m) {
+    if (havePrev && !(prev < k)) { return 0u64 }
+    h = h *% 131u64 +% k.len +% v *% 7u64
+    prev = k
+    havePrev = true
+  }
+  // Remove most normal keys + some sentinel/zero keys to trigger borrows, merges and compact
+  for (i in 0u64 until n) {
+    if (i % 5u64 != 0u64) {
+      val s = "m${i *% 2654435761u64 % 100000u64}"
+      m.remove(s.utf8)
+    }
+  }
+  h = h *% 31u64 +% (m.remove(makeFf(8u64, 255u8)) ?: 888u64)
+  h = h *% 31u64 +% (m.remove(makeZero(8u64)) ?: 888u64)
+  h = h *% 31u64 +% (m.get(makeFf(8u64, 255u8)) ?: 777u64)
+  h = h *% 31u64 +% (m.get(makeFf(9u64, 0u8)) ?: 777u64)
+  h = h *% 31u64 +% (m.get(makeFf(16u64, 255u8)) ?: 777u64)
+  h = h *% 31u64 +% (m.get(makeZero(8u64)) ?: 777u64)
+  h = h *% 31u64 +% (m.get(makeZero(9u64)) ?: 777u64)
+  val first = m.first()
+  val last = m.last()
+  h = h *% 31u64 +% (if (first != null) first.len else 55u64)
+  h = h *% 31u64 +% (if (last != null) last.len else 55u64)
+  h *% 31u64 +% m.len
+}
+
+// 2. Many long keys (> 8 bytes) sharing only 3 distinct 8-byte prefixes (forces multi-node runs
+//    of identical 8-byte prefixes in both leaf and internal nodes!)
+export fun sharedLongPrefixes(n: U64): U64 {
+  var m = Map<Bytes, U64>()
+  for (i in 0u64 until n) {
+    val g = i % 3u64
+    val suf = i *% 7919u64 % (n + 1u64)
+    m.set(makeShared(g, suf), i +% 1u64)
+  }
+  // Also insert exact 8-byte prefix strings ("pref0000", "pref0001", "pref0002")
+  for (g in 0u64 until 3u64) {
+    val p = "pref000${g}"
+    m.set(p.utf8, 90000u64 + g)
+  }
+  var h = m.len
+  // Lookup every inserted key and absent neighbors
+  for (i in 0u64 until n) {
+    val g = i % 3u64
+    val suf = i *% 7919u64 % (n + 1u64)
+    h = h *% 7u64 +% (m.get(makeShared(g, suf)) ?: 0u64)
+    h = h *% 7u64 +% (m.get(makeShared(g, suf + n + 10u64)) ?: 3u64)
+  }
+  for (g in 0u64 until 3u64) {
+    val p = "pref000${g}"
+    h = h *% 31u64 +% (m.get(p.utf8) ?: 0u64)
+  }
+  // Remove 2/3 of keys, triggering merges + compaction, then check remaining order & lookups
+  for (i in 0u64 until n) {
+    if (i % 3u64 != 0u64) {
+      val g = i % 3u64
+      val suf = i *% 7919u64 % (n + 1u64)
+      m.remove(makeShared(g, suf))
+    }
+  }
+  var prev = Bytes()
+  var havePrev = false
+  for ((k, v) in m) {
+    if (havePrev && !(prev < k)) { return 0u64 }
+    h = h *% 131u64 +% k.len +% v
+    prev = k
+    havePrev = true
+  }
+  h *% 31u64 +% m.len
+}
+
+// 3. Wide map in-place set/update/remove + share() copy-on-write isolation + free-list reuse
+export fun wideCow(n: U64): U64 {
+  var m = Map<String, Buf<U64>>()
+  for (i in 0u64 until n) {
+    val k = if (i % 2u64 == 0u64) { "k$i" } else { "long_key_prefix_$i" }
+    var b = Buf<U64>()
+    b.push(i)
+    m.set(k, b)
+  }
+  // Take snapshot 1 before mutations
+  val snap1 = m.share()
+  // Update existing keys (both short and long) and miss on absent key
+  for (i in 0u64 until n) {
+    val k = if (i % 2u64 == 0u64) { "k$i" } else { "long_key_prefix_$i" }
+    m.update(k) { v -> v.push(i +% 1000u64) }
+  }
+  val missUpd = m.update("does_not_exist_key") { v -> v.push(999u64) }
+  // Remove half the keys (populates free list `m.f`)
+  var remSum = 0u64
+  for (i in 0u64 until n) {
+    if (i % 2u64 == 0u64) {
+      val r = m.remove("k$i")
+      if (r != null) { remSum = remSum +% r.len }
+    }
+  }
+  // Take snapshot 2 while free list is non-empty
+  val snap2 = m.share()
+  // Re-insert (reuses free list) + replace existing key while free list is non-empty
+  for (i in 0u64 until n) {
+    var b = Buf<U64>()
+    b.push(i +% 5000u64)
+    b.push(i +% 6000u64)
+    b.push(i +% 7000u64)
+    val k = if (i % 2u64 == 0u64) { "k$i" } else { "long_key_prefix_$i" }
+    m.set(k, b)
+  }
+  // Verify snap1, snap2, and m are all completely independent!
+  var h = remSum +% (if (missUpd) 1u64 else 0u64)
+  for ((k, v) in snap1) { h = h *% 31u64 +% k.len +% v.len +% v[0u64] }
+  for ((k, v) in snap2) { h = h *% 37u64 +% k.len +% v.len +% v[0u64] }
+  for ((k, v) in m) { h = h *% 41u64 +% k.len +% v.len +% v[0u64] }
+  // Empty m completely, then refill
+  for (i in 0u64 until n) {
+    val k = if (i % 2u64 == 0u64) { "k$i" } else { "long_key_prefix_$i" }
+    val gone = m.remove(k)
+    if (gone != null) { h = h +% gone.len }
+  }
+  h = h *% 31u64 +% m.len +% snap1.len +% snap2.len
+  var fresh = Buf<U64>()
+  fresh.push(42u64)
+  m.set("reborn", fresh)
+  val rb = m.get("reborn")
+  h *% 31u64 +% (if (rb != null) rb[0u64] else 0u64) +% m.len
+}

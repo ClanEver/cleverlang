@@ -25,13 +25,18 @@ Layout (all words little-endian `U64`):
   every key of child `i` below `s` and every key of child `i + 1` at least `s` (the least key
   of child `i + 1`'s subtree when it was made).
 * key slot: a scalar key's little-endian bytes (`Bool` as 0/1, so the unsigned order is the
-  key order); a byte-string key (`Bytes`, `String`) is the offset of a *blob*
-  `[rc: U32][len: U32][bytes]` appended to the buffer, shared by a leaf slot and the
+  key order); a byte-string key (`Bytes`, `String`) uses split parallel arrays inside the node:
+  `CAP + 1` inline 8-byte big-endian zero-padded prefix words at `nd + 16` (the same layout as
+  `U64` keys, so the sentinel-padded linear scan applies directly without touching any blob),
+  followed by `CAP + 1` metadata words at `nd + 16 + (CAP + 1) * 8` holding either the exact
+  key length (`0..8`, completely inline with no blob allocated!) or the offset (`> 8`) of a
+  *blob* `[rc: U32][len: U32][bytes]` appended to the buffer, shared by a leaf slot and the
   separators copied from it (`rc` counts them); a blob whose count reaches 0 is garbage.
-* pad (scalar keys): every key slot of a node at or past its count holds all ones, which is
-  at least every key, so the in-node search (`nodeSearch`) is a scan that stops at the first
-  key not below the search key without testing the count. Every operation that empties a
-  slot pads it (`pad`, `pad1`); a node taken from the free list or appended is padded whole.
+* pad: every key slot (prefix slot for byte-string keys) of a node at or past its count holds
+  all ones, which is at least every key/prefix, so the in-node search (`lb`/`ub`) is a linear
+  scan that stops at the first slot not below the search key/prefix without testing the count.
+  Every operation that empties a slot pads it (`pad`, `pad1`); a node taken from the free list
+  or appended is padded whole.
 
 Removal rebalances (borrow from a sibling with more than `HALF` keys, else merge), so the
 height is `O(log n)` in the current size, and finds the removed value on its one descent.
@@ -125,14 +130,97 @@ def byteKey (k : String) : Bool := k == "Bytes" || k == "String"
 def cap : Nat := 32
 def half : Nat := cap / 2
 
+/-- Insertion function body parameterized by its name, return type, found-key action and
+inserted-key return expression (used for `ins` on all maps/sets, and `insNew` on `Map<K, U64>`
+so wide maps insert or find an existing value index in one descent). -/
+def insFun (fnName retTy foundBody insRet : String) : String := r#"
+fun @P@"# ++ fnName ++ r#"(m: &mut Buf<U8>, k: @KT@@VPARAM@): "# ++ retTy ++ r#" {
+  if (m.len == 0u64) {
+    m.resize(48u64 + @NB@, 0u8)
+    m.storeLe64(8u64, 48u64)
+    m.storeLe64(40u64, 48u64)
+    @P@pad(m, 48u64, 0u64)
+  }
+  @KPINIT@
+  var path: Array<U64, 24> = [0; 24]
+  var idx: Array<U64, 24> = [0; 24]
+  var nd = m.loadLe64(8u64)
+  val h = m.loadLe64(16u64)
+  var d = 0u64
+  while (d < h) decreases (h - d) {
+    val j = @P@ub(m, nd, k@KPARG@)
+    path[d] = nd
+    idx[d] = j
+    nd = @P@child(m, nd, j)
+    d = d + 1u64
+  }
+  val i = @P@lb(m, nd, k@KPARG@)
+  val n = m.loadLe64(nd)
+  if (i < n && !@P@gtAt(m, nd, i, k@KPARG@)) {
+    "# ++ foundBody ++ r#"
+  }
+  @P@kmv(m, nd, i + 1u64, nd, i, n - i)
+  @P@mv(m, @P@va(nd, i + 1u64), @P@va(nd, i), (n - i) * @VS@)
+  @P@kput(m, nd, i, k@KPARG@)
+  @VPUT@
+  m.storeLe64(nd, n + 1u64)
+  m.storeLe64(0u64, m.loadLe64(0u64) + 1u64)
+  if (n < @CAP@) { return "# ++ insRet ++ r#" }
+  // the leaf overflowed: its upper part moves to a new leaf to its right
+  val r = @P@alloc(m)
+  @P@kmv(m, r, 0u64, nd, @HALF@, @CAP@ + 1u64 - @HALF@)
+  @P@mv(m, @P@va(r, 0u64), @P@va(nd, @HALF@), (@CAP@ + 1u64 - @HALF@) * @VS@)
+  m.storeLe64(r, @CAP@ + 1u64 - @HALF@)
+  m.storeLe64(nd, @HALF@)
+  @P@pad(m, nd, @HALF@)
+  m.storeLe64(r + 8u64, m.loadLe64(nd + 8u64))
+  m.storeLe64(nd + 8u64, r)
+  // its first key, shared, separates the two in the parent
+  var sk = @P@kraw(m, r, 0u64)
+  @P@kref(m, sk)
+  var right = r
+  var dd = h
+  while (dd > 0u64) decreases (dd) {
+    dd = dd - 1u64
+    val p = path[dd]
+    val j = idx[dd]
+    val pn = m.loadLe64(p)
+    @P@kmv(m, p, j + 1u64, p, j, pn - j)
+    @P@mv(m, @P@ca(p, j + 2u64), @P@ca(p, j + 1u64), (pn - j) * 8u64)
+    @P@kset(m, p, j, sk)
+    m.storeLe64(@P@ca(p, j + 1u64), right)
+    m.storeLe64(p, pn + 1u64)
+    if (pn < @CAP@) { return "# ++ insRet ++ r#" }
+    // the internal node overflowed: the key in the middle moves up
+    val q = @P@alloc(m)
+    @P@kmv(m, q, 0u64, p, @HALF@ + 1u64, @CAP@ - @HALF@)
+    @P@mv(m, @P@ca(q, 0u64), @P@ca(p, @HALF@ + 1u64), (@CAP@ - @HALF@ + 1u64) * 8u64)
+    m.storeLe64(q, @CAP@ - @HALF@)
+    m.storeLe64(p, @HALF@)
+    sk = @P@kraw(m, p, @HALF@)
+    @P@pad(m, p, @HALF@)
+    right = q
+  }
+  // the root split: a new root above the old one
+  val top = @P@alloc(m)
+  m.storeLe64(top, 1u64)
+  @P@kset(m, top, 0u64, sk)
+  m.storeLe64(@P@ca(top, 0u64), m.loadLe64(8u64))
+  m.storeLe64(@P@ca(top, 1u64), right)
+  m.storeLe64(8u64, top)
+  m.storeLe64(16u64, h + 1u64)
+  "# ++ insRet ++ r#"
+}
+"#
+
 /-- The tree, independent of the key type: `@KT@` is the type of a search key (`U64`, the raw
-key bits, for scalar keys; `&Bytes` for byte-string keys) and the key-specific helpers
-`ltAt`, `gtAt`, `kraw`, `kset`, `kput`, `kref`, `kunref` come from `scalarKeys` /
-`bytesKeys`. -/
+key bits, for scalar keys; `&Bytes` for byte-string keys), `@RK@` is the raw slot value type
+(`U64` for scalar keys; `@P@K` holding `(prefix, meta)` for byte-string keys), and the
+key-specific helpers `lb`, `ub`, `gtAt`, `kmv`, `kraw`, `kset`, `kput`, `kref`, `kunref` come
+from `scalarKeys` / `bytesKeys`. -/
 def tree : String := r#"
 fun @P@len(m: &Bytes): U64 = if (m.len == 0u64) { 0u64 } else { m.loadLe64(0u64) }
 
-fun @P@ka(nd: U64, i: U64): U64 = nd + 16u64 + i * @KS@
 fun @P@va(nd: U64, i: U64): U64 = nd + @KEND@ + i * @VS@
 fun @P@ca(nd: U64, i: U64): U64 = nd + @KEND@ + i * 8u64
 fun @P@child(m: &Bytes, nd: U64, i: U64): U64 = m.loadLe64(nd + @KEND@ + i * 8u64)
@@ -161,11 +249,11 @@ fun @P@mv(s: &mut Bytes, dst: U64, src: U64, n: U64)
 }
 
 // the leaf that holds `k` if any leaf does (the map is not empty)
-fun @P@leaf(m: &Bytes, k: @KT@): U64 {
+fun @P@leaf(m: &Bytes, k: @KT@@KPPARAM@): U64 {
   var nd = m.loadLe64(8u64)
   var d = m.loadLe64(16u64)
   while (d > 0u64) decreases (d) {
-    nd = @P@child(m, nd, @P@ub(m, nd, k))
+    nd = @P@child(m, nd, @P@ub(m, nd, k@KPARG@))
     d = d - 1u64
   }
   nd
@@ -183,8 +271,9 @@ fun @P@cur0(m: &Bytes): U64 = if (m.len == 0u64) { 0u64 } else { m.loadLe64(40u6
 
 fun @P@seekK(m: &Bytes, k: @KT@): U64 {
   if (m.len == 0u64) { return 0u64 }
-  val nd = @P@leaf(m, k)
-  @P@norm(m, nd, @P@lb(m, nd, k))
+  @KPINIT@
+  val nd = @P@leaf(m, k@KPARG@)
+  @P@norm(m, nd, @P@lb(m, nd, k@KPARG@))
 }
 
 fun @P@next(m: &Bytes, c: U64): U64 = @P@norm(m, c >> 6, (c & 63u64) + 1u64)
@@ -192,20 +281,21 @@ fun @P@next(m: &Bytes, c: U64): U64 = @P@norm(m, c >> 6, (c & 63u64) + 1u64)
 // the cursor of `k`, 0 if absent
 fun @P@at(m: &Bytes, k: @KT@): U64 {
   if (m.len == 0u64) { return 0u64 }
-  val nd = @P@leaf(m, k)
-  val i = @P@lb(m, nd, k)
-  if (i < m.loadLe64(nd) && !@P@gtAt(m, @P@ka(nd, i), k)) { (nd << 6) | i } else { 0u64 }
+  @KPINIT@
+  val nd = @P@leaf(m, k@KPARG@)
+  val i = @P@lb(m, nd, k@KPARG@)
+  if (i < m.loadLe64(nd) && !@P@gtAt(m, nd, i, k@KPARG@)) { (nd << 6) | i } else { 0u64 }
 }
 
-// the slot of the greatest key (the map is not empty)
-fun @P@lastAt(m: &Bytes): U64 {
+// the cursor of the greatest key (the map is not empty)
+fun @P@lastCur(m: &Bytes): U64 {
   var nd = m.loadLe64(8u64)
   var d = m.loadLe64(16u64)
   while (d > 0u64) decreases (d) {
     nd = @P@child(m, nd, m.loadLe64(nd))
     d = d - 1u64
   }
-  @P@ka(nd, m.loadLe64(nd) - 1u64)
+  (nd << 6) | (m.loadLe64(nd) - 1u64)
 }
 
 // a node: from the free list, else appended
@@ -230,90 +320,11 @@ fun @P@free(m: &mut Bytes, nd: U64) {
   m.storeLe64(24u64, nd)
   m.storeLe64(32u64, m.loadLe64(32u64) + @NB@)
 }
-
-// insert `k` (with its value) or, if present, replace its value; whether it was new
-fun @P@ins(m: &mut Buf<U8>, k: @KT@@VPARAM@): Bool {
-  if (m.len == 0u64) {
-    m.resize(48u64 + @NB@, 0u8)
-    m.storeLe64(8u64, 48u64)
-    m.storeLe64(40u64, 48u64)
-    @P@pad(m, 48u64, 0u64)
-  }
-  var path: Array<U64, 24> = [0; 24]
-  var idx: Array<U64, 24> = [0; 24]
-  var nd = m.loadLe64(8u64)
-  val h = m.loadLe64(16u64)
-  var d = 0u64
-  while (d < h) decreases (h - d) {
-    val j = @P@ub(m, nd, k)
-    path[d] = nd
-    idx[d] = j
-    nd = @P@child(m, nd, j)
-    d = d + 1u64
-  }
-  val i = @P@lb(m, nd, k)
-  val n = m.loadLe64(nd)
-  if (i < n && !@P@gtAt(m, @P@ka(nd, i), k)) {
-    @VPUT@
-    return false
-  }
-  @P@mv(m, @P@ka(nd, i + 1u64), @P@ka(nd, i), (n - i) * @KS@)
-  @P@mv(m, @P@va(nd, i + 1u64), @P@va(nd, i), (n - i) * @VS@)
-  @P@kput(m, @P@ka(nd, i), k)
-  @VPUT@
-  m.storeLe64(nd, n + 1u64)
-  m.storeLe64(0u64, m.loadLe64(0u64) + 1u64)
-  if (n < @CAP@) { return true }
-  // the leaf overflowed: its upper part moves to a new leaf to its right
-  val r = @P@alloc(m)
-  @P@mv(m, @P@ka(r, 0u64), @P@ka(nd, @HALF@), (@CAP@ + 1u64 - @HALF@) * @KS@)
-  @P@mv(m, @P@va(r, 0u64), @P@va(nd, @HALF@), (@CAP@ + 1u64 - @HALF@) * @VS@)
-  m.storeLe64(r, @CAP@ + 1u64 - @HALF@)
-  m.storeLe64(nd, @HALF@)
-  @P@pad(m, nd, @HALF@)
-  m.storeLe64(r + 8u64, m.loadLe64(nd + 8u64))
-  m.storeLe64(nd + 8u64, r)
-  // its first key, shared, separates the two in the parent
-  var sk = @P@kraw(m, @P@ka(r, 0u64))
-  @P@kref(m, sk)
-  var right = r
-  var dd = h
-  while (dd > 0u64) decreases (dd) {
-    dd = dd - 1u64
-    val p = path[dd]
-    val j = idx[dd]
-    val pn = m.loadLe64(p)
-    @P@mv(m, @P@ka(p, j + 1u64), @P@ka(p, j), (pn - j) * @KS@)
-    @P@mv(m, @P@ca(p, j + 2u64), @P@ca(p, j + 1u64), (pn - j) * 8u64)
-    @P@kset(m, @P@ka(p, j), sk)
-    m.storeLe64(@P@ca(p, j + 1u64), right)
-    m.storeLe64(p, pn + 1u64)
-    if (pn < @CAP@) { return true }
-    // the internal node overflowed: the key in the middle moves up
-    val q = @P@alloc(m)
-    @P@mv(m, @P@ka(q, 0u64), @P@ka(p, @HALF@ + 1u64), (@CAP@ - @HALF@) * @KS@)
-    @P@mv(m, @P@ca(q, 0u64), @P@ca(p, @HALF@ + 1u64), (@CAP@ - @HALF@ + 1u64) * 8u64)
-    m.storeLe64(q, @CAP@ - @HALF@)
-    m.storeLe64(p, @HALF@)
-    sk = @P@kraw(m, @P@ka(p, @HALF@))
-    @P@pad(m, p, @HALF@)
-    right = q
-  }
-  // the root split: a new root above the old one
-  val top = @P@alloc(m)
-  m.storeLe64(top, 1u64)
-  @P@kset(m, @P@ka(top, 0u64), sk)
-  m.storeLe64(@P@ca(top, 0u64), m.loadLe64(8u64))
-  m.storeLe64(@P@ca(top, 1u64), right)
-  m.storeLe64(8u64, top)
-  m.storeLe64(16u64, h + 1u64)
-  true
-}
-
+"# ++ insFun "ins" "Bool" "@VPUT@\n    return false" "true" ++ r#"
 // remove separator `s` and child `s + 1` of internal node `p`
 fun @P@drop(m: &mut Bytes, p: U64, s: U64) {
   val pn = m.loadLe64(p)
-  @P@mv(m, @P@ka(p, s), @P@ka(p, s + 1u64), (pn - s - 1u64) * @KS@)
+  @P@kmv(m, p, s, p, s + 1u64, pn - s - 1u64)
   @P@mv(m, @P@ca(p, s + 1u64), @P@ca(p, s + 2u64), (pn - s - 1u64) * 8u64)
   m.storeLe64(p, pn - 1u64)
   @P@pad1(m, p, pn - 1u64)
@@ -326,52 +337,52 @@ fun @P@fixLeaf(m: &mut Buf<U8>, p: U64, c: U64, cur: U64) {
   if (c > 0u64 && m.loadLe64(@P@child(m, p, c - 1u64)) > @HALF@) {
     val l = @P@child(m, p, c - 1u64)
     val ln = m.loadLe64(l)
-    @P@mv(m, @P@ka(cur, 1u64), @P@ka(cur, 0u64), cn * @KS@)
+    @P@kmv(m, cur, 1u64, cur, 0u64, cn)
     @P@mv(m, @P@va(cur, 1u64), @P@va(cur, 0u64), cn * @VS@)
-    @P@mv(m, @P@ka(cur, 0u64), @P@ka(l, ln - 1u64), @KS@)
+    @P@kmv(m, cur, 0u64, l, ln - 1u64, 1u64)
     @P@mv(m, @P@va(cur, 0u64), @P@va(l, ln - 1u64), @VS@)
     m.storeLe64(l, ln - 1u64)
     @P@pad1(m, l, ln - 1u64)
     m.storeLe64(cur, cn + 1u64)
-    @P@kunref(m, @P@kraw(m, @P@ka(p, c - 1u64)))
-    val nk = @P@kraw(m, @P@ka(cur, 0u64))
+    @P@kunref(m, @P@kraw(m, p, c - 1u64))
+    val nk = @P@kraw(m, cur, 0u64)
     @P@kref(m, nk)
-    @P@kset(m, @P@ka(p, c - 1u64), nk)
+    @P@kset(m, p, c - 1u64, nk)
   } else if (c < pn && m.loadLe64(@P@child(m, p, c + 1u64)) > @HALF@) {
     val r = @P@child(m, p, c + 1u64)
     val rn = m.loadLe64(r)
-    @P@mv(m, @P@ka(cur, cn), @P@ka(r, 0u64), @KS@)
+    @P@kmv(m, cur, cn, r, 0u64, 1u64)
     @P@mv(m, @P@va(cur, cn), @P@va(r, 0u64), @VS@)
-    @P@mv(m, @P@ka(r, 0u64), @P@ka(r, 1u64), (rn - 1u64) * @KS@)
+    @P@kmv(m, r, 0u64, r, 1u64, rn - 1u64)
     @P@mv(m, @P@va(r, 0u64), @P@va(r, 1u64), (rn - 1u64) * @VS@)
     m.storeLe64(r, rn - 1u64)
     @P@pad1(m, r, rn - 1u64)
     m.storeLe64(cur, cn + 1u64)
-    @P@kunref(m, @P@kraw(m, @P@ka(p, c)))
-    val nk = @P@kraw(m, @P@ka(r, 0u64))
+    @P@kunref(m, @P@kraw(m, p, c))
+    val nk = @P@kraw(m, r, 0u64)
     @P@kref(m, nk)
-    @P@kset(m, @P@ka(p, c), nk)
+    @P@kset(m, p, c, nk)
   } else if (c > 0u64) {
     // merge into the left sibling
     val l = @P@child(m, p, c - 1u64)
     val ln = m.loadLe64(l)
-    @P@mv(m, @P@ka(l, ln), @P@ka(cur, 0u64), cn * @KS@)
+    @P@kmv(m, l, ln, cur, 0u64, cn)
     @P@mv(m, @P@va(l, ln), @P@va(cur, 0u64), cn * @VS@)
     m.storeLe64(l, ln + cn)
     m.storeLe64(l + 8u64, m.loadLe64(cur + 8u64))
     @P@free(m, cur)
-    @P@kunref(m, @P@kraw(m, @P@ka(p, c - 1u64)))
+    @P@kunref(m, @P@kraw(m, p, c - 1u64))
     @P@drop(m, p, c - 1u64)
   } else {
     // merge the right sibling into this one
     val r = @P@child(m, p, c + 1u64)
     val rn = m.loadLe64(r)
-    @P@mv(m, @P@ka(cur, cn), @P@ka(r, 0u64), rn * @KS@)
+    @P@kmv(m, cur, cn, r, 0u64, rn)
     @P@mv(m, @P@va(cur, cn), @P@va(r, 0u64), rn * @VS@)
     m.storeLe64(cur, cn + rn)
     m.storeLe64(cur + 8u64, m.loadLe64(r + 8u64))
     @P@free(m, r)
-    @P@kunref(m, @P@kraw(m, @P@ka(p, c)))
+    @P@kunref(m, @P@kraw(m, p, c))
     @P@drop(m, p, c)
   }
 }
@@ -384,21 +395,21 @@ fun @P@fixNode(m: &mut Buf<U8>, p: U64, c: U64, cur: U64) {
   if (c > 0u64 && m.loadLe64(@P@child(m, p, c - 1u64)) > @HALF@) {
     val l = @P@child(m, p, c - 1u64)
     val ln = m.loadLe64(l)
-    @P@mv(m, @P@ka(cur, 1u64), @P@ka(cur, 0u64), cn * @KS@)
+    @P@kmv(m, cur, 1u64, cur, 0u64, cn)
     @P@mv(m, @P@ca(cur, 1u64), @P@ca(cur, 0u64), (cn + 1u64) * 8u64)
-    @P@mv(m, @P@ka(cur, 0u64), @P@ka(p, c - 1u64), @KS@)
+    @P@kmv(m, cur, 0u64, p, c - 1u64, 1u64)
     m.storeLe64(@P@ca(cur, 0u64), @P@child(m, l, ln))
-    @P@mv(m, @P@ka(p, c - 1u64), @P@ka(l, ln - 1u64), @KS@)
+    @P@kmv(m, p, c - 1u64, l, ln - 1u64, 1u64)
     m.storeLe64(l, ln - 1u64)
     @P@pad1(m, l, ln - 1u64)
     m.storeLe64(cur, cn + 1u64)
   } else if (c < pn && m.loadLe64(@P@child(m, p, c + 1u64)) > @HALF@) {
     val r = @P@child(m, p, c + 1u64)
     val rn = m.loadLe64(r)
-    @P@mv(m, @P@ka(cur, cn), @P@ka(p, c), @KS@)
+    @P@kmv(m, cur, cn, p, c, 1u64)
     m.storeLe64(@P@ca(cur, cn + 1u64), @P@child(m, r, 0u64))
-    @P@mv(m, @P@ka(p, c), @P@ka(r, 0u64), @KS@)
-    @P@mv(m, @P@ka(r, 0u64), @P@ka(r, 1u64), (rn - 1u64) * @KS@)
+    @P@kmv(m, p, c, r, 0u64, 1u64)
+    @P@kmv(m, r, 0u64, r, 1u64, rn - 1u64)
     @P@mv(m, @P@ca(r, 0u64), @P@ca(r, 1u64), rn * 8u64)
     m.storeLe64(r, rn - 1u64)
     @P@pad1(m, r, rn - 1u64)
@@ -406,8 +417,8 @@ fun @P@fixNode(m: &mut Buf<U8>, p: U64, c: U64, cur: U64) {
   } else if (c > 0u64) {
     val l = @P@child(m, p, c - 1u64)
     val ln = m.loadLe64(l)
-    @P@mv(m, @P@ka(l, ln), @P@ka(p, c - 1u64), @KS@)
-    @P@mv(m, @P@ka(l, ln + 1u64), @P@ka(cur, 0u64), cn * @KS@)
+    @P@kmv(m, l, ln, p, c - 1u64, 1u64)
+    @P@kmv(m, l, ln + 1u64, cur, 0u64, cn)
     @P@mv(m, @P@ca(l, ln + 1u64), @P@ca(cur, 0u64), (cn + 1u64) * 8u64)
     m.storeLe64(l, ln + 1u64 + cn)
     @P@free(m, cur)
@@ -415,8 +426,8 @@ fun @P@fixNode(m: &mut Buf<U8>, p: U64, c: U64, cur: U64) {
   } else {
     val r = @P@child(m, p, c + 1u64)
     val rn = m.loadLe64(r)
-    @P@mv(m, @P@ka(cur, cn), @P@ka(p, c), @KS@)
-    @P@mv(m, @P@ka(cur, cn + 1u64), @P@ka(r, 0u64), rn * @KS@)
+    @P@kmv(m, cur, cn, p, c, 1u64)
+    @P@kmv(m, cur, cn + 1u64, r, 0u64, rn)
     @P@mv(m, @P@ca(cur, cn + 1u64), @P@ca(r, 0u64), (rn + 1u64) * 8u64)
     m.storeLe64(cur, cn + 1u64 + rn)
     @P@free(m, r)
@@ -443,7 +454,7 @@ fun @P@compact(m: &mut Buf<U8>) {
   t.storeLe64(0u64, cnt)
   t.storeLe64(40u64, 48u64)
   // the least key of each node of the level being built (raw key slot bits)
-  var mins = Buf<U64>.withCapacity(leaves)
+  var mins = Buf<@RK@>.withCapacity(leaves)
   var c = @P@cur0(m)
   val q = cnt / leaves
   val r = cnt % leaves
@@ -457,7 +468,7 @@ fun @P@compact(m: &mut Buf<U8>) {
     t.storeLe64(nd, e)
     @P@pad(t, nd, e)
     if (j + 1u64 < leaves) { t.storeLe64(nd + 8u64, nd + @NB@) }
-    mins.push(@P@kraw(t, @P@ka(nd, 0u64)))
+    mins.push(@P@kraw(t, nd, 0u64))
   }
   var lo = 48u64
   var cn = leaves
@@ -467,7 +478,7 @@ fun @P@compact(m: &mut Buf<U8>) {
     val pn = (cn + @CAP@) / (@CAP@ + 1u64)
     val pq = cn / pn
     val pr = cn % pn
-    var up = Buf<U64>.withCapacity(pn)
+    var up = Buf<@RK@>.withCapacity(pn)
     var ch = 0u64
     for (p in 0u64 until pn) {
       val nd = at + p * @NB@
@@ -476,7 +487,7 @@ fun @P@compact(m: &mut Buf<U8>) {
         t.storeLe64(@P@ca(nd, s), lo + (ch + s) * @NB@)
         if (s > 0u64) {
           val sk = mins[ch + s]
-          @P@kset(t, @P@ka(nd, s - 1u64), sk)
+          @P@kset(t, nd, s - 1u64, sk)
           @P@kref(t, sk)
         }
       }
@@ -501,29 +512,30 @@ fun @P@compact(m: &mut Buf<U8>) {
 // removes it
 fun @P@del(m: &mut Buf<U8>, k: @KT@): @DELT@ {
   if (m.len == 0u64) { return @DELNO@ }
+  @KPINIT@
   var path: Array<U64, 24> = [0; 24]
   var idx: Array<U64, 24> = [0; 24]
   var nd = m.loadLe64(8u64)
   val h = m.loadLe64(16u64)
   var d = 0u64
   while (d < h) decreases (h - d) {
-    val j = @P@ub(m, nd, k)
+    val j = @P@ub(m, nd, k@KPARG@)
     path[d] = nd
     idx[d] = j
     nd = @P@child(m, nd, j)
     d = d + 1u64
   }
-  val i = @P@lb(m, nd, k)
+  val i = @P@lb(m, nd, k@KPARG@)
   val n = m.loadLe64(nd)
-  if (!(i < n && !@P@gtAt(m, @P@ka(nd, i), k))) { return @DELNO@ }
+  if (!(i < n && !@P@gtAt(m, nd, i, k@KPARG@))) { return @DELNO@ }
   @DELREAD@
   val count = m.loadLe64(0u64)
   if (count == 1u64) {
     m.truncate(0u64)
     return @DELYES@
   }
-  @P@kunref(m, @P@kraw(m, @P@ka(nd, i)))
-  @P@mv(m, @P@ka(nd, i), @P@ka(nd, i + 1u64), (n - i - 1u64) * @KS@)
+  @P@kunref(m, @P@kraw(m, nd, i))
+  @P@kmv(m, nd, i, nd, i + 1u64, n - i - 1u64)
   @P@mv(m, @P@va(nd, i), @P@va(nd, i + 1u64), (n - i - 1u64) * @VS@)
   m.storeLe64(nd, n - 1u64)
   @P@pad1(m, nd, n - 1u64)
@@ -621,19 +633,30 @@ def scalarKeys (k : String) : String :=
   "\n// the first slot of leaf `nd` whose key is not below `k`\n" ++ nodeSearch "lb" "<" ks ++
   "\n// the child of internal node `nd` for `k`: the number of separators not above `k`\n" ++
   nodeSearch "ub" "<=" ks ++ padFun ks ++ r#"
-fun @P@kraw(m: &Bytes, at: U64): U64 = "# ++ raw ++ r#"
-fun @P@kset(m: &mut Bytes, at: U64, x: U64) { "# ++ put ++ r#" }
-fun @P@kput(m: &mut Buf<U8>, at: U64, x: U64) { "# ++ put ++ r#" }
+fun @P@ka(nd: U64, i: U64): U64 = nd + 16u64 + i * @KS@
+fun @P@kmv(m: &mut Bytes, dstNd: U64, dstI: U64, srcNd: U64, srcI: U64, cnt: U64) {
+  @P@mv(m, @P@ka(dstNd, dstI), @P@ka(srcNd, srcI), cnt * @KS@)
+}
+fun @P@kraw(m: &Bytes, nd: U64, i: U64): U64 {
+  val at = @P@ka(nd, i)
+  "# ++ raw ++ r#"
+}
+fun @P@kset(m: &mut Bytes, nd: U64, i: U64, x: U64) {
+  val at = @P@ka(nd, i)
+  "# ++ put ++ r#"
+}
+fun @P@kput(m: &mut Buf<U8>, nd: U64, i: U64, x: U64) {
+  val at = @P@ka(nd, i)
+  "# ++ put ++ r#"
+}
 fun @P@kref(m: &mut Bytes, x: U64) { }
 fun @P@kunref(m: &mut Bytes, x: U64) { }
-fun @P@ltAt(m: &Bytes, at: U64, x: U64): Bool = @P@kraw(m, at) < x
-fun @P@gtAt(m: &Bytes, at: U64, x: U64): Bool = @P@kraw(m, at) > x
+fun @P@gtAt(m: &Bytes, nd: U64, i: U64, x: U64): Bool = @P@kraw(m, nd, i) > x
 fun @P@dec(x: U64): @K@ = "# ++ dec ++ r#"
 fun @P@enc(k: @K@): U64 = "# ++ enc ++ r#"
-fun @P@key(m: &Bytes, c: U64): @K@ = @P@dec(@P@kraw(m, @P@ka(c >> 6, c & 63u64)))
-fun @P@first(m: &Bytes): @K@? =
-  if (m.len == 0u64) { null } else { Some(@P@dec(@P@kraw(m, @P@ka(m.loadLe64(40u64), 0u64)))) }
-fun @P@last(m: &Bytes): @K@? = if (m.len == 0u64) { null } else { Some(@P@dec(@P@kraw(m, @P@lastAt(m)))) }
+fun @P@key(m: &Bytes, c: U64): @K@ = @P@dec(@P@kraw(m, c >> 6, c & 63u64))
+fun @P@first(m: &Bytes): @K@? = if (m.len == 0u64) { null } else { Some(@P@key(m, @P@cur0(m))) }
+fun @P@last(m: &Bytes): @K@? = if (m.len == 0u64) { null } else { Some(@P@key(m, @P@lastCur(m))) }
 fun @P@has(m: &Bytes, k: @K@): Bool = @P@at(m, @P@enc(k)) != 0u64
 fun @P@seek(m: &Bytes, k: @K@): U64 = @P@seekK(m, @P@enc(k))
 // the cursors of `lo` and `hi` (both of `lo` when `hi < lo`: an empty range)
@@ -643,17 +666,41 @@ fun @P@span(m: &Bytes, lo: @K@, hi: @K@): (U64, U64) {
 }
 "#
 
-/-- Key helpers for byte-string keys (blobs `[rc: U32][len: U32][bytes]`). -/
+/-- Key helpers for byte-string keys: split inline 8-byte big-endian prefix words at `nd + 16`
+(padded with `U64_MAX`, searched by sentinel-padded linear scan like `U64` keys) and metadata
+words at `nd + @MOFF@` (`0..8` = inline key length with no blob; `> 8` = offset of blob
+`[rc: U32][len: U32][bytes]`). -/
 def bytesKeys (k : String) : String :=
   let wrap (e : String) : String := if k == "String" then s!"String({e})" else e
-  r#"
-fun @P@kraw(m: &Bytes, at: U64): U64 = m.loadLe64(at)
-fun @P@kset(m: &mut Bytes, at: U64, x: U64) { m.storeLe64(at, x) }
+  padFun 8 ++ r#"
+data @P@K(val p: U64, val o: U64)
 
-// a new blob holding `k`, its offset stored at `at`
-fun @P@kput(m: &mut Buf<U8>, at: U64, k: &Bytes) {
-  val o = m.len
+fun @P@pa(nd: U64, i: U64): U64 = nd + 16u64 + i * 8u64
+fun @P@ma(nd: U64, i: U64): U64 = nd + @MOFF@ + i * 8u64
+
+fun @P@kmv(m: &mut Bytes, dstNd: U64, dstI: U64, srcNd: U64, srcI: U64, cnt: U64) {
+  @P@mv(m, @P@pa(dstNd, dstI), @P@pa(srcNd, srcI), cnt * 8u64)
+  @P@mv(m, @P@ma(dstNd, dstI), @P@ma(srcNd, srcI), cnt * 8u64)
+}
+
+fun @P@kraw(m: &Bytes, nd: U64, i: U64): @P@K =
+  @P@K(m.loadLe64(@P@pa(nd, i)), m.loadLe64(@P@ma(nd, i)))
+
+fun @P@kset(m: &mut Bytes, nd: U64, i: U64, x: @P@K) {
+  m.storeLe64(@P@pa(nd, i), x.p)
+  m.storeLe64(@P@ma(nd, i), x.o)
+}
+
+// store `k` (with precomputed prefix `kp`) into slot `i` of `nd`: keys of at most 8 bytes sit
+// completely inline (`meta = k.len`, no blob); longer keys append a blob `[rc=1][len][bytes]`
+fun @P@kput(m: &mut Buf<U8>, nd: U64, i: U64, k: &Bytes, kp: U64) {
+  m.storeLe64(@P@pa(nd, i), kp)
   val n = k.len
+  if (n <= 8u64) {
+    m.storeLe64(@P@ma(nd, i), n)
+    return
+  }
+  val o = m.len
   m.resize(o + 8u64 + n, 0u8)
   m.storeLe32(o, 1u32)
   m.storeLe32(o + 4u64, n.truncU32())
@@ -666,39 +713,82 @@ fun @P@kput(m: &mut Buf<U8>, at: U64, k: &Bytes) {
     m[o + 8u64 + j] = k[j]
     j = j + 1u64
   }
-  m.storeLe64(at, o)
+  m.storeLe64(@P@ma(nd, i), o)
 }
 
-fun @P@kref(m: &mut Bytes, x: U64) { m.storeLe32(x, m.loadLe32(x) + 1u32) }
-
-fun @P@kunref(m: &mut Bytes, x: U64) {
-  val rc = m.loadLe32(x)
-  m.storeLe32(x, rc - 1u32)
-  if (rc == 1u32) { m.storeLe64(32u64, m.loadLe64(32u64) + 8u64 + m.loadLe32(x + 4u64).toU64()) }
+// clone slot `ms` of `mnd` in `m` into slot `s` of `nd` in `t` (used by `compact`)
+fun @P@kclone(t: &mut Buf<U8>, nd: U64, s: U64, m: &Bytes, mnd: U64, ms: U64) {
+  val p = m.loadLe64(@P@pa(mnd, ms))
+  val o = m.loadLe64(@P@ma(mnd, ms))
+  t.storeLe64(@P@pa(nd, s), p)
+  if (o <= 8u64) {
+    t.storeLe64(@P@ma(nd, s), o)
+    return
+  }
+  val n = m.loadLe32(o + 4u64).toU64()
+  val to = t.len
+  t.resize(to + 8u64 + n, 0u8)
+  t.storeLe32(to, 1u32)
+  t.storeLe32(to + 4u64, n.truncU32())
+  var j = 0u64
+  while (j + 8u64 <= n) decreases (n - j) {
+    t.storeLe64(to + 8u64 + j, m.loadLe64(o + 8u64 + j))
+    j = j + 8u64
+  }
+  while (j < n) decreases (n - j) {
+    t[to + 8u64 + j] = m[o + 8u64 + j]
+    j = j + 1u64
+  }
+  t.storeLe64(@P@ma(nd, s), to)
 }
 
-// the first 8 bytes of `k`, big-endian, zero-padded: blobs' prefixes compare as integers
+fun @P@kref(m: &mut Bytes, x: @P@K) {
+  if (x.o > 8u64) { m.storeLe32(x.o, m.loadLe32(x.o) + 1u32) }
+}
+
+fun @P@kunref(m: &mut Bytes, x: @P@K) {
+  if (x.o > 8u64) {
+    val rc = m.loadLe32(x.o)
+    m.storeLe32(x.o, rc - 1u32)
+    if (rc == 1u32) { m.storeLe64(32u64, m.loadLe64(32u64) + 8u64 + m.loadLe32(x.o + 4u64).toU64()) }
+  }
+}
+
+// the first 8 bytes of `k`, big-endian, zero-padded: keys' prefixes compare as integers
 fun @P@pre(k: &Bytes): U64 {
-  if (k.len >= 8u64) { return k.loadBe64(0u64) }
+  val n = k.len
+  if (n >= 8u64) { return k.loadBe64(0u64) }
   var w = 0u64
-  for (j in 0u64 until k.len) { w = w | (k[j].toU64() << (56u64 - 8u64 * j)) }
+  var j = 0u64
+  if (n >= 4u64) {
+    w = k.loadBe32(0u64).toU64() << 32u64
+    j = 4u64
+  }
+  if (j + 2u64 <= n) {
+    w = w | (k.loadBe16(j).toU64() << (48u64 - 8u64 * j))
+    j = j + 2u64
+  }
+  if (j < n) {
+    w = w | (k[j].toU64() << (56u64 - 8u64 * j))
+  }
   w
 }
 
-// the blob at offset `o` against `k` (`kp` = `@P@pre(k)`), bytewise (a prefix first): -1, 0
-// or 1. When the buffer has 8 bytes at the blob's bytes (always but for a short blob at the
-// very end), its first 8 bytes, masked to its length, are one word against `kp`: zero
-// padding orders a proper prefix first, as the byte order does.
-fun @P@cmpP(m: &Bytes, o: U64, k: &Bytes, kp: U64): I32 {
-  val n = m.loadLe32(o + 4u64).toU64()
-  val l = if (n < k.len) { n } else { k.len }
-  var j = 0u64
-  if (o + 16u64 <= m.len) {
-    val w = m.loadBe64(o + 8u64)
-    val a = if (n < 8u64) { w & ~(18446744073709551615u64 >> (8u64 * n)) } else { w }
-    if (a != kp) { return if (a < kp) { -1i32 } else { 1i32 } }
-    j = if (l < 8u64) { l } else { 8u64 }
+// compare slot `i` of `nd` against `k` when their 8-byte prefixes are equal: -1, 0 or 1.
+// Short keys (len <= 8) resolve completely inline by comparing lengths (`MapTree.pad_eq_short`);
+// longer keys compare their blobs from byte 8 onwards (`MapTree.pad_eq_long_drop`).
+fun @P@cmpEqPre(m: &Bytes, nd: U64, i: U64, k: &Bytes): I32
+  requires nd <= m.len && @NB@ <= m.len - nd && i < @CAP@
+{
+  val o = m.loadLe64(nd + @MOFF@ + 8u64 * i)
+  val kl = k.len
+  if (o <= 8u64) {
+    return if (o < kl) { -1i32 } else { if (o > kl) { 1i32 } else { 0i32 } }
   }
+  if (kl <= 8u64) { return 1i32 }
+  val n = m.loadLe32(o + 4u64).toU64()
+  val l = if (n < kl) { n } else { kl }
+  var j = 8u64
   while (j + 8u64 <= l) decreases (l - j) {
     val a = m.loadBe64(o + 8u64 + j)
     val b = k.loadBe64(j)
@@ -711,56 +801,78 @@ fun @P@cmpP(m: &Bytes, o: U64, k: &Bytes, kp: U64): I32 {
     if (a != b) { return if (a < b) { -1i32 } else { 1i32 } }
     j = j + 1u64
   }
-  if (n < k.len) { -1i32 } else { if (n > k.len) { 1i32 } else { 0i32 } }
+  if (n < kl) { -1i32 } else { if (n > kl) { 1i32 } else { 0i32 } }
 }
 
-fun @P@cmp(m: &Bytes, o: U64, k: &Bytes): I32 = @P@cmpP(m, o, k, @P@pre(k))
+fun @P@gtAt(m: &Bytes, nd: U64, i: U64, k: &Bytes, kp: U64): Bool
+  requires nd <= m.len && @NB@ <= m.len - nd && i < @CAP@
+{
+  val p = m.loadLe64(nd + 16u64 + 8u64 * i)
+  if (p != kp) { return p > kp }
+  @P@cmpEqPre(m, nd, i, k) > 0i32
+}
 
-fun @P@ltAt(m: &Bytes, at: U64, k: &Bytes): Bool = @P@cmp(m, m.loadLe64(at), k) < 0i32
-fun @P@gtAt(m: &Bytes, at: U64, k: &Bytes): Bool = @P@cmp(m, m.loadLe64(at), k) > 0i32
-
-// the first slot of leaf `nd` whose key is not below `k`
-fun @P@lb(m: &Bytes, nd: U64, k: @KT@): U64 {
-  val kp = @P@pre(k)
-  var lo = 0u64
-  var hi = m.loadLe64(nd)
-  while (lo < hi) decreases (hi - lo) {
-    val mid = lo + (hi - lo) / 2u64
-    if (@P@cmpP(m, m.loadLe64(@P@ka(nd, mid)), k, kp) < 0i32) { lo = mid + 1u64 } else { hi = mid }
+// the first slot of leaf `nd` whose key is not below `k`: sentinel-padded linear scan over
+// inline prefix words (`MapTree.scan_prefix_lt`), tie-breaking only on an 8-byte prefix match
+fun @P@lb(m: &Bytes, nd: U64, k: &Bytes, kp: U64): U64
+  requires nd <= m.len && @NB@ <= m.len - nd
+{
+  var r = @CAP@
+  for (i in 0u64 until @CAP@) {
+    if (!(m.loadLe64(nd + 16u64 + 8u64 * i) < kp)) {
+      r = i
+      break
+    }
   }
-  lo
+  if (r < @CAP@ && m.loadLe64(nd + 16u64 + 8u64 * r) == kp) {
+    val n = m.loadLe64(nd)
+    val lim = if (n < @CAP@) { n } else { @CAP@ }
+    while (r < lim && m.loadLe64(nd + 16u64 + 8u64 * r) == kp && @P@cmpEqPre(m, nd, r, k) < 0i32) decreases (lim - r) {
+      r = r + 1u64
+    }
+  }
+  r
 }
 
 // the child of internal node `nd` for `k`: the number of separators not above `k`
-fun @P@ub(m: &Bytes, nd: U64, k: @KT@): U64 {
-  val kp = @P@pre(k)
-  var lo = 0u64
-  var hi = m.loadLe64(nd)
-  while (lo < hi) decreases (hi - lo) {
-    val mid = lo + (hi - lo) / 2u64
-    if (@P@cmpP(m, m.loadLe64(@P@ka(nd, mid)), k, kp) > 0i32) { hi = mid } else { lo = mid + 1u64 }
+fun @P@ub(m: &Bytes, nd: U64, k: &Bytes, kp: U64): U64
+  requires nd <= m.len && @NB@ <= m.len - nd
+{
+  var r = @CAP@
+  for (i in 0u64 until @CAP@) {
+    if (!(m.loadLe64(nd + 16u64 + 8u64 * i) < kp)) {
+      r = i
+      break
+    }
   }
-  lo
+  if (r < @CAP@ && m.loadLe64(nd + 16u64 + 8u64 * r) == kp) {
+    val n = m.loadLe64(nd)
+    val lim = if (n < @CAP@) { n } else { @CAP@ }
+    while (r < lim && m.loadLe64(nd + 16u64 + 8u64 * r) == kp && @P@cmpEqPre(m, nd, r, k) <= 0i32) decreases (lim - r) {
+      r = r + 1u64
+    }
+  }
+  r
 }
 
-
-// a copy of the key in slot `at`
-// byte-string keys are searched by binary search: no pad
-fun @P@pad(m: &mut Bytes, nd: U64, from: U64) { }
-fun @P@pad1(m: &mut Bytes, nd: U64, i: U64) { }
-
-fun @P@kcopy(m: &Bytes, at: U64): Bytes {
-  val o = m.loadLe64(at)
+// a copy of the key in slot `i` of `nd`
+fun @P@kcopy(m: &Bytes, nd: U64, i: U64): Bytes {
+  val o = m.loadLe64(@P@ma(nd, i))
+  if (o <= 8u64) {
+    val p = m.loadLe64(@P@pa(nd, i))
+    var b = Bytes.withCapacity(o)
+    for (j in 0u64 until o) { b.push(((p >> (56u64 - 8u64 * j)) & 255u64).truncU8()) }
+    return b
+  }
   val n = m.loadLe32(o + 4u64).toU64()
   var b = Bytes.withCapacity(n)
   for (j in 0u64 until n) { b.push(m[o + 8u64 + j]) }
   b
 }
 
-fun @P@key(m: &Bytes, c: U64): @K@ = "# ++ wrap "@P@kcopy(m, @P@ka(c >> 6, c & 63u64))" ++ r#"
-fun @P@first(m: &Bytes): @K@? =
-  if (m.len == 0u64) { null } else { Some("# ++ wrap "@P@kcopy(m, @P@ka(m.loadLe64(40u64), 0u64))" ++ r#") }
-fun @P@last(m: &Bytes): @K@? = if (m.len == 0u64) { null } else { Some("# ++ wrap "@P@kcopy(m, @P@lastAt(m))" ++ r#") }
+fun @P@key(m: &Bytes, c: U64): @K@ = "# ++ wrap "@P@kcopy(m, c >> 6, c & 63u64)" ++ r#"
+fun @P@first(m: &Bytes): @K@? = if (m.len == 0u64) { null } else { Some(@P@key(m, @P@cur0(m))) }
+fun @P@last(m: &Bytes): @K@? = if (m.len == 0u64) { null } else { Some(@P@key(m, @P@lastCur(m))) }
 fun @P@has(m: &Bytes, k: &Bytes): Bool = @P@at(m, k) != 0u64
 fun @P@seek(m: &Bytes, k: &Bytes): U64 = @P@seekK(m, k)
 // the cursors of `lo` and `hi` (both of `lo` when `hi < lo`: an empty range)
@@ -781,7 +893,20 @@ fun @P@add(m: &mut Buf<U8>, k: "# ++ kp ++ r#"): Bool = @P@ins(m, "# ++ ke ++ r#
 // remove `k`; false if it was not there
 fun @P@remove(m: &mut Buf<U8>, k: "# ++ kp ++ r#"): Bool = @P@del(m, "# ++ ke ++ r#")
 "#
-  | some vt => r#"
+  | some vt =>
+    let wideHelpers := if vt == "U64" then
+      insFun "insNew" "U64" "return @P@vget(m, @P@va(nd, i))" "18446744073709551615u64" ++ r#"
+// scalar lookup with sentinel default (avoids Option sret for wide maps)
+fun @P@getOr(m: &Bytes, k: "# ++ kp ++ r#", dflt: U64): U64 {
+  val c = @P@at(m, "# ++ ke ++ r#")
+  if (c == 0u64) { dflt } else { @P@vget(m, @P@va(c >> 6, c & 63u64)) }
+}
+
+// single-descent insert-if-absent for wide maps: returns existing value if present, else U64_MAX
+fun @P@putNew(m: &mut Buf<U8>, k: "# ++ kp ++ r#", v: U64): U64 = @P@insNew(m, "# ++ ke ++ r#", v)
+"#
+      else ""
+    r#"
 fun @P@vget(m: &Bytes, at: U64): "# ++ vt ++ " = " ++ load vt "m" "at" ++ r#"
 fun @P@vput(m: &mut Bytes, at: U64, v: "# ++ vt ++ ") { " ++ store vt "m" "at" "v" ++ r#" }
 
@@ -812,23 +937,27 @@ fun @P@update(m: &mut Buf<U8>, k: "# ++ (if kp == "&Bytes" then "&Buf<U8>" else 
   @P@vput(m, o, v)
   true
 }
-"#
+"# ++ wideHelpers
 
 /-- The Clever source of the helpers of `Map<k, v>` (`v = none`: `Set<k>`). -/
 def source (k : String) (v : Option String) : String :=
   let bytes := byteKey k
   let ks := if bytes then 8 else (sizeOf? k).getD 8
   let vs := (v.bind sizeOf?).getD 0
-  let kend := 16 + (cap + 1) * ks
+  let moff := 16 + (cap + 1) * 8
+  let kend := if bytes then moff + (cap + 1) * 8 else 16 + (cap + 1) * ks
   let nb := kend + max ((cap + 1) * vs) ((cap + 2) * 8)
   let (kp, ke, kt) := if bytes then ("&Bytes", "k", "&Bytes") else (k, "@P@enc(k)", "U64")
+  let rk := if bytes then "@P@K" else "U64"
+  let (kpparam, kparg, kpinit) :=
+    if bytes then (", kp: U64", ", kp", "val kp = @P@pre(k)") else ("", "", "")
   let vparam := if v.isSome then s!", v: {v.getD ""}" else ""
   let vput := if v.isSome then "@P@vput(m, @P@va(nd, i), v)" else ""
   -- `compact`: entry `c` of `m` into slot `s` of leaf `nd` of `t`
   let copyEntry :=
     let key := if bytes then
-        "val kb = @P@kcopy(m, @P@ka(c >> 6, c & 63u64))\n      @P@kput(t, @P@ka(nd, s), kb)"
-      else "@P@kset(t, @P@ka(nd, s), @P@kraw(m, @P@ka(c >> 6, c & 63u64)))"
+        "@P@kclone(t, nd, s, m, c >> 6, c & 63u64)"
+      else "@P@kset(t, nd, s, @P@kraw(m, c >> 6, c & 63u64))"
     let vcopy := if v.isSome then
         "\n      @P@vput(t, @P@va(nd, s), @P@vget(m, @P@va(c >> 6, c & 63u64)))" else ""
     key ++ vcopy
@@ -841,8 +970,10 @@ def source (k : String) (v : Option String) : String :=
   let text := tree ++ keys ++ ops kp ke v
   let subst : List (String × String) := [("@COPYENTRY@", copyEntry), ("@DELT@", delT),
     ("@DELNO@", delNo), ("@DELYES@", delYes), ("@DELREAD@", delRead), ("@VPARAM@", vparam),
-    ("@VPUT@", vput), ("@KT@", kt), ("@KEND@", n kend), ("@KS@", n ks), ("@VS@", n vs),
-    ("@NB@", n nb), ("@CAP@", n cap), ("@HALF@", n half), ("@K@", k), ("@P@", prefixOf k v)]
+    ("@VPUT@", vput), ("@KPPARAM@", kpparam), ("@KPARG@", kparg), ("@KPINIT@", kpinit),
+    ("@RK@", rk), ("@KT@", kt), ("@MOFF@", n moff), ("@KEND@", n kend), ("@KS@", n ks),
+    ("@VS@", n vs), ("@NB@", n nb), ("@CAP@", n cap), ("@HALF@", n half), ("@K@", k),
+    ("@P@", prefixOf k v)]
   subst.foldl (fun s (a, b) => s.replace a b) text
 
 /-- The Clever source of the helpers of a wide `Map<k, v>` (`v` as written). -/
@@ -869,69 +1000,57 @@ fun @P@span(m: &@R@, lo: @KP@, hi: @KP@): (U64, U64) = @T@span(m.t, lo, hi)
 fun @P@value(m: &@R@, c: U64): @V@ = m.v[@T@value(m.t, c)].share()!!
 
 fun @P@get(m: &@R@, k: @KP@): @V@? {
-  val i = @T@get(m.t, k)
-  if (i == null) { null } else { m.v[i].share() }
+  val i = @T@getOr(m.t, k, 18446744073709551615u64)
+  if (i == 18446744073709551615u64) { null } else { m.v[i].share() }
 }
 
-// insert or replace (the old value is dropped)
+// insert or replace in place (one tree descent; the old value is dropped)
 fun @P@set(m: &mut @R@, k: @KP@, x: @V@) {
-  var t = m.t.share()
-  var v = m.v.share()
-  var f = m.f.share()
-  m = @R@(Bytes(), Buf<@V@?>(), Buf<U64>())
-  val i = @T@get(t, k)
-  if (i != null) {
-    v[i] = x
-  } else {
-    val j = f.pop()
-    if (j != null) {
-      v[j] = x
-      @T@set(t, k, j)
+  if (m.f.len > 0u64) {
+    val j = m.f[m.f.len - 1u64]
+    val old = @T@putNew(m.t, k, j)
+    if (old != 18446744073709551615u64) {
+      m.v[old] = x
     } else {
-      @T@set(t, k, v.len)
-      v.push(x)
+      val popped = m.f.pop()
+      m.v[j] = x
+    }
+  } else {
+    val old = @T@putNew(m.t, k, m.v.len)
+    if (old != 18446744073709551615u64) {
+      m.v[old] = x
+    } else {
+      m.v.push(x)
     }
   }
-  m = @R@(t, v, f)
 }
 
-// remove `k`: its value, moved out
+// remove `k` in place (one tree descent): its value, moved out
 fun @P@remove(m: &mut @R@, k: @KP@): @V@? {
   // one lookup: no value index is 2^64 - 1
-  val i = @T@get(m.t, k) ?: 18446744073709551615u64
+  val i = @T@remove(m.t, k) ?: 18446744073709551615u64
   if (i == 18446744073709551615u64) { return null }
-  var t = m.t.share()
-  var v = m.v.share()
-  var f = m.f.share()
-  m = @R@(Bytes(), Buf<@V@?>(), Buf<U64>())
-  val old = v[i].share()
-  v[i] = null
-  val gone = @T@remove(t, k)
-  if (@T@len(t) == 0u64) {
-    v = Buf<@V@?>()
-    f = Buf<U64>()
+  val old = m.v[i].share()
+  m.v[i] = null
+  if (@T@len(m.t) == 0u64) {
+    m.v.truncate(0u64)
+    m.f.truncate(0u64)
   } else {
-    f.push(i)
+    m.f.push(i)
   }
-  m = @R@(t, v, f)
   old
 }
 
-// SPEC-v3 §2.8: lend the value at `k` to `g` as `&mut`, if present; whether it was
+// SPEC-v3 §2.8: lend the value at `k` to `g` as `&mut` in place, if present; whether it was
 fun @P@update(m: &mut @R@, k: @KU@, g: (&mut @V@) -> Unit): Bool {
   // one lookup: no value index is 2^64 - 1
-  val i = @T@get(m.t, k) ?: 18446744073709551615u64
+  val i = @T@getOr(m.t, k, 18446744073709551615u64)
   if (i == 18446744073709551615u64) { return false }
-  var t = m.t.share()
-  var v = m.v.share()
-  var f = m.f.share()
-  m = @R@(Bytes(), Buf<@V@?>(), Buf<U64>())
-  val s = v[i].share()
-  v[i] = null
+  val s = m.v[i].share()
+  m.v[i] = null
   var x = s!!
   g(x)
-  v[i] = x
-  m = @R@(t, v, f)
+  m.v[i] = x
   true
 }
 "#
