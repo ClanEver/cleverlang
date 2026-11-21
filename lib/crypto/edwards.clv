@@ -14,6 +14,13 @@ package crypto
 // Encodings are RFC 8032's: y little-endian in ENC bytes, the parity of x in the top bit
 // of the last byte.
 
+// Constant-time 4-bit window nibble extraction and RFC 8032 sign-bit packing (SPEC-v1 §9).
+inline fun edwardsNibbleSecret(word: Secret<U64>, shift: U32): Secret<U64> =
+  (word >> shift.toU64()) & 15u64
+
+inline fun edwardsPackSignSecret(topByte: Secret<U8>, xLsb: Secret<U8>): Secret<U8> =
+  topByte | ((xLsb & 1u8) << 7u8)
+
 module TwistedEdwards(F: MontField, S: MontField, A: Array<U64, F.W>, D: Array<U64, F.W>,
   GX: Array<U64, F.W>, GY: Array<U64, F.W>) {
   data Point(val x: Array<U64, F.W>, val y: Array<U64, F.W>, val z: Array<U64, F.W>,
@@ -128,4 +135,85 @@ module TwistedEdwards(F: MontField, S: MontField, A: Array<U64, F.W>, D: Array<U
     val y2 = F.sq(y)
     F.eq(F.add(mulA(x2), y2), F.add(F.ONE, F.mul(DM, F.mul(x2, y2))))
   }
+
+  // ---- constant-time Secret<..> scalar multiplication (SPEC-v1 §9) ---------------------
+
+  data SecretPoint(val x: Array<Secret<U64>, F.W>, val y: Array<Secret<U64>, F.W>,
+    val z: Array<Secret<U64>, F.W>, val t: Array<Secret<U64>, F.W>)
+
+  inline fun toSecretPoint(p: Point): SecretPoint = SecretPoint(p.x, p.y, p.z, p.t)
+  inline fun identitySecret(): SecretPoint = toSecretPoint(IDENTITY)
+  inline fun gSecret(): SecretPoint = toSecretPoint(G)
+  inline fun mulASecret(x: Array<Secret<U64>, F.W>): Array<Secret<U64>, F.W> =
+    if (A_ONE) { x } else { F.mulSecret(AM, x) }
+
+  fun addSecret(p: SecretPoint, q: SecretPoint): SecretPoint {
+    val a = F.mulSecret(p.x, q.x)
+    val b = F.mulSecret(p.y, q.y)
+    val c = F.mulSecret(DM, F.mulSecret(p.t, q.t))
+    val d = F.mulSecret(p.z, q.z)
+    val e = F.subSecret(F.subSecret(F.mulSecret(F.addSecret(p.x, p.y), F.addSecret(q.x, q.y)), a), b)
+    val f = F.subSecret(d, c)
+    val g = F.addSecret(d, c)
+    val h = F.subSecret(b, mulASecret(a))
+    SecretPoint(F.mulSecret(e, f), F.mulSecret(g, h), F.mulSecret(f, g), F.mulSecret(e, h))
+  }
+  inline fun dblSecret(p: SecretPoint): SecretPoint = addSecret(p, p)
+  inline fun negSecret(p: SecretPoint): SecretPoint =
+    SecretPoint(F.negSecret(p.x), p.y, p.z, F.negSecret(p.t))
+  inline fun chooseSecret(c: Secret<Bool>, p: SecretPoint, q: SecretPoint): SecretPoint =
+    SecretPoint(F.chooseSecret(c, p.x, q.x), F.chooseSecret(c, p.y, q.y),
+      F.chooseSecret(c, p.z, q.z), F.chooseSecret(c, p.t, q.t))
+
+  fun tableSecret(p: SecretPoint): Array<SecretPoint, 16> {
+    var t: Array<SecretPoint, 16> = [identitySecret(); 16]
+    t[1] = p
+    for (i in 2u32 until 16) { t[i] = addSecret(t[i - 1], p) }
+    t
+  }
+  inline fun lookupSecret(t: &Array<SecretPoint, 16>, d: Secret<U64>): SecretPoint {
+    var r = identitySecret()
+    for (i in 0u64 until 16) { r = chooseSecret(i == d, t[i], r) }
+    r
+  }
+
+  // [k] p for a secret scalar k (S.W limbs), constant time checked by `Secret<..>`.
+  fun mulSecret(p: SecretPoint, k: Array<Secret<U64>, S.W>): SecretPoint {
+    val t = tableSecret(p)
+    var r = identitySecret()
+    for (w in 0u32 until 16 * S.W) {
+      val i = 16 * S.W - 1 - w
+      r = dblSecret(dblSecret(dblSecret(dblSecret(r))))
+      r = addSecret(r, lookupSecret(t, edwardsNibbleSecret(k[i / 16], 4 * (i % 16))))
+    }
+    r
+  }
+
+  // RFC 8032 §5.2.2 encoding of a secret-typed point.
+  fun encodeSecret(p: SecretPoint): Array<Secret<U8>, ENC> {
+    val zi = F.invSecret(p.z)
+    val xb = F.toBytesSecret(F.mulSecret(p.x, zi))
+    val yb = F.toBytesSecret(F.mulSecret(p.y, zi))
+    var out: Array<Secret<U8>, ENC> = [0u8; ENC]
+    for (i in 0u32 until F.BYTES) { out[i] = yb[F.BYTES - 1 - i] }
+    out[ENC - 1] = edwardsPackSignSecret(out[ENC - 1], xb[F.BYTES - 1])
+    out
+  }
 }
+
+// ---- laws ----------------------------------------------------------------------------
+
+// 4-bit window nibble extraction always returns a digit in 0..15.
+law edwards_nibble_bound(w: U64, shift: U32):
+  shift >= 64u32 || edwardsNibbleSecret(w, shift) < 16u64
+  proof by
+    simp
+    bv
+
+// Packing the x parity bit into bit 7 preserves the low 7 bits of the top byte.
+law edwards_pack_sign_spec(top: U8, xLsb: U8):
+  (edwardsPackSignSecret(top, xLsb) & 0x7Fu8) == (top & 0x7Fu8) &&
+    ((edwardsPackSignSecret(top, xLsb) >> 7u8) == ((top >> 7u8) | (xLsb & 1u8)))
+  proof by
+    simp
+    bv

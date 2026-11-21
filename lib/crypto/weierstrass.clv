@@ -22,6 +22,15 @@ package crypto
 // can meet its exceptional cases written at `mulJac`, and the last window complete. The
 // other curves, and [k1] P + [k2] Q, keep the complete additions.
 
+// Constant-time Booth signed 5-bit window recoding (x in 0..63 -> sign, magnitude in 0..16,
+// SPEC-v1 §9).
+inline fun boothSignMagSecret(x: Secret<U64>): (Secret<Bool>, Secret<U64>) {
+  val neg = (x >> 5) == 1u64
+  val h = (x +% 1u64) >> 1
+  val mag = select(neg, 32u64 -% h, h)
+  (neg, mag)
+}
+
 module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array<U64, F.W>,
   GX: Array<U64, F.W>, GY: Array<U64, F.W>, BETA: Array<U64, F.W>, LAMBDA: Array<U64, S.W>, MB1: Array<U64, S.W>, MB2: Array<U64, S.W>,
   G1: Array<U64, S.W>, G2: Array<U64, S.W>) {
@@ -665,22 +674,328 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
     S.eq(reduceToScalar(F.fromMont(a.p.x)), S.fromMont(rr.v))
   }
 
-  // The ECDH shared secret: the x coordinate (big-endian) of [d] Q for the private key d
-  // (big-endian, S.BYTES) and the peer's public key Q (its SEC 1 encoding, first `len`
+  // ---- constant-time Secret<..> scalar multiplication & ECDH (SPEC-v1 §9) --------------
+
+  data SecretPoint(val x: Array<Secret<U64>, F.W>, val y: Array<Secret<U64>, F.W>,
+    val z: Array<Secret<U64>, F.W>)
+  data CheckedSecretPoint(val ok: Secret<Bool>, val p: SecretPoint)
+
+  inline fun toSecretPoint(p: Point): SecretPoint = SecretPoint(p.x, p.y, p.z)
+  inline fun gSecret(): SecretPoint = toSecretPoint(G)
+  inline fun identitySecret(): SecretPoint = toSecretPoint(IDENTITY)
+  inline fun negSecret(p: SecretPoint): SecretPoint = SecretPoint(p.x, F.negSecret(p.y), p.z)
+  inline fun isIdentitySecret(p: SecretPoint): Secret<Bool> = F.isZeroSecret(p.z)
+  inline fun chooseSecret(c: Secret<Bool>, p: SecretPoint, q: SecretPoint): SecretPoint =
+    SecretPoint(F.chooseSecret(c, p.x, q.x), F.chooseSecret(c, p.y, q.y),
+      F.chooseSecret(c, p.z, q.z))
+
+  // Complete projective addition (RCB Algorithms 7, 4, 1) on secret-typed points.
+  inline fun addSecret(p: SecretPoint, q: SecretPoint): SecretPoint =
+    if (A_ZERO) { addA0Secret(p, q) }
+    else if (A_MINUS3) { addAm3Secret(p, q) }
+    else { addAnySecret(p, q) }
+  inline fun dblSecret(p: SecretPoint): SecretPoint =
+    if (A_ZERO) { dblA0Secret(p) }
+    else if (A_MINUS3) { dblAm3Secret(p) }
+    else { dblAnySecret(p) }
+
+  fun addA0Secret(p: SecretPoint, q: SecretPoint): SecretPoint {
+    var t0 = F.mulSecret(p.x, q.x)
+    var t1 = F.mulSecret(p.y, q.y)
+    var t2 = F.mulSecret(p.z, q.z)
+    var t3 = F.mulSecret(F.addSecret(p.x, p.y), F.addSecret(q.x, q.y))
+    var t4 = F.addSecret(t0, t1)
+    t3 = F.subSecret(t3, t4)
+    t4 = F.mulSecret(F.addSecret(p.y, p.z), F.addSecret(q.y, q.z))
+    var x3 = F.addSecret(t1, t2)
+    t4 = F.subSecret(t4, x3)
+    x3 = F.mulSecret(F.addSecret(p.x, p.z), F.addSecret(q.x, q.z))
+    var y3 = F.addSecret(t0, t2)
+    y3 = F.subSecret(x3, y3)
+    x3 = F.addSecret(t0, t0)
+    t0 = F.addSecret(x3, t0)
+    t2 = F.mulSecret(B3, t2)
+    var z3 = F.addSecret(t1, t2)
+    t1 = F.subSecret(t1, t2)
+    y3 = F.mulSecret(B3, y3)
+    x3 = F.mulSecret(t4, y3)
+    t2 = F.mulSecret(t3, t1)
+    x3 = F.subSecret(t2, x3)
+    y3 = F.mulSecret(y3, t0)
+    t1 = F.mulSecret(t1, z3)
+    y3 = F.addSecret(t1, y3)
+    t0 = F.mulSecret(t0, t3)
+    z3 = F.mulSecret(z3, t4)
+    z3 = F.addSecret(z3, t0)
+    SecretPoint(x3, y3, z3)
+  }
+
+  fun addAm3Secret(p: SecretPoint, q: SecretPoint): SecretPoint {
+    var t0 = F.mulSecret(p.x, q.x)
+    var t1 = F.mulSecret(p.y, q.y)
+    var t2 = F.mulSecret(p.z, q.z)
+    var t3 = F.mulSecret(F.addSecret(p.x, p.y), F.addSecret(q.x, q.y))
+    var t4 = F.addSecret(t0, t1)
+    t3 = F.subSecret(t3, t4)
+    t4 = F.mulSecret(F.addSecret(p.y, p.z), F.addSecret(q.y, q.z))
+    var x3 = F.addSecret(t1, t2)
+    t4 = F.subSecret(t4, x3)
+    x3 = F.mulSecret(F.addSecret(p.x, p.z), F.addSecret(q.x, q.z))
+    var y3 = F.addSecret(t0, t2)
+    y3 = F.subSecret(x3, y3)
+    var z3 = F.mulSecret(BM, t2)
+    x3 = F.subSecret(y3, z3)
+    z3 = F.addSecret(x3, x3)
+    x3 = F.addSecret(x3, z3)
+    z3 = F.subSecret(t1, x3)
+    x3 = F.addSecret(t1, x3)
+    y3 = F.mulSecret(BM, y3)
+    t1 = F.addSecret(t2, t2)
+    t2 = F.addSecret(t1, t2)
+    y3 = F.subSecret(y3, t2)
+    y3 = F.subSecret(y3, t0)
+    t1 = F.addSecret(y3, y3)
+    y3 = F.addSecret(t1, y3)
+    t1 = F.addSecret(t0, t0)
+    t0 = F.addSecret(t1, t0)
+    t0 = F.subSecret(t0, t2)
+    t1 = F.mulSecret(t4, y3)
+    t2 = F.mulSecret(t0, y3)
+    y3 = F.mulSecret(x3, z3)
+    y3 = F.addSecret(y3, t2)
+    x3 = F.mulSecret(t3, x3)
+    x3 = F.subSecret(x3, t1)
+    z3 = F.mulSecret(t4, z3)
+    t1 = F.mulSecret(t3, t0)
+    z3 = F.addSecret(z3, t1)
+    SecretPoint(x3, y3, z3)
+  }
+
+  fun addAnySecret(p: SecretPoint, q: SecretPoint): SecretPoint {
+    var t0 = F.mulSecret(p.x, q.x)
+    var t1 = F.mulSecret(p.y, q.y)
+    var t2 = F.mulSecret(p.z, q.z)
+    var t3 = F.mulSecret(F.addSecret(p.x, p.y), F.addSecret(q.x, q.y))
+    var t4 = F.addSecret(t0, t1)
+    t3 = F.subSecret(t3, t4)
+    t4 = F.mulSecret(F.addSecret(p.x, p.z), F.addSecret(q.x, q.z))
+    var t5 = F.addSecret(t0, t2)
+    t4 = F.subSecret(t4, t5)
+    t5 = F.mulSecret(F.addSecret(p.y, p.z), F.addSecret(q.y, q.z))
+    var x3 = F.addSecret(t1, t2)
+    t5 = F.subSecret(t5, x3)
+    var z3 = F.mulSecret(AM, t4)
+    x3 = F.mulSecret(B3, t2)
+    z3 = F.addSecret(x3, z3)
+    x3 = F.subSecret(t1, z3)
+    z3 = F.addSecret(t1, z3)
+    var y3 = F.mulSecret(x3, z3)
+    t1 = F.addSecret(t0, t0)
+    t1 = F.addSecret(t1, t0)
+    t2 = F.mulSecret(AM, t2)
+    t4 = F.mulSecret(B3, t4)
+    t1 = F.addSecret(t1, t2)
+    t2 = F.subSecret(t0, t2)
+    t2 = F.mulSecret(AM, t2)
+    t4 = F.addSecret(t4, t2)
+    t0 = F.mulSecret(t1, t4)
+    y3 = F.addSecret(y3, t0)
+    t0 = F.mulSecret(t5, t4)
+    x3 = F.mulSecret(t3, x3)
+    x3 = F.subSecret(x3, t0)
+    t0 = F.mulSecret(t3, t1)
+    z3 = F.mulSecret(t5, z3)
+    z3 = F.addSecret(z3, t0)
+    SecretPoint(x3, y3, z3)
+  }
+
+  fun dblA0Secret(p: SecretPoint): SecretPoint {
+    var t0 = F.sqSecret(p.y)
+    var z3 = F.addSecret(t0, t0)
+    z3 = F.addSecret(z3, z3)
+    z3 = F.addSecret(z3, z3)
+    var t1 = F.mulSecret(p.y, p.z)
+    var t2 = F.sqSecret(p.z)
+    t2 = F.mulSecret(B3, t2)
+    var x3 = F.mulSecret(t2, z3)
+    var y3 = F.addSecret(t0, t2)
+    z3 = F.mulSecret(t1, z3)
+    t1 = F.addSecret(t2, t2)
+    t2 = F.addSecret(t1, t2)
+    t0 = F.subSecret(t0, t2)
+    y3 = F.mulSecret(t0, y3)
+    y3 = F.addSecret(x3, y3)
+    t1 = F.mulSecret(p.x, p.y)
+    x3 = F.mulSecret(t0, t1)
+    x3 = F.addSecret(x3, x3)
+    SecretPoint(x3, y3, z3)
+  }
+
+  fun dblAm3Secret(p: SecretPoint): SecretPoint {
+    var t0 = F.sqSecret(p.x)
+    var t1 = F.sqSecret(p.y)
+    var t2 = F.sqSecret(p.z)
+    var t3 = F.mulSecret(p.x, p.y)
+    t3 = F.addSecret(t3, t3)
+    var z3 = F.mulSecret(p.x, p.z)
+    z3 = F.addSecret(z3, z3)
+    var y3 = F.mulSecret(BM, t2)
+    y3 = F.subSecret(y3, z3)
+    var x3 = F.addSecret(y3, y3)
+    y3 = F.addSecret(x3, y3)
+    x3 = F.subSecret(t1, y3)
+    y3 = F.addSecret(t1, y3)
+    y3 = F.mulSecret(x3, y3)
+    x3 = F.mulSecret(x3, t3)
+    t3 = F.addSecret(t2, t2)
+    t2 = F.addSecret(t2, t3)
+    z3 = F.mulSecret(BM, z3)
+    z3 = F.subSecret(z3, t2)
+    z3 = F.subSecret(z3, t0)
+    t3 = F.addSecret(z3, z3)
+    z3 = F.addSecret(z3, t3)
+    t3 = F.addSecret(t0, t0)
+    t0 = F.addSecret(t3, t0)
+    t0 = F.subSecret(t0, t2)
+    t0 = F.mulSecret(t0, z3)
+    y3 = F.addSecret(y3, t0)
+    t0 = F.mulSecret(p.y, p.z)
+    t0 = F.addSecret(t0, t0)
+    z3 = F.mulSecret(t0, z3)
+    x3 = F.subSecret(x3, z3)
+    z3 = F.mulSecret(t0, t1)
+    z3 = F.addSecret(z3, z3)
+    z3 = F.addSecret(z3, z3)
+    SecretPoint(x3, y3, z3)
+  }
+
+  fun dblAnySecret(p: SecretPoint): SecretPoint {
+    var t0 = F.sqSecret(p.x)
+    var t1 = F.sqSecret(p.y)
+    var t2 = F.sqSecret(p.z)
+    var t3 = F.mulSecret(p.x, p.y)
+    t3 = F.addSecret(t3, t3)
+    var z3 = F.mulSecret(p.x, p.z)
+    z3 = F.addSecret(z3, z3)
+    var x3 = F.mulSecret(AM, z3)
+    var y3 = F.mulSecret(B3, t2)
+    y3 = F.addSecret(x3, y3)
+    x3 = F.subSecret(t1, y3)
+    y3 = F.addSecret(t1, y3)
+    y3 = F.mulSecret(x3, y3)
+    x3 = F.mulSecret(t3, x3)
+    z3 = F.mulSecret(B3, z3)
+    t2 = F.mulSecret(AM, t2)
+    t3 = F.subSecret(t0, t2)
+    t3 = F.mulSecret(AM, t3)
+    t3 = F.addSecret(t3, z3)
+    z3 = F.addSecret(t0, t0)
+    t0 = F.addSecret(z3, t0)
+    t0 = F.addSecret(t0, t2)
+    t0 = F.mulSecret(t0, t3)
+    y3 = F.addSecret(y3, t0)
+    t2 = F.mulSecret(p.y, p.z)
+    t2 = F.addSecret(t2, t2)
+    t0 = F.mulSecret(t2, t3)
+    x3 = F.subSecret(x3, t0)
+    z3 = F.mulSecret(t2, t1)
+    z3 = F.addSecret(z3, z3)
+    z3 = F.addSecret(z3, z3)
+    SecretPoint(x3, y3, z3)
+  }
+
+  fun toAffineSecret(p: SecretPoint): CheckedSecretPoint {
+    val zi = F.invSecret(p.z)
+    CheckedSecretPoint(!isIdentitySecret(p),
+      SecretPoint(F.mulSecret(p.x, zi), F.mulSecret(p.y, zi), F.ONE))
+  }
+
+  fun tableSecret(p: SecretPoint): Array<SecretPoint, 16> {
+    var t: Array<SecretPoint, 16> = [p; 16]
+    for (j in 2u32 until 17) {
+      if (j % 2 == 0u32) { t[j - 1] = dblSecret(t[j / 2 - 1]) }
+      else { t[j - 1] = addSecret(t[j - 2], p) }
+    }
+    t
+  }
+
+  inline fun bitAtSecret(k: &Array<Secret<U64>, S.W>, b: U32): Secret<U64> =
+    if (b >= 64 * S.W) { 0u64 } else { (k[b / 64] >> (b % 64).toU64()) & 1u64 }
+
+  inline fun windowSecret(k: &Array<Secret<U64>, S.W>, i: U32): Secret<U64> {
+    var x: Secret<U64> = 0u64
+    for (j in 0u32 until 6) {
+      if (5 * i + j >= 1u32) { x = x | (bitAtSecret(k, 5 * i + j - 1) << j.toU64()) }
+    }
+    x
+  }
+
+  inline fun lookupSecret(t: &Array<SecretPoint, 16>, x: Secret<U64>): SecretPoint {
+    val (neg, mag) = boothSignMagSecret(x)
+    var r = identitySecret()
+    for (i in 0u32 until 16) { r = chooseSecret((i + 1).toU64() == mag, t[i], r) }
+    SecretPoint(r.x, F.chooseSecret(neg, F.negSecret(r.y), r.y), r.z)
+  }
+
+  // [k] p for a secret scalar k (S.W limbs), constant time checked by `Secret<..>`.
+  fun mulSecret(p: SecretPoint, k: Array<Secret<U64>, S.W>): SecretPoint {
+    val t = tableSecret(p)
+    var r = lookupSecret(t, windowSecret(k, NW - 1))
+    for (w in 1u32 until NW) {
+      val r5 = dblSecret(dblSecret(dblSecret(dblSecret(dblSecret(r)))))
+      r = addSecret(r5, lookupSecret(t, windowSecret(k, NW - 1 - w)))
+    }
+    r
+  }
+
+  // Public-key SEC 1 uncompressed encoding from a secret-scalar point product: explicit
+  // `declassify` ONLY at the public output coordinates and 1-bit identity check.
+  fun encodePublicFromSecret(out: &mut Array<U8, ENC>, p: SecretPoint): Bool {
+    val a = toAffineSecret(p)
+    val xb = F.toBytesSecret(a.p.x)
+    val yb = F.toBytesSecret(a.p.y)
+    out[0] = 4u8
+    for (i in 0u32 until F.BYTES) {
+      out[1 + i] = declassify(xb[i])
+      out[1 + F.BYTES + i] = declassify(yb[i])
+    }
+    declassify(a.ok)
+  }
+
+  // The ECDH shared secret: the x coordinate (big-endian) of [d] Q for the secret private
+  // key d (big-endian, S.BYTES) and the peer's public key Q (SEC 1 encoding, first `len`
   // bytes). False, and `out` all zero, if Q is not a valid point or the product is the
-  // identity.
-  fun ecdh(out: &mut Array<U8, F.BYTES>, d: &Array<U8, S.BYTES>, pub: &Array<U8, ENC>,
-    len: U32): Bool {
+  // identity. Only the 1-bit validity verdict is declassified.
+  fun ecdh(out: &mut Array<Secret<U8>, F.BYTES>, d: &Array<Secret<U8>, S.BYTES>,
+    pub: &Array<U8, ENC>, len: U32): Bool {
     val q = decode(pub, len)
-    var k: Array<U64, S.W> = [0; S.W]
+    var k: Array<Secret<U64>, S.W> = [0u64; S.W]
     for (i in 0u32 until S.BYTES) {
       val j = S.BYTES - 1 - i
       k[j / 8] = k[j / 8] | (d[i].toU64() << (8 * (j % 8)).toU64())
     }
-    val a = toAffine(mul(q.p, k))
-    val ok = q.ok && a.ok
-    val x = F.toBytes(a.p.x)
+    val a = toAffineSecret(mulSecret(toSecretPoint(q.p), k))
+    val ok: Secret<Bool> = q.ok & a.ok
+    val x = F.toBytesSecret(a.p.x)
     for (i in 0u32 until F.BYTES) { out[i] = select(ok, x[i], 0u8) }
-    ok
+    declassify(ok)
   }
 }
+
+// ---- laws ----------------------------------------------------------------------------
+
+// Booth 5-bit signed window recoding: for every 6-bit window x < 64, magnitude <= 16 and
+// signed value (if neg then -mag else mag) equals ((x + 1) >> 1) - 32 * (x >> 5).
+private fun boothSignMagMatches(x: U64): Secret<Bool> {
+  val (neg, mag) = boothSignMagSecret(x)
+  val h = (x +% 1u64) >> 1u64
+  val expectedNeg = (x >> 5u64) == 1u64
+  val expectedMag = select(expectedNeg, 32u64 -% h, h)
+  (neg == expectedNeg) & (mag == expectedMag) & (mag <= 16u64)
+}
+
+law booth_sign_mag_spec(x: U64):
+  (x >= 64u64) | boothSignMagMatches(x)
+  proof by
+    simp
+    bv

@@ -76,9 +76,19 @@ fun ed448Verify(pk: &Array<U8, 57>, sig: &Array<U8, 114>, msg: &Bytes, ctx: &Byt
 export fun ed448_verify(pk: &Array<U8, 57>, sig: &Array<U8, 114>, msg: &Bytes, ctx: &Bytes): Bool =
   ed448Verify(pk, sig, msg, ctx)
 
-// The encoding of [k] B for a little-endian k < 2^448 (56 bytes)
-export fun ed448_mulb(out: &mut Array<U8, 57>, k: &Array<U8, 56>) {
-  var ki: Array<U64, 7> = [0; 7]
+// The encoding of [k] B for a secret little-endian k < 2^448 (56 bytes): constant-time
+// scalar multiplication checked by `Secret<..>`, with explicit `declassify` only at the
+// public-key point output.
+export fun ed448_mulb(out: &mut Array<U8, 57>, k: &Array<Secret<U8>, 56>) {
+  var ki: Array<Secret<U64>, 7> = [0u64; 7]
   for (i in 0u32 until 56) { ki[i / 8] = ki[i / 8] | (k[i].toU64() << (8 * (i % 8)).toU64()) }
-  out = Ed448.encode(Ed448.mul(Ed448.G, ki))
+  val enc = Ed448.encodeSecret(Ed448.mulSecret(Ed448.gSecret(), ki))
+  for (i in 0u32 until 57) { out[i] = declassify(enc[i]) }
 }
+
+// ---- laws ----------------------------------------------------------------------------
+
+// Unpacking 56 little-endian bytes into 7 x 64-bit limbs keeps limb index < 7 and shift < 64.
+law ed448_scalar_byte_index_bounds(i: U32):
+  i >= 56u32 || (i / 8u32 < 7u32 && 8u32 * (i % 8u32) < 64u32)
+  proof by bv

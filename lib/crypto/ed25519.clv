@@ -889,6 +889,226 @@ export fun ed25519_verify_zip215(pk: &Array<U8, 32>, sig: &Array<U8, 64>, msg: &
   feEq(difference.x, FE_ZERO) && feEq(difference.y, difference.z)
 }
 
+// ---- constant-time Secret<..> field, scalar, and point ops (SPEC-v1 §9) ---------------
+// Separated cleanly from the variable-time public verification path (`edDoubleScalarMul`,
+// `ed25519_verify*`) above so signing / secret scalar operations are compiler-checked
+// constant time with zero branches, secret indices, or traps.
+
+inline fun feCarryWideSecret(c0: Secret<U128>, c1: Secret<U128>, c2: Secret<U128>,
+  c3: Secret<U128>, c4: Secret<U128>): Array<Secret<U64>, 5> {
+  val d1 = c1 +% (c0 >> 51)
+  val d2 = c2 +% (d1 >> 51)
+  val d3 = c3 +% (d2 >> 51)
+  val d4 = c4 +% (d3 >> 51)
+  val top = (d4 >> 51).truncU64()
+  val r0 = (c0.truncU64() & MASK51) +% top *% 19u64
+  val r1 = (d1.truncU64() & MASK51) +% (r0 >> 51)
+  [r0 & MASK51, r1, d2.truncU64() & MASK51, d3.truncU64() & MASK51, d4.truncU64() & MASK51]
+}
+
+fun feMulSecret(a: Array<Secret<U64>, 5>, b: Array<Secret<U64>, 5>): Array<Secret<U64>, 5> {
+  val b1 = b[1] *% 19u64
+  val b2 = b[2] *% 19u64
+  val b3 = b[3] *% 19u64
+  val b4 = b[4] *% 19u64
+  val c0 = mulWide(a[0], b[0]) +% mulWide(a[4], b1) +% mulWide(a[3], b2) +% mulWide(a[2], b3) +%
+    mulWide(a[1], b4)
+  val c1 = mulWide(a[1], b[0]) +% mulWide(a[0], b[1]) +% mulWide(a[4], b2) +% mulWide(a[3], b3) +%
+    mulWide(a[2], b4)
+  val c2 = mulWide(a[2], b[0]) +% mulWide(a[1], b[1]) +% mulWide(a[0], b[2]) +% mulWide(a[4], b3) +%
+    mulWide(a[3], b4)
+  val c3 = mulWide(a[3], b[0]) +% mulWide(a[2], b[1]) +% mulWide(a[1], b[2]) +%
+    mulWide(a[0], b[3]) +% mulWide(a[4], b4)
+  val c4 = mulWide(a[4], b[0]) +% mulWide(a[3], b[1]) +% mulWide(a[2], b[2]) +%
+    mulWide(a[1], b[3]) +% mulWide(a[0], b[4])
+  feCarryWideSecret(c0, c1, c2, c3, c4)
+}
+
+fun feSqSecret(a: Array<Secret<U64>, 5>): Array<Secret<U64>, 5> {
+  val a3 = a[3] *% 19u64
+  val a4 = a[4] *% 19u64
+  val c0 = mulWide(a[0], a[0]) +% ((mulWide(a[1], a4) +% mulWide(a[2], a3)) << 1)
+  val c1 = mulWide(a[3], a3) +% ((mulWide(a[0], a[1]) +% mulWide(a[2], a4)) << 1)
+  val c2 = mulWide(a[1], a[1]) +% ((mulWide(a[0], a[2]) +% mulWide(a[4], a3)) << 1)
+  val c3 = mulWide(a[4], a4) +% ((mulWide(a[0], a[3]) +% mulWide(a[1], a[2])) << 1)
+  val c4 = mulWide(a[2], a[2]) +% ((mulWide(a[0], a[4]) +% mulWide(a[1], a[3])) << 1)
+  feCarryWideSecret(c0, c1, c2, c3, c4)
+}
+
+inline fun feWeakSecret(a: Array<Secret<U64>, 5>): Array<Secret<U64>, 5> =
+  [(a[0] & MASK51) +% (a[4] >> 51) *% 19u64,
+    (a[1] & MASK51) +% (a[0] >> 51),
+    (a[2] & MASK51) +% (a[1] >> 51),
+    (a[3] & MASK51) +% (a[2] >> 51),
+    (a[4] & MASK51) +% (a[3] >> 51)]
+
+inline fun feAddSecret(a: Array<Secret<U64>, 5>, b: Array<Secret<U64>, 5>): Array<Secret<U64>, 5> =
+  [a[0] +% b[0], a[1] +% b[1], a[2] +% b[2], a[3] +% b[3], a[4] +% b[4]]
+
+inline fun feSubSecret(a: Array<Secret<U64>, 5>, b: Array<Secret<U64>, 5>): Array<Secret<U64>, 5> =
+  feWeakSecret([(a[0] +% 0x7FFFFFFFFFFED0u64) -% b[0],
+    (a[1] +% 0x7FFFFFFFFFFFF0u64) -% b[1],
+    (a[2] +% 0x7FFFFFFFFFFFF0u64) -% b[2],
+    (a[3] +% 0x7FFFFFFFFFFFF0u64) -% b[3],
+    (a[4] +% 0x7FFFFFFFFFFFF0u64) -% b[4]])
+
+inline fun feSelectSecret(c: Secret<Bool>, a: Array<Secret<U64>, 5>,
+  b: Array<Secret<U64>, 5>): Array<Secret<U64>, 5> =
+  [select(c, a[0], b[0]), select(c, a[1], b[1]), select(c, a[2], b[2]),
+    select(c, a[3], b[3]), select(c, a[4], b[4])]
+
+fun feSqNSecret(a: Array<Secret<U64>, 5>, n: U32): Array<Secret<U64>, 5> {
+  var r = feSqSecret(a)
+  for (i in 1u32 until n) { r = feSqSecret(r) }
+  r
+}
+
+fun feInvertSecret(z: Array<Secret<U64>, 5>): Array<Secret<U64>, 5> {
+  val z2 = feSqSecret(z)
+  val z9 = feMulSecret(z, feSqNSecret(z2, 2))
+  val z11 = feMulSecret(z2, z9)
+  val e5 = feMulSecret(z9, feSqSecret(z11))
+  val e10 = feMulSecret(feSqNSecret(e5, 5), e5)
+  val e20 = feMulSecret(feSqNSecret(e10, 10), e10)
+  val e40 = feMulSecret(feSqNSecret(e20, 20), e20)
+  val e50 = feMulSecret(feSqNSecret(e40, 10), e10)
+  val e100 = feMulSecret(feSqNSecret(e50, 50), e50)
+  val e200 = feMulSecret(feSqNSecret(e100, 100), e100)
+  val e250 = feMulSecret(feSqNSecret(e200, 50), e50)
+  feMulSecret(feSqNSecret(e250, 5), z11)
+}
+
+fun feToBytesSecret(out: &mut Array<Secret<U8>, 32>, a: Array<Secret<U64>, 5>) {
+  val t = feWeakSecret(a)
+  var q = (t[0] +% 19u64) >> 51
+  q = (t[1] +% q) >> 51
+  q = (t[2] +% q) >> 51
+  q = (t[3] +% q) >> 51
+  q = (t[4] +% q) >> 51
+  val l0 = t[0] +% 19u64 *% q
+  val l1 = t[1] +% (l0 >> 51)
+  val l2 = t[2] +% (l1 >> 51)
+  val l3 = t[3] +% (l2 >> 51)
+  val l4 = (t[4] +% (l3 >> 51)) & MASK51
+  val m0 = l0 & MASK51
+  val m1 = l1 & MASK51
+  val m2 = l2 & MASK51
+  val m3 = l3 & MASK51
+  out.storeLe64(0, m0 | (m1 << 51))
+  out.storeLe64(8, (m1 >> 13) | (m2 << 38))
+  out.storeLe64(16, (m2 >> 26) | (m3 << 25))
+  out.storeLe64(24, (m3 >> 39) | (l4 << 12))
+}
+
+// Constant-time scalar arithmetic mod L (for secret nonces / signing scalars).
+fun scAddSecret(a: Array<Secret<U64>, 4>, b: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> {
+  val (r0, c0) = addCarry(a[0], b[0], false)
+  val (r1, c1) = addCarry(a[1], b[1], c0)
+  val (r2, c2) = addCarry(a[2], b[2], c1)
+  val (r3, _) = addCarry(a[3], b[3], c2)
+  [r0, r1, r2, r3]
+}
+
+fun scSubSecret(a: Array<Secret<U64>, 4>, b: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> {
+  val (r0, c0) = subBorrow(a[0], b[0], false)
+  val (r1, c1) = subBorrow(a[1], b[1], c0)
+  val (r2, c2) = subBorrow(a[2], b[2], c1)
+  val (r3, _) = subBorrow(a[3], b[3], c2)
+  [r0, r1, r2, r3]
+}
+
+fun scBelowLSecret(a: Array<Secret<U64>, 4>): Secret<Bool> {
+  val (_, c0) = subBorrow(a[0], SC_L[0], false)
+  val (_, c1) = subBorrow(a[1], SC_L[1], c0)
+  val (_, c2) = subBorrow(a[2], SC_L[2], c1)
+  val (_, c3) = subBorrow(a[3], SC_L[3], c2)
+  c3
+}
+
+fun scCondSubLSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> {
+  val below = scBelowLSecret(a)
+  val sub = scSubSecret(a, SC_L)
+  [select(below, a[0], sub[0]), select(below, a[1], sub[1]),
+    select(below, a[2], sub[2]), select(below, a[3], sub[3])]
+}
+
+fun scLoSecret(x: Array<Secret<U64>, 8>): Array<Secret<U64>, 4> =
+  [x[0], x[1], x[2], x[3] & 0x0FFFFFFFFFFFFFFFu64]
+
+fun scHiSecret(x: Array<Secret<U64>, 8>): Array<Secret<U64>, 5> =
+  [(x[3] >> 60) | (x[4] << 4), (x[4] >> 60) | (x[5] << 4), (x[5] >> 60) | (x[6] << 4),
+    (x[6] >> 60) | (x[7] << 4), x[7] >> 60]
+
+fun scMulCSecret(h: Array<Secret<U64>, 5>): Array<Secret<U64>, 8> {
+  var r: Array<Secret<U64>, 8> = [0u64; 8]
+  var carry: Secret<U64> = 0u64
+  for (i in 0u32 until 5) {
+    val t = mulWide(h[i], SC_L[0]) +% carry.toU128()
+    r[i] = t.truncU64()
+    carry = (t >> 64).truncU64()
+  }
+  r[5] = carry
+  carry = 0u64
+  for (i in 0u32 until 5) {
+    val t = mulWide(h[i], SC_L[1]) +% r[i + 1].toU128() +% carry.toU128()
+    r[i + 1] = t.truncU64()
+    carry = (t >> 64).truncU64()
+  }
+  r[6] = carry
+  r
+}
+
+// Constant-time 512-bit -> 256-bit reduction mod L for secret nonces / signing scalars.
+fun scReduceSecret(x: Array<Secret<U64>, 8>): Array<Secret<U64>, 4> {
+  val y1 = scMulCSecret(scHiSecret(x))
+  val y2 = scMulCSecret(scHiSecret(y1))
+  val y3 = scMulCSecret(scHiSecret(y2))
+  val pos = scAddSecret(scAddSecret(scLoSecret(x), scLoSecret(y2)), SC_2L)
+  val v = scSubSecret(scSubSecret(pos, scLoSecret(y1)), scLoSecret(y3))
+  scCondSubLSecret(scCondSubLSecret(scCondSubLSecret(v)))
+}
+
+// Extended coordinates for constant-time Ed25519 scalar multiplication (`Secret<..>`).
+data P3Secret(val x: Array<Secret<U64>, 5>, val y: Array<Secret<U64>, 5>,
+  val z: Array<Secret<U64>, 5>, val t: Array<Secret<U64>, 5>)
+
+fun edAddCompleteSecret(p: P3Secret, q: P3Secret): P3Secret {
+  val a = feMulSecret(feSubSecret(p.y, p.x), feSubSecret(q.y, q.x))
+  val b = feMulSecret(feAddSecret(p.y, p.x), feAddSecret(q.y, q.x))
+  val c = feMulSecret(feMulSecret(p.t, ED_2D), q.t)
+  val d = feMulSecret(feAddSecret(p.z, p.z), q.z)
+  val e = feSubSecret(b, a)
+  val f = feSubSecret(d, c)
+  val g = feAddSecret(d, c)
+  val h = feAddSecret(b, a)
+  P3Secret(feMulSecret(e, f), feMulSecret(g, h), feMulSecret(f, g), feMulSecret(e, h))
+}
+
+inline fun edSelectP3Secret(c: Secret<Bool>, p: P3Secret, q: P3Secret): P3Secret =
+  P3Secret(feSelectSecret(c, p.x, q.x), feSelectSecret(c, p.y, q.y),
+    feSelectSecret(c, p.z, q.z), feSelectSecret(c, p.t, q.t))
+
+// Constant-time [k] p on Ed25519 using complete addition and 4-bit scanning table lookup.
+fun edMulSecret(p: P3Secret, k: Array<Secret<U64>, 4>): P3Secret {
+  val id = P3Secret(FE_ZERO, FE_ONE, FE_ONE, FE_ZERO)
+  var tab: Array<P3Secret, 16> = [id; 16]
+  tab[1] = p
+  for (i in 2u32 until 16) { tab[i] = edAddCompleteSecret(tab[i - 1], p) }
+  var r = id
+  for (w in 0u32 until 64) {
+    val idx = 63u32 - w
+    r = edAddCompleteSecret(r, r)
+    r = edAddCompleteSecret(r, r)
+    r = edAddCompleteSecret(r, r)
+    r = edAddCompleteSecret(r, r)
+    val digit = (k[idx / 16u32] >> (4u32 * (idx % 16u32)).toU64()) & 15u64
+    var q = id
+    for (j in 0u64 until 16) { q = edSelectP3Secret(j == digit, tab[j], q) }
+    r = edAddCompleteSecret(r, q)
+  }
+  r
+}
+
 // ---- laws ----------------------------------------------------------------------------
 
 // feWeak reduces any five 64-bit limbs into limbs strictly below 2^52 (limbs 1..4 below

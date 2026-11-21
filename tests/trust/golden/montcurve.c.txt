@@ -1,15 +1,25 @@
-build      program                  sha256:0d57d065d390a560d8a7c1941c5fc94adc804d80fda0aee40ee38c935b8cf084  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:577a074fd82bdf26f0b5270d49f1202d411a000cd7af312bc5bba2d40d734668  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
-checked    trap sites               0
-           scheduled order          29 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                22 of 22 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 22 of 22; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+checked    trap sites               2 (shift 2)
+           scheduled order          32 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           optimizer                25 of 25 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 25 of 25; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
-assumed    intrinsics               6: the instruction computes its reference body (tests/hw)
+assumed    laws                     2 not proven (not checked 2)
+           intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            C semantics              signed conversion and `>>` are two's complement (clang)
            CPU                      executes the instructions as documented
 
-function crypto::gcdSteps  (lib/crypto/montcurve.clv:6337)
+function montLadderBitSecret  (lib/crypto/montcurve.clv:19)
+  checks      remaining      shift 1
+  schedule    reordered      1 regions (7 items), validated
+function montMaskByteSecret  (lib/crypto/montcurve.clv:22)
+  checks      remaining      shift 1
+  schedule    reordered      1 regions (7 items), validated
+function crypto::gcdSteps  (lib/crypto/montcurve.clv:7318)
+  checks      remaining      none
+  schedule    reordered      1 regions (38 items), validated
+function crypto::gcdStepsSecret  (lib/crypto/montcurve.clv:7377)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
 function hwSha256Ch  (lib/crypto/montcurve.clv:17)

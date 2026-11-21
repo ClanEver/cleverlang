@@ -298,11 +298,21 @@ inline fun scalarBE(k: &Array<U8, 32>): Array<U64, 4> {
   r
 }
 
-// [k] G1 and [k] G2 as SEC 1 uncompressed points (false for the identity)
-export fun bls_g1_mul(out: &mut Array<U8, 97>, k: &Array<U8, 32>): Bool =
-  Bls12G1.encode(out, Bls12G1.mul(Bls12G1.G, scalarBE(k)))
-export fun bls_g2_mul(out: &mut Array<U8, 193>, k: &Array<U8, 32>): Bool =
-  Bls12G2.encode(out, Bls12G2.mul(Bls12G2.G, scalarBE(k)))
+inline fun scalarBESecret(k: &Array<Secret<U8>, 32>): Array<Secret<U64>, 4> {
+  var r: Array<Secret<U64>, 4> = [0u64; 4]
+  for (i in 0u32 until 32) {
+    val j = 31 - i
+    r[j / 8] = r[j / 8] | (k[i].toU64() << (8 * (j % 8)).toU64())
+  }
+  r
+}
+
+// [k] G1 and [k] G2 as SEC 1 uncompressed points (false for the identity); constant-time
+// in the secret scalar k with explicit `declassify` only at the public point output.
+export fun bls_g1_mul(out: &mut Array<U8, 97>, k: &Array<Secret<U8>, 32>): Bool =
+  Bls12G1.encodePublicFromSecret(out, Bls12G1.mulSecret(Bls12G1.gSecret(), scalarBESecret(k)))
+export fun bls_g2_mul(out: &mut Array<U8, 193>, k: &Array<Secret<U8>, 32>): Bool =
+  Bls12G2.encodePublicFromSecret(out, Bls12G2.mulSecret(Bls12G2.gSecret(), scalarBESecret(k)))
 
 // e([a] G1, [b] G2) as the 72 words of its 12 Fp coefficients, plain integers, in the
 // tower's order (c0.c0.c0, c0.c0.c1, c0.c1.c0, ..., c1.c2.c1)
@@ -336,3 +346,13 @@ export fun bls_g2_decode(out: &mut Array<U8, 193>, b: &Array<U8, 193>, len: U32)
   if (!q.ok) { return false }
   Bls12G2.encode(out, q.p)
 }
+
+// ---- laws ----------------------------------------------------------------------------
+
+// BLS12-381 parameter |x| = 0xd201000000010000 is even (bit 0 = 0), has bit 63 set, and
+// its Miller-loop shift |x| >> 1 has top bit at index 62.
+law bls_x_param_shape(k: U32):
+  (BLS_X & 1u64) == 0u64 && ((BLS_X >> 63u64) == 1u64) &&
+    (((BLS_X >> 1u64) >> 62u64) == 1u64) &&
+    (k >= 62u32 || (61u32 - k) < 62u32)
+  proof by bv

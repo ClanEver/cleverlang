@@ -1,71 +1,105 @@
-build      program                  sha256:2c03bc6188004f0eba6924476e8a33a606b1183b3a49eaa500a66a8cbfb9b43d  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:23b7dfddd8ce6ca14a431561bd4cf1b7972a78f9dd0c4330a924e63a0aa37f03  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
-proven     removed checks           226 (bounds 170, overflow 48, div 8)
-checked    trap sites               34 (bounds 26, div 2, overflow 6)
-           scheduled order          59 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                37 of 37 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 37 of 37; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+proven     removed checks           384 (bounds 286, overflow 84, div 14)
+checked    trap sites               68 (bounds 52, div 4, overflow 12)
+           scheduled order          84 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           optimizer                47 of 47 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 47 of 47; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
-assumed    laws                     2 not proven (not checked 2)
+assumed    laws                     3 not proven (not checked 3)
            host obligations         12 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
            intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            CPU                      executes the instructions as documented
 
-function keccakXorLanes  (lib/crypto/keccak.clv:39)
+function keccakXorLanes  (lib/crypto/keccak.clv:42)
   checks      remaining      bounds 3
               removed        bounds (branch) 1
   schedule    reordered      1 regions (14 items), validated
-function keccakStoreLanes  (lib/crypto/keccak.clv:44)
+function keccakStoreLanes  (lib/crypto/keccak.clv:47)
   checks      remaining      bounds 3
   schedule    reordered      1 regions (12 items), validated
-function keccakAbsorb  (lib/crypto/keccak.clv:51)
+function keccakAbsorb  (lib/crypto/keccak.clv:54)
   checks      remaining      div 1, overflow 3, bounds 11
               removed        bounds (branch) 2, bounds (range) 2, overflow (range) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 2, bounds (linear (1 facts, certificate checked)) 1
   schedule    reordered      5 regions (65 items), validated
-function keccakSqueeze  (lib/crypto/keccak.clv:67)
+function keccakSqueeze  (lib/crypto/keccak.clv:70)
   checks      remaining      div 1, overflow 3, bounds 9
               removed        bounds (range) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
   schedule    reordered      6 regions (54 items), validated
-function sha3_256  (lib/crypto/keccak.clv:85)
+function sha3_256  (lib/crypto/keccak.clv:88)
   checks      remaining      none
               removed        div (range) 1, bounds (range) 15, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (15 items), validated
-function sha3_512  (lib/crypto/keccak.clv:92)
+function sha3_512  (lib/crypto/keccak.clv:95)
   checks      remaining      none
               removed        div (range) 1, bounds (range) 15, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (15 items), validated
-function shake128  (lib/crypto/keccak.clv:99)
+function shake128  (lib/crypto/keccak.clv:102)
   checks      remaining      none
               removed        div (range) 2, bounds (range) 20, overflow (range) 6, overflow (linear (5 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 2, bounds (linear (2 facts, certificate checked)) 5, bounds (linear (1 facts, certificate checked)) 2
   schedule    reordered      3 regions (20 items), validated
-function shake256  (lib/crypto/keccak.clv:105)
+function shake256  (lib/crypto/keccak.clv:108)
   checks      remaining      none
               removed        div (range) 2, bounds (range) 20, overflow (range) 6, overflow (linear (5 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 2, bounds (linear (2 facts, certificate checked)) 5, bounds (linear (1 facts, certificate checked)) 2
   schedule    reordered      3 regions (20 items), validated
-function shake128Start  (lib/crypto/keccak.clv:115)
+function shake128Start  (lib/crypto/keccak.clv:118)
   checks      remaining      none
               removed        div (range) 1, bounds (range) 12, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
   schedule    reordered      1 regions (10 items), validated
-function shake128Block  (lib/crypto/keccak.clv:120)
+function shake128Block  (lib/crypto/keccak.clv:123)
   checks      remaining      none
               removed        bounds (range) 3
   schedule    reordered      1 regions (5 items), validated
-function shake256Start  (lib/crypto/keccak.clv:125)
+function shake256Start  (lib/crypto/keccak.clv:128)
   checks      remaining      none
               removed        div (range) 1, bounds (range) 12, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
   schedule    reordered      1 regions (10 items), validated
-function shake256Block  (lib/crypto/keccak.clv:130)
+function shake256Block  (lib/crypto/keccak.clv:133)
   checks      remaining      none
               removed        bounds (range) 3
   schedule    reordered      1 regions (5 items), validated
-function shake128Block2  (lib/crypto/keccak.clv:138)
+function shake128Block2  (lib/crypto/keccak.clv:141)
   checks      remaining      none
               removed        bounds (range) 6
   schedule    reordered      2 regions (10 items), validated
-function shake256Block2  (lib/crypto/keccak.clv:146)
+function shake256Block2  (lib/crypto/keccak.clv:149)
   checks      remaining      none
               removed        bounds (range) 6
   schedule    reordered      2 regions (10 items), validated
+function keccakF1600Secret  (lib/crypto/keccak.clv:172)
+  checks      remaining      none
+  schedule    reordered      2 regions (184 items), validated
+function keccakXorLanesSecret  (lib/crypto/keccak.clv:247)
+  checks      remaining      bounds 3
+              removed        bounds (branch) 1
+  schedule    reordered      1 regions (14 items), validated
+function keccakStoreLanesSecret  (lib/crypto/keccak.clv:251)
+  checks      remaining      bounds 3
+  schedule    reordered      1 regions (12 items), validated
+function keccakAbsorbSecret  (lib/crypto/keccak.clv:256)
+  checks      remaining      div 1, overflow 3, bounds 11
+              removed        bounds (branch) 2, bounds (range) 2, overflow (range) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 2, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      5 regions (65 items), validated
+function keccakSqueezeSecret  (lib/crypto/keccak.clv:272)
+  checks      remaining      div 1, overflow 3, bounds 9
+              removed        bounds (range) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      6 regions (54 items), validated
+function sha3_256Secret  (lib/crypto/keccak.clv:289)
+  checks      remaining      none
+              removed        div (range) 1, bounds (range) 15, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      2 regions (15 items), validated
+function sha3_512Secret  (lib/crypto/keccak.clv:296)
+  checks      remaining      none
+              removed        div (range) 1, bounds (range) 15, overflow (range) 4, overflow (linear (5 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 3, bounds (linear (1 facts, certificate checked)) 1
+  schedule    reordered      2 regions (15 items), validated
+function shake128Secret  (lib/crypto/keccak.clv:303)
+  checks      remaining      none
+              removed        div (range) 2, bounds (range) 20, overflow (range) 6, overflow (linear (5 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 2, bounds (linear (2 facts, certificate checked)) 5, bounds (linear (1 facts, certificate checked)) 2
+  schedule    reordered      3 regions (20 items), validated
+function shake256Secret  (lib/crypto/keccak.clv:309)
+  checks      remaining      none
+              removed        div (range) 2, bounds (range) 20, overflow (range) 6, overflow (linear (5 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 2, bounds (linear (2 facts, certificate checked)) 5, bounds (linear (1 facts, certificate checked)) 2
+  schedule    reordered      3 regions (20 items), validated
 function hwSha256Ch  (lib/crypto/keccak.clv:17)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated

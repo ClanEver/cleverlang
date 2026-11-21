@@ -42,6 +42,100 @@ const G2: Array<U64, 5> = [0x841414C24BF99A83, 0x61AFDEA685CC1578, 0x32C49E4C000
 instance QInv = Safegcd(Fq.M)
 fun fqInv(a: Array<U64, 4>): Array<U64, 4> = Fq.mul(QInv.inv(a), Fq.R3)
 
+// Secret-typed constant-time inversion in Fq (checked by `Secret<..>`, 0 declassify).
+fun fqInvSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> =
+  Fq.mulSecret(QInv.invSecret(a), Fq.R3)
+
+// Secret-typed constant-time 4-limb selection and GLV scalar decomposition on Vesta.
+inline fun select4Secret(c: Secret<Bool>, a: Array<Secret<U64>, 4>,
+  b: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> =
+  [select(c, a[0], b[0]), select(c, a[1], b[1]), select(c, a[2], b[2]), select(c, a[3], b[3])]
+
+fun roundMulShiftSecret(g: &Array<U64, 5>, k: &Array<Secret<U64>, 4>): Secret<U128> {
+  var t: Array<Secret<U64>, 9> = [0u64; 9]
+  for (i in 0u32 until 5) {
+    var carry: Secret<U64> = 0u64
+    for (j in 0u32 until 4) {
+      val w = mulWide(g[i], k[j]) +% t[i + j].toU128() +% carry.toU128()
+      t[i + j] = w.truncU64()
+      carry = (w >> 64).truncU64()
+    }
+    t[i + 4] = carry
+  }
+  (t[6].toU128() | (t[7].toU128() << 64)) +% (t[5] >> 63).toU128()
+}
+
+fun decomposeSecret(k: &Array<Secret<U64>, 4>): Array<Secret<I128>, 2> {
+  val c1 = roundMulShiftSecret(G1, k)
+  val c2 = roundMulShiftSecret(G2, k)
+  val k0 = k[0].toU128() | (k[1].toU128() << 64)
+  [(k0 -% c1 *% V1A -% c2 *% V2A).truncI128(), (c1 *% V1B_NEG -% c2 *% V2B).truncI128()]
+}
+
+// Complete projective addition and 4-bit windowed constant-time scalar multiplication on
+// Vesta (y^2 = x^3 + 5, a = 0, 3 b = 15) for secret scalars, separated from public MSMs.
+data VestaSecretPoint(val x: Array<Secret<U64>, 4>, val y: Array<Secret<U64>, 4>,
+  val z: Array<Secret<U64>, 4>)
+const VESTA_B3: Array<U64, 4> = [0x92784805fffffff1, 0xd85db123700e9597, 0x0000000000000000,
+  0x3fffffffffffffff]                                           // 15 R mod q
+
+fun vestaAddCompleteSecret(p: VestaSecretPoint, q: VestaSecretPoint): VestaSecretPoint {
+  var t0 = Fq.mulSecret(p.x, q.x)
+  var t1 = Fq.mulSecret(p.y, q.y)
+  var t2 = Fq.mulSecret(p.z, q.z)
+  var t3 = Fq.mulSecret(Fq.addSecret(p.x, p.y), Fq.addSecret(q.x, q.y))
+  var t4 = Fq.addSecret(t0, t1)
+  t3 = Fq.subSecret(t3, t4)
+  t4 = Fq.mulSecret(Fq.addSecret(p.y, p.z), Fq.addSecret(q.y, q.z))
+  var x3 = Fq.addSecret(t1, t2)
+  t4 = Fq.subSecret(t4, x3)
+  x3 = Fq.mulSecret(Fq.addSecret(p.x, p.z), Fq.addSecret(q.x, q.z))
+  var y3 = Fq.addSecret(t0, t2)
+  y3 = Fq.subSecret(x3, y3)
+  x3 = Fq.addSecret(t0, t0)
+  t0 = Fq.addSecret(x3, t0)
+  t2 = Fq.mulSecret(VESTA_B3, t2)
+  var z3 = Fq.addSecret(t1, t2)
+  t1 = Fq.subSecret(t1, t2)
+  y3 = Fq.mulSecret(VESTA_B3, y3)
+  x3 = Fq.mulSecret(t4, y3)
+  t2 = Fq.mulSecret(t3, t1)
+  x3 = Fq.subSecret(t2, x3)
+  y3 = Fq.mulSecret(y3, t0)
+  t1 = Fq.mulSecret(t1, z3)
+  y3 = Fq.addSecret(t1, y3)
+  t0 = Fq.mulSecret(t0, t3)
+  z3 = Fq.mulSecret(z3, t4)
+  z3 = Fq.addSecret(z3, t0)
+  VestaSecretPoint(x3, y3, z3)
+}
+
+inline fun vestaChooseSecret(c: Secret<Bool>, p: VestaSecretPoint,
+  q: VestaSecretPoint): VestaSecretPoint =
+  VestaSecretPoint(select4Secret(c, p.x, q.x), select4Secret(c, p.y, q.y),
+    select4Secret(c, p.z, q.z))
+
+// [k] p on Vesta for a secret 256-bit scalar k (constant time, 4-bit scanning table).
+fun vestaScalarMulSecret(p: VestaSecretPoint, k: Array<Secret<U64>, 4>): VestaSecretPoint {
+  val id = VestaSecretPoint([0u64; 4], Fq.ONE, [0u64; 4])
+  var tab: Array<VestaSecretPoint, 16> = [id; 16]
+  tab[1] = p
+  for (i in 2u32 until 16) { tab[i] = vestaAddCompleteSecret(tab[i - 1], p) }
+  var r = id
+  for (w in 0u32 until 64) {
+    val idx = 63u32 - w
+    r = vestaAddCompleteSecret(r, r)
+    r = vestaAddCompleteSecret(r, r)
+    r = vestaAddCompleteSecret(r, r)
+    r = vestaAddCompleteSecret(r, r)
+    val digit = (k[idx / 16u32] >> (4u32 * (idx % 16u32)).toU64()) & 15u64
+    var q = id
+    for (j in 0u64 until 16) { q = vestaChooseSecret(j == digit, tab[j], q) }
+    r = vestaAddCompleteSecret(r, q)
+  }
+  r
+}
+
 // The same in variable time, for the MSM only: its inputs are public (a verifier's
 // commitments and challenges) and it is variable time throughout; everything else in this
 // file stays constant time. This is libsecp256k1's modinv64_var: batches of 62 divsteps
