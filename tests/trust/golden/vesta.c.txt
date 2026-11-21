@@ -1,12 +1,11 @@
-build      program                  sha256:6a89620ae7a6a6a205b0865c65f4e60cf39e5d111af306a137e13bbff8de1f90  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:3561f713d2511059e10ddee9492244bdbf22b7098995f822df03121413358f95  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
-proven     removed checks           11099 (overflow 6455, bounds 4327, shift 142, div 145, overlap 30)
+proven     removed checks           11095 (overflow 6451, bounds 4327, shift 142, div 145, overlap 30)
            preconditions            111 discharged at the call site
-checked    trap sites               1121 (bounds 231, precondition 159, shift 28, overflow 611, div 30, overlap 62)
+checked    trap sites               1120 (bounds 231, precondition 159, shift 28, overflow 610, div 30, overlap 62)
            scheduled order          483 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                168 of 169 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 169 of 169; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
-tested     not validated            1 functions the optimizer's validator could not check: vesta_msm_booth$impl
-           passes                   Parser, Elab, Effects, Secrecy, ParOutline, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
+           optimizer                169 of 169 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 169 of 169; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+tested     passes                   Parser, Elab, Effects, Secrecy, ParOutline, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    laws                     1 not proven (not checked 1)
            host obligations         12 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
            intrinsics               6: the instruction computes its reference body (tests/hw)
@@ -15,88 +14,88 @@ trusted    C compiler               the host's C compiler (identity left out: --
            runtimes                 clever_rt.c
            CPU                      executes the instructions as documented
 
-function QInv.updateDe  (lib/crypto/vesta.clv:7709)
+function QInv.updateDe  (lib/crypto/vesta.clv:7431)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function QInv.normalize  (lib/crypto/vesta.clv:7737)
+function QInv.normalize  (lib/crypto/vesta.clv:7459)
   checks      remaining      none
   schedule    reordered      1 regions (88 items), validated
-function QInv.inv  (lib/crypto/vesta.clv:7763)
+function QInv.inv  (lib/crypto/vesta.clv:7485)
   checks      remaining      none
   schedule    reordered      12 regions (1553 items), validated
-function crypto::Fq.row  (lib/crypto/vesta.clv:6852)
+function crypto::Fq.row  (lib/crypto/vesta.clv:7019)
   checks      remaining      bounds 5
               removed        overflow (linear (1 facts, certificate checked)) 21, bounds (linear (2 facts, certificate checked)) 10
   schedule    reordered      1 regions (71 items), validated
-function crypto::Fq.round  (lib/crypto/vesta.clv:6873)
+function crypto::Fq.round  (lib/crypto/vesta.clv:7040)
   checks      remaining      none
   schedule    reordered      1 regions (26 items), validated
-function crypto::Fq.canon  (lib/crypto/vesta.clv:6892)
+function crypto::Fq.canon  (lib/crypto/vesta.clv:7059)
   checks      remaining      none
   schedule    reordered      1 regions (20 items), validated
-function crypto::Fq.reduce  (lib/crypto/vesta.clv:6903)
+function crypto::Fq.reduce  (lib/crypto/vesta.clv:7070)
   checks      remaining      none
   schedule    reordered      6 regions (140 items), validated
-function crypto::Fq.mul  (lib/crypto/vesta.clv:6914)
+function crypto::Fq.mul  (lib/crypto/vesta.clv:7081)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
   schedule    reordered      11 regions (313 items), validated
-function crypto::Fq.sq  (lib/crypto/vesta.clv:6921)
+function crypto::Fq.sq  (lib/crypto/vesta.clv:7088)
   checks      remaining      none
   schedule    reordered      7 regions (255 items), validated
-function crypto::Fq.addProduct  (lib/crypto/vesta.clv:6955)
+function crypto::Fq.addProduct  (lib/crypto/vesta.clv:7122)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function crypto::Fq.sqChainStep  (lib/crypto/vesta.clv:6963)
+function crypto::Fq.sqChainStep  (lib/crypto/vesta.clv:7130)
   checks      remaining      none
   schedule    reordered      15 regions (298 items), validated
-function crypto::Fq.sqPublicChain  (lib/crypto/vesta.clv:6994)
+function crypto::Fq.sqPublicChain  (lib/crypto/vesta.clv:7161)
   checks      remaining      precondition 1
   preconds    discharged     by range 1
   schedule    reordered      17 regions (339 items), validated
-function crypto::Fq.add  (lib/crypto/vesta.clv:7006)
+function crypto::Fq.add  (lib/crypto/vesta.clv:7173)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function crypto::Fq.sub  (lib/crypto/vesta.clv:7015)
+function crypto::Fq.sub  (lib/crypto/vesta.clv:7182)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Fq.toMont  (lib/crypto/vesta.clv:7029)
+function crypto::Fq.toMont  (lib/crypto/vesta.clv:7196)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
   schedule    reordered      11 regions (309 items), validated
-function crypto::Fq.fromMont  (lib/crypto/vesta.clv:7030)
+function crypto::Fq.fromMont  (lib/crypto/vesta.clv:7197)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
   schedule    reordered      10 regions (256 items), validated
-function crypto::Fq.isZero  (lib/crypto/vesta.clv:7032)
+function crypto::Fq.isZero  (lib/crypto/vesta.clv:7199)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function crypto::Fq.eq  (lib/crypto/vesta.clv:7033)
+function crypto::Fq.eq  (lib/crypto/vesta.clv:7200)
   checks      remaining      none
   schedule    reordered      1 regions (16 items), validated
-function crypto::Fq.neg  (lib/crypto/vesta.clv:7035)
+function crypto::Fq.neg  (lib/crypto/vesta.clv:7202)
   checks      remaining      none
   schedule    reordered      1 regions (21 items), validated
-function crypto::Fq.dbl  (lib/crypto/vesta.clv:7036)
+function crypto::Fq.dbl  (lib/crypto/vesta.clv:7203)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function crypto::Fq.mulPlain  (lib/crypto/vesta.clv:7039)
+function crypto::Fq.mulPlain  (lib/crypto/vesta.clv:7206)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.addPlain  (lib/crypto/vesta.clv:7046)
+function crypto::Fq.addPlain  (lib/crypto/vesta.clv:7213)
   checks      remaining      none
   schedule    reordered      3 regions (28 items), validated
-function crypto::Fq.subPlain  (lib/crypto/vesta.clv:7051)
+function crypto::Fq.subPlain  (lib/crypto/vesta.clv:7218)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function crypto::Fq.mulChain  (lib/crypto/vesta.clv:7059)
+function crypto::Fq.mulChain  (lib/crypto/vesta.clv:7226)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
   schedule    reordered      12 regions (314 items), validated
-function crypto::Fq.sqChain  (lib/crypto/vesta.clv:7065)
+function crypto::Fq.sqChain  (lib/crypto/vesta.clv:7232)
   checks      remaining      none
   schedule    reordered      9 regions (263 items), validated
-function crypto::Fq.mulTput  (lib/crypto/vesta.clv:7070)
+function crypto::Fq.mulTput  (lib/crypto/vesta.clv:7237)
   checks      remaining      none
               removed        overflow (range) 336, bounds (range) 244
   schedule    reordered      3 regions (36 items), validated
@@ -278,201 +277,201 @@ function vesta_msm_booth_window  (lib/crypto/vesta.clv:776)
   assumptions emitted        requires threads > 0; requires n <= 4294967295
   schedule    reordered      1 regions (5 items), validated
   schedule    reordered      2 regions (15 items), validated
-function boothPiece  (lib/crypto/vesta.clv:802)
-  checks      remaining      overflow 5, shift 1
+function boothPiece  (lib/crypto/vesta.clv:805)
+  checks      remaining      overflow 4, shift 1
               removed        overflow (linear (1 facts, certificate checked)) 1
-  schedule    reordered      2 regions (23 items), validated
-function vesta_msm_booth_scratch_len  (lib/crypto/vesta.clv:804)
+  schedule    reordered      2 regions (20 items), validated
+function vesta_msm_booth_scratch_len  (lib/crypto/vesta.clv:807)
   checks      remaining      precondition 2, overflow 3
-              removed        shift (range) 1, div (linear (2 facts, certificate checked)) 1, overflow (linear (2 facts, certificate checked)) 2, overflow (linear (1 facts, certificate checked)) 1, overflow (linear (3 facts, certificate checked)) 1
+              removed        shift (range) 1, div (linear (2 facts, certificate checked)) 1, overflow (linear (2 facts, certificate checked)) 1, overflow (linear (1 facts, certificate checked)) 1, overflow (linear (3 facts, certificate checked)) 1
   assumptions emitted        requires 2 <= c; requires c <= 16
   schedule    reordered      1 regions (5 items), validated
-  schedule    reordered      2 regions (22 items), validated
-function boothWindow  (lib/crypto/vesta.clv:808)
+  schedule    reordered      2 regions (21 items), validated
+function boothWindow  (lib/crypto/vesta.clv:811)
   checks      remaining      precondition 4, overflow 3, overlap 20, bounds 19
-              removed        shift (range) 3, overflow (linear (2 facts, certificate checked)) 12, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (3 facts, certificate checked)) 5, bounds (range) 1, bounds (branch) 5, bounds (linear (4 facts, certificate checked)) 6, bounds (linear (3 facts, certificate checked)) 5, bounds (linear (2 facts, certificate checked)) 8, overlap (linear (2 facts, certificate checked)) 2, overlap (linear (1 facts, certificate checked)) 2, bounds (linear (5 facts, certificate checked)) 1
+              removed        shift (range) 3, overflow (linear (2 facts, certificate checked)) 11, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (3 facts, certificate checked)) 5, bounds (range) 1, bounds (branch) 5, bounds (linear (4 facts, certificate checked)) 6, bounds (linear (3 facts, certificate checked)) 5, bounds (linear (2 facts, certificate checked)) 8, overlap (linear (2 facts, certificate checked)) 2, overlap (linear (1 facts, certificate checked)) 2, bounds (linear (5 facts, certificate checked)) 1
   preconds    discharged     by range 3, by requires 2 <= c 1, by requires c <= 16 1, by linear (1 facts, certificate checked) 7
   assumptions emitted        requires 2 <= c; requires c <= 16
-  schedule    reordered      2 regions (23 items), validated
+  schedule    reordered      2 regions (22 items), validated
   schedule    reordered      8 regions (126 items), validated
-function finish  (lib/crypto/vesta.clv:862)
+function finish  (lib/crypto/vesta.clv:865)
   checks      remaining      none
               removed        overflow (range) 252, bounds (range) 180
   schedule    reordered      1 regions (32 items), validated
-function vesta_msm  (lib/crypto/vesta.clv:879)
+function vesta_msm  (lib/crypto/vesta.clv:882)
   checks      remaining      precondition 7, overflow 24, div 1
               removed        shift (range) 6, overflow (linear (3 facts, certificate checked)) 4, div (linear (2 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 18, overflow (linear (1 facts, certificate checked)) 4
   preconds    discharged     by requires 2 <= c 1, by requires c <= 16 1, by range 1, by linear (2 facts, certificate checked) 2, by linear (1 facts, certificate checked) 1
   assumptions emitted        requires 2 <= c; requires c <= 16
   schedule    reordered      5 regions (99 items), validated
   schedule    reordered      1 regions (7 items), validated
-function parPiece  (lib/crypto/vesta.clv:899)
+function parPiece  (lib/crypto/vesta.clv:902)
   checks      remaining      overflow 16, div 3, shift 1
               removed        overflow (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 6, div (linear (2 facts, certificate checked)) 3, overflow (linear (1 facts, certificate checked)) 2, shift (linear (2 facts, certificate checked)) 1
   schedule    reordered      5 regions (98 items), validated
-function vesta_msm_par_scratch_len  (lib/crypto/vesta.clv:900)
+function vesta_msm_par_scratch_len  (lib/crypto/vesta.clv:903)
   checks      remaining      overflow 18, div 3, shift 1
               removed        overflow (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 6, div (linear (2 facts, certificate checked)) 3, overflow (linear (1 facts, certificate checked)) 2, shift (linear (2 facts, certificate checked)) 1
   schedule    reordered      6 regions (108 items), validated
-function vesta_msm_par_pre_len  (lib/crypto/vesta.clv:902)
+function vesta_msm_par_pre_len  (lib/crypto/vesta.clv:905)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (4 items), validated
-function rangeLo  (lib/crypto/vesta.clv:905)
+function rangeLo  (lib/crypto/vesta.clv:908)
   checks      remaining      overflow 1, div 1
   schedule    reordered      1 regions (7 items), validated
-function vesta_msm_booth$par0  (lib/crypto/vesta.clv:926)
+function vesta_msm_booth$par0  (lib/crypto/vesta.clv:931)
   checks      remaining      precondition 4, overflow 2
-              removed        shift (range) 1, overflow (linear (2 facts, certificate checked)) 2, overflow (linear (1 facts, certificate checked)) 1, overflow (linear (3 facts, certificate checked)) 2, bounds (linear (4 facts, certificate checked)) 12
-  schedule    reordered      3 regions (48 items), validated
-function vesta_msm_booth  (lib/crypto/vesta.clv:916)
+              removed        shift (range) 1, overflow (linear (2 facts, certificate checked)) 1, overflow (linear (1 facts, certificate checked)) 1, overflow (linear (3 facts, certificate checked)) 2, bounds (linear (4 facts, certificate checked)) 12
+  schedule    reordered      3 regions (47 items), validated
+function vesta_msm_booth  (lib/crypto/vesta.clv:919)
   checks      remaining      precondition 7, overflow 2, bounds 12
-              removed        shift (range) 3, overflow (range) 12, div (linear (2 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 9, overflow (linear (1 facts, certificate checked)) 14, overflow (linear (3 facts, certificate checked)) 2, bounds (range) 3, bounds (linear (3 facts, certificate checked)) 3, bounds (linear (4 facts, certificate checked)) 1, overlap (linear (1 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, div (linear (3 facts, certificate checked)) 1
+              removed        shift (range) 3, overflow (range) 13, div (linear (2 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 7, overflow (linear (1 facts, certificate checked)) 14, overflow (linear (3 facts, certificate checked)) 2, bounds (range) 3, bounds (linear (3 facts, certificate checked)) 3, bounds (linear (4 facts, certificate checked)) 1, overlap (linear (1 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, div (linear (3 facts, certificate checked)) 1
   preconds    discharged     by range 1, by linear (2 facts, certificate checked) 1, by linear (1 facts, certificate checked) 2
   assumptions emitted        requires 2 <= c; requires c <= 16; requires n <= 4294967295
-  schedule    reordered      2 regions (31 items), validated
-  schedule    reordered      2 regions (94 items), validated
-function vesta_msm_par$par0  (lib/crypto/vesta.clv:951)
+  schedule    reordered      2 regions (30 items), validated
+  schedule    reordered      2 regions (95 items), validated
+function vesta_msm_par$par0  (lib/crypto/vesta.clv:956)
   checks      remaining      overflow 1, bounds 4
               removed        overflow (range) 3, overflow (linear (3 facts, certificate checked)) 1
   preconds    discharged     by range 4
   schedule    reordered      1 regions (20 items), validated
-function vesta_msm_par$par1  (lib/crypto/vesta.clv:958)
+function vesta_msm_par$par1  (lib/crypto/vesta.clv:963)
   checks      remaining      div 2, overflow 26, bounds 25, precondition 5
               removed        div (branch) 3, overflow (branch) 1, bounds (range) 2, shift (range) 2, overflow (linear (5 facts, certificate checked)) 1, overflow (linear (2 facts, certificate checked)) 9, overflow (linear (4 facts, certificate checked)) 1, overflow (linear (1 facts, certificate checked)) 3, bounds (linear (3 facts, certificate checked)) 1, overflow (linear (3 facts, certificate checked)) 4, div (linear (2 facts, certificate checked)) 5
   preconds    discharged     by linear (1 facts, certificate checked) 2, by linear (2 facts, certificate checked) 1
   schedule    reordered      7 regions (173 items), validated
-function vesta_msm_par  (lib/crypto/vesta.clv:943)
+function vesta_msm_par  (lib/crypto/vesta.clv:948)
   checks      remaining      precondition 11, overflow 35, div 1, bounds 13
               removed        overflow (range) 30, shift (range) 6, div (linear (2 facts, certificate checked)) 17, overflow (linear (2 facts, certificate checked)) 9, overflow (linear (3 facts, certificate checked)) 1, overflow (linear (1 facts, certificate checked)) 14, bounds (range) 2, overflow (requires 1 <= wp) 1, bounds (linear (2 facts, certificate checked)) 1
   assumptions emitted        requires 2 <= c; requires c <= 16; requires 1 <= tp; requires tp <= 1024; requires 1 <= wp; requires n <= 4294967295
   schedule    reordered      1 regions (36 items), validated
   schedule    reordered      7 regions (143 items), validated
-function fixedTableLen  (lib/crypto/vesta.clv:1007)
+function fixedTableLen  (lib/crypto/vesta.clv:1012)
   checks      remaining      overflow 2, div 1
   schedule    reordered      1 regions (9 items), validated
-function vesta_fixed_table_len  (lib/crypto/vesta.clv:1008)
+function vesta_fixed_table_len  (lib/crypto/vesta.clv:1013)
   checks      remaining      overflow 2, div 1
   schedule    reordered      1 regions (10 items), validated
-function fixedScratchLen  (lib/crypto/vesta.clv:1014)
+function fixedScratchLen  (lib/crypto/vesta.clv:1019)
   checks      remaining      overflow 19, shift 1
               removed        overflow (linear (3 facts, certificate checked)) 1, div (linear (2 facts, certificate checked)) 3, overflow (linear (2 facts, certificate checked)) 4, shift (linear (2 facts, certificate checked)) 2
   schedule    reordered      2 regions (83 items), validated
-function vesta_fixed_scratch_len  (lib/crypto/vesta.clv:1018)
+function vesta_fixed_scratch_len  (lib/crypto/vesta.clv:1023)
   checks      remaining      overflow 19, shift 1
               removed        overflow (linear (3 facts, certificate checked)) 1, div (linear (2 facts, certificate checked)) 3, overflow (linear (2 facts, certificate checked)) 4, shift (linear (2 facts, certificate checked)) 2
   schedule    reordered      2 regions (84 items), validated
-function prepareWindow  (lib/crypto/vesta.clv:1023)
+function prepareWindow  (lib/crypto/vesta.clv:1028)
   checks      remaining      precondition 3, overflow 4, bounds 2
               removed        bounds (loop, requires n <= pref.len) 1, bounds (loop, requires n <= js.len) 1, overflow (range) 588, bounds (range) 420, overflow (linear (3 facts, certificate checked)) 1, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2
   assumptions emitted        requires n <= js.len; requires n <= pref.len; requires w < windows
   schedule    reordered      1 regions (7 items), validated
   schedule    reordered      16 regions (388 items), validated
-function prepareAll  (lib/crypto/vesta.clv:1049)
+function prepareAll  (lib/crypto/vesta.clv:1054)
   checks      remaining      precondition 3
               removed        bounds (loop, requires n <= bases.len) 1, bounds (loop, requires n <= js.len) 3
   preconds    discharged     by requires n <= js.len 1, by requires n <= pref.len 1, by loop 1
   assumptions emitted        requires n <= js.len; requires n <= pref.len; requires n <= bases.len
   schedule    reordered      1 regions (7 items), validated
   schedule    reordered      5 regions (59 items), validated
-function vesta_prepare  (lib/crypto/vesta.clv:1073)
+function vesta_prepare  (lib/crypto/vesta.clv:1078)
   checks      remaining      precondition 5, overflow 17, bounds 2, overlap 2
               removed        shift (range) 6, bounds (range) 6, div (linear (2 facts, certificate checked)) 5, overflow (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 9, overflow (linear (1 facts, certificate checked)) 1, bounds (linear (7 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, bounds (linear (6 facts, certificate checked)) 2
   preconds    discharged     by range 6
   assumptions emitted        requires 2 <= c; requires c <= 16
   schedule    reordered      1 regions (14 items), validated
   schedule    reordered      1 regions (14 items), validated
-function baseDigits  (lib/crypto/vesta.clv:1085)
+function baseDigits  (lib/crypto/vesta.clv:1090)
   checks      remaining      overflow 6, precondition 4
               removed        shift (range) 4, overflow (range) 6, overflow (linear (2 facts, certificate checked)) 4, overflow (linear (1 facts, certificate checked)) 4, bounds (linear (3 facts, certificate checked)) 4, shift (linear (2 facts, certificate checked)) 2, overflow (linear (3 facts, certificate checked)) 1, overflow (linear (6 facts, certificate checked)) 1, overflow (linear (4 facts, certificate checked)) 1
   assumptions emitted        requires 2 <= c; requires c <= 16
   schedule    reordered      1 regions (20 items), validated
   schedule    reordered      4 regions (52 items), validated
-function fixedHalves  (lib/crypto/vesta.clv:1097)
+function fixedHalves  (lib/crypto/vesta.clv:1102)
   checks      remaining      overflow 2, precondition 2, bounds 1
               removed        overflow (linear (3 facts, certificate checked)) 1, overflow (linear (4 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 1, overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      1 regions (10 items), validated
   schedule    reordered      5 regions (58 items), validated
-function placeFixed  (lib/crypto/vesta.clv:1111)
+function placeFixed  (lib/crypto/vesta.clv:1116)
   checks      remaining      precondition 1, bounds 3, overflow 1
               removed        bounds (loop, requires np <= dig.len) 1, bounds (branch) 1, overflow (linear (2 facts, certificate checked)) 1
   assumptions emitted        requires np <= dig.len
   schedule    reordered      1 regions (28 items), validated
-function fixedSum  (lib/crypto/vesta.clv:1130)
+function fixedSum  (lib/crypto/vesta.clv:1135)
   checks      remaining      precondition 7, overflow 33, bounds 13, overlap 8, shift 6
               removed        shift (range) 8, div (linear (2 facts, certificate checked)) 5, overflow (linear (3 facts, certificate checked)) 6, overflow (linear (2 facts, certificate checked)) 33, overflow (linear (1 facts, certificate checked)) 23, bounds (range) 4, bounds (branch) 9, overflow (range) 2, shift (branch) 5, overflow (linear (4 facts, certificate checked)) 2, bounds (linear (7 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 13, overlap (linear (3 facts, certificate checked)) 5, bounds (linear (8 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 3, overlap (linear (2 facts, certificate checked)) 6, overlap (linear (1 facts, certificate checked)) 2, shift (linear (2 facts, certificate checked)) 1, shift (linear (3 facts, certificate checked)) 1, bounds (linear (4 facts, certificate checked)) 2, overlap (linear (4 facts, certificate checked)) 3, overlap (linear (5 facts, certificate checked)) 1
   preconds    discharged     by requires 2 <= c 1, by requires c <= 16 1, by range 2, by linear (2 facts, certificate checked) 2, by linear (1 facts, certificate checked) 5
   assumptions emitted        requires 2 <= c; requires c <= 16; requires 1 <= n
   schedule    reordered      1 regions (16 items), validated
   schedule    reordered      13 regions (197 items), validated
-function vesta_msm_fixed  (lib/crypto/vesta.clv:1178)
+function vesta_msm_fixed  (lib/crypto/vesta.clv:1183)
   checks      remaining      precondition 6, overflow 22
               removed        shift (range) 9, div (linear (2 facts, certificate checked)) 8, overflow (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 24, overflow (linear (1 facts, certificate checked)) 3, overflow (linear (4 facts, certificate checked)) 1
   preconds    discharged     by requires 2 <= c 1, by requires c <= 16 1, by range 1, by linear (2 facts, certificate checked) 2
   assumptions emitted        requires 2 <= c; requires c <= 16
   schedule    reordered      1 regions (14 items), validated
-function fixedPiece  (lib/crypto/vesta.clv:1191)
+function fixedPiece  (lib/crypto/vesta.clv:1196)
   checks      remaining      overflow 22, div 1, shift 1
               removed        overflow (linear (3 facts, certificate checked)) 1, div (linear (2 facts, certificate checked)) 3, overflow (linear (2 facts, certificate checked)) 4, shift (linear (2 facts, certificate checked)) 2
   schedule    reordered      3 regions (97 items), validated
-function vesta_msm_fixed_par_scratch_len  (lib/crypto/vesta.clv:1192)
+function vesta_msm_fixed_par_scratch_len  (lib/crypto/vesta.clv:1197)
   checks      remaining      overflow 23, div 1, shift 1
               removed        overflow (linear (3 facts, certificate checked)) 1, div (linear (2 facts, certificate checked)) 3, overflow (linear (2 facts, certificate checked)) 4, shift (linear (2 facts, certificate checked)) 2
   schedule    reordered      4 regions (103 items), validated
-function vesta_msm_fixed_par$par0  (lib/crypto/vesta.clv:1204)
+function vesta_msm_fixed_par$par0  (lib/crypto/vesta.clv:1209)
   checks      remaining      overflow 22, bounds 18, precondition 5
               removed        overflow (branch) 1, shift (range) 3, div (linear (2 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 7, overflow (linear (3 facts, certificate checked)) 3, overflow (linear (1 facts, certificate checked)) 1
   preconds    discharged     by linear (1 facts, certificate checked) 1
   schedule    reordered      4 regions (109 items), validated
-function vesta_msm_fixed_par  (lib/crypto/vesta.clv:1194)
+function vesta_msm_fixed_par  (lib/crypto/vesta.clv:1199)
   checks      remaining      precondition 8, overflow 28, bounds 13
               removed        overflow (range) 17, shift (range) 9, div (linear (2 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 18, overflow (linear (3 facts, certificate checked)) 2, bounds (range) 1, overflow (linear (1 facts, certificate checked)) 13, overflow (linear (4 facts, certificate checked)) 1
   assumptions emitted        requires 2 <= c; requires c <= 16; requires 1 <= tp; requires tp <= 1024; requires n <= 4294967295
   schedule    reordered      1 regions (24 items), validated
   schedule    reordered      2 regions (101 items), validated
-function vesta_to_mont  (lib/crypto/vesta.clv:1225)
+function vesta_to_mont  (lib/crypto/vesta.clv:1230)
   checks      remaining      overflow 1, precondition 1
               removed        bounds (range) 2, bounds (linear (3 facts, certificate checked)) 2
   schedule    reordered      1 regions (7 items), validated
-function toMont  (lib/crypto/vesta.clv:1231)
+function toMont  (lib/crypto/vesta.clv:1236)
   checks      remaining      none
               removed        bounds (loop) 3
   schedule    reordered      1 regions (7 items), validated
-function vesta_msm_canon  (lib/crypto/vesta.clv:1236)
+function vesta_msm_canon  (lib/crypto/vesta.clv:1241)
   checks      remaining      overflow 12, bounds 2, precondition 5, div 1
               removed        bounds (range) 1, shift (range) 2, overflow (linear (2 facts, certificate checked)) 8, bounds (linear (2 facts, certificate checked)) 1, overflow (linear (3 facts, certificate checked)) 5, div (linear (2 facts, certificate checked)) 4, overflow (linear (1 facts, certificate checked)) 2
   preconds    discharged     by linear (2 facts, certificate checked) 1
   schedule    reordered      1 regions (6 items), validated
-function vesta_msm_fixed_canon  (lib/crypto/vesta.clv:1247)
+function vesta_msm_fixed_canon  (lib/crypto/vesta.clv:1252)
   checks      remaining      overflow 23, bounds 3, precondition 7
               removed        bounds (range) 5, shift (range) 6, overflow (range) 1, overflow (linear (2 facts, certificate checked)) 24, bounds (linear (2 facts, certificate checked)) 3, overflow (linear (3 facts, certificate checked)) 6, div (linear (2 facts, certificate checked)) 8, overflow (linear (1 facts, certificate checked)) 3, bounds (linear (3 facts, certificate checked)) 1, overlap (linear (1 facts, certificate checked)) 1, overflow (linear (4 facts, certificate checked)) 1
   preconds    discharged     by range 3, by linear (2 facts, certificate checked) 4
   schedule    reordered      1 regions (6 items), validated
-function vesta_msm_par_canon  (lib/crypto/vesta.clv:1260)
+function vesta_msm_par_canon  (lib/crypto/vesta.clv:1265)
   checks      remaining      overflow 16, bounds 2, precondition 9, div 1
               removed        bounds (range) 1, overflow (range) 11, shift (range) 2, overflow (linear (2 facts, certificate checked)) 4, bounds (linear (2 facts, certificate checked)) 1, div (linear (2 facts, certificate checked)) 6, overflow (linear (3 facts, certificate checked)) 1, overflow (linear (1 facts, certificate checked)) 1
   preconds    discharged     by linear (2 facts, certificate checked) 3
   schedule    reordered      1 regions (6 items), validated
-function vesta_msm_fixed_par_canon  (lib/crypto/vesta.clv:1272)
+function vesta_msm_fixed_par_canon  (lib/crypto/vesta.clv:1277)
   checks      remaining      overflow 33, bounds 3, precondition 9
               removed        bounds (range) 5, shift (range) 6, overflow (range) 7, overflow (linear (2 facts, certificate checked)) 15, bounds (linear (2 facts, certificate checked)) 3, overflow (linear (3 facts, certificate checked)) 6, div (linear (2 facts, certificate checked)) 9, overflow (linear (1 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1, overlap (linear (1 facts, certificate checked)) 1
   preconds    discharged     by range 3, by linear (2 facts, certificate checked) 5
   schedule    reordered      1 regions (6 items), validated
-function crypto::pastaShape  (lib/crypto/vesta.clv:7088)
+function crypto::pastaShape  (lib/crypto/vesta.clv:7255)
   checks      remaining      precondition 3
   schedule    reordered      1 regions (11 items), validated
-function crypto::pow2Mod  (lib/crypto/vesta.clv:7102)
+function crypto::pow2Mod  (lib/crypto/vesta.clv:7269)
   checks      remaining      none
   schedule    reordered      2 regions (36 items), validated
-function crypto::ld  (lib/crypto/vesta.clv:7125)
+function crypto::ld  (lib/crypto/vesta.clv:7292)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function crypto::signed62  (lib/crypto/vesta.clv:7636)
+function crypto::signed62  (lib/crypto/vesta.clv:7358)
   checks      remaining      none
   schedule    reordered      1 regions (27 items), validated
-function crypto::gcdSteps  (lib/crypto/vesta.clv:7651)
+function crypto::gcdSteps  (lib/crypto/vesta.clv:7373)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::gcdUpdateFg  (lib/crypto/vesta.clv:7682)
+function crypto::gcdUpdateFg  (lib/crypto/vesta.clv:7404)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
 function hwSha256Ch  (lib/crypto/vesta.clv:17)

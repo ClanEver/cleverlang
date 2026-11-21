@@ -41,7 +41,7 @@ private fun b2sBlock(h: &mut Array<U32, 8>, block: &Array<U8, 64>, end: U64, las
   for (i in 0u64 until 8u64) { h[i] = h[i] ^ v[i] ^ v[i + 8u64] }
 }
 
-fun blake2sPersonal256(msg: &Bytes, personal: &Bytes): Array<U8, 32>
+export fun blake2sPersonal256(msg: &Bytes, personal: &Bytes): Array<U8, 32>
   requires personal.len == 8u64
 {
   var h = B2sIV

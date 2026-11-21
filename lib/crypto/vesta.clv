@@ -799,7 +799,10 @@ export fun vesta_msm_booth_window(n: U64, threads: U64): U64
   if (wider < narrower) { width + 1 } else { width }
 }
 
-private inline fun boothPiece(n: U64, c: U64): U64 = 12 + 2 * (bucketsOf(c) + 1) + 47 * n
+// 12 + 2 (buckets + 1) words, folded: written as `12 + 2 * (bucketsOf(c) + 1) + 47 * n`, the
+// strict validator could not match the JS (w32) overflow check of `windowsOf(c) *
+// boothPiece(n, c)` in vesta_msm_booth's contract after fold removed it.
+private inline fun boothPiece(n: U64, c: U64): U64 = 2 * (bucketsOf(c) + 7) + 47 * n
 
 export fun vesta_msm_booth_scratch_len(n: U64, c: U64): U64
   requires 2 <= c && c <= 16
@@ -919,8 +922,10 @@ export fun vesta_msm_booth(out: &mut Array<U64, 8>, bases: &Slice<U64>, scalars:
   22 * n <= pre.len && 8 * n <= bases.len && 4 * n <= scalars.len
 {
   if (n == 0) { return true }
+  // The points start where the 2 n halves of three words end, written as that same product
+  // so the strict translation validator sees the two views as disjoint without reassociating.
   prepare(bases.records<Point>(0, n), scalars, pre.records<Half>(0, 2 * n),
-    pre.records<Point>(6 * n, 2 * n), n)
+    pre.records<Point>(2 * n * 3, 2 * n), n)
   val windows = windowsOf(c)
   val piece = boothPiece(n, c)
   par for (i, sc in s.sub(0, windows * piece).chunks(piece)) {

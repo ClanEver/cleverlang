@@ -251,3 +251,11 @@ fun groth16Verify(proof: &Bytes, inputs: &Bytes, key: &Groth16Key): Groth16Resul
   if (Bls12Fp12.eq(blsFinalExp(all), Bls12Fp12.ONE)) { Groth16Result.Valid }
   else { Groth16Result.Pairing }
 }
+
+// Prepares the key and verifies one proof: the host-callable form of the two functions above
+// (a Groth16Key holds heap values and cannot cross the host boundary). None: the key prefix
+// is refused.
+export fun groth16_check(prefix: &Bytes, n: U64, proof: &Bytes, inputs: &Bytes): Groth16Result? {
+  val key = groth16PrepareTrustedKey(prefix, n)?
+  Some(groth16Verify(proof, inputs, key))
+}

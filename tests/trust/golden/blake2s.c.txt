@@ -1,11 +1,12 @@
-build      program                  sha256:dd3caa03f817ee74cee74b005b97ea732fdb244ba06dd1e200c319095a6f18ef  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:c8687751c488cde9a37b34fc7fbf57616224565eaa3f487bb21a95d1d5b0b1dd  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           222 (bounds 220, overflow 2)
 checked    trap sites               21 (bounds 20, precondition 1)
            scheduled order          43 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
            optimizer                25 of 25 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 25 of 25; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
-assumed    intrinsics               6: the instruction computes its reference body (tests/hw)
+assumed    host obligations         1 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
+           intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            CPU                      executes the instructions as documented
 

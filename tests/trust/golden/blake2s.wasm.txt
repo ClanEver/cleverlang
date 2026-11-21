@@ -1,4 +1,4 @@
-build      program                  sha256:dd3caa03f817ee74cee74b005b97ea732fdb244ba06dd1e200c319095a6f18ef  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:c8687751c488cde9a37b34fc7fbf57616224565eaa3f487bb21a95d1d5b0b1dd  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
 proven     removed checks           222 (bounds 220, overflow 2)
            legalization             1 rewrites with a lemma: narrow compare (the algorithm; its emission as Flow is tested)
@@ -6,6 +6,7 @@ checked    trap sites               21 (bounds 20, precondition 1)
            optimizer                25 of 25 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 25 of 25; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             1 rewrites without a lemma: narrow memory access (relaxed form)
+assumed    host obligations         1 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
 trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity left out: --no-env) (not validated: SPEC-v3 §6.8)
            wasm-ld                  the linker clang runs (identity left out: --no-env)
            wasm engine              the host engine runs the module as the wasm specification says

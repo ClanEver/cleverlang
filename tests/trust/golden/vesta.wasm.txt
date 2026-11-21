@@ -1,12 +1,11 @@
-build      program                  sha256:6a89620ae7a6a6a205b0865c65f4e60cf39e5d111af306a137e13bbff8de1f90  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:3561f713d2511059e10ddee9492244bdbf22b7098995f822df03121413358f95  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
-proven     removed checks           11099 (overflow 6455, bounds 4327, shift 142, div 145, overlap 30)
+proven     removed checks           11095 (overflow 6451, bounds 4327, shift 142, div 145, overlap 30)
            preconditions            111 discharged at the call site
            legalization             7 rewrites with a lemma: narrow not, pair add, pair bitwise, pair lshr, pair mul, pair shl, pair sub (the algorithm; its emission as Flow is tested)
-checked    trap sites               1121 (bounds 231, precondition 159, shift 28, overflow 611, div 30, overlap 62)
-           optimizer                168 of 169 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 169 of 169; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
-tested     not validated            1 functions the optimizer's validator could not check: vesta_msm_booth$impl
-           passes                   Parser, Elab, Effects, Secrecy, ParOutline, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
+checked    trap sites               1120 (bounds 231, precondition 159, shift 28, overflow 610, div 30, overlap 62)
+           optimizer                169 of 169 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 169 of 169; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+tested     passes                   Parser, Elab, Effects, Secrecy, ParOutline, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             6 rewrites without a lemma: 128-bit memory access as two 64-bit accesses, narrow width conversion, pair width conversion, primitive expansion, sign extension desugaring, signed 128-bit desugaring
 assumed    laws                     1 not proven (not checked 1)
            host obligations         12 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
@@ -16,28 +15,28 @@ trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity 
            wasm engine              the host engine runs the module as the wasm specification says
            CPU                      executes the instructions as documented
 
-function crypto::Fq.row  (lib/crypto/vesta.clv:6852)
+function crypto::Fq.row  (lib/crypto/vesta.clv:7019)
   checks      remaining      bounds 5
               removed        overflow (linear (1 facts, certificate checked)) 21, bounds (linear (2 facts, certificate checked)) 10
-function crypto::Fq.mul  (lib/crypto/vesta.clv:6914)
+function crypto::Fq.mul  (lib/crypto/vesta.clv:7081)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.sqPublicChain  (lib/crypto/vesta.clv:6994)
+function crypto::Fq.sqPublicChain  (lib/crypto/vesta.clv:7161)
   checks      remaining      precondition 1
   preconds    discharged     by range 1
-function crypto::Fq.toMont  (lib/crypto/vesta.clv:7029)
+function crypto::Fq.toMont  (lib/crypto/vesta.clv:7196)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.fromMont  (lib/crypto/vesta.clv:7030)
+function crypto::Fq.fromMont  (lib/crypto/vesta.clv:7197)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.mulPlain  (lib/crypto/vesta.clv:7039)
+function crypto::Fq.mulPlain  (lib/crypto/vesta.clv:7206)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.mulChain  (lib/crypto/vesta.clv:7059)
+function crypto::Fq.mulChain  (lib/crypto/vesta.clv:7226)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.mulTput  (lib/crypto/vesta.clv:7070)
+function crypto::Fq.mulTput  (lib/crypto/vesta.clv:7237)
   checks      remaining      none
               removed        overflow (range) 336, bounds (range) 244
 function fqInv  (lib/crypto/vesta.clv:43)
@@ -150,136 +149,136 @@ function vesta_msm_booth_window  (lib/crypto/vesta.clv:776)
               removed        overflow (range) 14, overflow (linear (1 facts, certificate checked)) 2
   preconds    discharged     by range 4, by requires threads > 0 5, by linear (3 facts, certificate checked) 2, by linear (2 facts, certificate checked) 3
   assumptions emitted        requires threads > 0; requires n <= 4294967295
-function boothPiece  (lib/crypto/vesta.clv:802)
-  checks      remaining      overflow 5, shift 1
+function boothPiece  (lib/crypto/vesta.clv:805)
+  checks      remaining      overflow 4, shift 1
               removed        overflow (linear (1 facts, certificate checked)) 1
-function vesta_msm_booth_scratch_len  (lib/crypto/vesta.clv:804)
+function vesta_msm_booth_scratch_len  (lib/crypto/vesta.clv:807)
   checks      remaining      precondition 2, overflow 3
-              removed        shift (range) 1, div (linear (2 facts, certificate checked)) 1, overflow (linear (2 facts, certificate checked)) 2, overflow (linear (1 facts, certificate checked)) 1, overflow (linear (3 facts, certificate checked)) 1
+              removed        shift (range) 1, div (linear (2 facts, certificate checked)) 1, overflow (linear (2 facts, certificate checked)) 1, overflow (linear (1 facts, certificate checked)) 1, overflow (linear (3 facts, certificate checked)) 1
   assumptions emitted        requires 2 <= c; requires c <= 16
-function boothWindow  (lib/crypto/vesta.clv:808)
+function boothWindow  (lib/crypto/vesta.clv:811)
   checks      remaining      precondition 4, overflow 3, overlap 20, bounds 19
-              removed        shift (range) 3, overflow (linear (2 facts, certificate checked)) 12, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (3 facts, certificate checked)) 5, bounds (range) 1, bounds (branch) 5, bounds (linear (4 facts, certificate checked)) 6, bounds (linear (3 facts, certificate checked)) 5, bounds (linear (2 facts, certificate checked)) 8, overlap (linear (2 facts, certificate checked)) 2, overlap (linear (1 facts, certificate checked)) 2, bounds (linear (5 facts, certificate checked)) 1
+              removed        shift (range) 3, overflow (linear (2 facts, certificate checked)) 11, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (3 facts, certificate checked)) 5, bounds (range) 1, bounds (branch) 5, bounds (linear (4 facts, certificate checked)) 6, bounds (linear (3 facts, certificate checked)) 5, bounds (linear (2 facts, certificate checked)) 8, overlap (linear (2 facts, certificate checked)) 2, overlap (linear (1 facts, certificate checked)) 2, bounds (linear (5 facts, certificate checked)) 1
   preconds    discharged     by range 3, by requires 2 <= c 1, by requires c <= 16 1, by linear (1 facts, certificate checked) 7
   assumptions emitted        requires 2 <= c; requires c <= 16
-function finish  (lib/crypto/vesta.clv:862)
+function finish  (lib/crypto/vesta.clv:865)
   checks      remaining      none
               removed        overflow (range) 252, bounds (range) 180
-function vesta_msm  (lib/crypto/vesta.clv:879)
+function vesta_msm  (lib/crypto/vesta.clv:882)
   checks      remaining      precondition 7, overflow 24, div 1
               removed        shift (range) 6, overflow (linear (3 facts, certificate checked)) 4, div (linear (2 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 18, overflow (linear (1 facts, certificate checked)) 4
   preconds    discharged     by requires 2 <= c 1, by requires c <= 16 1, by range 1, by linear (2 facts, certificate checked) 2, by linear (1 facts, certificate checked) 1
   assumptions emitted        requires 2 <= c; requires c <= 16
-function parPiece  (lib/crypto/vesta.clv:899)
+function parPiece  (lib/crypto/vesta.clv:902)
   checks      remaining      overflow 16, div 3, shift 1
               removed        overflow (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 6, div (linear (2 facts, certificate checked)) 3, overflow (linear (1 facts, certificate checked)) 2, shift (linear (2 facts, certificate checked)) 1
-function vesta_msm_par_scratch_len  (lib/crypto/vesta.clv:900)
+function vesta_msm_par_scratch_len  (lib/crypto/vesta.clv:903)
   checks      remaining      overflow 18, div 3, shift 1
               removed        overflow (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 6, div (linear (2 facts, certificate checked)) 3, overflow (linear (1 facts, certificate checked)) 2, shift (linear (2 facts, certificate checked)) 1
-function vesta_msm_par_pre_len  (lib/crypto/vesta.clv:902)
+function vesta_msm_par_pre_len  (lib/crypto/vesta.clv:905)
   checks      remaining      overflow 1
-function rangeLo  (lib/crypto/vesta.clv:905)
+function rangeLo  (lib/crypto/vesta.clv:908)
   checks      remaining      overflow 1, div 1
-function vesta_msm_booth$par0  (lib/crypto/vesta.clv:926)
+function vesta_msm_booth$par0  (lib/crypto/vesta.clv:931)
   checks      remaining      precondition 4, overflow 2
-              removed        shift (range) 1, overflow (linear (2 facts, certificate checked)) 2, overflow (linear (1 facts, certificate checked)) 1, overflow (linear (3 facts, certificate checked)) 2, bounds (linear (4 facts, certificate checked)) 12
-function vesta_msm_booth  (lib/crypto/vesta.clv:916)
+              removed        shift (range) 1, overflow (linear (2 facts, certificate checked)) 1, overflow (linear (1 facts, certificate checked)) 1, overflow (linear (3 facts, certificate checked)) 2, bounds (linear (4 facts, certificate checked)) 12
+function vesta_msm_booth  (lib/crypto/vesta.clv:919)
   checks      remaining      precondition 7, overflow 2, bounds 12
-              removed        shift (range) 3, overflow (range) 12, div (linear (2 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 9, overflow (linear (1 facts, certificate checked)) 14, overflow (linear (3 facts, certificate checked)) 2, bounds (range) 3, bounds (linear (3 facts, certificate checked)) 3, bounds (linear (4 facts, certificate checked)) 1, overlap (linear (1 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, div (linear (3 facts, certificate checked)) 1
+              removed        shift (range) 3, overflow (range) 13, div (linear (2 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 7, overflow (linear (1 facts, certificate checked)) 14, overflow (linear (3 facts, certificate checked)) 2, bounds (range) 3, bounds (linear (3 facts, certificate checked)) 3, bounds (linear (4 facts, certificate checked)) 1, overlap (linear (1 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, div (linear (3 facts, certificate checked)) 1
   preconds    discharged     by range 1, by linear (2 facts, certificate checked) 1, by linear (1 facts, certificate checked) 2
   assumptions emitted        requires 2 <= c; requires c <= 16; requires n <= 4294967295
-function vesta_msm_par$par0  (lib/crypto/vesta.clv:951)
+function vesta_msm_par$par0  (lib/crypto/vesta.clv:956)
   checks      remaining      overflow 1, bounds 4
               removed        overflow (range) 3, overflow (linear (3 facts, certificate checked)) 1
   preconds    discharged     by range 4
-function vesta_msm_par$par1  (lib/crypto/vesta.clv:958)
+function vesta_msm_par$par1  (lib/crypto/vesta.clv:963)
   checks      remaining      div 2, overflow 26, bounds 25, precondition 5
               removed        div (branch) 3, overflow (branch) 1, bounds (range) 2, shift (range) 2, overflow (linear (5 facts, certificate checked)) 1, overflow (linear (2 facts, certificate checked)) 9, overflow (linear (4 facts, certificate checked)) 1, overflow (linear (1 facts, certificate checked)) 3, bounds (linear (3 facts, certificate checked)) 1, overflow (linear (3 facts, certificate checked)) 4, div (linear (2 facts, certificate checked)) 5
   preconds    discharged     by linear (1 facts, certificate checked) 2, by linear (2 facts, certificate checked) 1
-function vesta_msm_par  (lib/crypto/vesta.clv:943)
+function vesta_msm_par  (lib/crypto/vesta.clv:948)
   checks      remaining      precondition 11, overflow 35, div 1, bounds 13
               removed        overflow (range) 30, shift (range) 6, div (linear (2 facts, certificate checked)) 17, overflow (linear (2 facts, certificate checked)) 9, overflow (linear (3 facts, certificate checked)) 1, overflow (linear (1 facts, certificate checked)) 14, bounds (range) 2, overflow (requires 1 <= wp) 1, bounds (linear (2 facts, certificate checked)) 1
   assumptions emitted        requires 2 <= c; requires c <= 16; requires 1 <= tp; requires tp <= 1024; requires 1 <= wp; requires n <= 4294967295
-function fixedTableLen  (lib/crypto/vesta.clv:1007)
+function fixedTableLen  (lib/crypto/vesta.clv:1012)
   checks      remaining      overflow 2, div 1
-function vesta_fixed_table_len  (lib/crypto/vesta.clv:1008)
+function vesta_fixed_table_len  (lib/crypto/vesta.clv:1013)
   checks      remaining      overflow 2, div 1
-function fixedScratchLen  (lib/crypto/vesta.clv:1014)
+function fixedScratchLen  (lib/crypto/vesta.clv:1019)
   checks      remaining      overflow 19, shift 1
               removed        overflow (linear (3 facts, certificate checked)) 1, div (linear (2 facts, certificate checked)) 3, overflow (linear (2 facts, certificate checked)) 4, shift (linear (2 facts, certificate checked)) 2
-function vesta_fixed_scratch_len  (lib/crypto/vesta.clv:1018)
+function vesta_fixed_scratch_len  (lib/crypto/vesta.clv:1023)
   checks      remaining      overflow 19, shift 1
               removed        overflow (linear (3 facts, certificate checked)) 1, div (linear (2 facts, certificate checked)) 3, overflow (linear (2 facts, certificate checked)) 4, shift (linear (2 facts, certificate checked)) 2
-function prepareWindow  (lib/crypto/vesta.clv:1023)
+function prepareWindow  (lib/crypto/vesta.clv:1028)
   checks      remaining      precondition 3, overflow 4, bounds 2
               removed        bounds (loop, requires n <= pref.len) 1, bounds (loop, requires n <= js.len) 1, overflow (range) 588, bounds (range) 420, overflow (linear (3 facts, certificate checked)) 1, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 2
   assumptions emitted        requires n <= js.len; requires n <= pref.len; requires w < windows
-function prepareAll  (lib/crypto/vesta.clv:1049)
+function prepareAll  (lib/crypto/vesta.clv:1054)
   checks      remaining      precondition 3
               removed        bounds (loop, requires n <= bases.len) 1, bounds (loop, requires n <= js.len) 3
   preconds    discharged     by requires n <= js.len 1, by requires n <= pref.len 1, by loop 1
   assumptions emitted        requires n <= js.len; requires n <= pref.len; requires n <= bases.len
-function vesta_prepare  (lib/crypto/vesta.clv:1073)
+function vesta_prepare  (lib/crypto/vesta.clv:1078)
   checks      remaining      precondition 5, overflow 17, bounds 2, overlap 2
               removed        shift (range) 6, bounds (range) 6, div (linear (2 facts, certificate checked)) 5, overflow (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 9, overflow (linear (1 facts, certificate checked)) 1, bounds (linear (7 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, bounds (linear (6 facts, certificate checked)) 2
   preconds    discharged     by range 6
   assumptions emitted        requires 2 <= c; requires c <= 16
-function baseDigits  (lib/crypto/vesta.clv:1085)
+function baseDigits  (lib/crypto/vesta.clv:1090)
   checks      remaining      overflow 6, precondition 4
               removed        shift (range) 4, overflow (range) 6, overflow (linear (2 facts, certificate checked)) 4, overflow (linear (1 facts, certificate checked)) 4, bounds (linear (3 facts, certificate checked)) 4, shift (linear (2 facts, certificate checked)) 2, overflow (linear (3 facts, certificate checked)) 1, overflow (linear (6 facts, certificate checked)) 1, overflow (linear (4 facts, certificate checked)) 1
   assumptions emitted        requires 2 <= c; requires c <= 16
-function fixedHalves  (lib/crypto/vesta.clv:1097)
+function fixedHalves  (lib/crypto/vesta.clv:1102)
   checks      remaining      overflow 2, precondition 2, bounds 1
               removed        overflow (linear (3 facts, certificate checked)) 1, overflow (linear (4 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 1, overflow (linear (1 facts, certificate checked)) 1
-function placeFixed  (lib/crypto/vesta.clv:1111)
+function placeFixed  (lib/crypto/vesta.clv:1116)
   checks      remaining      precondition 1, bounds 3, overflow 1
               removed        bounds (loop, requires np <= dig.len) 1, bounds (branch) 1, overflow (linear (2 facts, certificate checked)) 1
   assumptions emitted        requires np <= dig.len
-function fixedSum  (lib/crypto/vesta.clv:1130)
+function fixedSum  (lib/crypto/vesta.clv:1135)
   checks      remaining      precondition 7, overflow 33, bounds 13, overlap 8, shift 6
               removed        shift (range) 8, div (linear (2 facts, certificate checked)) 5, overflow (linear (3 facts, certificate checked)) 6, overflow (linear (2 facts, certificate checked)) 33, overflow (linear (1 facts, certificate checked)) 23, bounds (range) 4, bounds (branch) 9, overflow (range) 2, shift (branch) 5, overflow (linear (4 facts, certificate checked)) 2, bounds (linear (7 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 13, overlap (linear (3 facts, certificate checked)) 5, bounds (linear (8 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 3, overlap (linear (2 facts, certificate checked)) 6, overlap (linear (1 facts, certificate checked)) 2, shift (linear (2 facts, certificate checked)) 1, shift (linear (3 facts, certificate checked)) 1, bounds (linear (4 facts, certificate checked)) 2, overlap (linear (4 facts, certificate checked)) 3, overlap (linear (5 facts, certificate checked)) 1
   preconds    discharged     by requires 2 <= c 1, by requires c <= 16 1, by range 2, by linear (2 facts, certificate checked) 2, by linear (1 facts, certificate checked) 5
   assumptions emitted        requires 2 <= c; requires c <= 16; requires 1 <= n
-function vesta_msm_fixed  (lib/crypto/vesta.clv:1178)
+function vesta_msm_fixed  (lib/crypto/vesta.clv:1183)
   checks      remaining      precondition 6, overflow 22
               removed        shift (range) 9, div (linear (2 facts, certificate checked)) 8, overflow (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 24, overflow (linear (1 facts, certificate checked)) 3, overflow (linear (4 facts, certificate checked)) 1
   preconds    discharged     by requires 2 <= c 1, by requires c <= 16 1, by range 1, by linear (2 facts, certificate checked) 2
   assumptions emitted        requires 2 <= c; requires c <= 16
-function fixedPiece  (lib/crypto/vesta.clv:1191)
+function fixedPiece  (lib/crypto/vesta.clv:1196)
   checks      remaining      overflow 22, div 1, shift 1
               removed        overflow (linear (3 facts, certificate checked)) 1, div (linear (2 facts, certificate checked)) 3, overflow (linear (2 facts, certificate checked)) 4, shift (linear (2 facts, certificate checked)) 2
-function vesta_msm_fixed_par_scratch_len  (lib/crypto/vesta.clv:1192)
+function vesta_msm_fixed_par_scratch_len  (lib/crypto/vesta.clv:1197)
   checks      remaining      overflow 23, div 1, shift 1
               removed        overflow (linear (3 facts, certificate checked)) 1, div (linear (2 facts, certificate checked)) 3, overflow (linear (2 facts, certificate checked)) 4, shift (linear (2 facts, certificate checked)) 2
-function vesta_msm_fixed_par$par0  (lib/crypto/vesta.clv:1204)
+function vesta_msm_fixed_par$par0  (lib/crypto/vesta.clv:1209)
   checks      remaining      overflow 22, bounds 18, precondition 5
               removed        overflow (branch) 1, shift (range) 3, div (linear (2 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 7, overflow (linear (3 facts, certificate checked)) 3, overflow (linear (1 facts, certificate checked)) 1
   preconds    discharged     by linear (1 facts, certificate checked) 1
-function vesta_msm_fixed_par  (lib/crypto/vesta.clv:1194)
+function vesta_msm_fixed_par  (lib/crypto/vesta.clv:1199)
   checks      remaining      precondition 8, overflow 28, bounds 13
               removed        overflow (range) 17, shift (range) 9, div (linear (2 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 18, overflow (linear (3 facts, certificate checked)) 2, bounds (range) 1, overflow (linear (1 facts, certificate checked)) 13, overflow (linear (4 facts, certificate checked)) 1
   assumptions emitted        requires 2 <= c; requires c <= 16; requires 1 <= tp; requires tp <= 1024; requires n <= 4294967295
-function vesta_to_mont  (lib/crypto/vesta.clv:1225)
+function vesta_to_mont  (lib/crypto/vesta.clv:1230)
   checks      remaining      overflow 1, precondition 1
               removed        bounds (range) 2, bounds (linear (3 facts, certificate checked)) 2
-function toMont  (lib/crypto/vesta.clv:1231)
+function toMont  (lib/crypto/vesta.clv:1236)
   checks      remaining      none
               removed        bounds (loop) 3
-function vesta_msm_canon  (lib/crypto/vesta.clv:1236)
+function vesta_msm_canon  (lib/crypto/vesta.clv:1241)
   checks      remaining      overflow 12, bounds 2, precondition 5, div 1
               removed        bounds (range) 1, shift (range) 2, overflow (linear (2 facts, certificate checked)) 8, bounds (linear (2 facts, certificate checked)) 1, overflow (linear (3 facts, certificate checked)) 5, div (linear (2 facts, certificate checked)) 4, overflow (linear (1 facts, certificate checked)) 2
   preconds    discharged     by linear (2 facts, certificate checked) 1
-function vesta_msm_fixed_canon  (lib/crypto/vesta.clv:1247)
+function vesta_msm_fixed_canon  (lib/crypto/vesta.clv:1252)
   checks      remaining      overflow 23, bounds 3, precondition 7
               removed        bounds (range) 5, shift (range) 6, overflow (range) 1, overflow (linear (2 facts, certificate checked)) 24, bounds (linear (2 facts, certificate checked)) 3, overflow (linear (3 facts, certificate checked)) 6, div (linear (2 facts, certificate checked)) 8, overflow (linear (1 facts, certificate checked)) 3, bounds (linear (3 facts, certificate checked)) 1, overlap (linear (1 facts, certificate checked)) 1, overflow (linear (4 facts, certificate checked)) 1
   preconds    discharged     by range 3, by linear (2 facts, certificate checked) 4
-function vesta_msm_par_canon  (lib/crypto/vesta.clv:1260)
+function vesta_msm_par_canon  (lib/crypto/vesta.clv:1265)
   checks      remaining      overflow 16, bounds 2, precondition 9, div 1
               removed        bounds (range) 1, overflow (range) 11, shift (range) 2, overflow (linear (2 facts, certificate checked)) 4, bounds (linear (2 facts, certificate checked)) 1, div (linear (2 facts, certificate checked)) 6, overflow (linear (3 facts, certificate checked)) 1, overflow (linear (1 facts, certificate checked)) 1
   preconds    discharged     by linear (2 facts, certificate checked) 3
-function vesta_msm_fixed_par_canon  (lib/crypto/vesta.clv:1272)
+function vesta_msm_fixed_par_canon  (lib/crypto/vesta.clv:1277)
   checks      remaining      overflow 33, bounds 3, precondition 9
               removed        bounds (range) 5, shift (range) 6, overflow (range) 7, overflow (linear (2 facts, certificate checked)) 15, bounds (linear (2 facts, certificate checked)) 3, overflow (linear (3 facts, certificate checked)) 6, div (linear (2 facts, certificate checked)) 9, overflow (linear (1 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1, overlap (linear (1 facts, certificate checked)) 1
   preconds    discharged     by range 3, by linear (2 facts, certificate checked) 5
-function crypto::pastaShape  (lib/crypto/vesta.clv:7088)
+function crypto::pastaShape  (lib/crypto/vesta.clv:7255)
   checks      remaining      precondition 3
