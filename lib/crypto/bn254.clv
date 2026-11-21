@@ -400,3 +400,22 @@ private fun bnMillerIsOne(miller: &Array<U64, 48>, fast: Bool): Bool {
   }
   BnFp12.eq(hard, BnFp12.ONE)
 }
+
+// ---- constant-time Secret<..> scalar multiplication on BN254 G1 & G2 (SPEC-v1 §9) ------
+
+private inline fun bnScalarBESecret(k: &Array<Secret<U8>, 32>): Array<Secret<U64>, 4> {
+  var r: Array<Secret<U64>, 4> = [0u64; 4]
+  for (i in 0u32 until 32) {
+    val j = 31 - i
+    r[j / 8] = r[j / 8] | (k[i].toU64() << (8 * (j % 8)).toU64())
+  }
+  r
+}
+
+// [k] P in BN254 G1 for a secret 32-byte big-endian scalar k (constant time, 0 declassify).
+fun bn254G1MulSecret(p: BnG1.SecretPoint, k: &Array<Secret<U8>, 32>): BnG1.SecretPoint =
+  BnG1.mulSecret(p, bnScalarBESecret(k))
+
+// [k] Q in BN254 G2 for a secret 32-byte big-endian scalar k (constant time, 0 declassify).
+fun bn254G2MulSecret(q: BnG2.SecretPoint, k: &Array<Secret<U8>, 32>): BnG2.SecretPoint =
+  BnG2.mulSecret(q, bnScalarBESecret(k))

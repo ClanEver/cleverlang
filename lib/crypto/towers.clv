@@ -22,6 +22,10 @@ package crypto
 // compile-time powers (`cpow`). Constant time throughout except `pow` and `sqrt`, which
 // branch on public exponents only.
 
+// Constant-time word selection helper for secret tower field elements (SPEC-v1 §9).
+inline fun towerSelectWordSecret(c: Secret<Bool>, a: Secret<U64>, b: Secret<U64>): Secret<U64> =
+  select(c, a, b)
+
 module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
   const W: U32 = 2 * F.W
   const PW: U32 = F.PW
@@ -301,6 +305,106 @@ module QuadExt(F: MontField, BETA: Array<U64, F.W>, BK: U32) {
   const fun fullOrder(n: Array<U64, W>): Bool = false
   // u^((p-1)/2) (the generator's power for a tower above this one)
   const fun cgenPowHalfChar(): Array<U64, W> = join(F.cofU64(0), F.cofU64(0))
+
+  // ---- constant-time Secret<..> arithmetic (SPEC-v1 §9) --------------------------------
+
+  inline fun c0Secret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, F.W> {
+    var x: Array<Secret<U64>, F.W> = [0u64; F.W]
+    for (i in 0u32 until F.W) { x[i] = a[i] }
+    x
+  }
+  inline fun c1Secret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, F.W> {
+    var x: Array<Secret<U64>, F.W> = [0u64; F.W]
+    for (i in 0u32 until F.W) { x[i] = a[F.W + i] }
+    x
+  }
+  inline fun joinSecret(x: Array<Secret<U64>, F.W>,
+    y: Array<Secret<U64>, F.W>): Array<Secret<U64>, W> {
+    var a: Array<Secret<U64>, W> = [0u64; W]
+    for (i in 0u32 until F.W) {
+      a[i] = x[i]
+      a[F.W + i] = y[i]
+    }
+    a
+  }
+  inline fun mulBetaSecret(x: &Array<Secret<U64>, F.W>): Array<Secret<U64>, F.W> =
+    if (BK == 1u32) { F.negSecret(x) }
+    else if (BK == 2u32) { F.mulByGenSecret(x) }
+    else { F.mulSecret(x, BETAM) }
+
+  inline fun addSecret(a: &Array<Secret<U64>, W>,
+    b: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    joinSecret(F.addSecret(c0Secret(a), c0Secret(b)), F.addSecret(c1Secret(a), c1Secret(b)))
+  inline fun subSecret(a: &Array<Secret<U64>, W>,
+    b: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    joinSecret(F.subSecret(c0Secret(a), c0Secret(b)), F.subSecret(c1Secret(a), c1Secret(b)))
+  inline fun negSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    joinSecret(F.negSecret(c0Secret(a)), F.negSecret(c1Secret(a)))
+  inline fun dblSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> = addSecret(a, a)
+  inline fun conjSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    joinSecret(c0Secret(a), F.negSecret(c1Secret(a)))
+  inline fun mulByGenSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    joinSecret(mulBetaSecret(c1Secret(a)), c0Secret(a))
+  inline fun mulByOnePlusGenSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    joinSecret(F.addSecret(c0Secret(a), mulBetaSecret(c1Secret(a))),
+      F.addSecret(c0Secret(a), c1Secret(a)))
+
+  fun mulSecret(a: &Array<Secret<U64>, W>, b: &Array<Secret<U64>, W>): Array<Secret<U64>, W> {
+    val a0 = c0Secret(a)
+    val a1 = c1Secret(a)
+    val b0 = c0Secret(b)
+    val b1 = c1Secret(b)
+    val v0 = F.mulSecret(a0, b0)
+    val v1 = F.mulSecret(a1, b1)
+    val m = F.mulSecret(F.addSecret(a0, a1), F.addSecret(b0, b1))
+    val r0 = if (BK == 1u32) { F.subSecret(v0, v1) } else { F.addSecret(v0, mulBetaSecret(v1)) }
+    joinSecret(r0, F.subSecret(F.subSecret(m, v0), v1))
+  }
+
+  fun sqSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> {
+    val a0 = c0Secret(a)
+    val a1 = c1Secret(a)
+    val p = F.mulSecret(a0, a1)
+    if (BK == 1u32) {
+      joinSecret(F.mulSecret(F.addSecret(a0, a1), F.subSecret(a0, a1)), F.dblSecret(p))
+    } else {
+      val m = F.mulSecret(F.addSecret(a0, a1), F.addSecret(a0, mulBetaSecret(a1)))
+      joinSecret(F.subSecret(F.subSecret(m, p), mulBetaSecret(p)), F.dblSecret(p))
+    }
+  }
+
+  fun invSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> {
+    val a0 = c0Secret(a)
+    val a1 = c1Secret(a)
+    val n = F.invSecret(F.subSecret(F.sqSecret(a0), mulBetaSecret(F.sqSecret(a1))))
+    joinSecret(F.mulSecret(a0, n), F.negSecret(F.mulSecret(a1, n)))
+  }
+
+  inline fun isZeroSecret(a: &Array<Secret<U64>, W>): Secret<Bool> =
+    F.isZeroSecret(c0Secret(a)) & F.isZeroSecret(c1Secret(a))
+  inline fun eqSecret(a: &Array<Secret<U64>, W>, b: &Array<Secret<U64>, W>): Secret<Bool> =
+    F.eqSecret(c0Secret(a), c0Secret(b)) & F.eqSecret(c1Secret(a), c1Secret(b))
+  inline fun chooseSecret(c: Secret<Bool>, a: &Array<Secret<U64>, W>,
+    b: &Array<Secret<U64>, W>): Array<Secret<U64>, W> {
+    var out: Array<Secret<U64>, W> = [0u64; W]
+    for (j in 0u32 until W) { out[j] = towerSelectWordSecret(c, a[j], b[j]) }
+    out
+  }
+
+  fun fromMontSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    joinSecret(F.fromMontSecret(c0Secret(a)), F.fromMontSecret(c1Secret(a)))
+  fun toMontSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    joinSecret(F.toMontSecret(c0Secret(a)), F.toMontSecret(c1Secret(a)))
+  fun toBytesSecret(a: &Array<Secret<U64>, W>): Array<Secret<U8>, BYTES> {
+    val x = F.toBytesSecret(c1Secret(a))
+    val y = F.toBytesSecret(c0Secret(a))
+    var out: Array<Secret<U8>, BYTES> = [0u8; BYTES]
+    for (i in 0u32 until F.BYTES) {
+      out[i] = x[i]
+      out[F.BYTES + i] = y[i]
+    }
+    out
+  }
 }
 
 module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
@@ -560,4 +664,127 @@ module CubicExt(F: QuadExt, XI: Array<U64, F.W>, XK: U32) {
   // curves; the tests of Fp12's Frobenius map check it)
   const fun cgenPowHalfChar(): Array<U64, W> =
     join3(F.cpow(F.cmont(XI), F.charDiv(6)), F.cofU64(0), F.cofU64(0))
+
+  // ---- constant-time Secret<..> arithmetic (SPEC-v1 §9) --------------------------------
+
+  inline fun partSecret(a: &Array<Secret<U64>, W>, k: U32): Array<Secret<U64>, F.W> {
+    var x: Array<Secret<U64>, F.W> = [0u64; F.W]
+    for (i in 0u32 until F.W) { x[i] = a[k * F.W + i] }
+    x
+  }
+  inline fun join3Secret(x: Array<Secret<U64>, F.W>, y: Array<Secret<U64>, F.W>,
+    z: Array<Secret<U64>, F.W>): Array<Secret<U64>, W> {
+    var a: Array<Secret<U64>, W> = [0u64; W]
+    for (i in 0u32 until F.W) {
+      a[i] = x[i]
+      a[F.W + i] = y[i]
+      a[2 * F.W + i] = z[i]
+    }
+    a
+  }
+  inline fun mulXiSecret(x: &Array<Secret<U64>, F.W>): Array<Secret<U64>, F.W> =
+    if (XK == 1u32) { F.mulByOnePlusGenSecret(x) } else { F.mulSecret(x, XIM) }
+  inline fun addSecret(a: &Array<Secret<U64>, W>,
+    b: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    join3Secret(
+      F.addSecret(partSecret(a, 0), partSecret(b, 0)),
+      F.addSecret(partSecret(a, 1), partSecret(b, 1)),
+      F.addSecret(partSecret(a, 2), partSecret(b, 2))
+    )
+  inline fun subSecret(a: &Array<Secret<U64>, W>,
+    b: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    join3Secret(
+      F.subSecret(partSecret(a, 0), partSecret(b, 0)),
+      F.subSecret(partSecret(a, 1), partSecret(b, 1)),
+      F.subSecret(partSecret(a, 2), partSecret(b, 2))
+    )
+  inline fun negSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    join3Secret(F.negSecret(partSecret(a, 0)), F.negSecret(partSecret(a, 1)),
+      F.negSecret(partSecret(a, 2)))
+  inline fun dblSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> = addSecret(a, a)
+  inline fun mulByGenSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    join3Secret(mulXiSecret(partSecret(a, 2)), partSecret(a, 0), partSecret(a, 1))
+  inline fun mulByOnePlusGenSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    addSecret(a, mulByGenSecret(a))
+
+  fun mulSecret(a: &Array<Secret<U64>, W>, b: &Array<Secret<U64>, W>): Array<Secret<U64>, W> {
+    val a0 = partSecret(a, 0)
+    val a1 = partSecret(a, 1)
+    val a2 = partSecret(a, 2)
+    val b0 = partSecret(b, 0)
+    val b1 = partSecret(b, 1)
+    val b2 = partSecret(b, 2)
+    val v0 = F.mulSecret(a0, b0)
+    val v1 = F.mulSecret(a1, b1)
+    val v2 = F.mulSecret(a2, b2)
+    val t12 = F.subSecret(F.subSecret(F.mulSecret(F.addSecret(a1, a2), F.addSecret(b1, b2)), v1), v2)
+    val t01 = F.subSecret(F.subSecret(F.mulSecret(F.addSecret(a0, a1), F.addSecret(b0, b1)), v0), v1)
+    val t02 = F.subSecret(F.subSecret(F.mulSecret(F.addSecret(a0, a2), F.addSecret(b0, b2)), v0), v2)
+    join3Secret(F.addSecret(v0, mulXiSecret(t12)), F.addSecret(t01, mulXiSecret(v2)),
+      F.addSecret(t02, v1))
+  }
+
+  fun sqSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> {
+    val a0 = partSecret(a, 0)
+    val a1 = partSecret(a, 1)
+    val a2 = partSecret(a, 2)
+    val s0 = F.sqSecret(a0)
+    val s1 = F.dblSecret(F.mulSecret(a0, a1))
+    val s2 = F.sqSecret(F.addSecret(F.subSecret(a0, a1), a2))
+    val s3 = F.dblSecret(F.mulSecret(a1, a2))
+    val s4 = F.sqSecret(a2)
+    join3Secret(F.addSecret(s0, mulXiSecret(s3)), F.addSecret(s1, mulXiSecret(s4)),
+      F.subSecret(F.subSecret(F.addSecret(F.addSecret(s1, s2), s3), s0), s4))
+  }
+
+  fun invSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> {
+    val a0 = partSecret(a, 0)
+    val a1 = partSecret(a, 1)
+    val a2 = partSecret(a, 2)
+    val t0 = F.subSecret(F.sqSecret(a0), mulXiSecret(F.mulSecret(a1, a2)))
+    val t1 = F.subSecret(mulXiSecret(F.sqSecret(a2)), F.mulSecret(a0, a1))
+    val t2 = F.subSecret(F.sqSecret(a1), F.mulSecret(a0, a2))
+    val d = F.addSecret(F.mulSecret(a0, t0),
+      mulXiSecret(F.addSecret(F.mulSecret(a2, t1), F.mulSecret(a1, t2))))
+    val di = F.invSecret(d)
+    join3Secret(F.mulSecret(t0, di), F.mulSecret(t1, di), F.mulSecret(t2, di))
+  }
+
+  inline fun isZeroSecret(a: &Array<Secret<U64>, W>): Secret<Bool> =
+    F.isZeroSecret(partSecret(a, 0)) & F.isZeroSecret(partSecret(a, 1)) &
+    F.isZeroSecret(partSecret(a, 2))
+  inline fun eqSecret(a: &Array<Secret<U64>, W>, b: &Array<Secret<U64>, W>): Secret<Bool> =
+    F.eqSecret(partSecret(a, 0), partSecret(b, 0)) &
+    F.eqSecret(partSecret(a, 1), partSecret(b, 1)) &
+    F.eqSecret(partSecret(a, 2), partSecret(b, 2))
+  inline fun chooseSecret(c: Secret<Bool>, a: &Array<Secret<U64>, W>,
+    b: &Array<Secret<U64>, W>): Array<Secret<U64>, W> {
+    var out: Array<Secret<U64>, W> = [0u64; W]
+    for (j in 0u32 until W) { out[j] = towerSelectWordSecret(c, a[j], b[j]) }
+    out
+  }
+
+  fun fromMontSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    join3Secret(F.fromMontSecret(partSecret(a, 0)), F.fromMontSecret(partSecret(a, 1)),
+      F.fromMontSecret(partSecret(a, 2)))
+  fun toMontSecret(a: &Array<Secret<U64>, W>): Array<Secret<U64>, W> =
+    join3Secret(F.toMontSecret(partSecret(a, 0)), F.toMontSecret(partSecret(a, 1)),
+      F.toMontSecret(partSecret(a, 2)))
+  fun toBytesSecret(a: &Array<Secret<U64>, W>): Array<Secret<U8>, BYTES> {
+    var out: Array<Secret<U8>, BYTES> = [0u8; BYTES]
+    for (k in 0u32 until 3) {
+      val x = F.toBytesSecret(partSecret(a, k))
+      for (i in 0u32 until F.BYTES) { out[k * F.BYTES + i] = x[i] }
+    }
+    out
+  }
 }
+
+// ---- laws ----------------------------------------------------------------------------
+
+// Constant-time word selector picks a iff c, else b.
+law tower_select_word_secret_spec(c: Bool, a: U64, b: U64):
+  towerSelectWordSecret(c, a, b) == select(c, a, b)
+  proof by
+    simp
+    bv

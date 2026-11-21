@@ -1,9 +1,9 @@
-build      program                  sha256:1a6e7f1e027e64444ec5516ccb489a76918438808db62d6e591343cd0a1aff31  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:aa1a5afe45e176fcbd3ac7a53e0df28768b7e71f7b4832ede7d23e6a11510c27  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           74 (overflow 33, bounds 36, shift 5)
 checked    trap sites               15 (bounds 5, overflow 6, shift 1, unreachable 3)
-           scheduled order          125 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                69 of 69 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 69 of 69; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+           scheduled order          173 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           optimizer                90 of 90 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 90 of 90; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    laws                     2 not proven (not checked 2)
            host obligations         5 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
@@ -148,10 +148,70 @@ function ed25519_verify_zcash_pre_canopy  (lib/crypto/ed25519.clv:859)
 function ed25519_verify_zip215  (lib/crypto/ed25519.clv:878)
   checks      remaining      unreachable 2
   schedule    reordered      2 regions (35 items), validated
-function feWeakBounded  (lib/crypto/ed25519.clv:896)
+function feCarryWideSecret  (lib/crypto/ed25519.clv:897)
+  checks      remaining      none
+  schedule    reordered      1 regions (30 items), validated
+function feMulSecret  (lib/crypto/ed25519.clv:909)
+  checks      remaining      none
+  schedule    reordered      2 regions (174 items), validated
+function feSqSecret  (lib/crypto/ed25519.clv:927)
+  checks      remaining      none
+  schedule    reordered      2 regions (119 items), validated
+function feWeakSecret  (lib/crypto/ed25519.clv:938)
+  checks      remaining      none
+  schedule    reordered      1 regions (31 items), validated
+function feAddSecret  (lib/crypto/ed25519.clv:945)
+  checks      remaining      none
+  schedule    reordered      1 regions (20 items), validated
+function feSubSecret  (lib/crypto/ed25519.clv:948)
+  checks      remaining      none
+  schedule    reordered      2 regions (42 items), validated
+function feSelectSecret  (lib/crypto/ed25519.clv:955)
   checks      remaining      none
   schedule    reordered      1 regions (21 items), validated
-function feSubLazySafe  (lib/crypto/ed25519.clv:910)
+function feSqNSecret  (lib/crypto/ed25519.clv:960)
+  checks      remaining      none
+  schedule    reordered      6 regions (245 items), validated
+function feInvertSecret  (lib/crypto/ed25519.clv:966)
+  checks      remaining      none
+  schedule    reordered      1 regions (45 items), validated
+function feToBytesSecret  (lib/crypto/ed25519.clv:981)
+  checks      remaining      none
+  schedule    reordered      2 regions (83 items), validated
+function scAddSecret  (lib/crypto/ed25519.clv:1004)
+  checks      remaining      none
+  schedule    reordered      1 regions (16 items), validated
+function scSubSecret  (lib/crypto/ed25519.clv:1012)
+  checks      remaining      none
+  schedule    reordered      1 regions (16 items), validated
+function scBelowLSecret  (lib/crypto/ed25519.clv:1020)
+  checks      remaining      none
+  schedule    reordered      1 regions (13 items), validated
+function scCondSubLSecret  (lib/crypto/ed25519.clv:1028)
+  checks      remaining      none
+  schedule    reordered      3 regions (53 items), validated
+function scLoSecret  (lib/crypto/ed25519.clv:1035)
+  checks      remaining      none
+  schedule    reordered      1 regions (9 items), validated
+function scHiSecret  (lib/crypto/ed25519.clv:1038)
+  checks      remaining      none
+  schedule    reordered      1 regions (27 items), validated
+function scMulCSecret  (lib/crypto/ed25519.clv:1042)
+  checks      remaining      none
+  schedule    reordered      1 regions (122 items), validated
+function scReduceSecret  (lib/crypto/ed25519.clv:1062)
+  checks      remaining      none
+  schedule    reordered      1 regions (27 items), validated
+function edAddCompleteSecret  (lib/crypto/ed25519.clv:1075)
+  checks      remaining      none
+  schedule    reordered      1 regions (51 items), validated
+function edMulSecret  (lib/crypto/ed25519.clv:1092)
+  checks      remaining      none
+  schedule    reordered      18 regions (557 items), validated
+function feWeakBounded  (lib/crypto/ed25519.clv:1116)
+  checks      remaining      none
+  schedule    reordered      1 regions (21 items), validated
+function feSubLazySafe  (lib/crypto/ed25519.clv:1130)
   checks      remaining      none
   schedule    reordered      1 regions (15 items), validated
 function hwSha256Ch  (lib/crypto/ed25519.clv:17)

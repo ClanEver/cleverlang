@@ -835,6 +835,315 @@ module MontField(N: U32, M: Array<U64, N>) {
   // The parity of the canonical value ("sgn0" of RFC 9380 §4.1 for a prime field).
   fun sgn0(a: Array<U64, N>): Bool = (fromMont(a)[0] & 1) == 1u64
 
+  // ---- constant-time Secret<..> arithmetic (SPEC-v1 §9) --------------------------------
+
+  // r <- r - m if (carry, r) >= m, else r (secret-typed, branch-free).
+  inline fun condSubSecret(r: &mut Array<Secret<U64>, N>, carry: Secret<Bool>) {
+    var d: Array<Secret<U64>, N> = [0u64; N]
+    var b: Secret<Bool> = false
+    for (j in 0u32 until N) {
+      val (x, bo) = subBorrow(r[j], M[j], b)
+      d[j] = x
+      b = bo
+    }
+    val keep = 0u64 -% (select(b, 1u64, 0u64) & select(carry, 0u64, 1u64))
+    for (j in 0u32 until N) { r[j] = (r[j] & keep) | (d[j] & ~keep) }
+  }
+
+  inline fun addSecret(a: &Array<Secret<U64>, N>, b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> {
+    var s: Array<Secret<U64>, N> = [0u64; N]
+    var c: Secret<Bool> = false
+    for (j in 0u32 until N) {
+      val (x, co) = addCarry(a[j], b[j], c)
+      s[j] = x
+      c = co
+    }
+    condSubSecret(s, c)
+    s
+  }
+
+  inline fun subSecret(a: &Array<Secret<U64>, N>, b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> {
+    var d: Array<Secret<U64>, N> = [0u64; N]
+    var b0: Secret<Bool> = false
+    for (j in 0u32 until N) {
+      val (x, bo) = subBorrow(a[j], b[j], b0)
+      d[j] = x
+      b0 = bo
+    }
+    val mask = 0u64 -% select(b0, 1u64, 0u64)
+    var c: Secret<Bool> = false
+    for (j in 0u32 until N) {
+      val (x, co) = addCarry(d[j], M[j] & mask, c)
+      d[j] = x
+      c = co
+    }
+    d
+  }
+
+  inline fun negSecret(a: &Array<Secret<U64>, N>): Array<Secret<U64>, N> = subSecret(ZERO, a)
+  inline fun dblSecret(a: &Array<Secret<U64>, N>): Array<Secret<U64>, N> = addSecret(a, a)
+
+  inline fun wideSecret(a: &Array<Secret<U64>, N>, b: &Array<Secret<U64>, N>): Array<Secret<U64>, NN> {
+    var t: Array<Secret<U64>, NN> = [0u64; NN]
+    for (i in 0u32 until N) {
+      val bi = b[i]
+      var c: Secret<Bool> = false
+      for (j in 0u32 until N) {
+        val (s, co) = addCarry(t[i + j], a[j] *% bi, c)
+        t[i + j] = s
+        c = co
+      }
+      var d: Secret<Bool> = false
+      for (j in 0u32 until N - 1) {
+        val (s, co) = addCarry(t[i + j + 1], mulHi(a[j], bi), d)
+        t[i + j + 1] = s
+        d = co
+      }
+      val (h, _) = addCarry(mulHi(a[N - 1], bi), select(c, 1u64, 0u64), d)
+      t[i + N] = h
+    }
+    t
+  }
+
+  inline fun foldPmSecret(t: &Array<Secret<U64>, NN>): Array<Secret<U64>, N> {
+    var x: Array<Secret<U64>, N> = [0u64; N]
+    var c: Secret<Bool> = false
+    for (j in 0u32 until N) {
+      val (s, co) = addCarry(t[j], t[N + j] *% PMC, c)
+      x[j] = s
+      c = co
+    }
+    var d: Secret<Bool> = false
+    for (j in 0u32 until N - 1) {
+      val (s, co) = addCarry(x[j + 1], mulHi(t[N + j], PMC), d)
+      x[j + 1] = s
+      d = co
+    }
+    val (h0, _) = addCarry(mulHi(t[NN - 1], PMC), select(c, 1u64, 0u64), d)
+    val (l1, e0) = addCarry(x[0], h0 *% PMC, false)
+    x[0] = l1
+    val (l2, e1) = addCarry(x[1], mulHi(h0, PMC), e0)
+    x[1] = l2
+    var e: Secret<Bool> = e1
+    for (j in 2u32 until N) {
+      val (s, co) = addCarry(x[j], 0u64, e)
+      x[j] = s
+      e = co
+    }
+    val (z0, f0) = addCarry(x[0], select(e, PMC, 0u64), false)
+    x[0] = z0
+    var f: Secret<Bool> = f0
+    for (j in 1u32 until N) {
+      val (s, co) = addCarry(x[j], 0u64, f)
+      x[j] = s
+      f = co
+    }
+    condSubSecret(x, false)
+    x
+  }
+
+  inline fun mulCarrySecret(a: &Array<Secret<U64>, N>, b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> {
+    var t: Array<Secret<U64>, N> = [0u64; N]
+    var hi: Secret<U64> = 0u64
+    for (i in 0u32 until N) {
+      val bi = b[i]
+      var c: Secret<Bool> = false
+      for (j in 0u32 until N) {
+        val (s, co) = addCarry(t[j], a[j] *% bi, c)
+        t[j] = s
+        c = co
+      }
+      val (h0, c1) = addCarry(hi, 0u64, c)
+      var d: Secret<Bool> = false
+      for (j in 0u32 until N - 1) {
+        val (s, co) = addCarry(t[j + 1], mulHi(a[j], bi), d)
+        t[j + 1] = s
+        d = co
+      }
+      val (h1, d1) = addCarry(h0, mulHi(a[N - 1], bi), d)
+      val top = select(c1, 1u64, 0u64) +% select(d1, 1u64, 0u64)
+      val k = t[0] *% PINV
+      val (_, e0) = addCarry(t[0], k *% M[0], false)
+      var e: Secret<Bool> = e0
+      for (j in 1u32 until N) {
+        val (s, co) = addCarry(t[j], k *% M[j], e)
+        t[j - 1] = s
+        e = co
+      }
+      val (h2, e1) = addCarry(h1, 0u64, e)
+      var f: Secret<Bool> = false
+      for (j in 0u32 until N - 1) {
+        val (s, co) = addCarry(t[j], mulHi(k, M[j]), f)
+        t[j] = s
+        f = co
+      }
+      val (h3, f1) = addCarry(h2, mulHi(k, M[N - 1]), f)
+      t[N - 1] = h3
+      hi = top +% select(e1, 1u64, 0u64) +% select(f1, 1u64, 0u64)
+    }
+    condSubSecret(t, hi != 0u64)
+    t
+  }
+
+  fun mulSecret(a: &Array<Secret<U64>, N>, b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> =
+    if (PM) { foldPmSecret(wideSecret(a, b)) } else { mulCarrySecret(a, b) }
+
+  inline fun sqSecret(a: &Array<Secret<U64>, N>): Array<Secret<U64>, N> = mulSecret(a, a)
+
+  inline fun isZeroSecret(a: &Array<Secret<U64>, N>): Secret<Bool> {
+    var acc: Secret<U64> = 0u64
+    for (j in 0u32 until N) { acc = acc | a[j] }
+    acc == 0u64
+  }
+
+  inline fun eqSecret(a: &Array<Secret<U64>, N>, b: &Array<Secret<U64>, N>): Secret<Bool> {
+    var acc: Secret<U64> = 0u64
+    for (j in 0u32 until N) { acc = acc | (a[j] ^ b[j]) }
+    acc == 0u64
+  }
+
+  inline fun chooseSecret(c: Secret<Bool>, a: &Array<Secret<U64>, N>,
+    b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> {
+    var out: Array<Secret<U64>, N> = [0u64; N]
+    for (j in 0u32 until N) { out[j] = select(c, a[j], b[j]) }
+    out
+  }
+
+  inline fun mulByGenSecret(a: Array<Secret<U64>, N>): Array<Secret<U64>, N> = a
+
+  fun toMontSecret(a: Array<Secret<U64>, N>): Array<Secret<U64>, N> = mulSecret(a, R2)
+
+  fun fromMontSecret(a: Array<Secret<U64>, N>): Array<Secret<U64>, N> {
+    var one: Array<U64, N> = [0; N]
+    one[0] = 1
+    mulSecret(a, one)
+  }
+
+  fun toBytesSecret(a: Array<Secret<U64>, N>): Array<Secret<U8>, BYTES> {
+    val x = fromMontSecret(a)
+    var out: Array<Secret<U8>, BYTES> = [0u8; BYTES]
+    for (i in 0u32 until BYTES) {
+      val k = BYTES - 1 - i
+      out[i] = (x[k / 8] >> (8 * (k % 8)).toU64()).truncU8()
+    }
+    out
+  }
+
+  fun toSigned62Secret(a: Array<Secret<U64>, N>): Array<Secret<I64>, L> {
+    var r: Array<Secret<I64>, L> = [0i64; L]
+    for (i in 0u32 until L) {
+      val w = 62 * i / 64
+      val o = 62 * i % 64
+      var v: Secret<U64> = 0u64
+      if (w < N) { v = a[w] >> o.toU64() }
+      if (o > 2 && w + 1 < N) { v = v | (a[w + 1] << (64 - o).toU64()) }
+      r[i] = v.truncI64() & 0x3FFFFFFFFFFFFFFF
+    }
+    r
+  }
+
+  fun fromSigned62Secret(r: Array<Secret<I64>, L>): Array<Secret<U64>, N> {
+    var x: Array<Secret<U64>, N> = [0u64; N]
+    for (w in 0u32 until N) {
+      val i = 64 * w / 62
+      val o = 64 * w % 62
+      var v: Secret<U64> = 0u64
+      if (i < L) { v = r[i].truncU64() >> o.toU64() }
+      if (i + 1 < L) { v = v | (r[i + 1].truncU64() << (62 - o).toU64()) }
+      x[w] = v
+    }
+    x
+  }
+
+  fun updateFgSecret(f: &mut Array<Secret<I64>, L>, g: &mut Array<Secret<I64>, L>,
+    t: &Array<Secret<I64>, 5>) {
+    val u = t[1]
+    val v = t[2]
+    val q = t[3]
+    val r = t[4]
+    var cf = mulWide(u, f[0]) +% mulWide(v, g[0])
+    var cg = mulWide(q, f[0]) +% mulWide(r, g[0])
+    cf = cf >> 62
+    cg = cg >> 62
+    for (i in 1u32 until L) {
+      cf = cf +% mulWide(u, f[i]) +% mulWide(v, g[i])
+      cg = cg +% mulWide(q, f[i]) +% mulWide(r, g[i])
+      f[i - 1] = cf.truncI64() & 0x3FFFFFFFFFFFFFFF
+      g[i - 1] = cg.truncI64() & 0x3FFFFFFFFFFFFFFF
+      cf = cf >> 62
+      cg = cg >> 62
+    }
+    f[L - 1] = cf.truncI64()
+    g[L - 1] = cg.truncI64()
+  }
+
+  fun updateDeSecret(d: &mut Array<Secret<I64>, L>, e: &mut Array<Secret<I64>, L>,
+    t: &Array<Secret<I64>, 5>) {
+    val sd = d[L - 1] >> 63
+    val se = e[L - 1] >> 63
+    var md = (t[1] & sd) +% (t[2] & se)
+    var me = (t[3] & sd) +% (t[4] & se)
+    val u = t[1]
+    val v = t[2]
+    val q = t[3]
+    val r = t[4]
+    var cd = mulWide(u, d[0]) +% mulWide(v, e[0])
+    var ce = mulWide(q, d[0]) +% mulWide(r, e[0])
+    md = md -% ((P_INV62 *% cd.truncI64() +% md) & 0x3FFFFFFFFFFFFFFF)
+    me = me -% ((P_INV62 *% ce.truncI64() +% me) & 0x3FFFFFFFFFFFFFFF)
+    cd = (cd +% mulWide(P62[0], md)) >> 62
+    ce = (ce +% mulWide(P62[0], me)) >> 62
+    for (i in 1u32 until L) {
+      cd = cd +% mulWide(u, d[i]) +% mulWide(v, e[i]) +% mulWide(P62[i], md)
+      ce = ce +% mulWide(q, d[i]) +% mulWide(r, e[i]) +% mulWide(P62[i], me)
+      d[i - 1] = cd.truncI64() & 0x3FFFFFFFFFFFFFFF
+      e[i - 1] = ce.truncI64() & 0x3FFFFFFFFFFFFFFF
+      cd = cd >> 62
+      ce = ce >> 62
+    }
+    d[L - 1] = cd.truncI64()
+    e[L - 1] = ce.truncI64()
+  }
+
+  fun normalizeSecret(x: &Array<Secret<I64>, L>, s: Secret<I64>): Array<Secret<U64>, N> {
+    var r: Array<Secret<I64>, L> = [0i64; L]
+    for (i in 0u32 until L) { r[i] = x[i] }
+    val add1 = r[L - 1] >> 63
+    for (i in 0u32 until L) { r[i] = r[i] +% (P62[i] & add1) }
+    val neg = s >> 63
+    for (i in 0u32 until L) { r[i] = (r[i] ^ neg) -% neg }
+    for (i in 0u32 until L - 1) {
+      r[i + 1] = r[i + 1] +% (r[i] >> 62)
+      r[i] = r[i] & 0x3FFFFFFFFFFFFFFF
+    }
+    val add2 = r[L - 1] >> 63
+    for (i in 0u32 until L) { r[i] = r[i] +% (P62[i] & add2) }
+    for (i in 0u32 until L - 1) {
+      r[i + 1] = r[i + 1] +% (r[i] >> 62)
+      r[i] = r[i] & 0x3FFFFFFFFFFFFFFF
+    }
+    fromSigned62Secret(r)
+  }
+
+  fun invPlainSecret(a: Array<Secret<U64>, N>): Array<Secret<U64>, N> {
+    var f: Array<Secret<I64>, L> = P62
+    var g = toSigned62Secret(a)
+    var d: Array<Secret<I64>, L> = [0i64; L]
+    var e: Array<Secret<I64>, L> = [0i64; L]
+    e[0] = 1i64
+    var zeta: Secret<I64> = -1i64
+    for (i in 0u32 until BATCHES) {
+      val t = gcdStepsSecret(zeta, f[0], g[0])
+      zeta = t[0]
+      updateDeSecret(d, e, t)
+      updateFgSecret(f, g, t)
+    }
+    normalizeSecret(d, f[L - 1])
+  }
+
+  fun invSecret(a: Array<Secret<U64>, N>): Array<Secret<U64>, N> =
+    if (PM) { invPlainSecret(a) } else { mulSecret(invPlainSecret(a), R3) }
+
   // ---- for tests: one operation on plain (canonical, not Montgomery) integers ----------
 
   // 0 add, 1 sub, 2 mul, 3 sq, 4 neg, 5 inv (safegcd), 6 invFermat, 7 sqrt (the root with

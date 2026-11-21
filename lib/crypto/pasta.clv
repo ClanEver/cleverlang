@@ -209,6 +209,102 @@ module PastaField(M: Array<U64, 4>) {
   inline fun neg(a: Array<U64, 4>): Array<U64, 4> = sub([0, 0, 0, 0], a)
   inline fun dbl(a: Array<U64, 4>): Array<U64, 4> = add(a, a)
 
+  // ---- constant-time Secret<..> arithmetic (SPEC-v1 §9) --------------------------------
+
+  inline fun rowSecret(t: &mut Array<Secret<U64>, 8>, a: &Array<Secret<U64>, 4>,
+    bi: Secret<U64>, i: U32) {
+    var c: Secret<Bool> = false
+    for (j in 0u32 until 4) {
+      val (s, co) = addCarry(t[i + j], a[j] *% bi, c)
+      t[i + j] = s
+      c = co
+    }
+    val (hi0, _) = addCarry(mulHi(a[3], bi), 0u64, c)
+    var d: Secret<Bool> = false
+    for (j in 0u32 until 3) {
+      val (s, co) = addCarry(t[i + j + 1], mulHi(a[j], bi), d)
+      t[i + j + 1] = s
+      d = co
+    }
+    val (hi, _) = addCarry(hi0, 0u64, d)
+    t[i + 4] = hi
+  }
+
+  inline fun roundSecret(r: &mut Array<Secret<U64>, 4>) {
+    val k = r[0] *% PINV
+    val (_, c0) = addCarry(r[0], k *% M0, false)
+    val (s0, c1) = addCarry(r[1], k *% M1, c0)
+    val (s1, c2) = addCarry(r[2], 0u64, c1)
+    val (s2, c3) = addCarry(r[3], k << 62, c2)
+    val top = (k >> 2) +% select(c3, 1u64, 0u64)
+    val (u0, d0) = addCarry(s0, mulHi(k, M0), false)
+    val (u1, d1) = addCarry(s1, mulHi(k, M1), d0)
+    val (u2, d2) = addCarry(s2, 0u64, d1)
+    val (u3, _) = addCarry(top, 0u64, d2)
+    r[0] = u0
+    r[1] = u1
+    r[2] = u2
+    r[3] = u3
+  }
+
+  inline fun canonSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> {
+    val (d0, b0) = subBorrow(a[0], M0, false)
+    val (d1, b1) = subBorrow(a[1], M1, b0)
+    val (d2, b2) = subBorrow(a[2], 0u64, b1)
+    val (d3, b3) = subBorrow(a[3], M3, b2)
+    [select(b3, a[0], d0), select(b3, a[1], d1), select(b3, a[2], d2), select(b3, a[3], d3)]
+  }
+
+  inline fun reduceSecret(t: &Array<Secret<U64>, 8>): Array<Secret<U64>, 4> {
+    var r: Array<Secret<U64>, 4> = [t[0], t[1], t[2], t[3]]
+    for (i in 0u32 until 4) { roundSecret(r) }
+    val (s0, c0) = addCarry(r[0], t[4], false)
+    val (s1, c1) = addCarry(r[1], t[5], c0)
+    val (s2, c2) = addCarry(r[2], t[6], c1)
+    val (s3, _) = addCarry(r[3], t[7], c2)
+    canonSecret([s0, s1, s2, s3])
+  }
+
+  fun mulSecret(a: Array<Secret<U64>, 4>, b: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> {
+    var t: Array<Secret<U64>, 8> = [0u64; 8]
+    for (i in 0u32 until 4) { rowSecret(t, a, b[i], i) }
+    reduceSecret(t)
+  }
+
+  inline fun sqSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> = mulSecret(a, a)
+
+  inline fun addSecret(a: Array<Secret<U64>, 4>, b: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> {
+    val (s0, c0) = addCarry(a[0], b[0], false)
+    val (s1, c1) = addCarry(a[1], b[1], c0)
+    val (s2, c2) = addCarry(a[2], b[2], c1)
+    val (s3, _) = addCarry(a[3], b[3], c2)
+    canonSecret([s0, s1, s2, s3])
+  }
+
+  inline fun subSecret(a: Array<Secret<U64>, 4>, b: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> {
+    val (d0, b0) = subBorrow(a[0], b[0], false)
+    val (d1, b1) = subBorrow(a[1], b[1], b0)
+    val (d2, b2) = subBorrow(a[2], b[2], b1)
+    val (d3, b3) = subBorrow(a[3], b[3], b2)
+    val m = 0u64 -% select(b3, 1u64, 0u64)
+    val (e0, k0) = addCarry(d0, M0 & m, false)
+    val (e1, k1) = addCarry(d1, M1 & m, k0)
+    val (e2, k2) = addCarry(d2, 0u64, k1)
+    val (e3, _) = addCarry(d3, M3 & m, k2)
+    [e0, e1, e2, e3]
+  }
+
+  fun toMontSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> = mulSecret(a, R2)
+  fun fromMontSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> = mulSecret(a, [1u64, 0u64, 0u64, 0u64])
+  inline fun isZeroSecret(a: Array<Secret<U64>, 4>): Secret<Bool> = (a[0] | a[1] | a[2] | a[3]) == 0u64
+  inline fun eqSecret(a: Array<Secret<U64>, 4>, b: Array<Secret<U64>, 4>): Secret<Bool> =
+    ((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3])) == 0u64
+  inline fun negSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> = subSecret([0u64, 0u64, 0u64, 0u64], a)
+  inline fun dblSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> = addSecret(a, a)
+  inline fun chooseSecret(c: Secret<Bool>, a: Array<Secret<U64>, 4>,
+    b: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> =
+    [select(c, a[0], b[0]), select(c, a[1], b[1]), select(c, a[2], b[2]), select(c, a[3], b[3])]
+
   // For tests and benchmarks: the operations on plain (canonical, not Montgomery) integers,
   inline fun mulPlain(out: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
     out = fromMont(mul(toMont(ld(a)), toMont(ld(b))))
@@ -341,3 +437,17 @@ export fun fq_mul_tput(x: &mut Array<U64, 16>, y: &Array<U64, 4>, n: U32) { Fq.m
 // The compile-time constants, for tests/models/crypto/pasta_ref.py: [-m^-1 mod 2^64, R^2 mod m].
 export fun fp_consts(): Array<U64, 5> = [Fp.PINV, Fp.R2[0], Fp.R2[1], Fp.R2[2], Fp.R2[3]]
 export fun fq_consts(): Array<U64, 5> = [Fq.PINV, Fq.R2[0], Fq.R2[1], Fq.R2[2], Fq.R2[3]]
+
+// ---- laws ----------------------------------------------------------------------------
+
+// Compile-time Montgomery inverse constants satisfy m0 * (-PINV) == 1 (mod 2^64) for Fp and Fq.
+law pasta_pinv_exact(witness: Bool):
+  !witness || ((Fp.M0 *% (0u64 -% Fp.PINV)) == 1u64 && (Fq.M0 *% (0u64 -% Fq.PINV)) == 1u64)
+  proof by bv
+
+// Branchless borrow mask in PastaField.sub / subSecret adds m back iff subtraction borrowed.
+law pasta_sub_borrow_mask(b: Bool, m: U64):
+  (m & (0u64 -% select(b, 1u64, 0u64))) == (if (b) { m } else { 0u64 })
+  proof by
+    cases b
+    simp
