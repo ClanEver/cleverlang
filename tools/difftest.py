@@ -770,7 +770,7 @@ class Runner:
         ctext = open(cfile).read()
         rt = [RUNTIME] if "clv_par_for(" in ctext or "clv_tasks_run(" in ctext else []
         exe = os.path.join(self.out, name + "_c")
-        code, so, se = sh([self.o.cc, "-std=c11", "-O2", "-w", hfile, obj, *rt, "-o", exe])
+        code, so, se = sh([self.o.cc, "-std=c11", "-O2", "-w", hfile, obj, *rt, "-lm", "-o", exe])
         if code != 0:
             return cell.err(f"clang (harness): {short(se)}")
         # Extra builds of the same C that must give the same results: every assumption
@@ -800,7 +800,7 @@ class Runner:
             vexe = os.path.join(self.out, name + suffix)
             vc = vsrc[0] if vsrc else cfile
             code, so, se = sh([self.o.cc, "-std=c11", "-O1", "-w", *flags, *poison, hfile, vc, *rt,
-                               "-o", vexe])
+                               "-lm", "-o", vexe])
             if code != 0:
                 return cell.err(f"clang ({label}): {short(se)}")
             builds.append((label, vexe))

@@ -920,7 +920,7 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
 /-- The heap runtime (`runtime/clever_heap.h`, SPEC-v3 §2.4: size-class slabs and calloc
 natively, calloc under sanitizers, free lists on wasm32), printed into every unit that allocates, after its limit.
 Lake does not track the file: a change to it needs a change here (or a clean build of this
-module) to reach the binary. -/
+module) to reach the binary (rev 2). -/
 def heapRuntime : String := include_str "../../runtime/clever_heap.h"
 
 def heapPrelude (m : Flow.Module) : List String :=
@@ -1244,7 +1244,7 @@ def plainString (s : String) : Bool :=
   !s.isEmpty && s.all fun c => c.toNat ≥ 0x20 && c.toNat < 0x7f && c != '"' && c != '\\'
 
 /-- The heap runtime of `--trap=return` / `--heap=host` builds
-(`runtime/clever_heap_host.h`, SPEC-v3 §2.4). -/
+(`runtime/clever_heap_host.h`, SPEC-v3 §2.4; rev 2). -/
 def heapHostRuntime : String := include_str "../../runtime/clever_heap_host.h"
 
 def heapHostPrelude (m : Flow.Module) (host : HostOpts) : List String :=

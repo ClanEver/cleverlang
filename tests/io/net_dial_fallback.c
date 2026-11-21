@@ -45,7 +45,7 @@ int __wrap_clock_gettime(clockid_t clock, struct timespec *out) {
 int __wrap_getaddrinfo(const char *name, const char *service, const struct addrinfo *hints, struct addrinfo **result) {
   if (strcmp(name, test_host)) return __real_getaddrinfo(name, service, hints, result);
   assert(run != Oracle);
-  assert(hints->ai_family == AF_INET && hints->ai_socktype == SOCK_STREAM);
+  assert(hints->ai_family == AF_UNSPEC && hints->ai_socktype == SOCK_STREAM);
   if (simulated_time()) now += run == DnsExhausts ? 130 : 20;
   for (int i = 0; i < 2; i++) {
     answers[i].sin_family = AF_INET;

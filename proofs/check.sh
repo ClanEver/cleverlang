@@ -61,7 +61,7 @@ check_model() {
   "$CLEVER" lean "$SRC" -o "$MODEL"
 
   ns=$(grep -m1 '^namespace ' "$MODEL" | awk '{print $2}')
-  laws=$(grep -E '^theorem ' "$MODEL" | awk '{print $2}')
+  laws=$(grep -E '^theorem [^ ]+ : [^ ]+\.stmt :=' "$MODEL" | awk '{print $2}')
   unproved=$(sed -n 's/^  Functions: .*unproved laws (by sorry): \(.*\)$/\1/p' "$MODEL" \
     | tr -d ' ' | tr ',' '\n' | grep -v '^none$' | sort || true)
 
