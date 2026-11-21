@@ -80,6 +80,9 @@ included (`Clever/Kernel/FromCoreSound.lean`, SPEC-v3 §9.7). -/
 #print axioms Clever.Kernel.Rec.FromCoreSound.tyOf_adt
 #print axioms Clever.Kernel.Rec.FromCoreSound.tyOf_tyok
 #print axioms Clever.Kernel.Rec.FromCoreSound.EnvRel.merge
+#print axioms Clever.Kernel.Rec.FromCoreSound.pe_cases
+#print axioms Clever.Kernel.Rec.FromCoreSound.cases_suffix
+#print axioms Clever.Kernel.Rec.FromCoreSound.ev_armCond
 #print axioms Clever.Kernel.Rec.FromCoreSound.frag_k
 #print axioms Clever.Kernel.Rec.FromCoreSound.denWith_nc
 #print axioms Clever.Kernel.Rec.tyEq_iff

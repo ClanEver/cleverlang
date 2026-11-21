@@ -25,8 +25,8 @@ measure is smaller (`recMeasure`), as `Lower` emits it; structural recursion has
 Like the word translation this is **tested** (§9.6): `clever kernel diff` runs the translated
 functions against the interpreter. Every signature it builds is also checked by the kernel's own
 type checker (`Sig.ok`) before any proof is accepted. On the data fragment (Booleans, words,
-`Unit`, tuples, records and enums: operators, conversions, `if`, blocks, constructors and fields,
-no calls or loops) it is also **proven** to preserve Core's meaning, traps included
+`Unit`, tuples, records and enums: operators, conversions, `if`, `when`, blocks, constructors
+and fields, no calls or loops) it is also **proven** to preserve Core's meaning, traps included
 (`Clever/Kernel/Rec/FromCoreSound.lean`, against `Clever/Kernel/Rec/CoreSem.lean`); for that
 the translation is a structural recursion on a budget (`recFuel`), as the word translation is.
 

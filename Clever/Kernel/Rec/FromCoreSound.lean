@@ -20,11 +20,11 @@ of `Clever/Kernel/FromCoreSound.lean`:
 The fragment (`fragE`): Booleans, words (`U8`..`U128`, `I8`..`I128` as bits), `Unit`, tuples,
 records and enums (`T?`, `Result`): literals, locals, constants, the unsigned and Boolean
 operators, `&&`/`||`, equality of data, unsigned conversions, `if`, blocks with `val`/`var`,
-assignments to locals and tuple bindings, `when` with or without `else`, constructors, fields
+assignments to locals, `when` (at least one arm, with or without `else`), constructors, fields
 of records and of variants, `unreachable` and `!!`. Not covered yet: calls (so recursion,
-`&mut` state passing and `requires`), loops, early `return`/`break`, arrays, slices and heap
-values, primitives, intrinsics and signed arithmetic. A law outside the fragment is translated
-as before; this file claims nothing about it.
+`&mut` state passing and `requires`), loops, early `return`/`break`, tuple bindings, arrays,
+slices and heap values, primitives, intrinsics and signed arithmetic. A law outside the
+fragment is translated as before; this file claims nothing about it.
 
 ## How
 
@@ -1404,6 +1404,7 @@ def fragE : Expr → Bool
   | .ite _ c a b => fragE c && fragE a && fragE b
   | .block _ ss r => fragSs ss && fragE r
   | .tuple _ es | .record _ _ es | .construct _ _ es => fragEs es
+  | .cases _ sc arms d => fragE sc && fragArms arms && fragOpt d && !arms.isEmpty
   | _ => false
 def fragEs : List Expr → Bool
   | [] => true
@@ -1443,8 +1444,11 @@ theorem frag_ctl : ∀ e : Expr, fragE e = true → exprCtl e = false
     simp only [fragE, Bool.and_eq_true] at h; simp [exprCtl, fragSs_ctl ss h.1, frag_ctl r h.2]
   | .tuple _ es, h | .record _ _ es, h | .construct _ _ es, h => by
     simp only [fragE] at h; simp [exprCtl, fragEs_ctl es h]
+  | .cases _ sc arms d, h => by
+    simp only [fragE, Bool.and_eq_true] at h
+    simp [exprCtl, frag_ctl sc h.1.1.1, fragArms_ctl arms h.1.1.2, fragOpt_ctl d h.1.2]
   | .intrinsic .., h | .call .., h | .index .., h | .arrayLit .., h | .arrayRepeat .., h
-  | .prim .., h | .ofPlace .., h | .sliceOp .., h | .cases .., h => by simp [fragE] at h
+  | .prim .., h | .ofPlace .., h | .sliceOp .., h => by simp [fragE] at h
 theorem fragEs_ctl : ∀ es : List Expr, fragEs es = true → exprsCtl es = false
   | [], _ => rfl
   | e :: es, h => by
@@ -1480,7 +1484,9 @@ theorem frag_k (p : Program) : ∀ e : Expr, fragE e = true → exprK? p e = fal
   | .ite _ c a b, h => by
     simp only [fragE, Bool.and_eq_true] at h
     simp [exprK?, frag_ctl c h.1.1, frag_k p a h.1.2, frag_k p b h.2]
-  | .cases .., h => by simp [fragE] at h
+  | .cases _ sc arms d, h => by
+    simp only [fragE, Bool.and_eq_true] at h
+    simp [exprK?, frag_ctl sc h.1.1.1, fragArms_k p arms h.1.1.2, fragOpt_k p d h.1.2]
   | .binary _ _ _ a b, h => by
     simp only [fragE, Bool.and_eq_true] at h; simp [exprK?, frag_k p a h.1.2, frag_k p b h.2]
   | .call .., h => by simp [fragE] at h
@@ -3481,6 +3487,487 @@ theorem armCond_nc {sc : Tm} (h : hasCall sc = false) (vs : List Nat) : hasCall 
       simp only [List.map_cons, List.foldl_cons]
       exact ih _ (by simp [Tm.bor, hasCall, hc, h, Tm.tt])
 
+theorem restore_idem (ρ1 ρ2 : VEnv) (x : String) :
+    (CoreSem.restore ρ1 (CoreSem.restore ρ1 ρ2)).lookup x = (CoreSem.restore ρ1 ρ2).lookup x := by
+  simp only [restoreV_lookup]; cases ρ1.lookup x <;> simp
+
+/-- An arm of a `when` and its translation: from the locals before the `when` and no effects. -/
+def ArmRel (n : Nat) (cx : Ctx) (sc : Tm) (saved : List (String × TT)) (sEnd : St) :
+    CaseArm → Tm × TT × List (String × TT) × Array Tm → Prop
+  | .mk vs body, (cond, v, envA, effA) =>
+    cond = armCond vs sc ∧ fragE body = true ∧ ∃ s0 s1, s0.env = saved ∧ s0.eff = #[] ∧
+      expr n cx body s0 = .ok (v, s1) ∧ envA = s1.env ∧ effA = s1.eff ∧ ∃ l, keys sEnd = keys s1 ++ l
+
+/-- The terms of a translated arm call nothing, and its effects may fail. -/
+def EntryNC (e : Tm × TT × List (String × TT) × Array Tm) : Prop :=
+  hasCall e.1 = false ∧ hasCall e.2.1.tm = false ∧ (∀ p ∈ e.2.2.1, hasCall p.2.tm = false) ∧
+    (∀ t ∈ e.2.2.2.toList, hasCall t = false) ∧ (∀ t ∈ e.2.2.2.toList, mayFail0 t = true)
+
+theorem armsE_ok {n : Nat} (ih : All n) {cx : Ctx} {sc : Tm} {saved : List (String × TT)} :
+    ∀ (arms : List CaseArm), fragArms arms = true → ∀ (s s' : St) out,
+    armsE (expr n cx) sc saved arms s = .ok (out, s') →
+    (∃ l, keys s' = keys s ++ l) ∧
+    ((∀ p ∈ saved, hasCall p.2.tm = false) → hasCall sc = false → ∀ e ∈ out, EntryNC e) ∧
+    Forall2 (ArmRel n cx sc saved s') arms out := by
+  intro arms
+  induction arms with
+  | nil =>
+    intro _ s s' out h
+    simp only [armsE] at h
+    obtain ⟨rfl, rfl⟩ := pure_ok h
+    exact ⟨⟨[], by simp⟩, fun _ _ => by simp, trivial⟩
+  | cons arm rest ihr =>
+    intro hf s s' out h
+    obtain ⟨vs, body⟩ := arm
+    simp only [fragArms, Bool.and_eq_true] at hf
+    simp only [armsE] at h
+    obtain ⟨_, s0, h1, h2⟩ := bind_ok h
+    have hs0 := modify_ok h1
+    obtain ⟨v, s1, h3, h4⟩ := bind_ok h2
+    obtain ⟨st, s2, h5, h6⟩ := bind_ok h4
+    obtain ⟨hst, hs2⟩ := get_ok h5
+    subst hst hs2
+    obtain ⟨r, s3, h7, h8⟩ := bind_ok h6
+    obtain ⟨rfl, rfl⟩ := pure_ok h8
+    obtain ⟨stb, ncb, -⟩ := ih.e cx body hf.1 s0 _ v h3
+    obtain ⟨⟨l1, hl1⟩, ncr, rr⟩ := ihr hf.2 _ _ r h7
+    obtain ⟨⟨kb, hkb⟩, -⟩ := stb
+    have hk0 : keys s0 = keys s := by rw [hs0]; rfl
+    refine ⟨⟨kb ++ l1, ?_⟩, fun hsv hsc e he => ?_, ?_, rr⟩
+    · rw [hl1, hkb, hk0, List.append_assoc]
+    · simp only [List.mem_cons] at he
+      rcases he with rfl | he
+      · obtain ⟨n1, hv⟩ := ncb ⟨by rw [hs0]; exact hsv, by rw [hs0]; simp, by rw [hs0]; simp⟩
+        exact ⟨armCond_nc hsc vs, hv, n1.1, n1.2.1, n1.2.2⟩
+      · exact ncr hsv hsc e he
+    · exact ⟨rfl, hf.1, s0, _, by rw [hs0], by rw [hs0], h3, rfl, rfl, l1, hl1⟩
+
+theorem foldArms_syn {saved : List (String × TT)} : ∀ (out : List (Tm × TT × List (String × TT) × Array Tm))
+    (last : TT × List (String × TT) × Tm × Bool) (s s' : St) (r : TT × List (String × TT) × Tm × Bool),
+    foldArms saved out last s = .ok (r, s') →
+    s' = s ∧ r.1.ty = last.1.ty ∧
+    ((∀ e ∈ out, EntryNC e) → hasCall last.1.tm = false → (∀ p ∈ last.2.1, hasCall p.2.tm = false) →
+      hasCall last.2.2.1 = false → (∀ p ∈ saved, hasCall p.2.tm = false) →
+      hasCall r.1.tm = false ∧ (∀ p ∈ r.2.1, hasCall p.2.tm = false) ∧ hasCall r.2.2.1 = false) ∧
+    ((∀ e ∈ out, ∀ t ∈ e.2.2.2.toList, mayFail0 t = true) → (last.2.2.2 = true → mayFail0 last.2.2.1 = true) →
+      r.2.2.2 = true → mayFail0 r.2.2.1 = true) := by
+  intro out
+  induction out with
+  | nil =>
+    intro last s s' r h
+    simp only [foldArms] at h
+    obtain ⟨rfl, rfl⟩ := pure_ok h
+    exact ⟨rfl, rfl, fun _ h1 h2 h3 _ => ⟨h1, h2, h3⟩, fun _ h => h⟩
+  | cons e rest ih =>
+    intro last s s' r h
+    obtain ⟨cond, v, envA, effA⟩ := e
+    simp only [foldArms] at h
+    obtain ⟨q, s1, h1, h2⟩ := bind_ok h
+    obtain ⟨res, envR, effR, any⟩ := q
+    obtain ⟨rfl, hty, hnc, hmf⟩ := ih last s s1 _ h1
+    simp only at h2
+    obtain ⟨res', s2, h3, h4⟩ := bind_ok h2
+    obtain ⟨rfl, hk1, hk2, -, hknc, -⟩ := mkIte_ok h3
+    obtain ⟨envR', s3, h5, h6⟩ := bind_ok h4
+    have hm := h5
+    obtain ⟨rfl, -⟩ := mergeEnv_ok h5
+    obtain ⟨rfl, rfl⟩ := pure_ok h6
+    refine ⟨rfl, by rw [hk1, hk2]; exact hty, fun hout h1 h2 h3 hsv => ?_, fun hout h1 h2 => ?_⟩
+    · obtain ⟨c1, c2, c3, c4, c5⟩ := hout _ List.mem_cons_self
+      obtain ⟨r1, r2, r3⟩ := hnc (fun e he => hout e (List.mem_cons_of_mem _ he)) h1 h2 h3 hsv
+      refine ⟨?_, mergeEnv_nc c1 c3 r2 hsv hm, ?_⟩
+      · rcases hknc with h | h | h | h
+        · exact h
+        · rw [c1] at h; cases h
+        · rw [c2] at h; cases h
+        · rw [r1] at h; cases h
+      · simp [hasCall, c1, effTerm_nc c4, r3]
+    · simp only [Bool.or_eq_true, Bool.not_eq_true', Array.isEmpty_iff] at h2
+      simp only [mayFail0, mayFailT, Bool.or_eq_true]
+      rcases h2 with h2 | h2
+      · exact .inr (hmf (fun e he => hout e (List.mem_cons_of_mem _ he)) h1 h2)
+      · refine .inl (.inr ?_)
+        have hne : effA ≠ #[] := by simpa using h2
+        obtain ⟨x, hx⟩ := List.exists_mem_of_ne_nil effA.toList (by simpa using hne)
+        have := mayFail0_seqs effA.toList Tm.tt
+        simp only [effTerm, mayFail0] at this ⊢; rw [this]
+        simp only [Bool.or_eq_true, List.any_eq_true]
+        exact .inl ⟨x, hx, hout _ List.mem_cons_self x hx⟩
+
+/-- A `when` once its scrutinee is a value, and its fold's terms: the outcome of the branch
+taken, its value the fold's term, its effects the fold's effect term (`okR`), its locals the
+fold's locals (restored to the scope before the `when`). -/
+def OutW (K : List CTy) (A : Env) (ρ1 : VEnv) (w : R (DV × VEnv))
+    (r : TT × List (String × TT) × Tm × Bool) : Prop :=
+  match w with
+  | .ok (v, ρ') => okR (ev A r.2.2.1) = true ∧ Rel K A v r.1 ∧
+      ∃ ρ'', EnvRel K A ρ'' r.2.1 ∧ ∀ x, (CoreSem.restore ρ1 ρ'').lookup x = ρ'.lookup x
+  | .trap => (ev A r.2.2.1 = .trap ∧ r.2.2.2 = true) ∨ (ev A r.1.tm = .trap ∧ mayFail0 r.1.tm = true)
+  | .err => True
+
+/-- An arm's body evaluated, its declared locals going out of scope. -/
+def armE (m : Nat) (p : Program) (ρ1 : VEnv) (body : Expr) : R (DV × VEnv) := do
+  let (r, ρ2) ← CoreSem.eval m p ρ1 body
+  pure (r, CoreSem.restore ρ1 ρ2)
+
+/-- What Core does after the scrutinee: the first arm matching variant `k`, or `wd`. -/
+def armW (m : Nat) (p : Program) (ρ1 : VEnv) (k : Nat) (wd : R (DV × VEnv)) (arms : List CaseArm) :
+    R (DV × VEnv) :=
+  match CoreSem.pick arms k with
+  | some body => armE m p ρ1 body
+  | none => wd
+
+theorem cases_suffix {n : Nat} (ih : All n) {cx : Ctx} {sv : Tm} {saved : List (String × TT)}
+    {sEnd : St} {K : List CTy} {A : Env} {m : Nat} {ρ1 : VEnv} {d k : Nat} {X : Val}
+    {wd : R (DV × VEnv)} {last : TT × List (String × TT) × Tm × Bool}
+    (hsaved : ∀ p ∈ saved, hasCall p.2.tm = false) (hK : KPre sEnd K) (hρ : EnvRel K A ρ1 saved)
+    (hsv : ev A sv = .ok (.tag d k X))
+    (hlast : OutW K A ρ1 wd last) (hlast2 : last.2.2.2 = false → okR (ev A last.2.2.1) = true) :
+    ∀ (arms : List CaseArm) (out : List (Tm × TT × List (String × TT) × Array Tm)),
+    Forall2 (ArmRel n cx sv saved sEnd) arms out → ∀ (s s' : St) r,
+    foldArms saved out last s = .ok (r, s') →
+    OutW K A ρ1 (armW m cx.prog ρ1 k wd arms) r ∧ (r.2.2.2 = false → okR (ev A r.2.2.1) = true) ∧
+    (arms ≠ [] → ∀ v ρ', armW m cx.prog ρ1 k wd arms = .ok (v, ρ') → EnvRel K A ρ' r.2.1) := by
+  intro arms
+  induction arms with
+  | nil =>
+    intro out hf s s' r h
+    cases out with
+    | nil =>
+      simp only [foldArms] at h
+      obtain ⟨rfl, rfl⟩ := pure_ok h
+      exact ⟨hlast, hlast2, fun h => absurd rfl h⟩
+    | cons _ _ => exact hf.elim
+  | cons arm arms' ihA =>
+    intro out hf s s' r h
+    cases out with
+    | nil => exact hf.elim
+    | cons e out' =>
+      obtain ⟨vs, body⟩ := arm
+      obtain ⟨cond, v, envA, effA⟩ := e
+      obtain ⟨⟨hcond, hfb, s0, s1, hs0e, hs0f, hexpr, rfl, rfl, l, hl⟩, hrest⟩ := hf
+      simp only [foldArms] at h
+      obtain ⟨q, sq, h1, h2⟩ := bind_ok h
+      obtain ⟨res, envR, effR, any⟩ := q
+      obtain ⟨ow, ow2, ows⟩ := ihA out' hrest s sq _ h1
+      simp only at h2
+      obtain ⟨res', s2, h3, h4⟩ := bind_ok h2
+      obtain ⟨-, hkty, hab, hksel, -, hkmf⟩ := mkIte_ok h3
+      obtain ⟨envR', s3, h5, h6⟩ := bind_ok h4
+      have hm := h5
+      obtain ⟨rfl, -⟩ := mergeEnv_ok h5
+      obtain ⟨rfl, rfl⟩ := pure_ok h6
+      have hc : ev A cond = .ok (.bool (vs.contains k)) := by rw [hcond]; exact ev_armCond hsv vs
+      have heff : ev A (.ite cond (effTerm s1.eff) effR) =
+          if vs.contains k then ev A (effTerm s1.eff) else ev A effR := by
+        simp only [ev, denWith] at hc ⊢; rw [hc]; cases vs.contains k <;> rfl
+      have hW : armW m cx.prog ρ1 k wd (.mk vs body :: arms') =
+          if vs.contains k then armE m cx.prog ρ1 body else armW m cx.prog ρ1 k wd arms' := by
+        unfold armW; simp only [CoreSem.pick]
+        cases hcv : vs.contains k <;> simp only [hcv, ite_true, ite_false, Bool.false_eq_true]
+      have hres := hksel A _ hc
+      have h2' : (any || !s1.eff.isEmpty) = false →
+          okR (ev A (.ite cond (effTerm s1.eff) effR)) = true := by
+        intro hn
+        simp only [Bool.or_eq_false_iff, Bool.not_eq_false', Array.isEmpty_iff] at hn
+        rw [heff]
+        split
+        · rw [hn.2]; rfl
+        · exact ow2 hn.1
+      simp only []
+      rw [hW]
+      by_cases hcb : vs.contains k = true
+      · -- this arm is taken
+        simp only [hcb, ite_true] at hres heff ⊢
+        have hKs1 : KPre s1 K := by
+          obtain ⟨l', hl'⟩ := hK; exact ⟨l ++ l', by rw [hl', hl, List.append_assoc]⟩
+        have o := (ih.e cx body hfb s0 s1 v hexpr).2.2 K A m ρ1
+          ⟨by rw [hs0e]; exact hsaved, by rw [hs0f]; simp, by rw [hs0f]; simp⟩ hKs1
+          (by rw [hs0e]; exact hρ) (by rw [hs0f]; rfl)
+        unfold armE
+        cases hb : CoreSem.eval m cx.prog ρ1 body with
+        | err =>
+          simp only [Clever.Kernel.CoreSem.err_bind]
+          exact ⟨trivial, h2', fun _ _ _ h => by cases h⟩
+        | trap =>
+          rw [hb] at o
+          simp only [Clever.Kernel.CoreSem.trap_bind]
+          refine ⟨?_, h2', fun _ _ _ h => by cases h⟩
+          rcases o with o | ⟨o, om⟩
+          · refine .inl ⟨by rw [heff, ev_effTerm, o]; rfl, ?_⟩
+            have : s1.eff ≠ #[] := by intro he; rw [he] at o; cases o
+            simp [Array.isEmpty_iff, this]
+          · exact .inr ⟨by rw [hres]; exact o, hkmf true (by simpa using om)⟩
+        | ok res2 =>
+          obtain ⟨r2, ρ2⟩ := res2
+          rw [hb] at o
+          obtain ⟨hok2, hrel2, henv2⟩ := o
+          simp only [Clever.Kernel.CoreSem.ok_bind]
+          have hstrong : EnvRel K A (CoreSem.restore ρ1 ρ2) envR' :=
+            EnvRel.merge (cb := true) hρ (by simpa using henv2) hm (by rw [hcb] at hc; exact hc)
+          refine ⟨⟨by rw [heff, ev_effTerm, hok2]; rfl, ⟨by rw [hres]; exact hrel2.1,
+            by rw [hkty]; exact hrel2.2⟩, _, hstrong, restore_idem ρ1 ρ2⟩, h2', ?_⟩
+          intro _ v' ρ' hv
+          simp only [pure, Res.ok.injEq, Prod.mk.injEq] at hv
+          obtain ⟨rfl, rfl⟩ := hv
+          exact hstrong
+      · -- the arms after it
+        have hcb' : vs.contains k = false := by simpa using hcb
+        simp only [hcb', Bool.false_eq_true, ite_false] at hres heff ⊢
+        refine ⟨?_, h2', fun _ v' ρ' hv => ?_⟩
+        · cases hw : armW m cx.prog ρ1 k wd arms' with
+          | err => trivial
+          | trap =>
+            rw [hw] at ow
+            rcases ow with ⟨o1, o2⟩ | ⟨o1, o2⟩
+            · exact .inl ⟨by rw [heff]; exact o1, by simp only [Bool.or_eq_true]; exact .inl o2⟩
+            · exact .inr ⟨by rw [hres]; exact o1, hkmf false (by simpa using o2)⟩
+          | ok res2 =>
+            obtain ⟨r2, ρ'⟩ := res2
+            rw [hw] at ow
+            obtain ⟨o1, o2, ρ'', o3, o4⟩ := ow
+            have hm2 := EnvRel.merge (cb := false) hρ (by simpa using o3) hm (by rw [hcb'] at hc; exact hc)
+            refine ⟨by rw [heff]; exact o1, ⟨by rw [hres]; exact o2.1, by rw [hkty, hab]; exact o2.2⟩,
+              _, hm2, fun x => by rw [restore_idem, o4]⟩
+        · have ow' : OutW K A ρ1 (.ok (v', ρ')) (res, envR, effR, any) := by rw [← hv]; exact ow
+          obtain ⟨-, -, ρ'', o3, o4⟩ := ow'
+          exact EnvRel.of_lookup (EnvRel.merge (cb := false) hρ (by simpa using o3) hm
+            (by rw [hcb'] at hc; exact hc)) (fun x => (o4 x).symm)
+
+theorem keysExt_trans {s1 s2 s3 : St} (h1 : ∃ l, keys s2 = keys s1 ++ l) (h2 : ∃ l, keys s3 = keys s2 ++ l) :
+    ∃ l, keys s3 = keys s1 ++ l := by
+  obtain ⟨a, ha⟩ := h1; obtain ⟨b, hb⟩ := h2; exact ⟨a ++ b, by rw [hb, ha, List.append_assoc]⟩
+
+theorem kpre_of_keys {s1 s2 : St} {K : List CTy} (h : ∃ l, keys s2 = keys s1 ++ l) (hK : KPre s2 K) :
+    KPre s1 K := by
+  obtain ⟨a, ha⟩ := h; obtain ⟨b, hb⟩ := hK; exact ⟨a ++ b, by rw [hb, ha, List.append_assoc]⟩
+
+theorem effTerm_mayFail0 {e : Array Tm} (hne : e ≠ #[]) (hm : ∀ t ∈ e.toList, mayFail0 t = true) :
+    mayFail0 (effTerm e) = true := by
+  obtain ⟨x, hx⟩ := List.exists_mem_of_ne_nil e.toList (by simpa using hne)
+  have := mayFail0_seqs e.toList Tm.tt
+  simp only [effTerm, mayFail0] at this ⊢; rw [this]
+  simp only [Bool.or_eq_true, List.any_eq_true]
+  exact .inl ⟨x, hx, hm x hx⟩
+
+theorem okR_effTerm_nil (A : Env) : okR (ev A (effTerm #[])) = true := by
+  rw [ev_effTerm]; rfl
+
+/-- What Core does for the default of a `when` (none: not described). -/
+def dfltW (m : Nat) (p : Program) (ρ1 : VEnv) : Option Expr → R (DV × VEnv)
+  | some d => armE m p ρ1 d
+  | none => .err
+
+theorem eval_cases_vnt {m : Nat} {p : Program} {ρ ρ1 : VEnv} {t t' : CTy} {scrut : Expr}
+    {arms : List CaseArm} {dflt : Option Expr} {k : Nat} {fs : List DV}
+    (h : CoreSem.eval m p ρ scrut = .ok (.vnt t' k fs, ρ1)) :
+    CoreSem.eval (m + 1) p ρ (.cases t scrut arms dflt) = armW m p ρ1 k (dfltW m p ρ1 dflt) arms := by
+  simp only [CoreSem.eval, h, Clever.Kernel.CoreSem.ok_bind, armW, armE]
+  cases CoreSem.pick arms k <;> cases dflt <;> rfl
+
+theorem pe_cases_core {n : Nat} (ih : All n) {cx : Ctx} {t : CTy} {scrut : Expr} {arms : List CaseArm}
+    {dflt : Option Expr} (hsc : fragE scrut = true) (harms : fragArms arms = true)
+    (hne : arms ≠ []) {s s' S1 S2 S3 S4 S5 S6 : St} {sv : TT} {T : RTy}
+    {out : List (Tm × TT × List (String × TT) × Array Tm)}
+    {last r : TT × List (String × TT) × Tm × Bool}
+    (h1 : expr n cx scrut s = .ok (sv, S1)) (h2 : record sv.tm S1 = .ok ((), S2))
+    (h3 : tyOf cx.prog t S2 = .ok (T, S3))
+    (h4 : armsE (expr n cx) sv.tm S3.env arms S3 = .ok (out, S4))
+    (hlastP : (dflt = none ∧ last = (⟨.trap T, T⟩, S3.env, effTerm #[], false) ∧ S5 = S4) ∨
+      (∃ d v sd, dflt = some d ∧ fragE d = true ∧
+        expr n cx d { S4 with env := S3.env, eff := #[] } = .ok (v, sd) ∧
+        last = (v, sd.env, effTerm sd.eff, !sd.eff.isEmpty) ∧ S5 = sd))
+    (h5 : foldArms S3.env out last S5 = .ok (r, S6))
+    (hs' : s' = { S6 with env := r.2.1, eff := if r.2.2.2 then S3.eff.push r.2.2.1 else S3.eff }) :
+    Step s s' ∧ (NC s → NC s' ∧ hasCall r.1.tm = false) ∧
+    ∀ K A m ρ, NC s → KPre s' K → EnvRel K A ρ s.env → allOk A s.eff.toList = true →
+      OutE K A (CoreSem.eval m cx.prog ρ (.cases t scrut arms dflt)) s' r.1 := by
+  obtain ⟨st1, nc1, out1⟩ := ih.e cx scrut hsc s S1 sv h1
+  have st2 := record_step h2
+  have he2 : S2.env = S1.env := by rcases record_ok h2 with ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> rfl
+  have q3 := tyOf_q' h3
+  obtain ⟨hkA, ncA, relA⟩ := armsE_ok ih arms harms S3 S4 out h4
+  obtain ⟨hS6, hrty, ncF, mfF⟩ := foldArms_syn out last S5 S6 r h5
+  subst S6
+  have hk54 : ∃ l, keys S5 = keys S4 ++ l := by
+    rcases hlastP with ⟨-, -, hS5⟩ | ⟨d, v, sd, -, hfd, hd, -, hS5⟩
+    · rw [hS5]; exact ⟨[], by simp⟩
+    · obtain ⟨⟨l, hl⟩, -⟩ := (ih.e cx d hfd _ _ _ hd).1
+      rw [hS5]; exact ⟨l, hl⟩
+  have hk3 : ∃ l, keys S3 = keys s ++ l :=
+    keysExt_trans st1.keys (keysExt_trans st2.keys q3.step.keys)
+  have heffs : ∃ l, s'.eff.toList = S3.eff.toList ++ l := by
+    rw [hs']; split
+    · exact ⟨[r.2.2.1], by simp [Array.toList_push]⟩
+    · exact ⟨[], by simp⟩
+  have hstep : Step s s' := by
+    refine ⟨?_, ?_⟩
+    · have : keys s' = keys S5 := by rw [hs']; rfl
+      rw [this]; exact keysExt_trans hk3 (keysExt_trans hkA hk54)
+    · obtain ⟨l, hl⟩ := heffs
+      obtain ⟨l1, hl1⟩ := (st1.trans (st2.trans q3.step)).eff
+      exact ⟨l1 ++ l, by rw [hl, hl1, List.append_assoc]⟩
+  -- the locals and effects before the arms call nothing
+  have hnc3 : NC s → NC S3 ∧ hasCall sv.tm = false := fun hn =>
+    ⟨q3.nc (record_nc h2 (nc1 hn).1 (nc1 hn).2), (nc1 hn).2⟩
+  have hlastNC : NC s → hasCall last.1.tm = false ∧ (∀ p ∈ last.2.1, hasCall p.2.tm = false) ∧
+      hasCall last.2.2.1 = false ∧ (last.2.2.2 = true → mayFail0 last.2.2.1 = true) := by
+    intro hn
+    obtain ⟨n3, -⟩ := hnc3 hn
+    rcases hlastP with ⟨-, hl, -⟩ | ⟨d, v, sd, -, hfd, hd, hl, -⟩
+    · rw [hl]; exact ⟨rfl, n3.1, effTerm_nc (by simp), fun h => by cases h⟩
+    · rw [hl]
+      obtain ⟨nsd, hv⟩ := (ih.e cx d hfd _ _ _ hd).2.1 ⟨n3.1, by simp, by simp⟩
+      refine ⟨hv, nsd.1, effTerm_nc nsd.2.1, fun h => effTerm_mayFail0 ?_ nsd.2.2⟩
+      simpa [Array.isEmpty_iff] using h
+  refine ⟨hstep, fun hn => ?_, fun K A m ρ hN hK hρ hok => ?_⟩
+  · obtain ⟨n3, hsvnc⟩ := hnc3 hn
+    have hent := ncA n3.1 hsvnc
+    obtain ⟨l1, l2, l3, l4⟩ := hlastNC hn
+    obtain ⟨r1, r2, r3⟩ := ncF hent l1 l2 l3 n3.1
+    have r4 := mfF (fun e he => (hent e he).2.2.2.2) l4
+    refine ⟨?_, r1⟩
+    rw [hs']
+    refine ⟨r2, ?_, ?_⟩
+    · split
+      · simp only [Array.toList_push, List.mem_append, List.mem_singleton]
+        rintro x (hx | rfl)
+        · exact n3.2.1 x hx
+        · exact r3
+      · exact n3.2.1
+    · split
+      · rename_i hany
+        simp only [Array.toList_push, List.mem_append, List.mem_singleton]
+        rintro x (hx | rfl)
+        · exact n3.2.2 x hx
+        · exact r4 hany
+      · exact n3.2.2
+  · obtain ⟨n3, hsvnc⟩ := hnc3 hN
+    have hKs5 : KPre S5 K := by rw [hs'] at hK; exact hK
+    have hKs4 : KPre S4 K := kpre_of_keys hk54 hKs5
+    have hKs3 : KPre S3 K := kpre_of_keys hkA hKs4
+    have hKs1 : KPre S1 K := kpre_of_keys (keysExt_trans st2.keys q3.step.keys) hKs3
+    have hfinal : allOk A s'.eff.toList =
+        (allOk A S3.eff.toList && (!r.2.2.2 || okR (ev A r.2.2.1))) := by
+      rw [hs']; split
+      · rename_i h; rw [allOk_push, h]; rfl
+      · rename_i h; simp [h]
+    cases m with
+    | zero => exact trivial
+    | succ m =>
+      have o1 := out1 K A m ρ hN hKs1 hρ hok
+      cases he : CoreSem.eval m cx.prog ρ scrut with
+      | err => simp only [CoreSem.eval, he, Clever.Kernel.CoreSem.err_bind]; trivial
+      | trap =>
+        rw [he] at o1
+        simp only [CoreSem.eval, he, Clever.Kernel.CoreSem.trap_bind]
+        refine .inl ?_
+        have h2f : allOk A S2.eff.toList = false := by
+          rw [allOk_record h2 hsvnc]
+          rcases o1 with o1 | ⟨o1, om⟩
+          · rw [o1]; rfl
+          · rw [om, okR_ev.2 o1]; simp
+        rw [hfinal, q3.2.1, h2f]; rfl
+      | ok res =>
+        obtain ⟨vs, ρ1⟩ := res
+        rw [he] at o1
+        obtain ⟨hok1, hrel1, henv1⟩ := o1
+        have hok3 : allOk A S3.eff.toList = true := by
+          rw [q3.2.1, allOk_record h2 hsvnc, hok1, okR_ok hrel1.1]; rfl
+        have hρ1 : EnvRel K A ρ1 S3.env := by rw [q3.1, he2]; exact henv1
+        cases vs with
+        | vnt t' k fs =>
+          have hsv : ev A sv.tm = .ok (.tag (dIdx K t') k (tupV (encs K fs))) := hrel1.1
+          have hlast : OutW K A ρ1 (dfltW m cx.prog ρ1 dflt) last ∧ (last.2.2.2 = false → okR (ev A last.2.2.1) = true) := by
+            rcases hlastP with ⟨hdn, hl, -⟩ | ⟨d, v, sd, hdd, hfd, hd, hl, hS5⟩
+            · subst hdn hl; exact ⟨trivial, fun _ => okR_effTerm_nil A⟩
+            · subst hdd hl
+              have hKsd : KPre sd K := by rw [← hS5]; exact hKs5
+              have od := (ih.e cx d hfd _ _ _ hd).2.2 K A m ρ1 ⟨n3.1, by simp, by simp⟩ hKsd hρ1 rfl
+              refine ⟨?_, fun h => ?_⟩
+              · show OutW K A ρ1 (armE m cx.prog ρ1 d) _
+                unfold armE
+                cases hb : CoreSem.eval m cx.prog ρ1 d with
+                | err => trivial
+                | trap =>
+                  rw [hb] at od
+                  rcases od with od | od
+                  · refine .inl ⟨by rw [ev_effTerm, od]; rfl, ?_⟩
+                    have : sd.eff ≠ #[] := by intro e; rw [e] at od; cases od
+                    simpa [Array.isEmpty_iff] using this
+                  · exact .inr od
+                | ok res2 =>
+                  obtain ⟨r2, ρ2⟩ := res2
+                  rw [hb] at od
+                  obtain ⟨hok2, hrel2, henv2⟩ := od
+                  exact ⟨by rw [ev_effTerm, hok2]; rfl, hrel2, ρ2, henv2, fun _ => rfl⟩
+              · have : sd.eff = #[] := by simpa [Array.isEmpty_iff] using h
+                rw [this]; exact okR_effTerm_nil A
+          obtain ⟨ow, -, ows⟩ := cases_suffix ih n3.1 hKs4 hρ1 hsv hlast.1 hlast.2 arms out relA S5 S5 r h5
+          rw [eval_cases_vnt he]
+          cases hw : armW m cx.prog ρ1 k (dfltW m cx.prog ρ1 dflt) arms with
+          | err => trivial
+          | trap =>
+            rw [hw] at ow
+            rcases ow with ⟨o1, o2⟩ | o
+            · refine .inl ?_
+              rw [hfinal, o2, okR_ev.2 o1]; simp
+            · exact .inr o
+          | ok res3 =>
+            obtain ⟨v3, ρ3⟩ := res3
+            rw [hw] at ow
+            obtain ⟨o1, o2, -⟩ := ow
+            refine ⟨by rw [hfinal, hok3, o1]; simp, o2, ?_⟩
+            rw [hs']; exact ows hne v3 ρ3 hw
+        | _ => simp only [CoreSem.eval, he, Clever.Kernel.CoreSem.ok_bind]; trivial
+
+theorem pe_cases {n : Nat} (ih : All n) {cx : Ctx} {t : CTy} {scrut : Expr} {arms : List CaseArm}
+    {dflt : Option Expr} (hsc : fragE scrut = true) (harms : fragArms arms = true)
+    (hd : fragOpt dflt = true) (hne : arms ≠ []) : PE1 (n + 1) cx (.cases t scrut arms dflt) := by
+  intro s s' k h
+  simp only [expr, Bool.false_eq_true, ite_false] at h
+  obtain ⟨sv, S1, h1, h2⟩ := bind_ok h
+  obtain ⟨_, S2, h3, h4⟩ := bind_ok h2
+  obtain ⟨T, S3, h5, h6⟩ := bind_ok h4
+  obtain ⟨saved, S3', h7, h8⟩ := bind_ok h6
+  obtain ⟨hsv, hs3⟩ := get_ok h7
+  rw [hsv, hs3] at h8
+  obtain ⟨out, S4, h9, h10⟩ := bind_ok h8
+  cases dflt with
+  | none =>
+    simp only at h10
+    obtain ⟨last, S4', h11, h12⟩ := bind_ok h10
+    obtain ⟨hl, hs4⟩ := pure_ok h11
+    rw [hs4] at h12
+    obtain ⟨r, S6, h13, h14⟩ := bind_ok h12
+    obtain ⟨_, S7, h15, h16⟩ := bind_ok h14
+    have hs7 := modify_ok h15
+    obtain ⟨hk, hs'⟩ := pure_ok h16
+    rw [hk]
+    subst hl
+    exact pe_cases_core ih hsc harms hne h1 h3 h5 h9 (.inl ⟨rfl, rfl, rfl⟩) h13 (by rw [hs', hs7])
+  | some d =>
+    simp only [fragOpt] at hd
+    simp only at h10
+    obtain ⟨_, S5, h11, h12⟩ := bind_ok h10
+    have hs5 := modify_ok h11
+    rw [hs5] at h12
+    obtain ⟨v, sd, h13, h14⟩ := bind_ok h12
+    obtain ⟨st, sd', h15, h16⟩ := bind_ok h14
+    obtain ⟨hst, hsd⟩ := get_ok h15
+    rw [hst, hsd] at h16
+    obtain ⟨last, sd'', h17, h18⟩ := bind_ok h16
+    obtain ⟨hl, hsd2⟩ := pure_ok h17
+    rw [hsd2] at h18
+    obtain ⟨r, S6, h19, h20⟩ := bind_ok h18
+    obtain ⟨_, S7, h21, h22⟩ := bind_ok h20
+    have hs7 := modify_ok h21
+    obtain ⟨hk, hs'⟩ := pure_ok h22
+    rw [hk]
+    subst hl
+    exact pe_cases_core ih hsc harms hne h1 h3 h5 h9 (.inr ⟨d, v, sd, rfl, hd, h13, rfl, rfl⟩) h19
+      (by rw [hs', hs7])
+
 /-! ## The induction -/
 
 theorem all_succ {n : Nat} (ih : All n) : All (n + 1) := by
@@ -3513,8 +4000,12 @@ theorem all_succ {n : Nat} (ih : All n) : All (n + 1) := by
     | field t recv rn nm idx => exact pe_field ih (by simpa [fragE] using hf)
     | construct t k es => exact pe_construct ih (by simpa [fragE] using hf)
     | variantField t a k i => exact pe_variantField ih (by simpa [fragE] using hf)
+    | cases t sc arms d =>
+      simp only [fragE, Bool.and_eq_true] at hf
+      have hne : arms ≠ [] := by intro he; simp [he] at hf
+      exact pe_cases ih hf.1.1.1 hf.1.1.2 hf.1.2 hne
     | intrinsic _ _ _ | call _ _ _ _ | index _ _ _ _ _ | arrayLit _ _ | arrayRepeat _ _ _
-    | prim _ _ _ | ofPlace _ _ | sliceOp _ _ _ _ _ _ | cases _ _ _ _ => simp [fragE] at hf
+    | prim _ _ _ | ofPlace _ _ | sliceOp _ _ _ _ _ _ => simp [fragE] at hf
   · cases st with
     | «let» pos x t mu init => exact ps_let ih (by simpa [fragS] using hf)
     | assign pos pl e =>
