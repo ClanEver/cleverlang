@@ -1,4 +1,4 @@
-build      program                  sha256:f7a1510e274fabc6ed30a6b0f1de535729a4f98fb4cbdeb44f0ffc99cf97be6c  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:ed0f081cd8f93870231f8b66ce43cab8a3e632a8ad56f5a787a2b749541ebedd  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
 proven     removed checks           311 (overflow 93, bounds 60, div 109, shift 49)
            legalization             9 rewrites with a lemma: mulhiU 32 via a 64-bit product, narrow not, pair add, pair bitwise, pair compare, pair lshr, pair mul, pair shl, pair sub (the algorithm; its emission as Flow is tested)
@@ -6,6 +6,7 @@ checked    trap sites               744 (overflow 711, precondition 22, div 11)
            optimizer                904 of 904 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 904 of 904; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             7 rewrites without a lemma: narrow memory access (relaxed form), narrow width conversion, pair division (helper __clever_udivmod128), pair width conversion, primitive expansion, sign extension desugaring, signed 128-bit desugaring
+assumed    laws                     2 not proven (not checked 2)
 trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity left out: --no-env) (not validated: SPEC-v3 §6.8)
            wasm-ld                  the linker clang runs (identity left out: --no-env)
            wasm engine              the host engine runs the module as the wasm specification says

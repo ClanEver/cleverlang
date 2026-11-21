@@ -28,13 +28,12 @@ package crypto
 // factor 2^-16 that leaves is cancelled by the constant of the next step (the scaling of
 // the inverse NTT, or one multiplication by 2^16 mod q in key generation).
 //
-// Secret data. Seeds, noise, secret polynomials, the message and the shared secret are
-// secret; the matrix, ek and the ciphertext are public. `Secret<..>` (SPEC-v1 §9) had
-// not landed when this was written, so the labels are comments, not types. The code
-// follows the rules the checker will enforce: no branch, index, division or shift
-// amount depends on a secret (compression divides by q through a multiplication, and
-// the ciphertext comparison and the final selection are masks). The one data-dependent
-// loop is rejection sampling of the public matrix.
+// Secret data. Field reductions (`fqCsub`, `fqShoup`, `fqMontRed`, `fqBarrettSecret`),
+// NTT / inverse NTT, CBD noise sampling, polynomial arithmetic, encoding/decoding, message
+// embedding/extraction, and K-PKE decryption (`mlkemPkeDecrypt`) are checked by `Secret<..>`
+// (SPEC-v1 §9): no branch, index, division or shift amount depends on a secret. Public matrix
+// rejection sampling (`mlkemSampleNtt*`) and SHAKE/SHA-3 calls (`keccak.clv`, backed by
+// `@hw keccakP1600`) remain public.
 //
 // Expected values: tests/models/crypto/mlkem768_ref.py, a textbook Python model checked against
 // the NIST ACVP vectors for ML-KEM-768 (key generation, encapsulation, decapsulation
@@ -127,7 +126,7 @@ const GAMMA_R: Array<U16, 128> =
 
 // x mod q for x < 2q, without a branch: if x - q wraps, its top bit is set and q is
 // added back.
-inline fun fqCsub(x: U16): U16 {
+inline fun fqCsub(x: Secret<U16>): Secret<U16> {
   val t = x -% MLKEM_Q
   t +% (MLKEM_Q & (0u16 -% (t >> 15)))
 }
@@ -136,29 +135,35 @@ inline fun fqCsub(x: U16): U16 {
 // for every 16-bit a, when w < q and ws = floor(w * 2^16 / q) (Shoup's method). The
 // quotient estimate t is the high half of a * ws; a * w - t * q then fits 16 bits, so
 // both products are needed only modulo 2^16.
-inline fun fqShoup(a: U16, w: U16, ws: U16): U16 {
-  val t = ((a.toU32() * ws.toU32()) >> 16).truncU16()
+inline fun fqShoup(a: Secret<U16>, w: U16, ws: U16): Secret<U16> {
+  val t = ((a.toU32() *% ws.toU32()) >> 16).truncU16()
   a *% w -% t *% MLKEM_Q
 }
 
 // x mod q for any 16-bit x: floor(x * 19 / 2^16) is floor(x / q) or one less.
 inline fun fqBarrett(x: U16): U16 {
   val t = ((x.toU32() * 19) >> 16).truncU16()
+  declassify(fqCsub(x -% t *% MLKEM_Q))
+}
+
+// Wrapping-arithmetic secret variant of fqBarrett (x < 2^16 => x * 19 < 2^21, identical).
+private inline fun fqBarrettSecret(x: Secret<U16>): Secret<U16> {
+  val t = ((x.toU32() *% 19) >> 16).truncU16()
   fqCsub(x -% t *% MLKEM_Q)
 }
 
 // x * 2^-16 mod q, up to one multiple of q (Montgomery reduction): for x < 2^16 q the
 // result is below 2q. m is chosen so that x + m q is divisible by 2^16.
-inline fun fqMontRed(x: U32): U16 {
+inline fun fqMontRed(x: Secret<U32>): Secret<U16> {
   val m = x.truncU16() *% MLKEM_QINV_NEG
-  ((x +% m.toU32() * MLKEM_Q.toU32()) >> 16).truncU16()
+  ((x +% m.toU32() *% MLKEM_Q.toU32()) >> 16).truncU16()
 }
 
 // ---- NTT ----
 
 // One layer of the forward NTT (Cooley-Tukey): blocks of 2 len coefficients, block b
 // with the root ZETA[k0 + b]. Coefficients below B on entry are below B + 2q on exit.
-inline fun nttLayer(a: &mut Array<U16, 256>, len: U32, k0: U32) {
+inline fun nttLayer(a: &mut Array<Secret<U16>, 256>, len: U32, k0: U32) {
   for (b in 0u32 until 128 / len) {
     val z = ZETA[k0 + b]
     val zs = ZETA_SH[k0 + b]
@@ -174,7 +179,7 @@ inline fun nttLayer(a: &mut Array<U16, 256>, len: U32, k0: U32) {
 
 // NTT (FIPS 203 Algorithm 9), in place. Canonical in, canonical out: the seven layers
 // take coefficients from below q to below 15q, and one Barrett reduction ends it.
-fun mlkemNtt(a: &mut Array<U16, 256>) {
+fun mlkemNtt(a: &mut Array<Secret<U16>, 256>) {
   nttLayer(a, 128, 1)
   nttLayer(a, 64, 2)
   nttLayer(a, 32, 4)
@@ -182,14 +187,14 @@ fun mlkemNtt(a: &mut Array<U16, 256>) {
   nttLayer(a, 8, 16)
   nttLayer(a, 4, 32)
   nttLayer(a, 2, 64)
-  for (i in 0u32 until 256) { a[i] = fqBarrett(a[i]) }
+  for (i in 0u32 until 256) { a[i] = fqBarrettSecret(a[i]) }
 }
 
 // One layer of the inverse NTT (Gentleman-Sande): (x, y) -> (x + y, zeta (y - x)),
 // with zeta (y - x) computed as (q - zeta) (x + off - y). `off` is a multiple of q that
 // is at least the bound B on the coefficients, so the difference does not wrap. The
 // sums are below 2B and the products below 2q.
-inline fun invNttLayer(a: &mut Array<U16, 256>, len: U32, off: U16) {
+inline fun invNttLayer(a: &mut Array<Secret<U16>, 256>, len: U32, off: U16) {
   for (b in 0u32 until 128 / len) {
     val k = 256 / len - 1 - b
     val z = NZETA[k]
@@ -208,14 +213,14 @@ inline fun invNttLayer(a: &mut Array<U16, 256>, len: U32, off: U16) {
 // out. Bounds: below q, 2q, 4q, 8q after the first three layers, 16q after the fourth
 // (16q < 2^16), where the lazy Barrett step brings everything below 2q again; then 4q,
 // 8q, 16q, and the final Shoup multiplication by 2^16 / 128 accepts any 16-bit value.
-fun mlkemInvNttMont(a: &mut Array<U16, 256>) {
+fun mlkemInvNttMont(a: &mut Array<Secret<U16>, 256>) {
   invNttLayer(a, 2, 3329)
   invNttLayer(a, 4, 6658)
   invNttLayer(a, 8, 13316)
   invNttLayer(a, 16, 26632)
   for (i in 0u32 until 256) {
     val x = a[i]
-    a[i] = x -% ((x.toU32() * 19) >> 16).truncU16() *% MLKEM_Q
+    a[i] = x -% ((x.toU32() *% 19) >> 16).truncU16() *% MLKEM_Q
   }
   invNttLayer(a, 32, 6658)
   invNttLayer(a, 64, 13316)
@@ -228,7 +233,8 @@ fun mlkemInvNttMont(a: &mut Array<U16, 256>) {
 // to every accumulator (a0 b0 < q^2, and fqMontRed(a1 b1) < 2q times gamma 2^16 mod q
 // < q), so the three calls of a 3-term inner product stay below 9 q^2 < 2^16 q, the
 // range of fqMontRed, and far below 2^32.
-fun mlkemMulAcc(acc: &mut Array<U32, 256>, a: &Array<U16, 256>, b: &Array<U16, 256>) {
+fun mlkemMulAcc(acc: &mut Array<Secret<U32>, 256>, a: &Array<Secret<U16>, 256>,
+  b: &Array<Secret<U16>, 256>) {
   for (i in 0u32 until 128) {
     val a0 = a[2 * i].toU32()
     val a1 = a[2 * i + 1].toU32()
@@ -241,20 +247,21 @@ fun mlkemMulAcc(acc: &mut Array<U32, 256>, a: &Array<U16, 256>, b: &Array<U16, 2
 }
 
 // r = acc * 2^-16 mod q, canonical.
-fun mlkemAccReduce(r: &mut Array<U16, 256>, acc: &Array<U32, 256>) {
+fun mlkemAccReduce(r: &mut Array<Secret<U16>, 256>, acc: &Array<Secret<U32>, 256>) {
   for (i in 0u32 until 256) { r[i] = fqCsub(fqMontRed(acc[i])) }
 }
 
 // r = acc + e mod q, canonical: fqMontRed scales acc by 2^-16, the multiplication by
 // 2^16 mod q undoes that (below 2q), e is canonical, so the sum is below 3q.
-fun mlkemAccReduceAdd(r: &mut Array<U16, 256>, acc: &Array<U32, 256>, e: &Array<U16, 256>) {
+fun mlkemAccReduceAdd(r: &mut Array<Secret<U16>, 256>, acc: &Array<Secret<U32>, 256>,
+  e: &Array<Secret<U16>, 256>) {
   for (i in 0u32 until 256) {
-    r[i] = fqBarrett(fqShoup(fqMontRed(acc[i]), MLKEM_R, MLKEM_R_SH) +% e[i])
+    r[i] = fqBarrettSecret(fqShoup(fqMontRed(acc[i]), MLKEM_R, MLKEM_R_SH) +% e[i])
   }
 }
 
 // r = r + a mod q for canonical r and a.
-fun mlkemAdd(r: &mut Array<U16, 256>, a: &Array<U16, 256>) {
+fun mlkemAdd(r: &mut Array<Secret<U16>, 256>, a: &Array<Secret<U16>, 256>) {
   for (i in 0u32 until 256) { r[i] = fqCsub(r[i] +% a[i]) }
 }
 
@@ -355,10 +362,10 @@ fun mlkemMatrix(a: &mut Array<U16, 2304>, rho: &Array<U8, 32>, transpose: Bool) 
 
 // SamplePolyCBD_2 (FIPS 203 Algorithm 8) of 128 secret bytes: coefficient i is
 // (b0 + b1) - (b2 + b3) mod q for the four bits of nibble i.
-fun mlkemCbd2(p: &mut Array<U16, 256>, buf: &Array<U8, 128>) {
+fun mlkemCbd2(p: &mut Array<Secret<U16>, 256>, buf: &Array<Secret<U8>, 128>) {
   for (i, o in p.chunksExact(8), c in buf.chunksExact(4)) {
     val t = c.loadLe32(0)
-    val d = (t & 0x5555_5555) + ((t >> 1) & 0x5555_5555)
+    val d = (t & 0x5555_5555) +% ((t >> 1) & 0x5555_5555)
     for (j in 0u32 until 8) {
       val x = ((d >> (4 * j)) & 3).truncU16()
       val y = ((d >> (4 * j + 2)) & 3).truncU16()
@@ -368,7 +375,7 @@ fun mlkemCbd2(p: &mut Array<U16, 256>, buf: &Array<U8, 128>) {
 }
 
 // A noise polynomial: SamplePolyCBD_2(PRF_2(sigma, nonce)), PRF = SHAKE256 (secret).
-fun mlkemNoise(p: &mut Array<U16, 256>, sigma: &Array<U8, 32>, nonce: U8) {
+fun mlkemNoise(p: &mut Array<Secret<U16>, 256>, sigma: &Array<U8, 32>, nonce: U8) {
   var s: Array<U64, 25> = [0; 25]
   var seed: Array<U8, 33> = [0; 33]
   var buf: Array<U8, 136> = [0; 136]
@@ -381,8 +388,8 @@ fun mlkemNoise(p: &mut Array<U16, 256>, sigma: &Array<U8, 32>, nonce: U8) {
 
 // Two noise polynomials at once (the two SHAKE256 states permuted together):
 // p0 = mlkemNoise(sigma, nonce0), p1 = mlkemNoise(sigma, nonce1).
-fun mlkemNoise2(p0: &mut Array<U16, 256>, p1: &mut Array<U16, 256>, sigma: &Array<U8, 32>,
-  nonce0: U8, nonce1: U8) {
+fun mlkemNoise2(p0: &mut Array<Secret<U16>, 256>, p1: &mut Array<Secret<U16>, 256>,
+  sigma: &Array<U8, 32>, nonce0: U8, nonce1: U8) {
   var s0: Array<U64, 25> = [0; 25]
   var s1: Array<U64, 25> = [0; 25]
   var seed: Array<U8, 33> = [0; 33]
@@ -413,6 +420,15 @@ inline fun mlkemCompress4(x: U16): U8 =
 inline fun mlkemCompress1(x: U16): U8 =
   ((((x.toU64() << 1) + 1665) * 80635) >> 28).truncU8() & 1
 
+private inline fun mlkemCompress10Secret(x: Secret<U16>): Secret<U16> =
+  ((((x.toU64() << 10) +% 1665) *% 1290167) >> 32).truncU16() & 0x3FF
+
+private inline fun mlkemCompress4Secret(x: Secret<U16>): Secret<U8> =
+  ((((x.toU64() << 4) +% 1665) *% 80635) >> 28).truncU8() & 15
+
+private inline fun mlkemCompress1Secret(x: Secret<U16>): Secret<U8> =
+  ((((x.toU64() << 1) +% 1665) *% 80635) >> 28).truncU8() & 1
+
 // Decompress_d(y) = round(q y / 2^d) for y < 2^d.
 inline fun mlkemDecompress10(y: U16): U16 = ((y.toU32() * 3329 + 512) >> 10).truncU16()
 
@@ -420,7 +436,7 @@ inline fun mlkemDecompress4(y: U8): U16 = ((y.toU32() * 3329 + 8) >> 4).truncU16
 
 // ByteEncode_12 (FIPS 203 Algorithm 5) of a canonical polynomial: two coefficients in
 // three bytes.
-fun mlkemEncode12(out: &mut Array<U8, 384>, p: &Array<U16, 256>) {
+fun mlkemEncode12(out: &mut Array<Secret<U8>, 384>, p: &Array<Secret<U16>, 256>) {
   for (i, o in out.chunksExact(3), c in p.chunksExact(2)) {
     val x = c[0]
     val y = c[1]
@@ -430,9 +446,20 @@ fun mlkemEncode12(out: &mut Array<U8, 384>, p: &Array<U16, 256>) {
   }
 }
 
+// ByteEncode_12 to a public encapsulation key buffer (declassifying public-key coefficients).
+private fun mlkemEncode12Public(out: &mut Array<U8, 384>, p: &Array<Secret<U16>, 256>) {
+  for (i, o in out.chunksExact(3), c in p.chunksExact(2)) {
+    val x = declassify(c[0])
+    val y = declassify(c[1])
+    o[0] = x.truncU8()
+    o[1] = ((x >> 8) | (y << 4)).truncU8()
+    o[2] = (y >> 4).truncU8()
+  }
+}
+
 // ByteDecode_12 (FIPS 203 Algorithm 6): 12-bit values reduced mod q (below 2^12 < 2q,
 // so one conditional subtraction).
-fun mlkemDecode12(p: &mut Array<U16, 256>, b: &Array<U8, 384>) {
+fun mlkemDecode12(p: &mut Array<Secret<U16>, 256>, b: &Array<Secret<U8>, 384>) {
   for (i, o in p.chunksExact(2), c in b.chunksExact(3)) {
     val b0 = c[0].toU16()
     val b1 = c[1].toU16()
@@ -442,13 +469,13 @@ fun mlkemDecode12(p: &mut Array<U16, 256>, b: &Array<U8, 384>) {
   }
 }
 
-// ByteEncode_10(Compress_10(p)): four coefficients in five bytes.
-fun mlkemCompressEncode10(out: &mut Array<U8, 320>, p: &Array<U16, 256>) {
+// ByteEncode_10(Compress_10(p)): four coefficients in five bytes (ciphertext output boundary).
+fun mlkemCompressEncode10(out: &mut Array<U8, 320>, p: &Array<Secret<U16>, 256>) {
   for (i, o in out.chunksExact(5), c in p.chunksExact(4)) {
-    val t0 = mlkemCompress10(c[0])
-    val t1 = mlkemCompress10(c[1])
-    val t2 = mlkemCompress10(c[2])
-    val t3 = mlkemCompress10(c[3])
+    val t0 = declassify(mlkemCompress10Secret(c[0]))
+    val t1 = declassify(mlkemCompress10Secret(c[1]))
+    val t2 = declassify(mlkemCompress10Secret(c[2]))
+    val t3 = declassify(mlkemCompress10Secret(c[3]))
     o[0] = t0.truncU8()
     o[1] = ((t0 >> 8) | (t1 << 2)).truncU8()
     o[2] = ((t1 >> 6) | (t2 << 4)).truncU8()
@@ -458,7 +485,7 @@ fun mlkemCompressEncode10(out: &mut Array<U8, 320>, p: &Array<U16, 256>) {
 }
 
 // Decompress_10(ByteDecode_10(b)).
-fun mlkemDecodeDecompress10(p: &mut Array<U16, 256>, b: &Array<U8, 320>) {
+fun mlkemDecodeDecompress10(p: &mut Array<Secret<U16>, 256>, b: &Array<U8, 320>) {
   for (i, o in p.chunksExact(4), c in b.chunksExact(5)) {
     val b0 = c[0].toU16()
     val b1 = c[1].toU16()
@@ -472,15 +499,15 @@ fun mlkemDecodeDecompress10(p: &mut Array<U16, 256>, b: &Array<U8, 320>) {
   }
 }
 
-// ByteEncode_4(Compress_4(p)): two coefficients per byte.
-fun mlkemCompressEncode4(out: &mut Array<U8, 128>, p: &Array<U16, 256>) {
+// ByteEncode_4(Compress_4(p)): two coefficients per byte (ciphertext output boundary).
+fun mlkemCompressEncode4(out: &mut Array<U8, 128>, p: &Array<Secret<U16>, 256>) {
   for (i, o in out.chunksExact(1), c in p.chunksExact(2)) {
-    o[0] = mlkemCompress4(c[0]) | (mlkemCompress4(c[1]) << 4)
+    o[0] = declassify(mlkemCompress4Secret(c[0]) | (mlkemCompress4Secret(c[1]) << 4))
   }
 }
 
 // Decompress_4(ByteDecode_4(b)).
-fun mlkemDecodeDecompress4(p: &mut Array<U16, 256>, b: &Array<U8, 128>) {
+fun mlkemDecodeDecompress4(p: &mut Array<Secret<U16>, 256>, b: &Array<U8, 128>) {
   for (i, o in p.chunksExact(2), c in b.chunksExact(1)) {
     o[0] = mlkemDecompress4(c[0] & 15)
     o[1] = mlkemDecompress4(c[0] >> 4)
@@ -489,7 +516,7 @@ fun mlkemDecodeDecompress4(p: &mut Array<U16, 256>, b: &Array<U8, 128>) {
 
 // r = r + Decompress_1(ByteDecode_1(m)) mod q for canonical r: bit 1 is 1665 = round(q / 2),
 // selected by a mask (the message is secret).
-fun mlkemAddMessage(r: &mut Array<U16, 256>, m: &Array<U8, 32>) {
+fun mlkemAddMessage(r: &mut Array<Secret<U16>, 256>, m: &Array<Secret<U8>, 32>) {
   for (i, o in r.chunksExact(8), c in m.chunksExact(1)) {
     val byte = c[0].toU16()
     for (j in 0u32 until 8) {
@@ -501,11 +528,12 @@ fun mlkemAddMessage(r: &mut Array<U16, 256>, m: &Array<U8, 32>) {
 
 // m = ByteEncode_1(Compress_1(v - p)) for canonical v and p (the last step of K-PKE
 // decryption; secret).
-fun mlkemSubToMessage(m: &mut Array<U8, 32>, v: &Array<U16, 256>, p: &Array<U16, 256>) {
+fun mlkemSubToMessage(m: &mut Array<Secret<U8>, 32>, v: &Array<Secret<U16>, 256>,
+  p: &Array<Secret<U16>, 256>) {
   for (i, o in m.chunksExact(1), x in v.chunksExact(8), y in p.chunksExact(8)) {
-    var byte = 0u8
+    var byte: Secret<U8> = 0u8
     for (j in 0u32 until 8) {
-      byte = byte | (mlkemCompress1(fqCsub(x[j] +% MLKEM_Q -% y[j])) << j.truncU8())
+      byte = byte | (mlkemCompress1Secret(fqCsub(x[j] +% MLKEM_Q -% y[j])) << j.truncU8())
     }
     o[0] = byte
   }
@@ -514,14 +542,14 @@ fun mlkemSubToMessage(m: &mut Array<U8, 32>, v: &Array<U16, 256>, p: &Array<U16,
 // ---- K-PKE (FIPS 203 §5) ----
 
 // K-PKE.KeyGen (Algorithm 13): ek = ByteEncode_12(t-hat) || rho, dk = ByteEncode_12(s-hat).
-fun mlkemPkeKeygen(ek: &mut Array<U8, 1184>, dk: &mut Array<U8, 1152>, d: &Array<U8, 32>) {
+fun mlkemPkeKeygen(ek: &mut Array<U8, 1184>, dk: &mut Array<Secret<U8>, 1152>, d: &Array<U8, 32>) {
   var gin: Array<U8, 33> = [0; 33]
   var g: Array<U8, 64> = [0; 64]
   var a: Array<U16, 2304> = [0; 2304]
-  var s: Array<U16, 768> = [0; 768]
-  var e: Array<U16, 768> = [0; 768]
-  var t: Array<U16, 256> = [0; 256]
-  var acc: Array<U32, 256> = [0; 256]
+  var s: Array<Secret<U16>, 768> = [0; 768]
+  var e: Array<Secret<U16>, 768> = [0; 768]
+  var t: Array<Secret<U16>, 256> = [0; 256]
+  var acc: Array<Secret<U32>, 256> = [0; 256]
   gin.sub(0, 32).copyFrom(d)
   gin[32] = 3
   sha3_512(g, gin)                                  // (rho, sigma) = G(d || k)
@@ -538,22 +566,22 @@ fun mlkemPkeKeygen(ek: &mut Array<U8, 1184>, dk: &mut Array<U8, 1152>, d: &Array
     for (j, aij in row.chunksExact(256), sj in s.chunksExact(256)) { mlkemMulAcc(acc, aij, sj) }
     mlkemNtt(ei)
     mlkemAccReduceAdd(t, acc, ei)
-    mlkemEncode12(o, t)
+    mlkemEncode12Public(o, t)
   }
   ek.sub(1152, 32).copyFrom(g.sub(0, 32))
 }
 
 // K-PKE.Encrypt (Algorithm 14): ct = c1 || c2 from ek, the message m and the coins r.
-fun mlkemPkeEncrypt(ct: &mut Array<U8, 1088>, ek: &Array<U8, 1184>, m: &Array<U8, 32>,
+fun mlkemPkeEncrypt(ct: &mut Array<U8, 1088>, ek: &Array<U8, 1184>, m: &Array<Secret<U8>, 32>,
   r: &Array<U8, 32>) {
   var a: Array<U16, 2304> = [0; 2304]
-  var y: Array<U16, 768> = [0; 768]
-  var t: Array<U16, 256> = [0; 256]
-  var u: Array<U16, 256> = [0; 256]
-  var e1: Array<U16, 768> = [0; 768]
-  var e: Array<U16, 256> = [0; 256]
-  var acc: Array<U32, 256> = [0; 256]
-  var vacc: Array<U32, 256> = [0; 256]
+  var y: Array<Secret<U16>, 768> = [0; 768]
+  var t: Array<Secret<U16>, 256> = [0; 256]
+  var u: Array<Secret<U16>, 256> = [0; 256]
+  var e1: Array<Secret<U16>, 768> = [0; 768]
+  var e: Array<Secret<U16>, 256> = [0; 256]
+  var acc: Array<Secret<U32>, 256> = [0; 256]
+  var vacc: Array<Secret<U32>, 256> = [0; 256]
   mlkemMatrix(a, ek.sub(1152, 32), true)            // a holds the transpose of A-hat
   // y[i] with nonce i, e1[i] with nonce 3 + i, two at a time; e2 (nonce 6) below
   mlkemNoise2(y.sub(0, 256), y.sub(256, 256), r, 0, 1)
@@ -584,11 +612,12 @@ fun mlkemPkeEncrypt(ct: &mut Array<U8, 1088>, ek: &Array<U8, 1184>, m: &Array<U8
 }
 
 // K-PKE.Decrypt (Algorithm 15): m from dk = ByteEncode_12(s-hat) and ct.
-fun mlkemPkeDecrypt(m: &mut Array<U8, 32>, dk: &Array<U8, 1152>, ct: &Array<U8, 1088>) {
-  var s: Array<U16, 256> = [0; 256]
-  var u: Array<U16, 256> = [0; 256]
-  var v: Array<U16, 256> = [0; 256]
-  var acc: Array<U32, 256> = [0; 256]
+fun mlkemPkeDecrypt(m: &mut Array<Secret<U8>, 32>, dk: &Array<Secret<U8>, 1152>,
+  ct: &Array<U8, 1088>) {
+  var s: Array<Secret<U16>, 256> = [0; 256]
+  var u: Array<Secret<U16>, 256> = [0; 256]
+  var v: Array<Secret<U16>, 256> = [0; 256]
+  var acc: Array<Secret<U32>, 256> = [0; 256]
   for (i, sb in dk.chunksExact(384), ub in ct.sub(0, 960).chunksExact(320)) {
     mlkemDecode12(s, sb)
     mlkemDecodeDecompress10(u, ub)
@@ -604,8 +633,8 @@ fun mlkemPkeDecrypt(m: &mut Array<U8, 32>, dk: &Array<U8, 1152>, ct: &Array<U8, 
 // ---- ML-KEM (FIPS 203 §6) ----
 
 // ML-KEM.KeyGen_internal (Algorithm 16): dk = dk_pke || ek || H(ek) || z.
-export fun mlkem768Keygen(ek: &mut Array<U8, 1184>, dk: &mut Array<U8, 2400>,
-  d: &Array<U8, 32>, z: &Array<U8, 32>) {
+export fun mlkem768Keygen(ek: &mut Array<U8, 1184>, dk: &mut Array<Secret<U8>, 2400>,
+  d: &Array<U8, 32>, z: &Array<Secret<U8>, 32>) {
   var h: Array<U8, 32> = [0; 32]
   mlkemPkeKeygen(ek, dk.sub(0, 1152), d)
   sha3_256(h, ek)
@@ -615,7 +644,7 @@ export fun mlkem768Keygen(ek: &mut Array<U8, 1184>, dk: &mut Array<U8, 2400>,
 }
 
 // ML-KEM.Encaps_internal (Algorithm 17): (K, r) = G(m || H(ek)), ct = K-PKE.Encrypt.
-export fun mlkem768Encaps(ct: &mut Array<U8, 1088>, ss: &mut Array<U8, 32>,
+export fun mlkem768Encaps(ct: &mut Array<U8, 1088>, ss: &mut Array<Secret<U8>, 32>,
   ek: &Array<U8, 1184>, m: &Array<U8, 32>) {
   var gin: Array<U8, 64> = [0; 64]
   var g: Array<U8, 64> = [0; 64]
@@ -631,22 +660,28 @@ export fun mlkem768Encaps(ct: &mut Array<U8, 1088>, ss: &mut Array<U8, 32>,
 // ML-KEM.Decaps_internal (Algorithm 18), with implicit rejection: the shared secret is
 // K' when re-encryption reproduces ct and J(z || ct) otherwise. The comparison and the
 // selection are masks; nothing branches on the result.
-export fun mlkem768Decaps(ss: &mut Array<U8, 32>, dk: &Array<U8, 2400>, ct: &Array<U8, 1088>) {
-  var m: Array<U8, 32> = [0; 32]
+export fun mlkem768Decaps(ss: &mut Array<Secret<U8>, 32>, dk: &Array<Secret<U8>, 2400>,
+  ct: &Array<U8, 1088>) {
+  var m: Array<Secret<U8>, 32> = [0; 32]
   var gin: Array<U8, 64> = [0; 64]
   var g: Array<U8, 64> = [0; 64]
   var jin: Array<U8, 1120> = [0; 1120]
   var kbar: Array<U8, 32> = [0; 32]
   var ct2: Array<U8, 1088> = [0; 1088]
+  var ek: Array<U8, 1184> = [0; 1184]
   mlkemPkeDecrypt(m, dk.sub(0, 1152), ct)
-  gin.sub(0, 32).copyFrom(m)
-  gin.sub(32, 32).copyFrom(dk.sub(2336, 32))
+  // Pass decrypted m', public H(ek), ek, and z into @hw-backed sha3_512/shake256 (`keccak.clv`).
+  for (i in 0u32 until 32) {
+    gin[i] = declassify(m[i])
+    gin[32 + i] = declassify(dk[2336 + i])
+    jin[i] = declassify(dk[2368 + i])
+  }
+  for (i in 0u32 until 1184) { ek[i] = declassify(dk[1152 + i]) }
   sha3_512(g, gin)                                  // (K', r') = G(m' || h)
-  jin.sub(0, 32).copyFrom(dk.sub(2368, 32))
   jin.sub(32, 1088).copyFrom(ct)
   shake256(kbar, jin)                               // K-bar = J(z || ct)
-  mlkemPkeEncrypt(ct2, dk.sub(1152, 1184), m, g.sub(32, 32))
-  var diff = 0u8
+  mlkemPkeEncrypt(ct2, ek, m, g.sub(32, 32))
+  var diff: Secret<U8> = 0u8
   for (i in 0u32 until 1088) { diff = diff | (ct[i] ^ ct2[i]) }
   val mask = 0u8 -% ((diff | (0u8 -% diff)) >> 7)   // 0xFF iff ct != ct2
   for (i in 0u32 until 32) { ss[i] = g[i] ^ (mask & (g[i] ^ kbar[i])) }
@@ -668,12 +703,14 @@ export fun mlkem768CheckEk(ek: &Array<U8, 1184>): Bool {
 }
 
 // The hash check of FIPS 203 §7.3: H(ek) inside dk matches the stored hash.
-export fun mlkem768CheckDk(dk: &Array<U8, 2400>): Bool {
+export fun mlkem768CheckDk(dk: &Array<Secret<U8>, 2400>): Bool {
+  var ek: Array<U8, 1184> = [0; 1184]
+  for (i in 0u32 until 1184) { ek[i] = declassify(dk[1152 + i]) }
   var h: Array<U8, 32> = [0; 32]
-  sha3_256(h, dk.sub(1152, 1184))
-  var diff = 0u8
+  sha3_256(h, ek)
+  var diff: Secret<U8> = 0u8
   for (i in 0u32 until 32) { diff = diff | (h[i] ^ dk[2336 + i]) }
-  diff == 0
+  declassify(diff == 0)
 }
 
 // ---- laws ----

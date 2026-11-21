@@ -10,6 +10,8 @@ tests/kernel/run.sh, which accepts only `propext`, `Classical.choice` and `Quot.
 
 #print axioms Clever.Kernel.infer_sound
 #print axioms Clever.Kernel.checkBV_sound
+#print axioms Clever.Kernel.checkLinear_sound
+#print axioms Clever.Kernel.checkRing_sound
 #print axioms Clever.Kernel.checkLaw_sound
 #print axioms Clever.Kernel.consistent_kernel
 #print axioms Clever.Kernel.derives_valid

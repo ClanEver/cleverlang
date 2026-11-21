@@ -1,10 +1,11 @@
-build      program                  sha256:992f4ab20921c7508bc40d1f4844d2fa4a9fd6f2c31a1d26c3243a87fdf5ca9b  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:0ef396f38b749d1982bfdaa8c2392068090a3d6d327c845454b9938edb993a46  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
-proven     legalization             2 rewrites with a lemma: pair add, pair mul (the algorithm; its emission as Flow is tested)
+proven     legalization             3 rewrites with a lemma: narrow unmasked op, pair add, pair mul (the algorithm; its emission as Flow is tested)
 checked    trap sites               0
-           optimizer                25 of 25 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 25 of 25; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+           optimizer                31 of 31 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 31 of 31; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             3 rewrites without a lemma: pair width conversion, sign extension desugaring, signed 128-bit desugaring
+assumed    laws                     4 not proven (not checked 4)
 trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity left out: --no-env) (not validated: SPEC-v3 §6.8)
            wasm-ld                  the linker clang runs (identity left out: --no-env)
            wasm engine              the host engine runs the module as the wasm specification says

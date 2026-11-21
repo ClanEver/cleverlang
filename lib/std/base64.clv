@@ -189,6 +189,46 @@ law base64_roundtrip(b: Bytes): base64RoundTrips(b)
 law base64_canonical(t: Bytes): base64Canonical(t)
 law base64_ref(b: Bytes): base64AsRef(b)
 
+// Bit-packing roundtrip for one 3-byte <-> 4x6-bit Base64 group: both the vector shift form
+// (b64Encode48 / b64Decode64) and the 24-bit scalar form (base64Encode / base64Decode) agree
+// and invert each other for every triple of bytes.
+private fun b64GroupRoundTrips(a: U8, b: U8, c: U8): Bool {
+  // 4 six-bit values as in b64Encode48
+  val s0 = (a >> 2)
+  val s1 = (((a << 4) | (b >> 4)) & 63u8)
+  val s2 = (((b << 2) | (c >> 6)) & 63u8)
+  val s3 = (c & 63u8)
+  // vector decode as in b64Decode64
+  val ra = (s0 << 2) | (s1 >> 4)
+  val rb = (s1 << 4) | (s2 >> 2)
+  val rc = (s2 << 6) | s3
+  // scalar 24-bit pack/unpack as in base64Encode / base64Decode
+  val x = (a.toU32() << 16) | (b.toU32() << 8) | c.toU32()
+  val y = (s0.toU32() << 18) | (s1.toU32() << 12) | (s2.toU32() << 6) | s3.toU32()
+  ra == a && rb == b && rc == c && x == y &&
+    (y >> 16).truncU8() == a && (y >> 8).truncU8() == b && y.truncU8() == c
+}
+
+law base64_group_pack_roundtrip(a: U8, b: U8, c: U8): b64GroupRoundTrips(a, b, c)
+  proof by bv
+
+// Error-flag invariant in base64Decode: when each lookup yields either a 6-bit value (< 64)
+// or the invalid-byte sentinel 0xffffffffu32, ORing their shifted forms produces >= 0x1000000u32
+// iff at least one byte was invalid.
+private fun b64BadMarkerOk(v0: U32, v1: U32, v2: U32, v3: U32): Bool {
+  val valid0 = v0 < 64u32 || v0 == 0xffffffffu32
+  val valid1 = v1 < 64u32 || v1 == 0xffffffffu32
+  val valid2 = v2 < 64u32 || v2 == 0xffffffffu32
+  val valid3 = v3 < 64u32 || v3 == 0xffffffffu32
+  val x = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+  val anyBad = v0 == 0xffffffffu32 || v1 == 0xffffffffu32 ||
+    v2 == 0xffffffffu32 || v3 == 0xffffffffu32
+  !(valid0 && valid1 && valid2 && valid3) || ((x >= 0x1000000u32) == anyBad)
+}
+
+law base64_bad_marker(v0: U32, v1: U32, v2: U32, v3: U32): b64BadMarkerOk(v0, v1, v2, v3)
+  proof by bv
+
 // decode(encode(b)) == b
 fun base64RoundTrips(b: &Bytes): Bool {
   val e = base64Encode(b)

@@ -888,3 +888,41 @@ export fun ed25519_verify_zip215(pk: &Array<U8, 32>, sig: &Array<U8, 64>, msg: &
   for (i in 0u64 until 3u64) { difference = edToP2(edDouble(difference)) }
   feEq(difference.x, FE_ZERO) && feEq(difference.y, difference.z)
 }
+
+// ---- laws ----------------------------------------------------------------------------
+
+// feWeak reduces any five 64-bit limbs into limbs strictly below 2^52 (limbs 1..4 below
+// 2^51 + 2^13, limb 0 below 2^51 + 19 * 2^13).
+private fun feWeakBounded(a0: U64, a1: U64, a2: U64, a3: U64, a4: U64): Bool {
+  val r = feWeak([a0, a1, a2, a3, a4])
+  r[0] < 0x8000000026000u64 && r[1] < 0x8000000002000u64 &&
+    r[2] < 0x8000000002000u64 && r[3] < 0x8000000002000u64 &&
+    r[4] < 0x8000000002000u64
+}
+
+law feWeak_bounds(a0: U64, a1: U64, a2: U64, a3: U64, a4: U64): feWeakBounded(a0, a1, a2, a3, a4)
+  proof by
+    simp
+    bv
+
+// feSubLazy(a, b) never underflows and returns limbs below 2^54 (accepted by feMul/feSq)
+// whenever a has limbs < 2^53 and b is tight (< 2^51 + 2^13).
+private fun feSubLazySafe(a0: U64, a1: U64, a2: U64, a3: U64, a4: U64,
+  b0: U64, b1: U64, b2: U64, b3: U64, b4: U64): Bool {
+  val tight = 0x8000000002000u64
+  val limA = 0x20000000000000u64
+  val limOut = 0x40000000000000u64
+  if (a0 >= limA || a1 >= limA || a2 >= limA || a3 >= limA || a4 >= limA ||
+      b0 >= tight || b1 >= tight || b2 >= tight || b3 >= tight || b4 >= tight) {
+    return true
+  }
+  val r = feSubLazy([a0, a1, a2, a3, a4], [b0, b1, b2, b3, b4])
+  r[0] < limOut && r[1] < limOut && r[2] < limOut && r[3] < limOut && r[4] < limOut
+}
+
+law feSubLazy_bounds(a0: U64, a1: U64, a2: U64, a3: U64, a4: U64,
+  b0: U64, b1: U64, b2: U64, b3: U64, b4: U64):
+  feSubLazySafe(a0, a1, a2, a3, a4, b0, b1, b2, b3, b4)
+  proof by
+    simp
+    bv

@@ -1,28 +1,32 @@
-build      program                  sha256:c8687751c488cde9a37b34fc7fbf57616224565eaa3f487bb21a95d1d5b0b1dd  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:298a34952300c279a32c68fb91f4b3c51248e342d0cc935e6173f1ef99b3de14  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
-proven     removed checks           222 (bounds 220, overflow 2)
+proven     removed checks           78 (bounds 76, overflow 2)
 checked    trap sites               21 (bounds 20, precondition 1)
-           scheduled order          43 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                25 of 25 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 25 of 25; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+           scheduled order          36 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           optimizer                27 of 27 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 27 of 27; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
-assumed    host obligations         1 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
+assumed    laws                     2 not proven (not checked 2)
+           host obligations         1 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
            intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            CPU                      executes the instructions as documented
 
-function b2sG  (lib/crypto/blake2s.clv:7)
+function b2sG  (lib/crypto/blake2s.clv:20)
   checks      remaining      bounds 4
-              removed        bounds (branch) 20
-  schedule    reordered      1 regions (46 items), validated
-function b2sBlock  (lib/crypto/blake2s.clv:18)
+              removed        bounds (branch) 4
+  schedule    reordered      1 regions (17 items), validated
+function b2sBlock  (lib/crypto/blake2s.clv:29)
   checks      remaining      bounds 16
-              removed        bounds (range) 192
-  schedule    reordered      11 regions (447 items), validated
-function blake2sPersonal256  (lib/crypto/blake2s.clv:44)
+              removed        bounds (range) 64
+  schedule    reordered      3 regions (231 items), validated
+function blake2sPersonal256  (lib/crypto/blake2s.clv:56)
   checks      remaining      precondition 1
               removed        bounds (range) 5, overflow (range) 1, bounds (linear (4 facts, certificate checked)) 2, overflow (linear (3 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1
   assumptions emitted        requires personal.len == 8u64
-  schedule    reordered      3 regions (48 items), validated
+  schedule    reordered      3 regions (70 items), validated
+function b2sGMatchesSpec  (lib/crypto/blake2s.clv:91)
+  checks      remaining      none
+  schedule    reordered      1 regions (30 items), validated
 function hwSha256Ch  (lib/crypto/blake2s.clv:17)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated

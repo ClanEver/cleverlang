@@ -1224,3 +1224,24 @@ export fun p521_op(op: U32, a: Array<U64, 9>, b: Array<U64, 9>): Array<U64, 9> =
 // Constants the compiler derives, for the model: [BITS, L, BATCHES, S] of two instances.
 export fun p384_shape(): Array<U32, 4> = [TP384.BITS, TP384.L, TP384.BATCHES, TP384.S]
 export fun p224_shape(): Array<U32, 4> = [TP224.BITS, TP224.L, TP224.BATCHES, TP224.S]
+
+// ---- laws ----------------------------------------------------------------------------
+
+// Branchless conditional subtraction mask in MontField.condSub:
+// keep is all-ones iff (b && !carry), selecting r when r < m and d = r - m otherwise.
+law condsub_mask_spec(b: Bool, carry: Bool, r: U64, d: U64):
+  ((r & (0u64 -% (select(b, 1u64, 0u64) & select(carry, 0u64, 1u64)))) |
+    (d & ~(0u64 -% (select(b, 1u64, 0u64) & select(carry, 0u64, 1u64))))) ==
+  (if (b && !carry) { r } else { d })
+  proof by
+    cases b
+    cases carry
+    simp
+
+// Branchless borrow-correction mask in MontField.sub / MontField.subW:
+// adds m back iff subtraction borrowed.
+law sub_borrow_mask_spec(bo: Bool, m: U64):
+  (m & (0u64 -% select(bo, 1u64, 0u64))) == (if (bo) { m } else { 0u64 })
+  proof by
+    cases bo
+    simp
