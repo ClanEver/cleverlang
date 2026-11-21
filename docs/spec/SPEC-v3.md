@@ -7818,7 +7818,10 @@ through both sorts, and comparators that are no order on plain records.
 that imports `std`; `tests/kernel/std_bounds.clv`, checked by `tests/kernel/run.sh`). With
 `--use-proofs` the program's C has 2 bounds checks instead of 4 (the `this[mid]` of both
 searches), every target agrees with Python's `bisect`, and ASan + UBSan pass with each removed
-guard kept as a checked assumption. The step's word-arithmetic question goes to CaDiCaL with
+guard kept as a checked assumption. **Proven** too (2026-11-22, data kernel, U64): `lower_bound_spec`
+(`lowerBound(x) <= len`, for every buffer) and `binary_search_spec` by `simp [lower_bound_spec]`,
+which keeps `lowerBound` opaque and rewrites its call (`tests/kernel/std_search.clv`; stated in
+`collections.clv` too). The step's word-arithmetic question goes to CaDiCaL with
 `simp`'s 4 s limit: proven at load 8, refused at load 40+ (the test says SKIPPED above load 16
 rather than failing). That the sorts return a sorted permutation, stability, and the deque and
 heap laws are tested, not proven: the kernel's loop invariants have no list lemmas

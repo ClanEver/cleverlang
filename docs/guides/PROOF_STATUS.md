@@ -351,7 +351,7 @@ Summary (laws in the module; the prelude's `Eq`/`Ord` laws and loop invariants n
 |---|---|---|---|---|---|
 | `hash.clv` | 11 | 9 | 2 | 0 | the same |
 | `hashmap.clv` | 18 (+5 in `tests/cases/std_hashmap.clv`) | 16 | 2 | 5 | 16 kernel, of which 3 checked the wrong table |
-| `collections.clv` | 7 | 2 | 0 | 5 | 4 tested |
+| `collections.clv` | 17 | 2 | 0 | 15 | 4 tested |
 | `strings.clv` | 14 | 5 | 0 | 9 | 2 kernel, 9 tested |
 | `base64.clv` | 5 | 2 | 0 | 3 | 3 tested |
 | `time.clv` | 2 | 0 | 0 | 2 | the same |
@@ -410,21 +410,30 @@ keeps every entry (both tested by `hm_model` across resizes).
 
 | law | status | statement | method |
 |---|---|---|---|
-| `lower_bound_spec` | **kernel** | every `b: Buf<U64>`, x: the element before `b.lowerBound(x)` is below x and the one at it is not (none before 0, none at `len`) | `simp`, with the loop's `invariant` (`Buf$lowerBound<U64>.invariant.0`, **kernel**) |
-| `upper_bound_spec` | **kernel** | the same for `upperBound`: the element before is not above x, the one at it is | `simp` with `Buf$upperBound<U64>.invariant.0` (**kernel**) |
-| `binary_search_spec` | tested | `binarySearch(x)` is the `lowerBound` index when the element there is x, else null | through `binarySearch` the kernel's `simp` unrolls `lowerBound`'s loop instead of using its exit law; `simp [lower_bound_spec]` fails the same way ("no progress after 200 steps", tried 2026-11-17) |
+| `lower_bound_spec` | **kernel** (2026-11-22) | every `b: Buf<U64>` (sorted or not) and x: `b.lowerBound(x) <= b.len` | `simp`, with the loop's `invariant` (`Buf$lowerBound<U64>.invariant.0`, **kernel**) |
+| `binary_search_spec` | **kernel** (2026-11-22) | every `b: Buf<U64>`, x: `binarySearch(x)` is the `lowerBound` index when the element there is x, else null (and then that index is `len` or holds another value) | `simp [lower_bound_spec]`: the data kernel keeps `lowerBound` opaque and rewrites its call with `lower_bound_spec` (opaque `Rec` rewriting) instead of unrolling the loop, which is what refused it on 2026-11-17 ("no progress after 200 steps") |
 | `sort_sorted_permutation`, `sort_unstable_sorted_permutation` | tested | both sorts give a sorted permutation (counted with a `Map`) | |
 | `dedup_strict` | tested | dedup of a sorted buffer is strictly increasing with the same values | |
 | `heap_order` | tested | popping a `MinHeap` gives the values in ascending order | |
 
-The two search proofs are about the `U64` instances; the generic code is the same for every
+The search proofs are about the `U64` instances; the generic code is the same for every
 `T: Ord`, but each instance is its own Core function and its own proof, and only `U64`'s is
-made. In a sorted buffer the two boundary facts are the usual definition of the bounds. The
+made. That the bounds split a sorted buffer around x (the usual definition of the bounds) is
+tested (`bounds_split`), not proven: the branch's boundary laws were of the old `lo`/`hi` loop and
+were not carried over (SPEC-v3, 2026-11-17), and there is no `upper_bound_spec` beyond the loop
+invariant `Buf$upperBound<U64>.invariant.0` (**kernel**). Where the two search laws are checked:
+`clever prove lib/std/collections.clv` does not reach the kernel on this branch, because the
+module's Lean model does not check (the `.mono` proofs of the sorting networks `net13` and `net9`,
+added with the unstable sort's networks, time out even at 10x the heartbeats; a compiler bug, not
+a law), so `tests/kernel/std_search.clv` states the same two laws about std's own
+`Buf$lowerBound<U64>` / `Buf$binarySearch<U64>` (a program that imports `std` and instantiates
+only the searches) and `tests/kernel/run.sh` requires both `proven (clever kernel)`,
+`binary_search_spec` using `lower_bound_spec` (about 50 s). The
 `invariant` annotations leave the emitted C byte-identical (checked with `clever c` on a
-program calling all three searches). `clever prove lib/std/collections.clv` now takes about
-160 s; before 2026-11-17 it did not finish in 600 s, because the data kernel translated the
-tested sort laws too (fixed in `Proof/Prove.lean`: the kernel's signature holds only the laws
-it can use).
+program calling all three searches). `clever prove lib/std/collections.clv` took about 160 s
+on 2026-11-17 (before that it did not finish in 600 s, because the data kernel translated the
+tested sort laws too; fixed in `Proof/Prove.lean`: the kernel's signature holds only the laws
+it can use); since the sorting networks it stops at the model check above.
 **Unstated:** sort stability (tested by `tests/cases/std_collections`'s stability witness,
 no law); the `Deque` (tested against Python's `deque`); `isSorted`, `contains`, `indexOf`,
 `reverse`, `retain`.
