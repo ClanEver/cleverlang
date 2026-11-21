@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Language Tour — CleverLang</title>
+  <meta name="description" content="10-chapter interactive Language Tour for CleverLang: Kotlin ergonomics, checked arithmetic, second-class borrows, exhaustive when, capabilities, Secret<T>, par/suspend, Metal & WGSL GPU, and inline proofs.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <canvas id="gpu-canvas" aria-hidden="true"></canvas>
+  <div class="glass-fallback-bg" id="glass-fallback-bg" aria-hidden="true"></div>
+
+  <div class="page-shell">
+    <header class="site-header">
+      <nav class="nav-bar" aria-label="Primary">
+        <a href="index.html" class="brand" aria-label="CleverLang home">
+          <svg class="brand-mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" stroke="#FF4D00" stroke-width="2.2" fill="#FFF1EB"/>
+            <path d="M23.5 13.5L18 10.3L11.5 14V22L18 25.7L23.5 22.5" stroke="#0F1115" stroke-width="2.5" stroke-linecap="square"/>
+            <path d="M15.8 18.2L17.9 20.3L23.2 15" stroke="#059669" stroke-width="2.4" stroke-linecap="square"/>
+          </svg>
+          <span>CleverLang</span>
+          <span class="brand-ver">v0.1</span>
+        </a>
+
+        <div class="nav-links" id="nav-links">
+          <a href="index.html" class="nav-link">Overview</a>
+          <a href="tour.html" class="nav-link active">Language Tour</a>
+          <a href="benchmarks.html" class="nav-link">Benchmarks</a>
+          <a href="verification.html" class="nav-link">Verification</a>
+          <a href="https://github.com/betterclever/cleverlang/blob/main/docs/book/README.md" class="nav-link" target="_blank" rel="noopener">Book</a>
+        </div>
+
+        <div class="nav-actions">
+          <a href="https://github.com/betterclever/cleverlang" class="btn btn-secondary btn-sm" target="_blank" rel="noopener">GitHub</a>
+          <a href="index.html#install" class="btn btn-primary btn-sm">Try v0.1</a>
+          <button type="button" class="nav-menu-btn" id="nav-menu-btn" aria-label="Toggle navigation" aria-expanded="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16"/>
+            </svg>
+          </button>
+        </div>
+      </nav>
+    </header>
+
+    <main>
+      <section class="sub-hero" style="border-bottom:1px solid var(--border-hairline);">
+        <div class="container">
+          <span class="eyebrow">Interactive Reference</span>
+          <h1>A Tour of CleverLang</h1>
+          <p>
+            Ten crisp chapters covering Clever's Kotlin-style surface, checked arithmetic, second-class borrows without lifetimes, constant-time <code>Secret&lt;T&gt;</code>, deterministic capabilities, Metal &amp; WebGPU WGSL shaders, and inline <code>law</code> proofs.
+          </p>
+        </div>
+      </section>
+
+      <div class="container tour-layout">
+        <aside class="surface-card tour-sidebar" aria-label="Tour chapters">
+          <div class="tour-sidebar-title">Chapters</div>
+          <ul class="tour-nav-list">
+            <li><a href="#syntax" class="tour-nav-link active"><span class="num">01</span>Syntax &amp; Values</a></li>
+            <li><a href="#arithmetic" class="tour-nav-link"><span class="num">02</span>Checked Arithmetic</a></li>
+            <li><a href="#borrows" class="tour-nav-link"><span class="num">03</span>Second-Class Borrows</a></li>
+            <li><a href="#when" class="tour-nav-link"><span class="num">04</span>Enums &amp; <code>when</code></a></li>
+            <li><a href="#capabilities" class="tour-nav-link"><span class="num">05</span>Effects &amp; Capabilities</a></li>
+            <li><a href="#secrets" class="tour-nav-link"><span class="num">06</span><code>Secret&lt;T&gt;</code> Timing</a></li>
+            <li><a href="#concurrency" class="tour-nav-link"><span class="num">07</span><code>par</code> &amp; <code>suspend</code></a></li>
+            <li><a href="#gpu" class="tour-nav-link"><span class="num">08</span>Metal &amp; WebGPU WGSL</a></li>
+            <li><a href="#laws" class="tour-nav-link"><span class="num">09</span><code>law</code> &amp; <code>@noabort</code></a></li>
+            <li><a href="#trust" class="tour-nav-link"><span class="num">10</span>Trust &amp; <code>clever.lock</code></a></li>
+          </ul>
+        </aside>
+
+        <div class="tour-content">
+          <section class="tour-section" id="syntax">
+            <h2><span class="tour-num">01</span> Syntax, Records &amp; Value Semantics</h2>
+            <p>
+              Clever adopts Kotlin's crisp ergonomics: <code>val</code> for immutable bindings, <code>var</code> for local mutable slots, <code>data</code> for value records, expression-bodied functions, and strict left-to-right evaluation order. Every feature elaborates locally in near-linear time with zero global search.
+            </p>
+            <div class="dark-code-card">
+              <div class="code-frame-bar">
+                <span>records.clv</span>
+                <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c1">Copy</button>
+              </div>
+              <pre class="code-pre" data-highlight="clever"><code id="tour-c1">package demo
+
+data Account(val free: U128, val reserved: U128)
+
+fun totalBalance(a: &amp;Account): U128 = a.free + a.reserved
+
+export fun sum4(xs: &amp;Array&lt;U64, 4&gt;): U64 {
+  var acc = 0u64
+  for (i in 0u64 until 4) {
+    acc = acc + xs[i]
+  }
+  acc
+}</code></pre>
+            </div>
+          </section>
+
+          <section class="tour-section" id="arithmetic">
+            <h2><span class="tour-num">02</span> Checked Arithmetic by Default</h2>
+            <p>
+              Plain <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, shifts, and indexing trap deterministically on overflow or out-of-bounds. Modular arithmetic is explicit (<code>+%</code>, <code>-%</code>, <code>*%</code>), and Clever deletes a runtime check only when a verified range or linear certificate proves it unreachable.
+            </p>
+            <div class="dark-code-card">
+              <div class="code-frame-bar">
+                <span>examples/goldilocks_laws.clv</span>
+                <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c2">Copy</button>
+              </div>
+              <pre class="code-pre" data-highlight="clever"><code id="tour-c2">const P: U64 = 0xFFFF_FFFF_0000_0001
+const EPSILON: U64 = 0xFFFF_FFFF
+
+// +% wraps intentionally; plain + is checked until proven trap-free
+fun add(a: U64, b: U64): U64 {
+  val s = a +% b
+  if (s &lt; a) { s + EPSILON } else { if (s &gt;= P) { s - P } else { s } }
+}
+
+// Hardware carry chains &amp; wide multiply lower directly to ADC/UMULH
+val (sum, carry) = addCarry(a0, b0, false)
+val hi = mulHi(a0, b0)</code></pre>
+            </div>
+          </section>
+
+          <section class="tour-section" id="borrows">
+            <h2><span class="tour-num">03</span> Second-Class Borrows (Zero Lifetimes)</h2>
+            <p>
+              Values have one affine owner unless explicitly shared with <code>.share()</code> (copy-on-write when <code>rc == 1</code>). Parameter borrows <code>&amp;T</code> and <code>&amp;mut T</code> pass down without ever being stored or returned—emitting C11 <code>restrict</code> pointers natively and pure state-passing functions in Lean 4.
+            </p>
+            <div class="dark-code-card">
+              <div class="code-frame-bar">
+                <span>apps/kv/resp.clv</span>
+                <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c3">Copy</button>
+              </div>
+              <pre class="code-pre" data-highlight="clever"><code id="tour-c3">fun writeBulk(out: &amp;mut Buf&lt;U8&gt;, s: &amp;Bytes) {
+  out.push(36u8)
+  writeU64(out, s.len)
+  out.append(b"\r\n")
+  out.append(s)              // in-place mutation via C restrict*
+  out.append(b"\r\n")
+}</code></pre>
+            </div>
+          </section>
+
+          <section class="tour-section" id="when">
+            <h2><span class="tour-num">04</span> Algebraic Enums, <code>when</code> &amp; Smart Casts</h2>
+            <p>
+              Exhaustive <code>when</code> expressions, nullable <code>T?</code>, <code>Result&lt;T, E&gt;</code>, and smart casts through <code>&amp;&amp;</code>/<code>||</code>/<code>!</code>. <code>@derive(Eq)</code> automatically generates proven <code>Eq.lawful</code> theorems (reflexive, symmetric, transitive) for integer/Bool data types.
+            </p>
+            <div class="dark-code-card">
+              <div class="code-frame-bar">
+                <span>apps/kv/resp.clv</span>
+                <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c4">Copy</button>
+              </div>
+              <pre class="code-pre" data-highlight="clever"><code id="tour-c4">@derive(Eq)
+enum Resp {
+  Simple(val s: Bytes),
+  Err(val s: Bytes),
+  Int(val n: I64),
+  Bulk(val b: Bytes),
+  Nil
+}
+
+fun encode(x: &amp;Resp, out: &amp;mut Buf&lt;U8&gt;) {
+  when (x) {
+    is Resp.Simple -&gt; { out.push(43u8); out.append(x.s); writeCrlf(out) }
+    is Resp.Err    -&gt; { out.push(45u8); out.append(x.s); writeCrlf(out) }
+    is Resp.Int    -&gt; writeInt(out, x.n)
+    is Resp.Bulk   -&gt; writeBulk(out, x.b)
+    Resp.Nil       -&gt; out.append(b"$-1\r\n")
+  }
+}</code></pre>
+            </div>
+          </section>
+
+          <section class="tour-section" id="capabilities">
+            <h2><span class="tour-num">05</span> Capabilities &amp; Zero Ambient Authority</h2>
+            <p>
+              Only <code>main(io: Io)</code> receives OS authority and hands attenuated capabilities (<code>Fs</code>, <code>Net</code>, <code>Clock</code>, <code>Rng</code>) to subsystems. Swapping in Clever's deterministic oracle (<code>--net</code>, <code>--seed</code>, <code>--clock</code>) makes entire networked servers replay byte-for-byte identically across interpreter, C, and Wasm.
+            </p>
+            <div class="dark-code-card">
+              <div class="code-frame-bar">
+                <span>apps/kv/main.clv</span>
+                <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c5">Copy</button>
+              </div>
+              <pre class="code-pre" data-highlight="clever"><code id="tour-c5">@limits(heap = 65536 MiB)
+suspend fun main(io: Io) {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  val seed = rng.nextU64()
+  val listener = net.listen(6379u64)
+  if (listener == 0u64) { err.println(b"kv: cannot listen"); return }
+  serveOne(out, err, fs, clock, net, cfg, seed, aofPath)
+}</code></pre>
+            </div>
+          </section>
+
+          <section class="tour-section" id="secrets">
+            <h2><span class="tour-num">06</span> <code>Secret&lt;T&gt;</code> Constant-Time Crypto</h2>
+            <p>
+              <code>22/24</code> modules in <code>lib/crypto/</code> (100% of secret-handling cryptography) are compiler-verified constant-time via <code>Secret&lt;T&gt;</code> and <code>clever secrets</code>. Secret branches, memory indices, loop bounds, divisions, and checked traps are rejected at compile time.
+            </p>
+            <div class="dark-code-card">
+              <div class="code-frame-bar">
+                <span>secrecy.clv</span>
+                <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c6">Copy</button>
+              </div>
+              <pre class="code-pre" data-highlight="clever"><code id="tour-c6">// REJECTED: checked '+' traps on overflow; while condition branches on secret
+// export fun bad(a: Secret&lt;I64&gt;, b: Secret&lt;I64&gt;): Secret&lt;I64&gt; = a + b
+
+// ACCEPTED: wrapping arithmetic + branchless select + explicit declassify
+export fun ctAdd(a: Secret&lt;U64&gt;, b: Secret&lt;U64&gt;): Secret&lt;U64&gt; = a +% b
+
+inline fun feSelect(c: Secret&lt;Bool&gt;, x: Array&lt;U64, 4&gt;, y: Array&lt;U64, 4&gt;): Array&lt;U64, 4&gt; =
+  [select(c, x[0], y[0]), select(c, x[1], y[1]),
+   select(c, x[2], y[2]), select(c, x[3], y[3])]</code></pre>
+            </div>
+          </section>
+
+          <section class="tour-section" id="concurrency">
+            <h2><span class="tour-num">07</span> Race-Free <code>par</code> &amp; <code>suspend</code></h2>
+            <p>
+              Parallel loops (<code>par for</code>) partition slice ownership by chunk index so data races are structurally impossible and loop proofs carry over unchanged. Parallel tuples <code>par(e1, e2)</code> preserve deterministic left-to-right trap ordering.
+            </p>
+            <div class="dark-code-card">
+              <div class="code-frame-bar">
+                <span>examples/par_hash.clv</span>
+                <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c7">Copy</button>
+              </div>
+              <pre class="code-pre" data-highlight="clever"><code id="tour-c7">export fun hashLeaves(out: &amp;mut Bytes, leaves: &amp;Bytes) {
+  par for (i, digest in out.chunksExact(32), leaf in leaves.chunksExact(64)) {
+    sha256Leaf(digest, leaf)
+  }
+}
+
+export fun two(a: U64, b: U64): U64 {
+  val (x, y) = par(sq(a), sq(b))
+  x + y
+}</code></pre>
+            </div>
+          </section>
+
+          <section class="tour-section" id="gpu">
+            <h2><span class="tour-num">08</span> Metal &amp; WebGPU WGSL Kernels</h2>
+            <p>
+              <code>par(gpu) for</code> and standalone <code>kernel fun</code>s compile AOT to Metal (<code>.metallib</code>) or Core WebGPU WGSL 1.0 (<code>clever wgsl</code>) with compile-time kernel checks and zero silent CPU fallback. Default <code>F32</code> matches CPU checksums bit-for-bit; <code>FastF32</code> opts explicitly into native fast math.
+            </p>
+            <div class="dark-code-card">
+              <div class="code-frame-bar">
+                <span>tests/wgsl/glass_field.clv (0 unsafe)</span>
+                <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c8">Copy</button>
+              </div>
+              <pre class="code-pre" data-highlight="clever"><code id="tour-c8">kernel fun glassCausticFast(u: FastF32, v: FastF32): FastF32 {
+  val d2 = u * u + v * v + 0.05
+  val inv = 1.0 / d2.sqrt()
+  inv * inv * 0.25
+}</code></pre>
+            </div>
+          </section>
+
+          <section class="tour-section" id="laws">
+            <h2><span class="tour-num">09</span> Inline <code>law</code> Proofs &amp; <code>@noabort</code></h2>
+            <p>
+              Discharge laws directly beside production code via Clever's bit-blasting kernel (<code>proof by bv</code>), native algebraic ring kernel (<code>proof by ring</code> — <code>50.7 ms</code> on <code>lib/std/hash.clv</code>, <code>53.1&times;</code> faster than Lean), data-kernel scripts (<code>induction</code>/<code>simp</code>), or inline Lean 4 tactics (<code>proof by lean:</code>).
+            </p>
+            <div class="dark-code-card">
+              <div class="code-frame-bar">
+                <span>laws.clv</span>
+                <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c9">Copy</button>
+              </div>
+              <pre class="code-pre" data-highlight="clever"><code id="tour-c9">// Word kernel (LRAT certificate verified in Lean)
+law ch_spec(x: U32, y: U32, z: U32): ch(x, y, z) == specCh(x, y, z)
+  proof by bv
+
+// Native ring kernel (50.7 ms vs 2,694.6 ms in Lean)
+law hash_mul_inv(x: U64): (x *% M) *% M_INV == x
+  proof by ring
+
+// Data kernel (imperative &amp; inductive)
+law pushLen(b: Bytes, x: U8): { var c = b; c.push(x); c.len == b.len + 1 }
+  proof by induction b; simp</code></pre>
+            </div>
+          </section>
+
+          <section class="tour-section" id="trust">
+            <h2><span class="tour-num">10</span> Trust Reports &amp; Semantic <code>clever.lock</code></h2>
+            <p>
+              Every compilation outputs an itemized, content-hashed trust report separating <strong>Proven</strong>, <strong>Checked</strong>, <strong>Tested</strong>, <strong>Assumed</strong>, and <strong>Trusted</strong>—and <code>clever.lock</code> blocks any dependency upgrade that expands its trust surface.
+            </p>
+            <div class="dark-code-card">
+              <div class="code-frame-bar">
+                <span>CLI Workflow</span>
+                <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c10">Copy</button>
+              </div>
+              <pre class="code-pre"><code id="tour-c10">clever prove examples/goldilocks_laws.clv -o goldilocks.proofs.json
+clever trust examples/goldilocks_laws.clv --use-proofs goldilocks.proofs.json
+clever c examples/goldilocks.clv -o goldilocks.c
+clever wasm examples/goldilocks.clv -o goldilocks.wasm
+clever wgsl tests/wgsl/glass_field.clv -o glass_field.wgsl</code></pre>
+            </div>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:6px;">
+              <a href="verification.html" class="btn btn-primary">Inspect Verification Architecture &rarr;</a>
+              <a href="benchmarks.html" class="btn btn-secondary">Explore Full Scoreboard</a>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-bottom" style="padding-top:0;">
+          <span>CleverLang v0.1 Language Tour · Synced with docs/book/</span>
+          <span><a href="index.html" style="color:var(--accent-vermilion);font-weight:600;">Overview</a> · <a href="benchmarks.html" style="color:var(--accent-vermilion);font-weight:600;">Benchmarks</a> · <a href="verification.html" style="color:var(--accent-vermilion);font-weight:600;">Verification</a></span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script type="module" src="assets/app.js"></script>
+</body>
+</html>

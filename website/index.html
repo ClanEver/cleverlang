@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CleverLang — Optical Clarity + Raw Velocity</title>
+  <meta name="description" content="Verified systems speed without Rust's lifetimes. Zero unsafe. One source compiling to C, WebAssembly, JavaScript, Apple Metal, WebGPU WGSL, and Lean 4.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <!-- Live Spring-Damped WebGPU / WebGL2 Refractive Crystal Prism -->
+  <canvas id="gpu-canvas" aria-hidden="true"></canvas>
+
+  <!-- Crisp Static SVG Optical Prism Fallback (non-GPU environments) -->
+  <div class="glass-fallback-bg" id="glass-fallback-bg" aria-hidden="true">
+    <svg width="100%" height="100%" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <radialGradient id="opt-caustic-1" cx="24%" cy="22%" r="36%">
+          <stop offset="0%" stop-color="#FFF1EB" stop-opacity="0.95"/>
+          <stop offset="65%" stop-color="#FF4D00" stop-opacity="0.07"/>
+          <stop offset="100%" stop-color="#FAFAFA" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="opt-caustic-2" cx="80%" cy="28%" r="32%">
+          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+          <stop offset="70%" stop-color="#10B981" stop-opacity="0.06"/>
+          <stop offset="100%" stop-color="#FAFAFA" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <rect width="1440" height="900" fill="#FAFAFA"/>
+      <rect width="1440" height="900" fill="url(#opt-caustic-1)"/>
+      <rect width="1440" height="900" fill="url(#opt-caustic-2)"/>
+      <circle cx="320" cy="210" r="185" fill="none" stroke="#FF4D00" stroke-opacity="0.16" stroke-width="1.5"/>
+      <circle cx="1150" cy="260" r="215" fill="none" stroke="#E4E4E7" stroke-width="1.5"/>
+    </svg>
+  </div>
+
+  <!-- 6-Act Optical Scroll Progress Rail -->
+  <aside class="act-rail" aria-label="6-Act Optical Journey">
+    <a href="#act-optics" class="act-rail-link active"><span class="act-rail-dot"></span>01 Optics</a>
+    <a href="#act-proof" class="act-rail-link rail-proof"><span class="act-rail-dot"></span>02 Proof</a>
+    <a href="#act-velocity" class="act-rail-link"><span class="act-rail-dot"></span>03 Velocity</a>
+    <a href="#act-secrecy" class="act-rail-link rail-proof"><span class="act-rail-dot"></span>04 Secrecy</a>
+    <a href="#act-targets" class="act-rail-link"><span class="act-rail-dot"></span>05 Targets</a>
+    <a href="#act-trust" class="act-rail-link rail-proof"><span class="act-rail-dot"></span>06 Trust</a>
+  </aside>
+
+  <div class="page-shell">
+    <header class="site-header">
+      <nav class="nav-bar" aria-label="Primary">
+        <a href="index.html" class="brand" aria-label="CleverLang home">
+          <svg class="brand-mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" stroke="#FF4D00" stroke-width="2.2" fill="#FFF1EB"/>
+            <path d="M23.5 13.5L18 10.3L11.5 14V22L18 25.7L23.5 22.5" stroke="#0F1115" stroke-width="2.5" stroke-linecap="square"/>
+            <path d="M15.8 18.2L17.9 20.3L23.2 15" stroke="#059669" stroke-width="2.4" stroke-linecap="square"/>
+          </svg>
+          <span>CleverLang</span>
+          <span class="brand-ver">v0.1</span>
+        </a>
+
+        <div class="nav-links" id="nav-links">
+          <a href="index.html" class="nav-link active">Overview</a>
+          <a href="tour.html" class="nav-link">Language Tour</a>
+          <a href="benchmarks.html" class="nav-link">Benchmarks</a>
+          <a href="verification.html" class="nav-link">Verification</a>
+          <a href="https://github.com/betterclever/cleverlang/blob/main/docs/book/README.md" class="nav-link" target="_blank" rel="noopener">Book</a>
+        </div>
+
+        <div class="nav-actions">
+          <a href="https://github.com/betterclever/cleverlang" class="btn btn-secondary btn-sm" target="_blank" rel="noopener">GitHub</a>
+          <a href="#install" class="btn btn-primary btn-sm">Try v0.1</a>
+          <button type="button" class="nav-menu-btn" id="nav-menu-btn" aria-label="Toggle navigation" aria-expanded="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16"/>
+            </svg>
+          </button>
+        </div>
+      </nav>
+    </header>
+
+    <main>
+      <!-- =================================================================
+           ACT I — OPTICAL CLARITY (Hero & First Jaw-Drop)
+           ================================================================= -->
+      <section class="hero" id="act-optics">
+        <div class="container hero-optical-stage">
+          <div class="engine-pill">
+            <span class="engine-dot" id="engine-dot"></span>
+            <span id="gpu-badge">Compiled from .clv · clever wgsl + clever js</span>
+          </div>
+
+          <div class="hero-prism-overlay">
+            <h1>See straight through to the <span class="vermilion">proof.</span></h1>
+          </div>
+
+          <p class="hero-sub">
+            Verified systems speed without Rust's lifetimes. Checked arithmetic with zero runtime tax. One 0-<code>unsafe</code> source compiling to <strong>C11, WebAssembly, JavaScript, Apple Metal, WebGPU WGSL, and Lean 4</strong>.
+          </p>
+
+          <div class="hero-actions">
+            <a href="#act-proof" class="btn btn-primary">Enter the Compiler X-Ray</a>
+            <button type="button" class="btn btn-secondary" id="hero-shader-toggle" aria-expanded="false" aria-controls="hero-shader-drawer">
+              Inspect Live Shader (glass_field.clv)
+            </button>
+            <a href="#act-velocity" class="btn btn-secondary">53.1&times; Proof Race</a>
+          </div>
+
+          <!-- Killer Hero Twist: Reveal actual 0-unsafe Clever -> WGSL + JS sources driving this page -->
+          <div class="hero-shader-drawer" id="hero-shader-drawer">
+            <div class="code-frame-bar">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="frame-toggle-btn btn-trust active" role="tab" aria-selected="true" data-hero-shader="clv">glass_field.clv (0 unsafe)</button>
+                <button type="button" class="frame-toggle-btn" role="tab" aria-selected="false" data-hero-shader="wgsl">glass_field.wgsl (clever wgsl)</button>
+                <button type="button" class="frame-toggle-btn" role="tab" aria-selected="false" data-hero-shader="engine">site_engine.clv (clever js)</button>
+              </div>
+              <div class="ior-control" style="color:#A1A1AA;">
+                <label for="ior-slider">Live Prism IOR:</label>
+                <input type="range" id="ior-slider" min="1.10" max="2.00" step="0.02" value="1.48">
+                <span class="ior-val" id="ior-readout" style="color:#FFFFFF;">1.48</span>
+              </div>
+            </div>
+            <div class="pane-head pane-head-dark">
+              <span class="mono" style="font-size:12px;color:#A1A1AA;" id="hero-shader-file">website/clever/glass_field.clv</span>
+              <div style="display:flex;gap:8px;">
+                <a href="clever/glass_field.clv" class="copy-btn copy-btn-dark" target="_blank" rel="noopener">Raw .clv</a>
+                <a href="generated/glass_field.wgsl" class="copy-btn copy-btn-dark" target="_blank" rel="noopener">Raw .wgsl</a>
+                <a href="generated/site_engine.mjs" class="copy-btn copy-btn-dark" target="_blank" rel="noopener">Raw .mjs</a>
+                <button type="button" class="copy-btn copy-btn-dark" id="hero-shader-copy">Copy</button>
+              </div>
+            </div>
+            <pre class="code-pre" style="max-height:380px;overflow:auto;"><code id="hero-shader-code"></code></pre>
+          </div>
+
+          <div class="hero-meta-strip" style="margin-top:28px;">
+            <div class="targets-strip" aria-label="6 targets from one 0-unsafe source">
+              <span class="targets-label">1 source · 0 unsafe &rarr;</span>
+              <a href="#act-targets" class="target-chip"><span class="chip-dot"></span>C11</a>
+              <a href="#act-targets" class="target-chip"><span class="chip-dot"></span>WebAssembly</a>
+              <a href="#act-targets" class="target-chip"><span class="chip-dot"></span>JavaScript</a>
+              <a href="#act-targets" class="target-chip"><span class="chip-dot"></span>Apple Metal</a>
+              <a href="#act-targets" class="target-chip"><span class="chip-dot"></span>WebGPU WGSL</a>
+              <a href="#act-trust" class="target-chip target-proof"><span class="chip-dot chip-dot-proof"></span>Lean 4.34</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           ACT II — THE COMPILER X-RAY ("Safe = Fast, Without Lifetimes")
+           ================================================================= -->
+      <section class="section" id="act-proof">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow eyebrow-emerald">Act II · The Compiler X-Ray</span>
+            <h2 class="section-title">Safe = Fast, <span class="accent-proof">without lifetimes.</span></h2>
+            <p class="section-lead">
+              Step through three beats under the microscope: watch pass-down borrows compile to C11 <code>restrict</code> pointers, watch proven <code>@noabort</code> checks vanish from emitted code, and plant a 1-token bug to fracture the optical prism in real time.
+            </p>
+          </div>
+
+          <div class="xray-shell" id="xray-shell">
+            <div class="playground-bar">
+              <div class="pill-tabs" role="tablist" aria-label="Compiler X-Ray Beats" style="box-shadow:none;">
+                <button type="button" class="pill-tab active" role="tab" aria-selected="true" data-xray-beat="ownership">01 · Owned Values</button>
+                <button type="button" class="pill-tab tab-proof" role="tab" aria-selected="false" data-xray-beat="erasure">02 · Trap Erasure (@noabort)</button>
+                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-xray-beat="bug">03 · Plant 1-Token Bug</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div id="xray-extra-ctrl"></div>
+                <span class="badge badge-vermilion" id="xray-status-pill">0 lifetimes · 0 unsafe</span>
+              </div>
+            </div>
+
+            <div class="xray-split">
+              <div class="xray-pane">
+                <div class="pane-head pane-head-dark">
+                  <span class="mono" style="font-size:12px;color:#E4E4E7;" id="xray-left-title">Clever Source</span>
+                  <span class="mono" style="font-size:11px;color:#10B981;">#10B981 Proof · #FF6B2B Types</span>
+                </div>
+                <pre class="code-pre" style="flex:1;"><code id="xray-left-code"></code></pre>
+              </div>
+
+              <div class="xray-pane">
+                <div class="pane-head pane-head-dark">
+                  <span class="mono" style="font-size:12px;color:#E4E4E7;" id="xray-right-title">Lowered Output / Proof Kernel</span>
+                </div>
+                <pre class="code-pre" style="flex:1;"><code id="xray-right-code"></code></pre>
+              </div>
+            </div>
+
+            <div class="xray-foot">
+              <span id="xray-foot-text"></span>
+              <a href="tour.html#borrows" style="color:var(--accent-vermilion);font-weight:700;white-space:nowrap;">Deep-dive in Tour &rarr;</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           ACT III — THE GRAVITY WELL (Benchmarks That Shouldn't Exist)
+           ================================================================= -->
+      <section class="section" id="act-velocity">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow">Act III · The Gravity Well</span>
+            <h2 class="section-title">Benchmarks that <span class="accent">shouldn't exist.</span></h2>
+            <p class="section-lead">
+              Feel <strong>53.1&times;</strong> faster formal verification in real wall-clock time—then inspect verified Apple M5 Max numbers against Rust's fastest LTO/NEON/mimalloc crates, Valkey, Garnet, Plonky3, and Zakura.
+            </p>
+          </div>
+
+          <!-- Interactive 50.7 ms vs 2,694.6 ms Live Stopwatch Race -->
+          <div class="optical-card race-card" id="race-card">
+            <div class="race-head">
+              <div>
+                <span class="badge badge-emerald" style="margin-bottom:6px;">LIVE WALL-CLOCK RACE · lib/std/hash.clv</span>
+                <h3 style="font-size:1.3rem;">Clever <code>proof by ring</code> vs Lean 4 Kernel Startup &amp; Check</h3>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="race-replay-btn">Replay 53.1&times; Race</button>
+            </div>
+
+            <div class="race-lanes">
+              <div class="race-lane">
+                <div class="race-label">
+                  <strong>Clever <code>proof by ring</code></strong>
+                  <span>Native ring kernel · zero Lean startup</span>
+                </div>
+                <div class="race-track"><div class="race-bar-clever" id="race-bar-clever"></div></div>
+                <div class="race-clock done-proof" id="race-clock-clever">50.7 ms &#10003;</div>
+              </div>
+
+              <div class="race-lane">
+                <div class="race-label">
+                  <strong>Lean 4 Kernel</strong>
+                  <span>Model check of same algebraic identities</span>
+                </div>
+                <div class="race-track"><div class="race-bar-lean" id="race-bar-lean"></div></div>
+                <div class="race-clock" id="race-clock-lean">2,694.6 ms</div>
+              </div>
+            </div>
+
+            <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border-hairline);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+              <span class="mono" style="font-size:12px;color:var(--ink-muted);" id="live-hash-out">Running live Clever U64 hash in browser...</span>
+              <button type="button" class="btn btn-secondary btn-sm" id="live-hash-btn">Re-Run Live Clever U64 Hash (100k)</button>
+            </div>
+          </div>
+
+          <!-- Verified Benchmark Boast Tabs -->
+          <div class="boast-head" style="margin-top:36px;">
+            <div>
+              <h3 style="font-size:1.65rem;">Faster than <span style="color:var(--accent-vermilion);">Rust.</span> With proofs attached.</h3>
+              <p class="section-lead" style="margin-top:6px;font-size:0.95rem;">
+                Apple M5 Max, alternating processes, 0 lines of <code>unsafe</code> across all Clever crypto &amp; KV rows. Shorter bar is faster.
+              </p>
+            </div>
+
+            <div class="pill-tabs" role="tablist" aria-label="Benchmark domains">
+              <button type="button" class="pill-tab active" role="tab" aria-selected="true" data-boast-cat="data">B+Tree &amp; Buf</button>
+              <button type="button" class="pill-tab" role="tab" aria-selected="false" data-boast-cat="crypto">Crypto</button>
+              <button type="button" class="pill-tab" role="tab" aria-selected="false" data-boast-cat="kv">KV &amp; Async</button>
+              <button type="button" class="pill-tab" role="tab" aria-selected="false" data-boast-cat="text">Text &amp; JSON</button>
+            </div>
+          </div>
+
+          <div class="optical-card boast-panel">
+            <div id="boast-rows"></div>
+            <div class="boast-foot">
+              <span><strong>64/64</strong> clean Lean axioms · <code>Map&lt;String, Buf&lt;U64&gt;&gt;</code> 2.0–2.5&times; faster than mimalloc <code>BTreeMap</code> · Cold-start <code>Buf</code> at 1.00&times; Rust parity.</span>
+              <a href="benchmarks.html" style="color:var(--accent-vermilion);font-weight:700;">Full 37-Row Scoreboard &amp; Honest Gaps &rarr;</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           ACT IV — THE SECRET VAULT (Secret<T> Constant-Time Crypto)
+           ================================================================= -->
+      <section class="section" id="act-secrecy">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow eyebrow-emerald">Act IV · The Secret Vault</span>
+            <h2 class="section-title">Constant-time <span class="accent-proof">enforced by types,</span> not hope.</h2>
+            <p class="section-lead">
+              Toggle the live timing oscilloscope to see why Clever rejects secret-dependent branches at compile time—and explore all <strong>22/24 verified constant-time modules</strong> in <code>lib/crypto/</code> (100% of secret-handling cryptography).
+            </p>
+          </div>
+
+          <div class="vault-grid">
+            <!-- Left: Live Side-Channel Timing Oscilloscope -->
+            <div class="scope-card">
+              <div class="code-frame-bar">
+                <span>Side-Channel Timing Oscilloscope (ns / bit)</span>
+                <div class="code-frame-controls">
+                  <button type="button" class="frame-toggle-btn btn-trust active" data-scope-mode="secret" aria-pressed="true">Clever Secret&lt;T&gt;</button>
+                  <button type="button" class="frame-toggle-btn btn-bug" data-scope-mode="naive" aria-pressed="false">Naive secret branch</button>
+                </div>
+              </div>
+              <div class="scope-canvas-wrap">
+                <canvas id="timing-scope" aria-label="Side-channel timing waveform visualization"></canvas>
+              </div>
+              <div class="scope-bits" aria-hidden="true">
+                <span>k[0]=1</span><span>k[1]=0</span><span>k[2]=1</span><span>k[3]=1</span><span>k[4]=0</span><span>k[5]=1</span><span>k[6]=0</span><span>k[7]=0</span><span>k[8]=1</span><span>k[9]=1</span><span>k[10]=0</span><span>k[11]=1</span>
+              </div>
+              <div class="terminal-frame" style="border:none;border-top:1px solid var(--code-border);border-radius:0;" id="scope-diag"></div>
+            </div>
+
+            <!-- Right: Interactive 24-Module Real lib/crypto/ Matrix -->
+            <div class="surface-card" style="padding:20px;display:flex;flex-direction:column;gap:14px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <h3 style="font-size:1.1rem;"><code>lib/crypto/</code> Verified Matrix</h3>
+                <span class="badge badge-emerald">22 / 24 Secret&lt;T&gt; · 100% Secret Paths</span>
+              </div>
+              <div class="crypto-matrix" id="crypto-matrix"></div>
+              <div class="note-box" id="crypto-detail" style="margin-top:auto;"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           ACT V — THE PRISM SPLITS (1 Source -> 5 Targets, 0 unsafe)
+           ================================================================= -->
+      <section class="section" id="act-targets">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow">Act V · The Prism Splits</span>
+            <h2 class="section-title">One 0-<code>unsafe</code> source. <span class="accent">Five</span> native targets.</h2>
+            <p class="section-lead">
+              Hover any line in the Clever Goldilocks field multiply on the left to highlight its exact lowered sequence across <strong>C11, WebAssembly, JavaScript, Apple Metal, and WebGPU WGSL</strong>—each legalization backed by a Lean bitvector lemma.
+            </p>
+          </div>
+
+          <div class="surface-card" style="overflow:hidden;">
+            <!-- Crisp Optical Beam-Split SVG -->
+            <div class="prism-beam-wrap">
+              <svg viewBox="0 0 960 72" width="100%" height="64" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Optical prism splitting one Clever source into five compilation targets">
+                <line x1="20" y1="36" x2="310" y2="36" stroke="#0F1115" stroke-width="2.5"/>
+                <polygon points="325,8 375,36 325,64" fill="#FFF1EB" stroke="#FF4D00" stroke-width="2"/>
+                <line x1="375" y1="36" x2="640" y2="10" stroke="#FF4D00" stroke-width="1.8" stroke-opacity="0.9"/>
+                <line x1="375" y1="36" x2="640" y2="23" stroke="#FF4D00" stroke-width="1.6" stroke-opacity="0.7"/>
+                <line x1="375" y1="36" x2="640" y2="36" stroke="#0F1115" stroke-width="1.6" stroke-opacity="0.65"/>
+                <line x1="375" y1="36" x2="640" y2="49" stroke="#059669" stroke-width="1.6" stroke-opacity="0.75"/>
+                <line x1="375" y1="36" x2="640" y2="62" stroke="#FF4D00" stroke-width="1.8" stroke-opacity="0.85"/>
+                <text x="24" y="25" fill="#0F1115" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">1 CLEVER SOURCE (0 unsafe)</text>
+                <text x="656" y="14" fill="#0F1115" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700">C11 · __uint128_t (native)</text>
+                <text x="656" y="27" fill="#52525B" font-family="JetBrains Mono, monospace" font-size="10.5">Wasm · 4-limb mul.hi (no __multi3)</text>
+                <text x="656" y="40" fill="#52525B" font-family="JetBrains Mono, monospace" font-size="10.5">JS · w32 Math.imul ES module</text>
+                <text x="656" y="53" fill="#059669" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700">Metal · AOT .metallib mulhi</text>
+                <text x="656" y="66" fill="#FF4D00" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700">WebGPU · Core WGSL 1.0</text>
+              </svg>
+            </div>
+
+            <div class="playground-bar">
+              <div class="pill-tabs" role="tablist" aria-label="Target outputs" style="box-shadow:none;">
+                <button type="button" class="pill-tab active" role="tab" aria-selected="true" data-prism-target="c11">C11</button>
+                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-prism-target="wasm">WebAssembly</button>
+                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-prism-target="js">JavaScript</button>
+                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-prism-target="metal">Apple Metal</button>
+                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-prism-target="wgsl">WebGPU WGSL</button>
+              </div>
+              <span class="badge badge-vermilion" id="prism-tgt-badge">Native __uint128_t · 0 traps</span>
+            </div>
+
+            <div class="xray-split">
+              <div class="xray-pane">
+                <div class="pane-head pane-head-dark">
+                  <span class="mono" style="font-size:12px;color:#E4E4E7;">Clever Source (hover lines to trace lowering)</span>
+                </div>
+                <pre class="code-pre" style="flex:1;"><code id="prism-src-code"></code></pre>
+              </div>
+              <div class="xray-pane">
+                <div class="pane-head pane-head-dark">
+                  <span class="mono" style="font-size:12px;color:#FF6B2B;" id="prism-tgt-cmd">$ clever c goldilocks.clv -o goldilocks.c</span>
+                </div>
+                <pre class="code-pre" style="flex:1;"><code id="prism-tgt-code"></code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           ACT VI — THE FINAL GRAVITY DROP (`clever trust` Audit Explorer)
+           ================================================================= -->
+      <section class="section" id="act-trust">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow eyebrow-emerald">Act VI · The Final Gravity Drop</span>
+            <h2 class="section-title">Nothing hidden. <span class="accent-proof">Audited to the silicon.</span></h2>
+            <p class="section-lead">
+              Pure Lean 4.34 core · zero Mathlib · zero <code>sorry</code> · zero custom axioms (<code>64/64</code> clean) · per-function Translation Validation on by default. Filter a real <code>clever trust</code> report below:
+            </p>
+          </div>
+
+          <div class="surface-card" style="padding:24px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;">
+              <div class="pill-tabs" role="tablist" aria-label="Filter trust audit" style="box-shadow:none;">
+                <button type="button" class="pill-tab tab-proof active" role="tab" aria-selected="true" data-audit-filter="all">All Rows</button>
+                <button type="button" class="pill-tab tab-proof" role="tab" aria-selected="false" data-audit-filter="proven">Proven</button>
+                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-audit-filter="checked">Checked</button>
+                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-audit-filter="assumed">Assumed</button>
+                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-audit-filter="unsafe">Unsafe: 0</button>
+                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-audit-filter="trusted">Trusted TCB</button>
+              </div>
+              <a href="verification.html" style="color:var(--accent-emerald);font-family:var(--font-mono);font-size:12.5px;font-weight:700;">Full Pipeline &amp; Mutant Lab &rarr;</a>
+            </div>
+
+            <div class="trust-audit-list" id="trust-audit-list"></div>
+          </div>
+
+          <!-- 1-Click-Copy Obsidian CLI Install Block + 8-Chapter Book Grid -->
+          <div class="dark-code-card" id="install" style="margin-top:32px;">
+            <div class="code-frame-bar">
+              <span>Install &amp; Prove in 60 Seconds · Core Lean 4.34 (Zero Mathlib)</span>
+              <button type="button" class="copy-btn copy-btn-dark" data-copy="#cli-install-block">Copy Commands</button>
+            </div>
+            <pre class="code-pre"><code id="cli-install-block">git clone https://github.com/betterclever/cleverlang.git &amp;&amp; cd cleverlang
+lake build
+.lake/build/bin/clever prove examples/goldilocks_laws.clv -o goldilocks.proofs.json
+.lake/build/bin/clever trust examples/goldilocks_laws.clv --use-proofs goldilocks.proofs.json
+.lake/build/bin/clever wgsl tests/wgsl/glass_field.clv -o glass_field.wgsl</code></pre>
+          </div>
+
+          <div class="book-grid" aria-label="The 8-Chapter v0.1 Book">
+            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/01-quickstart.md" target="_blank" rel="noopener"><span>CH 01</span><strong>Quickstart</strong></a>
+            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/02-language-tour.md" target="_blank" rel="noopener"><span>CH 02</span><strong>Language Tour</strong></a>
+            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/03-second-class-borrows.md" target="_blank" rel="noopener"><span>CH 03</span><strong>Second-Class Borrows</strong></a>
+            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/04-proving-and-trust.md" target="_blank" rel="noopener"><span>CH 04</span><strong>Proving &amp; Trust</strong></a>
+            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/05-capabilities-concurrency-gpu.md" target="_blank" rel="noopener"><span>CH 05</span><strong>Caps, Par &amp; GPU</strong></a>
+            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/06-constant-time-crypto.md" target="_blank" rel="noopener"><span>CH 06</span><strong>Constant-Time Crypto</strong></a>
+            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/07-coming-from-rust-kotlin-lean.md" target="_blank" rel="noopener"><span>CH 07</span><strong>From Rust/Kotlin/Lean</strong></a>
+            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/08-v01-reference.md" target="_blank" rel="noopener"><span>CH 08</span><strong>v0.1 Reference</strong></a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-grid">
+          <div class="footer-brand">
+            <a href="index.html" class="brand">
+              <svg class="brand-mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+                <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" stroke="#FF4D00" stroke-width="2.2" fill="#FFF1EB"/>
+                <path d="M23.5 13.5L18 10.3L11.5 14V22L18 25.7L23.5 22.5" stroke="#0F1115" stroke-width="2.5" stroke-linecap="square"/>
+                <path d="M15.8 18.2L17.9 20.3L23.2 15" stroke="#059669" stroke-width="2.4" stroke-linecap="square"/>
+              </svg>
+              <span>CleverLang</span>
+            </a>
+            <p>Verified systems speed without Rust's lifetimes. Compiler written in Core Lean 4.34 (zero Mathlib).</p>
+          </div>
+
+          <div class="footer-col">
+            <h4>Explore</h4>
+            <ul>
+              <li><a href="index.html">6-Act Optical Journey</a></li>
+              <li><a href="tour.html">Language Tour</a></li>
+              <li><a href="benchmarks.html">Full 37-Row Scoreboard</a></li>
+              <li><a href="verification.html">Verification &amp; TCB</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h4>Repository Docs</h4>
+            <ul>
+              <li><a href="https://github.com/betterclever/cleverlang/blob/main/README.md" target="_blank" rel="noopener">README.md</a></li>
+              <li><a href="https://github.com/betterclever/cleverlang/blob/main/docs/book/README.md" target="_blank" rel="noopener">The v0.1 Book</a></li>
+              <li><a href="https://github.com/betterclever/cleverlang/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a></li>
+              <li><a href="https://github.com/betterclever/cleverlang/blob/main/CHANGELOG.md" target="_blank" rel="noopener">CHANGELOG.md</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h4>Clever Engine &amp; Audit</h4>
+            <ul>
+              <li><a href="clever/site_engine.clv" target="_blank" rel="noopener">clever/site_engine.clv</a></li>
+              <li><a href="generated/site_engine.mjs" target="_blank" rel="noopener">generated/site_engine.mjs</a></li>
+              <li><a href="clever/glass_field.clv" target="_blank" rel="noopener">clever/glass_field.clv</a></li>
+              <li><a href="generated/glass_field.wgsl" target="_blank" rel="noopener">generated/glass_field.wgsl</a></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="footer-bottom">
+          <span>CleverLang v0.1 · Optical Clarity + Raw Velocity · Zero-Dependency Static Site</span>
+          <span>All code excerpts &amp; metrics sourced directly from README.md, docs/perf/, and tests/trust/golden/</span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script type="module" src="assets/app.js"></script>
+</body>
+</html>

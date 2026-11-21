@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Verification &amp; Trust Architecture — CleverLang</title>
+  <meta name="description" content="Explore CleverLang's verification stack: Surface -> Core -> Word/Rec/Linear/Ring Kernels + Lean 4.34 -> Flow -> Translation Validation -> 5 Targets + Trust Report, TCB breakdown, and mutation-tested proofs.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <canvas id="gpu-canvas" aria-hidden="true"></canvas>
+  <div class="glass-fallback-bg" id="glass-fallback-bg" aria-hidden="true"></div>
+
+  <div class="page-shell">
+    <header class="site-header">
+      <nav class="nav-bar" aria-label="Primary">
+        <a href="index.html" class="brand" aria-label="CleverLang home">
+          <svg class="brand-mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" stroke="#FF4D00" stroke-width="2.2" fill="#FFF1EB"/>
+            <path d="M23.5 13.5L18 10.3L11.5 14V22L18 25.7L23.5 22.5" stroke="#0F1115" stroke-width="2.5" stroke-linecap="square"/>
+            <path d="M15.8 18.2L17.9 20.3L23.2 15" stroke="#059669" stroke-width="2.4" stroke-linecap="square"/>
+          </svg>
+          <span>CleverLang</span>
+          <span class="brand-ver">v0.1</span>
+        </a>
+
+        <div class="nav-links" id="nav-links">
+          <a href="index.html" class="nav-link">Overview</a>
+          <a href="tour.html" class="nav-link">Language Tour</a>
+          <a href="benchmarks.html" class="nav-link">Benchmarks</a>
+          <a href="verification.html" class="nav-link active">Verification</a>
+          <a href="https://github.com/betterclever/cleverlang/blob/main/docs/book/README.md" class="nav-link" target="_blank" rel="noopener">Book</a>
+        </div>
+
+        <div class="nav-actions">
+          <a href="https://github.com/betterclever/cleverlang" class="btn btn-secondary btn-sm" target="_blank" rel="noopener">GitHub</a>
+          <a href="index.html#install" class="btn btn-primary btn-sm">Try v0.1</a>
+          <button type="button" class="nav-menu-btn" id="nav-menu-btn" aria-label="Toggle navigation" aria-expanded="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16"/>
+            </svg>
+          </button>
+        </div>
+      </nav>
+    </header>
+
+    <main>
+      <section class="sub-hero">
+        <div class="container">
+          <span class="eyebrow eyebrow-emerald">Architecture of Trust</span>
+          <h1>A tiny kernel, proven rewrites, zero hidden assumptions.</h1>
+          <p>
+            Rooted in Core Lean 4.34 (zero Mathlib), Clever separates formal proofs from compilation heuristics and emits a content-hashed <code>clever trust</code> report for every build—separating <strong>Proven</strong>, <strong>Checked</strong>, <strong>Tested</strong>, <strong>Assumed</strong>, and <strong>Trusted</strong>.
+          </p>
+        </div>
+      </section>
+
+      <!-- ================= INTERACTIVE SVG PIPELINE ================= -->
+      <section class="section" id="pipeline">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow">Interactive Compiler Pipeline</span>
+            <h2 class="section-title">From 0-<code>unsafe</code> Source to 5 Verified Targets</h2>
+            <p class="section-lead">
+              Click any stage below to inspect its invariants, source modules, and role in the Trusted Computing Base.
+            </p>
+          </div>
+
+          <div class="surface-card pipeline-shell">
+            <div class="pipeline-svg-wrap">
+              <svg class="pipeline-svg" viewBox="0 0 1040 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="CleverLang compiler and verification pipeline">
+                <defs>
+                  <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#71717A"/>
+                  </marker>
+                  <marker id="arr-proof" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+                  </marker>
+                </defs>
+
+                <line x1="152" y1="68" x2="188" y2="68" class="pipe-arrow" marker-end="url(#arr)"/>
+                <line x1="342" y1="68" x2="378" y2="68" class="pipe-arrow" marker-end="url(#arr)"/>
+                <line x1="538" y1="68" x2="574" y2="68" class="pipe-arrow" marker-end="url(#arr)"/>
+                <line x1="734" y1="68" x2="770" y2="68" class="pipe-arrow" marker-end="url(#arr)"/>
+
+                <path d="M 265 112 L 265 164 L 328 164" stroke="#059669" stroke-width="1.8" fill="none" marker-end="url(#arr-proof)"/>
+                <path d="M 716 185 L 856 185 L 856 116" stroke="#059669" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#arr-proof)"/>
+
+                <g class="pipe-node" data-stage="surface" tabindex="0" role="button" aria-label="Inspect Surface stage">
+                  <rect x="8" y="24" width="144" height="88" rx="10"/>
+                  <text x="20" y="45" class="pipe-tag pipe-tag-speed">01 · PARSE + ELAB</text>
+                  <text x="20" y="68" class="pipe-title">Surface (.clv)</text>
+                  <text x="20" y="87" class="pipe-sub">Kotlin-like syntax</text>
+                  <text x="20" y="101" class="pipe-sub">Local, zero search</text>
+                </g>
+
+                <g class="pipe-node" data-stage="core" tabindex="0" role="button" aria-label="Inspect Core IR stage">
+                  <rect x="192" y="24" width="150" height="88" rx="10"/>
+                  <text x="204" y="45" class="pipe-tag">02 · AFFINE CORE</text>
+                  <text x="204" y="68" class="pipe-title">Core IR</text>
+                  <text x="204" y="87" class="pipe-sub">Borrows -&gt; state</text>
+                  <text x="204" y="101" class="pipe-sub">22/24 Secret&lt;T&gt;</text>
+                </g>
+
+                <g class="pipe-node" data-stage="flow" tabindex="0" role="button" aria-label="Inspect Flow and Legalize stage">
+                  <rect x="382" y="24" width="156" height="88" rx="10"/>
+                  <text x="394" y="45" class="pipe-tag pipe-tag-speed">03 · LOWER + OPT</text>
+                  <text x="394" y="68" class="pipe-title">Flow + Legalize</text>
+                  <text x="394" y="87" class="pipe-sub">Structured SSA</text>
+                  <text x="394" y="101" class="pipe-sub">108 proven lemmas</text>
+                </g>
+
+                <g class="pipe-node" data-stage="tv" tabindex="0" role="button" aria-label="Inspect Translation Validation stage">
+                  <rect x="578" y="24" width="156" height="88" rx="10"/>
+                  <text x="590" y="45" class="pipe-tag">04 · REFINE CHECK</text>
+                  <text x="590" y="68" class="pipe-title">Translation Val.</text>
+                  <text x="590" y="87" class="pipe-sub">Cert check + Sched</text>
+                  <text x="590" y="101" class="pipe-sub">+18.5% build cost</text>
+                </g>
+
+                <g class="pipe-node" data-stage="targets" tabindex="0" role="button" aria-label="Inspect Targets stage">
+                  <rect x="774" y="24" width="256" height="88" rx="10"/>
+                  <text x="786" y="45" class="pipe-tag pipe-tag-speed">05 · EMIT + AUDIT</text>
+                  <text x="786" y="68" class="pipe-title">5 Targets + Trust Report</text>
+                  <text x="786" y="87" class="pipe-sub">C · Wasm · JS · Metal · WGSL</text>
+                  <text x="786" y="101" class="pipe-sub">Diffable TCB + @budget</text>
+                </g>
+
+                <g class="pipe-node proof-node active" data-stage="kernels" tabindex="0" role="button" aria-label="Inspect Proof Kernels stage">
+                  <rect x="332" y="142" width="384" height="86" rx="10"/>
+                  <text x="346" y="164" class="pipe-tag">PROOF ENGINE · TRUST ROOT</text>
+                  <text x="346" y="187" class="pipe-title">Word / Rec / Linear / Ring + Lean 4.34</text>
+                  <text x="346" y="205" class="pipe-sub">LRAT certs · 50.7 ms Ring kernel (53.1x faster than Lean)</text>
+                  <text x="346" y="219" class="pipe-sub">Axiom audit: propext, Classical.choice, Quot.sound only</text>
+                </g>
+              </svg>
+            </div>
+
+            <div class="pipeline-detail" id="pipeline-detail" aria-live="polite"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= INTERACTIVE TCB BREAKDOWN ================= -->
+      <section class="section" id="tcb">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow eyebrow-emerald">Trusted Computing Base</span>
+            <h2 class="section-title">Proven, Checked, Tested, Assumed, and Trusted</h2>
+            <p class="section-lead">
+              Every build classifies its exact guarantees into five auditable buckets (pinned in <code>clever.lock</code> and <code>SECURITY.md</code>).
+            </p>
+          </div>
+
+          <div class="tcb-grid">
+            <div class="tcb-tabs" role="tablist" aria-label="TCB Categories">
+              <button type="button" class="tcb-tab active" data-tcb="proven">
+                <span class="tcb-tab-title"><span>1. Proven</span><span class="badge badge-emerald">Math</span></span>
+                <span class="tcb-tab-desc">Laws, LRAT/ring certs, 108 lemmas</span>
+              </button>
+              <button type="button" class="tcb-tab" data-tcb="checked">
+                <span class="tcb-tab-title"><span>2. Checked</span><span class="badge badge-neutral">Build</span></span>
+                <span class="tcb-tab-desc">TV, Secret&lt;T&gt;, scheduler, traps</span>
+              </button>
+              <button type="button" class="tcb-tab" data-tcb="tested">
+                <span class="tcb-tab-title"><span>3. Tested</span><span class="badge badge-neutral">Diff</span></span>
+                <span class="tcb-tab-desc">847/847 diff suite, rec-diff, fuzz</span>
+              </button>
+              <button type="button" class="tcb-tab" data-tcb="assumed">
+                <span class="tcb-tab-title"><span>4. Assumed</span><span class="badge badge-amber">Pinned</span></span>
+                <span class="tcb-tab-desc">CPU intrinsics, ABI, externs</span>
+              </button>
+              <button type="button" class="tcb-tab" data-tcb="trusted">
+                <span class="tcb-tab-title"><span>5. Trusted</span><span class="badge badge-crimson">TCB</span></span>
+                <span class="tcb-tab-desc">Lean 4.34 kernel, clang, silicon</span>
+              </button>
+            </div>
+
+            <div class="surface-card tcb-panel" id="tcb-panel" aria-live="polite"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= MUTATION-TESTED PROOFS ================= -->
+      <section class="section" id="mutations">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow eyebrow-crimson">Mutation-Tested Proofs</span>
+            <h2 class="section-title">Every proof is verified to kill real bugs.</h2>
+            <p class="section-lead">
+              <code>proofs/check.sh</code> plants real one-token bugs into Goldilocks, SHA-256, SHA-512, ML-KEM-768, Poseidon2, and UTF-8 and fails CI if any mutant survives. Click a mutant below to trigger the Crimson optical fracture state and inspect the counterexample:
+            </p>
+          </div>
+
+          <div class="surface-card" style="overflow:hidden;">
+            <div class="playground-bar">
+              <div class="pill-tabs" role="group" aria-label="Planted mutants" style="box-shadow:none;">
+                <button type="button" class="pill-tab active" data-mutant="goldilocks-canon">Goldilocks: &gt;= to &gt;</button>
+                <button type="button" class="pill-tab" data-mutant="sha256-window">SHA-256: Window Index</button>
+                <button type="button" class="pill-tab" data-mutant="mlkem-round">ML-KEM: Rounding</button>
+                <button type="button" class="pill-tab" data-mutant="utf8-mask">UTF-8: 3-Byte Mask</button>
+              </div>
+              <span class="badge badge-emerald">proofs/check.sh</span>
+            </div>
+            <div class="mutant-grid" id="mutant-grid" aria-live="polite"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= PROOF LEDGER ================= -->
+      <section class="section">
+        <div class="container">
+          <div class="section-head">
+            <span class="eyebrow eyebrow-emerald">Repository Proof Ledger</span>
+            <h2 class="section-title">What is proven in the tree today</h2>
+          </div>
+
+          <div class="data-table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Module</th>
+                  <th>Clever Kernel</th>
+                  <th>Lean 4</th>
+                  <th>Mutants / Secrecy</th>
+                  <th>Proven Properties</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="mono">examples/goldilocks_laws.clv</td>
+                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">8 (bv)</td>
+                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">2</td>
+                  <td class="mono">0 sorry · checked</td>
+                  <td>Canonical add/sub/mul/reduce128 over Nat, trap freedom</td>
+                </tr>
+                <tr>
+                  <td class="mono">examples/poseidon2_lazy.clv</td>
+                  <td class="mono">0</td>
+                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">23</td>
+                  <td class="mono">9 / 9 killed</td>
+                  <td>Lazy Goldilocks arithmetic, M4/M_E/M_I bounds, S-box x<sup>7</sup></td>
+                </tr>
+                <tr>
+                  <td class="mono">lib/crypto/sha256 &amp; sha512</td>
+                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">14 (bv)</td>
+                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">6</td>
+                  <td class="mono">28 / 28 killed · Secret&lt;T&gt;</td>
+                  <td>Whole-algorithm compress == FIPS 180-4 spec == Arm SHA2 hw</td>
+                </tr>
+                <tr>
+                  <td class="mono">lib/crypto/mlkem768.clv</td>
+                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">5 (bv)</td>
+                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">2</td>
+                  <td class="mono">7 / 7 killed · Secret&lt;T&gt;</td>
+                  <td>Barrett, Montgomery, Shoup (q=3329) &amp; FIPS 203 Compress<sub>d</sub></td>
+                </tr>
+                <tr>
+                  <td class="mono">lib/crypto/* (22 / 24 modules)</td>
+                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">clever secrets</td>
+                  <td class="mono">—</td>
+                  <td class="mono">100% secret paths</td>
+                  <td>Compiler-verified constant-time Secret&lt;T&gt; + explicit declassify</td>
+                </tr>
+                <tr>
+                  <td class="mono">lib/std/hash &amp; hashmap</td>
+                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">25 (bv/ring)</td>
+                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">4</td>
+                  <td class="mono">50.7 ms ring (53.1&times;)</td>
+                  <td>Bijective finalizer, SipRound, SWAR masks, triangular probe coverage</td>
+                </tr>
+                <tr>
+                  <td class="mono">apps/kv/resp.clv</td>
+                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">4 @noabort</td>
+                  <td class="mono">—</td>
+                  <td class="mono">7 laws + --net oracle</td>
+                  <td>Zero trap sites on arbitrary untrusted byte streams</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-bottom" style="padding-top:0;">
+          <span>CleverLang Verification Architecture · Source: docs/guides/PROOF_STATUS.md &amp; SECURITY.md</span>
+          <span><a href="index.html" style="color:var(--accent-vermilion);font-weight:600;">Overview</a> · <a href="tour.html" style="color:var(--accent-vermilion);font-weight:600;">Tour</a> · <a href="benchmarks.html" style="color:var(--accent-vermilion);font-weight:600;">Benchmarks</a></span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script type="module" src="assets/app.js"></script>
+</body>
+</html>
