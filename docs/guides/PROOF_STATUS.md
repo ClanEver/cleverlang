@@ -207,7 +207,10 @@ What is and is not claimed:
 * **No trap.** `compress`, `specCompress` and every helper are modelled as pure functions
   (no `Except` in their Lean type): the elaborator's range analysis removed every check, so
   for these functions "does not trap" is a property of the model's type, not a separate
-  law. That analysis is tested, not proven.
+  law. The rules of that analysis are proven sound in Lean (`Clever/Core/RangeProofs.lean`,
+  see *Compiler proofs* below); what remains trusted is listed there (chiefly that the
+  evaluator fragment the proofs use transcribes `Eval.evalE`, and that Elab attaches
+  intervals only to fresh immutable bindings).
 * **The hardware path is proven only through the intrinsics' reference bodies**
   (`compressHw_spec` is about the model, in which `sha256Rounds4` .. `sha512Sched2` are the
   bodies in `Clever/Prelude/hw.clv`). That the Arm instruction computes the reference body is
@@ -224,7 +227,8 @@ What is and is not claimed:
   `sha*_final`). Tested: every message is hashed one-shot and through five different ways
   of cutting it into `update` calls, and the context bytes after each step are compared
   with an independent Python model.
-* Compiler and backend correctness, as everywhere in this file, is tested, not proven.
+* Compiler and backend correctness, as everywhere in this file, is tested, not proven, except
+  for the parts *Compiler proofs* below lists.
 
 ## `lib/crypto/mlkem768.clv` (ML-KEM-768 field arithmetic and compression, laws in the source)
 
@@ -542,6 +546,55 @@ Two new Lean-verified certificate checkers are wired into `Clever/Kernel/Kernel.
 
 * `Clever/Kernel/Linear.lean` (`checkLinear`, `checkLinear_sound`, `proveLinear?`): linear integer arithmetic over `BitVec` words reusing `Clever/Flow/Linear/{Cert,CertProofs,Search}.lean` with exact carry/borrow/quotient atoms and trap-freedom checking.
 * `Clever/Kernel/Ring.lean` (`checkRing`, `checkRing_sound`, `proveRing?`): multivariate polynomial ring & ideal-membership identities modulo `2^w`.
+
+## Compiler proofs (scheduler validator, range analysis)
+
+Two parts of the compiler's trusted base are proven in Lean, with no `sorry` and no axioms
+beyond `propext`, `Classical.choice`, `Quot.sound` (each audit fails, at elaboration time, on
+a missing theorem, an extra axiom or a `partial` definition among those listed).
+
+**The scheduler's validator** (`Clever/Flow/SchedCheck.lean`, SPEC-v2 §6.2; audit
+`proofs/sched_audit.lean`, 35 theorems and 27 definitions). `checkFunc_sound`: if
+`checkFunc m before after` accepts, then for every machine state, every callee behaviour,
+any amount of loop fuel and every assignment of objects to roots that keeps distinct roots
+(`alloca`s, `restrict` pointer parameters) disjoint and data segments read-only
+(`Sem.Ctx.Good`), the scheduled body ends exactly as the original one does — the same final
+locals, memory and stack pointer, the same branch, the same returned values, or the same trap
+reason with the same memory — whenever the original does not fail. The proof covers every
+item kind (scalar operations, loads, stores, vector accesses, copies and fills, guards, calls,
+units with internal control flow), the three memory rules of the table (distinct roots, data
+segments, disjoint constant offsets from one address) and the whole-body structure (regions,
+blocks, loops, `ite`); the main steps are `frame`, `stable`, `commute`, `run_respects`,
+`matchItems_respects` and `checkList_sound` (`Clever/Flow/SchedProofs.lean` and
+`Clever/Flow/SchedProofs/`). To make this possible the validator's functions are now total
+(`info`, `unitOk`, `checkList` .. `matchItems`; the same accept/reject decisions, checked by
+`test-sched` on 24,022 scheduled functions), and the interpreter's heap block lookup is a
+function of its own (`Heap.readAt`/`writeAt`, same behaviour).
+
+What it rests on: the semantics is `Clever/Flow/SchedSem.lean`, a total restatement of
+`Interp.exec` (which is `partial`, so no theorem can mention its behaviour) that uses the
+interpreter's own value and memory functions. Its module doc lists where it departs from the
+interpreter: calls go to an arbitrary oracle; fuel counts loop iterations only; reading an
+uninitialized local in pure code yields `undef` instead of the interpreter's dominance-check
+error (so a pure operation moved above a trap is not an error); memory goes through
+`Mem.read`/`Mem.write` (the interpreter's flat-memory shortcuts compute the same bytes); an
+access outside its root's object is undefined. That the restatement matches `Interp.exec` is
+by inspection and tested (`test-sched` runs scheduled and unscheduled functions in the
+interpreter), not proven. The root and stability analysis (`envOf`) is not trusted: the
+theorem holds for every `Env`.
+
+**Elab's range analysis** (`Clever/Core/Elab.lean`, invariant 7; audit
+`proofs/range_audit.lean`, 23 theorems). Against the Core evaluator: `binRange_sound` (the
+interval of every operator's result), `canElide_sound` (an elided check cannot fail, and the
+elided operator computes the same value), `signedShift_elide_sound`, `rangeOf_sound` (every
+value of an unsigned expression lies in `rangeOf` of it), the invariant steps for `val`,
+`for` and `lanes for` bindings, and the index, `sub`, `records` and access elisions, plus
+`needCheck_eq`/`mkBinary_eq`/`mkBinary_sound` about the Elab functions themselves. `rangeOf`
+is now a total `def` (same result; the sha256/sha512 trust reports and trap counts are
+unchanged). Trusted (listed in `Clever/Core/RangeProofs.lean`): that the fragment relation
+`EvU` transcribes `Eval.evalE` (which is `partial`), that Core is well typed, that Elab records
+intervals only for fresh immutable bindings, and that Lower and the backends implement
+`Eval`'s operators.
 
 ## Other laws in the repository (not part of this track)
 

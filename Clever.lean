@@ -19,6 +19,7 @@ import Clever.Pkg.Lock
 import Clever.Core.Types
 import Clever.Core.Core
 import Clever.Core.Elab
+import Clever.Core.RangeProofs
 import Clever.Core.Ownership
 import Clever.Core.Moves
 import Clever.Core.Secrecy

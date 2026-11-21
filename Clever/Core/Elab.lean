@@ -338,8 +338,9 @@ def canElide (w : Width) (op : BinOp) (a b : Range) : Bool :=
   | _ => false
 
 /-- Interval of an unsigned expression, given the intervals of `val`/`for` binders (`vr`) and
-the folded constants (`cv`). Non-integer expressions get `[0, 0]` (unused). -/
-partial def rangeOf (vr : List (String × Range)) (cv : List (String × Value)) (e : Expr) :
+the folded constants (`cv`). Non-integer expressions get `[0, 0]` (unused). Total (structural
+recursion on `e`) so that `Clever/Core/RangeProofs.lean` can prove it sound. -/
+def rangeOf (vr : List (String × Range)) (cv : List (String × Value)) (e : Expr) :
     Range :=
   match e.ty.width? with
   | none => ⟨0, 0⟩
@@ -366,6 +367,7 @@ partial def rangeOf (vr : List (String × Range)) (cv : List (String × Value)) 
       | .block _ _ res => rangeOf vr cv res
       | _ => .full w
     if r.lo ≤ r.hi && r.hi ≤ w.maxVal then r else .full w
+termination_by structural e
 
 /-! ## Core evaluator -/
 

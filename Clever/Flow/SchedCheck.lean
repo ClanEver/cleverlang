@@ -16,6 +16,14 @@ of items that depends on each other keeps its input order.
 The validator uses nothing from the scheduler. It is deliberately simple: for each pair of
 input items whose order the output inverts it evaluates `depends` directly (no transitive
 shortcuts), so its cost is O(n²) integer comparisons plus one `depends` per inverted pair.
+It walks the output items in order (`matchItems`), matching each with an unused input item
+and checking that no unused input item before that one depends on it; the pairs checked are
+exactly the inverted pairs.
+
+Every function here that the validator runs is total, so that `Clever/Flow/SchedProofs.lean`
+can prove it sound (`checkFunc_sound`): whatever it accepts behaves as its input does, given
+only that distinct roots' objects are disjoint and data segments read-only (the facts below).
+The theorem holds for every `Env`; `envOf` is not trusted.
 
 What the table relies on, and why it holds for Flow out of `Optimize`:
 - A temp (`mutable = false`) is written by one instruction and read only where that write
@@ -85,19 +93,21 @@ def isGuard : Inst → Bool
   | .ite _ [] [.trap ..] => true
   | _ => false
 
-/-- Labels a list of instructions may branch to without leaving the unit: the blocks it
-contains (a unit's own label is added by the caller). `none` if the list contains a `loop`,
-`ret`, `par`, `alloca` or a branch to a label bound outside. -/
-partial def unitOk (bound : List String) : List Inst → Bool
+mutual
+/-- An instruction a unit may contain, given the labels `bound` inside the unit: no `loop`,
+`ret`, `par` or `alloca`, and branches only to labels in `bound` (the blocks it is in). -/
+def instOk (bound : List String) : Inst → Bool
+  | .loop .. | .ret _ | .par .. | .alloca .. => false
+  | .br l | .brIf _ l => bound.contains l
+  | .block l b => unitOk (l :: bound) b
+  | .ite _ t e => unitOk bound t && unitOk bound e
+  | _ => true
+
+/-- Every instruction of the list is `instOk` (a unit's own label is added by the caller). -/
+def unitOk (bound : List String) : List Inst → Bool
   | [] => true
-  | i :: rest =>
-    let ok := match i with
-      | .loop .. | .ret _ | .par .. | .alloca .. => false
-      | .br l | .brIf _ l => bound.contains l
-      | .block l b => unitOk (l :: bound) b
-      | .ite _ t e => unitOk bound t && unitOk bound e
-      | _ => true
-    ok && unitOk bound rest
+  | i :: rest => instOk bound i && unitOk bound rest
+end
 
 /-- A unit: a `block` whose body contains no `loop`, `ret`, `par` or `alloca`, and branches
 only to labels bound inside it (its own, or a nested block's): an inlined call. -/
@@ -140,10 +150,10 @@ def precondBin : BinOp → W → Operand → Bool
   | .shl, w, .imm _ n | .lshr, w, .imm _ n | .ashr, w, .imm _ n => n ≥ w.bits
   | _, _, _ => false
 
+mutual
 /-- `Info` of one instruction, units and nested lists included (a container is the union of
 its contents plus what its own fields read). -/
-partial def info (env : Env) (i : Inst) : Info :=
-  match i with
+def info (env : Env) : Inst → Info
   | .bin d op w a b =>
     { reads := opLocals a ++ opLocals b, writes := #[d], ordered := precondBin op w b }
   | .not d _ a | .zext d _ _ a | .trunc d _ _ a | .sext d _ _ a | .mov d a =>
@@ -191,16 +201,24 @@ partial def info (env : Env) (i : Inst) : Info :=
                          trapper := true, ordered := true }
   | .trap .. => { trapper := true, ordered := true }
   | .ite c t e =>
-    let inner := (t ++ e).foldl (fun (acc : Info) j => acc.union (info env j)) {}
+    let inner := infoList env (infoList env {} t) e
     { inner with reads := opLocals c ++ inner.reads }
   | .brIf c _ => { reads := opLocals c }
   | .ret vs => { reads := vs.toArray.flatMap opLocals, barrier := true }
-  | .block _ b | .loop _ b => b.foldl (fun (acc : Info) j => acc.union (info env j)) {}
+  | .block _ b => infoList env {} b
+  | .loop _ b => infoList env {} b
   | .br _ => {}
+
+/-- `acc` united with the `Info` of every instruction of a list, first to last (the fold
+`l.foldl (fun acc j => acc.union (info env j)) acc`). -/
+def infoList (env : Env) (acc : Info) : List Inst → Info
+  | [] => acc
+  | j :: js => infoList env (acc.union (info env j)) js
+end
 
 /-! ## The dependency table -/
 
-private def intersects (a b : Array LocalId) : Bool :=
+def intersects (a b : Array LocalId) : Bool :=
   a.any fun x => b.contains x
 
 def Root.distinct : Root → Root → Bool
@@ -335,71 +353,207 @@ def itemKey : Inst → String
   | .assume (.local c) _ => s!"a{c}"
   | _ => "?"
 
-private def fail (fn msg : String) : Except String α :=
+def fail (fn msg : String) : Except String α :=
   throw s!"internal compiler error: the scheduler's output for `{fn}` was rejected by the validator: {msg}"
 
+/-! The validator compares instructions with `Inst.eqb`, a field-by-field decision of
+equality (`Inst` derives only `BEq`; `SchedProofs.eqb_sound` proves `eqb a b → a = b`). -/
+
+deriving instance DecidableEq for Operand
+deriving instance DecidableEq for Addr
+deriving instance DecidableEq for Clever.ScalarPrim
+deriving instance DecidableEq for Clever.VBin
+deriving instance DecidableEq for Clever.VRed
+deriving instance DecidableEq for Clever.VShift
+deriving instance DecidableEq for Clever.VecPrim
+deriving instance DecidableEq for Clever.CtPrim
+deriving instance DecidableEq for Clever.FloatPrim
+deriving instance DecidableEq for Clever.Prim
+
 mutual
-/-- Validate one function body (`inp` before scheduling, `out` after). -/
-partial def checkList (env : Env) (fn : String) (inp out : List Inst) : Except String Unit := do
-  let si := segments inp
-  let so := segments out
-  unless si.size == so.size do fail fn "the regions differ"
-  for (a, b) in si.zip so do
-    match a, b with
-    | .region xs, .region ys => checkRegion env fn xs ys
-    | .other x, .other y => checkOther env fn x y
-    | _, _ => fail fn "the regions differ"
+/-- `a = b`, decided field by field. -/
+def Inst.eqb : Inst → Inst → Bool
+  | .bin d op w a b, .bin d' op' w' a' b' =>
+    decide (d = d' ∧ op = op' ∧ w = w' ∧ a = a' ∧ b = b')
+  | .not d w a, .not d' w' a' => decide (d = d' ∧ w = w' ∧ a = a')
+  | .zext d f t a, .zext d' f' t' a' => decide (d = d' ∧ f = f' ∧ t = t' ∧ a = a')
+  | .trunc d f t a, .trunc d' f' t' a' => decide (d = d' ∧ f = f' ∧ t = t' ∧ a = a')
+  | .sext d f t a, .sext d' f' t' a' => decide (d = d' ∧ f = f' ∧ t = t' ∧ a = a')
+  | .select d ty c a b, .select d' ty' c' a' b' =>
+    decide (d = d' ∧ ty = ty' ∧ c = c' ∧ a = a' ∧ b = b')
+  | .mov d a, .mov d' a' => decide (d = d' ∧ a = a')
+  | .alloca d n al, .alloca d' n' al' => decide (d = d' ∧ n = n' ∧ al = al')
+  | .dataAddr d g, .dataAddr d' g' => decide (d = d' ∧ g = g')
+  | .addr d a, .addr d' a' => decide (d = d' ∧ a = a')
+  | .load d w a, .load d' w' a' => decide (d = d' ∧ w = w' ∧ a = a')
+  | .store w a v, .store w' a' v' => decide (w = w' ∧ a = a' ∧ v = v')
+  | .memcpy d s n, .memcpy d' s' n' => decide (d = d' ∧ s = s' ∧ n = n')
+  | .memset d b n, .memset d' b' n' => decide (d = d' ∧ b = b' ∧ n = n')
+  | .prim ds p as, .prim ds' p' as' => decide (ds = ds' ∧ p = p' ∧ as = as')
+  | .vload d l n a, .vload d' l' n' a' => decide (d = d' ∧ l = l' ∧ n = n' ∧ a = a')
+  | .vstore l n a v, .vstore l' n' a' v' => decide (l = l' ∧ n = n' ∧ a = a' ∧ v = v')
+  | .assume c o, .assume c' o' => decide (c = c' ∧ o = o')
+  | .par f c n, .par f' c' n' => decide (f = f' ∧ c = c' ∧ n = n')
+  | .copyBytes d s n, .copyBytes d' s' n' => decide (d = d' ∧ s = s' ∧ n = n')
+  | .fillBytes d b n, .fillBytes d' b' n' => decide (d = d' ∧ b = b' ∧ n = n')
+  | .call k ds f as, .call k' ds' f' as' => decide (k = k' ∧ ds = ds' ∧ f = f' ∧ as = as')
+  | .trap r n, .trap r' n' => decide (r = r' ∧ n = n')
+  | .block l b, .block l' b' => decide (l = l') && Inst.eqbList b b'
+  | .loop l b, .loop l' b' => decide (l = l') && Inst.eqbList b b'
+  | .ite c t e, .ite c' t' e' => decide (c = c') && Inst.eqbList t t' && Inst.eqbList e e'
+  | .br l, .br l' => decide (l = l')
+  | .brIf c l, .brIf c' l' => decide (c = c' ∧ l = l')
+  | .ret vs, .ret vs' => decide (vs = vs')
+  | .halloc d n a, .halloc d' n' a' => decide (d = d' ∧ n = n' ∧ a = a')
+  | .hfree p, .hfree p' => decide (p = p')
+  | .hrealloc d p n, .hrealloc d' p' n' => decide (d = d' ∧ p = p' ∧ n = n')
+  | _, _ => false
+
+/-- `as = bs`, decided element by element. -/
+def Inst.eqbList : List Inst → List Inst → Bool
+  | [], [] => true
+  | a :: as, b :: bs => Inst.eqb a b && Inst.eqbList as bs
+  | _, _ => false
+end
+
+/-- The maximal run of items at the head of a list, and the rest. -/
+def splitItems : List Inst → List Inst × List Inst
+  | [] => ([], [])
+  | i :: is =>
+    if isItem i then
+      let r := splitItems is
+      (i :: r.1, r.2)
+    else ([], i :: is)
+
+theorem splitItems_snd_sizeOf (l : List Inst) : sizeOf (splitItems l).2 ≤ sizeOf l := by
+  induction l with
+  | nil => simp [splitItems]
+  | cons i is ih =>
+    simp only [splitItems]
+    split
+    · simp only [List.cons.sizeOf_spec]; omega
+    · exact Nat.le_refl _
+
+theorem splitItems_fst_sizeOf (l : List Inst) : sizeOf (splitItems l).1 ≤ sizeOf l := by
+  induction l with
+  | nil => simp [splitItems]
+  | cons i is ih =>
+    simp only [splitItems]
+    split
+    · simp only [List.cons.sizeOf_spec]; omega
+    · simp only [List.nil.sizeOf_spec, List.cons.sizeOf_spec]; omega
+
+/-- An output item matches an input item: the same instruction, or a unit with the same
+label (its body is validated as a region list of its own). -/
+def sameItem (x y : Inst) : Bool :=
+  match x, y with
+  | .block l _, .block l' _ => decide (l = l')
+  | _, _ => Inst.eqb x y
+
+/-- `p a` for every `a < k` (scanned from `k - 1` down; a loop). -/
+def allBelow (p : Nat → Bool) : Nat → Bool
+  | 0 => true
+  | k + 1 => p k && allBelow p k
+
+/-- The least `a < k` with `p a = false` (for the error message). -/
+def firstFail (p : Nat → Bool) (k : Nat) : Nat :=
+  ((List.range k).find? (fun a => !p a)).getD 0
+
+mutual
+/-- Validate one function body (`inp` before scheduling, `out` after): the same sequence of
+regions (maximal runs of items) and other instructions; regions validated by `checkRegion`,
+other instructions by `checkOther`. -/
+def checkList (env : Env) (fn : String) (inp out : List Inst) : Except String Unit :=
+  match inp, out with
+  | [], [] => pure ()
+  | x :: xs, y :: ys =>
+    if isItem x then
+      if isItem y then do
+        checkRegion env fn (x :: (splitItems xs).1) (splitItems (y :: ys)).1
+        checkList env fn (splitItems xs).2 (splitItems (y :: ys)).2
+      else fail fn "the regions differ"
+    else if isItem y then fail fn "the regions differ"
+    else do
+      checkOther env fn x y
+      checkList env fn xs ys
+  | _, _ => fail fn "the regions differ"
+termination_by (sizeOf inp, 2, 0)
+decreasing_by
+  · have := splitItems_fst_sizeOf xs
+    simp only [List.cons.sizeOf_spec]
+    by_cases h : sizeOf (splitItems xs).1 = sizeOf xs
+    · rw [h]; exact Prod.Lex.right _ (Prod.Lex.left _ _ (by omega))
+    · exact Prod.Lex.left _ _ (by omega)
+  · have := splitItems_snd_sizeOf xs
+    exact Prod.Lex.left _ _ (by simp only [List.cons.sizeOf_spec]; omega)
+  · exact Prod.Lex.left _ _ (by simp only [List.cons.sizeOf_spec]; omega)
+  · exact Prod.Lex.left _ _ (by simp only [List.cons.sizeOf_spec]; omega)
 
 /-- Two instructions that end regions: same instruction, bodies validated. -/
-partial def checkOther (env : Env) (fn : String) (x y : Inst) : Except String Unit := do
+def checkOther (env : Env) (fn : String) (x y : Inst) : Except String Unit :=
   match x, y with
-  | .block l b, .block l' b' =>
+  | .block l b, .block l' b' => do
     unless l == l' do fail fn s!"block {l} became {l'}"
     checkList env fn b b'
-  | .loop l b, .loop l' b' =>
+  | .loop l b, .loop l' b' => do
     unless l == l' do fail fn s!"loop {l} became {l'}"
     checkList env fn b b'
-  | .ite c t e, .ite c' t' e' =>
-    unless c == c' do fail fn "an `ite` condition changed"
+  | .ite c t e, .ite c' t' e' => do
+    unless decide (c = c') do fail fn "an `ite` condition changed"
     checkList env fn t t'
     checkList env fn e e'
-  | _, _ => unless x == y do fail fn s!"an instruction that ends a region changed"
+  | _, _ => unless Inst.eqb x y do fail fn s!"an instruction that ends a region changed"
+termination_by (sizeOf x, 2, 0)
+decreasing_by
+  all_goals exact Prod.Lex.left _ _ (by simp only [Inst.block.sizeOf_spec, Inst.loop.sizeOf_spec, Inst.ite.sizeOf_spec]; omega)
 
 /-- One region: a permutation of the input (units matched by label and validated inside)
 that keeps the input order of every dependent pair. -/
-partial def checkRegion (env : Env) (fn : String) (xs ys : Array Inst) : Except String Unit := do
-  unless xs.size == ys.size do fail fn s!"a region of {xs.size} items has {ys.size} after scheduling"
-  if xs == ys then return
-  -- match each output item with the first unused equal input item
+def checkRegion (env : Env) (fn : String) (xs ys : List Inst) : Except String Unit := do
+  unless xs.length == ys.length do
+    fail fn s!"a region of {xs.length} items has {ys.length} after scheduling"
+  if Inst.eqbList xs ys then return
+  -- candidates for each output item: the input items with its key, in input order
+  let xa := xs.toArray
   let mut byKey : Std.HashMap String (Array Nat) := {}
-  for h : k in [0:xs.size] do
-    let key := itemKey xs[k]
+  for h : k in [0:xa.size] do
+    let key := itemKey xa[k]
     byKey := byKey.insert key ((byKey.getD key #[]).push k)
-  let mut used : Array Bool := Array.replicate xs.size false
-  let mut pos : Array Nat := Array.replicate xs.size 0
-  for h : j in [0:ys.size] do
-    let y := ys[j]
+  matchItems env fn xa (xa.map (info env)) byKey (Array.replicate xa.size false) ys
+termination_by (sizeOf xs, 1, 0)
+decreasing_by exact Prod.Lex.right _ (Prod.Lex.left _ _ (by omega))
+
+/-- Match the output items `ys`, in order, against the input items `xa` not yet `used`: each
+is the first unused input item it matches (`sameItem`; a unit's body is validated against
+the input unit's), and no unused input item before that one depends on it (`depends`): that
+is, every pair of items whose order the output inverts is independent. -/
+def matchItems (env : Env) (fn : String) (xa : Array Inst) (infos : Array Info)
+    (byKey : Std.HashMap String (Array Nat)) (used : Array Bool) :
+    List Inst → Except String Unit
+  | [] => pure ()
+  | y :: ys => do
     let cands := byKey.getD (itemKey y) #[]
-    let mut found : Option Nat := none
-    for k in cands do
-      if found.isNone && !used[k]! then
-        let x := xs[k]!
-        let same := match x, y with
-          | .block l _, .block l' _ => l == l'
-          | _, _ => x == y
-        if same then found := some k
-    match found with
-    | none => fail fn s!"item {j} of a region is not in its input (added or duplicated)"
+    match cands.find? (fun k => decide (k < xa.size) && !used[k]! && sameItem xa[k]! y) with
+    | none => fail fn s!"an item of a region is not in its input (added or duplicated)"
     | some k =>
-      used := used.set! k true
-      pos := pos.set! k j
-      if let (.block _ b, .block _ b') := (xs[k]!, y) then checkList env fn b b'
-  -- every inverted pair must be independent
-  let infos := xs.map (info env)
-  for hb : b in [0:xs.size] do
-    for a in [0:b] do
-      if pos[a]! > pos[b]! && depends env infos[a]! infos[b]! then
-        fail fn s!"items {a} and {b} of a region depend on each other but were swapped"
+      match hk : xa[k]?, y with
+      | some (.block l b), .block _ b' =>
+        have : sizeOf b < sizeOf xa.toList := by
+          have hm : Inst.block l b ∈ xa.toList := Array.mem_toList_iff.2 (Array.mem_of_getElem? hk)
+          have := List.sizeOf_lt_of_mem hm
+          simp only [Inst.block.sizeOf_spec] at this
+          omega
+        checkList env fn b b'
+      | _, _ => pure ()
+      let ok := fun a => used[a]! || !depends env infos[a]! infos[k]!
+      unless allBelow ok k do
+        fail fn s!"items {firstFail ok k} and {k} of a region depend on each other but were swapped"
+      matchItems env fn xa infos byKey (used.set! k true) ys
+termination_by l => (sizeOf xa.toList, 0, l.length)
+decreasing_by
+  all_goals first
+    | exact Prod.Lex.left _ _ (by assumption)
+    | exact Prod.Lex.right _ (Prod.Lex.right _ (by simp))
 end
 
 /-- Validate a scheduled function against the original. -/
