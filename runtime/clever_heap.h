@@ -202,17 +202,22 @@ static __attribute__((unused)) uint8_t *clv_hrealloc(uint8_t *p, uint64_t size) 
 /* Slabs (SPEC-v3 §2.4, "Allocators"). A block of 1 to 512 bytes (with align <= 16) is in
  * class c = (size - 1) / 16 and takes exactly 16 (c + 1) bytes: no prefix, since the class
  * gives the accounting at free (cost(size) = 16 (c + 1) + 16 for every size of the class).
- * At the first such allocation the unit reserves (PROT_NONE, no backing store) one span of
- * 2^k >= CLV_HEAP_LIMIT bytes per class, so a block's class is its offset in the reservation
- * shifted right by k; a class never needs more than its span, since its live blocks cost
- * more than they take and the class reuses its freed blocks first. A class bumps through
- * its span, made readable and writable 1 MiB at a time, and keeps its freed blocks on a
- * list threaded through their first word; a reused block is zeroed again (by `halloc`). Not
- * with tasks on several threads (CLV_HEAP_ATOMIC: the lists are not shared), nor under
- * AddressSanitizer or MemorySanitizer (calloc's blocks keep their redzones and checks), nor
- * when the reservation fails or would exceed 2^44 bytes (a heap limit above 512 GiB) or the
- * host has no anonymous mmap: then every block comes from calloc. The slabs never return
- * memory to the system; the accounting is unchanged. */
+ * A class activates its slab lazily after CLV_SLAB_WARM allocations (earlier small blocks
+ * use calloc/malloc and grow in place with realloc), so short-lived programs and growing
+ * buffers that pass through small sizes once never pay mmap/mprotect/page-fault startup
+ * overhead. Once any class warms up, the unit reserves (PROT_NONE, no backing store) one
+ * span of 2^k >= CLV_HEAP_LIMIT bytes per class, so a block's class is its offset in the
+ * reservation shifted right by k; a class never needs more than its span, since its live
+ * blocks cost more than they take and the class reuses its freed blocks first. Each warm
+ * class bumps through its span, made readable and writable 1 MiB at a time, and keeps its
+ * freed blocks on a list threaded through their first word; a reused block is zeroed again
+ * (by `halloc`). Early calloc/malloc blocks lie outside [clv_slab_base, clv_slab_base +
+ * clv_slab_size) and coexist safely with slab blocks of the same class. Not with tasks on
+ * several threads (CLV_HEAP_ATOMIC: the lists are not shared), nor under AddressSanitizer
+ * or MemorySanitizer (calloc's blocks keep their redzones and checks), nor when the
+ * reservation fails or would exceed 2^44 bytes (a heap limit above 512 GiB) or the host
+ * has no anonymous mmap: then every block comes from calloc. The slabs never return memory
+ * to the system; the accounting is unchanged. */
 #if defined(__SANITIZE_ADDRESS__)
 #define CLV_HEAP_NO_SLABS 1
 #elif defined(__has_feature)
@@ -238,21 +243,28 @@ static __attribute__((unused)) uint8_t *clv_hrealloc(uint8_t *p, uint64_t size) 
 #endif
 #define CLV_SLAB_CLASSES 32u
 #define CLV_SLAB_STEP ((uint64_t)1 << 20)
+#define CLV_SLAB_WARM 32u
 static uint8_t *clv_slab_base;   /* the reservation: CLV_SLAB_CLASSES spans of 2^shift */
 static uint64_t clv_slab_size;   /* its size; 0 until reserved (or when unavailable) */
 static unsigned clv_slab_shift;
 static int clv_slab_tried;
 static uint8_t *clv_slab_top[CLV_SLAB_CLASSES], *clv_slab_lim[CLV_SLAB_CLASSES];
 static uint8_t *clv_slab_free[CLV_SLAB_CLASSES];
+static uint8_t clv_slab_warm[CLV_SLAB_CLASSES];
 
-/* The bump pointer of class c reached its mapped limit: reserve on first use, map the next
- * step, and take a block; 0 means calloc instead. */
+/* The bump pointer of class c reached its mapped limit: stay on calloc/malloc until class c
+ * has seen CLV_SLAB_WARM allocations, then reserve on first use, map the next step, and
+ * take a block; 0 means calloc/malloc instead. */
 static __attribute__((noinline)) uint8_t *clv_slab_refill(unsigned c) {
+  if (clv_slab_warm[c] < CLV_SLAB_WARM) {
+    clv_slab_warm[c]++;
+    return 0;
+  }
   if (!clv_slab_tried) {
     clv_slab_tried = 1;
     unsigned sh = 20;
     while (sh <= 39 && ((uint64_t)1 << sh) < (uint64_t)CLV_HEAP_LIMIT) sh++;
-    if (sh <= 39) {
+    if (sh <= 39 && sizeof(size_t) >= 8) {
       void *m = mmap(0, (size_t)CLV_SLAB_CLASSES << sh, PROT_NONE,
                      MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
       if (m != MAP_FAILED) {
@@ -267,9 +279,10 @@ static __attribute__((noinline)) uint8_t *clv_slab_refill(unsigned c) {
   if (clv_slab_size == 0) return 0;
   uint64_t need = (uint64_t)(c + 1) * 16u;
   uint8_t *end = clv_slab_base + ((uint64_t)(c + 1) << clv_slab_shift);
-  uint64_t step = (uint64_t)(end - clv_slab_lim[c]);
+  uint64_t step = (uint64_t)((uintptr_t)end - (uintptr_t)clv_slab_lim[c]);
   if (step > CLV_SLAB_STEP) step = CLV_SLAB_STEP;
-  if ((uint64_t)(clv_slab_lim[c] + step - clv_slab_top[c]) < need) return 0;
+  if ((uint64_t)((uintptr_t)(clv_slab_lim[c] + step) - (uintptr_t)clv_slab_top[c]) < need)
+    return 0;
   if (mprotect(clv_slab_lim[c], (size_t)step, PROT_READ | PROT_WRITE) != 0) return 0;
   clv_slab_lim[c] += step;
   uint8_t *b = clv_slab_top[c];
@@ -318,7 +331,7 @@ static inline __attribute__((unused)) uint8_t *clv_hblock(uint64_t size, uint32_
     }
     /* a block the bump pointer has not passed yet is fresh mapped memory: zero */
     b = clv_slab_top[c];
-    if ((uint64_t)(clv_slab_lim[c] - b) >= (uint64_t)(c + 1) * 16u) {
+    if ((uint64_t)((uintptr_t)clv_slab_lim[c] - (uintptr_t)b) >= (uint64_t)(c + 1) * 16u) {
       clv_slab_top[c] = b + (c + 1) * 16u;
       if (!zero) CLV_POISON(b, (size_t)(c + 1) * 16u);
       else CLV_POISON_SLACK(b, size, (c + 1) * 16u);
