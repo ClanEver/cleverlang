@@ -446,6 +446,8 @@ partial def definedCalls (cx : Cx) (g : G) (t : Tm) : List (Tm × Proof) :=
     | _ => definedCalls cx g (.op1 (.tag d j) x)
   | .op1 .fst (.op2 .pair x y) | .op1 .snd (.op2 .pair y x) =>
     definedCalls cx g x ++ valParts cx g y
+  | .op2 .eq (.op1 (.tag _ _) x) (.op1 (.tag _ _) y) =>
+    valParts cx g x ++ valParts cx g y
   | .op1 _ a => definedCalls cx g a
   | .op2 _ a b => definedCalls cx g a ++ definedCalls cx g b
   | .ite c a b => definedCalls cx g c ++ definedCalls cx g a ++ definedCalls cx g b
@@ -634,10 +636,19 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
   if (← IO.getEnv "CLEVER_SIMP_TRACE").isSome then IO.eprintln s!"--- simp {fuel}\n{g.show cx}"
   let c := g.claim
   let step (g' : G) : EM Proof := simp cx lemmas g' (fuel - 1) withHyps
-  -- a lemma with hypotheses (a measure's induction hypothesis): each hypothesis at the
-  -- instance must be proven by `simp` here, without such lemmas
-  let instH (k : Nat) (L : Law) (σ0 : Array (Option Tm)) : EM (Option (Tm × Proof)) := do
-    if L.hyps.isEmpty then return instP cx g k L σ0 6
+  let isHelperFn (f : Nat) : Bool := ((cx.fnNames[f]?).getD "").startsWith "$"
+  -- Functions named by user-supplied `simp [L, ..]` lemmas stay opaque instead of being eagerly
+  -- unfolded (for equations `l == r`, only callees in `l`; for property lemmas, callees in `L.claim`).
+  let opaqueFns : List Nat := ((g.lemmas.filter fun (n, _) => lemmas.contains n).flatMap fun (_, L) =>
+    let src := match eqSides L.claim with
+      | some (l, _) => [l, l.norm]
+      | none => [L.claim, L.claim.norm]
+    (src.flatMap callees).filter (!isHelperFn ·)).eraseDups
+  -- a lemma with hypotheses (a measure's induction hypothesis or conditional user lemma):
+  -- returns `(σ, pds, phs)` so callers can build either `.inst` or `.rwLaw`.
+  let instRaw (L : Law) (σ0 : Array (Option Tm)) : EM (Option (List Tm × List Proof × List Proof)) := do
+    if L.hyps.isEmpty then
+      return (instArgs cx g L σ0 6).map fun (σ, pds) => (σ, pds, [])
     if !withHyps then return none
     let some (σ, pds) := instArgs cx g L σ0 6 | return none
     let mut phs : List Proof := []
@@ -647,7 +658,9 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
       match r with
       | some p => phs := phs ++ [p]
       | none => return none
-    return some (L.claim.subst σ, .inst k σ pds phs)
+    return some (σ, pds, phs)
+  let instH (k : Nat) (L : Law) (σ0 : Array (Option Tm)) : EM (Option (Tm × Proof)) := do
+    return (← instRaw L σ0).map fun (σ, pds, phs) => (L.claim.subst σ, .inst k σ pds phs)
   -- 1. close
   if c == .tt then return .eval 0
   if let some i := g.hyps.idxOf? c then return .hyp i
@@ -707,18 +720,42 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
         let y := freshFor [c] g
         let P := replaceT b (.var y) c
         return .rwBool false false P y b (.hyp i) (← step { g with claim := P.subst1 y .ff })
-  -- 4. instantiate lemmas
+  -- 4. instantiate lemmas (and rewrite directly with user-supplied equational lemmas via `rwLaw`)
   for ((name, L), k) in g.lemmas.zipIdx do
     -- the induction hypotheses, the laws named, and the facts (not equations) of derived
     -- instances (`Eq.reflexive<E>`)
-    let isEq := (eqSides L.claim).isSome
+    let eq? := eqSides L.claim
+    let isEq := eq?.isSome
     if (name == "ih" || lemmas.contains name || (name.contains '<' && !isEq)) &&
-        (L.hyps.isEmpty || name == "ih") then
-      let pat := (match eqSides L.claim with
+        (L.hyps.isEmpty || name == "ih" || lemmas.contains name) then
+      -- Direct opaque rewrite for user-supplied equational lemmas (`==` on any type or word)
+      if lemmas.contains name then
+        if let some (lPat, _) := eq? then
+          if !isLit lPat then
+            for pat in [lPat, lPat.norm].eraseDups do
+              if let .var _ := pat then continue
+              for u in subterms c do
+                if let some σ0 := mtch (lemmaIsPat L) pat u (Array.replicate L.tys.length none) then
+                  if let some (σ, pds, phs) ← instRaw L σ0 then
+                    if let some (lσ, rσ) := eqSides (L.claim.subst σ) then
+                      if lσ == u && lσ != rσ && !occurs lσ rσ then
+                        let y := freshFor [c] g
+                        let P := replaceT u (.var y) c
+                        if P.subst1 y lσ == c then
+                          return .rwLaw false P y k σ pds phs (← step { g with claim := P.subst1 y rσ })
+      let pat := (match eq? with
         | some (l, _) => l
         | none => L.claim).norm
-      -- an induction hypothesis is also matched at its calls (`f(x) *% 2 == ..` at `f(y)`)
-      let pats := pat :: (if name == "ih" then (allCalls L.claim.norm).filter (· != pat) else [])
+      -- an induction hypothesis or user-supplied property lemma is also matched at its calls
+      -- (e.g. `lower_bound_spec` matches `lowerBound(b, x)` without unfolding `lowerBound`)
+      let extraPats :=
+        if name == "ih" then (allCalls L.claim.norm).filter (· != pat)
+        else if lemmas.contains name && !isEq then
+          (allCalls L.claim.norm).filter fun u => match u with
+            | .call f _ => u != pat && !isHelperFn f
+            | _ => false
+        else []
+      let pats := pat :: extraPats
       for pat in pats do
       if let .var _ := pat then continue
       for u in subterms c do
@@ -849,7 +886,7 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
             g.lemmas.any (fun (n, L) => n == "ih" && !L.hyps.isEmpty) &&
             -- (not the sequence operations: the induction is not on them)
             !((cx.fnNames[f]?).getD "").startsWith "$"
-          if !cx.recFns.contains f || decided || atVars then
+          if !opaqueFns.contains f && (!cx.recFns.contains f || decided || atVars) then
             let y := freshFor [c] g
             let P := replaceT u (.var y) c
             return .unfold false P y f a pd (← step { g with claim := P.subst1 y body })
@@ -936,7 +973,7 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
   if withHyps then
     for u in (strictCalls c).reverse do
       if let .call f a := u then
-        if !cx.recFns.contains f then continue
+        if !cx.recFns.contains f || opaqueFns.contains f then continue
         -- (not at variables alone: the claim is about the call as it is)
         let rec onlyVars : Tm → Bool
           | .var _ => true
@@ -987,7 +1024,7 @@ partial def simp (cx : Cx) (lemmas : List String) (g : G) (fuel : Nat := 200)
           let ihFn := g.lemmas.any fun (n, L) => n == "ih" && (allCalls L.claim).any fun | .call f' _ => f' == f | _ => false
           -- (the function an induction hypothesis is about is unfolded only at a constructor)
           let atCtor := (subterms a).any fun | .op1 (.tag ..) _ => true | _ => false
-          if cx.recFns.contains f && headDecided && (!ihFn || atCtor) then
+          if !opaqueFns.contains f && cx.recFns.contains f && headDecided && (!ihFn || atCtor) then
             let y := freshFor [c] g
             let P := replaceT u (.var y) c
             return .unfold false P y f a pd (← step { g with claim := P.subst1 y body })
@@ -1240,8 +1277,8 @@ partial def run (cx : Cx) (ts : List Clever.Kernel.Tactic) (g : G) : EM Proof :=
       let mut g := g
       let mut wraps : List (Proof → Proof) := []
       for n in ls do
-        let (_, L) ← lemmaIdx g n
-        let .op2 .eq l _ := L.claim
+        let (k, L) ← lemmaIdx g n
+        let some (l, _) := eqSides L.claim
           | throw s!"rewrite: `{n}` is not an equation the data kernel can rewrite with (`==` of words, Booleans or tuples)"
         -- every instance of the left side in the goal, again in what the rewriting produced
         -- (a few rounds: an equation that reproduces its left side does not loop)
@@ -1255,16 +1292,17 @@ partial def run (cx : Cx) (ts : List Clever.Kernel.Tactic) (g : G) : EM Proof :=
         for u in insts.eraseDups do
           if !occurs u g.claim then continue
           let some σ0 := mtch (lemmaIsPat L) l u (Array.replicate L.tys.length none) | continue
-          let (inst, pinst) ← lemmaInst cx g n none (some u) <|> (do
-            let (k, L) ← lemmaIdx g n
-            let some (σ, pds) := instArgs cx g L σ0 6
-              | throw s!"rewrite: cannot show that the arguments of `{n}` evaluate"
-            pure (L.claim.subst σ, Proof.inst k σ pds []))
-          let .op2 .eq lσ rσ := inst | throw "rewrite: internal error"
+          let some (σ, pds) := instArgs cx g L σ0 6
+            | throw s!"rewrite: cannot show that the arguments of `{n}` evaluate"
+          let mut phs : List Proof := []
+          for h in L.hyps.map (Tm.subst σ) do
+            phs := phs ++ [← simp cx [] { g with claim := h } 40 false]
+          let inst := L.claim.subst σ
+          let some (lσ, rσ) := eqSides inst | throw "rewrite: internal error"
           if lσ != u then continue
           let y := freshFor [g.claim] g
           let P := replaceT u (.var y) g.claim
-          wraps := wraps ++ [fun pb => Proof.rw false P y lσ rσ pinst pb]
+          wraps := wraps ++ [fun pb => Proof.rwLaw false P y k σ pds phs pb]
           g := { g with claim := P.subst1 y rσ }
       let pb ← match rest, closeTrivial cx g with
         | [], some p => pure p
@@ -1276,6 +1314,12 @@ partial def run (cx : Cx) (ts : List Clever.Kernel.Tactic) (g : G) : EM Proof :=
       match ← bvClose cx g with
       | some p => pure p
       | none => throw s!"bv: not a claim over words the solver refutes\n{g.show cx}"
+    | .linear =>
+      throw "linear: only supported for laws over words (not recursive data)"
+    | .ring =>
+      throw "ring: only supported for laws over words (not recursive data)"
+    | .modp =>
+      throw "modp: only supported for laws over words (not recursive data)"
 
 /-! ## Loop invariants (SPEC-v3 §9.7)
 

@@ -1,0 +1,6 @@
+// Negative test: 1-token mutant (inverse constant last hex digit `5` -> `4`) MUST be rejected by `proof by ring`.
+const P25519_M0: U64 = 0xFFFFFFFFFFFFFFEDu64
+const P25519_INV64_BAD: U64 = 0x79435E50D79435E4u64
+
+law ring_curve25519_mont_inv_mutant(x: U64): (x *% P25519_M0) *% P25519_INV64_BAD == x
+  proof by ring

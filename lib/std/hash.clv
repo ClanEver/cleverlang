@@ -455,9 +455,10 @@ fun <T: Hash> sipHashOf(x: &T, k0: U64, k1: U64): U64 {
 }
 
 // ---- laws: the mixing primitives ------------------------------------------------------------
-// Proven by Clever's kernel (`bv`, and scripts over those laws) except the two products by an
-// odd constant and its inverse, which CaDiCaL does not refute in minutes (two 64-bit
-// multipliers); Lean proves them from `UInt64.mul_assoc` and `M * MINV = 1`.
+// Every law below is proven entirely by Clever's kernel: `bv` for the xorshift and SipRound
+// identities, `ring` for the 64-bit modular multiplicative inverse identities (where SAT
+// bit-blasting does not refute two 64-bit multipliers in minutes), and `rewrite` scripts for
+// the full finalizer bijection.
 
 law hash_xs32_inv(x: U64): xorShift32(xorShift32(x)) == x
   proof by bv
@@ -469,20 +470,10 @@ law hash_xs29_inv2(x: U64): xorShift29(unXorShift29(x)) == x
   proof by bv
 
 law hash_mul_inv(x: U64): unMulFin(mulFin(x)) == x
-  proof by lean:
-    intro x
-    simp only [beq_iff_eq]
-    delta unMulFin mulFin
-    have h : HASH_FIN_M * HASH_FIN_MINV = 1 := by decide
-    rw [UInt64.mul_assoc, h, UInt64.mul_one]
+  proof by ring
 
 law hash_mul_inv2(x: U64): mulFin(unMulFin(x)) == x
-  proof by lean:
-    intro x
-    simp only [beq_iff_eq]
-    delta unMulFin mulFin
-    have h : HASH_FIN_MINV * HASH_FIN_M = 1 := by decide
-    rw [UInt64.mul_assoc, h, UInt64.mul_one]
+  proof by ring
 
 // the finalizer is a bijection: `hashUnfin` undoes it, and it undoes `hashUnfin`
 law hash_fin_inv(x: U64): hashUnfin(hashFin(x)) == x

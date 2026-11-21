@@ -2,6 +2,7 @@ import Clever.Kernel.Calculus
 import Clever.Kernel.BV
 import Clever.Kernel.Linear
 import Clever.Kernel.Ring
+import Clever.Kernel.ModP
 import Clever.Kernel.Rules
 
 /-!
@@ -49,6 +50,8 @@ inductive Proof where
   | linear (c : Tm .bool) (cert : LinearCert)
   /-- A polynomial ring / ideal-membership certificate for modular word identities. -/
   | ring (c : Tm .bool) (cert : RingCert)
+  /-- A modular / quotient-witness arithmetic certificate refuting every negated/trapping branch. -/
+  | modp (c : Tm .bool) (cert : ModPCert)
   | hyp (k : Nat)
   | mp (imp h : Proof)
   | inst (p : Proof) (y v : Nat) (s : Tm (.bv v))
@@ -80,6 +83,8 @@ inductive Derives (Γ : List (Tm .bool)) : Proof → Tm .bool → Prop where
       checkLinear c cert = true → Derives Γ (.linear c cert) c
   | ring (c : Tm .bool) (cert : RingCert) :
       checkRing c cert = true → Derives Γ (.ring c cert) c
+  | modp (c : Tm .bool) (cert : ModPCert) :
+      checkModP c cert = true → Derives Γ (.modp c cert) c
   | hyp (k : Nat) (c : Tm .bool) : Γ[k]? = some c → Derives Γ (.hyp k) c
   | mp (imp h : Proof) (H C : Tm .bool) :
       Derives Γ imp (.bor (.bnot H) C) → Derives Γ h H → Derives Γ (.mp imp h) C
@@ -112,6 +117,8 @@ def inferP (Γ : List (Tm .bool)) : Proof → Except String (Tm .bool)
     if checkLinear c cert then .ok c else .error "the linear certificate does not refute the negated claim"
   | .ring c cert =>
     if checkRing c cert then .ok c else .error "the ring certificate does not verify the polynomial identity"
+  | .modp c cert =>
+    if checkModP c cert then .ok c else .error "the modp certificate does not refute the negated claim"
   | .hyp k => match Γ[k]? with
     | some c => .ok c
     | none => .error s!"no law {k} in the context"
@@ -186,6 +193,10 @@ theorem inferP_sound (Γ : List (Tm .bool)) : ∀ (p : Proof) (c : Tm .bool),
   | .ring c' cert, c, h => by
     simp only [inferP] at h; split at h
     · cases h; exact .ring _ _ (by assumption)
+    · cases h
+  | .modp c' cert, c, h => by
+    simp only [inferP] at h; split at h
+    · cases h; exact .modp _ _ (by assumption)
     · cases h
   | .hyp k, c, h => by
     simp only [inferP] at h; split at h
@@ -303,6 +314,7 @@ theorem derives_valid {Γ : List (Tm .bool)} (hΓ : ∀ c ∈ Γ, Valid c) {p : 
   | bv c cert hc => exact checkBV_sound c cert hc
   | linear c cert hc => exact checkLinear_sound c cert hc
   | ring c cert hc => exact checkRing_sound c cert hc
+  | modp c cert hc => exact checkModP_sound c cert hc
   | hyp k c hk => exact hΓ c (List.mem_of_getElem? hk)
   | mp imp h H C _ _ ihi ihh =>
     intro A

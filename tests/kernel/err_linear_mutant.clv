@@ -1,0 +1,5 @@
+// Negative test: 1-token mutant (`3000u64` -> `2998u64`) MUST be rejected by `proof by linear`.
+// Counterexample: x = 999, y = 1999 => x +% y = 2998, which is NOT < 2998.
+law lin_u64_add_bound_mutant(x: U64, y: U64):
+  !(x < 1000u64 && y < 2000u64) || (x +% y < 2998u64)
+  proof by linear

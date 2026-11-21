@@ -5,11 +5,15 @@ A `proof by` text is a **Clever proof** unless it starts with `lean:`, which kee
 export route (the rest is Lean tactic text, checked against the Lean model).
 
 A Clever proof is a script: tactics separated by new lines or `;`. Each tactic works on
-every open goal; a closing tactic (`bv`, `decide`, `rfl`, `exact`) must close all of them.
+every open goal; a closing tactic (`bv`, `linear`, `ring`, `decide`, `rfl`, `exact`) must close all of them.
 The tactics (`Clever/Proof/Tactic/Script.lean` runs them and builds the proof object that
 Clever's kernel checks, `Clever/Kernel/Kernel.lean`):
 
 * `bv`, `bv(timeout = N)` — certificate-checked bit-blasting (closes);
+* `linear` — certificate-checked Farkas linear integer arithmetic over words (closes);
+* `ring` — certificate-checked polynomial ring identities over `ℤ / 2^w ℤ` (closes);
+* `modp` — certificate-checked modular/quotient-witness arithmetic (Euclidean quotients, masks,
+  bit-slices, and bilinear cuts) over words (closes);
 * `decide` — evaluation: a claim without variables is evaluated, one with at most 16 input
   bits is split into every value of every input (closes);
 * `rfl` — `s == s` (closes);
@@ -40,6 +44,9 @@ namespace Clever.Kernel
 
 inductive Tactic where
   | bv (timeout : Nat)
+  | linear
+  | ring
+  | modp
   | decide
   | rfl
   | exact (law : String) (args : Option (List String))
@@ -54,6 +61,9 @@ inductive Tactic where
 def Tactic.render : Tactic → String
   | .bv 60 => "bv"
   | .bv t => s!"bv(timeout = {t})"
+  | .linear => "linear"
+  | .ring => "ring"
+  | .modp => "modp"
   | .decide => "decide"
   | .rfl => "rfl"
   | .exact l none => s!"exact {l}"
@@ -111,9 +121,9 @@ def parseApp (s : String) : Except String (String × Option (List String)) := do
   | [] => throw "empty"
 
 def unknownTactic (txt : String) : String :=
-  s!"unknown Clever proof `{txt}`: the Clever kernel knows `bv`, `bv(timeout = N)`, `decide`, \
-  `rfl`, `exact L`, `use L(..)`, `rewrite L, ..`, `simp [L, ..]`, `intro`, `cases e` and \
-  `induction x`; a Lean proof starts with `lean:`"
+  s!"unknown Clever proof `{txt}`: the Clever kernel knows `bv`, `bv(timeout = N)`, `linear`, \
+  `ring`, `modp`, `decide`, `rfl`, `exact L`, `use L(..)`, `rewrite L, ..`, `simp [L, ..]`, `intro`, \
+  `cases e` and `induction x`; a Lean proof starts with `lean:`"
 
 /-- Parse one tactic. -/
 def parseTactic (txt : String) : Except String Tactic := do
@@ -125,6 +135,9 @@ def parseTactic (txt : String) : Except String Tactic := do
     | some n => if n > 0 then return .bv n
     | none => pure ()
     throw (unknownTactic t)
+  if nows == "linear" then return .linear
+  if nows == "ring" then return .ring
+  if nows == "modp" then return .modp
   if nows == "decide" then return .decide
   if nows == "rfl" then return .rfl
   if nows == "intro" then return .intro

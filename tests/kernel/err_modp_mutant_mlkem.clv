@@ -1,0 +1,17 @@
+// 1-token mutant of ML-KEM-768 `fqMontRed`: wrong inverse constant 3325 instead of 3327.
+// `proof by modp` MUST reject this mutant!
+
+const MLKEM_Q: U16 = 3329
+const MLKEM_2Q: U16 = 6658
+const MLKEM_QINV_BUGGY: U16 = 3325
+
+fun fqMontRedBuggy(x: U32): U16 {
+  val m = x.truncU16() *% MLKEM_QINV_BUGGY
+  ((x +% m.toU32() *% MLKEM_Q.toU32()) >> 16).truncU16()
+}
+
+law fqMontRed_buggy_spec(x: U32): x >= 3329u32 << 16 ||
+  (fqMontRedBuggy(x) < MLKEM_2Q && (fqMontRedBuggy(x).toU32() << 16) % 3329 == x % 3329)
+  proof by modp
+
+fun main(): U64 = 0u64

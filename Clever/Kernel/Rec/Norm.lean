@@ -66,13 +66,32 @@ def norm1Op1 (o : Op1) : Tm → Tm
   | .ite c x y => .ite c (norm1Op1 o x) (norm1Op1 o y)
   | a => norm1Op1Base o a
 
-def norm1Op2 (o : Op2) (a b : Tm) : Tm :=
+def norm1Op2Base (o : Op2) (a b : Tm) : Tm :=
   match a, b with
   | .lit x, .lit y =>
     match o.eval x y with
     | some r => .lit r
     | none => .op2 o a b
+  | .op1 (.tag d j) x, .op1 (.tag d' k) y =>
+    match o with
+    | .eq =>
+      if x.isVal && y.isVal then
+        if d == d' && j == k then
+          if x == y then .lit (.bool true) else .op2 .eq x y
+        else .lit (.bool false)
+      else .op2 o a b
+    | _ => .op2 o a b
   | _, _ => if o = .eq ∧ a = b ∧ a.isVal = true then .lit (.bool true) else .op2 o a b
+
+/-- Push equality against a small value term into a left-hand `if` (e.g. `(if c then Some(i)
+else None) == None`), deciding constructor comparisons per branch without unfolding callees. -/
+def norm1Op2 (o : Op2) (a b : Tm) : Tm :=
+  match a with
+  | .ite c x y =>
+    if o == .eq && b.isVal && b.size ≤ 8 then
+      .ite c (norm1Op2 o x b) (norm1Op2 o y b)
+    else norm1Op2Base o (.ite c x y) b
+  | _ => norm1Op2Base o a b
 
 def norm1Ite (c a b : Tm) : Tm :=
   match c with
@@ -149,13 +168,60 @@ theorem norm1Op1_exact (c : Nat → Val → Res) (A : Env) (o : Op1) (a : Tm) :
     simp only [denWith, ihx, ihy]
   | _ => simp only [norm1Op1]; exact norm1Op1Base_exact c A o _
 
-theorem norm1Op2_exact (c : Nat → Val → Res) (A : Env) (o : Op2) (a b : Tm) :
-    denWith c A (norm1Op2 o a b) = denWith c A (.op2 o a b) := by
-  unfold norm1Op2
+theorem op2_ite (c : Nat → Val → Res) (A : Env) (o : Op2) (cnd x y b : Tm) :
+    denWith c A (.ite cnd (.op2 o x b) (.op2 o y b)) = denWith c A (.op2 o (.ite cnd x y) b) := by
+  simp only [denWith]
+  cases denWith c A cnd with
+  | ok v =>
+    cases v with
+    | bool bb => cases bb <;> simp [Res.bind, Res.sel]
+    | _ => simp [Res.bind, Res.sel]
+  | trap => simp [Res.bind]
+  | more => simp [Res.bind]
+
+theorem norm1Op2Base_exact (c : Nat → Val → Res) (A : Env) (o : Op2) (a b : Tm) :
+    denWith c A (norm1Op2Base o a b) = denWith c A (.op2 o a b) := by
+  unfold norm1Op2Base
   split
   · rename_i x y
     split
     · rename_i r hr; simp [denWith, Res.bind, hr, Res.ofOption]
+    · rfl
+  · rename_i d j x d' k y
+    split
+    · split
+      · rename_i hvals
+        simp only [Bool.and_eq_true] at hvals
+        obtain ⟨vx, hvx⟩ := isVal_ok c A x hvals.1
+        obtain ⟨vy, hvy⟩ := isVal_ok c A y hvals.2
+        split
+        · rename_i hdj
+          simp only [Bool.and_eq_true, beq_iff_eq] at hdj
+          obtain ⟨rfl, rfl⟩ := hdj
+          split
+          · rename_i hxy
+            simp only [beq_iff_eq] at hxy; subst hxy
+            rw [hvx] at hvy; cases hvy
+            simp [denWith, hvx, Res.bind, Op1.eval, Op2.eval, Res.ofOption]
+          · have htagEq : (Val.tag d j vx == Val.tag d j vy) = (vx == vy) := by
+              cases h : (vx == vy) with
+              | true => simp_all [beq_iff_eq]
+              | false =>
+                cases h2 : (Val.tag d j vx == Val.tag d j vy) with
+                | false => rfl
+                | true =>
+                  simp only [beq_iff_eq, Val.tag.injEq] at h2
+                  simp [h2.2.2] at h
+            simp [denWith, hvx, hvy, Res.bind, Op1.eval, Op2.eval, Res.ofOption, htagEq]
+        · rename_i hne
+          have htagNe : (Val.tag d j vx == Val.tag d' k vy) = false := by
+            cases h : (Val.tag d j vx == Val.tag d' k vy) with
+            | false => rfl
+            | true =>
+              simp only [beq_iff_eq, Val.tag.injEq] at h
+              exact absurd (by simp [h.1, h.2.1]) hne
+          simp [denWith, hvx, hvy, Res.bind, Op1.eval, Op2.eval, Res.ofOption, htagNe]
+      · rfl
     · rfl
   · split
     · rename_i h
@@ -164,6 +230,17 @@ theorem norm1Op2_exact (c : Nat → Val → Res) (A : Env) (o : Op2) (a b : Tm) 
       obtain ⟨w, hw⟩ := isVal_ok c A a hv
       simp [denWith, hw, Res.bind, Op2.eval, Res.ofOption]
     · rfl
+
+theorem norm1Op2_exact (c : Nat → Val → Res) (A : Env) (o : Op2) (a b : Tm) :
+    denWith c A (norm1Op2 o a b) = denWith c A (.op2 o a b) := by
+  induction a with
+  | ite cnd x y _ ihx ihy =>
+    simp only [norm1Op2]
+    split
+    · rw [← op2_ite]
+      simp only [denWith, ihx, ihy]
+    · exact norm1Op2Base_exact c A o _ b
+  | _ => simp only [norm1Op2]; exact norm1Op2Base_exact c A o _ b
 
 theorem norm1Ite_exact (c : Nat → Val → Res) (A : Env) (cnd a b : Tm) :
     denWith c A (norm1Ite cnd a b) = denWith c A (.ite cnd a b) := by

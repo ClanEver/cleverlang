@@ -325,6 +325,18 @@ partial def run (cx : Cx) : List Tactic → Tm .bool → EM Proof
       match ← (ExceptT.lift (cx.bv g to) : EM _) with
       | .ok cert => closing (.bv g cert)
       | .error e => throw e
+    | .linear =>
+      match proveLinear? g with
+      | some cert => closing (.linear g cert)
+      | none => throw s!"linear: could not refute the negated claim with linear arithmetic: {short g}"
+    | .ring =>
+      match proveRing? g with
+      | some cert => closing (.ring g cert)
+      | none => throw s!"ring: could not verify the polynomial ring identity: {short g}"
+    | .modp =>
+      match proveModP? g with
+      | some cert => closing (.modp g cert)
+      | none => throw s!"modp: could not refute the negated claim with modular arithmetic: {short g}"
     | .decide => closing (← decideP g)
     | .rfl =>
       match rflP? g with
