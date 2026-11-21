@@ -311,4 +311,285 @@ theorem exec_mono : ∀ (n m : Nat) (xs : List Inst) (σ : State), exec n xs σ 
       | br l => simp only [exec]
       | _ => simp [exec] at h
 
+/-! ## Outcomes, without fuel -/
+
+/-- `xs` run from `σ` ends in `o` (with enough fuel; never `err`). -/
+def Reach (xs : List Inst) (σ : State) (o : Out) : Prop := ∃ n, exec n xs σ = o ∧ o ≠ .err
+
+theorem exec_det {n m : Nat} {xs : List Inst} {σ : State} {o o' : Out} (h : exec n xs σ = o)
+    (ho : o ≠ .err) (h' : exec m xs σ = o') (ho' : o' ≠ .err) : o = o' := by
+  have e1 := exec_mono n m xs σ (by rw [h]; exact ho)
+  have e2 := exec_mono m n xs σ (by rw [h']; exact ho')
+  rw [Nat.add_comm] at e2
+  rw [← h, ← h', ← e1, e2]
+
+theorem Reach.det {xs : List Inst} {σ : State} {o o' : Out} (h : Reach xs σ o) (h' : Reach xs σ o') :
+    o = o' := by
+  obtain ⟨n, hn, ho⟩ := h; obtain ⟨m, hm, ho'⟩ := h'; exact exec_det hn ho hm ho'
+
+/-- An outcome that is not falling through (nor `err`). -/
+def Stops : Out → Prop
+  | .next _ | .err => False
+  | _ => True
+
+/-- `ys` run with fuel `n` from where `r` falls through, or `r` if it does not. -/
+def thenK (n : Nat) (ys : List Inst) : Out → Out
+  | .next σ' => exec n ys σ'
+  | o => o
+
+/-- With one more unit of fuel: the same. -/
+theorem then_succ (n : Nat) (ys : List Inst) (r : Out) (h : thenK n ys r ≠ .err) :
+    thenK n ys r = thenK (n + 1) ys r := by
+  cases r with
+  | next σ' => exact (exec_mono n 1 ys σ' h).symm
+  | _ => rfl
+
+/-- Running `xs ++ ys`: `xs`, then `ys` if `xs` falls through. With fuel `n` for the whole,
+`xs` and `ys` each get at most `n`. -/
+theorem exec_append_le : ∀ (n : Nat) (xs ys : List Inst) (σ : State),
+    exec n (xs ++ ys) σ ≠ .err → exec n (xs ++ ys) σ = thenK n ys (exec n xs σ) := by
+  intro n
+  induction n with
+  | zero => intro xs ys σ h; simp [exec] at h
+  | succ n ih =>
+    intro xs ys σ h
+    cases xs with
+    | nil => simp [exec, thenK]
+    | cons i xs =>
+      have rest : ∀ σ', exec n (xs ++ ys) σ' ≠ .err →
+          exec n (xs ++ ys) σ' = thenK (n + 1) ys (exec n xs σ') := by
+        intro σ' h
+        have e := ih xs ys σ' h
+        rw [e]; exact then_succ n ys _ (by rw [← e]; exact h)
+      simp only [List.cons_append] at h ⊢
+      cases i with
+      | bin d op w a b =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> cases hb : opnd σ b <;> simp only [ha, hb] at h ⊢ <;>
+          first | rfl | exact rest _ h
+      | not d w a =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h ⊢ <;> first | rfl | exact rest _ h
+      | zext d f t a =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h ⊢ <;> first | rfl | exact rest _ h
+      | trunc d f t a =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h ⊢ <;> first | rfl | exact rest _ h
+      | sext d f t a =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h ⊢ <;> first | rfl | exact rest _ h
+      | mov d a =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h ⊢ <;> first | rfl | exact rest _ h
+      | select d ty c a b =>
+        simp only [exec] at h ⊢
+        cases hc : opnd σ c <;> cases ha : opnd σ a <;> cases hb : opnd σ b <;>
+          simp only [hc, ha, hb] at h ⊢ <;> first | rfl | exact rest _ h
+      | assume c o =>
+        simp only [exec] at h ⊢
+        cases hc : opnd σ c with
+        | none => rfl
+        | some v =>
+          simp only [hc] at h ⊢
+          by_cases hv : v ≠ 0
+          · simp only [hv, ne_eq, not_false_eq_true, ↓reduceIte] at h ⊢; exact rest _ h
+          · simp only [hv, ↓reduceIte]; rfl
+      | ite c t e =>
+        simp only [exec] at h ⊢
+        cases hc : opnd σ c with
+        | none => rfl
+        | some v =>
+          simp only [hc] at h ⊢
+          cases hx : exec n (if v ≠ 0 then t else e) σ <;> simp only [hx] at h ⊢ <;>
+            first | rfl | exact rest _ h
+      | block l body =>
+        simp only [exec] at h ⊢
+        cases hx : exec n body σ with
+        | next σ' => simp only [hx] at h ⊢; exact rest _ h
+        | br l' σ' =>
+          simp only [hx] at h ⊢
+          by_cases hl : l' = l
+          · simp only [hl, ↓reduceIte] at h ⊢; exact rest _ h
+          · simp only [hl, ↓reduceIte]; rfl
+        | _ => rfl
+      | loop l body =>
+        simp only [exec] at h ⊢
+        cases hx : exec n body σ with
+        | next σ' => simp only [hx] at h ⊢; exact rest _ h
+        | br l' σ' =>
+          simp only [hx] at h ⊢
+          by_cases hl : l' = l
+          · simp only [hl, ↓reduceIte] at h ⊢
+            have := ih (Inst.loop l body :: xs) ys σ' (by simpa using h)
+            simp only [List.cons_append] at this
+            rw [this]; exact then_succ n ys _ (by rw [← this]; exact h)
+          · simp only [hl, ↓reduceIte]; rfl
+        | _ => rfl
+      | brIf c l =>
+        simp only [exec] at h ⊢
+        cases hc : opnd σ c with
+        | none => rfl
+        | some v =>
+          simp only [hc] at h ⊢
+          by_cases hv : v ≠ 0
+          · simp only [hv, ne_eq, not_false_eq_true, ↓reduceIte]; rfl
+          · simp only [hv, ↓reduceIte] at h ⊢; exact rest _ h
+      | ret vs =>
+        simp only [exec]; cases vs.mapM (opnd σ) <;> rfl
+      | trap r k => rfl
+      | br l => rfl
+      | _ => simp [exec] at h
+
+/-- Conversely: if `xs` ends in `r` and then `ys` ends in `o`, the run of `xs ++ ys` ends in
+`o` with the fuel of both. -/
+theorem exec_append_ge : ∀ (n m : Nat) (xs ys : List Inst) (σ : State) (o : Out),
+    exec n xs σ ≠ .err → thenK m ys (exec n xs σ) = o → o ≠ .err →
+    exec (n + m) (xs ++ ys) σ = o := by
+  intro n
+  induction n with
+  | zero => intro m xs ys σ o h; simp [exec] at h
+  | succ n ih =>
+    intro m xs ys σ o h hk ho
+    rw [show n + 1 + m = (n + m) + 1 by omega]
+    cases xs with
+    | nil =>
+      simp only [exec, thenK] at hk; subst hk
+      simp only [List.nil_append]
+      rw [show n + m + 1 = m + (n + 1) by omega]; exact exec_mono m (n + 1) ys σ ho
+    | cons i xs =>
+      have go : ∀ σ', exec n xs σ' ≠ .err → thenK m ys (exec n xs σ') = o →
+          exec (n + m) (xs ++ ys) σ' = o := fun σ' h1 h2 => ih m xs ys σ' o h1 h2 ho
+      simp only [List.cons_append]
+      cases i with
+      | bin d op w a b =>
+        simp only [exec] at h hk ⊢
+        cases ha : opnd σ a <;> cases hb : opnd σ b <;> simp only [ha, hb] at h hk ⊢ <;>
+          first | exact absurd rfl h | exact go _ h hk
+      | not d w a =>
+        simp only [exec] at h hk ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h hk ⊢ <;> first | exact absurd rfl h | exact go _ h hk
+      | zext d f t a =>
+        simp only [exec] at h hk ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h hk ⊢ <;> first | exact absurd rfl h | exact go _ h hk
+      | trunc d f t a =>
+        simp only [exec] at h hk ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h hk ⊢ <;> first | exact absurd rfl h | exact go _ h hk
+      | sext d f t a =>
+        simp only [exec] at h hk ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h hk ⊢ <;> first | exact absurd rfl h | exact go _ h hk
+      | mov d a =>
+        simp only [exec] at h hk ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h hk ⊢ <;> first | exact absurd rfl h | exact go _ h hk
+      | select d ty c a b =>
+        simp only [exec] at h hk ⊢
+        cases hc : opnd σ c <;> cases ha : opnd σ a <;> cases hb : opnd σ b <;>
+          simp only [hc, ha, hb] at h hk ⊢ <;> first | exact absurd rfl h | exact go _ h hk
+      | assume c org =>
+        simp only [exec] at h hk ⊢
+        cases hc : opnd σ c with
+        | none => simp [hc] at h
+        | some v =>
+          simp only [hc] at h hk ⊢
+          by_cases hv : v ≠ 0
+          · simp only [hv, ne_eq, not_false_eq_true, ↓reduceIte] at h hk ⊢; exact go _ h hk
+          · simp only [hv, ↓reduceIte] at h; exact absurd rfl h
+      | ite c t e =>
+        simp only [exec] at h hk ⊢
+        cases hc : opnd σ c with
+        | none => simp [hc] at h
+        | some v =>
+          simp only [hc] at h hk ⊢
+          have ha : exec n (if v ≠ 0 then t else e) σ ≠ .err := by
+            intro he; rw [he] at h; exact h rfl
+          rw [exec_mono n m _ σ ha]
+          cases hx : exec n (if v ≠ 0 then t else e) σ <;> simp only [hx] at h hk ⊢
+          case next σ' => exact go _ h hk
+          all_goals (simp only [thenK] at hk; exact hk)
+      | block l body =>
+        simp only [exec] at h hk ⊢
+        have hb : exec n body σ ≠ .err := by intro he; rw [he] at h; exact h rfl
+        rw [exec_mono n m _ σ hb]
+        cases hx : exec n body σ <;> simp only [hx] at h hk ⊢
+        case next σ' => exact go _ h hk
+        case br l' σ' =>
+          by_cases hl : l' = l
+          · simp only [hl, ↓reduceIte] at h hk ⊢; exact go _ h hk
+          · simp only [hl, ↓reduceIte, thenK] at hk ⊢; exact hk
+        all_goals (simp only [thenK] at hk; exact hk)
+      | loop l body =>
+        simp only [exec] at h hk ⊢
+        have hb : exec n body σ ≠ .err := by intro he; rw [he] at h; exact h rfl
+        rw [exec_mono n m _ σ hb]
+        cases hx : exec n body σ <;> simp only [hx] at h hk ⊢
+        case next σ' => exact go _ h hk
+        case br l' σ' =>
+          by_cases hl : l' = l
+          · simp only [hl, ↓reduceIte] at h hk ⊢
+            have := ih m (Inst.loop l body :: xs) ys σ' o h hk ho
+            simpa using this
+          · simp only [hl, ↓reduceIte, thenK] at hk ⊢; exact hk
+        all_goals (simp only [thenK] at hk; exact hk)
+      | brIf c l =>
+        simp only [exec] at h hk ⊢
+        cases hc : opnd σ c with
+        | none => simp [hc] at h
+        | some v =>
+          simp only [hc] at h hk ⊢
+          by_cases hv : v ≠ 0
+          · simp only [hv, ne_eq, not_false_eq_true, ↓reduceIte, thenK] at hk ⊢; exact hk
+          · simp only [hv, ↓reduceIte] at h hk ⊢; exact go _ h hk
+      | ret vs =>
+        simp only [exec] at h hk ⊢
+        cases hv : vs.mapM (opnd σ) <;> simp only [hv, thenK] at h hk ⊢
+        · exact absurd rfl h
+        · exact hk
+      | trap r k => simp only [exec, thenK] at hk ⊢; exact hk
+      | br l => simp only [exec, thenK] at hk ⊢; exact hk
+      | _ => simp [exec] at h
+
+theorem exec_ite {n : Nat} {c : Operand} {t e rest : List Inst} {σ : State} {v : Nat}
+    (hc : opnd σ c = some v) :
+    exec (n + 1) (Inst.ite c t e :: rest) σ = thenK n rest (exec n (if v ≠ 0 then t else e) σ) := by
+  simp only [exec, hc]
+  cases exec n (if v ≠ 0 then t else e) σ <;> rfl
+
+/-- A branch whose condition is `v`: its arm, then the rest. -/
+theorem reach_ite {c : Operand} {t e rest : List Inst} {σ : State} {v : Nat} {o : Out}
+    (hc : opnd σ c = some v) :
+    Reach (Inst.ite c t e :: rest) σ o ↔ Reach ((if v ≠ 0 then t else e) ++ rest) σ o := by
+  constructor
+  · rintro ⟨N, hN, ho⟩
+    cases N with
+    | zero => simp [exec] at hN; exact absurd hN.symm ho
+    | succ N =>
+      rw [exec_ite hc] at hN
+      have harm : exec N (if v ≠ 0 then t else e) σ ≠ .err := by
+        intro he; rw [he] at hN; exact ho (by rw [← hN]; rfl)
+      exact ⟨N + N, exec_append_ge N N _ rest σ o harm hN ho, ho⟩
+  · rintro ⟨N, hN, ho⟩
+    refine ⟨N + 1, ?_, ho⟩
+    rw [exec_ite hc, ← exec_append_le N _ rest σ (by rw [hN]; exact ho), hN]
+
+/-- `xs ++ ys` ends in `o`: `xs` ends in some `r`, and `o` is `ys` from there if `r` falls
+through, else `r`. -/
+theorem reach_append {xs ys : List Inst} {σ : State} {o : Out} :
+    Reach (xs ++ ys) σ o ↔ ∃ r, Reach xs σ r ∧
+      ((∃ σ', r = .next σ' ∧ Reach ys σ' o) ∨ (Stops r ∧ r = o)) := by
+  constructor
+  · rintro ⟨N, hN, ho⟩
+    have e := exec_append_le N xs ys σ (by rw [hN]; exact ho)
+    rw [hN] at e
+    cases hx : exec N xs σ with
+    | next σ' => rw [hx] at e; exact ⟨_, ⟨N, hx, by simp⟩, Or.inl ⟨σ', rfl, N, e.symm, ho⟩⟩
+    | err => rw [hx] at e; exact absurd e ho
+    | br l σ' => rw [hx] at e; exact ⟨_, ⟨N, hx, by simp⟩, Or.inr ⟨trivial, e.symm⟩⟩
+    | ret vs σ' => rw [hx] at e; exact ⟨_, ⟨N, hx, by simp⟩, Or.inr ⟨trivial, e.symm⟩⟩
+    | trap r σ' => rw [hx] at e; exact ⟨_, ⟨N, hx, by simp⟩, Or.inr ⟨trivial, e.symm⟩⟩
+  · rintro ⟨r, ⟨N, hN, hr⟩, ⟨σ', rfl, M, hM, ho⟩ | ⟨hs, rfl⟩⟩
+    · refine ⟨N + M, exec_append_ge N M xs ys σ o (by rw [hN]; exact hr) ?_ ho, ho⟩
+      rw [hN]; exact hM
+    · refine ⟨N + 0, exec_append_ge N 0 xs ys σ r (by rw [hN]; exact hr) ?_ hr, hr⟩
+      rw [hN]; cases r <;> simp_all [Stops, thenK]
+
 end Clever.Flow.FlowSem

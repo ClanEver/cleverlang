@@ -37,8 +37,11 @@ def required : List Name := [
   -- path facts: the order facts the walker decides comparisons from
   `Clever.Flow.Validate.cmpRel_complete, `Clever.Flow.Validate.holdsRelL_sound,
   `Clever.Flow.Validate.cmpSide_sound, `Clever.Flow.Validate.decideCmpL_sound,
-  -- the semantics
-  `Clever.Flow.FlowSem.exec_mono,
+  -- the semantics: fuel, outcomes without fuel, sequencing, branches
+  `Clever.Flow.FlowSem.exec_mono, `Clever.Flow.FlowSem.exec_det, `Clever.Flow.FlowSem.Reach.det,
+  `Clever.Flow.FlowSem.then_succ, `Clever.Flow.FlowSem.exec_append_le,
+  `Clever.Flow.FlowSem.exec_append_ge, `Clever.Flow.FlowSem.exec_ite,
+  `Clever.Flow.FlowSem.reach_ite, `Clever.Flow.FlowSem.reach_append,
   -- the walker's monad
   `Clever.Flow.Validate.ok_bind, `Clever.Flow.Validate.run_bind,
   -- the term graph: meaning, invariant, hash-consing
