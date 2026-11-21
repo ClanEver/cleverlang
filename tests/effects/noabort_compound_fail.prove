@@ -1,0 +1,4 @@
+exit 4
+noabort     badOr: FAILED (sites badOr: index out of bounds at 6:31)
+noabort     badAnd: FAILED (sites badAnd: index out of bounds at 11:41)
+noabort     badEarlyAnd: FAILED (sites badEarlyAnd: index out of bounds at 17:3)

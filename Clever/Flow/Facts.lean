@@ -96,19 +96,39 @@ def holds (fs : FactSet) (rel : Rel) (x y : Operand) : Option String :=
   match direct fs rel x y with
   | some o => some o
   | none =>
+    let joinOrigin (o1 o2 : String) : String := if o1 == o2 then o1 else s!"{o1}, {o2}"
+    let sym (r : Rel) : Bool := r == .eq || r == .ne
+    let otherOf (f : Fact) (r : Rel) (u : Operand) : Option Operand :=
+      if f.rel != r then none
+      else if f.a == u then some f.b
+      else if sym r && f.b == u then some f.a
+      else none
+    let matchesPair (g : Fact) (r : Rel) (u v : Operand) : Bool :=
+      g.rel == r && ((g.a == u && g.b == v) || (sym r && g.a == v && g.b == u))
     -- facts `x r1 m` and `m r2 y` for some middle operand `m`
     let chain (r1 r2 : Rel) : Option String :=
       fs.facts.findSome? fun f =>
-        if f.rel == r1 && f.a == x then
-          (fs.facts.find? fun g => g.rel == r2 && g.a == f.b && g.b == y).map fun g =>
-            if f.origin == g.origin then f.origin else s!"{f.origin}, {g.origin}"
-        else none
-    let lt := (chain .lt .le).orElse fun _ => chain .le .lt
+        match otherOf f r1 x with
+        | some m =>
+          (fs.facts.find? fun g => matchesPair g r2 m y).map fun g => joinOrigin f.origin g.origin
+        | none => none
+    let eqChain (r : Rel) : Option String :=
+      (chain .eq r).orElse fun _ => chain r .eq
+    let lt :=
+      ((chain .lt .lt).orElse fun _ => chain .lt .le)
+      |>.orElse (fun _ => chain .le .lt)
+      |>.orElse (fun _ => eqChain .lt)
     match rel with
     | .lt => lt
-    | .le => ((direct fs .lt x y).orElse fun _ => chain .le .le).orElse fun _ => lt
-    | .ne => (direct fs .lt x y).orElse fun _ => direct fs .lt y x
-    | .eq => none
+    | .le =>
+      ((direct fs .lt x y).orElse fun _ => chain .le .le)
+      |>.orElse (fun _ => eqChain .le)
+      |>.orElse (fun _ => lt)
+    | .ne =>
+      ((direct fs .lt x y).orElse fun _ => direct fs .lt y x)
+      |>.orElse (fun _ => eqChain .ne)
+      |>.orElse (fun _ => lt)
+    | .eq => chain .eq .eq
 
 /-- Decide comparison `op a b` from the facts: `some (true, why)` if it holds,
 `some (false, why)` if its negation holds, `none` if neither follows. -/

@@ -82,6 +82,14 @@ structure Kept where
   hint : String := ""
   deriving Repr, Inhabited
 
+/-- Boolean structure of a 1-bit atom (for splitting `&&`, `||` and `!` in branch,
+loop and assumption conditions). -/
+inductive BoolDef where
+  | not (a : Lin)
+  | and (a b : Lin)
+  | or  (a b : Lin)
+  deriving Repr, Inhabited
+
 structure Env where
   widths  : Array Nat := #[]
   kinds   : Array AKind := #[]
@@ -94,6 +102,7 @@ structure Env where
   /-- `y ↦ xs`: the atoms `xs` whose definition axioms mention `y`. -/
   axUsers : Std.HashMap Nat (List Nat) := {}
   cmpOf   : Std.HashMap Nat (BinOp × Lin × Lin) := {}
+  boolDef : Std.HashMap Nat BoolDef := {}
   pendAdd : Std.HashMap Nat (Lin × Lin) := {}
   exits   : Std.HashMap String (List S) := {}
   queries : Nat := 0
@@ -368,7 +377,18 @@ def join (states : List S) (slots : List LocalId) : WM S := do
         | some v => ps.map (eqFacts (Lin.atom φ) v ++ ·)
         | none => ps
       cur := cur.insert x (Lin.atom φ)
-    pure (weaken { paths := per.flatten, cur, joined := live.any (·.joined) } (← read).maxPaths)
+    let maxP := (← read).maxPaths
+    let total := per.foldl (fun n ps => n + ps.length) 0
+    let (paths, collapsed) :=
+      if total ≤ maxP then (per.flatten, false)
+      else
+        -- if some arms are small (e.g. a long `&&`/`||` chain where one arm has 1 path
+        -- and the other collects short-circuit exits), collapse only multi-path arms first:
+        -- every path in such an arm shares its phi assignment, so `common` preserves it
+        let per' := per.map fun ps => if ps.length > 1 then [common ps] else ps
+        let flat := per'.flatten
+        if flat.length ≤ maxP then (flat, true) else ([common flat], true)
+    pure { paths, cur, joined := collapsed || live.any (·.joined) }
 
 /-! ## The walk -/
 
@@ -520,10 +540,20 @@ def binDef (s : S) (d : LocalId) (op : BinOp) (w : W) (a b : Operand) : WM S := 
           [LFact.le (Lin.atom x) (Lin.ofInt (k - 1)), LFact.le (Lin.atom x) la]
       else setTerm s d "urem" wb [la, lb] .opaque
     | none => setTerm s d "urem" wb [la, lb] .opaque
-  | .and => setTerm s d "and" wb [la, lb] .derived fun x =>
+  | .and =>
+    let s' ← setTerm s d "and" wb [la, lb] .derived fun x =>
       [LFact.le (Lin.atom x) la, LFact.le (Lin.atom x) lb]
-  | .or => setTerm s d "or" wb [la, lb] .derived fun x =>
+    if wb == 1 then
+      if let some x := (s'.cur.get? d).bind Lin.isAtom? then
+        modify fun e => { e with boolDef := e.boolDef.insert x (.and la lb) }
+    pure s'
+  | .or =>
+    let s' ← setTerm s d "or" wb [la, lb] .derived fun x =>
       [LFact.le la (Lin.atom x), LFact.le lb (Lin.atom x)]
+    if wb == 1 then
+      if let some x := (s'.cur.get? d).bind Lin.isAtom? then
+        modify fun e => { e with boolDef := e.boolDef.insert x (.or la lb) }
+    pure s'
   | .mulhiU =>
     match la.isConst?, lb.isConst? with
     | some k, _ | _, some k =>
@@ -536,23 +566,216 @@ def binDef (s : S) (d : LocalId) (op : BinOp) (w : W) (a b : Operand) : WM S := 
     | none, none => setTerm s d "mulhi" wb [la, lb] .nonlinear
   | _ => setTerm s d (op.mnemonic) wb [la, lb] .opaque
 
-/-- Condition `c` is known to be `truth`: its facts, and the exactness of a checked `add`
-(`d := a + b` wrapping and `d ≥ a` known: `d = a + b`, `Lemmas.add_exact_of_ge`). -/
+/-- Does path `p` directly record `x ≤ 0` (`x = 0` for unsigned `x`)? -/
+def pathHasZero (p : List LFact) (x : Nat) : Bool :=
+  p.any fun f => f.lin.terms == [(x, 1)] && f.lin.const ≥ 0
+
+/-- Does path `p` directly record `x ≥ 1` (`1 - x ≤ 0`)? -/
+def pathHasOne (p : List LFact) (x : Nat) : Bool :=
+  p.any fun f => f.lin.terms == [(x, -1)] && f.lin.const ≥ 1
+
+/-- Atoms `y` known equal to `x` via `eqFacts (Lin.atom x) (Lin.atom y)` on path `p`. -/
+def pathEqAtoms (p : List LFact) (x : Nat) : List Nat := Id.run do
+  let mut leOut : Std.HashSet Nat := {}
+  let mut geOut : Std.HashSet Nat := {}
+  for f in p do
+    if f.lin.const != 0 then continue
+    match f.lin.terms with
+    | [(a, c1), (b, c2)] =>
+      if a == x && c1 == 1 && c2 == -1 then leOut := leOut.insert b
+      else if b == x && c2 == 1 && c1 == -1 then leOut := leOut.insert a
+      else if a == x && c1 == -1 && c2 == 1 then geOut := geOut.insert b
+      else if b == x && c2 == -1 && c1 == 1 then geOut := geOut.insert a
+    | _ => pure ()
+  let mut out : List Nat := []
+  for y in leOut do
+    if geOut.contains y then out := y :: out
+  return out
+
+/-- Expand the boolean assertion `l == truth` on one path `p`, decoding `cmpOf`,
+`pendAdd` exactness, boolean equalities (`b == 0/1`), `phi` equalities from short-circuit
+`&&`/`||`, and `boolDef` (`!`, `&&`, `||`). Returns `(addedFacts, ok)` per surviving branch:
+- when `dropDead` is true, immediately contradictory branches are dropped (`[]`);
+- when `dropDead` is false (used by `queryCond` so `Cert.check` certifies every branch),
+  contradictions emit the clashing linear fact (`ok = true`). -/
+partial def expandBoolPath (e : Env) (p : List LFact) (l : Lin) (truth : Bool)
+    (splitBudget : Nat) (dropDead : Bool)
+    (seen : Std.HashSet (Nat × Bool) := {}) (acc : List LFact := []) (ok : Bool := false)
+    (fuel : Nat := 32) : List (List LFact × Bool) := Id.run do
+  if fuel == 0 then return [(acc, ok)]
+  match l.isConst? with
+  | some n =>
+    if (n != 0) == truth then return [(acc, ok)]
+    else if dropDead then return []
+    else return [([⟨Lin.ofInt 1⟩], true)]
+  | none =>
+    let some x := l.isAtom? | return [(acc, ok)]
+    if seen.contains (x, truth) then return [(acc, ok)]
+    if seen.contains (x, !truth) then
+      return if dropDead then [] else [([⟨Lin.ofInt 1⟩], true)]
+    let seen := seen.insert (x, truth)
+    let bf : LFact := if truth then LFact.le (Lin.ofInt 1) l else LFact.le l (Lin.ofInt 0)
+    let isBool := e.widths[x]? == some 1
+    let contra :=
+      if truth then pathHasZero p x || pathHasZero acc x
+      else pathHasOne p x || pathHasOne acc x
+    if contra then
+      return if dropDead then [] else [(bf :: acc, true)]
+    let mut acc := acc
+    let mut ok := ok
+    let mut extraBools : List (Lin × Bool) := []
+    if let some (op, a, b) := e.cmpOf.get? x then
+      match cmpFacts op a b truth with
+      | some fs =>
+        if fs.any (fun f => f.lin.terms.isEmpty && f.lin.const > 0) then
+          return if dropDead then [] else [(fs ++ acc, true)]
+        acc := fs ++ acc
+        ok := true
+      | none => pure ()
+      -- exactness of a checked `add` (`d := a + b` wrapping and `d ≥ a` known: `Lemmas.add_exact_of_ge`)
+      let ge : Option (Lin × Lin) := match op, truth with
+        | .ult, false | .uge, true => some (a, b)
+        | .ugt, false | .ule, true => some (b, a)
+        | _, _ => none
+      if let some (big, small) := ge then
+        if let some dx := big.isAtom? then
+          if let some (pa, pb) := e.pendAdd.get? dx then
+            if small == pa || small == pb then
+              acc := eqFacts big (pa + pb) ++ acc
+              ok := true
+      -- boolean comparison against 0 / 1 (`b == false`, `b != false`, etc.)
+      if op == .eq || op == .ne then
+        let eqT := (op == .eq) == truth
+        let checkSide (u v : Lin) : Option (Lin × Bool) :=
+          match u.isAtom? with
+          | some ua =>
+            if e.widths[ua]? == some 1 then
+              match v.isConst? with
+              | some 0 => some (u, !eqT)
+              | some 1 => some (u, eqT)
+              | _ => none
+            else none
+          | none => none
+        if let some eb := checkSide a b then extraBools := eb :: extraBools
+        if let some eb := checkSide b a then extraBools := eb :: extraBools
+    if isBool then
+      let isPlainLeaf := (e.cmpOf.contains x) && !(e.boolDef.contains x)
+      if !isPlainLeaf then
+        acc := if acc.contains bf || p.contains bf then acc else bf :: acc
+        if !e.cmpOf.contains x then ok := true
+      else if !ok && p.any (fun f => f.atoms.contains x) then
+        acc := bf :: acc
+        ok := true
+    if isBool then
+      for y in pathEqAtoms p x do
+        if e.widths[y]? == some 1 then
+          extraBools := (Lin.atom y, truth) :: extraBools
+    let applyAll (bs : List (List LFact × Bool)) (reqs : List (Lin × Bool)) :
+        List (List LFact × Bool) :=
+      reqs.foldl (fun cur (rl, rt) =>
+        cur.flatMap fun (a, o) =>
+          expandBoolPath e p rl rt splitBudget dropDead seen a o (fuel - 1)) bs
+    let branches := applyAll [(acc, ok)] extraBools
+    match e.boolDef.get? x with
+    | some (.not a) => return applyAll branches [(a, !truth)]
+    | some (.and a b) =>
+      if truth then return applyAll branches [(a, true), (b, true)]
+      else if splitBudget > 0 then
+        let sub := splitBudget - 1
+        return branches.flatMap fun (aAcc, aOk) =>
+          expandBoolPath e p a false sub dropDead seen aAcc aOk (fuel - 1) ++
+          expandBoolPath e p b false sub dropDead seen aAcc aOk (fuel - 1)
+      else return branches
+    | some (.or a b) =>
+      if !truth then return applyAll branches [(a, false), (b, false)]
+      else if splitBudget > 0 then
+        let sub := splitBudget - 1
+        return branches.flatMap fun (aAcc, aOk) =>
+          expandBoolPath e p a true sub dropDead seen aAcc aOk (fuel - 1) ++
+          expandBoolPath e p b true sub dropDead seen aAcc aOk (fuel - 1)
+      else return branches
+    | none => return branches
+
+/-- Condition `c` is known to be `truth`: propagate its linear facts, compound `&&`/`||`/`!`
+structure, `phi` boolean equalities, and checked-`add` exactness across every path of `s`. -/
 def knowCond (s : S) (c : Operand) (truth : Bool) : WM S := do
-  let some fs ← condFacts s c truth | return s
-  let mut s := addFacts s fs
-  if let some l := opLin s c then
-    if let some x := l.isAtom? then
-      if let some (op, p, q) := (← get).cmpOf.get? x then
-        let ge : Option (Lin × Lin) := match op, truth with
-          | .ult, false | .uge, true => some (p, q)
-          | .ugt, false | .ule, true => some (q, p)
-          | _, _ => none
-        if let some (big, small) := ge then
-          if let some dx := big.isAtom? then
-            if let some (a, b) := (← get).pendAdd.get? dx then
-              if small == a || small == b then s := addFacts s (eqFacts big (a + b))
-  pure s
+  if s.paths.isEmpty then return s
+  match c with
+  | .imm _ n =>
+    if (n != 0) == truth then return s
+    else return { s with paths := [] }
+  | .local _ =>
+    let some l := opLin s c | return s
+    let e ← get
+    let maxP := (← read).maxPaths
+    let allowSplit := if s.paths.length < maxP then maxP - s.paths.length else 0
+    let mut out : List (List LFact) := []
+    for p in s.paths do
+      let bs := expandBoolPath e p l truth allowSplit (dropDead := true)
+      for (added, _) in bs do
+        out := (added ++ p) :: out
+    let paths := out.reverse
+    if paths.length ≤ maxP then pure { s with paths }
+    else pure (weaken { s with paths } maxP)
+
+/-- Query whether `c == truth` is contradictory on every path of `s` (expanding compound
+`&&`/`||`/`!` and `phi` boolean conditions per path). Every branch is certified by
+`Cert.check`. -/
+def queryCond (s : S) (c : Operand) (truth : Bool) (traceSite : Option Nat := none) :
+    WM (Option Nat) := do
+  if s.paths.isEmpty then return some 0
+  let e ← get
+  let ctx ← read
+  let goalsPerPath : Option (Array (List LFact × List LFact)) := Id.run do
+    match c with
+    | .imm _ n =>
+      if (n != 0) == truth then return none
+      else return some (s.paths.toArray.map fun p => ([⟨Lin.ofInt 1⟩], p))
+    | .local _ =>
+      let some l := opLin s c | return none
+      let mut out : Array (List LFact × List LFact) := #[]
+      for p in s.paths do
+        let bs := expandBoolPath e p l truth ctx.maxPaths (dropDead := false)
+        if bs.isEmpty then continue
+        for (g, ok) in bs do
+          if !ok || g.isEmpty then return none
+          out := out.push (g, p)
+      return some out
+  let some pairs := goalsPerPath | return none
+  if pairs.isEmpty then return some 0
+  if let some k := traceSite then
+    if ctx.traceSites.contains k then
+      let nm (x : Nat) : String := match (e.kinds[x]? : Option AKind) with
+        | some (.param n) => n
+        | some k => s!"{(repr k).pretty}{x}"
+        | none => s!"?{x}"
+      for (g, p) in pairs do
+        let (h, n) ← slice p g ctx.sliceFacts
+        let msg := s!"site {k}: path with {p.length} facts, slice {n}:\n" ++
+          "\n".intercalate (h.toList.map fun f => "  " ++ f.lin.toString nm ++ " <= 0")
+        modify fun e => { e with trace := e.trace.push msg }
+  if e.queries ≥ ctx.maxQueries then
+    modify fun e => { e with budgetHit := true }
+    return none
+  modify fun e => { e with queries := e.queries + 1 }
+  let small := ctx.sliceFacts / 3
+  let mut n := 0
+  for (g, p) in pairs do
+    let (h, used) ← slice p g small
+    match ← refuteSlice h with
+    | some k => n := max n k
+    | none =>
+      if used < small then return none
+      let mut done := false
+      for cap in [ctx.sliceFacts / 2, ctx.sliceFacts] do
+        let (h', used') ← slice p g cap
+        if let some k ← refuteSlice h' then
+          n := max n k
+          done := true
+          break
+        if used' < cap then break
+      unless done do return none
+  pure (some n)
 
 def passGuard (s : S) (c : Operand) (trapWhen : Bool) : WM S := knowCond s c (!trapWhen)
 
@@ -613,16 +836,22 @@ partial def step (i : Inst) (s : S) : WM (List Inst × S) := do
     else pure ([i], ← binDef s d op w a b)
   | .not d w a =>
     if w == .w1 then
-      if let some l := opLin s a then
-        if let some x := l.isAtom? then
-          if let some (op, p, q) := (← get).cmpOf.get? x then
-            let neg? : Option BinOp := match op with
+      let la ← opLinOr s a 1
+      if let some n := la.isConst? then
+        return ([i], ← define s d (Lin.ofInt (if n == 0 then 1 else 0)) 1)
+      if let some x := la.isAtom? then
+        let negCmp : Option (BinOp × Lin × Lin) :=
+          (← get).cmpOf.get? x |>.bind fun (op, p, q) =>
+            let nop? : Option BinOp := match op with
               | .eq => some .ne | .ne => some .eq | .ult => some .uge | .uge => some .ult
               | .ule => some .ugt | .ugt => some .ule | _ => none
-            if let some nop := neg? then
-              let y ← newAtom 1 .bool
-              modify fun e => { e with cmpOf := e.cmpOf.insert y (nop, p, q) }
-              return ([i], { s with cur := s.cur.insert d (Lin.atom y) })
+            nop?.map (·, p, q)
+        let t ← taintOf la
+        let y ← newAtom 1 .bool (taint := t)
+        modify fun e => { e with
+          cmpOf := match negCmp with | some c => e.cmpOf.insert y c | none => e.cmpOf
+          boolDef := e.boolDef.insert y (.not la) }
+        return ([i], { s with cur := s.cur.insert d (Lin.atom y) })
     let la ← opLinOr s a w.bits
     pure ([i], ← setTerm s d "not" w.bits [la] .opaque)
   | .zext d fw _ a => pure ([i], ← define s d (← opLinOr s a fw.bits) fw.bits)
@@ -683,9 +912,7 @@ partial def step (i : Inst) (s : S) : WM (List Inst × S) := do
       if o == measureProbe then
         -- SPEC-v2 §5.3: prove `c` (the measure decreased) on every path; a fact for nothing
         unless (← read).dry do
-          let ok ← match ← condFacts s c false with
-            | some fs => query s fs
-            | none => pure none
+          let ok ← queryCond s c false
           modify fun e =>
             let (ok0, n0) := (e.probes.get? l).getD (true, 0)
             { e with probes := e.probes.insert l (ok0 && ok.isSome, max n0 (ok.getD 0)) }
@@ -695,12 +922,8 @@ partial def step (i : Inst) (s : S) : WM (List Inst × S) := do
   | .ite c [.trap r k] [] => guard i c true r k s
   | .ite c [] [.trap r k] => guard i c false r k s
   | .ite c t e =>
-    let st0 := match ← condFacts s c true with
-      | some fs => addFacts s fs
-      | none => s
-    let se0 := match ← condFacts s c false with
-      | some fs => addFacts s fs
-      | none => s
+    let st0 ← knowCond s c true
+    let se0 ← knowCond s c false
     let (t', st) ← walk t st0
     let (e', se) ← walk e se0
     let ws ← (writesOf t ++ writesOf e).filterM isSlot
@@ -727,13 +950,9 @@ partial def step (i : Inst) (s : S) : WM (List Inst × S) := do
     modify fun e => { e with exits := e.exits.insert l (s :: (e.exits.get? l).getD []) }
     pure ([i], { s with paths := [] })
   | .brIf c l =>
-    let taken := match ← condFacts s c true with
-      | some fs => addFacts s fs
-      | none => s
+    let taken ← knowCond s c true
     modify fun e => { e with exits := e.exits.insert l (taken :: (e.exits.get? l).getD []) }
-    let fall := match ← condFacts s c false with
-      | some fs => addFacts s fs
-      | none => s
+    let fall ← knowCond s c false
     pure ([i], fall)
   | .ret _ | .trap .. => pure ([i], { s with paths := [] })
   | _ =>
@@ -745,37 +964,21 @@ partial def step (i : Inst) (s : S) : WM (List Inst × S) := do
 partial def guard (i : Inst) (c : Operand) (trapWhen : Bool) (r : TrapReason) (k : Nat) (s : S) :
     WM (List Inst × S) := do
   if (← read).ghost || (← read).dry then return ([i], ← passGuard s c trapWhen)
-  match ← condFacts s c trapWhen with
+  modify fun e => { e with budgetHit := false }
+  match ← queryCond s c trapWhen (traceSite := some k) with
+  | some n =>
+    modify fun e => { e with removed := e.removed.push (k, r, n), kept := e.kept.erase k }
+    let out : List Inst :=
+      if (← read).checkElisions then
+        let a := Inst.assume (.imm .w1 0) s!"elided: site {k}"
+        [if trapWhen then .ite c [a] [] else .ite c [] [a]]
+      else []
+    pure (out, ← passGuard s c trapWhen)
   | none =>
-    modify fun e => { e with kept := e.kept.insert k { why := "nonlinear" } }
-    pure ([i], s)
-  | some fs =>
-    modify fun e => { e with budgetHit := false }
-    if (← read).traceSites.contains k then
-      let e ← get
-      let nm (x : Nat) : String := match (e.kinds[x]? : Option AKind) with
-        | some (.param n) => n
-        | some k => s!"{(repr k).pretty}{x}"
-        | none => s!"?{x}"
-      for p in s.paths do
-        let (h, n) ← slice p fs (← read).sliceFacts
-        let msg := s!"site {k}: path with {p.length} facts, slice {n}:\n" ++
-          "\n".intercalate (h.toList.map fun f => "  " ++ f.lin.toString nm ++ " <= 0")
-        modify fun e => { e with trace := e.trace.push msg }
-    match ← query s fs with
-    | some n =>
-      modify fun e => { e with removed := e.removed.push (k, r, n), kept := e.kept.erase k }
-      let out : List Inst :=
-        if (← read).checkElisions then
-          let a := Inst.assume (.imm .w1 0) s!"elided: site {k}"
-          [if trapWhen then .ite c [a] [] else .ite c [] [a]]
-        else []
-      pure (out, addFacts s (((← condFacts s c (!trapWhen)).getD [])))
-    | none =>
-      let budget := (← get).budgetHit
-      let kp ← keptWhy s c trapWhen budget
-      modify fun e => { e with kept := e.kept.insert k kp }
-      pure ([i], ← passGuard s c trapWhen)
+    let budget := (← get).budgetHit
+    let kp ← keptWhy s c trapWhen budget
+    modify fun e => { e with kept := e.kept.insert k kp }
+    pure ([i], ← passGuard s c trapWhen)
 
 /-- A loop (§1.5): head atoms, candidate invariants, Houdini. -/
 partial def loopStep (l : String) (b : List Inst) (s : S) : WM (List Inst × S) := do

@@ -1,0 +1,18 @@
+// Compound `&&` / `||` guards that STILL trap on some inputs must be rejected by `@noabort`.
+
+// `a < 8 || b < 8` does not guarantee `a < 8` when `b < 8`
+@noabort
+export fun badOr(arr: &Array<U64, 8>, a: U64, b: U64): U64 =
+  if (a < 8u64 || b < 8u64) { arr[a] } else { 0u64 }
+
+// off-by-one second conjunct
+@noabort
+export fun badAnd(arr: &Array<U64, 8>, a: U64, b: U64): U64 =
+  if (a < 8u64 && b < 9u64) { arr[a] +% arr[b] } else { 0u64 }
+
+// returning only when BOTH are out of bounds leaves `a >= 8` reachable when `b < 8`
+@noabort
+export fun badEarlyAnd(arr: &Array<U64, 8>, a: U64, b: U64): U64 {
+  if (a >= 8u64 && b >= 8u64) { return 0u64 }
+  arr[a]
+}

@@ -1,0 +1,9 @@
+exit 0
+noabort     andSlice: noabort (excluding resource, boundary and host traps): proven (allocates: no, check points: 0, host calls: 0)
+noabort     andTriple: noabort (excluding resource, boundary and host traps): proven (allocates: no, check points: 0, host calls: 0)
+noabort     orReturn: noabort (excluding resource, boundary and host traps): proven (allocates: no, check points: 0, host calls: 0)
+noabort     orTwoBounds: noabort (excluding resource, boundary and host traps): proven (allocates: no, check points: 0, host calls: 0)
+noabort     demorgan: noabort (excluding resource, boundary and host traps): proven (allocates: no, check points: 0, host calls: 0)
+noabort     orUnion: noabort (excluding resource, boundary and host traps): proven (allocates: no, check points: 0, host calls: 0)
+noabort     digitRange: noabort (excluding resource, boundary and host traps): proven (allocates: no, check points: 0, host calls: 0)
+noabort     scanLine: noabort (excluding resource, boundary and host traps): proven (allocates: no, check points: 0, host calls: 0)

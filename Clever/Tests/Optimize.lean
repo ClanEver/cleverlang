@@ -444,6 +444,71 @@ private def noAbortAndChecksTests : IO Unit := do
   | .error _ => pure ()
   IO.println "noabort, checks slice, legalize .c, and coro >16B validation: ok"
 
+/-- `FactSet` transitivity (`lt`-`lt` and `eq` chaining), swapped constant-on-LHS interval
+refinement, and proven `ensures` assumptions removing real bounds/overflow traps in C and
+Wasm with strict translation validation. -/
+private def factsAndProvenEnsuresTests : IO Unit := do
+  -- 1. `FactSet.holds`: `a < b ∧ b < c ⇒ a < c` and `a == b ∧ b < c ⇒ a < c`
+  let l0 : Operand := .local 0
+  let l1 : Operand := .local 1
+  let l2 : Operand := .local 2
+  let fs1 : FactSet := ((FactSet.mk []).add .ult l0 l1 true "o1").add .ult l1 l2 true "o2"
+  check (fs1.decide .ult l0 l2 == some (true, "o1, o2")) "FactSet missed a < b ∧ b < c ⇒ a < c"
+  check (fs1.decide .uge l0 l2 == some (false, "o1, o2")) "FactSet missed ¬(a >= c) from a < b < c"
+  let fs2 : FactSet := ((FactSet.mk []).add .eq l0 l1 true "e1").add .ult l1 l2 true "e2"
+  check (fs2.decide .ult l0 l2 == some (true, "e1, e2")) "FactSet missed a == b ∧ b < c ⇒ a < c"
+  let fs3 : FactSet := ((FactSet.mk []).add .eq l1 l0 true "e1").add .ult l1 l2 true "e2"
+  check (fs3.decide .ult l0 l2 == some (true, "e1, e2")) "FactSet missed b == a ∧ b < c ⇒ a < c"
+  -- 2. Proven `ensures` (including swapped constant-on-LHS `100 > result` and `result < n`)
+  --    deletes both bounds and overflow trap sites when passed via `proven` (`--use-proofs`)
+  let src :=
+    "fun pickIdx(n: U64): U64\n" ++
+    "  requires n > 0u64\n" ++
+    "  ensures result < n\n" ++
+    "{ n - 1u64 }\n" ++
+    "fun capped(x: U64): U64\n" ++
+    "  ensures 100u64 > result\n" ++
+    "{ if (x < 100u64) { x } else { 99u64 } }\n" ++
+    "export fun useEnsures(a: &Slice<U64>, x: U64): U64 {\n" ++
+    "  if (a.len == 0u64) { return 0u64 }\n" ++
+    "  val k = pickIdx(a.len)\n" ++
+    "  val c = capped(x)\n" ++
+    "  a[k] +% (c + 1u64)\n" ++
+    "}\n" ++
+    "export fun swappedGuard(a: &Array<U64, 8>, i: U64): U64 =\n" ++
+    "  if (8u64 > i) { a[i] } else { 0u64 }\n"
+  let .ok core := Clever.Driver.frontend src | throw (IO.userError "ensures frontend failed")
+  let .ok raw := Lower.lowerProgram core | throw (IO.userError "ensures raw lowering failed")
+  let trapsIn (m : Module) (name : String) : Nat :=
+    ((m.findFunc? name).map fun f => (Optimize.trapSites f.body).length).getD 999
+  -- Without proven ensures: `useEnsures` keeps the bounds check on `a[k]` and overflow on `c + 1`
+  let .ok plain := Clever.Driver.buildFlow core .c true [] { tvStrict := true }
+    | throw (IO.userError "ensures plain C build failed")
+  check (trapsIn plain.module "useEnsures" ≥ 2)
+    s!"without --use-proofs expected ≥2 traps in useEnsures, got {trapsIn plain.module "useEnsures"}"
+  check (trapsIn plain.module "swappedGuard" == 0)
+    s!"swappedGuard (8 > i) kept {trapsIn plain.module "swappedGuard"} traps"
+  -- With proven ensures (`--use-proofs`): BOTH traps in `useEnsures` disappear on C and Wasm!
+  let proven : List (String × Nat × String) :=
+    [("pickIdx", 0, "k_pick"), ("capped", 0, "k_cap")]
+  let .ok withC := Clever.Driver.buildFlow core .c true proven { tvStrict := true }
+    | throw (IO.userError "ensures proven C build (tvStrict) failed")
+  check (trapsIn withC.module "useEnsures" == 0)
+    s!"with --use-proofs expected 0 traps in C useEnsures, got {trapsIn withC.module "useEnsures"}"
+  let withWasm ← match Clever.Driver.buildFlow core .wasm true proven { tvStrict := true } with
+    | .ok b => pure b
+    | .error e => throw (IO.userError s!"ensures proven wasm build (tvStrict) failed: {e}")
+  check (trapsIn withWasm.module "useEnsures" == 0)
+    s!"with --use-proofs expected 0 traps in wasm useEnsures, got {trapsIn withWasm.module "useEnsures"}"
+  -- Optimized output agrees with unoptimized interpreter
+  let mem := ByteArray.mk (Array.replicate 64 (5 : UInt8))
+  for (len, x) in [(0, 10), (1, 0), (4, 50), (4, 500)] do
+    let args : List Interp.Val := [.ptr 0, .bv .w64 len, .bv .w64 x]
+    check (same (Interp.callFunc raw "useEnsures" args mem)
+      (Interp.callFunc withC.module "useEnsures" args mem))
+      s!"useEnsures disagreed for len={len}, x={x}"
+  IO.println "facts transitivity, swapped refine, and proven ensures elision: ok"
+
 def main : IO Unit := do
   memoryTests
   shadowTests
@@ -453,4 +518,5 @@ def main : IO Unit := do
   loopBoundTests
   expandTests
   noAbortAndChecksTests
+  factsAndProvenEnsuresTests
   IO.println "optimizer tests: ALL OK"

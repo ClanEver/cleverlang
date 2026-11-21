@@ -169,7 +169,15 @@ def schedulerTests : IO Unit := do
     s!"multiply-free chains not ordered highest first: {repr out}"
   let f := mkFunc (xa ++ xb)
   check (checkFunc (modOf f) f { f with body := out }).isOk "own height output rejected"
-  IO.println "scheduler: chains interleave, stalls filled, guards respected, height policy"
+  -- sibling lane units in independent data components keep their inner order (`lane` guard)
+  let uA := Inst.block "laneA" [Inst.bin 1 .mul .w64 (l 0) (l 0), .bin 2 .mul .w64 (l 1) (l 1),
+    .bin 3 .add .w64 (l 2) (u64 1)]
+  let uB := Inst.block "laneB" [Inst.bin 11 .mul .w64 (l 10) (l 10), .bin 12 .mul .w64 (l 11) (l 11),
+    .bin 13 .add .w64 (l 12) (u64 1)]
+  check (policyOf #[uA, uB] == .issue) "multiply units should use issue policy"
+  let outLanes := schedBody [uA, uB]
+  check (outLanes == [uA, uB]) s!"sibling lane units unexpectedly reordered: {repr outLanes}"
+  IO.println "scheduler: chains interleave, stalls filled, guards respected, height policy, lane units"
 
 /-! ## 3. Interpreter agreement on hand-built functions -/
 

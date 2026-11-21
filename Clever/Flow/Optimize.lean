@@ -257,9 +257,16 @@ partial def retCount (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i 
   | .ite _ t e => retCount t + retCount e
   | _ => 0) 0
 
+/-- Does `xs` contain a ghost block (`ghost$`, emitted for `requires`/`invariant`)? -/
+partial def hasGhost (xs : List Inst) : Bool := xs.any fun i => match i with
+  | .block l b => (l.splitOn "ghost$").length > 1 || hasGhost b
+  | .loop _ b => hasGhost b
+  | .ite _ t e => hasGhost t || hasGhost e
+  | _ => false
+
 /-- Body and returned operands of an inlinable scalar helper. -/
 def scalarHelper? (f : Func) (limit : Nat) : Option (List Inst × List Operand) := do
-  guard (!f.sret && !f.paramTys.contains .ptr && !hasStackOrLoop f.body &&
+  guard (!f.sret && !f.paramTys.contains .ptr && !hasStackOrLoop f.body && !hasGhost f.body &&
     cost f.body ≤ limit && retCount f.body == 1)
   let .ret vs ← f.body.getLast? | none
   return (f.body.dropLast, vs)
@@ -386,18 +393,26 @@ def addFact (s : Facts) (c : Operand) (truth : Bool) (origin : String) : Facts :
     | none => s
   | _ => s
 
-/-- Refine the interval of `x` from a comparison `x op n` with a constant that is known to
-be `truth`. A later assignment must not make an earlier comparison describe a new value:
-`comparisons` holds comparisons of immutable operands only, and `cmps` holds a comparison
-of a mutable local (a loop counter) only until that local is written (`forget`), which
-also drops the refined interval. Intervals are never refined on memory. -/
+/-- The comparison with its operands swapped: `n op x ↔ x (swapCmp op) n`. -/
+def swapCmp : BinOp → Option BinOp
+  | .ult => some .ugt | .ugt => some .ult | .ule => some .uge | .uge => some .ule
+  | .eq => some .eq | .ne => some .ne
+  | _ => none
+
+/-- Refine the interval of `x` from a comparison `x op n` (or `n op x`) with a constant that
+is known to be `truth`. A later assignment must not make an earlier comparison describe a
+new value: `comparisons` holds comparisons of immutable operands only, and `cmps` holds a
+comparison of a mutable local (a loop counter) only until that local is written (`forget`),
+which also drops the refined interval. Intervals are never refined on memory. -/
 def refine (s : Facts) (c : Operand) (truth : Bool) : Facts := Id.run do
   let .local id := c | return s
   let cmp : Option (BinOp × W × LocalId × Nat) := match s.comparisons.get? id with
     | some (k, w, .local x, .imm _ n) => some (k, w, x, n)
+    | some (k, w, .imm _ n, .local x) => (swapCmp k).map fun k' => (k', w, x, n)
     | some _ => none
     | none => match s.cmps.get? id with
       | some (k, .local x, .imm w n) => some (k, w, x, n)
+      | some (k, .imm w n, .local x) => (swapCmp k).map fun k' => (k', w, x, n)
       | _ => none
   let some (k, w, x, n) := cmp | return s
   let r := range s w (.local x)
