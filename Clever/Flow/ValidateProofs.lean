@@ -151,7 +151,10 @@ theorem binRng_sound (op : BinOp) (w : W) (a b : Rng) (x y : Nat)
         rw [Nat.mod_eq_of_lt hy]
         have : x + (w.modulus - y) = (x - y) + w.modulus := by omega
         rw [this, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
-      simp only [binNat, hv, Rng.Mem]; omega
+      simp only [binNat, hv, Rng.Mem]
+      have := modulus_pos w
+      refine ⟨by omega, Nat.le_min.mpr ⟨by omega, ?_⟩⟩
+      rw [← lt_modulus_iff]; omega
     · exact full
   case mul =>
     simp only [binRng]; split
@@ -211,8 +214,9 @@ theorem binRng_sound (op : BinOp) (w : W) (a b : Rng) (x y : Nat)
     · next h =>
       have hy0 : y ≠ 0 := by omega
       simp only [binNat, hy0, ↓reduceIte, Rng.Mem]
-      exact ⟨Nat.le_trans (Nat.div_le_div_right ha.1) (Nat.div_le_div_left hb.2 (by omega)),
-        Nat.le_trans (Nat.div_le_div_right ha.2) (Nat.div_le_div_left hb.1 h)⟩
+      refine ⟨Nat.le_trans (Nat.div_le_div_right ha.1) (Nat.div_le_div_left hb.2 (by omega)),
+        Nat.le_min.mpr ⟨Nat.le_trans (Nat.div_le_div_right ha.2) (Nat.div_le_div_left hb.1 h), ?_⟩⟩
+      rw [← lt_modulus_iff]; exact Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hx
     · exact full
   case urem =>
     simp only [binRng]; split
@@ -425,5 +429,22 @@ theorem decideCmpL_sound (look : Nat → List (Rel × Nat)) (ν : Nat → Nat)
     by_cases hf : cmpSide look op a b false = true
     · rw [if_pos hf] at h; cases h; exact cmpSide_sound look ν hl op w a b false hf
     · rw [if_neg hf] at h; cases h
+
+theorem one_le_mask (w : W) : 1 ≤ w.mask := by cases w <;> decide
+
+theorem truthRng_hi (yes no : Bool) : (truthRng yes no).hi ≤ 1 := by
+  unfold truthRng; cases yes <;> cases no <;> simp
+
+/-- The upper bound of `binRng` is a value of the width, whatever the operands' intervals. -/
+theorem binRng_hi_le (op : BinOp) (w : W) (a b : Rng) : (binRng op w a b).hi ≤ w.mask := by
+  have h1 := one_le_mask w
+  cases op <;> simp only [binRng]
+  all_goals first
+    | (split <;> simp_all [Rng.full] <;> omega)
+    | (simp only [Rng.full]; omega)
+    | exact Nat.min_le_right _ _
+    | exact Nat.le_trans (truthRng_hi _ _) h1
+    | omega
+    | skip
 
 end Clever.Flow.Validate

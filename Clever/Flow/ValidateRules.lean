@@ -52,18 +52,19 @@ end Rng
 def truthRng (yes no : Bool) : Rng := if yes then ⟨1, 1⟩ else if no then ⟨0, 0⟩ else ⟨0, 1⟩
 
 /-- An interval holding `binNat op w x y` whenever `x ∈ a`, `y ∈ b` and both are below
-`2^w` (`binRng_sound`). -/
+`2^w` (`binRng_sound`). Its upper bound is never above `2^w - 1`, whatever `a` and `b`
+(`binRng_hi_le`): a constant it settles is a value of the width. -/
 def binRng (op : BinOp) (w : W) (a b : Rng) : Rng :=
   match op with
   | .add => if a.hi + b.hi ≤ w.mask then ⟨a.lo + b.lo, a.hi + b.hi⟩ else Rng.full w
-  | .sub => if b.hi ≤ a.lo then ⟨a.lo - b.hi, a.hi - b.lo⟩ else Rng.full w
+  | .sub => if b.hi ≤ a.lo then ⟨a.lo - b.hi, min (a.hi - b.lo) w.mask⟩ else Rng.full w
   | .mul => if a.hi * b.hi ≤ w.mask then ⟨a.lo * b.lo, a.hi * b.hi⟩ else Rng.full w
   | .and => ⟨0, min (min a.hi b.hi) w.mask⟩
   | .mulhiU => ⟨0, min (a.hi * b.hi / w.modulus) w.mask⟩
   | .lshr => ⟨a.lo >>> b.hi, min (a.hi >>> b.lo) w.mask⟩
   | .shl => if b.hi < w.bits && a.hi <<< b.hi ≤ w.mask then ⟨a.lo <<< b.lo, a.hi <<< b.hi⟩
       else Rng.full w
-  | .udiv => if b.lo > 0 then ⟨a.lo / b.hi, a.hi / b.lo⟩ else Rng.full w
+  | .udiv => if b.lo > 0 then ⟨a.lo / b.hi, min (a.hi / b.lo) w.mask⟩ else Rng.full w
   | .urem => if b.lo > 0 then ⟨0, min (min a.hi (b.hi - 1)) w.mask⟩ else Rng.full w
   | .ult => truthRng (a.hi < b.lo) (a.lo ≥ b.hi)
   | .ule => truthRng (a.hi ≤ b.lo) (a.lo > b.hi)

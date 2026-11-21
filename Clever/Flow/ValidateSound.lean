@@ -91,9 +91,10 @@ other node (an `undef` read, the world, ...) has the value 0 here: nothing the p
 depends on it. An operand that does not come before its node (never, by `Inv.wf`) makes the
 value 0, which keeps `val` total. -/
 
-/-- The values of the function's inputs. -/
+/-- The values of the function's inputs, and for each join the path the run took. -/
 structure Env where
-  arg : Nat → Nat
+  arg  : Nat → Nat
+  pick : Nat → Nat := fun _ => 0
 
 /-- The operands of a node. -/
 def Node.args : Node → List Nat
@@ -119,6 +120,10 @@ def val (E : Env) (nodes : Array Node) (i : Nat) : Nat :=
     if h : c < i ∧ a < i ∧ b < i then
       (if val E nodes c ≠ 0 then val E nodes a else val E nodes b)
     else 0
+  | some (.phi j ins) =>
+    match ins[E.pick j]? with
+    | some a => if h : a < i then val E nodes a else 0
+    | none => 0
   | _ => 0
 termination_by i
 
@@ -129,12 +134,20 @@ def nodeVal (E : Env) (nodes : Array Node) : Node → Nat
   | .bin op w a b => binNat op w (val E nodes a) (val E nodes b)
   | .un k fw tw a => FlowSem.unNat k fw tw (val E nodes a)
   | .sel c a b => if val E nodes c ≠ 0 then val E nodes a else val E nodes b
+  | .phi j ins =>
+    match ins[E.pick j]? with
+    | some a => val E nodes a
+    | none => 0
   | _ => 0
 
 theorem val_eq (E : Env) (nodes : Array Node) (i : Nat) (n : Node) (h : nodes[i]? = some n)
     (hw : ∀ a ∈ n.args, a < i) : val E nodes i = nodeVal E nodes n := by
   rw [val]; rw [h]
   cases n <;> simp_all [Node.args, nodeVal]
+  case phi j ins =>
+    cases hp : ins[E.pick j]? with
+    | none => rfl
+    | some a => simp [hw a (List.mem_of_getElem? hp)]
 
 /-- `nodes'` extends `nodes`: the same nodes at the same ids, maybe more after them. -/
 def Prefix (nodes nodes' : Array Node) : Prop :=
@@ -166,6 +179,11 @@ theorem val_prefix (E : Env) {nodes nodes' : Array Node} (hp : Prefix nodes node
     · split
       · next h => rw [ih _ h.1 (by omega), ih _ h.2.1 (by omega), ih _ h.2.2 (by omega)]
       · rfl
+    · split
+      · split
+        · next h => rw [ih _ h (by omega)]
+        · rfl
+      · rfl
 
 /-! ## The term graph's invariant -/
 
@@ -180,6 +198,9 @@ structure Inv (E : Env) (S : Store) : Prop where
   /-- The operand of a width conversion is a value of its source width. -/
   un   : ∀ (i k : Nat) (fw tw : W) (a : Nat), S.nodes[i]? = some (.un k fw tw a) →
     val E S.nodes a < fw.modulus
+  /-- The operands of an operation at width `w` are values of the width. -/
+  binOk : ∀ (i : Nat) (op : BinOp) (w : W) (a b : Nat), S.nodes[i]? = some (.bin op w a b) →
+    val E S.nodes a < w.modulus ∧ val E S.nodes b < w.modulus
 
 theorem Inv.lt {E : Env} {S : Store} (h : Inv E S) {i : Nat} {n : Node} (hn : S.nodes[i]? = some n) : i < S.nodes.size := by
   rcases Nat.lt_or_ge i S.nodes.size with hi | hi
@@ -192,7 +213,13 @@ theorem Inv.val_eq {E : Env} {S : Store} (h : Inv E S) {i : Nat} {n : Node} (hn 
 
 theorem nodeVal_prefix (E : Env) {nodes nodes' : Array Node} (hp : Prefix nodes nodes')
     (n : Node) (hn : ∀ a ∈ n.args, a < nodes.size) : nodeVal E nodes' n = nodeVal E nodes n := by
-  cases n <;> simp only [nodeVal, Node.args, List.mem_cons, List.mem_nil_iff, or_false,
+  cases n
+  case phi j ins =>
+    simp only [nodeVal, Node.args] at hn ⊢
+    cases hq : ins[E.pick j]? with
+    | none => rfl
+    | some a => exact val_prefix E hp a (hn a (List.mem_of_getElem? hq))
+  all_goals simp only [nodeVal, Node.args, List.mem_cons, List.mem_nil_iff, or_false,
     forall_eq_or_imp, forall_eq] at hn ⊢
   all_goals first
     | rfl
@@ -203,6 +230,7 @@ theorem nodeVal_prefix (E : Env) {nodes nodes' : Array Node} (hp : Prefix nodes 
 /-- The operand of a width conversion is of its source width (what `Inv.un` keeps). -/
 def UnOk (E : Env) (nodes : Array Node) : Node → Prop
   | .un _ fw _ a => val E nodes a < fw.modulus
+  | .bin _ w a b => val E nodes a < w.modulus ∧ val E nodes b < w.modulus
   | _ => True
 
 theorem getElem?_push_size {α} (xs : Array α) (x : α) : (xs.push x)[xs.size]? = some x := by
@@ -231,6 +259,8 @@ theorem mk_spec {E : Env} {n : Node} {r : Rng} {cfg : Cfg} {st st' : St} {i : Na
   have hsr : ∀ (i : Nat) (r : Rng), srng[i]? = some r → r.Mem (val E nodes i) := hinv.srng
   have hu : ∀ (i k : Nat) (fw tw : W) (a : Nat), nodes[i]? = some (.un k fw tw a) →
       val E nodes a < fw.modulus := hinv.un
+  have hbo : ∀ (i : Nat) (op : BinOp) (w : W) (a b : Nat), nodes[i]? = some (.bin op w a b) →
+      val E nodes a < w.modulus ∧ val E nodes b < w.modulus := hinv.binOk
   simp only at hargs hr hun hi hst ⊢
   cases hj : ix.get? n with
   | some j =>
@@ -253,7 +283,7 @@ theorem mk_spec {E : Env} {n : Node} {r : Rng} {cfg : Cfg} {st st' : St} {i : Na
         rcases Nat.lt_or_ge i' (nodes.size + 1) with hlt' | hge'
         · omega
         · exact absurd (Array.getElem?_eq_none (by simp; omega)) hne
-    refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, hp, getElem?_push_size _ _, hv, rfl, rfl, rfl⟩
+    refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_⟩, hp, getElem?_push_size _ _, hv, rfl, rfl, rfl⟩
     · simp [hsz]
     · intro n' i' h'
       simp only at h'
@@ -291,6 +321,17 @@ theorem mk_spec {E : Env} {n : Node} {r : Rng} {cfg : Cfg} {st st' : St} {i : Na
       · rw [getElem?_push_size] at h'; cases h'
         have ha : a < nodes.size := hargs a (by simp [Node.args])
         rw [val_prefix E hp a ha]; exact hun
+    · intro i' op w a b h'
+      simp only at h' ⊢
+      rcases cases_id i' (by rw [h']; simp) with ⟨hlt, he⟩ | rfl
+      · rw [he] at h'
+        have ha : a < nodes.size := Nat.lt_trans (hwf i' _ h' a (by simp [Node.args])) hlt
+        have hb : b < nodes.size := Nat.lt_trans (hwf i' _ h' b (by simp [Node.args])) hlt
+        rw [val_prefix E hp a ha, val_prefix E hp b hb]; exact hbo i' op w a b h'
+      · rw [getElem?_push_size] at h'; cases h'
+        have ha : a < nodes.size := hargs a (by simp [Node.args])
+        have hb : b < nodes.size := hargs b (by simp [Node.args])
+        rw [val_prefix E hp a ha, val_prefix E hp b hb]; exact hun
 
 theorem node_spec {cfg : Cfg} {st st' : St} {i : Nat} {n : Node} (h : Ok (node i) cfg st n st') :
     st' = st ∧ n = st.store.nodes[i]! := by
@@ -423,10 +464,11 @@ theorem Rng.mem_exact_iff {n x : Nat} : (Rng.exact n).Mem x ↔ x = n := by
 theorem binNode_spec {E : Env} {cfg : Cfg} {st st' : St} {s : Side} {op : BinOp} {w : W}
     {a b t : Nat} {r : Rng} (hinv : Inv E st.store) (hp : PathOK E st.store s)
     (ha : a < st.store.nodes.size) (hb : b < st.store.nodes.size)
-    (hok : RngOk op w (val E st.store.nodes a) (val E st.store.nodes b))
+    (hav : val E st.store.nodes a < w.modulus) (hbv : val E st.store.nodes b < w.modulus)
     (h : Ok (binNode s op w a b) cfg st (t, r) st') :
     Made E st st' t (binNat op w (val E st.store.nodes a) (val E st.store.nodes b)) ∧
       r.Mem (binNat op w (val E st.store.nodes a) (val E st.store.nodes b)) := by
+  have hok : RngOk op w (val E st.store.nodes a) (val E st.store.nodes b) := rngOk_of_lt hav hbv
   unfold binNode at h
   ok_step h as ra st1 h1
   obtain ⟨hs1, hra⟩ := rangeOf_spec hinv hp ha h1
@@ -452,7 +494,7 @@ theorem binNode_spec {E : Env} {cfg : Cfg} {st st' : St} {s : Side} {op : BinOp}
     rw [hs4] at h
     ok_step h as t' st5 h5
     obtain ⟨m1, m2, m3, m4, m5, m6, -⟩ := mk_spec (n := .bin op w a b) hinv
-      (by simp [Node.args, ha, hb]) (by simpa [nodeVal] using hok sa sb hsa hsb) (by simp [UnOk]) h5
+      (by simp [Node.args, ha, hb]) (by simpa [nodeVal] using hok sa sb hsa hsb) ⟨hav, hbv⟩ h5
     have hval : val E st5.store.nodes t' =
         binNat op w (val E st.store.nodes a) (val E st.store.nodes b) := by rw [m4]; rfl
     have made : Made E st st5 t' (binNat op w (val E st.store.nodes a) (val E st.store.nodes b)) :=
@@ -511,8 +553,7 @@ theorem w_eq_of_beq {o o' : W} (h : (o == o') = true) : o = o' := by
 theorem binMul_spec {E : Env} {cfg : Cfg} {st st' : St} {s : Side} {op : BinOp} {w : W}
     {a b t : Nat} {r : Rng} (hinv : Inv E st.store) (hp : PathOK E st.store s)
     (ha : a < st.store.nodes.size) (hb : b < st.store.nodes.size)
-    (hok : RngOk op w (val E st.store.nodes a) (val E st.store.nodes b))
-    (hmul : op = .mul → val E st.store.nodes b < w.modulus)
+    (hav : val E st.store.nodes a < w.modulus) (hbv : val E st.store.nodes b < w.modulus)
     (h : Ok (binMul s op w a b) cfg st (t, r) st') :
     Made E st st' t (binNat op w (val E st.store.nodes a) (val E st.store.nodes b)) ∧
       r.Mem (binNat op w (val E st.store.nodes a) (val E st.store.nodes b)) := by
@@ -543,7 +584,7 @@ theorem binMul_spec {E : Env} {cfg : Cfg} {st st' : St} {s : Side} {op : BinOp} 
       have hval : (if val E st2.store.nodes c ≠ 0 then val E st2.store.nodes b else val E st2.store.nodes z) =
           binNat .mul w (val E st.store.nodes a) (val E st.store.nodes b) := by
         rw [z4, val_prefix E z2 c (Nat.lt_trans hca ha), val_prefix E z2 b hb, hav]
-        rw [mul_bool w _ _ (by simp [W.modulus, W.bits] at hcv; omega) (hmul rfl)]
+        rw [mul_bool w _ _ (by simp [W.modulus, W.bits] at hcv; omega) hbv]
       obtain ⟨m1, m2, m3, m4, m5, m6, -⟩ := mk_spec (n := .sel c b z) z1
         (by simp [Node.args]; exact ⟨hc2, hb2, z3⟩)
         (by
@@ -569,13 +610,14 @@ theorem binMul_spec {E : Env} {cfg : Cfg} {st st' : St} {s : Side} {op : BinOp} 
       by_cases hc0 : val E st.store.nodes c ≠ 0
       · left; simp only [hc0, ne_eq, not_false_eq_true, ↓reduceIte]; exact hrb
       · right; simp only [hc0, ↓reduceIte, Rng.mem_exact_iff]
-    · exact binNode_spec hinv hp ha hb hok h
-  · exact binNode_spec hinv hp ha hb hok h
+    · exact binNode_spec hinv hp ha hb hav hbv h
+  · exact binNode_spec hinv hp ha hb hav hbv h
 
 /-- What the recursion of `binAdd` must do: make a term of `a + b`. -/
 def AddSpec (E : Env) (cfg : Cfg) (rec : Side → BinOp → W → Nat → Nat → M (Nat × Rng)) : Prop :=
   ∀ {st st' : St} {s : Side} {w : W} {a b t : Nat} {r : Rng}, Inv E st.store →
     PathOK E st.store s → a < st.store.nodes.size → b < st.store.nodes.size →
+    val E st.store.nodes a < w.modulus → val E st.store.nodes b < w.modulus →
     Ok (rec s .add w a b) cfg st (t, r) st' →
     Made E st st' t (binNat .add w (val E st.store.nodes a) (val E st.store.nodes b)) ∧
       r.Mem (binNat .add w (val E st.store.nodes a) (val E st.store.nodes b))
@@ -584,6 +626,7 @@ theorem binAdd_spec {E : Env} {cfg : Cfg} {rec : Side → BinOp → W → Nat �
     (hrec : AddSpec E cfg rec) {st st' : St} {s : Side} {w : W} {a b t : Nat} {ib : Option Nat}
     {r : Rng} (hinv : Inv E st.store) (hp : PathOK E st.store s)
     (ha : a < st.store.nodes.size) (hb : b < st.store.nodes.size)
+    (hav : val E st.store.nodes a < w.modulus) (hbv' : val E st.store.nodes b < w.modulus)
     (hib : ∀ n, ib = some n → st.store.nodes[b]? = some (Node.imm n) ∧ val E st.store.nodes b = n)
     (h : Ok (binAdd rec s w a b ib) cfg st (t, r) st') :
     Made E st st' t (binNat .add w (val E st.store.nodes a) (val E st.store.nodes b)) ∧
@@ -591,7 +634,7 @@ theorem binAdd_spec {E : Env} {cfg : Cfg} {rec : Side → BinOp → W → Nat �
   have fallback : Ok (binMul s .add w a b) cfg st (t, r) st' →
       Made E st st' t (binNat .add w (val E st.store.nodes a) (val E st.store.nodes b)) ∧
         r.Mem (binNat .add w (val E st.store.nodes a) (val E st.store.nodes b)) :=
-    binMul_spec hinv hp ha hb (rngOk_add _ _ _) (fun h => by cases h)
+    binMul_spec hinv hp ha hb hav hbv'
   unfold binAdd at h
   ok_step h as ra st1 h1
   obtain ⟨hs1, hra⟩ := rangeOf_spec hinv hp ha h1
@@ -634,8 +677,11 @@ theorem binAdd_spec {E : Env} {cfg : Cfg} {rec : Side → BinOp → W → Nat �
             obtain ⟨-, hc₁⟩ := hoc c₁v rfl
             ok_step h as k st4 h4
             obtain ⟨k1, k2, k3, k4, k5, k6, -⟩ := mkImm_spec hinv h4
+            have hxv := (hinv.binOk a _ _ x c₁ hna).1
             obtain ⟨r1, r2⟩ := hrec k1 (hp.prefix k2)
-              (Nat.lt_of_lt_of_le (Nat.lt_trans hxa ha) k2.1) k3 h
+              (Nat.lt_of_lt_of_le (Nat.lt_trans hxa ha) k2.1) k3
+              (by rw [val_prefix E k2 x (Nat.lt_trans hxa ha)]; exact hxv)
+              (by rw [k4]; exact Nat.mod_lt _ (modulus_pos _)) h
             have hv : binNat .add w' (val E st4.store.nodes x) (val E st4.store.nodes k) =
                 binNat .add w' (val E st.store.nodes a) (val E st.store.nodes b) := by
               rw [val_prefix E k2 x (Nat.lt_trans hxa ha), k4, hinv.val_eq hna]
@@ -666,10 +712,13 @@ theorem binAdd_spec {E : Env} {cfg : Cfg} {rec : Side → BinOp → W → Nat �
           have hw := w_eq_of_beq hc.1; subst hw
           ok_step h as p st4 h4
           obtain ⟨xb, rb⟩ := p
-          obtain ⟨p1, p2⟩ := hrec hinv hp (Nat.lt_trans hxa ha) hb h4
+          have hbo := hinv.binOk a _ _ x c hna
+          obtain ⟨p1, p2⟩ := hrec hinv hp (Nat.lt_trans hxa ha) hb hbo.1 hbv' h4
           simp only at h
           obtain ⟨q1, q2⟩ := hrec p1.inv (hp.prefix p1.pre) p1.lt
-            (Nat.lt_of_lt_of_le (Nat.lt_trans hca ha) p1.pre.1) h
+            (Nat.lt_of_lt_of_le (Nat.lt_trans hca ha) p1.pre.1)
+            (by rw [p1.eqv]; exact Nat.mod_lt _ (modulus_pos _))
+            (by rw [val_prefix E p1.pre c (Nat.lt_trans hca ha)]; exact hbo.2) h
           have hv : binNat .add w' (val E st4.store.nodes xb) (val E st4.store.nodes c) =
               binNat .add w' (val E st.store.nodes a) (val E st.store.nodes b) := by
             rw [p1.eqv, val_prefix E p1.pre c (Nat.lt_trans hca ha), hinv.val_eq hna]
@@ -700,21 +749,18 @@ values. Operands of an operation other than `add` are values of its width (the i
 theorem binTF_spec {E : Env} {cfg : Cfg} : ∀ (fuel : Nat) {st st' : St} {s : Side} {op : BinOp}
     {w : W} {a b t : Nat} {r : Rng}, Inv E st.store → PathOK E st.store s →
     a < st.store.nodes.size → b < st.store.nodes.size →
-    (op ≠ .add → val E st.store.nodes a < w.modulus ∧ val E st.store.nodes b < w.modulus) →
+    val E st.store.nodes a < w.modulus → val E st.store.nodes b < w.modulus →
     Ok (binTF fuel s op w a b) cfg st (t, r) st' →
     Made E st st' t (binNat op w (val E st.store.nodes a) (val E st.store.nodes b)) ∧
       r.Mem (binNat op w (val E st.store.nodes a) (val E st.store.nodes b)) := by
   intro fuel
   induction fuel with
   | zero =>
-    intro st st' s op w a b t r hinv hp ha hb hbd h
+    intro st st' s op w a b t r hinv hp ha hb hav hbv h
     rw [binTF.eq_1] at h
-    refine binNode_spec hinv hp ha hb ?_ h
-    by_cases hop : op = .add
-    · subst hop; exact rngOk_add _ _ _
-    · exact rngOk_of_lt (hbd hop).1 (hbd hop).2
+    exact binNode_spec hinv hp ha hb hav hbv h
   | succ fuel ih =>
-    intro st st' s op w a b t r hinv hp ha hb hbd h
+    intro st st' s op w a b t r hinv hp ha hb hav hbv h
     rw [binTF.eq_2] at h
     ok_step h as ia st1 h1
     obtain ⟨hs1, hia⟩ := immOf_spec hinv ha h1
@@ -732,19 +778,15 @@ theorem binTF_spec {E : Env} {cfg : Cfg} : ∀ (fuel : Nat) {st st' : St} {s : S
       split at hr
       · next hc =>
         simp only [Bool.and_eq_true] at hc
-        have hbd' : op ≠ .add → val E st.store.nodes b < w.modulus ∧
-            val E st.store.nodes a < w.modulus := fun hop => ⟨(hbd hop).2, (hbd hop).1⟩
         rw [← binNat_comm op w _ _ hc.1]
-        exact ih hinv hp hb ha hbd' hr
+        exact ih hinv hp hb ha hbv hav hr
       · split at hr
         · next hop =>
           have hop := binOp_eq_of_beq hop; subst hop
-          exact binAdd_spec (fun hinv hp ha hb h => ih hinv hp ha hb (fun hn => absurd rfl hn) h)
-            hinv hp ha hb hib hr
+          exact binAdd_spec (fun hinv hp ha hb hav hbv h => ih hinv hp ha hb hav hbv h)
+            hinv hp ha hb hav hbv hib hr
         · next hop =>
-          have hne : op ≠ .add := fun he => hop (by rw [he]; rfl)
-          exact binMul_spec hinv hp ha hb (rngOk_of_lt (hbd hne).1 (hbd hne).2)
-            (fun _ => (hbd hne).2) hr
+          exact binMul_spec hinv hp ha hb hav hbv hr
     split at h
     · next x y heq =>
       simp only [Prod.mk.injEq] at heq
@@ -782,7 +824,7 @@ theorem binT_spec {E : Env} {cfg : Cfg} {st st' : St} {s : Side} {op : BinOp} {w
     (h : Ok (binT s op w a b) cfg st (t, r) st') :
     Made E st st' t (binNat op w (val E st.store.nodes a) (val E st.store.nodes b)) ∧
       r.Mem (binNat op w (val E st.store.nodes a) (val E st.store.nodes b)) :=
-  binTF_spec termFuel hinv hp ha hb (fun _ => ⟨hav, hbv⟩) h
+  binTF_spec termFuel hinv hp ha hb hav hbv h
 
 /-! ## A side of the walker and the state of its run -/
 
@@ -1719,6 +1761,7 @@ theorem inv_empty (E : Env) : Inv E {} where
   wf i n h := by simp at h
   srng i r h := by simp at h
   un i k fw tw a h := by simp at h
+  binOk i op w a b h := by simp at h
 
 theorem SideRel.loose {E : Env} {S : Store} {s : Side} {σ : FlowSem.State} {strict : Bool}
     (h : SideRel E S s σ strict) : SideRel E S s σ false := ⟨h.vals, fun h => by cases h⟩
@@ -1781,7 +1824,7 @@ theorem checkFunc_sound_straight (f g : Func) (h : Hints) (n : Nat) (hmod : h.mo
             decide_eq_true_eq] at hargs'
           obtain ⟨hlen, htys⟩ := hargs'
           -- the walker's run: the world, the parameters, the bodies
-          let E : Env := ⟨fun k => args.getD k 0⟩
+          let E : Env := { arg := fun k => args.getD k 0 }
           have hok : Ok _ _ {} a st := heq
           ok_step hok as w st1 h1
           obtain ⟨m1, m2, m3, -, -, -, -⟩ := mk_spec (E := E) (n := .op "world" [] []) (inv_empty E)
@@ -1848,5 +1891,80 @@ theorem checkFunc_sound_straight (f g : Func) (h : Hints) (n : Nat) (hmod : h.mo
       · cases hc
     · rw [except_throw_bind] at hc; exact absurd hc except_throw_ne_ok
   · rw [except_throw_bind] at hc; exact absurd hc except_throw_ne_ok
+
+/-! ## Joins: the path a run takes -/
+
+/-- Every phi of the graph belongs to a join numbered below `n` (the walker numbers joins
+with `fresh`). -/
+def Fresh (S : Store) (n : Nat) : Prop :=
+  ∀ (i j : Nat) (ins : List Nat), S.nodes[i]? = some (.phi j ins) → j < n
+
+/-- `E` with the run taking path `k` at join `j`. -/
+def Env.setPick (E : Env) (j k : Nat) : Env :=
+  { E with pick := fun j' => if j' = j then k else E.pick j' }
+
+/-- Choosing the path of a join no phi of the graph belongs to changes no value. -/
+theorem val_setPick (E : Env) (nodes : Array Node) (j k : Nat)
+    (hf : ∀ (i : Nat) (ins : List Nat), nodes[i]? = some (.phi j ins) → False) :
+    ∀ i, val (E.setPick j k) nodes i = val E nodes i := by
+  intro i
+  induction i using Nat.strongRecOn with
+  | ind i ih =>
+    rw [val, val]
+    cases hn : nodes[i]? with
+    | none => rfl
+    | some n =>
+      cases n <;> simp only
+      case sym k' b => rfl
+      case bin op w a b =>
+        split
+        · next h => rw [ih _ h.1, ih _ h.2]
+        · rfl
+      case un k' fw tw a =>
+        split
+        · next h => rw [ih _ h]
+        · rfl
+      case sel c a b =>
+        split
+        · next h => rw [ih _ h.1, ih _ h.2.1, ih _ h.2.2]
+        · rfl
+      case phi j' ins =>
+        have hj : j' ≠ j := fun he => hf i ins (by rw [hn, he])
+        have hp : (E.setPick j k).pick j' = E.pick j' := by simp [Env.setPick, hj]
+        rw [hp]
+        split
+        · split
+          · next h => rw [ih _ h]
+          · rfl
+        · rfl
+
+/-- The invariants hold under any environment giving every node the same value. -/
+theorem Inv.congr {E E' : Env} {S : Store} (h : Inv E S)
+    (he : ∀ i, val E' S.nodes i = val E S.nodes i) : Inv E' S where
+  size := h.size
+  ix := h.ix
+  wf := h.wf
+  srng i r hr := by rw [he]; exact h.srng i r hr
+  un i k fw tw a hn := by rw [he]; exact h.un i k fw tw a hn
+  binOk i op w a b hn := by rw [he, he]; exact h.binOk i op w a b hn
+
+theorem PathOK.congr {E E' : Env} {S : Store} {s : Side} (h : PathOK E S s)
+    (he : ∀ i, val E' S.nodes i = val E S.nodes i) : PathOK E' S s where
+  rng t r ht := by rw [he]; exact h.rng t r ht
+  truth t v ht := by rw [he]; exact h.truth t v ht
+  rel a p hm := by rw [he, he]; exact h.rel a p hm
+
+theorem SideRel.congr {E E' : Env} {S : Store} {s : Side} {σ : FlowSem.State} {strict : Bool}
+    (h : SideRel E S s σ strict) (he : ∀ i, val E' S.nodes i = val E S.nodes i) :
+    SideRel E' S s σ strict where
+  vals x t hx := by rw [he]; exact h.vals x t hx
+  unb := h.unb
+
+theorem Fresh.setPick {S : Store} {n : Nat} (hf : Fresh S n) (E : Env) (k : Nat) :
+    ∀ i, val (E.setPick n k) S.nodes i = val E S.nodes i :=
+  val_setPick E S.nodes n k (fun i ins h => Nat.lt_irrefl _ (hf i n ins h))
+
+theorem Fresh.mono {S : Store} {n m : Nat} (hf : Fresh S n) (h : n ≤ m) : Fresh S m :=
+  fun i j ins hi => Nat.lt_of_lt_of_le (hf i j ins hi) h
 
 end Clever.Flow.Validate

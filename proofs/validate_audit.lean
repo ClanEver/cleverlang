@@ -34,6 +34,7 @@ def required : List Name := [
   `Clever.Flow.Validate.addConst_sound, `Clever.Flow.Validate.add_reassoc,
   `Clever.Flow.Validate.add_zero, `Clever.Flow.Validate.mul_bool,
   `Clever.Flow.Validate.meet_sound, `Clever.Flow.Validate.hull_sound,
+  `Clever.Flow.Validate.binRng_hi_le,
   -- path facts: the order facts the walker decides comparisons from
   `Clever.Flow.Validate.cmpRel_complete, `Clever.Flow.Validate.holdsRelL_sound,
   `Clever.Flow.Validate.cmpSide_sound, `Clever.Flow.Validate.decideCmpL_sound,
@@ -65,6 +66,10 @@ def required : List Name := [
   -- both sides, the whole function
   `Clever.Flow.Validate.walk_spec, `Clever.Flow.Validate.params_spec,
   `Clever.Flow.Validate.checkFunc_sound_straight,
+  -- joins: the path a run takes
+  `Clever.Flow.Validate.val_setPick, `Clever.Flow.Validate.Fresh.setPick,
+  `Clever.Flow.Validate.Inv.congr, `Clever.Flow.Validate.PathOK.congr,
+  `Clever.Flow.Validate.SideRel.congr,
   -- the bounds of primitive results the validator, the optimizer and the linear engine use
   `Clever.Prim.Bounds.resultMax_sound, `Clever.Prim.Bounds.ctz_le,
   `Clever.Prim.Bounds.clz_le, `Clever.Prim.Bounds.compress_count_le,
