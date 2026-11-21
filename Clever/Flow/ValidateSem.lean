@@ -217,4 +217,98 @@ def AllTy (tm : Std.HashMap LocalId VTy) (results : List VTy) : List Inst → Pr
 
 def WellTyped (f : Func) : Prop := AllTy (tyMap f) f.results f.body
 
+/-! ## Fuel -/
+
+/-- More fuel does not change a run that is not `err`. -/
+theorem exec_mono : ∀ (n m : Nat) (xs : List Inst) (σ : State), exec n xs σ ≠ .err →
+    exec (n + m) xs σ = exec n xs σ := by
+  intro n
+  induction n with
+  | zero => intro m xs σ h; simp [exec] at h
+  | succ n ih =>
+    intro m xs σ h
+    rw [show n + 1 + m = (n + m) + 1 by omega]
+    cases xs with
+    | nil => rfl
+    | cons i rest =>
+      have one : ∀ (o : Option Nat) (f : Nat → State),
+          (match o with | some x => exec n rest (f x) | none => Out.err) ≠ .err →
+          (match o with | some x => exec (n + m) rest (f x) | none => Out.err) =
+            (match o with | some x => exec n rest (f x) | none => Out.err) := by
+        intro o f h; cases o with
+        | none => exact absurd rfl h
+        | some x => exact ih m _ _ h
+      cases i with
+      | bin d op w a b =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> cases hb : opnd σ b <;> simp only [ha, hb] at h ⊢ <;>
+          first | exact absurd rfl h | exact ih m _ _ h
+      | not d w a => exact one (opnd σ a) _ h
+      | zext d f t a => exact one (opnd σ a) _ h
+      | trunc d f t a => exact one (opnd σ a) _ h
+      | sext d f t a => exact one (opnd σ a) _ h
+      | mov d a => exact one (opnd σ a) _ h
+      | select d ty c a b =>
+        simp only [exec] at h ⊢
+        cases hc : opnd σ c <;> cases ha : opnd σ a <;> cases hb : opnd σ b <;>
+          simp only [hc, ha, hb] at h ⊢ <;> first | exact absurd rfl h | exact ih m _ _ h
+      | assume c o =>
+        simp only [exec] at h ⊢
+        cases hc : opnd σ c with
+        | none => simp [hc] at h
+        | some v =>
+          simp only [hc] at h ⊢
+          split
+          · next hv => simp only [hv, ne_eq, not_false_eq_true, ↓reduceIte] at h; exact ih m _ _ h
+          · rfl
+      | ite c t e =>
+        simp only [exec] at h ⊢
+        cases hc : opnd σ c with
+        | none => simp [hc] at h
+        | some v =>
+          simp only [hc] at h ⊢
+          have hb : exec n (if v ≠ 0 then t else e) σ ≠ .err := by
+            intro he; rw [he] at h; exact h rfl
+          rw [ih m _ _ hb]
+          cases hx : exec n (if v ≠ 0 then t else e) σ with
+          | next σ' => simp only [hx] at h ⊢; exact ih m _ _ h
+          | _ => rfl
+      | block l body =>
+        simp only [exec] at h ⊢
+        have hb : exec n body σ ≠ .err := by intro he; rw [he] at h; exact h rfl
+        rw [ih m _ _ hb]
+        cases hx : exec n body σ with
+        | next σ' => simp only [hx] at h ⊢; exact ih m _ _ h
+        | br l' σ' =>
+          simp only [hx] at h ⊢
+          split
+          · next hl => simp only [hl, ↓reduceIte] at h; exact ih m _ _ h
+          · rfl
+        | _ => rfl
+      | loop l body =>
+        simp only [exec] at h ⊢
+        have hb : exec n body σ ≠ .err := by intro he; rw [he] at h; exact h rfl
+        rw [ih m _ _ hb]
+        cases hx : exec n body σ with
+        | next σ' => simp only [hx] at h ⊢; exact ih m _ _ h
+        | br l' σ' =>
+          simp only [hx] at h ⊢
+          split
+          · next hl => simp only [hl, ↓reduceIte] at h; exact ih m _ _ h
+          · rfl
+        | _ => rfl
+      | brIf c l =>
+        simp only [exec] at h ⊢
+        cases hc : opnd σ c with
+        | none => simp [hc] at h
+        | some v =>
+          simp only [hc] at h ⊢
+          split
+          · rfl
+          · next hv => simp only [hv, ↓reduceIte] at h; exact ih m _ _ h
+      | ret vs => simp only [exec]
+      | trap r k => simp only [exec]
+      | br l => simp only [exec]
+      | _ => simp [exec] at h
+
 end Clever.Flow.FlowSem

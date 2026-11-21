@@ -19,8 +19,9 @@ interpreter's own definition of the operations (`Interp.binNat`, `Interp.notNat`
   rules used on path facts (`cmpRel_sound`, `chain_sound`);
 * `addConst`: the constant re-association of `add` (`addConst_sound`).
 
-The symbolic walker that applies them (structure matching, memory, loops) is not proven;
-`Validate.lean` says what it relies on.
+The symbolic walker that applies them is proven sound on straight-line functions
+(`Clever/Flow/ValidateSound.lean`); `Validate.lean` says what is proven and what it relies
+on.
 
 These functions are deliberately written apart from the optimizer's own interval code
 (`Optimize.resultRange`, `Optimize.refine`): the validator shares no code with the passes it

@@ -46,14 +46,37 @@ whatever locals hold them (value numbering). Constants fold with the interpreter
 
 Anything the validator cannot match is a rejection, with a reason: it never guesses.
 
-## What it relies on (not proven)
+## What is proven, what it relies on
 
-The walker itself (this file) is trusted: that the symbolic semantics of each instruction
-matches `Interp`, that the region discipline is right (a non-escaping `alloca` can only be
-reached through the pointers it tracks; distinct regions never overlap), and the loop and
-join constructions above. The value rules it applies are proven (`ValidateProofs`). Like the
-scheduler's validator (SPEC-v2 §6), it trusts that pointer parameters do not alias the
-function's own stack buffers.
+The walker is total (structural recursion on fuel, maps with lemmas: `Std.TreeMap` for each
+side, `Std.HashMap` for the hash-consing index), so Lean can reason about it.
+`Clever/Flow/ValidateSound.lean` proves it against `FlowSem`
+(`Clever/Flow/ValidateSem.lean`), a total semantics of Flow written from `Interp` (whose
+machine is a `partial def`, so a theorem cannot mention it):
+
+* `checkFunc_sound_straight`: for two well-typed functions made of scalar operations
+  (`bin`, `not`, `zext`, `trunc`, `sext`, `mov`, `select`), `ret` and `trap`, and no
+  inlining log, acceptance means the output refines the input (`FlowSem.Refines`);
+* on the way, for every function: the term graph's meaning (`val`), its invariant
+  (`Inv`) and hash-consing (`mk_spec`); the term builder (`binT_spec`, `unT_spec`: folding,
+  intervals, `x op x`, commutation, `x + 0`, constants re-associated, `zext(c) * y`,
+  comparisons the path decides); conditions (`decideCond_spec`) and path facts
+  (`holdsRelL_sound`, `decideCmpL_sound`); one scalar instruction on either side
+  (`exec1_spec`) and a run of them (`advanceF_spec`).
+
+Two checks exist for these proofs: the output may not read a local the walker has not bound
+(`use`: an interpreter error the input need not have), and the parameters have the same
+types on both sides (the arguments are checked against them).
+
+Not proven yet: the joins (`ite`, `block`, `br`, `brIf`), loops, memory (regions and the
+world), calls and the other events, `assume`, the guards the linear engine removed, ghost
+blocks and the replay of inlining. For those the walker relies, as before, on each
+construct's symbolic meaning matching `Interp`, on the region discipline (a non-escaping
+`alloca` can only be reached through the pointers it tracks; distinct regions never
+overlap), and on the loop and join constructions above. Like the scheduler's validator
+(SPEC-v2 §6), it trusts that pointer parameters do not alias the function's own stack
+buffers. That `FlowSem` means what `Interp` runs is a reading of the same definitions, not a
+theorem.
 -/
 
 namespace Clever.Flow.Validate
@@ -1825,6 +1848,9 @@ def checkFunc (f g : Func) (h : Hints := {}) : Except String Nat := do
   unless f.params == g.params && f.results == g.results do throw "signatures differ"
   let tyOf (f : Func) : Std.HashMap LocalId VTy :=
     f.locals.foldl (fun m l => if m.contains l.id then m else m.insert l.id l.ty) {}
+  -- the arguments are values of the parameters' types on both sides
+  unless f.params.all (fun p => decide ((tyOf f).get? p = (tyOf g).get? p)) do
+    throw "parameter types differ"
   let mutOf (f : Func) : Std.HashSet LocalId :=
     f.locals.foldl (fun s l => if l.mutable then s.insert l.id else s) {}
   let (rIn, oIn) := regionScan f h.kept
