@@ -65,7 +65,7 @@
         {"rewrite": "pair lshr", "lemma": "Legalize.Proofs.pairShr_correct", "uses": 5},
         {"rewrite": "pair mul", "lemma": "Legalize.Proofs.pairMul_correct", "uses": 8},
         {"rewrite": "pair shl", "lemma": "Legalize.Proofs.pairShl_correct", "uses": 3},
-        {"rewrite": "pair sub", "lemma": "Legalize.Proofs.pairSub_correct", "uses": 3}
+        {"rewrite": "pair sub", "lemma": "Legalize.Proofs.pairSub_correct", "uses": 2}
       ]
     },
     {

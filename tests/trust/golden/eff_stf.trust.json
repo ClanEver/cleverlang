@@ -33,17 +33,20 @@
     {
       "section": "proven",
       "label": "removed checks",
-      "text": "9 (bounds 8, overflow 1)",
+      "text": "12 (bounds 8, overflow 4)",
       "items": [
         {"function": "Ledger$get", "reason": "bounds", "by": "branch"},
         {"function": "Ledger$set", "reason": "bounds", "by": "branch"},
         {"function": "transfer", "reason": "bounds", "by": "branch"},
         {"function": "transfer", "reason": "bounds", "by": "branch"},
+        {"function": "transfer", "reason": "overflow", "by": "linear (2 facts, certificate checked)"},
         {"function": "twoTransfers", "reason": "bounds", "by": "branch"},
         {"function": "twoTransfers", "reason": "bounds", "by": "branch"},
         {"function": "twoTransfers", "reason": "overflow", "by": "range"},
         {"function": "twoTransfers", "reason": "bounds", "by": "branch"},
-        {"function": "twoTransfers", "reason": "bounds", "by": "branch"}
+        {"function": "twoTransfers", "reason": "bounds", "by": "branch"},
+        {"function": "twoTransfers", "reason": "overflow", "by": "linear (2 facts, certificate checked)"},
+        {"function": "twoTransfers", "reason": "overflow", "by": "linear (2 facts, certificate checked)"}
       ]
     },
     {
@@ -57,9 +60,9 @@
     {
       "section": "checked",
       "label": "trap sites",
-      "text": "4 (overflow 4)",
+      "text": "1 (overflow 1)",
       "items": [
-        {"overflow": 4}
+        {"overflow": 1}
       ]
     },
     {
@@ -190,10 +193,11 @@
       "laws": [
         {"name": "transfer.ensures.0", "status": "proven", "text": "total(s) == total(old(s))"}
       ],
-      "remaining": {"overflow": 1},
+      "remaining": {},
       "removed": [
         {"reason": "bounds", "by": "branch"},
-        {"reason": "bounds", "by": "branch"}
+        {"reason": "bounds", "by": "branch"},
+        {"reason": "overflow", "by": "linear (2 facts, certificate checked)"}
       ],
       "discharged": [],
       "assumptions": [],
@@ -206,13 +210,15 @@
       "name": "twoTransfers",
       "line": 60,
       "laws": [],
-      "remaining": {"overflow": 3},
+      "remaining": {"overflow": 1},
       "removed": [
         {"reason": "bounds", "by": "branch"},
         {"reason": "bounds", "by": "branch"},
         {"reason": "overflow", "by": "range"},
         {"reason": "bounds", "by": "branch"},
-        {"reason": "bounds", "by": "branch"}
+        {"reason": "bounds", "by": "branch"},
+        {"reason": "overflow", "by": "linear (2 facts, certificate checked)"},
+        {"reason": "overflow", "by": "linear (2 facts, certificate checked)"}
       ],
       "discharged": [],
       "assumptions": [],

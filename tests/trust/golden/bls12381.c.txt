@@ -708,7 +708,7 @@ function Bls12G1.bitAt  (lib/crypto/bls12381.clv:11972)
               removed        bounds (range) 1
 function Bls12G1.window  (lib/crypto/bls12381.clv:11975)
   checks      remaining      overflow 2
-              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
 function Bls12G1.lookup  (lib/crypto/bls12381.clv:11985)
   checks      remaining      overflow 1
@@ -799,7 +799,7 @@ function Bls12G1.bitAtSecret  (lib/crypto/bls12381.clv:12583)
               removed        bounds (range) 1
 function Bls12G1.windowSecret  (lib/crypto/bls12381.clv:12586)
   checks      remaining      overflow 2
-              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
 function Bls12G1.lookupSecret  (lib/crypto/bls12381.clv:12594)
   checks      remaining      none
@@ -999,7 +999,7 @@ function Bls12G2.bitAt  (lib/crypto/bls12381.clv:11972)
               removed        bounds (range) 1
 function Bls12G2.window  (lib/crypto/bls12381.clv:11975)
   checks      remaining      overflow 2
-              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
 function Bls12G2.lookup  (lib/crypto/bls12381.clv:11985)
   checks      remaining      overflow 1
@@ -1084,7 +1084,7 @@ function Bls12G2.bitAtSecret  (lib/crypto/bls12381.clv:12583)
               removed        bounds (range) 1
 function Bls12G2.windowSecret  (lib/crypto/bls12381.clv:12586)
   checks      remaining      overflow 2
-              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
 function Bls12G2.lookupSecret  (lib/crypto/bls12381.clv:12594)
   checks      remaining      none

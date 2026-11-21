@@ -157,9 +157,8 @@ struct ClvParams_k0 {
   u5_ior: u32,
 }
 @group(0) @binding(1) var<uniform> k0_params: ClvParams_k0;
-@group(0) @binding(2) var<storage, read_write> k0_trap: array<atomic<u32>>;
 
-fn clv_k0_f0_glassField(l0: u32, l1: u32, l2: u32, l182: u32, l3: u32, l4: u32, l5: u32, l6: u32, clv_tf: ptr<function, u32>) {
+fn clv_k0_f0_glassField(l0: u32, l1: u32, l2: u32, l181: u32, l3: u32, l4: u32, l5: u32, l6: u32) {
   var l8: u32 = 0u;
   var l10: u32 = 0u;
   var l12: u32 = 0u;
@@ -268,47 +267,42 @@ fn clv_k0_f0_glassField(l0: u32, l1: u32, l2: u32, l182: u32, l3: u32, l4: u32, 
   var l144: u32 = 0u;
   var l145: u32 = 0u;
   var l146: u32 = 0u;
+  var l187: u32 = 0u;
   var l188: u32 = 0u;
   var l189: u32 = 0u;
   var l190: u32 = 0u;
   var l191: u32 = 0u;
-  var l192: u32 = 0u;
+  var l193: u32 = 0u;
   var l194: u32 = 0u;
   var l195: u32 = 0u;
   var l196: u32 = 0u;
   var l197: u32 = 0u;
   var l198: u32 = 0u;
   var l199: u32 = 0u;
-  var l200: u32 = 0u;
-  var l201: u32 = 0u;
-  var l205: u32 = 0u;
-  var l209: u32 = 0u;
-  l188 = select(0u, 1u, l3 == 0u);
-  l189 = select(0u, 1u, l4 == 0u);
-  l8 = select(l189, 1u, l188 != 0u);
+  var l203: u32 = 0u;
+  var l207: u32 = 0u;
+  l187 = select(0u, 1u, l3 == 0u);
+  l188 = select(0u, 1u, l4 == 0u);
+  l8 = select(l188, 1u, l187 != 0u);
   if (l8 != 0u) {
     return;
   }
   l10 = (l3 * l4);
-  l190 = select(0u, 1u, l0 >= l10);
-  if (l190 != 0u) {
+  l189 = select(0u, 1u, l0 >= l10);
+  if (l189 != 0u) {
     return;
   }
   l12 = (l0 * 4u);
-  l191 = (l12 + 3u);
-  l192 = select(0u, 1u, l191 < l12);
-  l194 = (0u + l192);
-  l195 = select(0u, 1u, l182 < l194);
-  l196 = select(0u, 1u, l182 == l194);
-  l197 = select(0u, 1u, l2 <= l191);
-  l198 = (l196 & l197);
-  l199 = (l195 | l198);
-  if (l199 != 0u) {
+  l190 = (l12 + 3u);
+  l191 = select(0u, 1u, l190 < l12);
+  l193 = (0u + l191);
+  l194 = select(0u, 1u, l181 < l193);
+  l195 = select(0u, 1u, l181 == l193);
+  l196 = select(0u, 1u, l2 <= l190);
+  l197 = (l195 & l196);
+  l198 = (l194 | l197);
+  if (l198 != 0u) {
     return;
-  }
-  l200 = select(0u, 1u, l3 == 0u);
-  if (l200 != 0u) {
-    { *clv_tf = 1u; return; }
   }
   l17 = (l0 % l3);
   l19 = (l0 / l3);
@@ -426,7 +420,7 @@ fn clv_k0_f0_glassField(l0: u32, l1: u32, l2: u32, l182: u32, l3: u32, l4: u32, 
   }
   l93 = l134;
   k0_b0[(l1 + l12)] = bitcast<f32>(l93);
-  l201 = (l12 + 1u);
+  l199 = (l12 + 1u);
   l96 = clv_f32_mul(l89, 1043878380u);
   l97 = clv_f32_sub(1065017672u, l96);
   l138 = select(0u, 1u, (!(clv_f32_isnan(l97) || clv_f32_isnan(0u))) && (clv_f32_cmp_key(l97) < clv_f32_cmp_key(0u)));
@@ -438,8 +432,8 @@ fn clv_k0_f0_glassField(l0: u32, l1: u32, l2: u32, l182: u32, l3: u32, l4: u32, 
     l139 = l141;
   }
   l98 = l139;
-  k0_b0[(l1 + l201)] = bitcast<f32>(l98);
-  l205 = (l12 + 2u);
+  k0_b0[(l1 + l199)] = bitcast<f32>(l98);
+  l203 = (l12 + 2u);
   l101 = clv_f32_mul(l89, 1047904911u);
   l102 = clv_f32_sub(1065017672u, l101);
   l143 = select(0u, 1u, (!(clv_f32_isnan(l102) || clv_f32_isnan(0u))) && (clv_f32_cmp_key(l102) < clv_f32_cmp_key(0u)));
@@ -451,9 +445,9 @@ fn clv_k0_f0_glassField(l0: u32, l1: u32, l2: u32, l182: u32, l3: u32, l4: u32, 
     l144 = l146;
   }
   l103 = l144;
-  k0_b0[(l1 + l205)] = bitcast<f32>(l103);
-  l209 = (l12 + 3u);
-  k0_b0[(l1 + l209)] = bitcast<f32>(1065353216u);
+  k0_b0[(l1 + l203)] = bitcast<f32>(l103);
+  l207 = (l12 + 3u);
+  k0_b0[(l1 + l207)] = bitcast<f32>(1065353216u);
   return;
 }
 
@@ -464,9 +458,5 @@ fn glassField(@builtin(global_invocation_id) clv_gid: vec3<u32>) {
   if (clv_idx >= k0_params.count) {
     return;
   }
-  var clv_tf: u32 = 0u;
-  clv_k0_f0_glassField(clv_idx, 0u, k0_params.u0_out_len_lo, k0_params.u1_out_len_hi, k0_params.u2_width, k0_params.u3_height, k0_params.u4_time, k0_params.u5_ior, &clv_tf);
-  if (clv_tf != 0u) {
-    atomicStore(&k0_trap[0u], 1u);
-  }
+  clv_k0_f0_glassField(clv_idx, 0u, k0_params.u0_out_len_lo, k0_params.u1_out_len_hi, k0_params.u2_width, k0_params.u3_height, k0_params.u4_time, k0_params.u5_ior);
 }

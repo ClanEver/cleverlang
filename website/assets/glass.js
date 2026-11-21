@@ -202,17 +202,20 @@ async function startWebGPU(canvas, badge) {
         size: 32,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
       });
-      const trapBuf = device.createBuffer({
-        size: 4,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-      });
+      const entries = [
+        { binding: 0, resource: { buffer: fieldBuf } },
+        { binding: 1, resource: { buffer: computeParamsBuf } }
+      ];
+      if (clvWgsl.includes('@binding(2)')) {
+        const trapBuf = device.createBuffer({
+          size: 4,
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+        });
+        entries.push({ binding: 2, resource: { buffer: trapBuf } });
+      }
       computeBindGroup = device.createBindGroup({
         layout: computePipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: fieldBuf } },
-          { binding: 1, resource: { buffer: computeParamsBuf } },
-          { binding: 2, resource: { buffer: trapBuf } }
-        ]
+        entries
       });
       hasCompute = 1.0;
     }

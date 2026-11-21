@@ -1544,7 +1544,7 @@ function Secp256k1.bitAt  (lib/crypto/ecdsa.clv:11972)
               removed        bounds (range) 1
 function Secp256k1.window  (lib/crypto/ecdsa.clv:11975)
   checks      remaining      overflow 2
-              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
 function Secp256k1.lookup  (lib/crypto/ecdsa.clv:11985)
   checks      remaining      overflow 1
@@ -1639,7 +1639,7 @@ function Secp256k1.bitAtSecret  (lib/crypto/ecdsa.clv:12583)
               removed        bounds (range) 1
 function Secp256k1.windowSecret  (lib/crypto/ecdsa.clv:12586)
   checks      remaining      overflow 2
-              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
 function Secp256k1.lookupSecret  (lib/crypto/ecdsa.clv:12594)
   checks      remaining      none
@@ -1692,7 +1692,7 @@ function P256.bitAt  (lib/crypto/ecdsa.clv:11972)
               removed        bounds (range) 1
 function P256.window  (lib/crypto/ecdsa.clv:11975)
   checks      remaining      overflow 2
-              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
 function P256.lookup  (lib/crypto/ecdsa.clv:11985)
   checks      remaining      overflow 1
@@ -1787,7 +1787,7 @@ function P256.bitAtSecret  (lib/crypto/ecdsa.clv:12583)
               removed        bounds (range) 1
 function P256.windowSecret  (lib/crypto/ecdsa.clv:12586)
   checks      remaining      overflow 2
-              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
 function P256.lookupSecret  (lib/crypto/ecdsa.clv:12594)
   checks      remaining      none
@@ -1834,7 +1834,7 @@ function P384.bitAt  (lib/crypto/ecdsa.clv:11972)
               removed        bounds (range) 1
 function P384.window  (lib/crypto/ecdsa.clv:11975)
   checks      remaining      overflow 2
-              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
 function P384.lookup  (lib/crypto/ecdsa.clv:11985)
   checks      remaining      overflow 1
@@ -1923,7 +1923,7 @@ function P384.bitAtSecret  (lib/crypto/ecdsa.clv:12583)
               removed        bounds (range) 1
 function P384.windowSecret  (lib/crypto/ecdsa.clv:12586)
   checks      remaining      overflow 2
-              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 17
+              removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
 function P384.lookupSecret  (lib/crypto/ecdsa.clv:12594)
   checks      remaining      none

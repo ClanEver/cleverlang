@@ -1,7 +1,7 @@
 build      program                  sha256:51f00b84abe1407cd79ecef95ca48a2ba420a126fba7a38bd120bf697d67bfc6  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
-proven     removed checks           1 (bounds 1)
-checked    trap sites               21 (overflow 16, unreachable 4, unwrap 1)
+proven     removed checks           2 (bounds 1, overflow 1)
+checked    trap sites               20 (overflow 15, unreachable 4, unwrap 1)
            scheduled order          17 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
            optimizer                11 of 11 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 11 of 11; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
@@ -9,9 +9,9 @@ trusted    C compiler               the host's C compiler (identity left out: --
            CPU                      executes the instructions as documented
 
 function parse  (tests/cases/adt_result.clv:9)
-  checks      remaining      overflow 3, unreachable 1
-              removed        bounds (linear (3 facts, certificate checked)) 1
-  schedule    reordered      1 regions (13 items), validated
+  checks      remaining      overflow 2, unreachable 1
+              removed        bounds (linear (3 facts, certificate checked)) 1, overflow (linear (2 facts, certificate checked)) 1
+  schedule    reordered      1 regions (11 items), validated
 function digits  (tests/cases/adt_result.clv:21)
   checks      remaining      none
   schedule    reordered      1 regions (22 items), validated
