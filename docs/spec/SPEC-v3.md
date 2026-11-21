@@ -7441,7 +7441,8 @@ the bytes `utf8Encode` writes are those of `utf8TableSays`, RFC 3629's table wri
 without a buffer (with the same shifts and masks: that it is the RFC's table is read, not
 proven; generated inputs are vacuous for this law, so only the proof checks it);
 the converse, `utf8_decode_canonical` (what `utf8DecodeAt` accepts is an encoding), is
-tested: the kernel's `simp` does not unfold the decoder's continuation-byte loop): `parseU64(x.toStringRadix(b), b) == Ok(x)` and
+proven by the kernel too (2026-11-22, one law per class of lead byte, the encoder rewritten
+by `utf8_encodes_table`)): `parseU64(x.toStringRadix(b), b) == Ok(x)` and
 the signed one for every base; `parseF64(x.toStr())` gives `x`'s bits for every `F64` and
 `parseF32(x.toStr())` for every `F32` (NaN: the canonical NaN); `s.split(t).join(t) == s` for a
 non-empty `t`; `trim` idempotent; `s.replace(a, a) == s`; `find` finds the first occurrence;

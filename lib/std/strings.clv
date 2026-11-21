@@ -1595,8 +1595,120 @@ fun utf8DecodeCanonical(b0: U8, b1: U8, b2: U8, b3: U8): Bool {
   utf8EncodesTo(d.c, b0, b1, b2, b3, d.len)
 }
 
-// (tested: the kernel's `simp` does not unfold the decoder's continuation-byte loop)
+// utf8_decode_canonical, by Clever's kernel, one law per class of lead byte (each within the
+// data kernel's `simp` budget). Splitting on the lead byte makes the sequence length a constant,
+// splitting on the continuation bytes unrolls the decoder's loop, and `utf8_encodes_table`
+// rewrites the encoder to RFC 3629's table, which is words only, so the solver closes each case.
+// Each class law reads `if (class) C else true`: the form in which the last law applies them.
+law utf8_dec_ascii(b0: U8, b1: U8, b2: U8, b3: U8):
+  if (b0 < 128u8) { utf8DecodeCanonical(b0, b1, b2, b3) } else { true }
+  proof by
+    cases b0 < 128u8
+    simp
+
+law utf8_dec_invalid(b0: U8, b1: U8, b2: U8, b3: U8):
+  if (!(b0 < 128u8) && (b0 < 194u8 || b0 > 244u8)) {
+    utf8DecodeCanonical(b0, b1, b2, b3)
+  } else {
+    true
+  }
+  proof by
+    cases b0 < 128u8
+    cases b0 < 194u8
+    cases b0 > 244u8
+    simp
+
+law utf8_dec_2(b0: U8, b1: U8, b2: U8, b3: U8):
+  if (!(b0 < 194u8) && b0 < 224u8) { utf8DecodeCanonical(b0, b1, b2, b3) } else { true }
+  proof by
+    cases b0 < 194u8
+    cases b0 < 224u8
+    simp [utf8_encodes_table]
+
+law utf8_dec_3(b0: U8, b1: U8, b2: U8, b3: U8):
+  if (!(b0 < 224u8) && b0 < 240u8) { utf8DecodeCanonical(b0, b1, b2, b3) } else { true }
+  proof by
+    cases b0 < 224u8
+    cases b0 < 240u8
+    cases b2 < 128u8
+    cases b2 > 191u8
+    simp [utf8_encodes_table]
+
+// four bytes, the third not a continuation byte
+law utf8_dec_4_bad2(b0: U8, b1: U8, b2: U8, b3: U8):
+  if (!(b0 < 240u8) && !(b0 > 244u8) && (b2 < 128u8 || b2 > 191u8)) {
+    utf8DecodeCanonical(b0, b1, b2, b3)
+  } else {
+    true
+  }
+  proof by
+    cases b0 < 240u8
+    cases b0 > 244u8
+    cases b2 < 128u8
+    cases b2 > 191u8
+    simp [utf8_encodes_table]
+
+// four bytes, the third a continuation byte, the fourth not
+law utf8_dec_4_bad3(b0: U8, b1: U8, b2: U8, b3: U8):
+  if (!(b0 < 240u8) && !(b0 > 244u8) && !(b2 < 128u8) && !(b2 > 191u8) &&
+    (b3 < 128u8 || b3 > 191u8)) {
+    utf8DecodeCanonical(b0, b1, b2, b3)
+  } else {
+    true
+  }
+  proof by
+    cases b0 < 240u8
+    cases b0 > 244u8
+    cases b2 < 128u8
+    cases b2 > 191u8
+    cases b3 < 128u8
+    cases b3 > 191u8
+    simp [utf8_encodes_table]
+
+// four bytes, both continuation bytes in range
+law utf8_dec_4_cont(b0: U8, b1: U8, b2: U8, b3: U8):
+  if (!(b0 < 240u8) && !(b0 > 244u8) && !(b2 < 128u8) && !(b2 > 191u8) && !(b3 < 128u8) &&
+    !(b3 > 191u8)) {
+    utf8DecodeCanonical(b0, b1, b2, b3)
+  } else {
+    true
+  }
+  proof by
+    cases b0 < 240u8
+    cases b0 > 244u8
+    cases b2 < 128u8
+    cases b2 > 191u8
+    cases b3 < 128u8
+    cases b3 > 191u8
+    simp [utf8_encodes_table]
+
+law utf8_dec_4(b0: U8, b1: U8, b2: U8, b3: U8):
+  if (!(b0 < 240u8) && !(b0 > 244u8)) { utf8DecodeCanonical(b0, b1, b2, b3) } else { true }
+  proof by
+    use utf8_dec_4_bad2(b0, b1, b2, b3)
+    use utf8_dec_4_bad3(b0, b1, b2, b3)
+    use utf8_dec_4_cont(b0, b1, b2, b3)
+    cases b0 < 240u8
+    cases b0 > 244u8
+    cases b2 < 128u8
+    cases b2 > 191u8
+    cases b3 < 128u8
+    cases b3 > 191u8
+    simp [utf8_dec_4_bad2, utf8_dec_4_bad3, utf8_dec_4_cont]
+
 law utf8_decode_canonical(b0: U8, b1: U8, b2: U8, b3: U8): utf8DecodeCanonical(b0, b1, b2, b3)
+  proof by
+    use utf8_dec_invalid(b0, b1, b2, b3)
+    use utf8_dec_ascii(b0, b1, b2, b3)
+    use utf8_dec_2(b0, b1, b2, b3)
+    use utf8_dec_3(b0, b1, b2, b3)
+    use utf8_dec_4(b0, b1, b2, b3)
+    cases b0 < 128u8
+    cases b0 < 194u8
+    cases b0 < 224u8
+    cases b0 < 240u8
+    cases b0 > 244u8
+    simp [utf8_dec_invalid, utf8_dec_ascii, utf8_dec_2, utf8_dec_3, utf8_dec_4]
 
 // SWAR eight-digit check: isEightDigits(x) holds iff every byte of x is an ASCII digit '0'..'9'.
 private fun byteIsDigit(x: U64, shift: U64): Bool {

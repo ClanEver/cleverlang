@@ -352,7 +352,7 @@ Summary (laws in the module; the prelude's `Eq`/`Ord` laws and loop invariants n
 | `hash.clv` | 11 | 9 | 2 | 0 | the same |
 | `hashmap.clv` | 18 (+5 in `tests/cases/std_hashmap.clv`) | 16 | 2 | 5 | 16 kernel, of which 3 checked the wrong table |
 | `collections.clv` | 17 | 2 | 0 | 15 | 4 tested |
-| `strings.clv` | 14 | 5 | 0 | 9 | 2 kernel, 9 tested |
+| `strings.clv` | 43 | 14 | 0 | 29 | 2 kernel, 9 tested |
 | `base64.clv` | 5 | 2 | 0 | 3 | 3 tested |
 | `time.clv` | 2 | 0 | 0 | 2 | the same |
 | `json.clv` | 2 (+4 derived `Codec<Json>` laws in `tests/cases/std_json.clv`) | 0 | 0 | 6 | the same |
@@ -444,7 +444,7 @@ no law); the `Deque` (tested against Python's `deque`); `isSorted`, `contains`, 
 |---|---|---|---|
 | `utf8_roundtrip` | **kernel** | every `U32` c: a scalar value encodes and `utf8DecodeAt` gives c and the sequence length back; a non-scalar is refused and nothing is written | `cases c < 128; cases c < 2048; cases c < 65536; simp` |
 | `utf8_encodes_table` | **kernel** | every c, bytes b0..b3, n: `utf8Encode` writes exactly b0..b(n-1) iff `utf8TableSays`, RFC 3629's table written out with no buffer, says so. `utf8TableSays` uses the same shifts and masks as `utf8Encode`, so what this adds over `utf8_roundtrip` is mainly that the bytes are written where and as the table says; that it is RFC 3629's table was checked by reading, not proven. `clever test` of this law is vacuous (random bytes almost never form an encoding, so both sides are false): a wrong mask in the 3-byte case passes 556 generated inputs and is refused only by the proof | the same script |
-| `utf8_decode_canonical` | tested | whatever `utf8DecodeAt` decodes from 4 bytes is the encoding of what it returns (it accepts no overlong form, surrogate or value above U+10FFFF) | the kernel's `simp` stops at the decoder's continuation-byte loop. Tried 2026-11-22: case splits on `b0` (`< 128`, `< 194`, `> 244`, `< 224`, `< 240`) make the length concrete, but `simp` then stalls already in the ASCII case ("no proof within 1500 steps") on the encoder's tests of `cast32(b0)` (`isScalar`, `< 128u32`), which the hypotheses about `b0` do not decide; it would need bridging laws (`bv`) used as lemmas, and the multi-byte cases the range of the decoded value |
+| `utf8_decode_canonical` | **kernel** (2026-11-22) | whatever `utf8DecodeAt` decodes from 4 bytes is the encoding of what it returns (it accepts no overlong form, surrogate or value above U+10FFFF) | one law per class of lead byte, each within `simp`'s step budget: `utf8_dec_ascii`, `utf8_dec_invalid`, `utf8_dec_2`, `utf8_dec_3`, and for four bytes `utf8_dec_4_bad2` / `utf8_dec_4_bad3` / `utf8_dec_4_cont` combined into `utf8_dec_4` (all **kernel**). Each splits on the lead byte (the length becomes a constant) and on the continuation bytes (the decoder's loop unrolls), and rewrites the encoder with `utf8_encodes_table` (`simp [utf8_encodes_table]`), so what is left is words only and the solver closes it; each reads `if (class) C else true`, the form in which `simp` applies a lemma once its premise follows from the case hypotheses, which is how `utf8_dec_4` and `utf8_decode_canonical` combine them (`use` the class laws, split on the lead byte, `simp`). Until 2026-11-22 tested only: one script for all classes exceeded the 1500-step budget, and without `utf8_encodes_table` the encoder's tests of the decoded value exceed the size the solver is asked about |
 | `is_eight_digits_spec` | **kernel** | `isEightDigits(x)` holds iff all 8 bytes of `x` are ASCII digits `'0'..'9'` | `bv` |
 | `not_digit_mask_spec` | **kernel** | `notDigit(w ^ 0x3030303030303030) & 0x8080808080808080` sets bit 7 at the first non-digit byte (and is 0 iff all 8 bytes are ASCII digits) | `bv` |
 | `four_value_spec` | **kernel** | for four decimal digits `d0..d3 < 10`, SWAR `fourValue` computes `1000·d0 + 100·d1 + 10·d2 + d3` | `bv` |
@@ -454,7 +454,8 @@ no law); the `Deque` (tested against Python's `deque`); `isSorted`, `contains`, 
 
 What the UTF-8 proofs give: `utf8Encode` is the table of RFC 3629 §3 (the table in
 `utf8TableSays` is read against the RFC, not proven to be it), and decoding inverts it on
-every scalar value. **Not proven:** the converse (`utf8_decode_canonical`, tested), that
+every scalar value, and (`utf8_decode_canonical`) whatever the decoder accepts is an encoding.
+**Not proven:** that
 `utf8ErrorAt` and the built-in validation of `String` (§2.2) accept exactly the concatenations
 of encodings, and `fromUtf8Lossy`'s maximal subparts (tested against Python's codec).
 
