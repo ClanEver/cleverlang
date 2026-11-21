@@ -2,10 +2,15 @@
 // for UTF-8 (§2.2), so a `Buf<String>` sorts and searches through `lib/std/collections.clv`.
 // Appended after `Clever/Prelude/ord.clv` (`Driver.withOrdPrelude`) to a program that names
 // `String` or `Bytes` as a type argument (`Buf<String>`, `MinHeap<Bytes>`, ...). The trait
-// laws of these impls are tested by `clever test` (tests/std/run.sh), not proven
+// laws of these impls are proven in the Lean model (`clever_text_laws`: the model's `==` of
+// the bytes is equality and its `compareTo` the lexicographic order, `preludeText` of
+// `Clever/Backend/LeanModel.lean`) and tested by `clever test` (tests/std/run.sh)
 // (docs/guides/PROOF_STATUS.md).
 impl Eq for String {
   fun eq(&this, other: &String): Bool = this == other
+  law reflexive proof by lean: clever_text_laws
+  law symmetric proof by lean: clever_text_laws
+  law transitive proof by lean: clever_text_laws
 }
 
 impl Ord for String {
@@ -13,10 +18,16 @@ impl Ord for String {
     val c = this.compareTo(other)
     if (c < 0i32) Ordering.Less else if (c == 0i32) Ordering.Equal else Ordering.Greater
   }
+  law consistent proof by lean: clever_text_laws
+  law antisymmetric proof by lean: clever_text_laws
+  law leTransitive proof by lean: clever_text_laws
 }
 
 impl Eq for Bytes {
   fun eq(&this, other: &Bytes): Bool = this == other
+  law reflexive proof by lean: clever_text_laws
+  law symmetric proof by lean: clever_text_laws
+  law transitive proof by lean: clever_text_laws
 }
 
 impl Ord for Bytes {
@@ -24,4 +35,7 @@ impl Ord for Bytes {
     val c = this.compareTo(other)
     if (c < 0i32) Ordering.Less else if (c == 0i32) Ordering.Equal else Ordering.Greater
   }
+  law consistent proof by lean: clever_text_laws
+  law antisymmetric proof by lean: clever_text_laws
+  law leTransitive proof by lean: clever_text_laws
 }

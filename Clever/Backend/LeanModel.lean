@@ -3294,6 +3294,788 @@ elab \"clever_eq_laws\" : tactic => withMainContext do
   evalTactic (← `(tactic| first | decide | exact eq_comm | (simp_all; done) | (simp [eq_comm]; done)))
 "
 
+/-- The `Eq` and `Ord` impls of `String` and `Bytes` (`Clever/Prelude/ord_text.clv`), whose laws
+`clever_text_laws` proves (SPEC-v3 §2.13, §3.4). -/
+def textImplFns : List String := ["Eq.eq<String>", "Eq.eq<Bytes>", "Ord.compare<String>", "Ord.compare<Bytes>"]
+
+/-- `clever_text_laws` (SPEC-v3 §2.13, §3.4): `==` of `String` / `Bytes` in the model is equality
+of the bytes and `compareTo` their lexicographic order, proved once here for copies of the word
+loops `Core.Elab.bufCompareSyntax` emits; the tactic rewrites the impls' `eq` and `compare` (the
+same definitions) with these facts and closes the six laws with facts about lists. Emitted after
+the rest of the prelude (it uses `loadLe64`, `loadBe64` and `loopNat`) for a program with
+`textImplFns`. -/
+def preludeText : String := "/-! ### `==` and `compareTo` of `String` and `Bytes` (SPEC-v3 §2.13)
+
+In a model of a program with the impls of `Clever/Prelude/ord_text.clv`: their `eq` is
+equality and their `compare` the lexicographic order of the bytes (`clvTextEq_spec`,
+`clvTextCmp_spec`), so `clever_text_laws` proves their `Eq` and `Ord` laws. -/
+
+theorem clv_if_t {α : Sort u} {c : Prop} [Decidable c] {x y : α} (h : c) : (if c then x else y) = x := by
+  simp [h]
+
+theorem clv_if_f {α : Sort u} {c : Prop} [Decidable c] {x y : α} (h : ¬ c) : (if c then x else y) = y := by
+  simp [h]
+
+/-- The bytes `==` and `compareTo` of `String` / `Bytes` look at: the first `size mod 2^64`
+(the model's lengths are `UInt64.ofNat size`; every array a program builds is shorter). -/
+def clvText (a : Array UInt8) : List UInt8 := a.toList.take (a.size % 18446744073709551616)
+
+theorem clv_or_shift (acc b k : Nat) (h : acc < 2 ^ k) : acc ||| b * 2 ^ k = acc + b * 2 ^ k := by
+  rw [Nat.or_comm, Nat.mul_comm, ← Nat.two_pow_add_eq_or_of_lt h, Nat.add_comm]
+
+theorem clv_u8_shift (x : UInt8) (k : Nat) (hk : k ≤ 56) :
+    (x.toUInt64 <<< (UInt64.ofNat k)).toNat = x.toNat * 2 ^ k := by
+  have hx := x.toNat_lt
+  rw [UInt64.toNat_shiftLeft, UInt8.toNat_toUInt64, UInt64.toNat_ofNat']
+  have hk' : k % 2 ^ 64 % 64 = k := by
+    rw [Nat.mod_eq_of_lt (by have := Nat.lt_pow_self (n := k) (show 1 < 2 by decide); omega)]
+    omega
+  rw [hk', Nat.shiftLeft_eq]
+  apply Nat.mod_eq_of_lt
+  have : 2 ^ k ≤ 2 ^ 56 := Nat.pow_le_pow_right (by decide) hk
+  calc x.toNat * 2 ^ k < 256 * 2 ^ k := by apply Nat.mul_lt_mul_of_pos_right hx; exact Nat.two_pow_pos k
+    _ ≤ 256 * 2 ^ 56 := Nat.mul_le_mul_left _ this
+    _ = 2 ^ 64 := by decide
+
+theorem loadLe64_toNat (a : Array UInt8) (off : Nat) : (loadLe64 a off).toNat =
+    (a.getD off 0).toNat + (a.getD (off + 1) 0).toNat * 2 ^ 8 + (a.getD (off + 2) 0).toNat * 2 ^ 16 +
+    (a.getD (off + 3) 0).toNat * 2 ^ 24 + (a.getD (off + 4) 0).toNat * 2 ^ 32 +
+    (a.getD (off + 5) 0).toNat * 2 ^ 40 + (a.getD (off + 6) 0).toNat * 2 ^ 48 +
+    (a.getD (off + 7) 0).toNat * 2 ^ 56 := by
+  have b0 := (a.getD (off + 0) 0).toNat_lt
+  have b1 := (a.getD (off + 1) 0).toNat_lt
+  have b2 := (a.getD (off + 2) 0).toNat_lt
+  have b3 := (a.getD (off + 3) 0).toNat_lt
+  have b4 := (a.getD (off + 4) 0).toNat_lt
+  have b5 := (a.getD (off + 5) 0).toNat_lt
+  have b6 := (a.getD (off + 6) 0).toNat_lt
+  have b7 := (a.getD (off + 7) 0).toNat_lt
+  simp only [loadLe64, UInt64.toNat_or]
+  rw [show (0 : UInt64) = UInt64.ofNat 0 from rfl, show (8 : UInt64) = UInt64.ofNat 8 from rfl,
+    show (16 : UInt64) = UInt64.ofNat 16 from rfl, show (24 : UInt64) = UInt64.ofNat 24 from rfl,
+    show (32 : UInt64) = UInt64.ofNat 32 from rfl, show (40 : UInt64) = UInt64.ofNat 40 from rfl,
+    show (48 : UInt64) = UInt64.ofNat 48 from rfl, show (56 : UInt64) = UInt64.ofNat 56 from rfl]
+  simp only [clv_u8_shift _ _ (by decide : (0 : Nat) ≤ 56), clv_u8_shift _ _ (by decide : (8 : Nat) ≤ 56),
+    clv_u8_shift _ _ (by decide : (16 : Nat) ≤ 56), clv_u8_shift _ _ (by decide : (24 : Nat) ≤ 56),
+    clv_u8_shift _ _ (by decide : (32 : Nat) ≤ 56), clv_u8_shift _ _ (by decide : (40 : Nat) ≤ 56),
+    clv_u8_shift _ _ (by decide : (48 : Nat) ≤ 56), clv_u8_shift _ _ (by decide : (56 : Nat) ≤ 56)]
+  simp only [Nat.add_zero] at b0 ⊢
+  simp only [Nat.pow_zero, Nat.mul_one] at b0 ⊢
+  simp (disch := omega) only [clv_or_shift]
+
+/-- A `for` loop over `[i, i + n)` that breaks with `false` at the first `k` without `P k`. -/
+theorem clv_loop_all {f : Nat → Bool → Except Trap (ForInStep Bool)} (P : Nat → Prop)
+    [DecidablePred P] (i n : Nat)
+    (hf : ∀ k r, i ≤ k → k < i + n → f k r = if P k then .ok (.yield r) else .ok (.done false))
+    (r : Bool) : loopNat i n r f = .ok (r && decide (∀ k, k < n → P (i + k))) := by
+  induction n generalizing i r with
+  | zero =>
+    have : (∀ k, k < 0 → P (i + k)) := fun k h => absurd h (Nat.not_lt_zero k)
+    rw [decide_eq_true this, Bool.and_true]
+    rfl
+  | succ n ih =>
+    rw [loopNat, hf i r (Nat.le_refl i) (by omega)]
+    by_cases hp : P i
+    · simp only [hp, ite_true, except_ok_bind]
+      rw [ih (i + 1) (fun k r h1 h2 => hf k r (by omega) (by omega)) r]
+      have e : (∀ k, k < n → P (i + 1 + k)) ↔ (∀ k, k < n + 1 → P (i + k)) := by
+        constructor
+        · intro h k hk
+          by_cases hk0 : k = 0
+          · subst hk0; simpa using hp
+          · have := h (k - 1) (by omega); rwa [show i + 1 + (k - 1) = i + k by omega] at this
+        · intro h k hk; have := h (k + 1) (by omega); rwa [show i + (k + 1) = i + 1 + k by omega] at this
+      simp only [e]
+    · simp only [hp, ite_false, except_ok_bind, except_pure_ok, Except.ok.injEq]
+      have : ¬ (∀ k, k < n + 1 → P (i + k)) := fun h => hp (by simpa using h 0 (by omega))
+      simp only [this, decide_false, Bool.and_false]
+
+theorem clv_word_eq (a b : Array UInt8) (off : Nat) :
+    loadLe64 a off = loadLe64 b off ↔ ∀ j, j < 8 → a.getD (off + j) 0 = b.getD (off + j) 0 := by
+  constructor
+  · intro h
+    have hn := congrArg UInt64.toNat h
+    rw [loadLe64_toNat, loadLe64_toNat] at hn
+    have a0 := (a.getD off 0).toNat_lt
+    have a1 := (a.getD (off + 1) 0).toNat_lt
+    have a2 := (a.getD (off + 2) 0).toNat_lt
+    have a3 := (a.getD (off + 3) 0).toNat_lt
+    have a4 := (a.getD (off + 4) 0).toNat_lt
+    have a5 := (a.getD (off + 5) 0).toNat_lt
+    have a6 := (a.getD (off + 6) 0).toNat_lt
+    have a7 := (a.getD (off + 7) 0).toNat_lt
+    have b0 := (b.getD off 0).toNat_lt
+    have b1 := (b.getD (off + 1) 0).toNat_lt
+    have b2 := (b.getD (off + 2) 0).toNat_lt
+    have b3 := (b.getD (off + 3) 0).toNat_lt
+    have b4 := (b.getD (off + 4) 0).toNat_lt
+    have b5 := (b.getD (off + 5) 0).toNat_lt
+    have b6 := (b.getD (off + 6) 0).toNat_lt
+    have b7 := (b.getD (off + 7) 0).toNat_lt
+    simp only [Nat.reducePow] at *
+    intro j hj
+    apply UInt8.toNat_inj.mp
+    rcases (by omega : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 ∨ j = 5 ∨ j = 6 ∨ j = 7) with
+      h | h | h | h | h | h | h | h <;> subst h <;> (try simp only [Nat.add_zero]) <;> omega
+  · intro h
+    simp only [loadLe64]
+    rw [h 0 (by decide), h 1 (by decide), h 2 (by decide), h 3 (by decide), h 4 (by decide),
+      h 5 (by decide), h 6 (by decide), h 7 (by decide)]
+
+theorem clvText_eq_iff (a b : Array UInt8) : clvText a = clvText b ↔
+    UInt64.ofNat a.size = UInt64.ofNat b.size ∧
+      ∀ k, k < (UInt64.ofNat a.size).toNat → a.getD k 0 = b.getD k 0 := by
+  have ha : (UInt64.ofNat a.size).toNat = a.size % 18446744073709551616 := UInt64.toNat_ofNat' ..
+  have hb : (UInt64.ofNat b.size).toNat = b.size % 18446744073709551616 := UInt64.toNat_ofNat' ..
+  have hla : a.size % 18446744073709551616 ≤ a.size := Nat.mod_le ..
+  have hlb : b.size % 18446744073709551616 ≤ b.size := Nat.mod_le ..
+  rw [ha, ← UInt64.toNat_inj, ha, hb]
+  unfold clvText
+  constructor
+  · intro h
+    have hl := congrArg List.length h
+    simp only [List.length_take, Array.length_toList] at hl
+    refine ⟨by omega, fun k hk => ?_⟩
+    have := congrArg (fun l => l[k]?) h
+    simp only [List.getElem?_take, hk, ite_true, Array.getElem?_toList] at this
+    have hk2 : k < b.size % 18446744073709551616 := by omega
+    simp only [hk2, ite_true] at this
+    simp only [Array.getD_eq_getD_getElem?, this]
+  · intro ⟨hn, h⟩
+    apply List.ext_getElem
+    · simp only [List.length_take, Array.length_toList]; omega
+    · intro k h1 h2
+      simp only [List.length_take, Array.length_toList] at h1 h2
+      simp only [List.getElem_take, Array.getElem_toList]
+      have := h k (by omega)
+      simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem (by omega : k < a.size),
+        Array.getElem?_eq_getElem (by omega : k < b.size), Option.getD_some] at this
+      exact this
+
+/-- `this == other` of `String` and `Bytes` as the model emits it (the word loop of
+`Core.Elab.bufCompareSyntax`; the `eq` of the impls in `Clever/Prelude/ord_text.clv`). A copy:
+`clever_text_laws` uses `clvTextEq_spec` for an impl only if its `eq` is this definition. -/
+def clvTextEq (this : (Array UInt8)) (other : (Array UInt8)) : Except Trap Bool := do
+  let mut «cmp$r» : Bool := ((UInt64.ofNat this.size) == (UInt64.ofNat other.size))
+  if (if «cmp$r» then (decide ((UInt64.ofNat this.size) ≥ (8 : UInt64))) else false) then
+    for «cmp$w» in (Range64.mk (0 : UInt64) ((UInt64.ofNat this.size) / (8 : UInt64))) do
+      let _t0 := («cmp$w» * (8 : UInt64)).toNat
+      chkRange _t0 8 this.size
+      let _t1 := («cmp$w» * (8 : UInt64)).toNat
+      chkRange _t1 8 other.size
+      if ((loadLe64 this _t0) != (loadLe64 other _t1)) then
+        «cmp$r» := false
+        break
+    let mut _t6 : Bool := default
+    if «cmp$r» then
+      let _t2 ← U64.subC (UInt64.ofNat this.size) (8 : UInt64)
+      let _t3 := _t2.toNat
+      chkRange _t3 8 this.size
+      let _t4 ← U64.subC (UInt64.ofNat this.size) (8 : UInt64)
+      let _t5 := _t4.toNat
+      chkRange _t5 8 other.size
+      _t6 := ((loadLe64 this _t3) == (loadLe64 other _t5))
+    else
+      _t6 := false
+    «cmp$r» := _t6
+  else
+    if «cmp$r» then
+      for «cmp$i» in (Range64.mk (0 : UInt64) (UInt64.ofNat this.size)) do
+        chkIdx «cmp$i».toNat this.size
+        chkIdx «cmp$i».toNat other.size
+        if ((aidxU this «cmp$i».toNat) != (aidxU other «cmp$i».toNat)) then
+          «cmp$r» := false
+          break
+  pure «cmp$r»
+theorem clvTextEq_spec (a b : Array UInt8) : clvTextEq a b = .ok (decide (clvText a = clvText b)) := by
+  have forR (r : Range64) (x : Bool) (f : UInt64 → Bool → Except Trap (ForInStep Bool)) :
+      forIn r x f = loopNat r.lo.toNat (r.hi.toNat - r.lo.toNat) x (fun i b => f (UInt64.ofNat i) b) := rfl
+  have u0 : UInt64.toNat 0 = 0 := rfl
+  have ha : (UInt64.ofNat a.size).toNat = a.size % 18446744073709551616 := UInt64.toNat_ofNat' ..
+  have hla : a.size % 18446744073709551616 ≤ a.size := Nat.mod_le ..
+  have hlb : b.size % 18446744073709551616 ≤ b.size := Nat.mod_le ..
+  have hspec := clvText_eq_iff a b
+  delta clvTextEq
+  simp only [forR, u0, Nat.sub_zero]
+  by_cases hNM : UInt64.ofNat a.size = UInt64.ofNat b.size
+  · have hb : (UInt64.ofNat b.size).toNat = a.size % 18446744073709551616 := by rw [← hNM, ha]
+    have hbs : b.size % 18446744073709551616 = a.size % 18446744073709551616 := by
+      rw [← UInt64.toNat_ofNat', hb]
+    simp only [hNM, beq_self_eq_true, ite_true]
+    generalize hn : a.size % 18446744073709551616 = n at *
+    by_cases h8 : UInt64.ofNat b.size ≥ 8
+    · have h8' : 8 ≤ n := by
+        simp only [ge_iff_le, UInt64.le_iff_toNat_le, hb] at h8; exact h8
+      simp only [h8, decide_true, ite_true]
+      have hd : (UInt64.ofNat b.size / 8).toNat = n / 8 := by rw [UInt64.toNat_div, hb]; rfl
+      rw [hd]
+      have hw : ∀ k, k < n / 8 → (UInt64.ofNat k * 8).toNat = k * 8 := by
+        intro k hk
+        rw [UInt64.toNat_mul, UInt64.toNat_ofNat']
+        simp only [UInt64.reduceToNat]
+        rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+      rw [clv_loop_all (fun k => loadLe64 a (k * 8) = loadLe64 b (k * 8)) 0 (n / 8) (by
+        intro k r _ hk
+        rw [hw k (by omega)]
+        have c1 : chkRange (k * 8) 8 a.size = .ok () := by simp only [chkRange]; rw [clv_if_t (by omega)]
+        have c2 : chkRange (k * 8) 8 b.size = .ok () := by simp only [chkRange]; rw [clv_if_t (by omega)]
+        rw [c1, c2]
+        by_cases he : loadLe64 a (k * 8) = loadLe64 b (k * 8)
+        · simp [he]
+        · simp [he])]
+      have hs : U64.subC (UInt64.ofNat b.size) 8 = .ok (UInt64.ofNat b.size - 8) := by
+        simp only [U64.subC]
+        rw [clv_if_f (by simp only [UInt64.lt_iff_toNat_lt, hb, UInt64.reduceToNat]; omega)]
+      have hs' : (UInt64.ofNat b.size - 8).toNat = n - 8 := by
+        rw [UInt64.toNat_sub_of_le _ _ (by simp only [UInt64.le_iff_toNat_le, hb, UInt64.reduceToNat]; omega), hb]
+        rfl
+      have c1 : chkRange (n - 8) 8 a.size = .ok () := by simp only [chkRange]; rw [clv_if_t (by omega)]
+      have c2 : chkRange (n - 8) 8 b.size = .ok () := by simp only [chkRange]; rw [clv_if_t (by omega)]
+      simp only [Nat.zero_add]
+      by_cases hall : ∀ k, k < n / 8 → loadLe64 a (k * 8) = loadLe64 b (k * 8)
+      · have hd' := decide_eq_true hall
+        simp only [hd', Bool.true_and, ite_true, hs, hs', c1, c2, except_ok_bind, except_pure_ok, Except.ok.injEq]
+        apply Bool.eq_iff_iff.mpr
+        simp only [beq_iff_eq, decide_eq_true_eq, hspec, ha, hNM, true_and]
+        constructor
+        · intro hl k hk
+          by_cases hk2 : k < n / 8 * 8
+          · have := (clv_word_eq a b (k / 8 * 8)).mp (hall (k / 8) (by omega)) (k % 8) (by omega)
+            rwa [show k / 8 * 8 + k % 8 = k by omega] at this
+          · have := (clv_word_eq a b (n - 8)).mp hl (k - (n - 8)) (by omega)
+            rwa [show n - 8 + (k - (n - 8)) = k by omega] at this
+        · intro h; exact (clv_word_eq a b (n - 8)).mpr (fun j hj => h _ (by omega))
+      · have hd' := decide_eq_false hall
+        simp only [hd', Bool.true_and, except_ok_bind, Bool.false_eq_true, ite_false, except_pure_ok,
+          Except.ok.injEq]
+        symm
+        simp only [decide_eq_false_iff_not, hspec, ha, hNM, true_and]
+        rw [hb]
+        intro h
+        exact hall (fun k hk => (clv_word_eq a b (k * 8)).mpr (fun j hj => h _ (by omega)))
+    · have h8' : n < 8 := by
+        simp only [ge_iff_le, UInt64.le_iff_toNat_le, hb, UInt64.reduceToNat, Nat.not_le] at h8; exact h8
+      simp only [h8, decide_false, ite_false, Bool.false_eq_true, ite_true]
+      rw [← hNM, ha]
+      rw [clv_loop_all (fun k => aidxU a k = aidxU b k) 0 n (by
+        intro k r _ hk
+        have hk' : (UInt64.ofNat k).toNat = k := by rw [UInt64.toNat_ofNat']; exact Nat.mod_eq_of_lt (by omega)
+        rw [hk']
+        have c1 : chkIdx k a.size = .ok () := by simp only [chkIdx]; rw [clv_if_t (by omega)]
+        have c2 : chkIdx k b.size = .ok () := by simp only [chkIdx]; rw [clv_if_t (by omega)]
+        rw [c1, c2]
+        by_cases he : aidxU a k = aidxU b k
+        · simp only [he, bne_self_eq_false, Bool.false_eq_true, ite_false, ite_true, except_ok_bind, except_pure_ok]
+        · simp only [he, ite_false, except_ok_bind, except_pure_ok]
+          rw [clv_if_t (by simpa using he)])]
+      simp only [except_ok_bind, except_pure_ok, Bool.true_and, hspec, ha, true_and, Nat.zero_add, Except.ok.injEq]
+      simp only [hNM, true_and, aidxU]
+      rfl
+  · have hne : (UInt64.ofNat a.size == UInt64.ofNat b.size) = false := by simpa using hNM
+    simp only [hne, Bool.false_eq_true, ite_false, except_pure_ok, Except.ok.injEq]
+    simp [hspec, hNM]
+
+/-- Lexicographic order of byte lists (bytewise, so codepoint order for UTF-8). -/
+def clvLex : List UInt8 → List UInt8 → _root_.Ordering
+  | [], [] => .eq
+  | [], _ :: _ => .lt
+  | _ :: _, [] => .gt
+  | x :: xs, y :: ys => if x < y then .lt else if y < x then .gt else clvLex xs ys
+
+/-- The code `compareTo` gives an ordering: -1, 0 or 1. -/
+def clvCode : _root_.Ordering → BitVec 32
+  | .lt => 4294967295#32
+  | .eq => 0#32
+  | .gt => 1#32
+
+/-- An ordering as `lt`, `eq` or `gt` of the result type of `compare`. -/
+def clvOrd {O : Type} (lt eq gt : O) : _root_.Ordering → O
+  | .lt => lt
+  | .eq => eq
+  | .gt => gt
+
+/-- The big-endian value of the `k` bytes of `a` from `off`. -/
+def clvBe (a : Array UInt8) (off : Nat) : Nat → Nat
+  | 0 => 0
+  | k + 1 => (a.getD off 0).toNat * 256 ^ k + clvBe a (off + 1) k
+
+theorem clvBe_lt (a : Array UInt8) (off k : Nat) : clvBe a off k < 256 ^ k := by
+  induction k generalizing off with
+  | zero => simp [clvBe]
+  | succ k ih =>
+    have hx := (a.getD off 0).toNat_lt
+    have hr := ih (off + 1)
+    show (a.getD off 0).toNat * 256 ^ k + clvBe a (off + 1) k < 256 ^ (k + 1)
+    have : ((a.getD off 0).toNat + 1) * 256 ^ k ≤ 256 * 256 ^ k :=
+      Nat.mul_le_mul_right _ (by omega)
+    rw [Nat.succ_mul] at this
+    rw [Nat.pow_succ, Nat.mul_comm (256 ^ k)]
+    omega
+
+theorem clv_digit_lt (x y P r s : Nat) (h : x < y) (hr : r < P) : x * P + r < y * P + s := by
+  have := Nat.mul_le_mul_right P (show x + 1 ≤ y by omega)
+  rw [Nat.succ_mul] at this
+  omega
+
+theorem clv_or_low (x y k : Nat) (hx : x % 2 ^ k = 0) (hy : y < 2 ^ k) : x ||| y = x + y := by
+  have : x = 2 ^ k * (x / 2 ^ k) := (Nat.mul_div_cancel' (Nat.dvd_of_mod_eq_zero hx)).symm
+  rw [this, ← Nat.two_pow_add_eq_or_of_lt hy]
+
+theorem clv_or_byte (x b j : Nat) (hx : x % 2 ^ (j + 8) = 0) (hb : b < 2 ^ 8) :
+    x ||| b * 2 ^ j = x + b * 2 ^ j :=
+  clv_or_low x _ (j + 8) hx (by rw [Nat.pow_add, Nat.mul_comm (2 ^ j)]; exact Nat.mul_lt_mul_of_pos_right hb (Nat.two_pow_pos j))
+
+theorem clv_or_byte0 (x b : Nat) (hx : x % 2 ^ 8 = 0) (hb : b < 2 ^ 8) : x ||| b = x + b :=
+  clv_or_low x b 8 hx hb
+
+theorem loadBe64_toNat (a : Array UInt8) (off : Nat) : (loadBe64 a off).toNat = clvBe a off 8 := by
+  have b0 := (a.getD (off + 0) 0).toNat_lt
+  have b1 := (a.getD (off + 1) 0).toNat_lt
+  have b2 := (a.getD (off + 2) 0).toNat_lt
+  have b3 := (a.getD (off + 3) 0).toNat_lt
+  have b4 := (a.getD (off + 4) 0).toNat_lt
+  have b5 := (a.getD (off + 5) 0).toNat_lt
+  have b6 := (a.getD (off + 6) 0).toNat_lt
+  have b7 := (a.getD (off + 7) 0).toNat_lt
+  simp only [loadBe64, UInt64.toNat_or]
+  rw [show (0 : UInt64) = UInt64.ofNat 0 from rfl, show (8 : UInt64) = UInt64.ofNat 8 from rfl,
+    show (16 : UInt64) = UInt64.ofNat 16 from rfl, show (24 : UInt64) = UInt64.ofNat 24 from rfl,
+    show (32 : UInt64) = UInt64.ofNat 32 from rfl, show (40 : UInt64) = UInt64.ofNat 40 from rfl,
+    show (48 : UInt64) = UInt64.ofNat 48 from rfl, show (56 : UInt64) = UInt64.ofNat 56 from rfl]
+  simp only [clv_u8_shift _ _ (by decide : (0 : Nat) ≤ 56), clv_u8_shift _ _ (by decide : (8 : Nat) ≤ 56),
+    clv_u8_shift _ _ (by decide : (16 : Nat) ≤ 56), clv_u8_shift _ _ (by decide : (24 : Nat) ≤ 56),
+    clv_u8_shift _ _ (by decide : (32 : Nat) ≤ 56), clv_u8_shift _ _ (by decide : (40 : Nat) ≤ 56),
+    clv_u8_shift _ _ (by decide : (48 : Nat) ≤ 56), clv_u8_shift _ _ (by decide : (56 : Nat) ≤ 56)]
+  simp only [Nat.add_zero, Nat.pow_zero, Nat.mul_one] at b0 ⊢
+  simp (disch := omega) only [clv_or_byte, clv_or_byte0]
+  simp only [clvBe, Nat.add_zero, Nat.add_assoc, Nat.reduceAdd, Nat.reducePow, Nat.mul_one]
+
+theorem clvLex_cons (x y : UInt8) (xs ys : List UInt8) :
+    clvLex (x :: xs) (y :: ys) = if x < y then .lt else if y < x then .gt else clvLex xs ys := rfl
+
+/-- One byte of the lexicographic comparison of two suffixes. -/
+theorem clvLex_drop (X Y : List UInt8) (j : Nat) (hx : j < X.length) (hy : j < Y.length) :
+    clvLex (X.drop j) (Y.drop j) =
+      if X[j] < Y[j] then .lt else if Y[j] < X[j] then .gt else clvLex (X.drop (j + 1)) (Y.drop (j + 1)) := by
+  rw [List.drop_eq_getElem_cons hx, List.drop_eq_getElem_cons hy, clvLex_cons]
+
+theorem clvText_length (a : Array UInt8) : (clvText a).length = (UInt64.ofNat a.size).toNat := by
+  simp only [clvText, List.length_take, Array.length_toList, UInt64.toNat_ofNat']
+  have := Nat.mod_le a.size 18446744073709551616
+  omega
+
+theorem clvText_get (a : Array UInt8) (j : Nat) (h : j < (clvText a).length) :
+    (clvText a)[j] = a.getD j 0 := by
+  have h2 : j < a.size := by
+    rw [clvText_length, UInt64.toNat_ofNat'] at h
+    have := Nat.mod_le a.size (2 ^ 64); omega
+  simp only [clvText, List.getElem_take, Array.getElem_toList, Array.getD_eq_getD_getElem?,
+    Array.getElem?_eq_getElem h2, Option.getD_some]
+
+/-- `k` bytes of the comparison at once, as their big-endian values. -/
+theorem clvLex_be (a b : Array UInt8) (off k : Nat)
+    (ha : off + k ≤ (clvText a).length) (hb : off + k ≤ (clvText b).length) :
+    clvLex ((clvText a).drop off) ((clvText b).drop off) =
+      if clvBe a off k < clvBe b off k then .lt else if clvBe b off k < clvBe a off k then .gt
+      else clvLex ((clvText a).drop (off + k)) ((clvText b).drop (off + k)) := by
+  induction k generalizing off with
+  | zero => simp [clvBe]
+  | succ k ih =>
+    rw [clvLex_drop _ _ off (by omega) (by omega), clvText_get a off (by omega), clvText_get b off (by omega),
+      ih (off + 1) (by omega) (by omega)]
+    rw [show off + 1 + k = off + (k + 1) by omega]
+    have ra := clvBe_lt a (off + 1) k
+    have rb := clvBe_lt b (off + 1) k
+    show _ = if (a.getD off 0).toNat * 256 ^ k + clvBe a (off + 1) k <
+        (b.getD off 0).toNat * 256 ^ k + clvBe b (off + 1) k then _ else
+      if (b.getD off 0).toNat * 256 ^ k + clvBe b (off + 1) k <
+        (a.getD off 0).toNat * 256 ^ k + clvBe a (off + 1) k then _ else _
+    by_cases h1 : a.getD off 0 < b.getD off 0
+    · have := clv_digit_lt _ _ (256 ^ k) _ (clvBe b (off + 1) k) (UInt8.lt_iff_toNat_lt.mp h1) ra
+      simp only [h1, ite_true, this]
+    by_cases h2 : b.getD off 0 < a.getD off 0
+    · have := clv_digit_lt _ _ (256 ^ k) _ (clvBe a (off + 1) k) (UInt8.lt_iff_toNat_lt.mp h2) rb
+      have : ¬ ((a.getD off 0).toNat * 256 ^ k + clvBe a (off + 1) k <
+          (b.getD off 0).toNat * 256 ^ k + clvBe b (off + 1) k) := by omega
+      simp only [h1, h2, ite_true, ite_false, this, ‹_ < _›]
+    have he : a.getD off 0 = b.getD off 0 := by
+      apply UInt8.toNat_inj.mp
+      simp only [UInt8.lt_iff_toNat_lt] at h1 h2; omega
+    have h3 : ¬ (b.getD off 0 < b.getD off 0) := he ▸ h1
+    simp only [h1, h2, h3, ite_false, he, Nat.add_lt_add_iff_left]
+
+/-- A loop that either keeps an invariant to its end or stops with a result that is `Done`. -/
+theorem clv_loop_find {β : Type} {f : Nat → β → Except Trap (ForInStep β)} (Inv : Nat → β → Prop)
+    (Done : β → Prop) (i n : Nat) (b : β) (h0 : Inv i b)
+    (hf : ∀ k b, i ≤ k → k < i + n → Inv k b →
+      (∃ b', f k b = .ok (.yield b') ∧ Inv (k + 1) b') ∨ (∃ b', f k b = .ok (.done b') ∧ Done b')) :
+    ∃ b', loopNat i n b f = .ok b' ∧ (Inv (i + n) b' ∨ Done b') := by
+  induction n generalizing i b with
+  | zero => exact ⟨b, rfl, .inl (by simpa using h0)⟩
+  | succ n ih =>
+    rcases hf i b (Nat.le_refl i) (by omega) h0 with ⟨b', hb, hi⟩ | ⟨b', hb, hd⟩
+    · obtain ⟨c, hc, hr⟩ := ih (i + 1) b' hi (fun k b h1 h2 => hf k b (by omega) (by omega))
+      refine ⟨c, ?_, by rwa [show i + (n + 1) = i + 1 + n by omega]⟩
+      rw [loopNat, hb, except_ok_bind]; exact hc
+    · exact ⟨b', by rw [loopNat, hb, except_ok_bind]; rfl, .inr hd⟩
+
+theorem clv_loop_find' {β : Type} {f : Nat → β → Except Trap (ForInStep β)} (Inv : Nat → β → Prop)
+    (Done : β → Prop) (P : β → Prop) (i n : Nat) (b : β) (h0 : Inv i b)
+    (hf : ∀ k b, i ≤ k → k < i + n → Inv k b →
+      (∃ b', f k b = .ok (.yield b') ∧ Inv (k + 1) b') ∨ (∃ b', f k b = .ok (.done b') ∧ Done b'))
+    (hend : ∀ b, Inv (i + n) b → P b) (hdone : ∀ b, Done b → P b) :
+    ∃ b', loopNat i n b f = .ok b' ∧ P b' := by
+  obtain ⟨b', h, h'⟩ := clv_loop_find Inv Done i n b h0 hf
+  exact ⟨b', h, h'.elim (hend b') (hdone b')⟩
+
+/-- Where one list is used up: the comparison is the lengths'. -/
+theorem clvLex_end (X Y : List UInt8) :
+    clvLex (X.drop (min X.length Y.length)) (Y.drop (min X.length Y.length)) =
+      if X.length < Y.length then .lt else if X.length > Y.length then .gt else .eq := by
+  by_cases h1 : X.length < Y.length
+  · rw [Nat.min_eq_left (by omega), List.drop_length, List.drop_eq_getElem_cons h1]
+    simp only [h1, ite_true]; rfl
+  by_cases h2 : X.length > Y.length
+  · rw [Nat.min_eq_right (by omega), List.drop_length, List.drop_eq_getElem_cons h2]
+    simp only [h1, h2, ite_true, ite_false]; rfl
+  · rw [Nat.min_eq_left (by omega), List.drop_length, List.drop_of_length_le (by omega)]
+    simp only [h1, h2, ite_false]; rfl
+
+theorem clv_bind_of {α β : Type} {x : Except Trap α} {k : α → Except Trap β} {r : Except Trap β}
+    (P : α → Prop) (hx : ∃ a, x = .ok a ∧ P a) (hk : ∀ a, P a → k a = r) : x >>= k = r := by
+  obtain ⟨a, rfl, h⟩ := hx; exact hk a h
+
+theorem clv_code_map {O : Type} (lt eq gt : O) (o : _root_.Ordering) :
+    (if (clvCode o).slt 0#32 = true then lt else if (clvCode o == 0#32) = true then eq else gt) =
+      clvOrd lt eq gt o := by
+  cases o <;> rfl
+
+theorem clv_code_ne (o : _root_.Ordering) (h : o ≠ .eq) : clvCode o ≠ 0#32 := by
+  cases o <;> simp_all [clvCode]
+
+/-- `compare` of the `String` and `Bytes` impls (`Clever/Prelude/ord_text.clv`): the word loop of
+`this.compareTo(other)` (`Core.Elab.bufCompareSyntax`) and the `Ordering` of its sign, for any
+result type (the impls return the program's enum `Ordering`). A copy, as `clvTextEq`. -/
+def clvTextCmp {O : Type} (lt eq gt : O) (this : (Array UInt8)) (other : (Array UInt8)) : Except Trap O := do
+  let mut «cmp$s» : UInt64 := (0 : UInt64)
+  let «cmp$n» : UInt64 := (if (decide ((UInt64.ofNat this.size) < (UInt64.ofNat other.size))) then (UInt64.ofNat this.size) else (UInt64.ofNat other.size))
+  let mut «cmp$r» : (BitVec 32) := (0#32)
+  for «cmp$k» in (Range64.mk (0 : UInt64) («cmp$n» / (8 : UInt64))) do
+    let _t0 := ((8 : UInt64) * «cmp$k»).toNat
+    chkRange _t0 8 this.size
+    let «cmp$x» : UInt64 := (loadBe64 this _t0)
+    let _t1 := ((8 : UInt64) * «cmp$k»).toNat
+    chkRange _t1 8 other.size
+    let «cmp$y» : UInt64 := (loadBe64 other _t1)
+    if («cmp$x» != «cmp$y») then
+      «cmp$r» := (if (decide («cmp$x» < «cmp$y»)) then (4294967295#32) else (1#32))
+      break
+    let _t2 ← U64.addC «cmp$s» (8 : UInt64)
+    «cmp$s» := _t2
+  if («cmp$r» == (0#32)) then
+    for «cmp$i» in (Range64.mk «cmp$s» «cmp$n») do
+      chkIdx «cmp$i».toNat this.size
+      chkIdx «cmp$i».toNat other.size
+      if ((aidxU this «cmp$i».toNat) != (aidxU other «cmp$i».toNat)) then
+        chkIdx «cmp$i».toNat this.size
+        chkIdx «cmp$i».toNat other.size
+        «cmp$r» := (if (decide ((aidxU this «cmp$i».toNat) < (aidxU other «cmp$i».toNat))) then (4294967295#32) else (1#32))
+        break
+  if («cmp$r» == (0#32)) then
+    «cmp$r» := (if (decide ((UInt64.ofNat this.size) < (UInt64.ofNat other.size))) then (4294967295#32) else (if (decide ((UInt64.ofNat this.size) > (UInt64.ofNat other.size))) then (1#32) else (0#32)))
+  let c : (BitVec 32) := «cmp$r»
+  pure (if (BitVec.slt c (0#32)) then lt else (if (c == (0#32)) then eq else gt))
+theorem clvTextCmp_spec {O : Type} (lt eq gt : O) (a b : Array UInt8) :
+    clvTextCmp lt eq gt a b = .ok (clvOrd lt eq gt (clvLex (clvText a) (clvText b))) := by
+  have forR {β : Type} (r : Range64) (x : β) (f : UInt64 → β → Except Trap (ForInStep β)) :
+      forIn r x f = loopNat r.lo.toNat (r.hi.toNat - r.lo.toNat) x (fun i b => f (UInt64.ofNat i) b) := rfl
+  have u0 : UInt64.toNat 0 = 0 := rfl
+  have la := clvText_length a
+  have lb := clvText_length b
+  have sa : (UInt64.ofNat a.size).toNat ≤ a.size := by rw [UInt64.toNat_ofNat']; exact Nat.mod_le ..
+  have sb : (UInt64.ofNat b.size).toNat ≤ b.size := by rw [UInt64.toNat_ofNat']; exact Nat.mod_le ..
+  have na := (UInt64.ofNat a.size).toNat_lt
+  have hn : (if decide (UInt64.ofNat a.size < UInt64.ofNat b.size) = true then UInt64.ofNat a.size
+      else UInt64.ofNat b.size).toNat = min (clvText a).length (clvText b).length := by
+    rw [la, lb]
+    by_cases h : UInt64.ofNat a.size < UInt64.ofNat b.size
+    · simp only [h, decide_true, ite_true]; rw [UInt64.lt_iff_toNat_lt] at h; omega
+    · simp only [h, decide_false, Bool.false_eq_true, ite_false]; rw [UInt64.lt_iff_toNat_lt] at h; omega
+  have hlen : (UInt64.ofNat a.size < UInt64.ofNat b.size) ↔ (clvText a).length < (clvText b).length := by
+    rw [la, lb, UInt64.lt_iff_toNat_lt]
+  have hlen' : (UInt64.ofNat a.size > UInt64.ofNat b.size) ↔ (clvText a).length > (clvText b).length := by
+    rw [la, lb, gt_iff_lt, UInt64.lt_iff_toNat_lt]
+  delta clvTextCmp
+  simp only [forR, u0, Nat.sub_zero, UInt64.toNat_div, hn, UInt64.reduceToNat]
+  generalize hm : min (clvText a).length (clvText b).length = n
+  have hna : n ≤ (clvText a).length := by omega
+  have hnb : n ≤ (clvText b).length := by omega
+  have hn64 : n < 18446744073709551616 := by omega
+  -- the comparison of the suffixes from j
+  let G := fun j => clvLex ((clvText a).drop j) ((clvText b).drop j)
+  have hG0 : clvLex (clvText a) (clvText b) = G 0 := by simp only [G, List.drop_zero]
+  rw [hG0]
+  have word : ∀ k, 8 * k + 8 ≤ n →
+      G (8 * k) = if loadBe64 a (8 * k) < loadBe64 b (8 * k) then .lt
+        else if loadBe64 b (8 * k) < loadBe64 a (8 * k) then .gt else G (8 * k + 8) := by
+    intro k hk
+    simp only [G, UInt64.lt_iff_toNat_lt, loadBe64_toNat]
+    exact clvLex_be a b (8 * k) 8 (by omega) (by omega)
+  have byte : ∀ k, k < n →
+      G k = if aidxU a k < aidxU b k then .lt else if aidxU b k < aidxU a k then .gt else G (k + 1) := by
+    intro k hk
+    simp only [G, aidxU]
+    rw [clvLex_drop _ _ k (by omega) (by omega), clvText_get a k (by omega), clvText_get b k (by omega)]
+    rfl
+  have code_ne : ∀ o : _root_.Ordering, o ≠ .eq → clvCode o ≠ 0#32 := clv_code_ne
+  apply clv_bind_of (fun st => (st.2 = 0#32 ∧ st.1 = UInt64.ofNat (8 * (n / 8)) ∧ G 0 = G (8 * (n / 8))) ∨
+    (st.2 = clvCode (G 0) ∧ G 0 ≠ .eq))
+  · refine clv_loop_find' (fun k st => st.1 = UInt64.ofNat (8 * k) ∧ st.2 = 0#32 ∧ G 0 = G (8 * k))
+      (fun st => st.2 = clvCode (G 0) ∧ G 0 ≠ .eq) _ 0 (n / 8) _ ⟨rfl, rfl, rfl⟩ ?_
+      (fun st h => .inl ⟨h.2.1, by simpa using h.1, by simpa using h.2.2⟩) (fun st h => .inr h)
+    intro k st _ hk ⟨h1, h2, h3⟩
+    simp only [Nat.zero_add] at hk
+    have hk8 : (8 * UInt64.ofNat k).toNat = 8 * k := by
+      rw [UInt64.toNat_mul, UInt64.toNat_ofNat']; simp only [UInt64.reduceToNat]; omega
+    have c1 : chkRange (8 * k) 8 a.size = .ok () := by simp only [chkRange]; rw [clv_if_t (by omega)]
+    have c2 : chkRange (8 * k) 8 b.size = .ok () := by simp only [chkRange]; rw [clv_if_t (by omega)]
+    have hw := word k (by omega)
+    simp only [hk8, c1, c2, except_ok_bind]
+    by_cases he : loadBe64 a (8 * k) = loadBe64 b (8 * k)
+    · left
+      have hadd : U64.addC st.1 8 = .ok (UInt64.ofNat (8 * (k + 1))) := by
+        rw [h1]
+        simp only [U64.addC, BitVec.uaddOverflow, UInt64.toNat_toBitVec, UInt64.toNat_ofNat',
+          UInt64.reduceToNat]
+        rw [clv_if_f (by simp only [decide_eq_true_eq]; omega)]
+        congr 1
+        apply UInt64.toNat_inj.mp
+        rw [UInt64.toNat_add, UInt64.toNat_ofNat', UInt64.toNat_ofNat']; simp only [UInt64.reduceToNat]; omega
+      refine ⟨(UInt64.ofNat (8 * (k + 1)), st.2), ?_, rfl, h2, ?_⟩
+      · simp only [he, bne_self_eq_false, Bool.false_eq_true, ite_false, hadd, except_ok_bind, except_pure_ok]
+      · rw [h3, hw]; simp only [he, UInt64.lt_irrefl, ite_false]; rfl
+    · right
+      have hne : (loadBe64 a (8 * k) != loadBe64 b (8 * k)) = true := by simpa using he
+      refine ⟨(st.1, if decide (loadBe64 a (8 * k) < loadBe64 b (8 * k)) = true then 4294967295#32 else 1#32),
+        by simp only [hne, ite_true, except_pure_ok], ?_⟩
+      have hG : G 0 = if loadBe64 a (8 * k) < loadBe64 b (8 * k) then .lt else .gt := by
+        rw [h3, hw]
+        by_cases hl : loadBe64 a (8 * k) < loadBe64 b (8 * k)
+        · simp only [hl, ite_true]
+        · have : loadBe64 b (8 * k) < loadBe64 a (8 * k) := by
+            simp only [UInt64.lt_iff_toNat_lt] at hl ⊢
+            have hne' : (loadBe64 a (8 * k)).toNat ≠ (loadBe64 b (8 * k)).toNat :=
+              fun h => he (UInt64.toNat_inj.mp h)
+            omega
+          simp only [hl, this, ite_true, ite_false]
+      by_cases hl : loadBe64 a (8 * k) < loadBe64 b (8 * k)
+      · simp only [hG, hl, decide_true, ite_true]; exact ⟨rfl, by decide⟩
+      · simp only [hG, hl, decide_false, Bool.false_eq_true, ite_false]; exact ⟨rfl, by decide⟩
+  intro st hst
+  rcases hst with ⟨h2, h1, h3⟩ | ⟨h1, h2⟩
+  · have hs : st.1.toNat = 8 * (n / 8) := by rw [h1, UInt64.toNat_ofNat']; omega
+    simp only [h2, beq_self_eq_true, ite_true, hs]
+    apply clv_bind_of (fun r => (r = 0#32 ∧ G 0 = G n) ∨ (r = clvCode (G 0) ∧ G 0 ≠ .eq))
+    · refine clv_loop_find' (fun k r => r = 0#32 ∧ G 0 = G k) (fun r => r = clvCode (G 0) ∧ G 0 ≠ .eq) _
+        (8 * (n / 8)) (n - 8 * (n / 8)) _ ⟨rfl, h3⟩ ?_
+        (fun r h => .inl ⟨h.1, by rw [show 8 * (n / 8) + (n - 8 * (n / 8)) = n by omega] at h; exact h.2⟩)
+        (fun r h => .inr h)
+      intro k r hk1 hk ⟨hr1, hr2⟩
+      have hkn : k < n := by omega
+      have hk' : (UInt64.ofNat k).toNat = k := by rw [UInt64.toNat_ofNat']; omega
+      have c1 : chkIdx k a.size = .ok () := by simp only [chkIdx]; rw [clv_if_t (by omega)]
+      have c2 : chkIdx k b.size = .ok () := by simp only [chkIdx]; rw [clv_if_t (by omega)]
+      have hb := byte k hkn
+      simp only [hk', c1, c2, except_ok_bind]
+      by_cases he : aidxU a k = aidxU b k
+      · left
+        refine ⟨r, ?_, hr1, ?_⟩
+        · simp only [he, bne_self_eq_false, Bool.false_eq_true, ite_false, except_pure_ok]
+        · rw [hr2, hb]; simp only [he, UInt8.lt_irrefl, ite_false]
+      · right
+        have hne : (aidxU a k != aidxU b k) = true := by simpa using he
+        refine ⟨if decide (aidxU a k < aidxU b k) = true then 4294967295#32 else 1#32,
+          by simp only [hne, ite_true, except_ok_bind, except_pure_ok], ?_⟩
+        have hG : G 0 = if aidxU a k < aidxU b k then .lt else .gt := by
+          rw [hr2, hb]
+          by_cases hl : aidxU a k < aidxU b k
+          · simp only [hl, ite_true]
+          · have : aidxU b k < aidxU a k := by
+              simp only [UInt8.lt_iff_toNat_lt] at hl ⊢
+              have hne' : (aidxU a k).toNat ≠ (aidxU b k).toNat := fun h => he (UInt8.toNat_inj.mp h)
+              omega
+            simp only [hl, this, ite_true, ite_false]
+        by_cases hl : aidxU a k < aidxU b k
+        · simp only [hG, hl, decide_true, ite_true]; exact ⟨rfl, by decide⟩
+        · simp only [hG, hl, decide_false, Bool.false_eq_true, ite_false]; exact ⟨rfl, by decide⟩
+    intro r hr
+    rcases hr with ⟨hr1, hr2⟩ | ⟨hr1, hr2⟩
+    · have hend : G n = if (clvText a).length < (clvText b).length then .lt
+          else if (clvText a).length > (clvText b).length then .gt else .eq := by
+        simp only [G, ← hm]; exact clvLex_end _ _
+      have hcode : (if decide (UInt64.ofNat a.size < UInt64.ofNat b.size) = true then 4294967295#32
+          else if decide (UInt64.ofNat a.size > UInt64.ofNat b.size) = true then 1#32 else 0#32) =
+          clvCode (G 0) := by
+        rw [hr2, hend]
+        by_cases l1 : (clvText a).length < (clvText b).length
+        · simp only [hlen, l1, decide_true, ite_true]; rfl
+        · by_cases l2 : (clvText a).length > (clvText b).length
+          · simp only [hlen, hlen', l1, l2, decide_true, decide_false, ite_true, ite_false, Bool.false_eq_true]; rfl
+          · simp only [hlen, hlen', l1, l2, decide_false, ite_false, Bool.false_eq_true]; rfl
+      simp only [hr1, beq_self_eq_true, ite_true, hcode, except_pure_ok, clv_code_map]
+    · have hz : (clvCode (G 0) == 0#32) = false := by simpa using code_ne _ hr2
+      simp only [hr1]
+      rw [clv_code_map]
+      simp only [hz, Bool.false_eq_true, ite_false, except_pure_ok]
+  · have hz : (clvCode (G 0) == 0#32) = false := by simpa using code_ne _ h2
+    simp only [h1]
+    rw [clv_code_map]
+    simp only [hz, Bool.false_eq_true, ite_false, except_pure_ok]
+
+theorem clvLex_eq_iff (x y : List UInt8) : clvLex x y = .eq ↔ x = y := by
+  induction x generalizing y with
+  | nil => cases y <;> simp [clvLex]
+  | cons u us ih =>
+    cases y with
+    | nil => simp [clvLex]
+    | cons v vs =>
+      rw [clvLex_cons]
+      by_cases h1 : u < v
+      · simp only [h1, ite_true, reduceCtorEq, false_iff, List.cons.injEq, not_and]
+        intro he; subst he; exact absurd h1 (UInt8.lt_irrefl u)
+      by_cases h2 : v < u
+      · simp only [h1, h2, ite_true, ite_false, reduceCtorEq, false_iff, List.cons.injEq, not_and]
+        intro he; subst he; exact absurd h2 (UInt8.lt_irrefl u)
+      have he : u = v := by
+        apply UInt8.toNat_inj.mp; simp only [UInt8.lt_iff_toNat_lt] at h1 h2; omega
+      subst he
+      have h3 : ¬ u < u := UInt8.lt_irrefl u
+      simp only [h3, ite_false, ih, List.cons.injEq, true_and]
+
+theorem clvLex_swap (x y : List UInt8) : clvLex y x = (clvLex x y).swap := by
+  induction x generalizing y with
+  | nil => cases y <;> rfl
+  | cons u us ih =>
+    cases y with
+    | nil => rfl
+    | cons v vs =>
+      rw [clvLex_cons, clvLex_cons]
+      by_cases h1 : u < v
+      · have h2 : ¬ v < u := by simp only [UInt8.lt_iff_toNat_lt] at h1 ⊢; omega
+        simp only [h1, h2, ite_true, ite_false]; rfl
+      by_cases h2 : v < u
+      · simp only [h1, h2, ite_true, ite_false]; rfl
+      simp only [h1, h2, ite_false, ih]
+
+theorem clvLex_trans (x y z : List UInt8) (h1 : clvLex x y ≠ .gt) (h2 : clvLex y z ≠ .gt) :
+    clvLex x z ≠ .gt := by
+  induction x generalizing y z with
+  | nil => cases z <;> simp [clvLex]
+  | cons u us ih =>
+    cases y with
+    | nil => exact absurd rfl h1
+    | cons v vs =>
+      cases z with
+      | nil => exact absurd rfl h2
+      | cons w ws =>
+        rw [clvLex_cons] at h1 h2 ⊢
+        simp only [UInt8.lt_iff_toNat_lt] at h1 h2 ⊢
+        have hv := UInt8.toNat_inj (a := u) (b := v)
+        have hw := UInt8.toNat_inj (a := v) (b := w)
+        by_cases a1 : u.toNat < v.toNat
+        · by_cases b1 : v.toNat < w.toNat
+          · simp only [show u.toNat < w.toNat by omega, ite_true]; exact fun h => nomatch h
+          by_cases b2 : w.toNat < v.toNat
+          · simp only [b1, b2, ite_true, ite_false] at h2; exact absurd rfl h2
+          simp only [show u.toNat < w.toNat by omega, ite_true]; exact fun h => nomatch h
+        by_cases a2 : v.toNat < u.toNat
+        · simp only [a1, a2, ite_true, ite_false] at h1; exact absurd rfl h1
+        have huv : u = v := UInt8.toNat_inj.mp (by omega)
+        subst huv
+        simp only [a1, a2, ite_false] at h1
+        by_cases b1 : u.toNat < w.toNat
+        · simp only [b1, ite_true]; exact fun h => nomatch h
+        by_cases b2 : w.toNat < u.toNat
+        · simp only [b1, b2, ite_true, ite_false] at h2; exact absurd rfl h2
+        simp only [b1, b2, ite_false] at h2 ⊢
+        exact ih vs ws h1 h2
+
+theorem clv_ite_ok {α : Type} (c : Prop) [Decidable c] (x y : α) :
+    (if c then (Except.ok x : Except Trap α) else Except.ok y) = Except.ok (if c then x else y) := by
+  split <;> rfl
+
+/-- `orderingIs(o, k)` of `Clever/Prelude/ord.clv` on an ordering (`clever_text_laws` rewrites
+the program's `orderingIs` of `clvOrd` to it). -/
+def clvIs (o : _root_.Ordering) (k : UInt8) : Bool :=
+  match o with
+  | .lt => k == 0
+  | .eq => k == 1
+  | .gt => k == 2
+
+/-! The six laws once `clever_text_laws` has rewritten `eq`, `compare` and `orderingIs`: facts
+about lists, in the form the model's law statements take. -/
+
+theorem clv_law_symmetric (x y : List UInt8) : (decide (x = y) == decide (y = x)) = true := by
+  by_cases h : x = y <;> simp [h, eq_comm]
+
+theorem clv_law_transitive (x y z : List UInt8) :
+    (if decide (x = y) = true then (if (!decide (y = z)) = true then true else decide (x = z))
+      else if (!false) = true then true else decide (x = z)) = true := by
+  by_cases h1 : x = y <;> by_cases h2 : y = z <;> simp_all
+
+theorem clv_law_consistent (x y : List UInt8) : (clvIs (clvLex x y) 1 == decide (x = y)) = true := by
+  have h := clvLex_eq_iff x y
+  cases e : clvLex x y <;> simp only [e, reduceCtorEq, false_iff, true_iff] at h <;> simp [clvIs, h]
+
+theorem clv_law_antisymmetric (x y : List UInt8) :
+    (clvIs (clvLex x y) 0 == clvIs (clvLex y x) 2) = true := by
+  rw [clvLex_swap x y]; cases clvLex x y <;> rfl
+
+theorem clv_law_leTransitive (x y z : List UInt8) :
+    (if clvIs (clvLex x y) 2 = true then (if True then true else !clvIs (clvLex x z) 2)
+      else if clvIs (clvLex y z) 2 = true then true else !clvIs (clvLex x z) 2) = true := by
+  have t := clvLex_trans x y z
+  cases e1 : clvLex x y <;> cases e2 : clvLex y z <;> cases e3 : clvLex x z <;> simp_all [clvIs]
+
+/-- Close what `clever_text_laws` leaves. -/
+macro \"clv_text_close\" : tactic => `(tactic| first
+  | rfl
+  | exact clv_law_symmetric _ _
+  | exact clv_law_transitive _ _ _
+  | exact clv_law_consistent _ _
+  | exact clv_law_antisymmetric _ _
+  | exact clv_law_leTransitive _ _ _)
+
+open Lean Meta Elab Tactic in
+/-- The `Eq` and `Ord` laws of `String` and `Bytes` (`Clever/Prelude/ord_text.clv`): every call of
+their `eq` and `compare` is rewritten by `clvTextEq_spec` / `clvTextCmp_spec` (each impl is that
+definition), `orderingIs` by `clvIs`; what is left is a fact about lists, closed with
+`clvLex_eq_iff`, `clvLex_swap` and `clvLex_trans`. -/
+elab \"clever_text_laws\" : tactic => withMainContext do
+  evalTactic (← `(tactic| intros))
+  let t ← instantiateMVars (← (← getMainGoal).getType)
+  let mut ords : List Name := []
+  for c in t.getUsedConstants do
+    if let .str p s := c then
+      if s == \"Eq.eq$String\" || s == \"Eq.eq$Bytes\" then
+        evalTactic (← `(tactic| have h : ∀ a b, $(mkIdent c):ident a b = .ok (decide (clvText a = clvText b)) :=
+          fun a b => clvTextEq_spec a b; simp only [h]; clear h))
+      if s == \"Ord.compare$String\" || s == \"Ord.compare$Bytes\" then
+        let ord := Name.str p \"Ordering\"
+        let (l, e, g) := (mkIdent (Name.str ord \"Less\"), mkIdent (Name.str ord \"Equal\"), mkIdent (Name.str ord \"Greater\"))
+        evalTactic (← `(tactic| have h : ∀ a b, $(mkIdent c):ident a b =
+            .ok (clvOrd $l $e $g (clvLex (clvText a) (clvText b))) :=
+          fun a b => clvTextCmp_spec _ _ _ a b; simp only [h]; clear h))
+        ords := p :: ords
+  evalTactic (← `(tactic| simp only [bind, Except.bind, pure, Except.pure, clv_ite_ok, Except.ok.injEq]))
+  for p in ords.eraseDups do
+    let ord := Name.str p \"Ordering\"
+    let (l, e, g) := (mkIdent (Name.str ord \"Less\"), mkIdent (Name.str ord \"Equal\"), mkIdent (Name.str ord \"Greater\"))
+    evalTactic (← `(tactic| have h : ∀ o k, $(mkIdent (Name.str p \"orderingIs\")):ident (clvOrd $l $e $g o) k = clvIs o k :=
+      (fun o k => by cases o <;> rfl); simp only [h]; clear h))
+  evalTactic (← `(tactic| clv_text_close))
+"
+
 /-- `Eq.lawful<T>` for each head of `eqLawfulHeads` (SPEC-v3 §3.4, Lean `LawfulBEq`): for all
 `a b`, `Eq.eq<T>(a, b)` does not trap and is `decide (a = b)`. A record or enum is split into
 its constructors, the eq function unfolded and the fields' own `Eq.lawful` used; a type comes
@@ -3547,6 +4329,8 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   -- `rfl` does not
   let hasGenerics := !p.generics.isEmpty
   let hasEqLaws := !(eqLawfulHeads p).isEmpty
+  -- SPEC-v3 §2.13: the `Eq`/`Ord` impls of `String` and `Bytes` prove their laws with `clever_text_laws`
+  let hasText := p.funcs.any (textImplFns.contains ·.name)
   let prelude := prelude ++ (if hasGenerics then "\n" ++ preludeMono else "") ++
     (if hasEqLaws then "\n" ++ preludeEqLaws else "") ++
     (if feat.contracts then "\n" ++ preludeContracts else "") ++
@@ -3560,13 +4344,14 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
     (if feat.records then "\n" ++ preludeRecords else "") ++
     (if feat.floats then "\n" ++ preludeFloat else "") ++
     (if env.plainFns.isEmpty then "" else "\n" ++ preludePlain feat.floats feat.adts) ++
-    (if primPrelude.isEmpty then "" else "\n" ++ "\n".intercalate primPrelude ++ "\n")
+    (if primPrelude.isEmpty then "" else "\n" ++ "\n".intercalate primPrelude ++ "\n") ++
+    (if hasText then "\n" ++ preludeText else "")
   let header := s!"/-
   Lean model of a Clever program, generated by `clever lean` (Clever.Backend.LeanModel).
   Do not edit. Its meaning matches the reference interpreter (Clever/Flow/Interp.lean).
   Functions: {p.funcs.length}, laws: {p.laws.length}, unproved laws (by sorry): {unprovedList}
 -/
-import Std.Tactic.BVDecide{if hasGenerics || hasEqLaws then "\nimport Lean.Elab.Tactic.ElabTerm\nimport Lean.Meta.Tactic.Delta" else ""}
+import Std.Tactic.BVDecide{if hasGenerics || hasEqLaws || hasText then "\nimport Lean.Elab.Tactic.ElabTerm\nimport Lean.Meta.Tactic.Delta" else ""}
 
 set_option linter.unusedVariables false
 set_option linter.unusedSimpArgs false

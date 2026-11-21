@@ -1490,9 +1490,13 @@ a slot is `sizeOf(V?)` bytes. Keys are still `U8`..`U64`, `Bool`, `Bytes` and `S
 **`Eq` and `Ord` of text** (`Clever/Prelude/ord_text.clv`): `String` and `Bytes` implement
 `Eq` and `Ord` (bytewise, codepoint order for `String`), so `Buf<String>` sorts, searches and
 deduplicates through `collections.clv`. The impls are appended to a program that names
-`String` or `Bytes` as a type argument; their trait laws are tested, not proven (on generated
-random strings, which are rarely equal, and on strings of up to 3 letters of "ab", which often
-are: `tiny_text_eq_ord` and `tiny_bytes_eq_ord` in `tests/cases/std_collections.clv`). `==` and
+`String` or `Bytes` as a type argument; their six trait laws each are proven in the Lean model
+(`proof by lean: clever_text_laws`, 2026-11-22: the model's `==` of two byte sequences is
+equality of their bytes and `compareTo` their lexicographic order, proved once for the word
+loops of `Core.Elab.bufCompareSyntax` in `preludeText` of `Clever/Backend/LeanModel.lean`), and
+tested (on generated random strings, which are rarely equal, and on strings of up to 3 letters
+of "ab", which often are: `tiny_text_eq_ord` and `tiny_bytes_eq_ord` in
+`tests/cases/std_collections.clv`). `==` and
 `<` on two buffers (§2.2) take elements with an `Eq` / `Ord` impl (records, enums, text).
 
 **`collections.clv` (§17.4) generalised** with minimal changes: the `less`, `keep` lambdas

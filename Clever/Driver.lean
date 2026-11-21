@@ -284,7 +284,8 @@ Clever proofs (§9.3). (`include_str` is not a tracked input: edit this comment 
 def ordPrelude : String := include_str "Prelude/ord.clv"
 
 /-- The text of `Clever/Prelude/ord_text.clv`: `Eq` and `Ord` of `String` and `Bytes` (SPEC-v3
-§2.13). (`include_str` is not a tracked input: edit this comment with the file.) -/
+§2.13), their laws proven by `clever_text_laws`. (`include_str` is not a tracked input: edit
+this comment with the file.) -/
 def ordTextPrelude : String := include_str "Prelude/ord_text.clv"
 
 /-- `prog` with `Clever/Prelude/ord.clv` appended when it names `Eq`, `Ord` or `Ordering` or

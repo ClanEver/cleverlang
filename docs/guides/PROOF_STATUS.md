@@ -267,7 +267,7 @@ every impl. Which impls prove them:
 | `I8` .. `I128` | proven | proven | `clever_eq_laws` (`law .. proof by lean:` in the impl) |
 | derived (`@derive(Eq)`) on a non-generic record or enum whose fields are integers, `Bool` or such types | proven | proven | the impl's laws get `proof by lean: clever_eq_laws` from `Core.Derive` |
 | derived on a generic, recursive or other type; written by hand | not stated | tested (`clever test`) | |
-| `String`, `Bytes` (`Clever/Prelude/ord_text.clv`) | not stated | tested, weakly (`tests/std/run.sh`, 60 generated inputs each; `clever prove` reports them `unproven`). Random strings are rarely equal, so `transitive` and `antisymmetric` hold vacuously on almost every input (`clever laws --vacuity`: transitivity's guard is true on 311 of 316 inputs), so `tests/std/run.sh` also tests every one of these laws on strings of up to 3 letters of "ab", equal about 1 pair in 9 (`tiny_text_eq_ord`, `tiny_bytes_eq_ord` in `tests/cases/std_collections.clv`; a planted wrong `Equal` case fails them) | none: their `eq` is the built-in `==`, a loop with no invariant the kernel could use |
+| `String`, `Bytes` (`Clever/Prelude/ord_text.clv`) | not stated | **proven** (2026-11-22, `proof by lean: clever_text_laws` in the impls; `clever prove` reports all six of each `proven`, axioms `propext`, `Classical.choice`, `Quot.sound`, for example in `clever prove lib/std/hash.clv`: 94 of 94). Also tested (`tests/std/run.sh`, 60 generated inputs each, and every law on strings of up to 3 letters of "ab", equal about 1 pair in 9: `tiny_text_eq_ord`, `tiny_bytes_eq_ord` in `tests/cases/std_collections.clv`) | Lean, against the model: the model's `==` of the bytes (the word loop of `Core.Elab.bufCompareSyntax`: little-endian words, then the overlapping last word, or a byte loop below 8 bytes) is `.ok (decide (clvText a = clvText b))` and its `compareTo` (big-endian words, then bytes, then the lengths) the lexicographic order `clvLex` of the bytes (`clvTextEq_spec`, `clvTextCmp_spec` in `preludeText` of `Clever/Backend/LeanModel.lean`); `clvText a` is the first `size mod 2^64` bytes, as the model's lengths are `UInt64.ofNat size`. `clever_text_laws` rewrites the impls' `eq` and `compare` with these facts (each impl's body is, by `rfl`, the definition the fact is about, so a change in the lowering makes the proof fail) and closes each law with a fact about lists (`clvLex_eq_iff`, `clvLex_swap`, `clvLex_trans`). Not claimed: that the C, wasm and JS lowerings of `==` and `compareTo` match the model (tested) |
 
 `Eq.lawful<T>` is stated by the Lean model, not in Clever: `∀ a b, Eq.eq<T>(a, b) = .ok (decide (a = b))`,
 i.e. `eq` does not trap and is equality (Lean's `LawfulBEq`). The model proves it by splitting
@@ -287,11 +287,12 @@ prelude impls for `Bool`, `U8` .. `U128` and `I8` .. `I128` are **kernel** (`law
 simp` in the impl, the data kernel: `compare` returns the enum `Ordering`; 33 laws, tested
 only before 2026-11-15). `clever prove` reports them `proven (clever kernel)` in every program
 that includes the prelude (`tests/kernel/data.clv` is one). The `Ord` laws of `String` and
-`Bytes` (`compare` over the built-in `compareTo`) are **not proven**: every program that names
-`String` or `Bytes` as a type argument includes them, and `clever prove` lists the six laws of
-each as `unproven` (12 in all, for example in `clever prove lib/std/hash.clv`); they and the
-three `Eq` laws are tested by `tests/std/run.sh` since 2026-11-17 (until then the prelude's
-comment called them tested, but no test named them).
+`Bytes` (`compare` over the built-in `compareTo`) are **proven** in the Lean model since
+2026-11-22 (`clever_text_laws`, the row above): every program that names `String` or `Bytes` as
+a type argument includes them, and `clever prove` lists the six laws of each as `proven` (12 in
+all, for example in `clever prove lib/std/hash.clv`; until 2026-11-22 they were `unproven`); they
+and the three `Eq` laws are also tested by `tests/std/run.sh` since 2026-11-17 (until then the
+prelude's comment called them tested, but no test named them).
 
 ## Imperative and heap code (`tests/kernel/imperative.clv`, data kernel, SPEC-v3 §9.7)
 

@@ -46,9 +46,9 @@ export CLEVER N
   # @derive(Codec<Json>) (SPEC-v3 §17.5): the Codec laws of the derived impls of std_json's records
   for l in 'Codec<Json>.roundtrip<Point>' 'Codec<Json>.canonical<Point>' 'Codec<Json>.roundtrip<User>' \
     'Codec<Json>.canonical<User>'; do echo "law tests/cases/std_json.clv '$l'"; done
-  # the Eq and Ord laws of String and Bytes (Clever/Prelude/ord_text.clv, SPEC-v3 §2.13): not
-  # proven (`clever prove` reports them unproven: the built-in `==` and `compareTo` are loops
-  # without invariants), tested here on a program that sorts strings
+  # the Eq and Ord laws of String and Bytes (Clever/Prelude/ord_text.clv, SPEC-v3 §2.13): proven
+  # in the Lean model (`clever_text_laws`, docs/guides/PROOF_STATUS.md), and tested here too, on a
+  # program that sorts strings
   for T in String Bytes; do
     for l in "Eq.reflexive<$T>" "Eq.symmetric<$T>" "Eq.transitive<$T>" "Ord.consistent<$T>" \
       "Ord.antisymmetric<$T>" "Ord.leTransitive<$T>"; do echo "law tests/cases/std_collections.clv '$l'"; done
