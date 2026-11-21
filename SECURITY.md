@@ -1,0 +1,81 @@
+# Security Policy & Trusted Computing Base (TCB)
+
+Clever's core rule is: **nothing is called verified without stating what that claim rests on.**
+Every build can emit a machine-readable, diffable trust report (`clever trust F.clv` or
+`clever c|wasm ... --trust-report report.json`) that separates what was **proven**, what is
+**checked at run time**, what is only **tested**, what is **assumed**, and what is in the
+**trusted computing base (TCB)**.
+
+This document defines Clever v0.1's explicit TCB, threat model, security boundaries, and
+vulnerability reporting process.
+
+---
+
+## 1. Explicit Trusted Computing Base (v0.1)
+
+A Clever program's guarantees rest on the following components. Each component used by a given
+build is itemized in `clever trust`.
+
+| Component | Role | Status in v0.1 |
+|---|---|---|
+| **Lean 4 kernel** (`v4.34.0`) | Checks every `proof by lean:` theorem, the metatheory in `proofs/gate0/`, and the soundness proofs of Clever's own kernel (`Clever/Kernel/`). | **Trusted root** (core Lean only; no Mathlib). |
+| **Clever kernel** (`Clever/Kernel/`) | Checks `proof by bv` (bit-blasting + LRAT certificate verification) and Clever proof scripts (`simp`, `decide`, `cases`, `induction`, `rewrite`). Soundness and consistency of the word/data kernels are Lean theorems (`tests/kernel/audit.lean`). | **Compiled Lean code** — soundness proven in Lean; executing the compiled binary trusts the Lean compiler & runtime. |
+| **Core-to-kernel translation** | Word kernel: `FromCore.lean` is **proven** sound against `CoreSem` (`FromCoreSound.lean`); `CoreSem` is **tested** against the reference interpreter (`clever kernel diff`). Data kernel: `Rec/FromCore.lean` is **tested** (`clever kernel rec-diff`). | Word translation proven against `CoreSem`; `CoreSem` and data translation tested. |
+| **Frontend & static analyses** | `Parser`, `Elab`, `Ownership`, `Moves`, `Effects`, `Secrecy`, `Caps`, `Tasks`, `Mono`. | **Tested** (unit + negative regression + differential suites; not formally proven). |
+| **Flow lowering & optimizer** | `Lower` (Core → Flow), `Optimize`, `Sched`, `Legalize`. Translation validation (`--tv=on`, default; `CLEVER_TV=strict` in CI) checks per-function refinement of `Optimize` passes and linear check-elision certificates; `Sched` validates every reordered region against its dependency table; 13 legalization rewrites carry Lean lemmas (`proofs/legalize_audit.lean`). | **Validated + tested** (`Lower` loop expansion and printers are tested, not proven). |
+| **Target printers & toolchains** | `Backend/C.lean`, `Backend/Js.lean`, `Backend/Metal.lean`, `Backend/LeanModel.lean`, plus downstream `clang` / LLVM, `wasm-ld`, `xcrun metal`, Node/Wasm engines, libc, OS, CPU. | **Trusted** (checked by differential testing across interp / C / Wasm / JS / Lean / Metal, and fuzzing). |
+| **Runtime** (`runtime/`) | `clever_heap.h`, `clever_heap_host.h`, `clever_rt.c` (`par for` / task executor), `clever_io.c` (capability host), `clever_metal.m`, `clever_prof.c`. | **Trusted & tested** (C11 `-Wall -Wextra -Werror`, ASan + UBSan + TSan + heap poison suites). |
+| **Program assumptions** | Unproven laws, `extern` contracts, `cap class ... models ...` refinements, `@hw` hardware instructions matching their reference bodies, `@native` alternatives in `std`, `declassify` sites, `unsafe` blocks/functions, and host FFI obligations (disjoint valid buffers, `clv_reset()` after `--trap=return`). | **Explicitly assumed** — listed in `clever trust` and pinned per dependency in `clever.lock`. |
+
+---
+
+## 2. What Clever Guarantees (and What It Does Not)
+
+### Memory & Arithmetic Safety
+- **Guaranteed (within TCB):** No undefined behavior in safe Clever. Arithmetic overflow (`+`, `-`, `*`, unary `-`), division/remainder by zero, out-of-bounds array/slice/`Buf`/`Bytes` indexing, shift counts `>= bitwidth`, failed `!!` unwraps, and violated `requires` clauses all trap deterministically (`trap: <reason>` in the interpreter; `__builtin_trap` or status return under `--trap=return` in C; `unreachable` in Wasm).
+- **Eliminating checks:** Checks are never disabled globally. A check is removed only when the compiler's range/linear fact engine proves it cannot fire (certificate-checked) or a `--use-proofs` manifest entry matching the exact code hash discharges it.
+- **`unsafe` boundary:** Raw pointer operations (`RawPtr`, `unsafe { ... }`, `unsafe fun`, `resizeUninit`) are rejected inside contracts, laws, loop invariants, constants, and `par` blocks, and are surfaced in `clever trust` and `clever.lock`.
+
+### Constant-Time Cryptography (`Secret<T>`)
+- **Checked by the compiler:** Values of type `Secret<T>` cannot influence control flow (`if`, `when`, `while`, `&&`, `||`), memory addresses/indices, variable-time operations (`/` and `%`), secret-dependent traps, or vector lane shuffles (`lookup*`, `compressLanes`). Conditional selection uses `select(...)` backed by an opaque barrier (`__asm__ volatile`).
+- **Explicit boundary:** Moving a value from `Secret<T>` to `T` requires `declassify(expr)`. Every `declassify` site with file/line/column is listed by `clever secrets F.clv`.
+- **Not claimed by `Secret<T>`:**
+  - Compiler backend preservation: the opaque barrier prevents clang from introducing branches on tested targets (`tests/sec/run.sh`), but clang/LLVM itself is not formally proven constant-time.
+  - Microarchitectural side channels: speculative execution (Spectre/Meltdown), cache state left by prior code, or hardware data-dependent timing when CPU DIT (`PSTATE.DIT` / `DOITM`) is not enabled.
+  - Secret zeroization: automatic wiping of stack frames or freed heap blocks containing secrets is not guaranteed in v0.1.
+
+### Capability Security & Supply Chain
+- **No ambient authority:** Only `main(io: Io)` receives the root capability bundle (`Out`, `In`, `Fs`, `Clock`, `Rng`, `Net`, `Args`). A library that is not passed a capability cannot access the filesystem, network, clock, or randomness.
+- **No install scripts:** `comptime` / `const fun` executes with zero capabilities and cannot invoke `extern` or `partial` functions.
+- **Confined filesystem (`Fs`):** `Fs` paths are resolved step-by-step relative to a pinned directory descriptor using `O_NOFOLLOW` / `openat` family calls to block `..` traversal and symlink escapes out of the root directory.
+- **Semantic lockfile (`clever.lock`):** `clever build` fails if any dependency's reachable trust surface changes (signatures, contracts, laws or their proof status, `extern`s, capabilities, intrinsics, `unsafe`, or toolchain hashes) until reviewed and accepted via `clever lock --accept` or `clever update --review --accept`.
+
+### Concurrency & Determinism
+- **Data-race freedom:** `par for` partitions disjoint mutable chunks checked at compile time; `scope`/`spawn` enforces non-escaping tasks and exclusive capability ownership; shared mutable state uses `Actor`, `Locked<A>`, or `Atomic<T>`.
+- **Ordered defaults:** `Map<K, V>` and `Set<K>` are deterministic B+trees (no hash-seed iteration nondeterminism).
+- **Consensus builds (`--consensus`):** Forbid floating-point types (`F32`, `F64`, `FastF32`) and enforce deterministic heap/stack resource limits (`@limits`).
+
+---
+
+## 3. Reporting a Security Vulnerability
+
+We treat **soundness bugs** in the proof system, static analyses, or translation validator as
+high-severity security bugs, alongside memory-safety and sandbox-escape bugs in the runtime.
+
+Examples of high-priority security issues:
+- Proving `false` (or a false law) without `sorry` or unauthorized axioms in `clever prove`
+- Forging or bypassing `clever.lock` / `--use-proofs` manifest integrity checks
+- Bypassing `Ownership`, `Moves`, `Tasks`, `Secrecy`, or `Caps` checks to trigger UAF, data races, secret-dependent branches, or ambient authority
+- Escaping `Fs` confinement or triggering memory corruption in `runtime/`
+- Miscompilation where C/Wasm/JS/Metal disagrees with `Clever/Flow/Interp.lean`
+
+### How to report
+1. **Do not open a public issue** for exploitable soundness, sandbox-escape, or cryptographic side-channel vulnerabilities.
+2. Report privately via **GitHub Security Advisories** ("Security" → "Report a vulnerability" on the repository) or contact the maintainers directly.
+3. Include:
+   - A minimal `.clv` reproducer (and `clever` command + flags)
+   - Expected behavior vs. observed behavior
+   - Output of `clever trust` or `clever prove` if relevant
+   - Platform, OS, and `clang --version`
+
+We aim to acknowledge reports within 48 hours and coordinate a fix and regression test (under `tests/proof/`, `tests/cases/err_*`, or `tests/runtime/`) before public disclosure.
