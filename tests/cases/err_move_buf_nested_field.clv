@@ -1,0 +1,9 @@
+// Moves: moving a heap field out of a `Buf` element (`b[0].payload`) must be rejected
+data Boxed(val payload: Bytes)
+
+export fun f(): U64 {
+  var b = Buf<Boxed>()
+  b.push(Boxed(Bytes.zeros(4u64)))
+  val x = b[0u64].payload
+  x.len
+}

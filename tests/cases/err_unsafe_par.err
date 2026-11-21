@@ -1,0 +1,1 @@
+`unsafe { .. }` is not allowed inside `par for` or `par(..)`

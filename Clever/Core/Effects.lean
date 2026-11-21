@@ -26,10 +26,11 @@ Owner: `effects`.
 
 namespace Clever.Core.Effects
 
-/-- What one piece of Core code contributes: whether a trap site remains in it, and its
-direct calls with the position of each. -/
+/-- What one piece of Core code contributes: whether a trap site remains in it, whether it
+directly uses `Atomic`/`Locked` shared state, and its direct calls with the position of each. -/
 structure Local where
   traps : Bool := false
+  shared : Bool := false
   calls : List (String × Pos) := []
   deriving Inhabited
 
@@ -47,16 +48,17 @@ partial def sumE (s : Local) : Expr → Local
     as.foldl sumE s
   | .call _ p callee args =>
     let s := args.foldl sumA s
-    { s with calls := s.calls ++ [(callee, p)] }
+    { s with calls := s.calls ++ [(callee, p)],
+             shared := s.shared || callee.startsWith "clv$locked$" }
   | .index _ _ a i checked =>
     let s := sumE (sumE s a) i
     if checked then { s with traps := true } else s
   | .ite _ c t e => sumE (sumE (sumE s c) t) e
   | .block _ ss r => sumE (ss.foldl sumS s) r
   | .ofPlace _ p => sumP s p
-  | .sliceOp _ _ _ ps as checked =>
+  | .sliceOp _ _ op ps as checked =>
     let s := as.foldl sumE (ps.foldl sumP s)
-    if checked then { s with traps := true } else s
+    { s with traps := s.traps || checked, shared := s.shared || op.isAtomic }
   | .construct _ _ as => as.foldl sumE s
   | .cases _ sc arms d =>
     let s := arms.foldl (fun s (a : CaseArm) => match a with | .mk _ b => sumE s b) (sumE s sc)
@@ -145,9 +147,39 @@ private def checkPartialCalls (eff : List (String × Eff)) (f : String) (calls :
     if ((eff.lookup c).map (·.suspend)).getD false then
       throw (errAt p s!"partial fun {f} cannot call suspend fun {c}: only a suspend fun can (SPEC-v3 §10.2)")
 
+/-- Which functions use `Atomic` or `Locked` shared state, directly or transitively. -/
+def inferShared (p : Program) : List (String × Bool) := Id.run do
+  let locals := p.funcs.map fun f => (f.name, localOf f)
+  let mut cur : List (String × Bool) := locals.map fun (n, l) =>
+    (n, l.shared || n.startsWith "clv$locked$")
+  let mut changed := true
+  let mut fuel := p.funcs.length + 1
+  while changed && fuel > 0 do
+    changed := false
+    fuel := fuel - 1
+    let mut next : List (String × Bool) := []
+    for (n, l) in locals do
+      let base := (cur.lookup n).getD false
+      let sh := l.calls.foldl (fun b (c, _) => b || (cur.lookup c).getD false) base
+      if sh != base then changed := true
+      next := next ++ [(n, sh)]
+    cur := next
+  return cur
+
+/-- Contracts, laws, loop invariants and constants may not use `Atomic` or `Locked` shared
+state, directly or through callees (SPEC-v3 §10.12). -/
+private def checkNoShared (shared : List (String × Bool)) (what : String) (p : Pos) (l : Local) :
+    Except String Unit := do
+  if l.shared then
+    throw (errAt p s!"{what} cannot use `Atomic` or `Locked` shared state (SPEC-v3 §10.12)")
+  for (c, cp) in l.calls do
+    if (shared.lookup c).getD false then
+      throw (errAt cp s!"{what} cannot call `{c}`, which uses `Atomic` or `Locked` shared state (SPEC-v3 §10.12)")
+
 /-- Infer every function's effects, store them in `Func.eff`, and check the fragment rule. -/
 def run (p : Program) : Except String Program := do
   let eff := infer p
+  let shared := inferShared p
   for f in p.funcs do
     -- the body of a logic function
     unless f.isPartial || f.isSuspend do
@@ -155,16 +187,27 @@ def run (p : Program) : Except String Program := do
       checkLogicCalls eff s!"fun {f.name}" l.calls
     if f.isPartial then
       checkPartialCalls eff f.name ((f.body.map (sumE {})).getD {}).calls
-    -- contracts are logic, also on a `partial fun`
+    -- contracts and loop invariants are logic, also on a `partial fun`
     for r in f.requires do
-      checkLogicCalls eff s!"the `requires` clause of {f.name}" (sumE {} r.clause).calls
+      let l := sumE {} r.clause
+      checkLogicCalls eff s!"the `requires` clause of {f.name}" l.calls
+      checkNoShared shared s!"the `requires` clause of {f.name}" r.pos l
     for e in f.ensures do
-      checkLogicCalls eff s!"the `ensures` clause of {f.name}" (sumE {} e.claim).calls
+      let l := sumE {} e.claim
+      checkLogicCalls eff s!"the `ensures` clause of {f.name}" l.calls
+      checkNoShared shared s!"the `ensures` clause of {f.name}" e.pos l
+    for li in f.loopInvs do
+      let l := sumE {} li.claim
+      checkLogicCalls eff s!"the `invariant` clause in {f.name}" l.calls
+      checkNoShared shared s!"the `invariant` clause in {f.name}" li.pos l
   for l in p.laws do
-    checkLogicCalls eff s!"law {l.name}" (sumE {} l.claim).calls
+    let lc := sumE {} l.claim
+    checkLogicCalls eff s!"law {l.name}" lc.calls
+    checkNoShared shared s!"law {l.name}" l.pos lc
   for (n, f) in p.ctFuncs do
     let l := (f.body.map (sumE {})).getD {}
     checkLogicCalls eff s!"the initializer of const {n}" l.calls
+    checkNoShared shared s!"the initializer of const {n}" f.pos l
   pure { p with funcs := p.funcs.map fun f => { f with eff := (eff.lookup f.name).getD f.eff } }
 
 /-- `clever check --effects`: one line per function, `name: {partial, abort}`. -/

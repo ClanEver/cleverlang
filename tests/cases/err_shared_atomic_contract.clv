@@ -1,0 +1,11 @@
+// Shared state: `Atomic` operations are forbidden inside `requires`
+fun helper(a: &Atomic<U64>): U64
+  requires a.load() < 10u64
+{
+  a.load()
+}
+
+export fun f(): U64 {
+  val a = Atomic<U64>(0u64)
+  helper(a)
+}

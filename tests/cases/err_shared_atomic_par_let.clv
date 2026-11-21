@@ -1,0 +1,6 @@
+// Shared state: `Atomic` operations are forbidden inside `par(..)`
+export fun f(): U64 {
+  val a = Atomic<U64>(0u64)
+  val (x, y) = par(a.fetchAdd(1u64), a.fetchAdd(2u64))
+  x +% y
+}

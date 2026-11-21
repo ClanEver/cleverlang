@@ -1,0 +1,13 @@
+// Moves: even inside a generic function instantiated with a heap type, moving a heap field out of a concrete record in a `Buf` is rejected
+data Boxed(val payload: Bytes)
+
+fun <T> steal(x: T, b: &Buf<Boxed>): U64 {
+  val s = b[0u64].payload
+  s.len
+}
+
+export fun f(): U64 {
+  var b = Buf<Boxed>()
+  b.push(Boxed(Bytes.zeros(4u64)))
+  steal<String>("hi", b)
+}

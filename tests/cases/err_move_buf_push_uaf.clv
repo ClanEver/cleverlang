@@ -1,0 +1,6 @@
+// Moves: moving `b` inside an argument of `b.push(...)` would use-after-move `b`
+export fun f(): U64 {
+  var b = Buf<U64>()
+  b.push({ val b2 = b; 42u64 })
+  b.len
+}

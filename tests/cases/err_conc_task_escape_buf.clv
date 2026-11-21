@@ -1,0 +1,9 @@
+// Elab: `Task<T>` cannot escape its `scope { }` through `Buf.push`
+export suspend fun f(): U64 {
+  var ts = Buf<Task<U64>>()
+  scope {
+    val t = spawn { 42u64 }
+    ts.push(t)
+  }
+  0u64
+}

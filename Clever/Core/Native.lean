@@ -2,6 +2,8 @@ import Clever.Core.Core
 import Clever.Core.Walk
 import Clever.Core.Caps
 import Clever.Core.Recursion
+import Clever.Core.ParOutline
+import Clever.Core.Moves
 
 /-!
 # Clever.Core.Native — native alternatives (`@native(g)`, SPEC-v1 §8.5)
@@ -85,6 +87,50 @@ def check (p : Program) : Except String Unit := do
     if !f.recGroup.isEmpty then err "the reference is recursive"
     if reaches p g f.name then
       err s!"the alternative `{g}` calls `{f.name}` (directly or through its callees): on a native target that call would be a call of `{g}`"
+  -- Multi-pair mutual recursion & `par` restrictions after `apply` (SPEC-v1 §8.5)
+  let ps := pairs p
+  unless ps.isEmpty do
+    let callee : String → String := fun n => (ps.lookup n).getD n
+    let p' : Program := { p with funcs := p.funcs.map (Caps.substFunc id callee id id) }
+    let names := p'.funcs.map (·.name)
+    let succ (n : String) : List String := ((p'.findFunc? n).map callees).getD []
+    for comp in Recursion.sccs names succ do
+      let isCycle := match comp with
+        | [x] => (succ x).contains x
+        | _ => true
+      if !isCycle then continue
+      let alreadyJustified := comp.all fun n =>
+        ((p.findFunc? n).map fun f => !f.recGroup.isEmpty && comp.all f.recGroup.contains).getD false
+      unless alreadyJustified do
+        let pos := (comp.findSome? fun n => (p.findFunc? n).map (·.pos)).getD {}
+        throw (pos.errorAt s!"`@native`: native alternatives introduce a recursive cycle ({" → ".intercalate (comp.map fun n => s!"`{n}`")}) (SPEC-v1 §8.5)")
+    -- If the program has parallel regions (`par for` / `par(..)`), verify that substituting
+    -- `@native` alternatives still satisfies `ParOutline` (no forbidden externs) and `Moves`
+    -- (no heap allocation / atomic / unsafe work in `par` bodies).
+    let hasPar := p'.funcs.any fun f =>
+      (f.body.map fun b => (ParOutline.evE b).any (· matches .par)).getD false
+    if hasPar then
+      let p'Out ← ParOutline.run p'
+      let heap := Moves.heapFuncs p'Out
+      let parBad (callees : List String) (direct : Option String) : Option String :=
+        direct.orElse fun _ => (callees.find? heap.contains).map fun c => s!"a call of `{c}`"
+      let parErr (pos : Pos) (what : String) : Except String Unit :=
+        throw (pos.errorAt s!"`@native`: par for bodies may not allocate (after `@native` substitution: {what}; SPEC-v1 §8.5, SPEC-v3 §2.3)")
+      for f in p'Out.funcs do
+        if ParOutline.isParName f.name then
+          if let some b := f.body then
+            if let some what := parBad b.callees (Moves.heapWhatE p'Out.datas b) then parErr f.pos what
+        if let some b := f.body then
+          let loops := Core.foldExpr (fun acc e => match e with
+            | .block _ ss _ => acc ++ ss.filterMap fun
+              | .forChunks q par _ _ body => if par.isPar then some (q, body) else none
+              | _ => none
+            | _ => acc) [] b
+          for (q, body) in loops do
+            let cs := body.flatMap fun s => Core.foldStmt (fun acc e => acc ++ e.callees) [] s
+            let direct := if body.any (Moves.heapWorkS (RecordEnv.isHeapTy p'Out.datas)) then
+              some ((body.findSome? (Moves.heapWhatS p'Out.datas)).getD "a heap value") else none
+            if let some what := parBad cs direct then parErr q what
 
 /-- The program the optimized C build compiles: every call of a function with an alternative is
 a call of the alternative. The reference keeps its body (it is no longer called, unless

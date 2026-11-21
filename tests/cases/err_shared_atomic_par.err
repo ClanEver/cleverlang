@@ -1,0 +1,1 @@
+`fetchAdd` on an `Atomic` is not allowed inside `par for` or `par(..)`

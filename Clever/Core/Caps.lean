@@ -87,6 +87,7 @@ variable (ty : Ty → Ty) (callee : String → String) (rec : String → String)
 partial def substTy : Ty → Ty
   | .array e n => .array (substTy e) n
   | .slice e => .slice (substTy e)
+  | .buf e => .buf (substTy e)
   | .tuple ts => .tuple (ts.map substTy)
   | .adt n ts => .adt n (ts.map substTy)
   | t => ty t
@@ -167,9 +168,27 @@ end Subst
 /-- The capability a type is (or contains), if any. -/
 partial def capIn (caps : List (String × String)) : Ty → Option String
   | .record n => if (caps.lookup n).isSome then some n else none
-  | .array e _ | .slice e => capIn caps e
-  | .tuple ts | .adt _ ts => ts.findSome? (capIn caps)
+  | .array e _ | .slice e | .buf e => capIn caps e
+  | .tuple ts => ts.findSome? (capIn caps)
+  | .adt n ts => (if (caps.lookup n).isSome then some n else none) <|> ts.findSome? (capIn caps)
   | _ => none
+
+/-- All records and enums that transitively hold any capability in `caps` (through record
+fields or enum variant fields). -/
+def capHolders (datas : List DataDef) (caps : List (String × String)) : List String := Id.run do
+  let mut holders : List String := []
+  let mut changed := true
+  while changed do
+    changed := false
+    let known := caps ++ holders.map (·, "")
+    for d in datas do
+      if !holders.contains d.name && (caps.lookup d.name).isNone then
+        let hasCap := d.fields.any (fun fd => (capIn known fd.ty).isSome) ||
+          d.variants.any (fun v => v.fields.any fun fd => (capIn known fd.ty).isSome)
+        if hasCap then
+          holders := holders ++ [d.name]
+          changed := true
+  holders
 
 /-- The root variable of a place. -/
 def placeRoot : Place → String
@@ -215,8 +234,8 @@ def externModels (p : Program) : Except String Program := do
       | throw (f.pos.errorAt s!"pure extern fun {f.name}: its model `{g}` is not a function of this program")
     if gf.isExtern then
       throw (f.pos.errorAt s!"pure extern fun {f.name}: its model `{g}` is an extern; a model is a Clever function")
-    if gf.isPartial then
-      throw (f.pos.errorAt s!"pure extern fun {f.name}: its model `{g}` must be logic (not `partial`)")
+    if gf.isPartial || gf.isSuspend then
+      throw (f.pos.errorAt s!"pure extern fun {f.name}: its model `{g}` must be logic (not `partial` or `suspend`)")
     let want := f.params.map fun q => (q.mode, q.ty)
     let got := gf.params.map fun q => (q.mode, q.ty)
     if want != got || f.ret != gf.ret then
@@ -263,33 +282,34 @@ def runHost (p : Program) (caps : List (String × String)) : Except String Progr
     if p.funcs.any (·.name == sym) || (syms.filter (·.2 == sym)).length > 1 then
       let some f := p.findFunc? n | continue
       throw (f.pos.errorAt s!"host symbol `{sym}` of `{n}` is also the name of another function or member")
+  let affCaps := caps ++ (capHolders p.datas caps).map (·, "")
   let callee : String → String := fun n => (syms.lookup n).getD n
   let keep : CallArg → Bool := fun
-    | .ref q | .refMut q => (capIn caps q.ty).isNone
-    | .val e | .refTemp e => (capIn caps e.ty).isNone
+    | .ref q | .refMut q => (capIn affCaps q.ty).isNone
+    | .val e | .refTemp e => (capIn affCaps e.ty).isNone
   let args : List CallArg → List CallArg := (·.filter keep)
   let mut funcs : List Func := []
   for f in p.funcs do
     -- an erased capability has no value to move: by-value capabilities (attenuations) are
     -- model-mode only for now (SPEC-v3 §4.13)
-    let owned := f.params.any (fun q => q.mode == .own && (capIn caps q.ty).isSome) ||
-      (capIn caps f.ret).isSome ||
+    let owned := f.params.any (fun q => q.mode == .own && (capIn affCaps q.ty).isSome) ||
+      (capIn affCaps f.ret).isSome ||
       f.body.any (foldExpr (fun acc e => acc || match e with
-        | .block _ ss _ => ss.any fun | .let _ _ t _ _ => (capIn caps t).isSome | _ => false
+        | .block _ ss _ => ss.any fun | .let _ _ t _ _ => (capIn affCaps t).isSome | _ => false
         | _ => false) false)
     if owned && (isMember f).isNone then
       throw (f.pos.errorAt s!"function `{f.name}`: a capability passed, bound or returned by value is not supported in a `--caps=host` build yet (SPEC-v3 §4.13); borrow it")
     for r in f.requires do
-      if mentionsCap caps f r.clause then
+      if mentionsCap affCaps f r.clause then
         throw (r.pos.errorAt s!"function `{f.name}`: a `requires` that reads a capability cannot be checked in a `--caps=host` build (the capability is the host's)")
-    let f' := substFunc id callee id args { f with ensures := f.ensures.filter (!mentionsCap caps f ·.claim) }
+    let f' := substFunc id callee id args { f with ensures := f.ensures.filter (!mentionsCap affCaps f ·.claim) }
     let ensures := f'.ensures
-    let params := f'.params.filter fun q => (capIn caps q.ty).isNone
+    let params := f'.params.filter fun q => (capIn affCaps q.ty).isNone
     match isMember f with
     | some _ => funcs := funcs ++ [{ f' with name := callee f.name, params, ensures, isPure := false }]
     | none => funcs := funcs ++ [{ f' with params, ensures }]
   pure { p with
-    datas := p.datas.filter fun d => (caps.lookup d.name).isNone
+    datas := p.datas.filter fun d => (affCaps.lookup d.name).isNone
     funcs, laws := [] }
 
 /-! ## World capabilities (SPEC-v3 §4.4: `Io` and its fields)
@@ -351,10 +371,10 @@ def run (p : Program) (host : Bool := false) : Except String Program := do
       let got := gf.params.map fun q => (q.mode, q.ty)
       if want != got || substTy toModel f.ret != gf.ret then
         throw (gf.pos.errorAt s!"cap class {c}: model signature mismatch: `{m}.{member}` must take {", ".intercalate (want.map fun (md, t) => md.toString ++ toString t)} and return {substTy toModel f.ret}, as member `{member}` does (with `{m}` for `{c}`)")
-      if gf.isPartial then
-        throw (gf.pos.errorAt s!"cap class {c}: the model function `{m}.{member}` must be logic (not `partial`)")
+      if gf.isPartial || gf.isSuspend then
+        throw (gf.pos.errorAt s!"cap class {c}: the model function `{m}.{member}` must be logic (not `partial` or `suspend`)")
   -- affinity, in every body (contracts are specifications and see the model, §4.6)
-  let holders := (p.datas.filter fun d => d.fields.any fun fd => (capIn caps fd.ty).isSome).map (·.name)
+  let holders := capHolders p.datas caps
   let aff : Ty → Bool := fun t => (capIn (caps ++ holders.map (·, "")) t).isSome
   for f in p.funcs do affine aff f
   -- SPEC-v3 §4.5 rule 1: only `main` receives `Io`

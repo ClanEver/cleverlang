@@ -51,6 +51,8 @@ structure Ctx where
   /-- An instance of a generic function (SPEC-v3 §2.13): reading a heap element of a `Buf`
   as a value is a second reference there; user code writes `share()`. -/
   inst : Bool := false
+  /-- The program's record definitions, to distinguish generic record instances from concrete records. -/
+  datas : RecordEnv := []
 
 structure St where
   cur : State := some []
@@ -93,7 +95,8 @@ partial def movesE (env : Ty → Bool) (r : String) : Expr → Bool
   | .construct _ _ as => as.any (movesE env r)
   | .cases _ sc arms d => movesRecv env r sc || arms.any (movesE env r ·.body) || d.any (movesE env r)
   | .variantField _ e _ _ => movesRecv env r e
-  | _ => false
+  | .lit .. | .boolLit .. | .unit _ | .var _ _ .ref | .var _ _ .refMut
+  | .const .. | .unreachable _ | .unwrapFail .. => false
 
 partial def movesP (env : Ty → Bool) (r : String) : Place → Bool
   | .var .. | .const .. => false
@@ -160,7 +163,9 @@ partial def heapWorkE (env : Ty → Bool) (e : Expr) : Bool :=
     | .ite _ c t f => heapWorkE env c || heapWorkE env t || heapWorkE env f
     | .block _ ss r => ss.any (heapWorkS env) || heapWorkE env r
     | .ofPlace _ p => heapWorkP env p
-    | .sliceOp _ _ _ ps as _ => ps.any (heapWorkP env) || as.any (heapWorkE env)
+    | .sliceOp _ _ op ps as _ =>
+      op.isAtomic || op.isRaw || op == .bufResizeUninit ||
+        ps.any (heapWorkP env) || as.any (heapWorkE env)
     | _ => true
 
 /-- A receiver read in place: a borrowed variable, or a field of one, is no work. -/
@@ -193,8 +198,12 @@ def heapWhat (env : RecordEnv) (es : List Expr) : Option String :=
   let found := es.findSome? fun e => Core.foldExpr (fun acc x => acc.orElse fun _ =>
     match x with
     | .sliceOp _ _ .bufShare _ _ _ => some "a `share()`"
+    | .sliceOp _ _ (.atomic _) _ _ _ => some "an `Atomic` operation"
+    | .sliceOp _ _ op _ _ _ =>
+      if op.isRaw || op == .bufResizeUninit then some "an unsafe operation"
+      else if op.allocates || op == .bufNew then some "an allocation"
+      else none
     | .var t n _ => if env.isHeapTy t then some s!"a move of `{displayName n}`" else none
-    | .sliceOp _ _ op _ _ _ => if op.allocates || op == .bufNew then some "an allocation" else none
     | _ => none) none e
   some (found.getD "a heap value")
 
@@ -231,6 +240,20 @@ def guardPlace (p : Pos) (pl : Place) : MM Unit := do
     if touchesP env r pl then
       err p s!"an index of `{displayName r}` changes `{displayName r}` while its place is evaluated; compute the index first (`val i = ...`)"
 
+/-- True iff `pl` reads an element of a `Buf` (or a field of a generic record element of a `Buf`,
+such as `HashMap<K, V>`'s `this.ents[s].v`), without indexing through any fixed array or slice. -/
+partial def genericBufReadOk (datas : RecordEnv) : Place → Bool
+  | .index _ _ b _ _ => b.ty.isBuf && noArrOrSlice b
+  | .field _ b rn _ _ =>
+    ((datas.find? rn).any (·.instOf.isSome)) && genericBufReadOk datas b
+  | _ => false
+where
+  noArrOrSlice : Place → Bool
+    | .var .. | .const .. => true
+    | .field _ b .. | .variantField _ b _ _ => noArrOrSlice b
+    | .index _ _ b _ _ => b.ty.isBuf && noArrOrSlice b
+    | .sub .. | .records .. => false
+
 mutual
 partial def expr (p : Pos) : Expr → MM Unit
   | .var t n m => do if (← read).env t && m == .own then move p n
@@ -261,7 +284,14 @@ partial def expr (p : Pos) : Expr → MM Unit
     recv p a
   | .unary _ _ a | .cast _ _ a | .arrayRepeat _ a _ => expr p a
   | .binary _ q _ a b => do expr (pick q p) a; expr (pick q p) b
-  | .index _ q a i _ => do expr (pick q p) a; expr (pick q p) i
+  | .index ft q a i _ => do
+    let q := pick q p
+    if (← read).env ft then
+      if (← read).caps then
+        err q s!"cannot move capability element of type {ft} out of an array (SPEC-v3 §4.4)"
+      err q s!"cannot move an element of type {ft} out of an array; borrow it (`&a[i]`) or share it (`a[i].share()`)"
+    expr q a
+    expr q i
   | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as | .prim _ _ as | .tuple _ as =>
     as.forM (expr p)
   | .call _ q _ args => call (pick q p) args
@@ -275,11 +305,14 @@ partial def expr (p : Pos) : Expr → MM Unit
     modify fun s => { s with cur := join s1 s.cur }
   | .block _ ss r => do ss.forM (stmt p); expr p r
   | .ofPlace ft pl => do
-    -- a heap element of a `Buf` is never moved out by a read (SPEC-v3 §2.13)
-    if (← read).env ft && !(← read).inst && !(← read).caps then
-      if let .index _ _ b _ _ := pl then
-        if b.ty.isBuf then
-          err p s!"cannot move an element of type {ft} out of `{displayName b.root}`; share it (`{displayName b.root}[i].share()`), borrow it (`&{displayName b.root}[i]`), or take it out (`pop()`, `removeAt(i)`, `swapRemove(i)`)"
+    -- a heap element of a `Buf`, slice or fixed array (or a concrete record field of one) is
+    -- never moved out by a read (SPEC-v3 §2.13); only a `Buf<T>` element read (or generic
+    -- entry field such as `this.ents[s].v`) inside a generic instance instantiated with a heap
+    -- type is lowered as a `share` copy
+    if (← read).env ft && !(← read).caps then
+      let okGeneric := (← read).inst && genericBufReadOk (← read).datas pl
+      unless okGeneric do
+        err p s!"cannot move an element of type {ft} out of `{displayName pl.root}`; share it (`{displayName pl.root}[i].share()`), borrow it (`&{displayName pl.root}[i]`), or take it out (`pop()`, `removeAt(i)`, `swapRemove(i)`)"
     place p pl
   | .construct _ _ as => as.forM (expr p)
   | .variantField ft e _ _ => do
@@ -304,15 +337,17 @@ partial def expr (p : Pos) : Expr → MM Unit
     modify fun s => { s with cur := acc }
   | .sliceOp _ q op ps as _ => do
     let q := pick q p
-    -- a slice operation (not a `Buf` one, whose handle is read after its arguments) on a
-    -- heap place: its address is taken before the arguments run
-    unless op.isBuf do
-      for pl in ps do
-        if let some r := heapRoot? (← read).env pl then
-          if as.any (touchesE (← read).env r) then
-            err q s!"an argument changes `{displayName r}` while it is being accessed; compute it first (`val v = ...`)"
-    ps.forM (place q)
-    as.forM (expr q)
+    let env := (← read).env
+    for pl in ps do
+      if let some r := heapRoot? env pl then
+        if as.any (touchesE env r) || ps.any (touchesP env r) then
+          err q s!"an argument changes `{displayName r}` while it is being accessed; compute it first (`val v = ...`)"
+    if op.isBuf then
+      as.forM (expr q)
+      ps.forM (place q)
+    else
+      ps.forM (place q)
+      as.forM (expr q)
 
 /-- The receiver of a field read: a variable or a field of one is used in place, not moved. -/
 partial def recv (p : Pos) : Expr → MM Unit
@@ -350,26 +385,34 @@ partial def call (p : Pos) (args : List CallArg) : MM Unit := do
     | .val e | .refTemp e => expr p e
     | .ref pl | .refMut pl => place p pl
 
-partial def loop (body : MM Unit) : MM Unit := do
+partial def loop (p : Pos) (body : MM Unit) : MM Unit := do
   -- to a fixed point: the body may run any number of times (zero included)
   let outer := (← get).brks
   let mut inS := (← get).cur
   let mut exits : State := none
+  let mut converged := false
   for _ in [0:64] do
     modify fun s => { s with cur := inS, brks := none }
     withReader ({ · with inLoop := true }) body
     let st ← get
     exits := join exits st.brks
     let next := join inS st.cur
-    if next == inS then break
+    if next == inS then
+      converged := true
+      break
     inS := next
+  unless converged do
+    err p "move analysis did not converge on loop (too many chained moves across iterations)"
   modify fun s => { s with cur := join inS exits, brks := outer }
 
 partial def stmt (p : Pos) (s : Stmt) : MM Unit := do
   let q := pick s.pos p
   match s with
   | .let _ n _ _ init => do expr q init; reinit n
-  | .letTuple _ _ init => expr q init
+  | .letTuple _ names init => do
+    expr q init
+    for (n?, _) in names do
+      if let some n := n? then reinit n
   | .assign _ pl v => do
     match pl with
     | .var t n _ =>
@@ -387,22 +430,23 @@ partial def stmt (p : Pos) (s : Stmt) : MM Unit := do
   | .forRange _ _ _ lo hi body => do
     expr q lo
     expr q hi
-    loop (body.forM (stmt q))
+    loop q (body.forM (stmt q))
   | .while _ c m body => do
-    loop do
+    loop q do
       expr q c
       if let some m := m then expr q m
       body.forM (stmt q)
   | .forChunks _ _ _ srcs body => do
     for s in srcs do place q s.src
-    loop (body.forM (stmt q))
+    loop q (body.forM (stmt q))
 end
 
-/-- The functions that may allocate, move, share or drop a heap value, directly or through
-a call. -/
+/-- The functions that may allocate, move, share or drop a heap value, or perform shared-state
+or unsafe operations, directly or through a call. -/
 partial def heapFuncs (prog : Program) : List String := Id.run do
   let env : Ty → Bool := (RecordEnv.isHeapTy prog.datas)
   let direct := prog.funcs.filter fun f =>
+    f.name.startsWith "clv$locked$" ||
     f.params.any (fun q => env q.ty && q.mode == .own) || env f.ret ||
       f.codeExprs.any (heapWorkE env)
   let mut out := direct.map (·.name)
@@ -441,8 +485,11 @@ def checkProgram (prog : Program) : Except String Unit := do
         if let some what := parBad callees direct then parErr q what
   for f in prog.funcs do
     if let some b := f.body then
+      let hasHeapArg := match f.instOf with
+        | some (_, args) => args.any (RecordEnv.isHeapTy prog.datas)
+        | none => false
       let ctx : Ctx := { where_ := s!"function `{f.name}`", env := (RecordEnv.isHeapTy prog.datas),
-                         inst := f.instOf.isSome || f.genericBody }
+                         inst := hasHeapArg || f.genericBody, datas := prog.datas }
       ((expr f.pos b).run ctx).run' {}
   -- a heap value cannot be moved by a contract clause (Elab rejects it; checked again here)
   for f in prog.funcs do

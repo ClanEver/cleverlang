@@ -1,0 +1,9 @@
+// Ownership: mentioning a chunk-loop source inside a `when` arm must be detected
+enum E { A(val v: U64), B }
+
+export fun f(xs: &mut Array<U64, 4>, e: E) {
+  for (i, c in xs.chunksExact(2)) {
+    val k = when (e) { is E.A -> xs[0u64] else -> 0u64 }
+    c[0u64] = k
+  }
+}

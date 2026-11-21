@@ -1,0 +1,1 @@
+`a` is passed as `&mut` to `take` and modified by another argument of the same call

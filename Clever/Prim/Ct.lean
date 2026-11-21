@@ -118,7 +118,7 @@ nothing stops the optimizer from recognizing it. -/
 def cPrelude (_wasm : Bool) (used : List CtPrim) : List String :=
   if used.any isBarrier then
     ["#if defined(__clang__) || defined(__GNUC__)",
-     "static inline __attribute__((always_inline)) uint64_t clv_ct_bool(uint64_t c) { __asm__(\"\" : \"+r\"(c)); return c; }",
+     "static inline __attribute__((always_inline)) uint64_t clv_ct_bool(uint64_t c) { __asm__ volatile(\"\" : \"+r\"(c)); return c; }",
      "#else",
      "static inline uint64_t clv_ct_bool(uint64_t c) { return c; }",
      "#endif"]

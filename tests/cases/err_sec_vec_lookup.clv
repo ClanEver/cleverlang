@@ -1,0 +1,7 @@
+// Secrecy: `lookup16` with a secret index vector must be rejected
+export fun f(tbl: &Array<U8, 16>, idx: &Array<Secret<U8>, 16>, out: &mut Array<Secret<U8>, 16>) {
+  val t = Vec<U8, 16>.loadLe(tbl, 0u64)
+  val i = Vec<U8, 16>.loadLe(idx, 0u64)
+  val r = lookup16(t, i)
+  r.storeLe(out, 0u64)
+}

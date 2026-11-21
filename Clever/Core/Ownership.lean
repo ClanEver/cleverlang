@@ -82,6 +82,7 @@ def checkMutRoot (p : Pos) (what : String) (pl : Place) : OwnM Unit := do
 mutual
 /-- Does the expression mention variable `r` (read, borrow, or assignment)? -/
 partial def mentionsE (r : String) : Expr → Bool
+  | .lit .. | .boolLit .. | .unit _ | .const .. | .unreachable _ | .unwrapFail .. => false
   | .var _ n _ => n == r
   | .unary _ _ a | .cast _ _ a => mentionsE r a
   | .binary _ _ _ a b => mentionsE r a || mentionsE r b
@@ -96,7 +97,9 @@ partial def mentionsE (r : String) : Expr → Bool
   | .prim _ _ as | .tuple _ as => as.any (mentionsE r)
   | .ofPlace _ p => mentionsP r p
   | .sliceOp _ _ _ ps as _ => ps.any (mentionsP r) || as.any (mentionsE r)
-  | _ => false
+  | .construct _ _ as => as.any (mentionsE r)
+  | .cases _ s arms d => mentionsE r s || arms.any (mentionsE r ·.body) || d.any (mentionsE r)
+  | .variantField _ x _ _ => mentionsE r x
 
 partial def mentionsP (r : String) : Place → Bool
   | .var _ n _ => n == r
@@ -129,6 +132,7 @@ assignment to a place rooted at `r`, or a call that passes a place rooted at `r`
 (Core has no other way to write a variable: constants are immutable and a callee can only
 write the caller's variables through its `&mut` parameters.) -/
 partial def writesE (r : String) : Expr → Bool
+  | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. | .unreachable _ | .unwrapFail .. => false
   | .unary _ _ a | .cast _ _ a => writesE r a
   | .binary _ _ _ a b => writesE r a || writesE r b
   | .intrinsic _ _ as => as.any (writesE r)
@@ -144,7 +148,9 @@ partial def writesE (r : String) : Expr → Bool
   | .sliceOp _ _ op ps as _ =>
     (op.written ps).any (·.root == r) ||
       ps.any (writesP r) || as.any (writesE r)
-  | _ => false
+  | .construct _ _ as => as.any (writesE r)
+  | .cases _ s arms d => writesE r s || arms.any (writesE r ·.body) || d.any (writesE r)
+  | .variantField _ x _ _ => writesE r x
 
 /-- May evaluating the place (its index expressions) write variable `r`? -/
 partial def writesP (r : String) : Place → Bool

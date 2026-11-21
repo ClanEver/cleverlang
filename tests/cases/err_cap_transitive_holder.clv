@@ -1,0 +1,18 @@
+// Caps: transitive capability holder (`Outer` holding `Inner` holding `Clock`) must be affine
+data Readings(val v: U64)
+fun Readings.now(&this): U64 = this.v
+
+cap class Clock models Readings {
+  extern fun now(&this): U64
+}
+
+data Inner(val clk: Clock)
+data Outer(val inner: Inner)
+
+fun consume(o: Outer): U64 = o.inner.clk.now()
+
+export fun f(o: Outer): U64 {
+  val a = consume(o)
+  val b = consume(o)
+  a +% b
+}

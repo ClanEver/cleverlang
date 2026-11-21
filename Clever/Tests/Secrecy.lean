@@ -181,6 +181,30 @@ export fun f(b: &mut Bytes) { g(b) }" "no leak by typing"
 -- inside a law nothing is rejected (a claim is not executed)
 #guard accepted "fun pick(c: Secret<Bool>, a: Secret<U64>, b: Secret<U64>): Secret<U64> = select(c, a, b)
 law pickTrue(a: Secret<U64>, b: Secret<U64>): if (a == b) { pick(true, a, b) == b } else { pick(true, a, b) == a }"
+-- table-driven VecPrim ops reject secret masks / indices
+#guard rejectedWith "export fun f(buf: &Array<U8, 16>, k: Secret<U64>): Secret<U64> {
+  val v = Vec<U8, 16>.loadLe(buf, 0u64)
+  val (out, cnt) = compressLanes(v, k)
+  cnt }" "no secret addresses"
+#guard rejectedWith "export fun f(tbl: &Array<U8, 16>, idx: &Array<Secret<U8>, 16>, out: &mut Array<Secret<U8>, 16>) {
+  val t = Vec<U8, 16>.loadLe(tbl, 0u64)
+  val i = Vec<U8, 16>.loadLe(idx, 0u64)
+  lookup16(t, i).storeLe(out, 0u64) }" "no secret addresses"
+#guard rejectedWith "export fun f(tbl: &Array<U8, 32>, idx: &Array<Secret<U8>, 16>, out: &mut Array<Secret<U8>, 16>) {
+  val t = Vec<U8, 32>.loadLe(tbl, 0u64)
+  val i = Vec<U8, 16>.loadLe(idx, 0u64)
+  lookup32(t, i).storeLe(out, 0u64) }" "no secret addresses"
+#guard rejectedWith "export fun f(tbl: &Array<U8, 64>, idx: &Array<Secret<U8>, 16>, out: &mut Array<Secret<U8>, 16>) {
+  val t = Vec<U8, 64>.loadLe(tbl, 0u64)
+  val i = Vec<U8, 16>.loadLe(idx, 0u64)
+  lookup64(t, i).storeLe(out, 0u64) }" "no secret addresses"
+-- trait impl must preserve Secret labels
+#guard rejectedWith "trait T { fun m(&this, x: Secret<U64>): Secret<U64> }
+data D(val k: U64)
+impl T for D { fun m(&this, x: U64): U64 = x ^ this.k }
+export fun f(d: &D, x: Secret<U64>): Secret<U64> = d.m(x)" "mismatched `Secret` labels"
+-- `clv_ct_bool` uses `volatile` inline asm
+#guard countInC cswap "__asm__ volatile(" == 1
 
 end SecrecyTest
 

@@ -322,6 +322,16 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
         modify fun s => { s with ctSelects := s.ctSelects + 1 }
         pure (.prim t (.ct (.ctSelect vt)) [← maskExpr c, a, b], norm t (.leaf true))
       else pure (.prim t p args', norm t (.leaf all))
+    | .vec .compress, _, _ =>
+      if all then
+        reject "no secret addresses"
+          s!"`{p.name}` with a secret operand (its lowering indexes lookup tables and branches on the mask)"
+      pure (.prim t p args', norm t (.leaf all))
+    | .vec (.lookup _ _), _, [_, (_, li)] =>
+      if sec li then
+        reject "no secret addresses"
+          s!"`{p.name}` with a secret index (its lowering may index a table by the index lanes)"
+      pure (.prim t p args', norm t (.leaf all))
     | _, _, _ => pure (.prim t p args', norm t (.leaf all))
   | .tuple t es =>
     let rs ← es.mapM expr
@@ -357,11 +367,11 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
         reject "no leak by typing" "secret value stored into public memory"
       pure (e', .pub)
     | .copyFrom =>
-      unless le (.leaf (sec (pl 1))) (.leaf (sec (pl 0))) do
+      unless le (pl 1) (pl 0) do
         reject "no leak by typing" "secret memory copied into public memory"
       pure (e', .pub)
     | .fill =>
-      unless le (.leaf (sec (al 0))) (.leaf (sec (pl 0))) do
+      unless le (al 0) (pl 0) do
         reject "no leak by typing" "secret value stored into public memory"
       pure (e', .pub)
     | .disjoint =>

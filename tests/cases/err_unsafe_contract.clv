@@ -1,0 +1,6 @@
+// Unsafe: `unsafe { }` is forbidden inside `requires`
+export fun f(x: U64): U64
+  requires unsafe { x < 10u64 }
+{
+  x
+}

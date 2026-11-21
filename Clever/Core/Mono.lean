@@ -123,10 +123,18 @@ def mapFunc (ft : Ty → Ty) (fc : String → String) (f : Func) (fx : Expr → 
     decreases := f.decreases.map (mapExprX ft fc fx) }
 
 
-/-- The element type of a `Buf` inside `t` that is not a scalar, if any (generic code may
-write `Buf<T>`; an instance must not put a record or a heap value there). -/
+/-- Does a `Buf` element type contain a `Slice` or `Unit` anywhere? -/
+partial def hasBadBufInner? : Ty → Option Ty
+  | t@(.slice _) | t@(.unit) => some t
+  | .array e _ | .buf e => hasBadBufInner? e
+  | .tuple ts | .adt _ ts => ts.findSome? hasBadBufInner?
+  | _ => none
+
+/-- The element type of a `Buf` inside `t` that is invalid (`Slice` or `Unit`, directly
+or nested inside an element type), if any (generic code may write `Buf<T>`; an instance
+must not put a slice or `Unit` inside a `Buf`). -/
 partial def badBufElem? : Ty → Option Ty
-  | .buf e => if e.isSlice || e == .unit then some e else none
+  | .buf e => hasBadBufInner? e
   | .array e _ | .slice e => badBufElem? e
   | .tuple ts | .adt _ ts => ts.findSome? badBufElem?
   | _ => none

@@ -1,0 +1,1 @@
+a task cannot leave its `scope { }`: `out` is declared outside the scope

@@ -979,6 +979,8 @@ structure FunSig where
   ret    : Ty
   /-- Type parameters of a generic function (SPEC-v3 §3.2). -/
   tparams : List String := []
+  /-- Declared secrecy labels of the return type (v1 §9.5). -/
+  retLabels : Labels := .pub
   deriving Inhabited
 
 structure St where
@@ -1137,17 +1139,32 @@ def capWorld (n : String) : ElabM Bool := do
   | some (.data d) => pure d.capWorld
   | _ => pure false
 
-/-- A record that holds capabilities (`Io`, SPEC-v3 §4.4): the first such field's class.
-It is as affine as a capability: never constructed, copied, stored or returned. -/
-def holdsCap? (n : String) : ElabM (Option String) := do
-  match ← findDecl? n with
-  | some (.data d) =>
-    if d.capModel.isSome then return none
-    for f in d.fields do
-      if let .named _ c := f.ty then
-        if (← capModelOf? c).isSome then return some c
-    return none
-  | _ => pure none
+/-- A record or enum that transitively holds capabilities (`Io`, SPEC-v3 §4.4): the first such
+capability class. It is as affine as a capability: never constructed, copied, stored or returned. -/
+partial def holdsCap? (n : String) : ElabM (Option String) := go [] n
+where
+  inTy (seen : List String) : Syntax.TypeExpr → ElabM (Option String)
+    | .named _ c => do
+      if (← capModelOf? c).isSome then return some c
+      go seen c
+    | .array _ e _ | .optional _ e => inTy seen e
+    | .app _ _ as | .tuple _ as => as.findSomeM? (inTy seen)
+    | _ => pure none
+  go (seen : List String) (n : String) : ElabM (Option String) := do
+    if seen.contains n then return none
+    let seen := n :: seen
+    match ← findDecl? n with
+    | some (.data d) =>
+      if d.capModel.isSome then return none
+      for f in d.fields do
+        if let some c ← inTy seen f.ty then return some c
+      return none
+    | some (.enum ed) =>
+      for v in ed.variants do
+        for f in v.fields do
+          if let some c ← inTy seen f.ty then return some c
+      return none
+    | _ => pure none
 
 /-- Does a binding of type `t` own a capability (a capability, a record holding some such as
 `Io`, a tuple of capabilities)? Such a binding may lend it `&mut` (SPEC-v3 §4.4). -/
@@ -2586,10 +2603,10 @@ partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
   | _, _ =>
     let host := d.isExport || d.isExtern
     let params ← resolveParams d.params host
-    let ret ← match d.ret with
-      | some t => (·.1) <$> resolveTyAt (.result host) t
-      | none => pure .unit
-    let sg : FunSig := { params, ret, tparams := d.tparams.map (·.2) }
+    let (ret, retLabels) ← match d.ret with
+      | some t => resolveTyAt (.result host) t
+      | none => pure (.unit, .pub)
+    let sg : FunSig := { params, ret, tparams := d.tparams.map (·.2), retLabels }
     modify fun s => { s with sigs := (d.name, sg) :: s.sigs }
     return sg
 
@@ -2706,7 +2723,8 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   let tparams := tvs
   if let some r := retAnn then
     if ((← get).sigs.lookup d.name).isNone then
-      modify fun s => { s with sigs := (d.name, { params, ret := r, tparams }) :: s.sigs }
+      let rl := (retAnnL.map (·.2)).getD .pub
+      modify fun s => { s with sigs := (d.name, { params, ret := r, tparams, retLabels := rl }) :: s.sigs }
   match d.body with
   | .none => if !d.isExtern && !d.traitReq then throwAt d.pos s!"function `{d.name}` needs a body"
   | _ => if d.isExtern then throwAt d.pos s!"extern function `{d.name}` cannot have a body"
@@ -2823,14 +2841,14 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
                      retLabels := (retAnnL.map (·.2)).getD .pub }
   if d.isSuspend then
     if let some b := body then
-      match Tasks.checkLending (← get).spawnTbl b with
+      match Tasks.checkLending (← get).spawnTbl b (RecordEnv.isHeapTy (← get).datas) with
       | .ok () => pure ()
       | .error e => throw e
   if tpl.any (·.checkOnly) then
     modify fun s => { s with funBusy := s.funBusy.erase d.name }
     return
   modify fun s => { s with
-    sigs := (d.name, { params, ret, tparams }) :: s.sigs.filter (·.1 != d.name)
+    sigs := (d.name, { params, ret, tparams, retLabels := fn.retLabels }) :: s.sigs.filter (·.1 != d.name)
     funcs := s.funcs ++ [fn]
     callGraph := (d.name, (ccalls ++ calls).reverse) :: s.callGraph
     funBusy := s.funBusy.erase d.name
@@ -3781,7 +3799,7 @@ partial def hasTaskTyIn (env : RecordEnv) (tys : List (String × Ty)) : Nat → 
   | 0, _ => false
   | d + 1, .record n => (tys.lookup n).isSome ||
       ((env.find? n).map fun dd => dd.fields.any (hasTaskTyIn env tys d ·.ty)).getD false
-  | d + 1, .array e _ => hasTaskTyIn env tys d e
+  | d + 1, .array e _ | d + 1, .buf e | d + 1, .slice e => hasTaskTyIn env tys d e
   | d + 1, .tuple ts => ts.any (hasTaskTyIn env tys d)
   | d + 1, t@(.adt _ as) => as.any (hasTaskTyIn env tys d) ||
       ((RecordEnv.enumDef? env t).map fun dd =>
@@ -3790,7 +3808,7 @@ partial def hasTaskTyIn (env : RecordEnv) (tys : List (String × Ty)) : Nat → 
 
 partial def hasTaskTy (tys : List (String × Ty)) : Ty → Bool
   | .record n => (tys.lookup n).isSome
-  | .array e _ => hasTaskTy tys e
+  | .array e _ | .buf e | .slice e => hasTaskTy tys e
   | .tuple ts => ts.any (hasTaskTy tys)
   | _ => false
 
@@ -3799,8 +3817,9 @@ partial def allStmtsOf (ss : List Stmt) : List Stmt := ss.flatMap fun st => st :
   | .forRange _ _ _ _ _ b | .forChunks _ _ _ _ b | .while _ _ _ b => allStmtsOf b
   | _ => []
 
-/-- The assignments in `e` of a value holding a task to a variable `e` does not declare: a
-task of this scope would outlive it there (SPEC-v3 §10.2). -/
+/-- Any write in `e` that could store a task into a variable declared outside `e`: direct
+assignments, `Buf`/slice writes (`push`, `resize`, `append`, `fill`, `copyFrom`, `swapWith`,
+etc.), or `&mut` callee arguments holding a task type (SPEC-v3 §10.2). -/
 partial def taskEscapes (env : RecordEnv) (tys : List (String × Ty)) (e : Expr) : Option (Pos × String) :=
   let stmts := foldExpr (fun acc x => match x with
     | .block _ ss _ => acc ++ allStmtsOf ss
@@ -3808,11 +3827,29 @@ partial def taskEscapes (env : RecordEnv) (tys : List (String × Ty)) (e : Expr)
   let declared := stmts.flatMap fun
     | .let _ n .. => [n]
     | .letTuple _ ns _ => ns.filterMap (·.1)
+    | .forRange _ v .. => [v]
+    | .forChunks _ _ idx srcs _ => idx :: srcs.map (·.name)
     | _ => []
-  stmts.findSome? fun
+  let hasT (t : Ty) : Bool := hasTaskTyIn env tys 16 t
+  let checkStmt : Stmt → Option (Pos × String)
     | .assign q pl v =>
-      if hasTaskTyIn env tys 16 v.ty && !declared.contains pl.root then some (q, pl.root) else none
+      if (hasT v.ty || hasT pl.ty) && !declared.contains pl.root then some (q, pl.root) else none
     | _ => none
+  stmts.findSome? checkStmt <|> foldExpr (fun acc x => acc <|> match x with
+    | .sliceOp _ q op ps as _ =>
+      if op.writes && op != .bufTruncate && !(op == .bufSwap && ps.length == 1) then
+        (op.written ps).findSome? fun dst =>
+          if !declared.contains dst.root &&
+              (hasT dst.ty || as.any (hasT ·.ty) || ps.any (hasT ·.ty)) then
+            some (q, dst.root)
+          else none
+      else none
+    | .call _ q _ args =>
+      args.findSome? fun
+        | .refMut pl =>
+          if !declared.contains pl.root && hasT pl.ty then some (q, pl.root) else none
+        | _ => none
+    | _ => none) none e
 
 /-- `scope { body }` (SPEC-v3 §10.2): its value is the body's; it returns only after every
 task spawned in it (directly) has finished. Core:
@@ -3863,13 +3900,11 @@ partial def elabSpawn (p : Pos) (b : Syntax.Expr) (exp : Option Ty) : ElabM Expr
   modifyF fun f => { f with concScopes := f0.concScopes, loops := f0.loops }
   let t := body.ty
   let dn ← taskData p t
-  let mut isCapName : List String := []
+  let mut isCapTy : List Ty := []
   for e in ParOutline.evE body do
-    if let .use _ (.record n) _ := e then
-      if !isCapName.contains n && (← capModelOf? n).isSome then isCapName := isCapName ++ [n]
-  let isCap : Ty → Bool := fun ty => match ty with
-    | .record n => isCapName.contains n
-    | _ => false
+    if let .use _ ty _ := e then
+      if !isCapTy.contains ty && (← capInTy? ty).isSome then isCapTy := isCapTy ++ [ty]
+  let isCap : Ty → Bool := fun ty => isCapTy.contains ty
   let caps ← match Tasks.captures isCap body with
     | .ok c => pure c
     | .error e => throwAt p e
@@ -3894,7 +3929,7 @@ partial def elabSpawn (p : Pos) (b : Syntax.Expr) (exp : Option Ty) : ElabM Expr
     | .ok (e, _) => pure e
     | .error e => throw e
   let params : List Param := caps.map fun c => { pos := p, name := c.name, ty := c.ty, mode := c.mode }
-  match Tasks.checkLending (← get).spawnTbl body' with
+  match Tasks.checkLending (← get).spawnTbl body' (RecordEnv.isHeapTy (← get).datas) with
   | .ok () => pure ()
   | .error e => throw e
   let tf : Func := { pos := p, name := name, params := params, ret := t, body := some body',
@@ -3943,6 +3978,15 @@ partial def elabActorStart? (p : Pos) (recv : Syntax.Expr) (args : List Syntax.A
   expectTy p exp tt
   pure (some (.record tt rn [.call .u64 p s!"clv$start${a}" [.val st]]))
 
+/-- Shared state (`Atomic<T>` and `Locked<A>`) is forbidden in contracts, laws, loop
+invariants, constants, `par for` and `par(..)` (SPEC-v3 §10.12). -/
+partial def forbidSharedState (p : Pos) (what : String) : ElabM Unit := do
+  let f := (← get).f
+  if f.ctx != .func || f.inEnsures || f.inConstFun || f.inComptime then
+    throwAt p s!"{what} is not allowed in a contract, law, loop invariant or constant (SPEC-v3 §10.12)"
+  if f.loops.contains .par then
+    throwAt p s!"{what} is not allowed inside `par for` or `par(..)` (SPEC-v3 §10.12)"
+
 /-- `A(..).share()` for a `locked class A` (SPEC-v3 §10.12): a `Locked<A>`, the lock word
 (0: free) and the state. Lower makes the state's heap values unique. -/
 partial def elabLockedNew? (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (exp : Option Ty) :
@@ -3950,6 +3994,7 @@ partial def elabLockedNew? (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Ar
   let .call _ a _ := recv | return none
   let some (.data dd) ← findDecl? a | return none
   unless dd.isLocked do return none
+  forbidSharedState p s!"`{a}(..).share()`"
   unless args.isEmpty do throwAt p "`share()` takes no arguments"
   let rn ← lockedData p a
   let st ← elabExpr recv (some (.record a))
@@ -3970,6 +4015,7 @@ partial def elabLockedCall? (p : Pos) (recv : Syntax.Expr) (m : String) (args : 
   let .record rn := pl.ty | set st; return none
   unless rn.startsWith "Locked$" do set st; return none
   let a := String.ofList (rn.toList.drop "Locked$".length)
+  forbidSharedState p s!"calling `{a}.{m}` on a `Locked<{a}>`"
   let some (.func md) ← findDecl? s!"{a}${m}"
     | throwAt p s!"`locked class {a}` has no member `{m}`"
   let d ← getData p a
@@ -4053,6 +4099,7 @@ partial def elabChannelNew (p : Pos) (tas : List Syntax.TypeExpr) (args : List S
 element. -/
 partial def elabAtomicNew (p : Pos) (tas : List Syntax.TypeExpr) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
+  forbidSharedState p "`Atomic<T>(..)`"
   let [te] := tas | throwAt p "`Atomic<T>(v)` takes one type argument"
   let rn ← atomicData p (← resolveTy te)
   let some t := atomicElem? rn | throwAt p "internal: atomic type"
@@ -4082,6 +4129,7 @@ partial def elabAtomicOp? (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
   let some (pl, _) := pr | set st; return none
   let .record rn := pl.ty | set st; return none
   let some t := atomicElem? rn | set st; return none
+  forbidSharedState p s!"`{m}` on an `Atomic`"
   if args.length != n || args.any (·.name.isSome) then
     throwAt p s!"`{m}` on an atomic takes {n} positional argument{if n == 1 then "" else "s"}"
   let vs ← args.mapM fun a => elabExpr a.value (some t)
@@ -4139,6 +4187,15 @@ partial def elabAwait? (p : Pos) (recv : Syntax.Expr) (args : List Syntax.Arg) (
 
 -- ### Calls, records, intrinsics, methods
 
+/-- Unsafe code is forbidden in contracts, laws, loop invariants, constants and `par`
+regions (SPEC-v3 §11.4). -/
+partial def forbidUnsafeCtx (p : Pos) (what : String) : ElabM Unit := do
+  let f := (← get).f
+  if f.ctx != .func || f.inEnsures then
+    throwAt p s!"{what} is not allowed in a contract, law, loop invariant or constant (SPEC-v3 §11.4)"
+  if f.loops.contains .par then
+    throwAt p s!"{what} is not allowed inside `par for` or `par(..)` (SPEC-v3 §11.4)"
+
 /-- The unsafe code of SPEC-v3 §11.4 (U1): `unsafe { .. }`, and in unsafe code `alloc(n):
 (RawPtr, Perm)`, `free(p, perm)`, `load<T>(p, off, perm)`, `store<T>(p, off, v, perm)` and
 `offset(p, k)` (when the program declares no function of that name). `T` is an integer type
@@ -4149,6 +4206,7 @@ partial def elabUnsafeBuiltin? (p : Pos) (f : String) (tas : Option (List Syntax
   let names := ["unsafe", "alloc", "alloc$raw", "free", "load", "store", "offset"]
   unless names.contains f && (← findDecl? f).isNone do return none
   if f == "unsafe" then
+    forbidUnsafeCtx p "`unsafe { .. }`"
     let [.mk _ none b@(.block ..)] := args
       | throwAt p "`unsafe` takes a block: `unsafe { .. }`"
     let saved := (← get).f.inUnsafe
@@ -4156,6 +4214,7 @@ partial def elabUnsafeBuiltin? (p : Pos) (f : String) (tas : Option (List Syntax
     let e ← elabExpr b exp
     modifyF fun st => { st with inUnsafe := saved }
     return some e
+  forbidUnsafeCtx p s!"`{f}`"
   unless (← get).f.inUnsafe do
     throwAt p s!"`{f}` is an operation of unsafe code: use it in `unsafe {"{"} .. {"}"}` or an `unsafe fun` (SPEC-v3 §11.4)"
   if args.any (·.name.isSome) then throwAt p s!"`{f}` takes positional arguments"
@@ -4262,6 +4321,8 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
 
 partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
     (exp : Option Ty) (tyArgs : Option (List Syntax.TypeExpr) := none) : ElabM Expr := do
+  if d.isUnsafe then
+    forbidUnsafeCtx p s!"`unsafe fun {d.name}`"
   if d.isUnsafe && !(← get).f.inUnsafe then
     throwAt p s!"`{d.name}` is an `unsafe fun`: call it from unsafe code (`unsafe {"{"} .. {"}"}` or another `unsafe fun`, SPEC-v3 §11.4)"
   -- SPEC-v3 §7.3: a constant initializer may call any logic function (its callees are
@@ -6129,6 +6190,7 @@ partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
     pure (some (.sliceOp .unit p .bufResize [pl] [n', f'] false))
   | "resizeUninit" =>
     -- SPEC-v3 §11.4: compiled code may leave the new slots unfilled (`bufResizeUninit`)
+    forbidUnsafeCtx p "`resizeUninit`"
     unless (← get).f.inUnsafe do
       throwAt p "`resizeUninit` leaves slots unfilled: use it in `unsafe { .. }` or an `unsafe fun` (SPEC-v3 §11.4)"
     needWritable; arity 2 "b.resizeUninit(n, fill)"
@@ -8184,7 +8246,12 @@ partial def elabValTuple (p : Pos) (pats : List (Option String)) (init : Syntax.
 locals in scope here (the loop variable bound), recorded for `Func.loopInvs`. -/
 partial def elabLoopInv (p : Pos) : ElabM Unit := do
   let some (_, li) := (← get).f.invsAst.find? (·.1 == p) | return
-  let ce ← elabExpr li.claim (some .bool)
+  let savedCtx := (← get).f.ctx
+  modifyF fun f => { f with ctx := .contract }
+  let ce ← tryCatch (elabExpr li.claim (some .bool)) fun e => do
+    modifyF fun f => { f with ctx := savedCtx }
+    throw e
+  modifyF fun f => { f with ctx := savedCtx }
   if writesAnyE ce then throwAt li.claim.pos "a loop invariant cannot assign or pass `&mut` arguments"
   let inv : LoopInv := { pos := p, claim := ce, text := exprText li.claim, start := li.start,
                          step := li.step, proofPos := li.proofPos }
@@ -8642,6 +8709,10 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
           let show_ (ps : List (BorrowMode × Ty)) (r : Ty) : String :=
             "(" ++ ", ".intercalate (ps.map fun (md, t) => s!"{md.toString}{t}") ++ s!"): {r}"
           throwAt im.pos s!"`{m}` of `impl {i.trait} for {i.headName}` has the signature {show_ have_ im.ret}; trait `{i.trait}` declares {show_ want (tm.ret.subst [("This", headTy)])}"
+        let wantLabels := tm.params.map (·.labels)
+        let haveLabels := im.params.map (·.labels)
+        if wantLabels != haveLabels || tm.retLabels != im.retLabels then
+          throwAt im.pos s!"`{m}` of `impl {i.trait} for {i.headName}` has mismatched `Secret` labels compared to trait `{i.trait}`"
 
     -- recursion (SPEC-v3 §3.7): every recursive group is justified; `recGroup` is set.
     -- Generic functions first, among themselves (an instance call `g<T>` is a call of

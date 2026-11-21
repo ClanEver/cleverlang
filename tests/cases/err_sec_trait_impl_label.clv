@@ -1,0 +1,12 @@
+// Secrecy: trait impl method must preserve `Secret` labels from the trait declaration
+trait Mask {
+  fun mask(&this, x: Secret<U64>): Secret<U64>
+}
+
+data M(val k: U64)
+
+impl Mask for M {
+  fun mask(&this, x: U64): U64 = x ^ this.k
+}
+
+export fun f(m: &M, x: Secret<U64>): Secret<U64> = m.mask(x)
