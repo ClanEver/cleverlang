@@ -2,6 +2,7 @@ import Clever.Kernel.Kernel
 import Clever.Kernel.LeanRoute
 import Clever.Kernel.Rec.Sound
 import Clever.Kernel.FromCoreSound
+import Clever.Kernel.Rec.FromCoreSound
 
 /-! The axioms of the Clever kernel's metatheory (SPEC-v3 §9.2, §9.6): soundness of `infer`,
 of the `bv` rule, of every rule of `inferP` and of `checkLaw`/`checkLaws` (what `clever
@@ -65,3 +66,23 @@ included (`Clever/Kernel/FromCoreSound.lean`, SPEC-v3 §9.7). -/
 #print axioms Clever.Kernel.FromCoreSound.law_valid
 #print axioms Clever.Kernel.FromCoreSound.ensures_sound
 #print axioms Clever.Kernel.FromCoreSound.ensures_valid
+
+/-! The data translation `Rec.FromCore` preserves the meaning of Core's data fragment
+(`Rec.CoreSem`), traps included (`Clever/Kernel/Rec/FromCoreSound.lean`). -/
+
+#print axioms Clever.Kernel.Rec.FromCoreSound.law_sound
+#print axioms Clever.Kernel.Rec.FromCoreSound.law_sound_den
+#print axioms Clever.Kernel.Rec.FromCoreSound.law_valid
+#print axioms Clever.Kernel.Rec.FromCoreSound.law_core
+#print axioms Clever.Kernel.Rec.FromCoreSound.all
+#print axioms Clever.Kernel.Rec.FromCoreSound.binop_ok
+#print axioms Clever.Kernel.Rec.FromCoreSound.enc_beq
+#print axioms Clever.Kernel.Rec.FromCoreSound.tyOf_adt
+#print axioms Clever.Kernel.Rec.FromCoreSound.tyOf_tyok
+#print axioms Clever.Kernel.Rec.FromCoreSound.EnvRel.merge
+#print axioms Clever.Kernel.Rec.FromCoreSound.pe_cases
+#print axioms Clever.Kernel.Rec.FromCoreSound.cases_suffix
+#print axioms Clever.Kernel.Rec.FromCoreSound.ev_armCond
+#print axioms Clever.Kernel.Rec.FromCoreSound.frag_k
+#print axioms Clever.Kernel.Rec.FromCoreSound.denWith_nc
+#print axioms Clever.Kernel.Rec.tyEq_iff
