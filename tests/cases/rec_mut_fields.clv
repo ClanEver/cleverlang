@@ -1,0 +1,123 @@
+// Mutable fields on owned (`var`) and `&mut` records: scalars, nested records, generic records,
+// array fields, heap fields with CoW isolation, Buf<Record> elements, const fun, and proofs.
+
+data Point(val x: U64, val y: U64)
+data Outer(val inner: Point, val tag: U64)
+data Pair<A, B>(val fst: A, val snd: B)
+data HasArr(val tag: U64, val arr: Array<U64, 3>)
+data Bag(val tag: U64, val bytes: Bytes)
+data Wrap(val id: U64, val bag: Bag)
+
+fun bump(p: &mut Point, dx: U64) {
+  p.x +%= dx
+  p.y = p.x *% 2u64
+}
+
+fun shiftOuter(o: &mut Outer) {
+  o.inner.x +%= 1u64
+  o.inner.y +%= 3u64
+  o.tag = o.inner.x +% o.inner.y
+}
+
+export fun scalarField(a: U64, b: U64): U64 {
+  var p = Point(a, b)
+  p.x = p.x + 10u64
+  p.y += p.x
+  p.x * 100u64 + p.y
+}
+
+export fun nestedField(a: U64, b: U64, t: U64): U64 {
+  var o = Outer(Point(a, b), t)
+  o.inner.x = o.inner.x + t
+  o.inner.y += 2u64
+  o.tag = o.inner.x + o.inner.y
+  o.tag
+}
+
+export fun mutParam(a: U64, b: U64): U64 {
+  var p = Point(a, b)
+  bump(p, 5u64)
+  p.x *% 100u64 +% p.y
+}
+
+export fun nestedMutParam(a: U64, b: U64): U64 {
+  var o = Outer(Point(a, b), 0u64)
+  shiftOuter(o)
+  o.inner.x *% 1000u64 +% o.inner.y *% 100u64 +% o.tag
+}
+
+export fun genericField(a: U64, b: U32): U64 {
+  var p = Pair<U64, U32>(a, b)
+  p.fst += 7u64
+  p.snd = p.snd + 2u32
+  p.fst + p.snd.toU64()
+}
+
+export fun arrayField(x: U64): U64 {
+  var h = HasArr(1u64, [10u64, 20u64, 30u64])
+  h.arr[1] = x
+  h.tag += h.arr[1]
+  h.tag + h.arr[0] + h.arr[2]
+}
+
+export fun heapCowField(): U64 {
+  var a = Bag(1u64, b"abc")
+  val b = a.share()
+  a.tag = 9u64
+  a.bytes[0] = 65u8
+  val c = a.share()
+  a.bytes = b"xy"
+  var ok = 0u64
+  if (b.tag == 1u64 && b.bytes == b"abc") { ok += 1u64 }
+  if (c.tag == 9u64 && c.bytes == b"Abc") { ok += 10u64 }
+  if (a.tag == 9u64 && a.bytes == b"xy") { ok += 100u64 }
+  ok
+}
+
+export fun nestedHeapField(): U64 {
+  var w = Wrap(1u64, Bag(2u64, b"hi"))
+  val snap = w.share()
+  w.bag.bytes = b"world"
+  w.bag.tag += 10u64
+  w.id = 99u64
+  var ok = 0u64
+  if (snap.id == 1u64 && snap.bag.tag == 2u64 && snap.bag.bytes == b"hi") { ok += 1u64 }
+  if (w.id == 99u64 && w.bag.tag == 12u64 && w.bag.bytes == b"world") { ok += 10u64 }
+  ok
+}
+
+export fun bufOfRecField(): U64 {
+  var v = Buf<Point>()
+  v.push(Point(1u64, 2u64))
+  v.push(Point(3u64, 4u64))
+  val v2 = v.share()
+  v[0].x = 42u64
+  v[1].y += 10u64
+  var ok = 0u64
+  if (v2[0].x == 1u64 && v2[1].y == 4u64) { ok += 1u64 }
+  if (v[0].x == 42u64 && v[0].y == 2u64 && v[1].x == 3u64 && v[1].y == 14u64) { ok += 10u64 }
+  ok
+}
+
+const fun makeConstPoint(): U64 {
+  var o = Outer(Point(3u64, 4u64), 0u64)
+  o.inner.x = 10u64
+  o.inner.y += 5u64
+  o.tag = o.inner.x + o.inner.y
+  o.tag
+}
+
+const kPoint: U64 = makeConstPoint()
+
+export fun constMutField(): U64 = kPoint
+
+fun proveHelper(x: U64, y: U64, dx: U64): U64 {
+  var o = Outer(Point(x, y), 0u64)
+  bump(o.inner, dx)
+  shiftOuter(o)
+  o.tag
+}
+
+law mut_record_field_spec(x: U64, y: U64, dx: U64):
+  proveHelper(x, y, dx) == ((x +% dx) +% 1u64) +% (((x +% dx) *% 2u64) +% 3u64)
+  proof by simp

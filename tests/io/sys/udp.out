@@ -1,0 +1,7 @@
+port 40000
+sent 9
+recv1 first datagram from 127.0.0.1:50000
+recv2 second datagram from 127.0.0.1:50001
+empty again
+close 0
+reclose 18446744073709551615

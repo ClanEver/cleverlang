@@ -1878,7 +1878,7 @@ def builtinMethod (h m : String) : Bool :=
   (h == "FastF32" && ["sqrt", "abs", "fma", "exact"].contains m) ||
   ((h == "Array" || h == "Bytes" || h == "Buf") &&
     (places.contains m || (sliceLoadStore? m).isSome || m.startsWith "push")) ||
-  ((h == "Bytes" || h == "Buf") && m == "swap") ||
+  ((h == "Bytes" || h == "Buf") && (m == "swap" || m == "makeUnique")) ||
   ((h == "Option" || h == "Result") &&
     ["isSome", "isNull", "isOk", "isErr", "ok", "unwrapOr"].contains m) ||
   (h == "String" && ["len", "utf8", "share", "compareTo", "codepoints"].contains m) ||
@@ -6095,11 +6095,11 @@ partial def bufPushInt? (m : String) : Option (Bool × Width) :=
 partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM (Option Expr) := do
   let names := ["push", "append", "resize", "resizeUninit", "truncate", "clear", "share", "toBuf",
-    "swap", "swapWith"]
+    "swap", "swapWith", "makeUnique"]
   unless names.contains m || (bufPushInt? m).isSome do return none
   -- `swap` is also a method of `Atomic<T>` and may be a member or extension of other types:
   -- only a `Buf` place is taken here
-  if m == "swap" || m == "swapWith" then
+  if m == "swap" || m == "swapWith" || m == "makeUnique" then
     let st ← get
     let isBuf ← if ← isPlaceSyntax recv then
         tryCatch (do pure (← elabPlaceExpr recv).1.ty.isBuf) (fun _ => pure false)
@@ -6207,6 +6207,11 @@ partial def elabBufMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : Li
     needWritable; arity 0 "b.clear()"
     expectTy p exp .unit
     pure (some (.sliceOp .unit p .bufTruncate [pl] [.lit .u64 0] false))
+  | "makeUnique" =>
+    -- detach a shared buffer in place so subsequent writes skip CoW checks
+    needWritable; arity 0 "b.makeUnique()"
+    expectTy p exp .unit
+    pure (some (.sliceOp .unit p .bufSwap [pl] [] false))
   | "swap" =>
     -- the elements move, no reference count changes (SPEC-v3 §2.13)
     needWritable; arity 2 "b.swap(i, j)"
@@ -8117,9 +8122,7 @@ partial def elabLValue : Syntax.LValue → ElabM Place
       | some _ => throwAt p s!"cannot assign to `{n}`: it is not a variable"
       | none => unknownVar p n
   | .index p b i => do
-    let b' ← match b with
-      | .field fp rb f => elabBufFieldLValue fp rb f
-      | _ => elabLValue b
+    let b' ← elabLValue b
     match b'.ty with
     | .array et len =>
       let i' ← elabIndex i
@@ -8129,36 +8132,24 @@ partial def elabLValue : Syntax.LValue → ElabM Place
       pure (.index et p b' i' true)
     | t => throwAt p s!"cannot index a value of type {t}"
   | .field p b f => do
-    -- a field of an element of a record slice is memory the caller lent (v2 §4.4)
+    -- a field of a record in a `var`, a `&mut` parameter, or a record slice element
     let b' ← elabLValue b
-    unless b'.viaSlice do
-      throwAt p s!"cannot assign to field `{f}`: record fields are immutable; build a new record with `.copy({f} = ...)`"
-    let .record rn := b'.ty | throwAt p s!"cannot assign to field `{f}` of a value of type {b'.ty}"
-    let dd ← getData p rn
-    let some (idx, ft) := dd.field? f | throwAt p (Diag.withHelp? s!"record `{rn}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
+    let dd? ← match b'.ty with
+      | .record rn => some <$> getData p rn
+      | t => pure (RecordEnv.genericRecord? (← get).datas t)
+    let some dd := dd?
+      | throwAt p s!"cannot assign to field `{f}` of a value of type {b'.ty}"
+    if (← capModelOf? dd.name).isSome || dd.name.startsWith "Locked$" || dd.name.startsWith "Atomic$" then
+      throwAt p s!"cannot assign to field `{f}` of capability `{dd.name}`"
+    if let some (.data sd) ← findDecl? dd.name then
+      if sd.isValue && !sd.requires.isEmpty then
+        throwAt p s!"cannot assign to field `{f}` of value class `{dd.name}`: it has a `requires` invariant; construct a new `{dd.name}` or use `.copy({f} = ...)`"
+    let some (idx, ft) := dd.field? f
+      | throwAt p (Diag.withHelp? s!"record `{dd.name}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
     checkPrivate p dd (some f)
-    pure (.field ft b' rn f idx)
-
-/-- The record field `rb.f` as the base of an element write `rb.f[i] = v`: a `Buf` field of
-a record held in a `var` or a `&mut` parameter (or a field of such a field) is written in
-place, as `rb.f.push(..)` is (SPEC-v3 §2.2: "a write needs a `var`, a `&mut Buf` or a `&mut`
-record field"; copy-on-write makes the buffer unique first). Any other field is immutable. -/
-partial def elabBufFieldLValue (p : Pos) (rb : Syntax.LValue) (f : String) : ElabM Place := do
-  let b' ← match rb with
-    | .field fp rb' f' => elabBufFieldLValue fp rb' f'
-    | _ => elabLValue rb
-  if b'.viaSlice then return ← elabLValue (.field p rb f)
-  let dd? ← match b'.ty with
-    | .record rn => some <$> getData p rn
-    | t => pure (RecordEnv.genericRecord? (← get).datas t)
-  let some dd := dd?
-    | throwAt p s!"cannot assign to field `{f}` of a value of type {b'.ty}"
-  let some (idx, ft) := dd.field? f
-    | throwAt p (Diag.withHelp? s!"record `{dd.name}` has no field `{f}`" (Diag.didYouMean? f (dd.fields.map (·.name))))
-  checkPrivate p dd (some f)
-  match ft with
-  | .buf _ | .record _ | .adt .. => pure (.field ft b' dd.name f idx)
-  | _ => throwAt p s!"cannot assign to field `{f}`: record fields are immutable; build a new record with `.copy({f} = ...)`"
+    if (← capInTy? ft).isSome then
+      throwAt p s!"cannot assign to capability field `{f}` of `{dd.name}`"
+    pure (.field ft b' dd.name f idx)
 
 /-- Bind index expressions with effects to temporaries (root first), for compound assignment. -/
 partial def hoistPlace (pl : Place) : ElabM (List Stmt × Place) := do

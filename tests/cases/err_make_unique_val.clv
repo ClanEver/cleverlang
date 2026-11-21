@@ -1,0 +1,5 @@
+fun f(): U64 {
+  val b = b"hi"
+  b.makeUnique()
+  b.len
+}

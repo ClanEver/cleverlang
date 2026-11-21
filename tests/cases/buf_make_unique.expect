@@ -1,0 +1,10 @@
+>>> bytesMakeUnique
+11
+>>> emptyMakeUnique
+1
+>>> bufU64MakeUnique
+60063
+>>> bufOfBytesMakeUnique
+1
+>>> fieldMakeUnique
+1

@@ -1,0 +1,166 @@
+// UDP sockets in Net: loopback (blocking + non-blocking poller, IPv4/IPv6) and deterministic
+// oracle mode across interpreter, native C, and wasm.
+
+fun cstr(b: &Bytes): Bytes {
+  var n = b.len
+  for (i in 0u64 until b.len) {
+    if (b[i] == 0u8) {
+      n = i
+      break
+    }
+  }
+  var o = Bytes()
+  o.append(b.sub(0u64, n))
+  o
+}
+
+fun appendU64(dst: &mut Buf<U8>, v0: U64) {
+  if (v0 == 0u64) {
+    dst.push(48u8)
+    return
+  }
+  var digits = Bytes()
+  var v = v0
+  while (v > 0u64) decreases (v) {
+    digits.push((48u64 + v % 10u64).truncU8())
+    v = v / 10u64
+  }
+  for (i in 0u64 until digits.len) {
+    dst.push(digits[digits.len - 1u64 - i])
+  }
+}
+
+fun expectPeer(addr: &Bytes, port: U64): Bytes {
+  var o = Bytes()
+  var isV6 = false
+  for (i in 0u64 until addr.len) {
+    if (addr[i] == 58u8) { isV6 = true }
+  }
+  if (isV6) {
+    o.push(91u8)
+    o.append(addr)
+    o.push(93u8)
+  } else {
+    o.append(addr)
+  }
+  o.push(58u8)
+  appendU64(o, port)
+  o
+}
+
+partial fun runOracle(net: &mut Net, out: &mut Out, err: &mut Out, addr: &Bytes): U8 {
+  val s = net.udpBind(addr, 0u64)
+  if (s == 0u64) {
+    err.println(b"udpBind failed")
+    return 1u8
+  }
+  out.write(b"port ")
+  out.printU64(net.udpPort(s))
+  val sent = net.udpSendTo(s, b"127.0.0.1", 9000u64, b"hello udp")
+  out.write(b"sent ")
+  out.printU64(sent)
+  var buf = Bytes.zeros(64u64)
+  var peer = Bytes.zeros(64u64)
+  val n1 = net.udpRecvFrom(s, buf, peer)
+  out.write(b"recv1 ")
+  out.write(buf.sub(0u64, n1))
+  out.write(b" from ")
+  out.println(cstr(peer))
+  val n2 = net.udpRecvFrom(s, buf, peer)
+  out.write(b"recv2 ")
+  out.write(buf.sub(0u64, n2))
+  out.write(b" from ")
+  out.println(cstr(peer))
+  val n3 = net.udpRecvFrom(s, buf, peer)
+  if (n3 == netAgain) { out.println(b"empty again") } else { out.println(b"unexpected") }
+  out.write(b"close ")
+  out.printU64(net.udpClose(s))
+  out.write(b"reclose ")
+  out.printU64(net.udpClose(s))
+  0u8
+}
+
+partial fun runLoopback(net: &mut Net, out: &mut Out, err: &mut Out, addr: &Bytes): U8 {
+  val s1 = net.udpBind(addr, 0u64)
+  val s2 = net.udpBind(addr, 0u64)
+  if (s1 == 0u64 || s2 == 0u64) {
+    err.println(b"udpBind failed")
+    if (s1 != 0u64) { net.udpClose(s1) }
+    if (s2 != 0u64) { net.udpClose(s2) }
+    return 1u8
+  }
+  val p1 = net.udpPort(s1)
+  val p2 = net.udpPort(s2)
+  if (p1 == 0u64 || p2 == 0u64 || p1 == p2) {
+    err.println(b"bad udpPort")
+    return 2u8
+  }
+  val pol = net.poller()
+  if (pol == 0u64 || net.watch(pol, s2, 1u64) != 0u64) {
+    err.println(b"watch failed")
+    return 3u8
+  }
+  var buf = Bytes.zeros(64u64)
+  var peer = Bytes.zeros(64u64)
+  // s2 is non-blocking and empty: must return netAgain
+  if (net.udpRecvFrom(s2, buf, peer) != netAgain) {
+    err.println(b"expected netAgain")
+    return 4u8
+  }
+  // send datagram from s1 -> s2
+  val sent1 = net.udpSendTo(s1, addr, p2, b"ping-udp")
+  if (sent1 != 8u64) {
+    err.println(b"udpSendTo 1 failed")
+    return 5u8
+  }
+  var evs = Bytes.zeros(64u64)
+  val nev = net.wait(pol, evs, 2000u64)
+  if (nev != 1u64 || evs.loadLe64(0u64) != s2 || (evs.loadLe64(8u64) & 1u64) == 0u64) {
+    err.println(b"wait failed")
+    return 6u8
+  }
+  val got1 = net.udpRecvFrom(s2, buf, peer)
+  val wantPeer1 = expectPeer(addr, p1)
+  var msg1 = Bytes()
+  if (got1 <= buf.len) { msg1.append(buf.sub(0u64, got1)) }
+  if (got1 != 8u64 || msg1 != b"ping-udp" || cstr(peer) != wantPeer1) {
+    err.println(b"recv1 mismatch")
+    return 7u8
+  }
+  // reply from s2 -> s1 (s1 is blocking)
+  val sent2 = net.udpSendTo(s2, addr, p1, b"pong-udp!")
+  if (sent2 != 9u64) {
+    err.println(b"udpSendTo 2 failed")
+    return 8u8
+  }
+  val got2 = net.udpRecvFrom(s1, buf, peer)
+  val wantPeer2 = expectPeer(addr, p2)
+  var msg2 = Bytes()
+  if (got2 <= buf.len) { msg2.append(buf.sub(0u64, got2)) }
+  if (got2 != 9u64 || msg2 != b"pong-udp!" || cstr(peer) != wantPeer2) {
+    err.println(b"recv2 mismatch")
+    return 9u8
+  }
+  if (net.udpClose(s1) != 0u64 || net.udpClose(s2) != 0u64 || net.close(pol) != 0u64) {
+    err.println(b"close failed")
+    return 10u8
+  }
+  if (net.udpClose(s1) != fsFail || net.udpPort(s1) != 0u64) {
+    err.println(b"closed handle accepted")
+    return 11u8
+  }
+  out.println(b"udp loopback ok")
+  0u8
+}
+
+partial fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  if (args.len() < 2u64) {
+    err.println(b"usage: sysudp oracle ADDR | sysudp loopback ADDR")
+    return 2u8
+  }
+  val mode = args.bytes(0u64)
+  val addr = args.bytes(1u64)
+  if (mode == b"oracle") { return runOracle(net, out, err, addr) }
+  runLoopback(net, out, err, addr)
+}

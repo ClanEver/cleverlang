@@ -65,3 +65,4 @@ grep -q '^proven *transfer.ensures.0 ' "$OUT/ledger.prove" \
 echo "io: $n runs agree (interp, native, wasm, native --caps=host); ledger.clv's transfer law proven"
 tests/io/world.sh
 tests/io/sys.sh
+bash tests/io/udp.sh

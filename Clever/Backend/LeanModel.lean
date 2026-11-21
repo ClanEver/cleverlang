@@ -1286,6 +1286,10 @@ partial def compileExpr2 (fc : FCtx) : Expr → CM CE
       pure { lines := cn.lines ++ pl ++
                [.line s!"{root} := {setPath fc.env root path s!"({cur}.extract 0 {cn.term}.toNat)"}"],
              term := "()" }
+    | .bufSwap, [p], [] =>
+      -- `b.makeUnique()`: value-semantic no-op in the pure model
+      let (pl, _, _) ← compilePlace fc p
+      pure { lines := pl, term := "()" }
     | .bufSwap, [p], [i, j] =>
       -- `b.swap(i, j)`: both indices checked (i first), then the two elements exchanged
       let ci ← compileExpr fc i

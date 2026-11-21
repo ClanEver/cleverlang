@@ -1,0 +1,76 @@
+// First-class `.makeUnique()` on `Buf<T>` and `Bytes`: detaches shared buffers cleanly,
+// works on empty buffers, never traps (`@noabort`), and is a no-op in pure/kernel semantics.
+
+data Holder(val tag: U64, val buf: Buf<U64>)
+
+@noabort
+fun detachAndSet(b: &mut Buf<U8>) {
+  b.makeUnique()
+  if (b.len > 0u64) { b[0] = 90u8 }
+}
+
+export fun bytesMakeUnique(): U64 {
+  var b = b"abcd"
+  val snap = b.share()
+  detachAndSet(b)
+  var ok = 0u64
+  if (snap == b"abcd") { ok += 1u64 }
+  if (b == b"Zbcd") { ok += 10u64 }
+  ok
+}
+
+export fun emptyMakeUnique(): U64 {
+  var b = Bytes()
+  val snap = b.share()
+  b.makeUnique()
+  b.push(7u8)
+  var u = Buf<U64>()
+  u.makeUnique()
+  u.push(42u64)
+  if (snap.len == 0u64 && b.len == 1u64 && b[0] == 7u8 && u.len == 1u64 && u[0] == 42u64) { 1u64 } else { 0u64 }
+}
+
+export fun bufU64MakeUnique(): U64 {
+  var a = Buf<U64>()
+  a.push(10u64)
+  a.push(20u64)
+  a.push(30u64)
+  val snap = a.share()
+  a.makeUnique()
+  for (i in 0u64 until a.len) {
+    a[i] = a[i] +% 1u64
+  }
+  val s0 = snap[0] +% snap[1] +% snap[2]
+  val s1 = a[0] +% a[1] +% a[2]
+  s0 *% 1000u64 +% s1
+}
+
+export fun bufOfBytesMakeUnique(): U64 {
+  var bs = Buf<Bytes>()
+  bs.push(b"hi")
+  bs.push(b"ok")
+  val snap = bs.share()
+  bs.makeUnique()
+  bs[0] = b"yo"
+  if (snap[0] == b"hi" && bs[0] == b"yo" && bs[1] == b"ok") { 1u64 } else { 0u64 }
+}
+
+export fun fieldMakeUnique(): U64 {
+  var h = Holder(1u64, Buf<U64>())
+  h.buf.push(5u64)
+  h.buf.push(6u64)
+  val snap = h.share()
+  h.buf.makeUnique()
+  h.buf[0] = 50u64
+  if (snap.buf[0] == 5u64 && h.buf[0] == 50u64 && h.buf[1] == 6u64) { 1u64 } else { 0u64 }
+}
+
+fun makeUniqueId(x: U64): U64 {
+  var a = Buf<U64>()
+  a.push(x)
+  a.makeUnique()
+  a[0]
+}
+
+law make_unique_preserves_elem(x: U64): makeUniqueId(x) == x
+  proof by simp

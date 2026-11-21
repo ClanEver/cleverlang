@@ -1,1 +1,1 @@
-cannot assign to field `x`: record fields are immutable
+cannot assign to `p`: it is a `val`

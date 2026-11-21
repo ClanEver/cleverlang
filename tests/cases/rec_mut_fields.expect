@@ -1,0 +1,20 @@
+>>> scalarField 3 4
+1317
+>>> nestedField 3 4 5
+14
+>>> mutParam 2 99
+714
+>>> nestedMutParam 2 3
+3609
+>>> genericField 10 5
+24
+>>> arrayField 77
+118
+>>> heapCowField
+111
+>>> nestedHeapField
+11
+>>> bufOfRecField
+11
+>>> constMutField
+19
