@@ -464,4 +464,99 @@ theorem word_lt (a b : List Nat) (ha : ∀ x ∈ a, x < 256) (hb : ∀ x ∈ b, 
   rw [be_lt_iff _ _ (by simp [length_pad]) (pad_lt256 8 a ha) (pad_lt256 8 b hb)]
   exact pad_ne_lt 8 a b h
 
+/-! ## Inline prefix words: padded prefix scan and tie-breaking
+
+Byte-string nodes store each key's 8-byte big-endian prefix word `be (pad 8 k)` inline,
+padded with `M = 2^64 - 1`. Unlike scalar keys, distinct byte-string keys can share the same
+8-byte prefix, so the node's prefix array is monotonically non-decreasing (`Pairwise (· ≤ ·)`)
+rather than strictly increasing:
+* `lexLt_imp_word_le`: bytewise order implies `≤` on prefix words.
+* `scan_prefix_lt`: the sentinel-padded linear scan `p < kp` over a non-decreasing prefix
+  array stops at the exact count of slots with `p < kp` without testing `n` or overshooting
+  into pad slots.
+* `pad_eq_short_eq`: when two keys have equal 8-byte padded prefixes and one has length ≤ 8,
+  they are equal iff their lengths are equal (so short keys resolve completely inline without
+  touching any blob).
+* `pad_eq_long_drop`: when both keys have length > 8 and equal 8-byte prefixes, their order
+  is the order of their tails from byte 8 onwards (`cmpEqPre`). -/
+
+/-- On a weakly sorted list (`Pairwise (· ≤ ·)`), an antitone predicate holds on a prefix:
+`takeWhile` and `filter` agree. -/
+theorem takeWhile_eq_filter_le (p : Nat → Bool) (hp : ∀ x y, x ≤ y → p y = true → p x = true) :
+    ∀ l : List Nat, l.Pairwise (· ≤ ·) → l.takeWhile p = l.filter p
+  | [], _ => rfl
+  | a :: t, h => by
+    have ht : t.Pairwise (· ≤ ·) := (List.pairwise_cons.mp h).2
+    have ha : ∀ y ∈ t, a ≤ y := (List.pairwise_cons.mp h).1
+    by_cases hpa : p a = true
+    · simp [hpa, takeWhile_eq_filter_le p hp t ht]
+    · have hnone : t.filter p = [] := by
+        rw [List.filter_eq_nil_iff]
+        intro y hy hpy
+        exact hpa (hp a y (ha y hy) hpy)
+      simp [hpa, hnone]
+
+/-- Padded linear scan over monotonically non-decreasing inline prefix words (`lb`/`ub` first
+phase for byte-string keys): returns the exact count of slots with prefix strictly below `kp`. -/
+theorem scan_prefix_lt (M kp : Nat) (ps : List Nat) (hs : ps.Pairwise (· ≤ ·))
+    (hn : ps.length ≤ cap) (hkp : kp ≤ M) :
+    scan (fun x => decide (x < kp)) cap (slots M ps) =
+      (ps.filter (fun x => decide (x < kp))).length := by
+  have hp : ∀ x y, x ≤ y → decide (y < kp) = true → decide (x < kp) = true := by
+    intro x y hxy h; simp at h ⊢; omega
+  unfold scan
+  rw [take_slots M ps hn]
+  by_cases hall : ∀ x ∈ ps, decide (x < kp) = true
+  · rw [takeWhile_append_all _ ps _ hall]
+    have hpad : (List.replicate (cap - ps.length) M).takeWhile (fun x => decide (x < kp)) = [] := by
+      cases h : cap - ps.length with
+      | zero => simp
+      | succ n => simp [List.replicate_succ, List.takeWhile_cons]; omega
+    rw [hpad, List.filter_eq_self.mpr hall]
+    simp
+  · have hex : ∃ x ∈ ps, decide (x < kp) = false := by
+      apply Classical.byContradiction
+      intro hne
+      apply hall
+      intro x hx
+      cases hpx : decide (x < kp)
+      · exact absurd ⟨x, hx, hpx⟩ hne
+      · rfl
+    rw [takeWhile_append_not_all _ ps _ hex, takeWhile_eq_filter_le _ hp ps hs]
+
+/-- Bytewise key order implies non-decreasing 8-byte prefix words. -/
+theorem lexLt_imp_word_le (a b : List Nat) (ha : ∀ x ∈ a, x < 256) (hb : ∀ x ∈ b, x < 256)
+    (h : lexLt a b) : be (pad 8 a) ≤ be (pad 8 b) := by
+  by_cases he : pad 8 a = pad 8 b
+  · rw [he]; exact Nat.le_refl _
+  · exact Nat.le_of_lt ((word_lt a b ha hb he).mpr h)
+
+/-- Two lists of equal length `≤ k` with identical `pad k` are equal. -/
+theorem pad_eq_short_eq : ∀ (k : Nat) (a b : List Nat), pad k a = pad k b →
+    a.length ≤ k → b.length ≤ k → (a = b ↔ a.length = b.length)
+  | 0, [], [], _, _, _ => by simp
+  | 0, _ :: _, _, _, ha, _ => by simp at ha
+  | 0, _, _ :: _, _, _, hb => by simp at hb
+  | k + 1, [], [], _, _, _ => by simp
+  | k + 1, [], _ :: _, _, _, _ => by simp
+  | k + 1, _ :: _, [], _, _, _ => by simp
+  | k + 1, x :: xs, y :: ys, he, ha, hb => by
+    simp only [pad, List.cons.injEq] at he
+    obtain ⟨rfl, he⟩ := he
+    have ih := pad_eq_short_eq k xs ys he (by simp at ha; omega) (by simp at hb; omega)
+    simp [ih]
+
+/-- When two keys share the same `k`-byte prefix and both are longer than `k`, their bytewise
+order is the order of their suffixes after byte `k`. -/
+theorem pad_eq_long_drop : ∀ (k : Nat) (a b : List Nat), pad k a = pad k b →
+    k ≤ a.length → k ≤ b.length → (lexLt a b ↔ lexLt (a.drop k) (b.drop k))
+  | 0, _, _, _, _, _ => by simp
+  | k + 1, [], _, _, ha, _ => by simp at ha
+  | k + 1, _, [], _, _, hb => by simp at hb
+  | k + 1, x :: xs, y :: ys, he, ha, hb => by
+    simp only [pad, List.cons.injEq] at he
+    obtain ⟨rfl, he⟩ := he
+    have ih := pad_eq_long_drop k xs ys he (by simp at ha; omega) (by simp at hb; omega)
+    simp [lexLt, ih]
+
 end Clever.Model.MapTree

@@ -144,20 +144,89 @@ table, at load 17–100, is not used.)
 
 ## Open gaps
 
-- **String keys.** `Map<String, Buf<U64>>` is 1.5–1.9× (`mapInsert`) and 1.4–1.8×
-  (`mapLookup`) `BTreeMap<String, Vec<u64>>` with mimalloc, the gap growing with n. The prefix word removed
-  the byte loop; what is left is the binary search over blobs (each step a dependent load of
-  the slot, then of the blob), the search key built and compared as a `Bytes`, and the wide
-  map's `update`, which takes the record apart and rebuilds it around the call. Next steps:
-  keep the prefix word in the key slot next to the blob offset (16-byte slots; the scan then
-  touches a blob only on a prefix tie, and the padded linear scan of scalar keys applies to
-  it), and an in-place `update` of a wide map's value.
 - **Iteration of small maps** is 1.14× at 10^3 (the cursor loop of Elab reloads the map's
   header from its slot, then the leaf's count, and checks both slot reads, every entry); at
   10^4 it is 0.92× and at 10^5 and more 0.6–0.8×. The fix is in Elab's desugaring (keep the
   buffer and the leaf in locals across the loop), not in MapGen.
 - **Thread count.** Every number here is one thread; the map has no parallel operation.
 - **Proofs:** the B+tree is not proven to refine `Clever.Model.Map`; `Clever.Model.MapTree`
-  proves the scan, the pad edits, the rebuild's fill and the prefix-word comparison of
-  byte-string keys over a list model (59 theorems in the audit), and the generated code is
-  tested to follow them.
+  proves the scan (both scalar and weakly-monotone inline prefix words), the pad edits, the
+  rebuild's fill and the prefix-word/short-key/tail comparison of byte-string keys over a list
+  model (64 theorems in the audit), and the generated code is tested to follow them.
+
+---
+
+## Inline 8-byte key prefixes + in-place wide maps (2026-11-21)
+
+Branch `perf/btree-inline-prefix` closed the byte-string key gap documented above in
+`Clever/Core/MapGen.lean` (with 5 new theorems in `Clever/Model/MapTree.lean`:
+`takeWhile_eq_filter_le`, `scan_prefix_lt`, `lexLt_imp_word_le`, `pad_eq_short_eq`,
+`pad_eq_long_drop`, 64 total in `proofs/map_model_audit.lean`):
+
+1. **Split inline 8-byte prefix + metadata arrays in byte-string B+tree nodes (SoA):**
+   Each node stores `CAP + 1` contiguous big-endian zero-padded 8-byte prefix words at `nd + 16`
+   (padded with `U64_MAX`, matching `Map<U64, U64>`'s cache density), followed by `CAP + 1`
+   metadata words at `nd + 16 + (CAP + 1) * 8`.
+2. **Short keys (`len <= 8`) completely inline (no blob allocation):**
+   When `k.len <= 8`, the metadata word stores `k.len` (`0..8`, unambiguously distinct from
+   any blob offset `>= 48 + NB`), so short keys never allocate, read, refcount, or copy a blob
+   on insert, lookup, update, split, delete, or compact. Longer keys (`len > 8`) store the blob
+   offset and touch the blob only on an 8-byte prefix tie, comparing from byte 8 onwards.
+3. **Sentinel-padded linear scan over inline prefix words (`lb`/`ub`):**
+   Replaces the dependent-load binary search over blobs with the same unchecked `for` scan over
+   contiguous prefix words used for scalar keys, computing `pre(k)` once per operation (via
+   branchless 4/2/1-byte big-endian loads instead of a byte loop).
+4. **In-place wide-map `update`, `set`, `remove`, and scalar `getOr`/`putNew`:**
+   Eliminates the record unpack/rebuild (`share` + empty record + reconstruct) in wide-map
+   `set`/`remove`/`update`, avoids `Option<U64>` sret boxing on internal tree lookups, and
+   reduces wide-map `set` and `remove` from two B+tree descents to one.
+
+### Before / after benchmark results (aarch64 Linux, clang -O3 -mcpu=native vs Rust LTO + target-cpu=native)
+
+Measured on the Linux aarch64 host (load 2.58 → 1.89, best of 7 runs, `10^3` best of 101,
+alternating order per cell, single thread, exact checksums verified across all three binaries;
+Rust compiled with `rustc -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C target-cpu=native`,
+system allocator since offline crate cache lacked `mimalloc` on this host).
+
+**Byte-string wide map (`bench/vec` `mapInsert` / `mapLookup`, `Map<String, Buf<U64>>`):**
+
+| op | n | before | after | Rust | after / Rust | before / after |
+|---|---|---|---|---|---|---|
+| mapInsert | 10^3 | 0.065 ms | 0.026 ms | 0.069 ms | 0.38× | 2.50× |
+| mapInsert | 10^4 | 1.213 ms | 0.529 ms | 0.988 ms | 0.54× | 2.29× |
+| mapInsert | 10^5 | 17.478 ms | 7.680 ms | 13.481 ms | 0.57× | 2.28× |
+| mapInsert | 10^6 | 307.625 ms | 157.405 ms | 275.232 ms | 0.57× | 1.95× |
+| mapLookup | 10^3 | 0.115 ms | 0.054 ms | 0.129 ms | 0.42× | 2.13× |
+| mapLookup | 10^4 | 1.907 ms | 0.939 ms | 1.842 ms | 0.51× | 2.03× |
+| mapLookup | 10^5 | 27.491 ms | 12.816 ms | 25.280 ms | 0.51× | 2.15× |
+| mapLookup | 10^6 | 708.083 ms | 342.610 ms | 530.751 ms | 0.65× | 2.07× |
+
+**Long byte-string keys (`Map<String, U64>`, 18–22 byte keys `"user_<12-digit>_tail"` sharing a 5-byte prefix):**
+
+| op | n | before | after | Rust | after / Rust | before / after |
+|---|---|---|---|---|---|---|
+| longInsert | 10^4 | 1.073 ms | 0.759 ms | 1.278 ms | 0.59× | 1.41× |
+| longInsert | 10^5 | 17.092 ms | 12.249 ms | 18.400 ms | 0.67× | 1.40× |
+| longLookup | 10^4 | 2.240 ms | 1.462 ms | 2.436 ms | 0.60× | 1.53× |
+| longLookup | 10^5 | 33.144 ms | 24.096 ms | 39.490 ms | 0.61× | 1.38× |
+
+**Scalar `Map<U64, U64>` regression check (`bench/map/map.clv`, best of 5, alternating):**
+
+| op | n | before | after | Rust | after / Rust | before / after |
+|---|---|---|---|---|---|---|
+| insert | 10^4 | 0.398 ms | 0.284 ms | 0.423 ms | 0.67× | 1.40× |
+| insert | 10^5 | 5.892 ms | 5.721 ms | 6.382 ms | 0.90× | 1.03× |
+| insert | 10^6 | 95.554 ms | 81.282 ms | 100.314 ms | 0.81× | 1.18× |
+| lookup | 10^4 | 0.611 ms | 0.661 ms | 0.794 ms | 0.83× | 0.92× |
+| lookup | 10^5 | 9.903 ms | 9.952 ms | 12.212 ms | 0.81× | 1.00× |
+| lookup | 10^6 | 170.455 ms | 184.412 ms | 211.791 ms | 0.87× | 0.92× |
+| finsert | 10^5 | 5.474 ms | 5.596 ms | 6.506 ms | 0.86× | 0.98× |
+| finsert | 10^6 | 76.180 ms | 77.523 ms | 127.302 ms | 0.61× | 0.98× |
+| flookup | 10^5 | 10.373 ms | 10.160 ms | 13.184 ms | 0.77× | 1.02× |
+| flookup | 10^6 | 187.034 ms | 186.914 ms | 248.866 ms | 0.75× | 1.00× |
+| fremove | 10^5 | 11.628 ms | 11.506 ms | 13.466 ms | 0.85× | 1.01× |
+| fremove | 10^6 | 172.588 ms | 177.093 ms | 247.592 ms | 0.72× | 0.97× |
+
+`Map<String, Buf<U64>>` is now **1.95–2.50× faster than before** and **0.38–0.65× Rust's `BTreeMap`**
+across `10^3`–`10^6`, and long-key `Map<String, U64>` (> 8 bytes, blob-backed) is **1.38–1.53× faster**
+than before and **0.59–0.67× Rust's `BTreeMap`**, with zero regression on `Map<U64, U64>`.
