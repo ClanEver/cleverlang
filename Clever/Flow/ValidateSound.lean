@@ -828,26 +828,25 @@ theorem not_ok_throw_bind {α β} {e : String} {f : α → M β} {cfg st b st'} 
     ¬ Ok (throw e >>= f) cfg st b st' := by
   rw [ok_bind]; rintro ⟨a, st1, h1, -⟩; exact not_ok_throw h1
 
-/-- An operand an instruction reads is a term of the value the run reads. On the input side
-(`side = 0`) the run must read one (an input that reads a local never written is an
-error); on the output side, `use` rejects a local the walker has not bound. -/
+/-- An operand an instruction reads is a term of the value the run reads: `use` rejects a
+local the walker has not bound, and a bound one holds its term's value. -/
 theorem use_spec {E : Env} {cfg : Cfg} {st st' : St} {side : Nat} {s : Side} {σ : FlowSem.State}
-    {o : Operand} {t : Nat} (hinv : Inv E st.store) (hrel : SideRel E st.store s σ (side == 0))
-    (hside : side = 0 ∨ side = 1) (hdef : side = 0 → (FlowSem.opnd σ o).isSome)
-    (h : Ok (use side s o) cfg st t st') :
+    {strict : Bool} {o : Operand} {t : Nat} (hinv : Inv E st.store)
+    (hrel : SideRel E st.store s σ strict) (h : Ok (use side s o) cfg st t st') :
     ∃ v, FlowSem.opnd σ o = some v ∧ Made E st st' t v := by
-  -- what `opnd` does when the local is bound, or for an immediate
-  have viaOpnd : (∀ x, o = .local x → s.vals[x]? ≠ none) → Ok (opnd side s o) cfg st t st' →
-      ∃ v, FlowSem.opnd σ o = some v ∧ Made E st st' t v := by
-    intro hb h
-    unfold opnd at h
-    cases o with
-    | imm w n =>
-      simp only at h
-      obtain ⟨i1, i2, i3, i4, i5, i6, -⟩ := mkImm_spec hinv h
-      exact ⟨n, rfl, ⟨i1, i2, i3, i4, i5, i6⟩⟩
-    | «local» x =>
-      simp only at h
+  unfold use at h
+  simp only at h
+  cases o with
+  | imm w n =>
+    simp only [opnd] at h
+    obtain ⟨i1, i2, i3, i4, i5, i6, -⟩ := mkImm_spec hinv h
+    exact ⟨n, rfl, ⟨i1, i2, i3, i4, i5, i6⟩⟩
+  | «local» x =>
+    simp only at h
+    split at h
+    · next hc =>
+      simp only [opnd] at h
+      rw [Std.TreeMap.contains_eq_isSome_getElem?] at hc
       cases ht' : s.vals.get? x with
       | some t' =>
         rw [ht'] at h; simp only at h
@@ -857,28 +856,8 @@ theorem use_spec {E : Env} {cfg : Cfg} {st st' : St} {side : Nat} {s : Side} {σ
         exact ⟨_, h2, Made.refl hinv h1⟩
       | none =>
         rw [Std.TreeMap.get?_eq_getElem?] at ht'
-        exact absurd ht' (hb x rfl)
-  unfold use at h
-  simp only at h
-  split at h
-  · next h1 =>
-    split at h
-    · next x =>
-      split at h
-      · next hc =>
-        refine viaOpnd (fun y hy => ?_) h
-        cases hy
-        rw [Std.TreeMap.contains_eq_isSome_getElem?] at hc
-        intro hn; rw [hn] at hc; cases hc
-      · exact absurd h not_ok_throw_bind
-    · next hne => exact viaOpnd (fun y hy => absurd hy (hne y)) h
-  · next h1 =>
-    have h0 : side = 0 := by rcases hside with h | h <;> simp_all
-    refine viaOpnd (fun y hy hn => ?_) h
-    subst hy
-    have := hrel.unb (by simp [h0]) y hn
-    have hd := hdef h0
-    simp [FlowSem.opnd, this] at hd
+        rw [ht'] at hc; cases hc
+    · exact absurd h not_ok_throw_bind
 
 /-- `noteRng` records a true interval for a term of the graph. -/
 theorem noteRng_spec {E : Env} {cfg : Cfg} {st st' : St} {s s' : Side} {t : Nat} {r : Rng}
@@ -1188,22 +1167,20 @@ theorem Made.then {E : Env} {st st1 st2 : St} {t1 v1 t2 v2 : Nat} (h1 : Made E s
 
 /-- Read an operand on top of a made term. -/
 theorem use_then {E : Env} {cfg : Cfg} {st st1 st2 : St} {side : Nat} {s : Side}
-    {σ : FlowSem.State} {o : Operand} {t1 v1 t : Nat}
-    (hrel : SideRel E st.store s σ (side == 0)) (hside : side = 0 ∨ side = 1)
-    (hdef : side = 0 → (FlowSem.opnd σ o).isSome) (hm : Made E st st1 t1 v1)
+    {σ : FlowSem.State} {strict : Bool} {o : Operand} {t1 v1 t : Nat}
+    (hrel : SideRel E st.store s σ strict) (hm : Made E st st1 t1 v1)
     (h : Ok (use side s o) cfg st1 t st2) :
     ∃ v, FlowSem.opnd σ o = some v ∧ Made E st st2 t v ∧ Made E st st2 t1 v1 := by
-  obtain ⟨v, hv, m⟩ := use_spec hm.inv (hrel.prefix hm.pre) hside hdef h
+  obtain ⟨v, hv, m⟩ := use_spec hm.inv (hrel.prefix hm.pre) h
   exact ⟨v, hv, hm.trans m, hm.then m⟩
 
 theorem exec1_spec {E : Env} {cfg : Cfg} {st st' : St} {side : Nat} {s s' : Side}
     {σ : FlowSem.State} {tm : Std.HashMap LocalId VTy} {results : List VTy} {i : Inst}
-    (hsc : ScalarInst i) (hside : side = 0 ∨ side = 1) (hinv : Inv E st.store)
-    (hp : PathOK E st.store s) (hrel : SideRel E st.store s σ (side == 0)) (hty : TyEnv tm σ)
-    (hit : FlowSem.InstTy tm results i) (hdef : side = 0 → OpsDef σ i)
-    (h : Ok (exec1 side i s) cfg st s' st') :
+    {strict : Bool} (hsc : ScalarInst i) (hinv : Inv E st.store)
+    (hp : PathOK E st.store s) (hrel : SideRel E st.store s σ strict) (hty : TyEnv tm σ)
+    (hit : FlowSem.InstTy tm results i) (h : Ok (exec1 side i s) cfg st s' st') :
     ∃ σ', (∀ n rest, FlowSem.exec (n + 1) (i :: rest) σ = FlowSem.exec n rest σ') ∧
-      Stepped E tm st st' s' σ' (side == 0) := by
+      Stepped E tm st st' s' σ' strict := by
   have m0 : Made E st st 0 (val E st.store.nodes 0) ∨ True := Or.inr trivial
   clear m0
   unfold exec1 at h
@@ -1212,9 +1189,9 @@ theorem exec1_spec {E : Env} {cfg : Cfg} {st st' : St} {side : Nat} {s s' : Side
     obtain ⟨hta, htb, htd⟩ := hit
     simp only at h
     ok_step h as ta st1 h1
-    obtain ⟨va, hva, ma⟩ := use_spec hinv hrel hside (fun h0 => (hdef h0).1) h1
+    obtain ⟨va, hva, ma⟩ := use_spec hinv hrel h1
     ok_step h as tb st2 h2
-    obtain ⟨vb, hvb, mb, ma'⟩ := use_then hrel hside (fun h0 => (hdef h0).2) ma h2
+    obtain ⟨vb, hvb, mb, ma'⟩ := use_then hrel ma h2
     ok_step h as p st3 h3
     obtain ⟨t, r⟩ := p
     have hla := opTy_lt hty hta hva
@@ -1238,7 +1215,7 @@ theorem exec1_spec {E : Env} {cfg : Cfg} {st st' : St} {side : Nat} {s s' : Side
     obtain ⟨hta, htd⟩ := hit
     simp only at h
     ok_step h as ta st1 h1
-    obtain ⟨va, hva, ma⟩ := use_spec hinv hrel hside hdef h1
+    obtain ⟨va, hva, ma⟩ := use_spec hinv hrel h1
     ok_step h as p st2 h2
     obtain ⟨t, r⟩ := p
     have hla := opTy_lt hty hta hva
@@ -1254,7 +1231,7 @@ theorem exec1_spec {E : Env} {cfg : Cfg} {st st' : St} {side : Nat} {s s' : Side
     obtain ⟨hta, htd, hle⟩ := hit
     simp only at h
     ok_step h as ta st1 h1
-    obtain ⟨va, hva, ma⟩ := use_spec hinv hrel hside hdef h1
+    obtain ⟨va, hva, ma⟩ := use_spec hinv hrel h1
     ok_step h as p st2 h2
     obtain ⟨t', r⟩ := p
     have hla := opTy_lt hty hta hva
@@ -1270,7 +1247,7 @@ theorem exec1_spec {E : Env} {cfg : Cfg} {st st' : St} {side : Nat} {s s' : Side
     obtain ⟨hta, htd⟩ := hit
     simp only at h
     ok_step h as ta st1 h1
-    obtain ⟨va, hva, ma⟩ := use_spec hinv hrel hside hdef h1
+    obtain ⟨va, hva, ma⟩ := use_spec hinv hrel h1
     ok_step h as p st2 h2
     obtain ⟨t', r⟩ := p
     have hla := opTy_lt hty hta hva
@@ -1286,7 +1263,7 @@ theorem exec1_spec {E : Env} {cfg : Cfg} {st st' : St} {side : Nat} {s s' : Side
     obtain ⟨hta, htd⟩ := hit
     simp only at h
     ok_step h as ta st1 h1
-    obtain ⟨va, hva, ma⟩ := use_spec hinv hrel hside hdef h1
+    obtain ⟨va, hva, ma⟩ := use_spec hinv hrel h1
     ok_step h as p st2 h2
     obtain ⟨t', r⟩ := p
     have hla := opTy_lt hty hta hva
@@ -1302,7 +1279,7 @@ theorem exec1_spec {E : Env} {cfg : Cfg} {st st' : St} {side : Nat} {s s' : Side
     obtain ⟨ty, hta, htd⟩ := hit
     simp only at h
     ok_step h as ta st1 h1
-    obtain ⟨va, hva, ma⟩ := use_spec hinv hrel hside hdef h1
+    obtain ⟨va, hva, ma⟩ := use_spec hinv hrel h1
     rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
     refine ⟨σ.set d va, fun n rest => by simp [FlowSem.exec, hva], ?_⟩
     refine stepped_bind hp hrel ma hty ?_
@@ -1311,13 +1288,11 @@ theorem exec1_spec {E : Env} {cfg : Cfg} {st st' : St} {side : Nat} {s s' : Side
     obtain ⟨⟨vw, htc⟩, hta, htb, htd⟩ := hit
     simp only at h
     ok_step h as tc st1 h1
-    obtain ⟨vc, hvc, mc1⟩ := use_spec hinv hrel hside (fun h0 => (hdef h0).1) h1
+    obtain ⟨vc, hvc, mc1⟩ := use_spec hinv hrel h1
     ok_step h as ta st2 h2
-    obtain ⟨va, hva, ma2⟩ := use_spec mc1.inv (hrel.prefix mc1.pre) hside
-      (fun h0 => (hdef h0).2.1) h2
+    obtain ⟨va, hva, ma2⟩ := use_spec mc1.inv (hrel.prefix mc1.pre) h2
     ok_step h as tb st3 h3
-    obtain ⟨vb, hvb, mb3⟩ := use_spec ma2.inv ((hrel.prefix mc1.pre).prefix ma2.pre) hside
-      (fun h0 => (hdef h0).2.2) h3
+    obtain ⟨vb, hvb, mb3⟩ := use_spec ma2.inv ((hrel.prefix mc1.pre).prefix ma2.pre) h3
     have mc : Made E st st3 tc vc := (mc1.then ma2).then mb3
     have ma : Made E st st3 ta va := (mc1.trans ma2).then mb3
     have mb : Made E st st3 tb vb := (mc1.trans ma2).trans mb3
@@ -1445,31 +1420,29 @@ def Stop : Option Inst → List Inst → Prop
   | none, rest => rest = []
   | some i, _ => (∃ vs, i = .ret vs) ∨ (∃ r k, i = .trap r k)
 
-theorem advanceF_spec {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {results : List VTy} :
+theorem advanceF_spec {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {results : List VTy}
+    {strict : Bool} :
     ∀ (fuel : Nat) {st st' : St} {side : Nat} {xs : List Inst} {s s' : Side}
       {oi : Option Inst} {rest : List Inst} {σ : FlowSem.State},
     (∀ i ∈ xs, StraightInst i) → (∀ i ∈ xs, FlowSem.InstTy tm results i) →
-    side = 0 ∨ side = 1 → Inv E st.store → PathOK E st.store s →
-    SideRel E st.store s σ (side == 0) → TyEnv tm σ →
-    (side = 0 → ∃ N, FlowSem.exec N xs σ ≠ .err) →
+    Inv E st.store → PathOK E st.store s → SideRel E st.store s σ strict → TyEnv tm σ →
     Ok (advanceF fuel side xs s) cfg st (oi, rest, s') st' →
     ∃ σ' k, (∀ n, FlowSem.exec (n + k) xs σ = FlowSem.exec n (pushBack oi rest) σ') ∧
-      Stepped E tm st st' s' σ' (side == 0) ∧ Stop oi rest ∧
-      (side = 0 → ∃ N, FlowSem.exec N (pushBack oi rest) σ' ≠ .err) := by
+      Stepped E tm st st' s' σ' strict ∧ Stop oi rest := by
   intro fuel
   induction fuel with
   | zero =>
-    intro st st' side xs s s' oi rest σ _ _ _ _ _ _ _ _ h
+    intro st st' side xs s s' oi rest σ _ _ _ _ _ _ h
     rw [advanceF.eq_def] at h; exact absurd h not_ok_throw
   | succ fuel ih =>
-    intro st st' side xs s s' oi rest σ hfr hty' hside hinv hp hrel hty hdef h
+    intro st st' side xs s s' oi rest σ hfr hty' hinv hp hrel hty h
     cases xs with
     | nil =>
       rw [advanceF.eq_def] at h
       simp only at h
       rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
       simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
-      exact ⟨σ, 0, fun n => rfl, Stepped.refl hinv hp hrel hty, rfl, hdef⟩
+      exact ⟨σ, 0, fun n => rfl, Stepped.refl hinv hp hrel hty, rfl⟩
     | cons i xs =>
       rw [advanceF.eq_def] at h
       simp only at h
@@ -1486,25 +1459,14 @@ theorem advanceF_spec {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {resu
           ok_step h as s1 st2 h2
           have hinv1 : Inv E st1.store := by rw [hs1]; exact hinv
           have hp1 : PathOK E st1.store s := by rw [hs1]; exact hp
-          have hrel1 : SideRel E st1.store s σ (side == 0) := by rw [hs1]; exact hrel
-          have hdef1 : side = 0 → OpsDef σ i := fun h0 => by
-            obtain ⟨N, hN⟩ := hdef h0
-            cases N with
-            | zero => simp [FlowSem.exec] at hN
-            | succ N => exact opsDef_of_ne_err hsc hN
-          obtain ⟨σ1, hex, hst⟩ := exec1_spec hsc hside hinv1 hp1 hrel1 hty
-            (hty' i (List.mem_cons_self ..)) hdef1 h2
-          have hdef2 : side = 0 → ∃ N, FlowSem.exec N xs σ1 ≠ .err := fun h0 => by
-            obtain ⟨N, hN⟩ := hdef h0
-            cases N with
-            | zero => simp [FlowSem.exec] at hN
-            | succ N => exact ⟨N, by rw [← hex N xs]; exact hN⟩
-          obtain ⟨σ', k, hex', hst', hstop, hdef'⟩ := ih (fun j hj => hfr j (List.mem_cons_of_mem _ hj))
-            (fun j hj => hty' j (List.mem_cons_of_mem _ hj)) hside hst.inv hst.path hst.rel hst.ty
-            hdef2 h
-          refine ⟨σ', k + 1, fun n => ?_, ?_, hstop, hdef'⟩
+          have hrel1 : SideRel E st1.store s σ strict := by rw [hs1]; exact hrel
+          obtain ⟨σ1, hex, hst⟩ := exec1_spec hsc hinv1 hp1 hrel1 hty
+            (hty' i (List.mem_cons_self ..)) h2
+          obtain ⟨σ', k, hex', hst', hstop⟩ := ih (fun j hj => hfr j (List.mem_cons_of_mem _ hj))
+            (fun j hj => hty' j (List.mem_cons_of_mem _ hj)) hst.inv hst.path hst.rel hst.ty h
+          refine ⟨σ', k + 1, fun n => ?_, ?_, hstop⟩
           · rw [show n + (k + 1) = (n + k) + 1 by omega, hex, hex']
-          · have h0 : Stepped E tm st st1 s σ (side == 0) :=
+          · have h0 : Stepped E tm st st1 s σ strict :=
               (Stepped.refl hinv hp hrel hty).same hs1 he1 hn1
             exact (h0.trans hst).trans hst'
       all_goals
@@ -1512,53 +1474,44 @@ theorem advanceF_spec {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {resu
         simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
         rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
         simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
-        refine ⟨σ, 0, fun n => rfl, (Stepped.refl hinv hp hrel hty).same hs1 he1 hn1, ?_, hdef⟩
+        refine ⟨σ, 0, fun n => rfl, (Stepped.refl hinv hp hrel hty).same hs1 he1 hn1, ?_⟩
         simp [Stop]
 
 theorem advance_spec {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {results : List VTy}
-    {st st' : St} {side : Nat} {xs : List Inst} {s s' : Side}
+    {strict : Bool} {st st' : St} {side : Nat} {xs : List Inst} {s s' : Side}
     {oi : Option Inst} {rest : List Inst} {σ : FlowSem.State}
     (hfr : ∀ i ∈ xs, StraightInst i) (hty' : ∀ i ∈ xs, FlowSem.InstTy tm results i)
-    (hside : side = 0 ∨ side = 1) (hinv : Inv E st.store) (hp : PathOK E st.store s)
-    (hrel : SideRel E st.store s σ (side == 0)) (hty : TyEnv tm σ)
-    (hdef : side = 0 → ∃ N, FlowSem.exec N xs σ ≠ .err)
+    (hinv : Inv E st.store) (hp : PathOK E st.store s)
+    (hrel : SideRel E st.store s σ strict) (hty : TyEnv tm σ)
     (h : Ok (advance side xs s) cfg st (oi, rest, s') st') :
     ∃ σ' k, (∀ n, FlowSem.exec (n + k) xs σ = FlowSem.exec n (pushBack oi rest) σ') ∧
-      Stepped E tm st st' s' σ' (side == 0) ∧ Stop oi rest ∧
-      (side = 0 → ∃ N, FlowSem.exec N (pushBack oi rest) σ' ≠ .err) := by
+      Stepped E tm st st' s' σ' strict ∧ Stop oi rest := by
   unfold advance at h
   ok_step h as c st1 h1
   rw [ok_read] at h1; obtain ⟨rfl, rfl⟩ := h1
-  exact advanceF_spec _ hfr hty' hside hinv hp hrel hty hdef h
+  exact advanceF_spec _ hfr hty' hinv hp hrel hty h
 
 /-- An operand list read by an instruction: terms of the values the run reads. -/
 theorem mapM_use_spec {E : Env} {cfg : Cfg} {side : Nat} {s : Side} {σ : FlowSem.State}
-    (hside : side = 0 ∨ side = 1) :
+    {strict : Bool} :
     ∀ (vs : List Operand) {st st' : St} {ts : List Nat}, Inv E st.store →
-    SideRel E st.store s σ (side == 0) → (side = 0 → (vs.mapM (FlowSem.opnd σ)).isSome) →
-    Ok (vs.mapM (use side s)) cfg st ts st' →
+    SideRel E st.store s σ strict → Ok (vs.mapM (use side s)) cfg st ts st' →
     ∃ vals, vs.mapM (FlowSem.opnd σ) = some vals ∧ Inv E st'.store ∧
       Prefix st.store.nodes st'.store.nodes ∧ ts.map (val E st'.store.nodes) = vals ∧
       (∀ t ∈ ts, t < st'.store.nodes.size) := by
   intro vs
   induction vs with
   | nil =>
-    intro st st' ts hinv _ _ h
+    intro st st' ts hinv _ h
     rw [List.mapM_nil, ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
     exact ⟨[], rfl, hinv, Prefix.refl _, rfl, by simp⟩
   | cons o vs ih =>
-    intro st st' ts hinv hrel hdef h
+    intro st st' ts hinv hrel h
     rw [List.mapM_cons] at h
     ok_step h as t st1 h1
-    have hd1 : side = 0 → (FlowSem.opnd σ o).isSome := fun h0 => by
-      have := hdef h0; simp only [List.mapM_cons] at this
-      cases ho : FlowSem.opnd σ o <;> simp_all
-    have hd2 : side = 0 → (vs.mapM (FlowSem.opnd σ)).isSome := fun h0 => by
-      have := hdef h0; simp only [List.mapM_cons] at this
-      cases ho : FlowSem.opnd σ o <;> cases hv : vs.mapM (FlowSem.opnd σ) <;> simp_all
-    obtain ⟨v, hv, m⟩ := use_spec hinv hrel hside hd1 h1
+    obtain ⟨v, hv, m⟩ := use_spec hinv hrel h1
     ok_step h as ts' st2 h2
-    obtain ⟨vals, hvals, i2, p2, e2, l2⟩ := ih m.inv (hrel.prefix m.pre) hd2 h2
+    obtain ⟨vals, hvals, i2, p2, e2, l2⟩ := ih m.inv (hrel.prefix m.pre) h2
     rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
     refine ⟨v :: vals, by simp [List.mapM_cons, hv, hvals], i2, m.pre.trans p2, ?_, ?_⟩
     · simp [e2, m.prefix_val p2]
@@ -1599,13 +1552,12 @@ theorem walk_spec {E : Env} {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {res
   simp only at h
   ok_step h as pa st1 h1
   obtain ⟨ia, xs', a'⟩ := pa
-  obtain ⟨σ1', k1, hex1, hs1, hstop1, hdef1⟩ := advance_spec (side := 0) hfx htx (Or.inl rfl)
-    hinv hpa hra hta (fun _ => ⟨N, by rw [hN]; exact ho⟩) h1
+  obtain ⟨σ1', k1, hex1, hs1, hstop1⟩ := advance_spec (side := 0) hfx htx hinv hpa hra hta h1
   simp only at h
   ok_step h as pb st2 h2
   obtain ⟨ib, ys', b'⟩ := pb
-  obtain ⟨σ2', k2, hex2, hs2, hstop2, -⟩ := advance_spec (side := 1) hfy hty (Or.inr rfl)
-    hs1.inv (hpb.prefix hs1.pre) (hrb.prefix hs1.pre) htb (fun h => by cases h) h2
+  obtain ⟨σ2', k2, hex2, hs2, hstop2⟩ := advance_spec (side := 1) hfy hty
+    hs1.inv (hpb.prefix hs1.pre) (hrb.prefix hs1.pre) htb h2
   simp only at h
   -- the input's run from where its side stopped
   have hM : FlowSem.exec N (pushBack ia xs') σ1' = o := by
@@ -1641,16 +1593,16 @@ theorem walk_spec {E : Env} {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {res
       | some vals =>
         rw [hv] at hM; subst hM
         ok_step h as ta st3 h3
-        obtain ⟨vals1, hv1, i3, p3, e3, l3⟩ := mapM_use_spec (side := 0) (Or.inl rfl) vs hs2.inv
-          (hs1.rel.prefix hs2.pre) (fun _ => by rw [hv]; rfl) h3
+        obtain ⟨vals1, hv1, i3, p3, e3, l3⟩ := mapM_use_spec (side := 0) vs hs2.inv
+          (hs1.rel.prefix hs2.pre) h3
         rw [hv] at hv1; cases hv1
         ok_step h as u st4 h4
         rw [RO.noEscape a' ta "a return" cfg st3 u st4 h4] at h
         ok_step h as u st5 h5
         rw [RO.noEscape b' ta "a return" cfg st3 u st5 h5] at h
         ok_step h as tb st6 h6
-        obtain ⟨vals2, hv2, i6, p6, e6, l6⟩ := mapM_use_spec (side := 1) (Or.inr rfl) vs' i3
-          ((hs2.rel.prefix p3)) (fun h => by cases h) h6
+        obtain ⟨vals2, hv2, i6, p6, e6, l6⟩ := mapM_use_spec (side := 1) vs' i3
+          ((hs2.rel.prefix p3)) h6
         ok_step h as u st7 h7
         unfold eqTerms at h7
         split at h7

@@ -306,14 +306,14 @@ def opnd (side : Nat) (s : Side) (o : Operand) : M Nat := do
     | some t => return t
     | none => mk (.undef x) (rngOfTy (← tyOf side x))
 
-/-- An operand an instruction reads. The output may not read a local it has not written:
-that is an interpreter error (`Interp`), which the input need not have. (The input may: an
-input that reads one is an error and constrains nothing, and its `undef` term can never
-equal a term of the output.) -/
+/-- An operand an instruction reads. Neither side may read a local the walker has not bound:
+for the output that is an interpreter error (`Interp`) the input need not have; for the
+input, a local that is unbound after a join may hold a value in the run (it was written on
+the path taken), which an `undef` term does not stand for. -/
 def use (side : Nat) (s : Side) (o : Operand) : M Nat := do
-  if side == 1 then
-    if let .local x := o then
-      unless s.vals.contains x do throw s!"the output reads %{x} before writing it"
+  if let .local x := o then
+    unless s.vals.contains x do
+      throw s!"the {if side == 0 then "input" else "output"} reads %{x} before writing it"
   opnd side s o
 
 /-- `a op b` once no rewrite applies: a constant if the intervals settle it, a comparison
@@ -867,13 +867,21 @@ def advance (side : Nat) (xs : List Inst) (s : Side) : M (Option Inst × List In
 
 /-! ## Both sides -/
 
-partial def writesOf (xs : List Inst) : List LocalId := xs.flatMap fun i => match i with
+mutual
+/-- The locals instruction `i` may write, at any depth. -/
+def writesOfI : Inst → List LocalId
   | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .select d .. | .mov d ..
   | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. | .halloc d .. | .hrealloc d .. => [d]
   | .call _ ds .. | .prim ds .. => ds
   | .block _ b | .loop _ b => writesOf b
   | .ite _ t e => writesOf t ++ writesOf e
   | _ => []
+
+/-- The locals `xs` may write, at any depth. -/
+def writesOf : List Inst → List LocalId
+  | [] => []
+  | i :: rest => writesOfI i ++ writesOf rest
+end
 
 /-- The buffers (regions of `side`) that `xs` may write, and whether it may write the world
 (a store through anything else, a call, a heap operation, `par`). -/
@@ -921,17 +929,25 @@ def mutWrites (side : Nat) (xs : List Inst) : M (List LocalId) := do
   let m := (← read).mut_[side]!
   return dedup ((writesOf xs).filter m.contains)
 
-/-- The value of each `key` on each path, merged into the state `base` (which carries the
-pre-join facts). -/
-def joinSide (side : Nat) (j : Nat) (base : Side) (paths : List Side) (keys : List LocalId) :
+/-- The locals after a join of `paths`, merged into the state `base` (which carries the
+pre-join facts). `written`: every local the paths may write (they agree on the others);
+`keys`: the slots among them. A local every path binds to one term keeps it; a slot every
+path binds gets a phi of the paths' terms; any other local a path wrote is unbound, as it
+is in a run that takes a path which leaves it unwritten (reading it there is an error the
+walker must not take for a value: a temp defined in one arm only). -/
+def joinSide (side : Nat) (j : Nat) (base : Side) (paths : List Side) (keys written : List LocalId) :
     M Side := do
   let mut s := base
   let first := paths.head!
   s := { s with vals := first.vals }
+  for x in written do
+    let ts := paths.map fun p => p.vals.get? x
+    unless ts.all (· == ts.head!) && ts.head!.isSome do s := { s with vals := s.vals.erase x }
   for x in keys do
-    let vs ← paths.mapM fun p => opnd side p (.local x)
-    if vs.all (· == vs.head!) then s := bind s x vs.head!
-    else s := bind s x (← mk (.phi j vs) (rngOfTy (← tyOf side x)))
+    if paths.all (·.vals.contains x) then
+      let vs ← paths.mapM fun p => opnd side p (.local x)
+      if vs.all (· == vs.head!) then s := bind s x vs.head!
+      else s := bind s x (← mk (.phi j vs) (rngOfTy (← tyOf side x)))
   -- memory
   let ws := paths.map (·.world)
   s := { s with world := ← if ws.all (· == ws.head!) then pure ws.head! else mk (.phi j ws) anyRng }
@@ -961,15 +977,15 @@ def joinSide (side : Nat) (j : Nat) (base : Side) (paths : List Side) (keys : Li
   return { s with regs }
 
 /-- Join the incoming paths (input side, output side) of a program point. -/
-def joinPaths (pre : Side × Side) (paths : List (Side × Side)) (kIn kOut : List LocalId) :
+def joinPaths (pre : Side × Side) (paths : List (Side × Side)) (kIn kOut wIn wOut : List LocalId) :
     M (Option (Side × Side)) := do
   match paths with
   | [] => return none
   | [p] => return some p
   | _ =>
     let j ← fresh
-    let a ← joinSide 0 j pre.1 (paths.map (·.1)) kIn
-    let b ← joinSide 1 j pre.2 (paths.map (·.2)) kOut
+    let a ← joinSide 0 j pre.1 (paths.map (·.1)) kIn wIn
+    let b ← joinSide 1 j pre.2 (paths.map (·.2)) kOut wOut
     return some (a, b)
 
 def eqTerms (what : String) (xs ys : List Nat) : M Unit := do
@@ -1110,7 +1126,8 @@ def walk : Nat → List Inst → List Inst → Side → Side → M (Option (Side
       let pe ← walk fuel e e' (← assumeCond a ca false) (← assumeCond b ca false)
       let kIn := (← mutWrites 0 (t ++ e))
       let kOut := (← mutWrites 1 (t' ++ e'))
-      match ← joinPaths (a, b) ([pt, pe].filterMap id) kIn kOut with
+      match ← joinPaths (a, b) ([pt, pe].filterMap id) kIn kOut (writesOf (t ++ e))
+          (writesOf (t' ++ e')) with
       | some (a', b') => a := a'; b := b'; xs := xs'; ys := ys'
       | none => return none
     | .loop l body, .loop l' body' =>
@@ -1239,7 +1256,8 @@ def blockBoth : Nat → String → List Inst → List Inst → Side → Side →
   let es ← takeExits l
   modify fun st => if saved.isEmpty then st else { st with exits := st.exits.insert l saved }
   let paths := p.toList ++ es.toList
-  joinPaths (a, b) paths (← mutWrites 0 body) (← mutWrites 1 body')
+  joinPaths (a, b) paths (← mutWrites 0 body) (← mutWrites 1 body') (writesOf body)
+    (writesOf body')
 
 def loopBoth : Nat → String → List Inst → List Inst → Side → Side → M (Option (Side × Side))
   | 0, _, _, _, _, _ => throw "step budget exhausted"
