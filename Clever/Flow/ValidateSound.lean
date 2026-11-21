@@ -1967,4 +1967,1211 @@ theorem Fresh.setPick {S : Store} {n : Nat} (hf : Fresh S n) (E : Env) (k : Nat)
 theorem Fresh.mono {S : Store} {n m : Nat} (hf : Fresh S n) (h : n ≤ m) : Fresh S m :=
   fun i j ins hi => Nat.lt_of_lt_of_le (hf i j ins hi) h
 
+/-! ## What the walker keeps without a run
+
+On the arm of a branch the run does not take, the path's facts are false, so the walker's
+terms say nothing about any run; what it must still keep is the graph's invariant, the
+numbering of joins, and the types of the terms its locals hold. -/
+
+/-- A step of the walker that kept the graph's invariant and the numbering of its joins. -/
+structure Grown (E : Env) (st st' : St) : Prop where
+  inv   : Inv E st'.store
+  pre   : Prefix st.store.nodes st'.store.nodes
+  fresh : Fresh st.store st.next → Fresh st'.store st'.next
+  next  : st.next ≤ st'.next
+
+theorem Grown.refl {E : Env} {st : St} (h : Inv E st.store) : Grown E st st :=
+  ⟨h, Prefix.refl _, id, Nat.le_refl _⟩
+
+theorem Grown.trans {E : Env} {st st1 st2 : St} (h1 : Grown E st st1) (h2 : Grown E st1 st2) :
+    Grown E st st2 :=
+  ⟨h2.inv, h1.pre.trans h2.pre, fun hf => h2.fresh (h1.fresh hf), Nat.le_trans h1.next h2.next⟩
+
+/-- A step that leaves the graph alone. -/
+theorem Grown.same {E : Env} {st st' : St} (h : Inv E st.store) (hs : st'.store = st.store)
+    (hn : st'.next = st.next) : Grown E st st' :=
+  ⟨by rw [hs]; exact h, by rw [hs]; exact Prefix.refl _, fun hf => by rw [hs, hn]; exact hf,
+    by rw [hn]; exact Nat.le_refl _⟩
+
+/-- `mk` of a node that is no phi of a join to come. -/
+theorem mk_grown {E : Env} {n : Node} {r : Rng} {cfg : Cfg} {st st' : St} {i : Nat}
+    (hinv : Inv E st.store) (hargs : ∀ a ∈ n.args, a < st.store.nodes.size)
+    (hr : r.Mem (nodeVal E st.store.nodes n)) (hun : UnOk E st.store.nodes n)
+    (hph : ∀ j ins, n = .phi j ins → j < st.next)
+    (h : Ok (mk n r) cfg st i st') :
+    Grown E st st' ∧ st'.store.nodes[i]? = some n ∧ val E st'.store.nodes i = nodeVal E st.store.nodes n ∧
+      st'.exits = st.exits := by
+  obtain ⟨m1, m2, m3, m4, m5, m6, -⟩ := mk_spec hinv hargs hr hun h
+  refine ⟨⟨m1, m2, fun hf i' j ins hi => ?_, by rw [m6]; exact Nat.le_refl _⟩, m3, m4, m5⟩
+  rw [m6]
+  rcases Nat.lt_or_ge i' st.store.nodes.size with hlt | hge
+  · rw [m2.2 i' hlt] at hi; exact hf i' j ins hi
+  · -- the only new node is `n`
+    unfold mk at h
+    rw [ok_modifyGet] at h
+    obtain ⟨hi', hst⟩ := h
+    revert hi
+    rcases st with ⟨⟨nodes, ix, srng⟩, exits, next, steps, trail, loads⟩
+    simp only at hi' hst hge ⊢
+    cases hj : ix.get? n with
+    | some j' =>
+      simp only [hj] at hst; subst hst
+      intro hi; simp [Array.getElem?_eq_none hge] at hi
+    | none =>
+      simp only [hj] at hst; subst hst
+      simp only
+      intro hi
+      rcases Nat.lt_or_ge i' (nodes.size + 1) with hlt' | hge'
+      · have : i' = nodes.size := by omega
+        subst this; rw [getElem?_push_size] at hi; cases hi; exact hph j ins rfl
+      · simp [Array.getElem?_push, show i' ≠ nodes.size by omega] at hi
+        simp [Array.getElem?_eq_none (show nodes.size ≤ i' by omega)] at hi
+
+theorem mkImm_grown {E : Env} {cfg : Cfg} {st st' : St} {n i : Nat} (hinv : Inv E st.store)
+    (h : Ok (mkImm n) cfg st i st') :
+    Grown E st st' ∧ i < st'.store.nodes.size ∧ val E st'.store.nodes i = n := by
+  obtain ⟨g, h1, h2, -⟩ := mk_grown (n := .imm n) (r := Rng.exact n) hinv (by simp [Node.args])
+    (by simp [nodeVal, Rng.exact, Rng.Mem]) (by simp [UnOk]) (by simp) h
+  exact ⟨g, g.inv.lt h1, h2⟩
+
+theorem RO.srngOf (i : Nat) : RO (srngOf i) := by
+  unfold Validate.srngOf; exact RO.bind (fun _ _ _ _ h => (ok_get.mp h).2) (fun _ => RO.pure _)
+
+theorem RO.rangeOf (s : Side) (t : Nat) : RO (rangeOf s t) := by
+  unfold Validate.rangeOf; split
+  · exact RO.pure _
+  · exact RO.srngOf t
+
+theorem RO.immOf (i : Nat) : RO (immOf? i) := by
+  unfold immOf?; refine RO.bind (RO.node i) (fun nd => ?_); split <;> exact RO.pure _
+
+theorem binRng_cmp_hi (op : BinOp) (w : W) (a b : Rng) (h : op.isComparison = true) :
+    (binRng op w a b).hi ≤ 1 := by
+  cases op <;> simp [BinOp.isComparison] at h <;> simp only [binRng] <;>
+    first | exact truthRng_hi _ _ | exact Nat.le_refl _
+
+/-- What a term of a `w`-bit operation is without a run: a value of the width (0 or 1 for a
+comparison). -/
+def BinRes (op : BinOp) (w : W) (v : Nat) : Prop := v < w.modulus ∧ (op.isComparison → v ≤ 1)
+
+theorem binNode_ip {E : Env} {cfg : Cfg} {st st' : St} {s : Side} {op : BinOp} {w : W}
+    {a b t : Nat} {r : Rng} (hinv : Inv E st.store)
+    (ha : a < st.store.nodes.size) (hb : b < st.store.nodes.size)
+    (hav : val E st.store.nodes a < w.modulus) (hbv : val E st.store.nodes b < w.modulus)
+    (h : Ok (binNode s op w a b) cfg st (t, r) st') :
+    Grown E st st' ∧ t < st'.store.nodes.size ∧ BinRes op w (val E st'.store.nodes t) := by
+  have hm := modulus_pos w
+  have small : ∀ v : Nat, v ≤ 1 → BinRes op w v := fun v hv =>
+    ⟨Nat.lt_of_le_of_lt hv (Nat.lt_of_lt_of_le (by decide) (two_le_modulus w)), fun _ => hv⟩
+  unfold binNode at h
+  ok_step h as ra st1 h1
+  rw [RO.rangeOf s a cfg st ra st1 h1] at h
+  ok_step h as rb st2 h2
+  rw [RO.rangeOf s b cfg st rb st2 h2] at h
+  split at h
+  · next hc =>
+    ok_step h as i st3 h3
+    rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+    simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+    rw [hst]
+    obtain ⟨g, hl, hv⟩ := mkImm_grown hinv h3
+    have hle := binRng_hi_le op w ra rb
+    simp only [beq_iff_eq] at hc
+    refine ⟨g, hl, ?_⟩
+    rw [hv]
+    refine ⟨by rw [hc, lt_modulus_iff]; exact hle, fun hcmp => ?_⟩
+    rw [hc]; exact binRng_cmp_hi op w ra rb hcmp
+  · ok_step h as sa st3 h3
+    obtain ⟨hs3, hsa⟩ := srngOf_spec hinv ha h3
+    rw [hs3] at h
+    ok_step h as sb st4 h4
+    obtain ⟨hs4, hsb⟩ := srngOf_spec hinv hb h4
+    rw [hs4] at h
+    ok_step h as t' st5 h5
+    obtain ⟨g, m3, m4, -⟩ := mk_grown (n := .bin op w a b) hinv
+      (by simp [Node.args, ha, hb]) (by simpa [nodeVal] using binRng_sound op w sa sb _ _ hsa hsb hav hbv)
+      ⟨hav, hbv⟩ (by simp) h5
+    have hres : BinRes op w (val E st5.store.nodes t') := by
+      rw [m4]; exact ⟨binNat_lt op w _ _ hav hbv, fun hc => cmp_le_one op w _ _ hc⟩
+    have made : Grown E st st5 ∧ t' < st5.store.nodes.size := ⟨g, g.inv.lt m3⟩
+    have const : ∀ (v : Bool) (i : Nat) st6, Ok (mkImm (if v then 1 else 0)) cfg st5 i st6 →
+        Grown E st st6 ∧ i < st6.store.nodes.size ∧ BinRes op w (val E st6.store.nodes i) := by
+      intro v i st6 h6
+      obtain ⟨g6, l6, v6⟩ := mkImm_grown g.inv h6
+      exact ⟨g.trans g6, l6, by rw [v6]; exact small _ (by cases v <;> simp)⟩
+    split at h
+    · split at h
+      · ok_step h as i st6 h6
+        rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+        simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+        rw [hst]; exact const _ _ _ h6
+      · split at h
+        · ok_step h as i st6 h6
+          rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+          simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+          rw [hst]; exact const _ _ _ h6
+        · rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+          simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+          rw [hst]; exact ⟨made.1, made.2, hres⟩
+    · rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+      simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+      rw [hst]; exact ⟨made.1, made.2, hres⟩
+
+theorem binMul_ip {E : Env} {cfg : Cfg} {st st' : St} {s : Side} {op : BinOp} {w : W}
+    {a b t : Nat} {r : Rng} (hinv : Inv E st.store)
+    (ha : a < st.store.nodes.size) (hb : b < st.store.nodes.size)
+    (hav : val E st.store.nodes a < w.modulus) (hbv : val E st.store.nodes b < w.modulus)
+    (h : Ok (binMul s op w a b) cfg st (t, r) st') :
+    Grown E st st' ∧ t < st'.store.nodes.size ∧ BinRes op w (val E st'.store.nodes t) := by
+  unfold binMul at h
+  split at h
+  · next hop =>
+    have hop := binOp_eq_of_beq hop
+    subst hop
+    ok_step h as nd st1 h1
+    obtain ⟨hs1, hnd⟩ := node_spec h1
+    rw [hs1] at h
+    split at h
+    · next _ tw c =>
+      have hna : st.store.nodes[a]? = some (Node.un 1 .w1 tw c) := by
+        rw [getElem!_some ha, ← hnd]
+      have hca : c < a := hinv.wf a _ hna c (by simp [Node.args])
+      ok_step h as z st2 h2
+      obtain ⟨g2, z3, z4⟩ := mkImm_grown hinv h2
+      have hb2 : b < st2.store.nodes.size := Nat.lt_of_lt_of_le hb g2.pre.1
+      have hc2 : c < st2.store.nodes.size := Nat.lt_of_lt_of_le (Nat.lt_trans hca ha) g2.pre.1
+      ok_step h as sb st3 h3
+      obtain ⟨hs3, hsb⟩ := srngOf_spec g2.inv hb2 h3
+      rw [hs3] at h
+      ok_step h as t' st4 h4
+      obtain ⟨g4, m3, m4, -⟩ := mk_grown (n := .sel c b z) g2.inv
+        (by simp [Node.args]; exact ⟨hc2, hb2, z3⟩)
+        (by
+          simp only [nodeVal]
+          apply hull_sound
+          by_cases hc0 : val E st2.store.nodes c ≠ 0
+          · left; simp only [hc0, ne_eq, not_false_eq_true, ↓reduceIte]; exact hsb
+          · right; simp only [hc0, ↓reduceIte, Rng.mem_exact_iff]; exact z4)
+        (by simp [UnOk]) (by simp) h4
+      ok_step h as rb st5 h5
+      rw [RO.rangeOf s b cfg st4 rb st5 h5] at h
+      rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+      simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+      rw [hst]
+      refine ⟨g2.trans g4, g4.inv.lt m3, ?_, fun hc => absurd hc (by decide)⟩
+      rw [m4]; simp only [nodeVal]
+      split
+      · rw [val_prefix E g2.pre b hb]; exact hbv
+      · rw [z4]; exact modulus_pos w
+    · exact binNode_ip hinv ha hb hav hbv h
+  · exact binNode_ip hinv ha hb hav hbv h
+
+/-- What the recursion of `binAdd` must do without a run. -/
+def AddIP (E : Env) (cfg : Cfg) (rec : Side → BinOp → W → Nat → Nat → M (Nat × Rng)) : Prop :=
+  ∀ {st st' : St} {s : Side} {w : W} {a b t : Nat} {r : Rng}, Inv E st.store →
+    a < st.store.nodes.size → b < st.store.nodes.size →
+    val E st.store.nodes a < w.modulus → val E st.store.nodes b < w.modulus →
+    Ok (rec s .add w a b) cfg st (t, r) st' →
+    Grown E st st' ∧ t < st'.store.nodes.size ∧ BinRes .add w (val E st'.store.nodes t)
+
+theorem binAdd_ip {E : Env} {cfg : Cfg} {rec : Side → BinOp → W → Nat → Nat → M (Nat × Rng)}
+    (hrec : AddIP E cfg rec) {st st' : St} {s : Side} {w : W} {a b t : Nat} {ib : Option Nat}
+    {r : Rng} (hinv : Inv E st.store)
+    (ha : a < st.store.nodes.size) (hb : b < st.store.nodes.size)
+    (hav : val E st.store.nodes a < w.modulus) (hbv' : val E st.store.nodes b < w.modulus)
+    (hib : ∀ n, ib = some n → st.store.nodes[b]? = some (Node.imm n) ∧ val E st.store.nodes b = n)
+    (h : Ok (binAdd rec s w a b ib) cfg st (t, r) st') :
+    Grown E st st' ∧ t < st'.store.nodes.size ∧ BinRes .add w (val E st'.store.nodes t) := by
+  have fallback : Ok (binMul s .add w a b) cfg st (t, r) st' →
+      Grown E st st' ∧ t < st'.store.nodes.size ∧ BinRes .add w (val E st'.store.nodes t) :=
+    binMul_ip hinv ha hb hav hbv'
+  unfold binAdd at h
+  ok_step h as ra st1 h1
+  rw [RO.rangeOf s a cfg st ra st1 h1] at h
+  split at h
+  · ok_step h as ra' st2 h2
+    rw [RO.rangeOf s a cfg st ra' st2 h2] at h
+    rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+    simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+    rw [hst]
+    exact ⟨Grown.refl hinv, ha, hav, fun hc => absurd hc (by decide)⟩
+  · split at h
+    · next c₂ _ =>
+      ok_step h as nd st2 h2
+      obtain ⟨hs2, hnd⟩ := node_spec h2
+      rw [hs2] at h
+      split at h
+      · next _ w' x c₁ =>
+        have hna : st.store.nodes[a]? = some (Node.bin .add w' x c₁) := by
+          rw [getElem!_some ha, ← hnd]
+        have hxa : x < a := hinv.wf a _ hna x (by simp [Node.args])
+        split at h
+        · next hw =>
+          have hw := w_eq_of_beq hw; subst hw
+          ok_step h as oc st3 h3
+          rw [RO.immOf _ cfg st oc st3 h3] at h
+          split at h
+          · ok_step h as k st4 h4
+            obtain ⟨g4, k3, k4⟩ := mkImm_grown hinv h4
+            have hxv := (hinv.binOk a _ _ x c₁ hna).1
+            obtain ⟨r1, r2, r3⟩ := hrec g4.inv (Nat.lt_of_lt_of_le (Nat.lt_trans hxa ha) g4.pre.1) k3
+              (by rw [val_prefix E g4.pre x (Nat.lt_trans hxa ha)]; exact hxv)
+              (by rw [k4]; exact Nat.mod_lt _ (modulus_pos _)) h
+            exact ⟨g4.trans r1, r2, r3⟩
+          · exact fallback h
+        · exact fallback h
+      · exact fallback h
+    · ok_step h as nd st2 h2
+      obtain ⟨hs2, hnd⟩ := node_spec h2
+      rw [hs2] at h
+      split at h
+      · next _ w' x c =>
+        have hna : st.store.nodes[a]? = some (Node.bin .add w' x c) := by
+          rw [getElem!_some ha, ← hnd]
+        have hxa : x < a := hinv.wf a _ hna x (by simp [Node.args])
+        have hca : c < a := hinv.wf a _ hna c (by simp [Node.args])
+        ok_step h as oc st3 h3
+        rw [RO.immOf _ cfg st oc st3 h3] at h
+        split at h
+        · next hc =>
+          simp only [Bool.and_eq_true] at hc
+          have hw := w_eq_of_beq hc.1; subst hw
+          ok_step h as p st4 h4
+          obtain ⟨xb, rb⟩ := p
+          have hbo := hinv.binOk a _ _ x c hna
+          obtain ⟨p1, p2, p3⟩ := hrec hinv (Nat.lt_trans hxa ha) hb hbo.1 hbv' h4
+          simp only at h
+          obtain ⟨q1, q2, q3⟩ := hrec p1.inv p2 (Nat.lt_of_lt_of_le (Nat.lt_trans hca ha) p1.pre.1)
+            p3.1 (by rw [val_prefix E p1.pre c (Nat.lt_trans hca ha)]; exact hbo.2) h
+          exact ⟨p1.trans q1, q2, q3⟩
+        · exact fallback h
+      · exact fallback h
+
+theorem binTF_ip {E : Env} {cfg : Cfg} : ∀ (fuel : Nat) {st st' : St} {s : Side} {op : BinOp}
+    {w : W} {a b t : Nat} {r : Rng}, Inv E st.store →
+    a < st.store.nodes.size → b < st.store.nodes.size →
+    val E st.store.nodes a < w.modulus → val E st.store.nodes b < w.modulus →
+    Ok (binTF fuel s op w a b) cfg st (t, r) st' →
+    Grown E st st' ∧ t < st'.store.nodes.size ∧ BinRes op w (val E st'.store.nodes t) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro st st' s op w a b t r hinv ha hb hav hbv h
+    rw [binTF.eq_1] at h
+    exact binNode_ip hinv ha hb hav hbv h
+  | succ fuel ih =>
+    intro st st' s op w a b t r hinv ha hb hav hbv h
+    rw [binTF.eq_2] at h
+    ok_step h as ia st1 h1
+    obtain ⟨hs1, hia⟩ := immOf_spec hinv ha h1
+    rw [hs1] at h
+    ok_step h as ib st2 h2
+    obtain ⟨hs2, hib⟩ := immOf_spec hinv hb h2
+    rw [hs2] at h
+    have konst : ∀ (v : Nat) (i : Nat) st3, v = binNat op w (val E st.store.nodes a) (val E st.store.nodes b) →
+        Ok (mkImm v) cfg st i st3 →
+        Grown E st st3 ∧ i < st3.store.nodes.size ∧ BinRes op w (val E st3.store.nodes i) := by
+      intro v i st3 hv h3
+      obtain ⟨g, l, e⟩ := mkImm_grown hinv h3
+      exact ⟨g, l, by rw [e, hv]; exact ⟨binNat_lt op w _ _ hav hbv, fun hc => cmp_le_one op w _ _ hc⟩⟩
+    have rest : Ok (if ((op == .add || op == .mul || op == .and || op == .or || op == .xor ||
+          op == .eq || op == .ne) && ia.isSome) = true then binTF fuel s op w b a
+        else if (op == .add) = true then binAdd (binTF fuel) s w a b ib else binMul s op w a b)
+        cfg st (t, r) st' →
+        Grown E st st' ∧ t < st'.store.nodes.size ∧ BinRes op w (val E st'.store.nodes t) := by
+      intro hr
+      split at hr
+      · exact ih hinv hb ha hbv hav hr
+      · split at hr
+        · next hop =>
+          have hop := binOp_eq_of_beq hop; subst hop
+          exact binAdd_ip (fun hinv ha hb hav hbv h => ih hinv ha hb hav hbv h)
+            hinv ha hb hav hbv hib hr
+        · exact binMul_ip hinv ha hb hav hbv hr
+    split at h
+    · next x y heq =>
+      simp only [Prod.mk.injEq] at heq
+      obtain ⟨rfl, rfl⟩ := heq
+      obtain ⟨-, hx⟩ := hia x rfl
+      obtain ⟨-, hy⟩ := hib y rfl
+      ok_step h as i st3 h3
+      rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+      simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+      rw [hst]
+      exact konst _ _ _ (by rw [hx, hy]) h3
+    · split at h
+      · next hab =>
+        have hab : a = b := by simpa using hab
+        subst hab
+        split at h
+        · next v hv =>
+          ok_step h as i st3 h3
+          rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+          simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+          rw [hst]
+          exact konst _ _ _ (selfOp_sound op w _ v hv).symm h3
+        · exact rest h
+      · exact rest h
+
+theorem binT_ip {E : Env} {cfg : Cfg} {st st' : St} {s : Side} {op : BinOp} {w : W}
+    {a b t : Nat} {r : Rng} (hinv : Inv E st.store)
+    (ha : a < st.store.nodes.size) (hb : b < st.store.nodes.size)
+    (hav : val E st.store.nodes a < w.modulus) (hbv : val E st.store.nodes b < w.modulus)
+    (h : Ok (binT s op w a b) cfg st (t, r) st') :
+    Grown E st st' ∧ t < st'.store.nodes.size ∧ BinRes op w (val E st'.store.nodes t) :=
+  binTF_ip termFuel hinv ha hb hav hbv h
+
+theorem unT_ip {E : Env} {cfg : Cfg} {st st' : St} {s : Side} {k : Nat} {fw tw : W}
+    {a t : Nat} {r : Rng} (hinv : Inv E st.store)
+    (ha : a < st.store.nodes.size) (hav : val E st.store.nodes a < fw.modulus)
+    (h : Ok (unT s k fw tw a) cfg st (t, r) st') :
+    Grown E st st' ∧ t < st'.store.nodes.size ∧
+      val E st'.store.nodes t = FlowSem.unNat k fw tw (val E st.store.nodes a) := by
+  unfold unT at h
+  ok_step h as oa st1 h1
+  obtain ⟨hs1, hoa⟩ := immOf_spec hinv ha h1
+  rw [hs1] at h
+  split at h
+  · next n =>
+    obtain ⟨-, hn⟩ := hoa n rfl
+    ok_step h as i st2 h2
+    rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+    simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+    rw [hst]
+    obtain ⟨g, l, e⟩ := mkImm_grown hinv h2
+    rw [hn]
+    rcases k with _ | _ | _ | k <;> simp only at e ⊢ <;> exact ⟨g, l, e⟩
+  · ok_step h as ra st2 h2
+    rw [RO.rangeOf s a cfg st ra st2 h2] at h
+    have hun : UnOk E st.store.nodes (Node.un k fw tw a) := hav
+    split at h
+    · ok_step h as sr st3 h3
+      obtain ⟨hs3, hsr⟩ := srngOf_spec hinv ha h3
+      rw [hs3] at h
+      ok_step h as t' st4 h4
+      obtain ⟨g, m3, m4, -⟩ := mk_grown (n := .un 1 fw tw a) hinv
+        (by simp [Node.args, ha]) (by simpa [nodeVal, FlowSem.unNat] using hsr) hav (by simp) h4
+      rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+      simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+      rw [hst]; exact ⟨g, g.inv.lt m3, m4⟩
+    · ok_step h as sr st3 h3
+      obtain ⟨hs3, hsr⟩ := srngOf_spec hinv ha h3
+      rw [hs3] at h
+      ok_step h as t' st4 h4
+      have htm := trunc_mem tw hsr
+      obtain ⟨g, m3, m4, -⟩ := mk_grown (n := .un 2 fw tw a) hinv
+        (by simp [Node.args, ha]) (by simpa [nodeVal, FlowSem.unNat, FlowSem.truncNat] using htm)
+        hav (by simp) h4
+      rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+      simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+      rw [hst]; exact ⟨g, g.inv.lt m3, m4⟩
+    · next hk1 hk2 =>
+      ok_step h as t' st3 h3
+      have hlt := unNat_lt k fw tw (val E st.store.nodes a) hk1
+      obtain ⟨g, m3, m4, -⟩ := mk_grown (n := .un k fw tw a) hinv
+        (by simp [Node.args, ha]) (by simp only [nodeVal]; exact full_mem hlt) hun (by simp) h3
+      rw [ok_pure] at h; obtain ⟨heq, hst⟩ := h
+      simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+      rw [hst]; exact ⟨g, g.inv.lt m3, m4⟩
+
+/-- The types of a side without a run: each local it binds holds a term whose value is of the
+local's type. (On a path the run takes this follows from `SideRel` and `TyEnv`.) -/
+def TySide (E : Env) (tm : Std.HashMap LocalId VTy) (S : Store) (s : Side) : Prop :=
+  ∀ (x t : Nat), s.vals[x]? = some t → t < S.nodes.size ∧ FlowSem.TyVal (tm.get? x) (val E S.nodes t)
+
+theorem TySide.prefix {E : Env} {tm : Std.HashMap LocalId VTy} {S S' : Store} {s : Side}
+    (h : TySide E tm S s) (hp : Prefix S.nodes S'.nodes) : TySide E tm S' s := fun x t hx => by
+  obtain ⟨h1, h2⟩ := h x t hx
+  exact ⟨Nat.lt_of_lt_of_le h1 hp.1, by rw [val_prefix E hp t h1]; exact h2⟩
+
+theorem TySide.bind {E : Env} {tm : Std.HashMap LocalId VTy} {S : Store} {s : Side}
+    (h : TySide E tm S s) (d t : Nat) (ht : t < S.nodes.size)
+    (hd : FlowSem.TyVal (tm.get? d) (val E S.nodes t)) : TySide E tm S (Validate.bind s d t) := by
+  intro x t' hx
+  simp only [Validate.bind, treeMap_getElem?_insert] at hx
+  by_cases hdx : d = x
+  · subst hdx; simp at hx; subst hx; exact ⟨ht, hd⟩
+  · simp only [hdx, ↓reduceIte] at hx; exact h x t' hx
+
+theorem TySide.of_rel {E : Env} {tm : Std.HashMap LocalId VTy} {S : Store} {s : Side}
+    {σ : FlowSem.State} {strict : Bool} (hr : SideRel E S s σ strict) (ht : TyEnv tm σ) :
+    TySide E tm S s := fun x t hx => by
+  obtain ⟨h1, h2⟩ := hr.vals x t hx
+  exact ⟨h1, ht x _ h2⟩
+
+/-- An operand read without a run: a term of the operand's type. -/
+theorem use_ip {E : Env} {cfg : Cfg} {st st' : St} {side : Nat} {s : Side}
+    {tm : Std.HashMap LocalId VTy} {o : Operand} {ty : VTy} {t : Nat} (hinv : Inv E st.store)
+    (hs : TySide E tm st.store s) (ho : FlowSem.OpTy tm o ty) (h : Ok (use side s o) cfg st t st') :
+    Grown E st st' ∧ t < st'.store.nodes.size ∧ FlowSem.TyVal (some ty) (val E st'.store.nodes t) := by
+  unfold use at h
+  simp only at h
+  cases o with
+  | imm w n =>
+    simp only [opnd] at h
+    obtain ⟨g, l, e⟩ := mkImm_grown hinv h
+    obtain ⟨rfl, hn⟩ := ho
+    exact ⟨g, l, by rw [e]; exact hn⟩
+  | «local» x =>
+    simp only at h
+    split at h
+    · next hc =>
+      simp only [opnd] at h
+      rw [Std.TreeMap.contains_eq_isSome_getElem?] at hc
+      cases ht' : s.vals.get? x with
+      | some t' =>
+        rw [ht'] at h; simp only at h
+        rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+        rw [Std.TreeMap.get?_eq_getElem?] at ht'
+        obtain ⟨h1, h2⟩ := hs x _ ht'
+        simp only [FlowSem.OpTy] at ho
+        rw [ho] at h2
+        exact ⟨Grown.refl hinv, h1, h2⟩
+      | none =>
+        rw [Std.TreeMap.get?_eq_getElem?] at ht'
+        rw [ht'] at hc; cases hc
+    · exact absurd h not_ok_throw_bind
+
+theorem RO.decideCond (s : Side) (c : Nat) : RO (decideCond s c) := by
+  unfold Validate.decideCond
+  refine RO.bind (RO.node c) (fun nd => ?_)
+  split
+  · exact RO.pure _
+  · split
+    · exact RO.pure _
+    · refine RO.bind (RO.rangeOf s c) (fun r => ?_)
+      split
+      · exact RO.pure _
+      · split
+        · exact RO.pure _
+        · split <;> exact RO.pure _
+
+theorem noteRng_ro {cfg : Cfg} {st st' : St} {s s' : Side} {t : Nat} {r : Rng}
+    (h : Ok (noteRng s t r) cfg st s' st') :
+    st' = st ∧ s'.vals = s.vals ∧ s'.regs = s.regs ∧ s'.world = s.world := by
+  unfold noteRng at h
+  ok_step h as old st1 h1
+  rw [RO.rangeOf s t cfg st old st1 h1] at h
+  split at h <;> (rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨rfl, rfl, rfl, rfl⟩)
+
+theorem bindR_ro {cfg : Cfg} {st st' : St} {s s' : Side} {d t : Nat} {r : Rng}
+    (h : Ok (bindR s d t r) cfg st s' st') :
+    st' = st ∧ s'.vals = (Validate.bind s d t).vals ∧ s'.regs = s.regs ∧ s'.world = s.world := by
+  unfold bindR at h; exact noteRng_ro h
+
+/-- After an instruction: the graph grew with its invariant, the side's locals are typed. -/
+theorem stepped_ip {E : Env} {tm : Std.HashMap LocalId VTy} {cfg : Cfg} {st st1 st2 : St}
+    {s s' : Side} {d t : Nat} {r : Rng} (hs : TySide E tm st.store s) (hg : Grown E st st1)
+    (ht : t < st1.store.nodes.size) (hd : FlowSem.TyVal (tm.get? d) (val E st1.store.nodes t))
+    (h : Ok (bindR s d t r) cfg st1 s' st2) :
+    Grown E st st2 ∧ TySide E tm st2.store s' ∧ s'.regs = s.regs := by
+  obtain ⟨hst, hv, hr, -⟩ := bindR_ro h
+  subst hst
+  refine ⟨hg, fun x t' hx => ?_, hr⟩
+  rw [hv] at hx
+  exact (hs.prefix hg.pre).bind d t ht hd x t' hx
+
+theorem exec1_ip {E : Env} {cfg : Cfg} {st st' : St} {side : Nat} {s s' : Side}
+    {tm : Std.HashMap LocalId VTy} {results : List VTy} {i : Inst}
+    (hsc : ScalarInst i) (hinv : Inv E st.store) (hs : TySide E tm st.store s)
+    (hit : FlowSem.InstTy tm results i) (h : Ok (exec1 side i s) cfg st s' st') :
+    Grown E st st' ∧ TySide E tm st'.store s' ∧ s'.regs = s.regs := by
+  unfold exec1 at h
+  cases i with
+  | bin d op w a b =>
+    obtain ⟨hta, htb, htd⟩ := hit
+    simp only at h
+    ok_step h as ta st1 h1
+    obtain ⟨g1, l1, v1⟩ := use_ip hinv hs hta h1
+    ok_step h as tb st2 h2
+    obtain ⟨g2, l2, v2⟩ := use_ip g1.inv (hs.prefix g1.pre) htb h2
+    ok_step h as p st3 h3
+    obtain ⟨t, r⟩ := p
+    have hl1 := Nat.lt_of_lt_of_le l1 g2.pre.1
+    obtain ⟨g3, l3, v3⟩ := binT_ip g2.inv hl1 l2
+      (by rw [val_prefix E g2.pre ta l1]; exact v1) v2 h3
+    simp only at h
+    ok_step h as s1 st4 h4
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    refine stepped_ip hs ((g1.trans g2).trans g3) l3 ?_ h4
+    split at htd
+    · next hc =>
+      obtain ⟨v', hv'⟩ := htd
+      rw [hv']
+      exact Nat.lt_of_le_of_lt (v3.2 hc) (Nat.lt_of_lt_of_le (by decide) (two_le_modulus v'))
+    · rw [htd]; exact v3.1
+  | not d w a =>
+    obtain ⟨hta, htd⟩ := hit
+    simp only at h
+    ok_step h as ta st1 h1
+    obtain ⟨g1, l1, v1⟩ := use_ip hinv hs hta h1
+    ok_step h as p st2 h2
+    obtain ⟨t, r⟩ := p
+    obtain ⟨g2, l2, v2⟩ := unT_ip g1.inv l1 v1 h2
+    simp only at h
+    ok_step h as s1 st3 h3
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    refine stepped_ip hs (g1.trans g2) l2 ?_ h3
+    rw [htd, v2]; exact unNat_lt 0 w w _ (by decide)
+  | zext d f t a =>
+    obtain ⟨hta, htd, hle⟩ := hit
+    simp only at h
+    ok_step h as ta st1 h1
+    obtain ⟨g1, l1, v1⟩ := use_ip hinv hs hta h1
+    ok_step h as p st2 h2
+    obtain ⟨t', r⟩ := p
+    obtain ⟨g2, l2, v2⟩ := unT_ip g1.inv l1 v1 h2
+    simp only at h
+    ok_step h as s1 st3 h3
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    refine stepped_ip hs (g1.trans g2) l2 ?_ h3
+    rw [htd, v2]; exact Nat.lt_of_lt_of_le v1 (modulus_le hle)
+  | trunc d f t a =>
+    obtain ⟨hta, htd⟩ := hit
+    simp only at h
+    ok_step h as ta st1 h1
+    obtain ⟨g1, l1, v1⟩ := use_ip hinv hs hta h1
+    ok_step h as p st2 h2
+    obtain ⟨t', r⟩ := p
+    obtain ⟨g2, l2, v2⟩ := unT_ip g1.inv l1 v1 h2
+    simp only at h
+    ok_step h as s1 st3 h3
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    refine stepped_ip hs (g1.trans g2) l2 ?_ h3
+    rw [htd, v2]; exact unNat_lt 2 f t _ (by decide)
+  | sext d f t a =>
+    obtain ⟨hta, htd⟩ := hit
+    simp only at h
+    ok_step h as ta st1 h1
+    obtain ⟨g1, l1, v1⟩ := use_ip hinv hs hta h1
+    ok_step h as p st2 h2
+    obtain ⟨t', r⟩ := p
+    obtain ⟨g2, l2, v2⟩ := unT_ip g1.inv l1 v1 h2
+    simp only at h
+    ok_step h as s1 st3 h3
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    refine stepped_ip hs (g1.trans g2) l2 ?_ h3
+    rw [htd, v2]; exact unNat_lt 3 f t _ (by decide)
+  | mov d a =>
+    obtain ⟨ty, hta, htd⟩ := hit
+    simp only at h
+    ok_step h as ta st1 h1
+    obtain ⟨g1, l1, v1⟩ := use_ip hinv hs hta h1
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    exact ⟨g1, (hs.prefix g1.pre).bind d ta l1 (by rw [htd]; exact v1), rfl⟩
+  | select d ty c a b =>
+    obtain ⟨⟨vw, htc⟩, hta, htb, htd⟩ := hit
+    simp only at h
+    ok_step h as tc st1 h1
+    obtain ⟨g1, l1, -⟩ := use_ip hinv hs htc h1
+    ok_step h as ta st2 h2
+    obtain ⟨g2, l2, v2⟩ := use_ip g1.inv (hs.prefix g1.pre) hta h2
+    ok_step h as tb st3 h3
+    obtain ⟨g3, l3, v3⟩ := use_ip g2.inv ((hs.prefix g1.pre).prefix g2.pre) htb h3
+    have g := (g1.trans g2).trans g3
+    have lc : tc < st3.store.nodes.size := Nat.lt_of_lt_of_le l1 (g2.pre.trans g3.pre).1
+    have la : ta < st3.store.nodes.size := Nat.lt_of_lt_of_le l2 g3.pre.1
+    have va : FlowSem.TyVal (some ty) (val E st3.store.nodes ta) := by
+      rw [val_prefix E g3.pre ta l2]; exact v2
+    have hs3 : TySide E tm st3.store s := hs.prefix g.pre
+    have vb : FlowSem.TyVal (some ty) (val E st3.store.nodes tb) := v3
+    ok_step h as dc st4 h4
+    rw [RO.decideCond s tc cfg st3 dc st4 h4] at h
+    split at h
+    · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+      exact ⟨g, hs3.bind d ta la (by rw [htd]; exact va), rfl⟩
+    · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+      exact ⟨g, hs3.bind d tb l3 (by rw [htd]; exact vb), rfl⟩
+    · ok_step h as u st5 h5
+      rw [RO.noEscape s [ta, tb] "a select" cfg st3 u st5 h5] at h
+      split at h
+      · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+        exact ⟨g, hs3.bind d ta la (by rw [htd]; exact va), rfl⟩
+      · ok_step h as ra st6 h6
+        rw [RO.rangeOf s ta cfg st3 ra st6 h6] at h
+        ok_step h as rb st7 h7
+        rw [RO.rangeOf s tb cfg st3 rb st7 h7] at h
+        ok_step h as sa st8 h8
+        obtain ⟨hs8, hsa⟩ := srngOf_spec g.inv la h8
+        rw [hs8] at h
+        ok_step h as sb st9 h9
+        obtain ⟨hs9, hsb⟩ := srngOf_spec g.inv l3 h9
+        rw [hs9] at h
+        ok_step h as t' st10 h10
+        obtain ⟨g10, m3, m4, -⟩ := mk_grown (n := .sel tc ta tb) g.inv
+          (by simp [Node.args]; exact ⟨lc, la, l3⟩)
+          (by simp only [nodeVal]; apply hull_sound; split
+              · left; exact hsa
+              · right; exact hsb)
+          (by simp [UnOk]) (by simp) h10
+        ok_step h as s1 st11 h11
+        rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+        refine stepped_ip hs (g.trans g10) (g10.inv.lt m3) ?_ h11
+        rw [htd, m4]; simp only [nodeVal]; split
+        · exact va
+        · exact vb
+  | _ => exact absurd hsc (by simp [ScalarInst])
+
+/-! ## Branch conditions as path facts -/
+
+theorem PathOK.addRel {E : Env} {S : Store} {s : Side} (h : PathOK E S s) {r : Rel} {x y : Nat}
+    (hx : x < S.nodes.size) (hy : y < S.nodes.size) (hr : relSem r (val E S.nodes x) (val E S.nodes y)) :
+    PathOK E S (addRel s r x y) where
+  rng := h.rng
+  truth := h.truth
+  rel a p hm := by
+    simp only [facts, Validate.addRel, Std.TreeMap.get?_eq_getElem?, treeMap_getElem?_insert] at hm
+    by_cases hxa : x = a
+    · subst hxa
+      simp only [↓reduceIte, Option.getD_some, List.mem_cons] at hm
+      rcases hm with rfl | hm
+      · exact ⟨hx, hy, hr⟩
+      · exact h.rel x p (by simpa [facts] using hm)
+    · simp only [hxa, ↓reduceIte] at hm; exact h.rel a p (by simpa [facts] using hm)
+
+theorem refineRng_noncmp (op : BinOp) (n : Nat) (truth : Bool) (r : Rng)
+    (h : op.isComparison = false) : refineRng op n truth r = r := by
+  cases op <;> simp [BinOp.isComparison] at h <;> cases truth <;> rfl
+
+/-- What `assumeCond` keeps: the side's locals, buffers and memory; and, when the condition
+has the truth assumed (the path the run takes), the path's facts. -/
+theorem assumeCond_spec {E : Env} {cfg : Cfg} {st st' : St} {s s' : Side} {c : Nat} {truth : Bool}
+    (hinv : Inv E st.store) (hc : c < st.store.nodes.size)
+    (h : Ok (assumeCond s c truth) cfg st s' st') :
+    st' = st ∧ s'.vals = s.vals ∧ s'.regs = s.regs ∧ s'.world = s.world ∧
+      (PathOK E st.store s → (val E st.store.nodes c != 0) = truth →
+        val E st.store.nodes c ≤ 2 ^ 128 → PathOK E st.store s') := by
+  unfold assumeCond at h
+  simp only at h
+  ok_step h as s1 st1 h1
+  obtain ⟨hs1, hv1, hr1, hw1⟩ := noteRng_ro h1
+  rw [hs1] at h
+  -- the facts after the first note
+  have hp1 : PathOK E st.store { s with truth := s.truth.insert c truth } →
+      (val E st.store.nodes c != 0) = truth → val E st.store.nodes c ≤ 2 ^ 128 →
+      PathOK E st.store s1 := fun hp htv hle =>
+    (noteRng_spec hinv hp hc (by
+      cases truth
+      · simp only [Bool.false_eq_true, ↓reduceIte, Rng.Mem]
+        simp only [bne_eq_false_iff_eq] at htv; omega
+      · simp only [↓reduceIte, Rng.Mem]
+        simp only [bne_iff_ne, ne_eq] at htv; omega) h1).2.2.2.2
+  have hp0 : PathOK E st.store s → (val E st.store.nodes c != 0) = truth →
+      PathOK E st.store { s with truth := s.truth.insert c truth } := fun hp htv =>
+    ⟨hp.rng, fun t v ht => by
+      simp only [treeMap_getElem?_insert] at ht
+      split at ht
+      · next he => subst he; cases ht; exact ⟨hc, htv⟩
+      · exact hp.truth t v ht, hp.rel⟩
+  ok_step h as nd st2 h2
+  obtain ⟨hs2, hnd⟩ := node_spec h2
+  rw [hs2] at h
+  have hnc : st.store.nodes[c]? = some nd := by rw [getElem!_some hc, hnd]
+  split at h
+  · next op w a b =>
+    have ha : a < st.store.nodes.size := Nat.lt_trans (hinv.wf c _ hnc a (by simp [Node.args])) hc
+    have hb : b < st.store.nodes.size := Nat.lt_trans (hinv.wf c _ hnc b (by simp [Node.args])) hc
+    have hcv : val E st.store.nodes c = binNat op w (val E st.store.nodes a) (val E st.store.nodes b) := by
+      rw [hinv.val_eq hnc]; rfl
+    -- the comparison's truth, when it is one
+    have hcmp : (val E st.store.nodes c != 0) = truth → op.isComparison = true →
+        binNat op w (val E st.store.nodes a) (val E st.store.nodes b) = truth.toNat := by
+      intro htv hc'
+      have hle := cmp_le_one op w (val E st.store.nodes a) (val E st.store.nodes b) hc'
+      rw [← hcv] at hle ⊢
+      cases truth <;> simp at htv ⊢ <;> omega
+    split at h
+    · next r flip hcr =>
+      have hc' : op.isComparison = true := by
+        cases op <;> cases truth <;> simp [cmpRel] at hcr <;> rfl
+      have hrel : PathOK E st.store s → (val E st.store.nodes c != 0) = truth →
+          if flip then relSem r (val E st.store.nodes b) (val E st.store.nodes a)
+          else relSem r (val E st.store.nodes a) (val E st.store.nodes b) := by
+        intro _ htv
+        have hle := cmp_le_one op w (val E st.store.nodes a) (val E st.store.nodes b) hc'
+        apply cmpRel_sound op w _ _ truth r flip hcr
+        rw [← hcv] at hle ⊢
+        cases truth <;> simp at htv ⊢ <;> omega
+      let s2 := if flip = true then addRel s1 r b a else addRel s1 r a b
+      have p2 : PathOK E st.store s → (val E st.store.nodes c != 0) = truth →
+          val E st.store.nodes c ≤ 2 ^ 128 → PathOK E st.store s2 := by
+        intro hp htv hle
+        have q := hp1 (hp0 hp htv) htv hle
+        have hr := hrel hp htv
+        cases flip <;> simp only [s2, Bool.false_eq_true, ↓reduceIte] at hr ⊢
+        · exact q.addRel ha hb hr
+        · exact q.addRel hb ha hr
+      have f2 : s2.vals = s.vals ∧ s2.regs = s.regs ∧ s2.world = s.world := by
+        cases flip <;> simp only [s2, Bool.false_eq_true, ↓reduceIte, Validate.addRel] <;>
+          exact ⟨hv1, hr1, hw1⟩
+      split at h
+      · next hre =>
+        let s3 := if flip = true then addRel s2 r a b else addRel s2 r b a
+        have p3 : PathOK E st.store s → (val E st.store.nodes c != 0) = truth →
+            val E st.store.nodes c ≤ 2 ^ 128 → PathOK E st.store s3 := by
+          intro hp htv hle
+          have q := p2 hp htv hle
+          have hr := hrel hp htv
+          have hsym : r = .eq ∨ r = .ne := by
+            cases r <;> first | (left; rfl) | (right; rfl) | exact absurd hre (by decide)
+          cases flip <;> simp only [s3, Bool.false_eq_true, ↓reduceIte] at hr ⊢
+          · exact q.addRel hb ha (by rcases hsym with rfl | rfl <;> simp only [relSem] at hr ⊢ <;> omega)
+          · exact q.addRel ha hb (by rcases hsym with rfl | rfl <;> simp only [relSem] at hr ⊢ <;> omega)
+        have f3 : s3.vals = s.vals ∧ s3.regs = s.regs ∧ s3.world = s.world := by
+          cases flip <;> simp only [s3, Bool.false_eq_true, ↓reduceIte, Validate.addRel] <;>
+            exact f2
+        obtain ⟨e1, e2, e3⟩ := f3
+        have hp2 := p3
+        ok_step h as ob st3 h3
+        obtain ⟨hs3, hob⟩ := immOf_spec hinv hb h3
+        rw [hs3] at h
+        ok_step h as oa st4 h4
+        obtain ⟨hs4, hoa⟩ := immOf_spec hinv ha h4
+        rw [hs4] at h
+        split at h
+        · obtain ⟨-, hbn⟩ := hob _ rfl
+          ok_step h as ra st5 h5
+          rw [RO.rangeOf _ a cfg st ra st5 h5] at h
+          ok_step h as s3 st6 h6
+          obtain ⟨hs6, hv6, hr6, hw6⟩ := noteRng_ro h6
+          rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+          refine ⟨hs6, by rw [hv6, e1], by rw [hr6, e2], by rw [hw6, e3], fun hp htv hle => ?_⟩
+          have hp2' := hp2 hp htv hle
+          obtain ⟨-, hra⟩ := rangeOf_spec hinv hp2' ha h5
+          refine (noteRng_spec hinv hp2' ha ?_ h6).2.2.2.2
+          cases hk : op.isComparison
+          · rw [refineRng_noncmp op _ truth ra hk]; exact hra
+          · exact refineRng_sound op w _ _ truth ra hra (by rw [← hbn]; exact hcmp htv hk)
+        · obtain ⟨-, han⟩ := hoa _ rfl
+          split at h
+          · next op' hsw =>
+            ok_step h as rb st5 h5
+            rw [RO.rangeOf _ b cfg st rb st5 h5] at h
+            first
+              | (ok_step h as s3 st6 h6
+                 rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h)
+              | (have h6 := h; clear h)
+            obtain ⟨hs6, hv6, hr6, hw6⟩ := noteRng_ro h6
+            refine ⟨hs6, by rw [hv6, e1], by rw [hr6, e2], by rw [hw6, e3], fun hp htv hle => ?_⟩
+            have hp2' := hp2 hp htv hle
+            obtain ⟨-, hrb⟩ := rangeOf_spec hinv hp2' hb h5
+            refine (noteRng_spec hinv hp2' hb ?_ h6).2.2.2.2
+            have hc' : op.isComparison = true := by
+              cases op <;> simp [swapCmp] at hsw <;> rfl
+            refine refineRng_sound op' w _ _ truth rb hrb ?_
+            rw [← refineRng_swap op op' w _ _ hsw, ← han]; exact hcmp htv hc'
+          · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+            exact ⟨rfl, e1, e2, e3, hp2⟩
+        · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+          exact ⟨rfl, e1, e2, e3, hp2⟩
+      · obtain ⟨e1, e2, e3⟩ := f2
+        have hp2 := p2
+        ok_step h as ob st3 h3
+        obtain ⟨hs3, hob⟩ := immOf_spec hinv hb h3
+        rw [hs3] at h
+        ok_step h as oa st4 h4
+        obtain ⟨hs4, hoa⟩ := immOf_spec hinv ha h4
+        rw [hs4] at h
+        split at h
+        · obtain ⟨-, hbn⟩ := hob _ rfl
+          ok_step h as ra st5 h5
+          rw [RO.rangeOf _ a cfg st ra st5 h5] at h
+          ok_step h as s3 st6 h6
+          obtain ⟨hs6, hv6, hr6, hw6⟩ := noteRng_ro h6
+          rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+          refine ⟨hs6, by rw [hv6, e1], by rw [hr6, e2], by rw [hw6, e3], fun hp htv hle => ?_⟩
+          have hp2' := hp2 hp htv hle
+          obtain ⟨-, hra⟩ := rangeOf_spec hinv hp2' ha h5
+          refine (noteRng_spec hinv hp2' ha ?_ h6).2.2.2.2
+          cases hk : op.isComparison
+          · rw [refineRng_noncmp op _ truth ra hk]; exact hra
+          · exact refineRng_sound op w _ _ truth ra hra (by rw [← hbn]; exact hcmp htv hk)
+        · obtain ⟨-, han⟩ := hoa _ rfl
+          split at h
+          · next op' hsw =>
+            ok_step h as rb st5 h5
+            rw [RO.rangeOf _ b cfg st rb st5 h5] at h
+            first
+              | (ok_step h as s3 st6 h6
+                 rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h)
+              | (have h6 := h; clear h)
+            obtain ⟨hs6, hv6, hr6, hw6⟩ := noteRng_ro h6
+            refine ⟨hs6, by rw [hv6, e1], by rw [hr6, e2], by rw [hw6, e3], fun hp htv hle => ?_⟩
+            have hp2' := hp2 hp htv hle
+            obtain ⟨-, hrb⟩ := rangeOf_spec hinv hp2' hb h5
+            refine (noteRng_spec hinv hp2' hb ?_ h6).2.2.2.2
+            have hc' : op.isComparison = true := by
+              cases op <;> simp [swapCmp] at hsw <;> rfl
+            refine refineRng_sound op' w _ _ truth rb hrb ?_
+            rw [← refineRng_swap op op' w _ _ hsw, ← han]; exact hcmp htv hc'
+          · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+            exact ⟨rfl, e1, e2, e3, hp2⟩
+        · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+          exact ⟨rfl, e1, e2, e3, hp2⟩
+    · have e1 := hv1
+      have e2 := hr1
+      have e3 := hw1
+      have hp2 : PathOK E st.store s → (val E st.store.nodes c != 0) = truth →
+          val E st.store.nodes c ≤ 2 ^ 128 → PathOK E st.store s1 :=
+        fun hp htv hle => hp1 (hp0 hp htv) htv hle
+      ok_step h as ob st3 h3
+      obtain ⟨hs3, hob⟩ := immOf_spec hinv hb h3
+      rw [hs3] at h
+      ok_step h as oa st4 h4
+      obtain ⟨hs4, hoa⟩ := immOf_spec hinv ha h4
+      rw [hs4] at h
+      split at h
+      · obtain ⟨-, hbn⟩ := hob _ rfl
+        ok_step h as ra st5 h5
+        rw [RO.rangeOf _ a cfg st ra st5 h5] at h
+        ok_step h as s3 st6 h6
+        obtain ⟨hs6, hv6, hr6, hw6⟩ := noteRng_ro h6
+        rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+        refine ⟨hs6, by rw [hv6, e1], by rw [hr6, e2], by rw [hw6, e3], fun hp htv hle => ?_⟩
+        have hp2' := hp2 hp htv hle
+        obtain ⟨-, hra⟩ := rangeOf_spec hinv hp2' ha h5
+        refine (noteRng_spec hinv hp2' ha ?_ h6).2.2.2.2
+        cases hk : op.isComparison
+        · rw [refineRng_noncmp op _ truth ra hk]; exact hra
+        · exact refineRng_sound op w _ _ truth ra hra (by rw [← hbn]; exact hcmp htv hk)
+      · obtain ⟨-, han⟩ := hoa _ rfl
+        split at h
+        · next op' hsw =>
+          ok_step h as rb st5 h5
+          rw [RO.rangeOf _ b cfg st rb st5 h5] at h
+          first
+            | (ok_step h as s3 st6 h6
+               rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h)
+            | (have h6 := h; clear h)
+          obtain ⟨hs6, hv6, hr6, hw6⟩ := noteRng_ro h6
+          refine ⟨hs6, by rw [hv6, e1], by rw [hr6, e2], by rw [hw6, e3], fun hp htv hle => ?_⟩
+          have hp2' := hp2 hp htv hle
+          obtain ⟨-, hrb⟩ := rangeOf_spec hinv hp2' hb h5
+          refine (noteRng_spec hinv hp2' hb ?_ h6).2.2.2.2
+          have hc' : op.isComparison = true := by
+            cases op <;> simp [swapCmp] at hsw <;> rfl
+          refine refineRng_sound op' w _ _ truth rb hrb ?_
+          rw [← refineRng_swap op op' w _ _ hsw, ← han]; exact hcmp htv hc'
+        · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+          exact ⟨rfl, e1, e2, e3, hp2⟩
+      · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+        exact ⟨rfl, e1, e2, e3, hp2⟩
+
+  · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    exact ⟨rfl, hv1, hr1, hw1, fun hp htv hle => hp1 (hp0 hp htv) htv hle⟩
+
+/-! ## Joins -/
+
+theorem treeMap_getElem?_erase {β : Type} (m : Std.TreeMap Nat β) (k a : Nat) :
+    (m.erase k)[a]? = if k = a then none else m[a]? := by
+  rw [Std.TreeMap.getElem?_erase]
+  by_cases h : k = a
+  · subst h; simp
+  · simp [h]
+
+/-- A loop whose body only computes the next state: its fold. -/
+theorem ok_forIn_pure {α σ : Type} {xs : List α} {s0 : σ} {f : α → σ → M (ForInStep σ)}
+    (g : α → σ → σ) (hf : ∀ x s cfg st r st', Ok (f x s) cfg st r st' → st' = st ∧ r = .yield (g x s))
+    {cfg : Cfg} {st st' : St} {r : σ} (h : Ok (forIn xs s0 f) cfg st r st') :
+    st' = st ∧ r = xs.foldl (fun s x => g x s) s0 := by
+  induction xs generalizing s0 st with
+  | nil => rw [List.forIn_nil, ok_pure] at h; exact ⟨h.2, h.1⟩
+  | cons x xs ih =>
+    rw [List.forIn_cons] at h
+    ok_step h as y st1 h1
+    obtain ⟨hs1, rfl⟩ := hf x s0 cfg st y st1 h1
+    simp only at h
+    obtain ⟨h2, h3⟩ := ih h
+    exact ⟨by rw [h2, hs1], h3⟩
+
+/-- One step of the first loop of `joinSide`: keep `x` if every path binds it to one term,
+else unbind it. -/
+def eraseStep (paths : List Side) (x : LocalId) (s : Side) : Side :=
+  let ts := paths.map fun p => p.vals.get? x
+  if ((ts.all fun y => y == ts.head!) && ts.head!.isSome) = true then s
+  else { s with vals := s.vals.erase x }
+
+/-- After the first loop over `ws` (from the bindings of the first path): every binding is the
+first path's, and one of a local of `ws` is every path's. -/
+theorem join_erase {paths : List Side} {p0 : Side} {rest : List Side} (hp : paths = p0 :: rest) :
+    ∀ (ws done : List LocalId) (s0 : Side),
+      (∀ x t, s0.vals[x]? = some t → p0.vals[x]? = some t ∧
+        (x ∈ done → ∀ q ∈ paths, q.vals[x]? = some t)) →
+      ∀ x t, (ws.foldl (fun s x => eraseStep paths x s) s0).vals[x]? = some t →
+        p0.vals[x]? = some t ∧ (x ∈ done ++ ws → ∀ q ∈ paths, q.vals[x]? = some t) := by
+  intro ws
+  induction ws with
+  | nil => intro done s0 h x t hx; simpa using h x t hx
+  | cons y ws ih =>
+    intro done s0 h x t hx
+    simp only [List.foldl_cons] at hx
+    have := ih (done ++ [y]) (eraseStep paths y s0) (by
+      intro x' t' hx'
+      simp only [eraseStep] at hx'
+      split at hx'
+      · next hc =>
+        obtain ⟨h1, h2⟩ := h x' t' hx'
+        refine ⟨h1, fun hm q hq => ?_⟩
+        simp only [List.mem_append, List.mem_singleton] at hm
+        rcases hm with hm | rfl
+        · exact h2 hm q hq
+        · simp only [Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at hc
+          obtain ⟨hall, -⟩ := hc
+          have hq' := hall _ (List.mem_map_of_mem hq)
+          subst hp
+          simp only [List.map_cons, List.head!, Std.TreeMap.get?_eq_getElem?] at hq'
+          rw [hq', h1]
+      · simp only [treeMap_getElem?_erase] at hx'
+        split at hx'
+        · cases hx'
+        · next hne =>
+          obtain ⟨h1, h2⟩ := h x' t' hx'
+          refine ⟨h1, fun hm q hq => ?_⟩
+          simp only [List.mem_append, List.mem_singleton] at hm
+          rcases hm with hm | hm
+          · exact h2 hm q hq
+          · exact absurd hm.symm hne) x t hx
+    simpa using this
+
+/-- Reading a local every path binds: their terms, in order. -/
+theorem mapM_opnd_bound {cfg : Cfg} {side : Nat} {x : LocalId} :
+    ∀ (paths : List Side) {st st' : St} {vs : List Nat}, (∀ p ∈ paths, p.vals.contains x = true) →
+    Ok (paths.mapM fun p => opnd side p (.local x)) cfg st vs st' →
+    st' = st ∧ vs.length = paths.length ∧ ∀ (k : Nat) (p : Side), paths[k]? = some p → p.vals[x]? = vs[k]? := by
+  intro paths
+  induction paths with
+  | nil => intro st st' vs _ h; rw [List.mapM_nil, ok_pure] at h; obtain ⟨rfl, rfl⟩ := h; simp
+  | cons p ps ih =>
+    intro st st' vs hc h
+    rw [List.mapM_cons] at h
+    ok_step h as t st1 h1
+    have hp := hc p (List.mem_cons_self ..)
+    rw [Std.TreeMap.contains_eq_isSome_getElem?] at hp
+    unfold opnd at h1
+    simp only at h1
+    rw [Std.TreeMap.get?_eq_getElem?] at h1
+    obtain ⟨tp, htp⟩ := Option.isSome_iff_exists.mp hp
+    rw [htp] at h1; simp only at h1
+    rw [ok_pure] at h1; obtain ⟨rfl, rfl⟩ := h1
+    ok_step h as ts st2 h2
+    obtain ⟨hs2, hl2, hk2⟩ := ih (fun q hq => hc q (List.mem_cons_of_mem _ hq)) h2
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    refine ⟨hs2, by simp [hl2], fun k q hq => ?_⟩
+    cases k with
+    | zero => simp at hq; subst hq; simp [htp]
+    | succ k => simp at hq ⊢; exact hk2 k q hq
+
+/-- A type that holds 0: what a local of a typed value has. -/
+theorem tyVal_zero {t : Option VTy} {v : Nat} (h : FlowSem.TyVal t v) : FlowSem.TyVal t 0 := by
+  unfold FlowSem.TyVal at *; split at h <;> simp_all [modulus_pos]
+
+/-- The value of a local after a join, on the path `p` the run takes. -/
+def JoinedAs (E : Env) (S : Store) (p : Side) (s : Side) : Prop :=
+  ∀ (x t : Nat), s.vals[x]? = some t → ∃ tk, p.vals[x]? = some tk ∧ t < S.nodes.size ∧
+    val E S.nodes t = val E S.nodes tk
+
+theorem JoinedAs.prefix {E : Env} {S S' : Store} {p s : Side} (h : JoinedAs E S p s)
+    (hp : Prefix S.nodes S'.nodes) (hpt : ∀ (x tk : Nat), p.vals[x]? = some tk → tk < S.nodes.size) :
+    JoinedAs E S' p s := fun x t hx => by
+  obtain ⟨tk, h1, h2, h3⟩ := h x t hx
+  exact ⟨tk, h1, Nat.lt_of_lt_of_le h2 hp.1, by
+    rw [val_prefix E hp t h2, val_prefix E hp tk (hpt x tk h1)]; exact h3⟩
+
+/-- A loop that keeps an invariant at every step keeps it. -/
+theorem ok_forIn_inv {α σ : Type} (I : σ → St → Prop) {cfg : Cfg} {f : α → σ → M (ForInStep σ)}
+    (hf : ∀ x s st r st', I s st → Ok (f x s) cfg st r st' → ∃ s', r = .yield s' ∧ I s' st') :
+    ∀ {xs : List α} {s0 : σ} {st : St} {r : σ} {st' : St}, I s0 st →
+    Ok (forIn xs s0 f) cfg st r st' → I r st' := by
+  intro xs
+  induction xs with
+  | nil => intro s0 st r st' h0 h; rw [List.forIn_nil, ok_pure] at h; obtain ⟨rfl, rfl⟩ := h; exact h0
+  | cons x xs ih =>
+    intro s0 st r st' h0 h
+    rw [List.forIn_cons] at h
+    ok_step h as y st1 h1
+    obtain ⟨s1, rfl, hI⟩ := hf x s0 st y st1 h0 h1
+    exact ih hI h
+
+theorem tyOf_spec {cfg : Cfg} {st st' : St} {side : Nat} {x : LocalId} {t : Option VTy}
+    (h : Ok (tyOf side x) cfg st t st') : st' = st ∧ t = cfg.ty[side]!.get? x := by
+  unfold tyOf at h
+  ok_step h as c st1 h1
+  rw [ok_read] at h1; obtain ⟨rfl, rfl⟩ := h1
+  rw [ok_pure] at h; exact ⟨h.2, h.1⟩
+
+theorem eraseStep_fields (paths : List Side) (x : LocalId) (s : Side) :
+    (eraseStep paths x s).rng = s.rng ∧ (eraseStep paths x s).truth = s.truth ∧
+      (eraseStep paths x s).rel = s.rel ∧ (eraseStep paths x s).regs = s.regs ∧
+      (eraseStep paths x s).world = s.world := by
+  unfold eraseStep; simp only; split <;> simp
+
+theorem foldl_eraseStep_fields (paths : List Side) :
+    ∀ (ws : List LocalId) (s0 : Side),
+      (ws.foldl (fun s x => eraseStep paths x s) s0).rng = s0.rng ∧
+      (ws.foldl (fun s x => eraseStep paths x s) s0).truth = s0.truth ∧
+      (ws.foldl (fun s x => eraseStep paths x s) s0).rel = s0.rel ∧
+      (ws.foldl (fun s x => eraseStep paths x s) s0).regs = s0.regs ∧
+      (ws.foldl (fun s x => eraseStep paths x s) s0).world = s0.world := by
+  intro ws
+  induction ws with
+  | nil => intro s0; simp
+  | cons y ws ih =>
+    intro s0
+    simp only [List.foldl_cons]
+    obtain ⟨h1, h2, h3, h4, h5⟩ := ih (eraseStep paths y s0)
+    obtain ⟨e1, e2, e3, e4, e5⟩ := eraseStep_fields paths y s0
+    exact ⟨h1.trans e1, h2.trans e2, h3.trans e3, h4.trans e4, h5.trans e5⟩
+
+/-- `joinSide` on the paths of a branch: the graph keeps its invariant, the joined side is
+typed, keeps the facts from before the branch, and on the path `p` the run takes (the one
+the join's choice names) each local it binds holds the value it has on `p`. -/
+theorem joinSide_spec {E : Env} {cfg : Cfg} {st st' : St} {side j : Nat} {base : Side}
+    {paths : List Side} {p0 : Side} {rest : List Side} {keys written : List LocalId} {s' : Side}
+    {tm : Std.HashMap LocalId VTy} {w : Nat}
+    (hp0 : paths = p0 :: rest) (htm : cfg.ty[side]! = tm)
+    (hinv : Inv E st.store) (hj : j < st.next) (hfr : Fresh st.store st.next)
+    (hty : ∀ q ∈ paths, TySide E tm st.store q) (hregs : p0.regs = ∅)
+    (hw : ∀ q ∈ paths, q.world = w)
+    (hunw : ∀ x, x ∉ written → ∀ q ∈ paths, q.vals[x]? = p0.vals[x]?)
+    (h : Ok (joinSide side j base paths keys written) cfg st s' st') :
+    Grown E st st' ∧ TySide E tm st'.store s' ∧ s'.regs = ∅ ∧ s'.world = w ∧
+      s'.rng = base.rng ∧ s'.truth = base.truth ∧ s'.rel = base.rel ∧
+      ∀ k p, paths[k]? = some p → E.pick j = k → JoinedAs E st'.store p s' := by
+  have hfirst : paths.head! = p0 := by rw [hp0]; rfl
+  unfold joinSide at h
+  simp only at h
+  ok_step h as s1 st1 h1
+  obtain ⟨hs1, rfl⟩ := ok_forIn_pure (eraseStep paths) (fun x s cfg st r st' hb => by
+      split at hb
+      · next hc => rw [ok_pure] at hb; obtain ⟨rfl, rfl⟩ := hb; simp only [eraseStep, hc, ↓reduceIte]; trivial
+      · next hc =>
+        rw [ok_pure] at hb; obtain ⟨rfl, rfl⟩ := hb; simp only [eraseStep, hc]; trivial) h1
+  rw [hs1] at h
+  have hp0m : p0 ∈ paths := by rw [hp0]; exact List.mem_cons_self ..
+  -- after the first loop, every binding is every path's
+  have hall1 := join_erase hp0 written []
+    { vals := paths.head!.vals, regs := base.regs, world := base.world, rng := base.rng,
+      truth := base.truth, rel := base.rel } (by intro x t hx; rw [hfirst] at hx; exact ⟨hx, by simp⟩)
+  obtain ⟨f1, f2, f3, -, -⟩ := foldl_eraseStep_fields paths written
+    { vals := paths.head!.vals, regs := base.regs, world := base.world, rng := base.rng,
+      truth := base.truth, rel := base.rel }
+  generalize hS1 : written.foldl (fun s x => eraseStep paths x s)
+    { vals := paths.head!.vals, regs := base.regs, world := base.world, rng := base.rng,
+      truth := base.truth, rel := base.rel } = S1 at hall1 f1 f2 f3 h
+  have hall : ∀ (x t : Nat), S1.vals[x]? = some t → ∀ q ∈ paths, q.vals[x]? = some t := by
+    intro x t hx q hq
+    obtain ⟨h1, h2⟩ := hall1 x t hx
+    by_cases hw' : x ∈ written
+    · exact h2 (by simpa using hw') q hq
+    · rw [hunw x hw' q hq]; exact h1
+  -- the second loop keeps this invariant
+  let I : Side → St → Prop := fun sc stc =>
+    Inv E stc.store ∧ Prefix st.store.nodes stc.store.nodes ∧ stc.next = st.next ∧
+    (Fresh st.store st.next → Fresh stc.store stc.next) ∧ TySide E tm stc.store sc ∧
+    sc.rng = base.rng ∧ sc.truth = base.truth ∧ sc.rel = base.rel ∧
+    ∀ k p, paths[k]? = some p → E.pick j = k → JoinedAs E stc.store p sc
+  have hI0 : I S1 st := by
+    refine ⟨hinv, Prefix.refl _, rfl, id, fun x t hx => ?_, f1, f2, f3, fun k p hk _ x t hx => ?_⟩
+    · have := (hty p0 hp0m) x t (hall x t hx p0 hp0m)
+      exact this
+    · have hpm : p ∈ paths := List.mem_of_getElem? hk
+      exact ⟨t, hall x t hx p hpm, ((hty p0 hp0m) x t (hall x t hx p0 hp0m)).1, rfl⟩
+  ok_step h as s2 st2 h2
+  have hI2 : I s2 st2 := ok_forIn_inv I (fun x sc stc r stc' hI hb => by
+    obtain ⟨i1, i2, i3, i4, i5, i6, i7, i8, i9⟩ := hI
+    have htyc : ∀ q ∈ paths, TySide E tm stc.store q := fun q hq => (hty q hq).prefix i2
+    try simp only at hb
+    split at hb
+    · next hc =>
+      have hcon : ∀ q ∈ paths, q.vals.contains x = true := by simpa using hc
+      ok_step hb as vs stc1 hv
+      obtain ⟨hs1', hlen, hvk⟩ := mapM_opnd_bound paths hcon hv
+      rw [hs1'] at hb
+      -- the path terms are terms of the graph, of `x`'s type
+      have hvs : ∀ a ∈ vs, a < stc.store.nodes.size ∧
+          FlowSem.TyVal (tm.get? x) (val E stc.store.nodes a) := by
+        intro a ha
+        obtain ⟨k, hk⟩ := List.getElem?_of_mem ha
+        have hkp : k < paths.length := by rw [← hlen]; exact (List.getElem?_eq_some_iff.mp hk).1
+        obtain ⟨q, hq⟩ : ∃ q, paths[k]? = some q := ⟨paths[k], by simp [hkp]⟩
+        have := hvk k q hq; rw [hk] at this
+        exact htyc q (List.mem_of_getElem? hq) x a this
+      have hv0 : vs[0]? = p0.vals[x]? := by rw [hvk 0 p0 (by rw [hp0]; rfl)]
+      split at hb
+      · next hall' =>
+        rw [ok_pure] at hb; obtain ⟨rfl, rfl⟩ := hb
+        have hhd : p0.vals[x]? = some vs.head! := by
+          rw [← hv0]; cases vs with
+          | nil => simp [hp0] at hlen
+          | cons v vs => rfl
+        have hhd' := htyc p0 hp0m x _ hhd
+        refine ⟨_, rfl, i1, i2, i3, i4, i5.bind x _ hhd'.1 hhd'.2, i6, i7, i8, fun k p hk hpk => ?_⟩
+        intro y t hy
+        simp only [Validate.bind, treeMap_getElem?_insert] at hy
+        by_cases hxy : x = y
+        · subst hxy; simp at hy; subst hy
+          refine ⟨vs.head!, ?_, hhd'.1, rfl⟩
+          rw [hvk k p hk]
+          have hkl : k < vs.length := by rw [hlen]; exact (List.getElem?_eq_some_iff.mp hk).1
+          have hmem : vs[k] ∈ vs := List.getElem_mem hkl
+          simp only [List.all_eq_true, beq_iff_eq] at hall'
+          rw [List.getElem?_eq_getElem hkl, hall' _ hmem]
+        · simp only [hxy, ↓reduceIte] at hy; exact i9 k p hk hpk y t hy
+      · ok_step hb as ty stc2 hty2
+        obtain ⟨hs2', rfl⟩ := tyOf_spec hty2
+        rw [hs2'] at hb
+        rw [htm] at hb
+        ok_step hb as t stc3 hmk
+        -- the phi's value is that of the input the join's choice names, of `x`'s type
+        have hpv : FlowSem.TyVal (tm.get? x) (nodeVal E stc.store.nodes (Node.phi j vs)) := by
+          simp only [nodeVal]
+          split
+          · next a ha => exact (hvs a (List.mem_of_getElem? ha)).2
+          · have := hvs (vs[0]'(by rw [hlen, hp0]; simp)) (List.getElem_mem _)
+            exact tyVal_zero this.2
+        have hargs : ∀ a ∈ (Node.phi j vs).args, a < stc.store.nodes.size := by
+          simp only [Node.args]; exact fun a ha => (hvs a ha).1
+        obtain ⟨g, m3, m4, -⟩ := mk_grown (n := .phi j vs) i1 hargs
+          (rngOfTy_mem hpv) (by simp [UnOk]) (fun j' ins he => by cases he; rw [i3]; exact hj) hmk
+        obtain ⟨-, -, -, -, -, m6, -⟩ := mk_spec (n := .phi j vs) i1 hargs
+          (rngOfTy_mem hpv) (by simp [UnOk]) hmk
+        rw [ok_pure] at hb; obtain ⟨hsc, hst⟩ := hb
+        subst hsc; rw [hst]
+        have ht := g.inv.lt m3
+        refine ⟨_, rfl, g.inv, i2.trans g.pre, by rw [m6, i3], fun hf => g.fresh (i4 hf),
+          (i5.prefix g.pre).bind x t ht (by rw [m4]; exact hpv), i6, i7, i8, fun k p hk hpk => ?_⟩
+        intro y t' hy
+        simp only [Validate.bind, treeMap_getElem?_insert] at hy
+        by_cases hxy : x = y
+        · subst hxy; simp at hy; subst hy
+          have hpx := hvk k p hk
+          have hkl : k < vs.length := by rw [hlen]; exact (List.getElem?_eq_some_iff.mp hk).1
+          refine ⟨vs[k], by rw [hpx, List.getElem?_eq_getElem hkl], ht, ?_⟩
+          rw [m4, val_prefix E g.pre _ (hvs _ (List.getElem_mem hkl)).1]
+          simp only [nodeVal, hpk, List.getElem?_eq_getElem hkl]
+        · simp only [hxy, ↓reduceIte] at hy
+          exact (i9 k p hk hpk).prefix g.pre (fun z tk hz =>
+            (htyc p (List.mem_of_getElem? hk) z tk hz).1) y t' hy
+    · rw [ok_pure] at hb; obtain ⟨rfl, rfl⟩ := hb
+      exact ⟨sc, rfl, i1, i2, i3, i4, i5, i6, i7, i8, i9⟩) hI0 h2
+  obtain ⟨i1, i2, i3, i4, i5, i6, i7, i8, i9⟩ := hI2
+  -- memory: every path has the world `w`
+  have hhd : (paths.map (fun x => x.world)).head! = w := by
+    rw [hp0]; exact hw p0 hp0m
+  have hws : ((paths.map (fun x => x.world)).all fun x => x == (paths.map (fun x => x.world)).head!) = true := by
+    rw [List.all_eq_true]
+    intro y hy
+    obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hy
+    rw [beq_iff_eq, hw q hq, hhd]
+  rw [if_pos hws] at h
+  ok_step h as wv st3 h3
+  rw [ok_pure] at h3; obtain ⟨rfl, rfl⟩ := h3
+  rw [hfirst, hregs] at h
+  ok_step h as rg st4 h4
+  rw [show (∅ : Std.TreeMap Nat Reg compare).toList = [] from rfl, List.forIn_nil, ok_pure] at h4
+  obtain ⟨rfl, rfl⟩ := h4
+  rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+  exact ⟨⟨i1, i2, fun hf => i4 hf, by rw [i3]; exact Nat.le_refl _⟩, i5, rfl, hhd,
+    i6, i7, i8, i9⟩
+
 end Clever.Flow.Validate

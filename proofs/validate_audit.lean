@@ -70,6 +70,15 @@ def required : List Name := [
   `Clever.Flow.Validate.val_setPick, `Clever.Flow.Validate.Fresh.setPick,
   `Clever.Flow.Validate.Inv.congr, `Clever.Flow.Validate.PathOK.congr,
   `Clever.Flow.Validate.SideRel.congr,
+  -- what the walker keeps without a run (the arm of a branch the run does not take)
+  `Clever.Flow.Validate.mk_grown, `Clever.Flow.Validate.binNode_ip,
+  `Clever.Flow.Validate.binMul_ip, `Clever.Flow.Validate.binAdd_ip,
+  `Clever.Flow.Validate.binTF_ip, `Clever.Flow.Validate.binT_ip, `Clever.Flow.Validate.unT_ip,
+  `Clever.Flow.Validate.use_ip, `Clever.Flow.Validate.exec1_ip,
+  -- branch conditions and joins
+  `Clever.Flow.Validate.assumeCond_spec, `Clever.Flow.Validate.ok_forIn_pure,
+  `Clever.Flow.Validate.ok_forIn_inv, `Clever.Flow.Validate.join_erase,
+  `Clever.Flow.Validate.mapM_opnd_bound, `Clever.Flow.Validate.joinSide_spec,
   -- the bounds of primitive results the validator, the optimizer and the linear engine use
   `Clever.Prim.Bounds.resultMax_sound, `Clever.Prim.Bounds.ctz_le,
   `Clever.Prim.Bounds.clz_le, `Clever.Prim.Bounds.compress_count_le,
