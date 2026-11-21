@@ -13,8 +13,9 @@ fail=0
 if [[ ${1:-} == --proofs ]]; then
   # every law of lib/std with a proof is proven, by Clever's kernel or by Lean (`clever prove`;
   # docs/guides/PROOF_STATUS.md lists them): hash.clv and hashmap.clv (SPEC-v3 §17.11), the
-  # searches of collections.clv (§17.4), UTF-8 in strings.clv (§17.2); the others are tested
-  for f in lib/std/hash.clv lib/std/hashmap.clv lib/std/collections.clv lib/std/strings.clv; do
+  # searches of collections.clv (§17.4), UTF-8 in strings.clv (§17.2), unix_roundtrip in time.clv
+  # (§17.6); the others are tested
+  for f in lib/std/hash.clv lib/std/hashmap.clv lib/std/collections.clv lib/std/strings.clv lib/std/time.clv; do
     out=$("$CLEVER" prove "$f" 2>&1) || true
     rm -f "${f%.clv}.proofs.json"
     for l in $(awk '/^law /{n=$2; sub(/\(.*/, "", n)} /^  proof by/{if (n != "") print n; n=""}' "$f"); do

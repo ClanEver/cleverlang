@@ -340,7 +340,7 @@ tree (2026-11-17), and the important properties that have no law yet. Status wor
 **kernel** = `proven (clever kernel)`; proven = Lean, against the model of this exact source;
 tested = `clever test` on generated inputs (`tests/std/run.sh`, 60 per law) and, for most,
 chosen inputs on every target (`tests/cases/std_*`); **unstated** = no law exists. `tests/std/run.sh`
-fails if a law of `hash`, `hashmap`, `collections` or `strings` that has a `proof by` is not
+fails if a law of `hash`, `hashmap`, `collections`, `strings` or `time` that has a `proof by` is not
 reported proven. Like every row in this file, a proof is about the Lean model or the kernel's
 translation of the Core (the data kernel's translation is tested, `clever kernel rec-diff`);
 Lower and the C, wasm and JS backends are tested.
@@ -354,7 +354,7 @@ Summary (laws in the module; the prelude's `Eq`/`Ord` laws and loop invariants n
 | `collections.clv` | 17 | 2 | 0 | 15 | 4 tested |
 | `strings.clv` | 43 | 14 | 0 | 29 | 2 kernel, 9 tested |
 | `base64.clv` | 5 | 2 | 0 | 3 | 3 tested |
-| `time.clv` | 2 | 0 | 0 | 2 | the same |
+| `time.clv` | 2 | 0 | 1 | 1 | 2 tested |
 | `json.clv` | 2 (+4 derived `Codec<Json>` laws in `tests/cases/std_json.clv`) | 0 | 0 | 6 | the same |
 | `math.clv` | 4 | 0 | 0 | 4 | the same |
 | `path.clv` | 8 | 0 | 0 | 8 | the same |
@@ -459,11 +459,17 @@ every scalar value, and (`utf8_decode_canonical`) whatever the decoder accepts i
 `utf8ErrorAt` and the built-in validation of `String` (§2.2) accept exactly the concatenations
 of encodings, and `fromUtf8Lossy`'s maximal subparts (tested against Python's codec).
 
+### `time.clv`
+
+| law | status | statement | method |
+|---|---|---|---|
+| `unix_roundtrip` | proven (2026-11-22; tested before) | every `t: I64`: for s = t % 2^40 (below 2^40 seconds either side of 1970, about 35 000 years), `dateTimeOfUnix(s, 0)` gives s back under `toUnix`, a month in 1..12 and a day in 1..`daysInMonth(year, month)`, and no checked operation of either traps | Lean against the model (`proof by lean` in the law, about 20 s). Each checked `I64` operation (Hinnant's `civil_from_days` and `days_from_civil`, the seconds of the day; about 45) is a step lemma that gives the result word by linear facts about its value: no overflow, and a quotient by its two bounds, never by `/`. The calendar is pure `Int` arithmetic, proven once at the top by peeling one division at a time (`Nat.div_eq_of_lt_le`-style bounds), so no `omega` call sees a division: `eraB` (in an era of 400 years the year of era is 0..399 and the day of year 0..365, 365 only in a leap year), `monthB` (the months of a March-based year and their lengths), `invB` (`days_from_civil` inverts it) and `dayB` (the day is within `daysInMonth`, leap years by explicit witnesses of divisibility). No day is enumerated |
+| `iso_roundtrip` | tested | calendar → RFC 3339 text → calendar is the identity for years 0000..9999 with nanoseconds | the round trip reads and writes `Bytes` (the text) |
+
 ### The other modules
 
 | module | laws | status | why not proven |
 |---|---|---|---|
-| `time.clv` | `unix_roundtrip` (seconds → calendar → seconds, fields in range), `iso_roundtrip` | tested | `unix_roundtrip` is linear arithmetic with constant divisions (`omega` territory) but about 40 checked `I64` operations would each need a no-overflow bridge to `Int`; not done |
 | `json.clv` | `json_normal_form`, `json_string_roundtrip`; derived `Codec<Json>.roundtrip`, `.canonical` for two records | tested | numbers are `F64`; the parser is recursive over text |
 | `math.clv` | `floor_bounds`, `round_nearest`, `sin_cos`, `atan2_quadrant` | tested | floats are outside the kernel fragment; the error bounds are measured (`tests/models/mathref.py`), not proven |
 | `path.clv` | 8 laws (`normalize` idempotent and clean, join/parent/name, stem/extension, components) | tested | loops over bytes without invariants |

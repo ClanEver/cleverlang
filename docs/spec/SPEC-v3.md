@@ -4830,8 +4830,8 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     33 laws, `proof by simp` in `Clever/Prelude/ord.clv`; `Ordering` is an enum), proven
     in every program that includes the prelude. `lib/std/time.clv`'s `unix_roundtrip` now
     translates (signed arithmetic and sharing) but stays tested: `simp` does not prove it in
-    5 minutes (64-bit division by the calendar's constants, bit-blasted); `iso_roundtrip`
-    reads `Bytes`. The other laws of `lib/std`, `apps/kv` and `examples` that are not proven
+    5 minutes (64-bit division by the calendar's constants, bit-blasted; proven in Lean on
+    2026-11-22, §17.6); `iso_roundtrip` reads `Bytes`. The other laws of `lib/std`, `apps/kv` and `examples` that are not proven
     read heap values or floats (below).
 
 - **The word translation, proven** (stream `kernel-trust`, 2026-11-15). `fromCore` is out of
@@ -8561,7 +8561,8 @@ text.
   kept), every field range-checked (the day against its month and leap year, seconds
   0..59), errors `ParseError.InvalidDigit(at)` at the first wrong byte, or `Empty`.
 - **Laws** (`clever test` in `tests/std`): `unix_roundtrip` (seconds → calendar → seconds is
-  the identity, every field in range) and `iso_roundtrip` (calendar → text → calendar for
+  the identity, every field in range; **proven** in Lean against the model since 2026-11-22,
+  docs/guides/PROOF_STATUS.md) and `iso_roundtrip` (calendar → text → calendar for
   years 0000..9999 with nanoseconds). **Tests:** `tests/cases/std_time` (77 calls on every
   target against Python's `datetime` and integer arithmetic): eras from year -4713 to 9999
   and beyond 2^31 seconds, leap days and centuries, weekdays, offsets, fractions, 13 malformed
