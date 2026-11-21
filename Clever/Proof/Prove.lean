@@ -826,8 +826,12 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
           let (lNames, lAxs) := leanDepsOf kernelLeanDeps lem
           unless lNames.isEmpty do
             kernelLeanDeps := kernelLeanDeps.insert n (lNames, lAxs)
-          let msg := (if ts == [.bv 60] || (ts.length == 1 && match ts with | [.bv _] => true | _ => false)
-            then "bv" else "script") ++ (if lem.isEmpty then "" else s!"; uses {formatLemmas kernelLeanDeps lem}")
+          let tacticLabel := match ts with
+            | [.bv _] => "bv"
+            | [.linear] => "linear"
+            | [.ring] => "ring"
+            | _ => "script"
+          let msg := tacticLabel ++ (if lem.isEmpty then "" else s!"; uses {formatLemmas kernelLeanDeps lem}")
           out := out.insert n { e with
             status := if lNames.isEmpty then kernelStatus else kernelLeanStatus,
             axioms := if lNames.isEmpty then [] else lAxs,

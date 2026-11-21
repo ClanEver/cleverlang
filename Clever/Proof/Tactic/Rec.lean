@@ -1276,6 +1276,10 @@ partial def run (cx : Cx) (ts : List Clever.Kernel.Tactic) (g : G) : EM Proof :=
       match ← bvClose cx g with
       | some p => pure p
       | none => throw s!"bv: not a claim over words the solver refutes\n{g.show cx}"
+    | .linear =>
+      throw "linear: only supported for laws over words (not recursive data)"
+    | .ring =>
+      throw "ring: only supported for laws over words (not recursive data)"
 
 /-! ## Loop invariants (SPEC-v3 §9.7)
 

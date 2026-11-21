@@ -1,0 +1,73 @@
+// Showcase for Clever's verified `linear` (Farkas LIA) and `ring` (polynomial over Z / 2^w Z)
+// kernel tactics: zero SAT bit-blasting, zero Lean invocation, millisecond certificate checking.
+
+// ---- 1. `proof by linear`: verified Farkas linear integer arithmetic over words --------------
+
+// 64-bit unsigned inequality transitivity
+law lin_u64_trans(x: U64, y: U64, z: U64): !(x < y && y < z) || (x < z)
+  proof by linear
+
+// 64-bit non-wrapping addition bound
+law lin_u64_add_bound(x: U64, y: U64): !(x < 1000u64 && y < 2000u64) || (x +% y < 3000u64)
+  proof by linear
+
+// 64-bit non-wrapping subtraction roundtrip
+law lin_u64_sub_roundtrip(x: U64, y: U64): !(y <= x) || ((x -% y) +% y == x)
+  proof by linear
+
+// 128-bit non-wrapping addition bound (SAT bit-blasting at 128 bits is slow; linear is instant)
+law lin_u128_add_bound(x: U128, y: U128):
+  !(x < 0x01000000000000000000000000000000u128 && y < 0x01000000000000000000000000000000u128) ||
+  (x +% y < 0x02000000000000000000000000000000u128)
+  proof by linear
+
+// ML-KEM 16-bit Barrett range (q = 3329)
+law lin_mlkem_barrett_sum(x: U16, y: U16): !(x < 3329u16 && y < 3329u16) || (x +% y < 6658u16)
+  proof by linear
+
+// BLAKE2b / SHA-512 block count: logical right shift equals division by 64
+law lin_blake2_shr6_div64(x: U64): (x >> 6u64) == (x / 64u64)
+  proof by linear
+
+// 64-bit division + remainder reconstruction
+law lin_div_rem_reconstruct(x: U64): (x / 64u64) *% 64u64 +% (x % 64u64) == x
+  proof by linear
+
+// Checked-arithmetic overflow trap elimination: `x + y` cannot trap and is <= 2^64 - 2
+law lin_checked_add_no_trap(x: U64, y: U64):
+  !(x < 0x8000000000000000u64 && y < 0x8000000000000000u64) ||
+  (x + y <= 0xFFFFFFFFFFFFFFFEu64)
+  proof by linear
+
+// Widening cast preserves range (U64 -> U128)
+law lin_widen_u64_to_u128(x: U64, y: U64):
+  x.toU128() +% y.toU128() < 0x20000000000000000u128
+  proof by linear
+
+// Narrowing cast roundtrip under bound (U64 -> U8 -> U64)
+law lin_narrow_u64_u8(x: U64): !(x < 256u64) || (x.truncU8().toU64() == x)
+  proof by linear
+
+// ---- 2. `proof by ring`: verified polynomial identities over Z / 2^w Z ----------------------
+
+// 64-bit Curve25519 Montgomery inverse: (-19) * 0x79435E50D79435E5 == 1 (mod 2^64)
+const P25519_M0: U64 = 0xFFFFFFFFFFFFFFEDu64
+const P25519_INV64: U64 = 0x79435E50D79435E5u64
+
+law ring_curve25519_mont_inv(x: U64): (x *% P25519_M0) *% P25519_INV64 == x
+  proof by ring
+
+// 128-bit difference of squares (intractable for SAT `bv`!)
+law ring_u128_diff_of_squares(x: U128, y: U128):
+  (x +% y) *% (x -% y) == x *% x -% y *% y
+  proof by ring
+
+// 128-bit square of a sum (intractable for SAT `bv`!)
+law ring_u128_square_of_sum(x: U128, y: U128):
+  (x +% y) *% (x +% y) == x *% x +% (2u128 *% x *% y) +% y *% y
+  proof by ring
+
+// 128-bit sum of cubes (intractable for SAT `bv`!)
+law ring_u128_sum_of_cubes(x: U128, y: U128):
+  (x +% y) *% (x *% x -% x *% y +% y *% y) == x *% x *% x +% y *% y *% y
+  proof by ring
