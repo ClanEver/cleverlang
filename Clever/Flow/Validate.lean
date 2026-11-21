@@ -54,22 +54,31 @@ side, `Std.HashMap` for the hash-consing index), so Lean can reason about it.
 (`Clever/Flow/ValidateSem.lean`), a total semantics of Flow written from `Interp` (whose
 machine is a `partial def`, so a theorem cannot mention it):
 
-* `checkFunc_sound_straight`: for two well-typed functions made of scalar operations
-  (`bin`, `not`, `zext`, `trunc`, `sext`, `mov`, `select`), `ret` and `trap`, and no
-  inlining log, acceptance means the output refines the input (`FlowSem.Refines`);
+* `checkFunc_sound`: for two well-typed functions made of scalar operations (`bin`, `not`,
+  `zext`, `trunc`, `sext`, `mov`, `select`), `ret`, `trap` and nested `ite` of these, with
+  no inlining log and no trap sites removed by the linear engine, acceptance means the
+  output refines the input (`FlowSem.Refines`). This covers both arms of every branch: the
+  arm the run takes (`walk_br`, which follows the run and relates both sides through the
+  join, `join_live`) and the arm it skips, where the walker must still keep the graph's
+  invariant (`walk_ip`). A join's `phi` takes the value of the path the run took
+  (`Env.pick`; joins are numbered by `fresh`, so choosing a join's path changes no earlier
+  term, `Fresh.setPick`). `checkFunc_sound_straight` is the same theorem without `ite`;
 * on the way, for every function: the term graph's meaning (`val`), its invariant
   (`Inv`) and hash-consing (`mk_spec`); the term builder (`binT_spec`, `unT_spec`: folding,
   intervals, `x op x`, commutation, `x + 0`, constants re-associated, `zext(c) * y`,
-  comparisons the path decides); conditions (`decideCond_spec`) and path facts
-  (`holdsRelL_sound`, `decideCmpL_sound`); one scalar instruction on either side
-  (`exec1_spec`) and a run of them (`advanceF_spec`).
+  comparisons the path decides); conditions (`decideCond_spec`, `assumeCond_spec`) and path
+  facts (`holdsRelL_sound`, `decideCmpL_sound`); one scalar instruction on either side
+  (`exec1_spec`), a run of them (`advanceF_spec`, `advanceF_br` with decided branches), and
+  a join (`joinSide_spec`).
 
-Two checks exist for these proofs: the output may not read a local the walker has not bound
-(`use`: an interpreter error the input need not have), and the parameters have the same
-types on both sides (the arguments are checked against them).
+Checks exist for these proofs: the output may not read a local the walker has not bound
+(`use`: an interpreter error the input need not have), the parameters have the same types
+on both sides (the arguments are checked against them), and a join keeps a local only if
+every path binds it to the same term or the local is joined with a `phi` (a temp written on
+one path only is unbound after the join, `joinSide`).
 
-Not proven yet: the joins (`ite`, `block`, `br`, `brIf`), loops, memory (regions and the
-world), calls and the other events, `assume`, the guards the linear engine removed, ghost
+Not proven yet: `block`, `br`, `brIf`, loops, memory (regions and the world), calls and
+the other events, `assume`, the guards the linear engine removed, ghost
 blocks and the replay of inlining. For those the walker relies, as before, on each
 construct's symbolic meaning matching `Interp`, on the region discipline (a non-escaping
 `alloca` can only be reached through the pointers it tracks; distinct regions never

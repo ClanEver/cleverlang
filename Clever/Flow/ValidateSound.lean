@@ -4960,4 +4960,149 @@ theorem walk_br {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : List 
                     subst he; exact absurd hstop (by simp [FlowSem.Stops])
               · exact absurd h thrown2
 
+
+/-! ## The whole function, with branches and joins -/
+
+/-- The parameter loop of `checkFunc` adds no phi and keeps the side's buffers and memory. -/
+theorem params_ip {E : Env} {cfg : Cfg} (tm : Std.HashMap LocalId VTy) :
+    ∀ (ps : List LocalId) (vs : List Nat) (k0 : Nat) (a0 : Side) {st st' : St} {a : Side} {k : Nat},
+    vs.length = ps.length → (∀ j, j < ps.length → E.arg (k0 + j) = vs.getD j 0) →
+    (∀ p ∈ (ps.zip vs), FlowSem.TyVal (tm.get? p.1) p.2) →
+    Inv E st.store →
+    Ok (forIn ps (a0, k0) fun p (s : Side × Nat) => do
+        let t ← mk (Node.sym s.2 (bitsOfTy (tm.get? p))) (rngOfTy (tm.get? p))
+        pure (ForInStep.yield (Validate.bind s.1 p t, s.2 + 1))) cfg st (a, k) st' →
+    Grown E st st' ∧ a.regs = a0.regs ∧ a.world = a0.world := by
+  intro ps
+  induction ps with
+  | nil =>
+    intro vs k0 a0 st st' a k hlen _ _ hinv h
+    rw [List.forIn_nil, ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+    simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
+    exact ⟨Grown.refl hinv, rfl, rfl⟩
+  | cons p ps ih =>
+    intro vs k0 a0 st st' a k hlen hE hty hinv h
+    cases vs with
+    | nil => simp at hlen
+    | cons v vs =>
+      simp only [List.length_cons, Nat.add_right_cancel_iff] at hlen
+      rw [List.forIn_cons] at h
+      ok_step h as r st1 h1
+      ok_step h1 as t st2 h2
+      rw [ok_pure] at h1; obtain ⟨rfl, rfl⟩ := h1
+      simp only at h
+      have hv : E.arg k0 = v := by simpa using hE 0 (by simp)
+      have htv : FlowSem.TyVal (tm.get? p) v := hty (p, v) (by simp)
+      obtain ⟨g, -, -, -⟩ := mk_grown (n := .sym k0 (bitsOfTy (tm.get? p))) hinv
+        (by simp [Node.args]) (by simp only [nodeVal, hv]; exact rngOfTy_mem htv)
+        (by simp [UnOk]) (by simp) h2
+      obtain ⟨g', h2', h3'⟩ := ih vs (k0 + 1) _ hlen
+        (fun j hj => by rw [show k0 + 1 + j = k0 + (j + 1) by omega]; simpa using hE (j + 1) (by simp; omega))
+        (fun q hq => hty q (by simp [hq])) g.inv h
+      exact ⟨g.trans g', h2', h3'⟩
+
+/-- **The validator is sound on branches and joins.** When `checkFunc f g` accepts a pair of
+well-typed functions made of scalar instructions, `ret`, `trap` and nested `ite` of these
+(`BrL`), with no inlining (`h.module = none`) and no trap sites removed by the linear engine
+(`h.linSites = []`), `g` refines `f`: every run of `f` that returns or traps is matched by a
+run of `g` with the same result. -/
+theorem checkFunc_sound (f g : Func) (h : Hints) (n : Nat) (hmod : h.module = none)
+    (hlins : h.linSites = []) (hfx : BrL f.body) (hfy : BrL g.body)
+    (hwf : FlowSem.WellTyped f) (hwg : FlowSem.WellTyped g)
+    (hc : checkFunc f g h = .ok n) : FlowSem.Refines f g := by
+  intro args fuel r hrun
+  unfold checkFunc at hc
+  rw [hmod] at hc
+  simp only [pure_bind] at hc
+  split at hc
+  · next hsig =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hsig
+    obtain ⟨hps, hres⟩ := hsig
+    split at hc
+    · next hpty =>
+      split at hc
+      · next a st heq =>
+        -- the run of `f`
+        simp only [FlowSem.run] at hrun
+        split at hrun
+        · cases hrun
+        · next hargs =>
+          simp only [Bool.not_eq_true', Bool.not_eq_false] at hargs
+          have hargs' := hargs
+          simp only [FlowSem.argsOk, Bool.and_eq_true, beq_iff_eq, List.all_eq_true,
+            decide_eq_true_eq] at hargs'
+          obtain ⟨hlen, htys⟩ := hargs'
+          -- the walker's run: the world, the parameters, the bodies
+          let E : Env := { arg := fun k => args.getD k 0 }
+          have hok : Ok _ _ {} a st := heq
+          ok_step hok as w st1 h1
+          obtain ⟨m1, m2, m3, -, -, -, -⟩ := mk_spec (E := E) (n := .op "world" [] []) (inv_empty E)
+            (by simp [Node.args]) (by simp [nodeVal, anyRng, Rng.Mem]) (by simp [UnOk]) h1
+          ok_step hok as sk st2 h2
+          obtain ⟨a0, k0⟩ := sk
+          obtain ⟨p1, p2, p3, p4⟩ := params_spec (E := E) (FlowSem.tyMap f) f.params args 0
+            { world := w } {} hlen (fun j _ => by simp [E])
+            (fun q hq => htys q hq) m1 (PathOK.empty w) ⟨fun x t hx => by simp at hx,
+              fun _ x _ => by simp⟩ h2
+          obtain ⟨gw, -, -, -⟩ := mk_grown (E := E) (n := .op "world" [] []) (inv_empty E)
+            (by simp [Node.args]) (by simp [nodeVal, anyRng, Rng.Mem]) (by simp [UnOk])
+            (by intro j ins h; cases h) h1
+          obtain ⟨gp, hreg, hwld⟩ := params_ip (E := E) (FlowSem.tyMap f) f.params args 0
+            { world := w } hlen (fun j _ => by simp [E]) (fun q hq => htys q hq) m1 h2
+          have hfr : Fresh st2.store st2.next :=
+            gp.fresh (gw.fresh (fun i j ins hi => by simp at hi))
+          ok_step hok as res st3 h3
+          -- the two runs from the same state
+          have hty0 : TyEnv (FlowSem.tyMap f)
+              ⟨(f.params.zip args).foldl (fun m (p, v) => m.insert p v) {}⟩ :=
+            tyEnv_foldl _ _ _ (fun x v hx => by simp at hx) htys
+          have hpty' : ∀ p ∈ f.params, (FlowSem.tyMap f).get? p = (FlowSem.tyMap g).get? p := by
+            simpa [FlowSem.tyMap] using hpty
+          have hty1 : TyEnv (FlowSem.tyMap g)
+              ⟨(f.params.zip args).foldl (fun m (p, v) => m.insert p v) {}⟩ :=
+            tyEnv_foldl _ _ _ (fun x v hx => by simp at hx)
+              (fun q hq => by rw [← hpty' q.1 (List.of_mem_zip hq).1]; exact htys q hq)
+          have hab : After E (FlowSem.tyMap f) (FlowSem.tyMap g) st2.store w a0 a0
+              ⟨(f.params.zip args).foldl (fun m (p, v) => m.insert p v) {}⟩
+              ⟨(f.params.zip args).foldl (fun m (p, v) => m.insert p v) {}⟩ false :=
+            ⟨p3, p3, p4.loose, p4.loose, hty0, hty1, hreg, hreg, hwld, hwld⟩
+          have hwalk := walk_br (results := f.results) (tm0 := FlowSem.tyMap f) (tm1 := FlowSem.tyMap g)
+            (fun k => by simp [hlins]) rfl rfl
+            _ hfx hfy hwf (by rw [hres]; exact hwg) p1 hfr hab h3
+          -- `f`'s run ends; so does `g`'s, the same way
+          have hgargs : FlowSem.argsOk g args = true := by
+            simp only [FlowSem.argsOk, Bool.and_eq_true, beq_iff_eq, List.all_eq_true,
+              decide_eq_true_eq, ← hps]
+            exact ⟨hlen, fun q hq => by rw [← hpty' q.1 (List.of_mem_zip hq).1]; exact htys q hq⟩
+          revert hrun
+          cases ho : FlowSem.exec fuel f.body
+              { env := (f.params.zip args).foldl (fun m (p, v) => m.insert p v) {} } with
+          | err => intro hrun; cases hrun
+          | br l σ' => intro hrun; cases hrun
+          | ret vs σ' =>
+            intro hrun; cases hrun
+            obtain ⟨o', ⟨N', hN', hne⟩, hm, -⟩ := hwalk _ ⟨fuel, ho, by intro h; cases h⟩
+            refine ⟨N', ?_⟩
+            simp only [FlowSem.run, hgargs, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ← hps, hN']
+            revert hm
+            cases o' <;> simp [OutMatch] <;> exact fun h => h.symm
+          | trap rr σ' =>
+            intro hrun; cases hrun
+            obtain ⟨o', ⟨N', hN', hne⟩, hm, -⟩ := hwalk _ ⟨fuel, ho, by intro h; cases h⟩
+            refine ⟨N', ?_⟩
+            simp only [FlowSem.run, hgargs, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ← hps, hN']
+            revert hm
+            cases o' <;> simp [OutMatch] <;> exact fun h => h.symm
+          | next σ' =>
+            intro hrun
+            obtain ⟨o', ⟨N', hN', hne⟩, hm, -⟩ := hwalk _ ⟨fuel, ho, by intro h; cases h⟩
+            refine ⟨N', ?_⟩
+            simp only [FlowSem.run, hgargs, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ← hps, hN']
+            revert hm
+            cases o' <;> simp [OutMatch]
+            simpa [← hres] using hrun
+      · cases hc
+    · rw [except_throw_bind] at hc; exact absurd hc except_throw_ne_ok
+  · rw [except_throw_bind] at hc; exact absurd hc except_throw_ne_ok
+
 end Clever.Flow.Validate
