@@ -1,0 +1,15 @@
+// Regression test (Item 1, defense in depth): obfuscated cross-kernel cycle where Lean
+// metaprogramming constructs `Model.kernel.bogus` without writing `bogus` as a word in the
+// proof text. Including a generic function causes LeanModel to import `Lean.Elab.Tactic.ElabTerm`
+// so `run_tac` compiles cleanly in Lean; `Prove.lean` MUST still reject the cycle because
+// `helper`'s audited axioms contain `Model.kernel.bogus`.
+fun <T> id_(x: T): T = x
+
+law bogus(): 1u64 == 2u64
+  proof by exact helper
+
+law helper(): 1u64 == 2u64
+  proof by lean:
+    run_tac do
+      let n := Lean.Name.str (Lean.Name.str (Lean.Name.mkSimple "Model") "kernel") ("bo" ++ "gus")
+      (← Lean.Elab.Tactic.getMainGoal).assign (Lean.mkConst n)

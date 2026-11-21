@@ -1,0 +1,13 @@
+// Regression test (Item 1): a valid Clever kernel law that depends on a pure Lean-proven
+// lemma must be surfaced as `proven (clever kernel + lean)` rather than hiding as pure
+// `proven (clever kernel)`.
+fun f(x: U64): U64 = x +% 1
+
+law lean_helper(x: U64): f(x) == x +% 1
+  proof by lean:
+    intro x
+    delta f
+    exact beq_self_eq_true _
+
+law kernel_using_lean(x: U64): f(x) == x +% 1
+  proof by exact lean_helper

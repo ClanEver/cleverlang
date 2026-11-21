@@ -100,6 +100,110 @@ def pkgOf (owner : List (String × String)) (n : String) : Option String :=
 def oneLine (s : String) : String :=
   " ".intercalate ((s.splitOn "\n").map (·.trimAscii.toString) |>.filter (· != ""))
 
+private def rawOpName : Core.SliceOp → Option String
+  | .rawAlloc => some "rawAlloc"
+  | .rawFree => some "rawFree"
+  | .rawLoad => some "rawLoad"
+  | .rawStore => some "rawStore"
+  | .rawOffset => some "rawOffset"
+  | _ => none
+
+mutual
+private partial def unsafeBlocksE : Syntax.Expr → List Syntax.Expr
+  | .call _ "unsafe" [.mk _ none b@(.block ..)] => b :: unsafeBlocksE b
+  | .unary _ _ a | .field _ a _ | .tupleField _ a _ | .tryE _ a | .unwrap _ a | .isE _ a .. =>
+    unsafeBlocksE a
+  | .binary _ _ l r | .index _ l r | .elvis _ l r =>
+    unsafeBlocksE l ++ unsafeBlocksE r
+  | .call _ _ as | .tyCall _ _ _ as | .vecCons _ _ _ _ as | .bufCons _ _ _ as =>
+    as.flatMap fun a => unsafeBlocksE a.value
+  | .methodCall _ r _ as =>
+    unsafeBlocksE r ++ as.flatMap fun a => unsafeBlocksE a.value
+  | .safeMember _ r _ as =>
+    unsafeBlocksE r ++ (as.getD []).flatMap fun a => unsafeBlocksE a.value
+  | .ifE _ c t e =>
+    unsafeBlocksE c ++ unsafeBlocksE t ++ (e.map unsafeBlocksE |>.getD [])
+  | .whenE _ arms e =>
+    arms.flatMap (fun a => unsafeBlocksE a.cond ++ unsafeBlocksE a.body) ++
+      (e.map unsafeBlocksE |>.getD [])
+  | .whenS _ s arms e =>
+    unsafeBlocksE s ++ arms.flatMap (fun a => unsafeBlocksE a.body) ++
+      (e.map unsafeBlocksE |>.getD [])
+  | .block _ ss | .lambda _ _ ss => ss.flatMap unsafeBlocksS
+  | .arrayLit _ es | .tuple _ es | .strLit _ _ es => es.flatMap unsafeBlocksE
+  | .arrayRepeat _ e _ => unsafeBlocksE e
+  | .parReduce _ _ g _ srcs b =>
+    (g.map unsafeBlocksE |>.getD []) ++
+      srcs.flatMap (fun c => unsafeBlocksE c.src ++ unsafeBlocksE c.size) ++
+      unsafeBlocksE b
+  | _ => []
+
+private partial def unsafeBlocksLV : Syntax.LValue → List Syntax.Expr
+  | .var .. => []
+  | .index _ b i => unsafeBlocksLV b ++ unsafeBlocksE i
+  | .field _ b _ => unsafeBlocksLV b
+
+private partial def unsafeBlocksS : Syntax.Stmt → List Syntax.Expr
+  | .valDecl _ _ _ e | .varDecl _ _ _ e | .expr _ e | .valTuple _ _ e => unsafeBlocksE e
+  | .assign _ lv _ e => unsafeBlocksLV lv ++ unsafeBlocksE e
+  | .ret _ e => (e.map unsafeBlocksE |>.getD [])
+  | .forRange _ _ _ lo hi b | .lanesFor _ _ _ _ lo hi b =>
+    unsafeBlocksE lo ++ unsafeBlocksE hi ++ b.flatMap unsafeBlocksS
+  | .forChunks _ _ _ srcs b =>
+    srcs.flatMap (fun c => unsafeBlocksE c.src ++ unsafeBlocksE c.size) ++ b.flatMap unsafeBlocksS
+  | .whileLoop _ c m b =>
+    unsafeBlocksE c ++ (m.map unsafeBlocksE |>.getD []) ++ b.flatMap unsafeBlocksS
+  | .forIn _ _ s b => unsafeBlocksE s ++ b.flatMap unsafeBlocksS
+  | .brk _ => []
+end
+
+private def funBodyUnsafeBlocks : Syntax.FunBody → List Syntax.Expr
+  | .expr e => unsafeBlocksE e
+  | .block _ ss => ss.flatMap unsafeBlocksS
+  | .none => []
+
+/-- The package that owns line `ln` of the combined source, if it is a dependency. -/
+private def depOfPos (r : Resolved) (ln : Nat) : Option String :=
+  match r.segs.find? fun s =>
+      !s.isEntry && s.start ≤ ln && ln < s.start + (s.text.splitOn "\n").length with
+  | some s => if s.pkg == r.rootPkg || s.pkg == "" then none else some s.pkg
+  | none => none
+
+private def visitSyntaxFns (r : Resolved) (dep : String → Option String)
+    (k? : Option String) (name : String) (fd : Syntax.FunDecl)
+    (acc : List (String × Item)) : List (String × Item) :=
+  let k? := k?.orElse (fun _ => dep name) |>.orElse (fun _ => depOfPos r fd.pos.line)
+  match k? with
+  | none => acc
+  | some k =>
+    let acc := if fd.isUnsafe then
+      acc ++ [(k, { kind := "unsafe", name, rest := s!"fun code={codeHashOf fd}" })]
+    else acc
+    let blocks := funBodyUnsafeBlocks fd.body
+    blocks.zipIdx.foldl (fun a (b, idx) =>
+      a ++ [(k, { kind := "unsafe", name := s!"{name}#block{idx + 1}",
+                  rest := s!"block hash={codeHashOf b}" })]) acc
+
+private partial def visitSyntaxDecls (r : Resolved) (dep : String → Option String)
+    (ds : List Syntax.Decl) (acc : List (String × Item)) : List (String × Item) :=
+  ds.foldl (fun a d => match d with
+    | .func fd => visitSyntaxFns r dep (dep fd.name) fd.name fd a
+    | .data dd =>
+      let kd := dep dd.name
+      (dd.capMembers ++ dd.actorMembers ++ dd.members).foldl
+        (fun acc fd => visitSyntaxFns r dep kd s!"{dd.name}${fd.name}" fd acc) a
+    | .enum ed =>
+      let ke := dep ed.name
+      ed.members.foldl (fun acc fd => visitSyntaxFns r dep ke s!"{ed.name}${fd.name}" fd acc) a
+    | .trait td =>
+      let kt := dep td.name
+      td.methods.foldl (fun acc fd => visitSyntaxFns r dep kt s!"{td.name}.{fd.name}" fd acc) a
+    | .impl im =>
+      im.methods.foldl
+        (fun acc fd => visitSyntaxFns r dep (depOfPos r fd.pos.line) s!"{im.trait}.{fd.name}" fd acc) a
+    | .module _ _ _ sub => visitSyntaxDecls r dep sub a
+    | _ => a) acc
+
 /-- The surface of every dependency used by the root package (see the module doc). -/
 def surface (r : Resolved) (p : Program) : List (String × List Item) := Id.run do
   let owner := r.owner
@@ -127,22 +231,36 @@ def surface (r : Resolved) (p : Program) : List (String × List Item) := Id.run 
       let mo := f.models.getD "-"
       let rest := s!"pure={f.isPure} models={mo} sig={sigOf f}"
       items := items ++ [(k, { kind := "extern", name := f.name, rest })]
-    -- hardware intrinsics and primitive families its code uses
+    -- hardware intrinsics, primitive families, RawPtr ops and resizeUninit (SPEC-v3 §8.4, §11.4)
     let mut used : List String := []
+    let mut rawUsed : List String := []
+    let mut usesUninit := false
     for e in f.codeExprs do
-      used := foldExpr (fun s e => match e with
+      let (u, rw, ru) := foldExpr (fun (s, rw, ru) e => match e with
         | .call _ _ c _ => match hwFns.find? (·.1 == c) with
-          | some (_, h) => if s.contains h then s else s ++ [h]
-          | none => s
+          | some (_, h) => (if s.contains h then s else s ++ [h], rw, ru)
+          | none => (s, rw, ru)
         | .intrinsic _ op _ => let t := (reprStr op).replace "Clever.Core.Intrinsic." ""
-                               if s.contains t then s else s ++ [t]
+                               (if s.contains t then s else s ++ [t], rw, ru)
         | .prim _ op _ =>
           -- the primitive family: the constructor, without its operands
           let t := "prim." ++ (((reprStr op).replace "Clever.Prim." "").splitOn " ").headD ""
-          if s.contains t then s else s ++ [t]
-        | _ => s) used e
+          (if s.contains t then s else s ++ [t], rw, ru)
+        | .sliceOp _ _ op _ _ _ =>
+          let rw := match rawOpName op with
+            | some nm => if rw.contains nm then rw else rw ++ [nm]
+            | none => rw
+          (s, rw, ru || op == .bufResizeUninit)
+        | _ => (s, rw, ru)) (used, rawUsed, usesUninit) e
+      used := u; rawUsed := rw; usesUninit := ru
     for u in used do
       items := items ++ [(k, { kind := "intrinsic", name := oneLine u, rest := "" })]
+    for rw in rawUsed do
+      items := items ++ [(k, { kind := "unsafe", name := s!"{f.name}.{rw}", rest := "rawptr" })]
+    if usesUninit then
+      items := items ++ [(k, { kind := "unsafe", name := s!"{f.name}.resizeUninit", rest := "uninit" })]
+  -- `unsafe fun` declarations and `unsafe { .. }` blocks (by hash, SPEC-v3 §8.4, §11.4)
+  items := visitSyntaxDecls r dep r.prog.decls items
   for (c, m) in p.caps do
     let some k := dep c | continue
     items := items ++ [(k, { kind := "cap", name := c, rest := s!"models {m}" })]
@@ -213,6 +331,7 @@ private def describe (i : Item) : String :=
   | "intrinsic" => s!"intrinsic {i.name}"
   | "requires" => s!"requires {i.name}"
   | "ensures" => s!"ensures {i.name}"
+  | "unsafe" => s!"unsafe {i.name}"
   | k => s!"{k} {i.name}"
 
 /-- What changed from `old` to `new`, one line per change (`crypto: new extern ext_foo`). -/

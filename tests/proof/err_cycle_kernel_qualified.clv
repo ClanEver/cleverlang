@@ -1,0 +1,8 @@
+// Regression test (Item 1): cross-kernel circular proof of False via qualified `kernel.bogus`.
+// Must be rejected at the frontend by `checkLemmaGraph` (and also blocked by `Prove.lean`).
+law bogus(): 1u64 == 2u64
+  proof by exact helper
+
+law helper(): 1u64 == 2u64
+  proof by lean:
+    exact kernel.bogus

@@ -160,8 +160,26 @@ structure Summary where
   deriving Inhabited
 
 mutual
+/-- Does `e` always exit via `return` or `break` (not `unreachable`)? Used so dead trailing
+`Expr.unreachable` after `return`/`break` does not force pure functions into `Except Trap`. -/
+partial def exprDiverges : Expr → Bool
+  | .block _ ss r => ss.any stmtDiverges || exprDiverges r
+  | .ite _ c t e => exprDiverges c || (exprDiverges t && exprDiverges e)
+  | .cases _ sc arms d =>
+    exprDiverges sc || (!arms.isEmpty && arms.all (exprDiverges ·.body) && d.all exprDiverges)
+  | _ => false
+
+partial def stmtDiverges : Stmt → Bool
+  | .ret .. | .brk _ => true
+  | .expr _ e | .let _ _ _ _ e | .letTuple _ _ e => exprDiverges e
+  | .assign _ _ v => exprDiverges v
+  | _ => false
+end
+
+mutual
 partial def sumExpr (s : Summary) : Expr → Summary
-  | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. | .unreachable _ => s
+  | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. => s
+  | .unreachable _ => { s with traps := true }
   | .construct _ _ as => as.foldl sumExpr s
   | .cases _ sc arms d =>
     let s := arms.foldl (fun s a => sumExpr s a.body) (sumExpr s sc)
@@ -189,7 +207,14 @@ partial def sumExpr (s : Summary) : Expr → Summary
   | .arrayLit _ es => es.foldl sumExpr s
   | .arrayRepeat _ e _ => sumExpr s e
   | .ite _ c t e => sumExpr (sumExpr (sumExpr s c) t) e
-  | .block _ ss r => sumExpr (ss.foldl sumStmt s) r
+  | .block _ ss r =>
+    let rec go (s : Summary) : List Stmt → Summary × Bool
+      | [] => (s, false)
+      | st :: rest =>
+        let s := sumStmt s st
+        if stmtDiverges st then (s, true) else go s rest
+    let (s, div) := go s ss
+    if div then s else sumExpr s r
   | .prim _ _ args | .tuple _ args => args.foldl sumExpr s
   | .ofPlace _ p => sumPlace s p
   | .sliceOp _ _ op ps args checked =>
@@ -1024,9 +1049,13 @@ partial def compileExpr (fc : FCtx) : Expr → CM CE
   | .cases ty sc arms dflt => compileCases fc ty sc arms dflt
   | .block _ ss r => do
     let ls ← ss.mapM (compileStmt fc)
-    let cr ← compileExpr fc r
-    pure { cr with lines := ls.foldl (· ++ ·) [] ++ cr.lines }
-  | .unreachable ty => pure { term := s!"(default : {tyStr fc.env ty})" }
+    let flat := ls.foldl (· ++ ·) []
+    if diverges flat then
+      pure { lines := cutDead flat, term := s!"(default : {tyStr fc.env r.ty})" }
+    else
+      let cr ← compileExpr fc r
+      pure { cr with lines := flat ++ cr.lines }
+  | .unreachable ty => effect [] s!"(Except.error Trap.unreachable : Except Trap {tyStr fc.env ty})"
   | e => compileExpr2 fc e
 
 /-- `when` on a heap enum held by the variable `x` (SPEC-v3 §1.7 D4): a Lean `match` whose

@@ -228,20 +228,17 @@ structure Input where
   size      : Option (String × Nat) := none
   /-- The host-build options (SPEC-v3 §2.4, §4.6). -/
   host      : Backend.C.HostOpts := {}
-
-/-- `"axioms": ["a", "b"]` of a manifest line. -/
-def axiomsOfLine (l : String) : List String :=
-  match l.splitOn "\"axioms\": [" with
-  | _ :: rest :: _ =>
-    (((rest.splitOn "]").headD "").splitOn ",").filterMap fun s =>
-      let t := (s.trimAscii.toString.replace "\"" "")
-      if t.isEmpty then none else some t
-  | _ => []
+  /-- The combined source text the program was elaborated from (for `source_sha256` verification
+  of Clever kernel verdicts and `unsafe fun` / `unsafe { .. }` reporting). -/
+  src       : Option String := none
 
 /-- Each law of the program with its status from the manifest: `proven`, `proven
-(assuming ..)`, `proven-native`, `unproven`, `failed`, `stale` (the entry is for other
-code), `missing` (no entry) or `not checked` (no manifest); and the axioms it uses. -/
-def lawStatuses (core : Core.Program) (manifest : Option (String × String)) :
+(assuming ..)`, `proven-native`, `proven (clever kernel)`, `proven (clever kernel + lean)`,
+`unproven`, `failed`, `stale` (the entry is for other code, or a Clever kernel verdict whose
+`source_sha256` is missing or mismatches `src`), `missing` (no entry) or `not checked` (no
+manifest); and the axioms it uses. -/
+def lawStatuses (core : Core.Program) (manifest : Option (String × String))
+    (src : Option String := none) :
     List (String × String × List String) :=
   match modelParts core Proof.modelName with
   | .error _ => []
@@ -249,21 +246,150 @@ def lawStatuses (core : Core.Program) (manifest : Option (String × String)) :
     match manifest with
     | none => parts.laws.map fun l => (l.name, "not checked", [])
     | some (_, text) =>
-      let (ver, entries) := parseManifest text
-      let lines := text.splitOn "\n"
+      let (ver, recordedSrcHash, entries) := parseManifestFull text
+      let kernelSrcOk := !recordedSrcHash.isEmpty &&
+        match src with
+        | some s => !s.isEmpty && recordedSrcHash == sourceHash s
+        | none => true
       (keys ver parts).map fun k =>
         match entries.find? (·.name == k.law.name) with
         | none => (k.law.name, "missing", [])
         | some e =>
           if e.key != k.key then (k.law.name, "stale", [])
-          else
-            let axs := ((lines.find? fun l => fieldOf l "name" == some k.law.name).map
-              axiomsOfLine).getD []
-            (k.law.name, e.status, axs)
+          else if isKernelStatus e.status && !kernelSrcOk then (k.law.name, "stale", [])
+          else (k.law.name, e.status, e.axioms)
 
 def isProven (st : String) : Bool :=
   st == "proven" || st == "proven-native" || st.startsWith "proven (assuming" ||
-    st == "proven (clever kernel)"
+    isKernelStatus st
+
+/-- Was this law checked and proven by Lean itself (not only by Clever's kernel, nor failed/unproven)? -/
+def isLeanProven (st : String) : Bool :=
+  st == "proven" || st == "proven-native" || st.startsWith "proven (assuming"
+
+private def rawOpName : Core.SliceOp → Option String
+  | .rawAlloc => some "alloc"
+  | .rawFree => some "free"
+  | .rawLoad => some "load"
+  | .rawStore => some "store"
+  | .rawOffset => some "offset"
+  | _ => none
+
+mutual
+private partial def syntaxUnsafeBlocksE : Syntax.Expr → List Syntax.Expr
+  | .call _ "unsafe" [.mk _ none b@(.block ..)] => b :: syntaxUnsafeBlocksE b
+  | .unary _ _ a | .field _ a _ | .tupleField _ a _ | .tryE _ a | .unwrap _ a | .isE _ a .. =>
+    syntaxUnsafeBlocksE a
+  | .binary _ _ l r | .index _ l r | .elvis _ l r =>
+    syntaxUnsafeBlocksE l ++ syntaxUnsafeBlocksE r
+  | .call _ _ as | .tyCall _ _ _ as | .vecCons _ _ _ _ as | .bufCons _ _ _ as =>
+    as.flatMap fun a => syntaxUnsafeBlocksE a.value
+  | .methodCall _ r _ as =>
+    syntaxUnsafeBlocksE r ++ as.flatMap fun a => syntaxUnsafeBlocksE a.value
+  | .safeMember _ r _ as =>
+    syntaxUnsafeBlocksE r ++ (as.getD []).flatMap fun a => syntaxUnsafeBlocksE a.value
+  | .ifE _ c t e =>
+    syntaxUnsafeBlocksE c ++ syntaxUnsafeBlocksE t ++ (e.map syntaxUnsafeBlocksE |>.getD [])
+  | .whenE _ arms e =>
+    arms.flatMap (fun a => syntaxUnsafeBlocksE a.cond ++ syntaxUnsafeBlocksE a.body) ++
+      (e.map syntaxUnsafeBlocksE |>.getD [])
+  | .whenS _ s arms e =>
+    syntaxUnsafeBlocksE s ++ arms.flatMap (fun a => syntaxUnsafeBlocksE a.body) ++
+      (e.map syntaxUnsafeBlocksE |>.getD [])
+  | .block _ ss | .lambda _ _ ss => ss.flatMap syntaxUnsafeBlocksS
+  | .arrayLit _ es | .tuple _ es | .strLit _ _ es => es.flatMap syntaxUnsafeBlocksE
+  | .arrayRepeat _ e _ => syntaxUnsafeBlocksE e
+  | .parReduce _ _ g _ srcs b =>
+    (g.map syntaxUnsafeBlocksE |>.getD []) ++
+      srcs.flatMap (fun c => syntaxUnsafeBlocksE c.src ++ syntaxUnsafeBlocksE c.size) ++
+      syntaxUnsafeBlocksE b
+  | _ => []
+
+private partial def syntaxUnsafeBlocksLV : Syntax.LValue → List Syntax.Expr
+  | .var .. => []
+  | .index _ b i => syntaxUnsafeBlocksLV b ++ syntaxUnsafeBlocksE i
+  | .field _ b _ => syntaxUnsafeBlocksLV b
+
+private partial def syntaxUnsafeBlocksS : Syntax.Stmt → List Syntax.Expr
+  | .valDecl _ _ _ e | .varDecl _ _ _ e | .expr _ e | .valTuple _ _ e => syntaxUnsafeBlocksE e
+  | .assign _ lv _ e => syntaxUnsafeBlocksLV lv ++ syntaxUnsafeBlocksE e
+  | .ret _ e => (e.map syntaxUnsafeBlocksE |>.getD [])
+  | .forRange _ _ _ lo hi b | .lanesFor _ _ _ _ lo hi b =>
+    syntaxUnsafeBlocksE lo ++ syntaxUnsafeBlocksE hi ++ b.flatMap syntaxUnsafeBlocksS
+  | .forChunks _ _ _ srcs b =>
+    srcs.flatMap (fun c => syntaxUnsafeBlocksE c.src ++ syntaxUnsafeBlocksE c.size) ++
+      b.flatMap syntaxUnsafeBlocksS
+  | .whileLoop _ c m b =>
+    syntaxUnsafeBlocksE c ++ (m.map syntaxUnsafeBlocksE |>.getD []) ++ b.flatMap syntaxUnsafeBlocksS
+  | .forIn _ _ s b => syntaxUnsafeBlocksE s ++ b.flatMap syntaxUnsafeBlocksS
+  | .brk _ => []
+end
+
+private def syntaxFunBodyBlocks : Syntax.FunBody → List Syntax.Expr
+  | .expr e => syntaxUnsafeBlocksE e
+  | .block _ ss => ss.flatMap syntaxUnsafeBlocksS
+  | .none => []
+
+private partial def syntaxUnsafeDecls (ds : List Syntax.Decl) : List String × List (String × Nat) :=
+  let rec visitFun (name : String) (fd : Syntax.FunDecl)
+      (acc : List String × List (String × Nat)) : List String × List (String × Nat) :=
+    let (uf, ub) := acc
+    let uf := if fd.isUnsafe && !uf.contains name then uf ++ [name] else uf
+    let bs := syntaxFunBodyBlocks fd.body
+    let ub := if bs.isEmpty then ub else ub ++ [(name, bs.length)]
+    (uf, ub)
+  let rec go (acc : List String × List (String × Nat)) : List Syntax.Decl → List String × List (String × Nat)
+    | [] => acc
+    | d :: rest =>
+      let acc := match d with
+        | .func fd => visitFun fd.name fd acc
+        | .data dd => (dd.capMembers ++ dd.actorMembers ++ dd.members).foldl
+            (fun a fd => visitFun s!"{dd.name}${fd.name}" fd a) acc
+        | .enum ed => ed.members.foldl (fun a fd => visitFun s!"{ed.name}${fd.name}" fd a) acc
+        | .trait td => td.methods.foldl (fun a fd => visitFun s!"{td.name}.{fd.name}" fd a) acc
+        | .impl im => im.methods.foldl (fun a fd => visitFun s!"{im.trait}.{fd.name}" fd a) acc
+        | .module _ _ _ sub => go acc sub
+        | _ => acc
+      go acc rest
+  go ([], []) ds
+
+/-- Unsafe code summary of the build (SPEC-v3 §11.4): `unsafe fun` declarations, `unsafe { .. }`
+blocks, `RawPtr` operations, and `Buf.resizeUninit` calls. -/
+private structure UnsafeUsage where
+  unsafeFuns    : List String := []
+  unsafeBlocks  : List (String × Nat) := []
+  rawOps        : List String := []
+  rawOpFuns     : List String := []
+  resizeUninit  : List String := []
+
+private def collectUnsafeUsage (core : Core.Program) (src : Option String) : UnsafeUsage := Id.run do
+  let mut rawOps : List String := []
+  let mut rawOpFuns : List String := []
+  let mut resizeUninit : List String := []
+  for f in core.funcs ++ core.generics do
+    let (ops, hasUninit) := f.codeExprs.foldl (fun (acc : List String × Bool) e =>
+      Core.foldExpr (fun (os, ru) x => match x with
+        | .sliceOp _ _ op _ _ _ =>
+          let os := match rawOpName op with
+            | some nm => if os.contains nm then os else os ++ [nm]
+            | none => os
+          (os, ru || op == .bufResizeUninit)
+        | _ => (os, ru)) acc e) ([], false)
+    unless ops.isEmpty do
+      if !rawOpFuns.contains f.name then rawOpFuns := rawOpFuns ++ [f.name]
+      for o in ops do
+        if !rawOps.contains o then rawOps := rawOps ++ [o]
+    if hasUninit && !resizeUninit.contains f.name then
+      resizeUninit := resizeUninit ++ [f.name]
+  let (unsafeFuns, unsafeBlocks) := match src with
+    | some s =>
+      if (s.splitOn "unsafe").length > 1 then
+        match Driver.parse s with
+        | .ok ast => syntaxUnsafeDecls ast.decls
+        | .error _ => ([], [])
+      else ([], [])
+    | none => ([], [])
+  return { unsafeFuns, unsafeBlocks, rawOps, rawOpFuns, resizeUninit }
 
 /-- Does Flow code use a signed op (SPEC-v2 §2.4)? Its C relies on clang's two's-complement
 conversions and arithmetic `>>`. -/
@@ -374,11 +500,13 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
                 items := [.obj [("heap", .num m.limits.heap)]] } rs
   -- proven
   let proven := statuses.filter (isProven ·.2.1)
-  let monoProven := statuses.any fun (_, st, _) => st != "stale" && st != "missing" && st != "not checked"
+  -- `.mono` theorems are only checked when Lean itself ran and proved at least one law
+  -- (not for failed, unproven, stale, missing, or Clever-kernel-only manifests).
+  let monoProven := statuses.any fun (_, st, _) => isLeanProven st
   unless proven.isEmpty do
     let ext := proven.filter (·.2.1.startsWith "proven (assuming")
     let native := proven.filter (·.2.1 == "proven-native")
-    let kernel := proven.filter (·.2.1 == "proven (clever kernel)")
+    let kernel := proven.filter (isKernelStatus ·.2.1)
     let kernelNote := if kernel.isEmpty then "" else s!", {kernel.length} by the Clever kernel"
     rs := add { sec := "proven", label := "laws",
                 text := s!"{proven.length} (of which {ext.length} assuming extern axioms, {native.length} native{kernelNote}); statements about the model: no resource traps, program fragment opaque",
@@ -519,10 +647,34 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
     rs := add { sec := "assumed", label := "host capabilities",
                 text := s!"{syms.length} host symbols implement their members' models: " ++ ", ".intercalate (syms.map (·.name)),
                 items := syms.map fun f => .str f.name } rs
-  let axs := (statuses.flatMap (·.2.2)).filter isExternAxiom |>.eraseDups
+  let axs := (statuses.flatMap (·.2.2)).filter (isExternAxiom core) |>.eraseDups
   unless axs.isEmpty do
     rs := add { sec := "assumed", label := "axioms",
                 text := s!"{axs.length}: " ++ ", ".intercalate axs, items := axs.map .str } rs
+  -- SPEC-v3 §11.4: unsafe code (`unsafe fun`, `unsafe { .. }`, `RawPtr` ops, `resizeUninit`)
+  let uu := collectUnsafeUsage core i.src
+  unless uu.unsafeFuns.isEmpty && uu.unsafeBlocks.isEmpty && uu.rawOps.isEmpty &&
+      uu.resizeUninit.isEmpty do
+    let mut parts : List String := []
+    unless uu.unsafeFuns.isEmpty do
+      parts := parts ++ [s!"{uu.unsafeFuns.length} unsafe fun ({", ".intercalate uu.unsafeFuns})"]
+    unless uu.unsafeBlocks.isEmpty do
+      let nBlocks := (uu.unsafeBlocks.map (·.2)).sum
+      let fnNames := uu.unsafeBlocks.map (·.1)
+      parts := parts ++ [s!"{nBlocks} unsafe block(s) in {", ".intercalate fnNames}"]
+    unless uu.rawOps.isEmpty do
+      parts := parts ++ [s!"RawPtr ops ({", ".intercalate uu.rawOps}) in {", ".intercalate uu.rawOpFuns}"]
+    unless uu.resizeUninit.isEmpty do
+      parts := parts ++ [s!"resizeUninit in {", ".intercalate uu.resizeUninit}"]
+    rs := add { sec := "assumed", label := "unsafe code",
+                text := "; ".intercalate parts ++ " (SPEC-v3 §11.4; memory safety and initialization assumed, not proven)",
+                items := [.obj [
+                  ("unsafeFuns", .arr (uu.unsafeFuns.map .str)),
+                  ("unsafeBlocks", .arr (uu.unsafeBlocks.map fun (fn, cnt) =>
+                    .obj [("function", .str fn), ("count", .num cnt)])),
+                  ("rawPtrOps", .arr (uu.rawOps.map .str)),
+                  ("rawPtrFuns", .arr (uu.rawOpFuns.map .str)),
+                  ("resizeUninit", .arr (uu.resizeUninit.map .str))]] } rs
   -- SPEC-v1 §8.5: the optimized C build calls each `@native` alternative in place of its
   -- reference; that the two agree is a tested law, not a proof
   let natives := Core.Native.pairs core
@@ -559,8 +711,9 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
                   items := (lockedFns ++ atomicFns).map fun f => .str f.name } rs
   -- trusted
   let mut tr : List (String × String) := []
-  let kernelLaws := proven.filter (·.2.1 == "proven (clever kernel)")
-  unless (proven.length == kernelLaws.length) && !monoProven do
+  let kernelLaws := proven.filter (isKernelStatus ·.2.1)
+  let pureKernelLaws := proven.filter (·.2.1 == kernelStatus)
+  unless (proven.length == pureKernelLaws.length) && !monoProven do
     tr := tr ++ [("Lean kernel", "checks every proof listed as proven")]
   unless kernelLaws.isEmpty do
     tr := tr ++ [("Clever kernel", s!"checks {kernelLaws.length} laws (SPEC-v3 §9): Lean's verified bit-blaster and LRAT checker, run compiled")]
@@ -631,7 +784,7 @@ def renderJson (i : Input) (rs : List Row) (blocks : List J) : String :=
 
 /-- The report as text, or as JSON. -/
 def report (i : Input) (json : Bool) : String :=
-  let st := lawStatuses i.core i.manifest
+  let st := lawStatuses i.core i.manifest i.src
   let rs := rows i st
   let (lines, js) := functionBlocks i st
   if json then renderJson i rs js else renderText rs lines

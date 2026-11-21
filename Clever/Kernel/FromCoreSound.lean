@@ -2540,11 +2540,23 @@ theorem pe_unreachable {n : Nat} {cx : Ctx} {t : Core.Ty} : PE1 n cx (.unreachab
   obtain ⟨ty?, s1, h1, h2⟩ := bind_ok h
   obtain ⟨hs1, -⟩ := tyOf_ok h1
   subst hs1
-  have : s' = s1 := by
-    revert h2; split <;> intro h2 <;> first | exact (pure_ok h2).2 | exact absurd h2 refuse_ne
-  subst this
-  refine ⟨Ext.refl _, fun A ρ m _ _ => ?_⟩
-  cases m <;> trivial
+  obtain ⟨_, s2, hp, h3⟩ := bind_ok h2
+  have hs2 := pushEff_ok hp
+  subst hs2
+  have hs' : s' = { s1 with eff := s1.eff.push ⟨.bool, .assert (.blit false) (.blit true)⟩ } := by
+    revert h3
+    cases ty? with
+    | none => intro h3; exact (pure_ok h3).2
+    | some ty => cases ty <;> intro h3 <;> exact (pure_ok h3).2
+  subst hs'
+  refine ⟨⟨[⟨.bool, .assert (.blit false) (.blit true)⟩], by simp⟩, fun A ρ m _ _ => ?_⟩
+  cases m with
+  | zero => trivial
+  | succ m =>
+    simp only [CoreSem.eval, OutE]
+    intro ⟨heff, _⟩
+    rw [effOk_push] at heff
+    simp [kOk, den] at heff
 
 theorem pe_succ {n : Nat} (ih : All n) : PE (n + 1) := by
   intro cx e

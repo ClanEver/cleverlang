@@ -159,12 +159,6 @@
     },
     {
       "section": "trusted",
-      "label": "Lean kernel",
-      "text": "checks every proof listed as proven",
-      "items": []
-    },
-    {
-      "section": "trusted",
       "label": "Clever kernel",
       "text": "checks 2 laws (SPEC-v3 §9): Lean's verified bit-blaster and LRAT checker, run compiled",
       "items": []

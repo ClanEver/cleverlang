@@ -1,3 +1,4 @@
+import Lean.Data.Json
 import Clever.Backend.LeanModel
 import Clever.Proof.Sha256
 
@@ -33,6 +34,12 @@ open Clever.Backend.LeanModel (ModelParts LawPart modelParts)
 /-- The status word of a law checked by Clever's kernel (SPEC-v3 §9.6). -/
 def kernelStatus : String := "proven (clever kernel)"
 
+/-- The status word of a law checked by Clever's kernel using one or more Lean-proven lemmas. -/
+def kernelLeanStatus : String := "proven (clever kernel + lean)"
+
+def isKernelStatus (st : String) : Bool :=
+  st == kernelStatus || st == kernelLeanStatus
+
 /-- The hash a manifest records of the source it was proven from (`source_sha256`). -/
 def sourceHash (src : String) : String := "sha256:" ++ Sha256.hexOfString src
 
@@ -56,12 +63,17 @@ structure Keyed where
 
 /-- Keys of every law of the model, in emission order. -/
 def keys (leanVersion : String) (m : ModelParts) : List Keyed :=
+  let isEqLawful (l : LawPart) : Bool :=
+    l.name.startsWith "Eq.lawful<" || (l.lean.splitOn "Eq.lawful$").length > 1
   m.laws.foldl (fun (acc : List Keyed) l =>
     let proof := "\n".intercalate l.proof
-    -- keys of earlier laws the proof text names (it may use them as lemmas)
-    let used := acc.filter fun k => (proof.splitOn k.law.lean).length > 1
+    -- keys of earlier laws the proof text names (it may use them as lemmas), plus implicit
+    -- `Eq.lawful$` theorems used by `clever_eq_laws`
+    let used := acc.filter fun k =>
+      (proof.splitOn k.law.lean).length > 1 || isEqLawful k.law
     let text := "\x00".intercalate
-      (["clever-proof-key-v1", leanVersion, m.prelude, m.decls, l.stmt, proof] ++ used.map (·.key))
+      (["clever-proof-key-v1", leanVersion, m.header, m.prelude, m.decls, l.stmt, proof] ++
+        used.map (·.key))
     acc ++ [{ law := l, key := "sha256:" ++ Sha256.hexOfString text }]) []
 
 /-- An entry of the manifest. -/
@@ -82,39 +94,63 @@ def jsonStr (s : String) : String :=
     else if c.toNat < 32 then " " else c.toString) ++ "\""
 
 def Entry.json (e : Entry) : String :=
+  let hasAxioms := e.status == "proven" || e.status == "proven-native" ||
+    e.status.startsWith "proven (assuming" || e.status == kernelLeanStatus
   let fields := [s!"\"name\": {jsonStr e.name}", s!"\"kind\": {jsonStr e.kind}"] ++
     (e.function.map fun f => s!"\"function\": {jsonStr f}").toList ++
     [s!"\"key\": {jsonStr e.key}", s!"\"status\": {jsonStr e.status}"] ++
-    (if e.status == "proven" || e.status == "proven-native" then
+    (if hasAxioms then
       [s!"\"axioms\": [{", ".intercalate (e.axioms.map jsonStr)}]",
        s!"\"native\": {if e.status == "proven-native" then "true" else "false"}"] else []) ++
     (if e.message.isEmpty then [] else [s!"\"message\": {jsonStr e.message}"])
   "{ " ++ ", ".intercalate fields ++ " }"
 
-/-- The manifest file: one law per line (the reader relies on that). -/
+/-- The manifest file: one law per line (valid JSON). -/
 def manifestText (leanVersion source : String) (es : List Entry) (srcHash : String := "") :
     String :=
   "{ \"version\": 1, \"lean\": " ++ jsonStr leanVersion ++ ", \"source\": " ++ jsonStr source ++
     (if srcHash.isEmpty then "" else ", \"source_sha256\": " ++ jsonStr srcHash) ++
     ",\n  \"laws\": [\n    " ++ ",\n    ".intercalate (es.map (·.json)) ++ " ] }\n"
 
-/-- The string value of `"field": "value"` in one line of JSON. -/
+/-- Parse a single JSON object string and read string field `field`. -/
 def fieldOf (line field : String) : Option String :=
-  match line.splitOn s!"\"{field}\": \"" with
-  | _ :: rest :: _ => some ((rest.splitOn "\"").headD "")
-  | _ => none
+  let s := line.trimAscii.toString
+  let s := if s.endsWith "," then (s.dropEnd 1).toString else s
+  match Lean.Json.parse s with
+  | .ok j => (j.getObjValAs? String field).toOption
+  | .error _ => none
 
-/-- `(lean version, entries)` of a manifest written by `manifestText`. Lines that do not
-look like an entry are ignored, so a damaged manifest accepts nothing. -/
+/-- Decode one manifest entry from a parsed JSON object. -/
+def entryOfJson (j : Lean.Json) : Option Entry := do
+  let name ← (j.getObjValAs? String "name").toOption
+  let key ← (j.getObjValAs? String "key").toOption
+  let status ← (j.getObjValAs? String "status").toOption
+  let kind := ((j.getObjValAs? String "kind").toOption).getD "law"
+  let function := (j.getObjValAs? String "function").toOption
+  let axioms := match (j.getObjValAs? (Array String) "axioms").toOption with
+    | some xs => xs.toList
+    | none => []
+  let message := ((j.getObjValAs? String "message").toOption).getD ""
+  pure { name, kind, function, key, status, axioms, message }
+
+/-- `(lean version, source_sha256, entries)` of a manifest written by `manifestText`, parsed
+with `Lean.Json.parse` so escaped quotes or malformed JSON cannot truncate or spoof fields. -/
+def parseManifestFull (text : String) : String × String × List Entry :=
+  match Lean.Json.parse text with
+  | .error _ => ("", "", [])
+  | .ok j =>
+    let lean := ((j.getObjValAs? String "lean").toOption).getD ""
+    let srcHash := ((j.getObjValAs? String "source_sha256").toOption).getD ""
+    let entries := match (j.getObjValAs? (Array Lean.Json) "laws").toOption with
+      | some arr => arr.toList.filterMap entryOfJson
+      | none => []
+    (lean, srcHash, entries)
+
+/-- `(lean version, entries)` of a manifest written by `manifestText`. Damaged or malformed
+JSON accepts nothing. -/
 def parseManifest (text : String) : String × List Entry :=
-  let lines := text.splitOn "\n"
-  let lean := (lines.findSome? fun l => fieldOf l "lean").getD ""
-  (lean, lines.filterMap fun l => do
-    let name ← fieldOf l "name"
-    let key ← fieldOf l "key"
-    let status ← fieldOf l "status"
-    pure { name, key, status, kind := (fieldOf l "kind").getD "law",
-           function := fieldOf l "function" })
+  let (lean, _, entries) := parseManifestFull text
+  (lean, entries)
 
 /-- The `ensures` clauses the manifest proves for **this** program: `(function, k, key)`
 for every entry with `status: proven` whose key equals the key recomputed from `core`
@@ -122,13 +158,12 @@ under the manifest's Lean version. A stale, edited or foreign manifest matches n
 
 With `src` (the source `core` was elaborated from), also the verdicts of Clever's kernel,
 if the manifest was written for exactly that source (`source_sha256`): `ensures` clauses
-`proven (clever kernel)` with a matching key, and loop invariants `(f, k, invMark ++ key)`
-whose key is `invariantKey` of this source and whose start was proven on every path. -/
+`proven (clever kernel)` (or `proven (clever kernel + lean)`) with a matching key, and loop
+invariants `(f, k, invMark ++ key)` whose key is `invariantKey` of this source and whose
+start was proven on every path. -/
 def accepted (core : Core.Program) (manifest : String) (src : String := "") :
     Except String (List (String × Nat × String)) := do
-  let (lean, entries) := parseManifest manifest
-  let lines := manifest.splitOn "\n"
-  let recorded := (lines.findSome? fun l => fieldOf l "source_sha256").getD ""
+  let (lean, recorded, entries) := parseManifestFull manifest
   let kernelOk := !src.isEmpty && !recorded.isEmpty && recorded == sourceHash src
   let parts ← modelParts core modelName
   let ens := (keys lean parts).filterMap fun k =>
@@ -136,22 +171,17 @@ def accepted (core : Core.Program) (manifest : String) (src : String := "") :
     | some f =>
       if k.law.kind == "ensures" &&
           entries.any (fun e => e.name == k.law.name && e.key == k.key &&
-            (e.status == "proven" || (kernelOk && e.status == kernelStatus)))
+            (e.status == "proven" || (kernelOk && isKernelStatus e.status)))
       then some (f, k.law.index, k.key) else none
     | none => none
   if !kernelOk then return ens
-  -- the invariants: the message is on the entry's line (`parseManifest` keeps only the fields
-  -- it needs), so the line is looked up again
-  let invLine (name key : String) : Option String := lines.find? fun l =>
-    fieldOf l "name" == some name && fieldOf l "key" == some key &&
-      fieldOf l "status" == some kernelStatus && fieldOf l "kind" == some "invariant"
   let invs := core.funcs.flatMap fun f => f.loopInvs.zipIdx.filterMap fun (li, k) =>
     let name := s!"{f.name}.invariant.{k}"
     let key := invariantKey src name li.start li.step
-    match invLine name key with
-    | some l =>
-      let msg := (fieldOf l "message").getD ""
-      if msg.startsWith "invariant (data)" && (msg.splitOn "start where used").length == 1 then
+    match entries.find? fun e =>
+        e.name == name && e.key == key && isKernelStatus e.status && e.kind == "invariant" with
+    | some e =>
+      if e.message.startsWith "invariant (data)" && (e.message.splitOn "start where used").length == 1 then
         some (f.name, k, invMark ++ key)
       else none
     | none => none

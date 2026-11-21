@@ -9,12 +9,12 @@ written to be read: values are Core `Value`s (`Bool`, `U8`..`U128` as numbers be
 `2^w`), each operator is its arithmetic on `Nat` (as in the Core evaluator of
 `Clever/Core/Elab.lean`, `Eval.evalBin`), and every outcome is a value, a **trap** (checked
 arithmetic, division by zero, a shift amount out of range, a failed checked cast, a false
-`requires`), or `err`.
+`requires`, or `unreachable`), or `err`.
 
 `err` means "not described here": a construct outside the scalar fragment (signed
 integers, arrays, records, enums, heap values, loops other than `for`, `break`, `return`
 before the end of a function, externs), ill-typed Core, a failed elided check (`udivNZ` by
-zero: a compiler bug, never a trap), `unreachable`, or running out of fuel. The preservation
+zero: a compiler bug, never a trap), or running out of fuel. The preservation
 theorem says nothing about an `err` run.
 
 Why a semantics of its own rather than an existing interpreter: the reference interpreter
@@ -216,6 +216,7 @@ def eval : Nat → Program → VEnv → Expr → R (Value × VEnv)
     let ρ1 ← execs n p ρ ss
     let (v, ρ2) ← eval n p ρ1 r
     pure (v, restore ρ ρ2)
+  | .unreachable _ => .trap
   | _ => .err
 
 /-- Expressions left to right. -/

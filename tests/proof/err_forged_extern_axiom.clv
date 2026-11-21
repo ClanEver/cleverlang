@@ -1,0 +1,19 @@
+// Regression test (Item 2): forged extern axiom `Model.L.extern.fake.ensures_0` added from
+// proof text via `Lean.addDecl`. Including a generic function causes LeanModel to import
+// `Lean.Elab.Tactic.ElabTerm` so Lean actually executes `addDecl` and adds the axiom to
+// `Model.olean`. `tools/proof_audit.lean` MUST report `EXTRA Model.L.extern.fake.ensures_0`
+// and `clever prove` MUST fail with `proof text adds declaration`.
+fun <T> id_(x: T): T = x
+
+law L(): 1u64 == 2u64
+  proof by lean:
+    run_tac do
+      let axName := Lean.Name.str (Lean.Name.str (Lean.Name.str (Lean.Name.str (Lean.Name.mkSimple "Model") "L") "extern") "fake") "ensures_0"
+      let goalTy ← (← Lean.Elab.Tactic.getMainGoal).getType
+      Lean.addDecl (.axiomDecl {
+        name := axName
+        levelParams := []
+        type := goalTy
+        isUnsafe := false
+      })
+      (← Lean.Elab.Tactic.getMainGoal).assign (Lean.mkConst axName)

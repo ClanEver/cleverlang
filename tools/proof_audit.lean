@@ -32,10 +32,22 @@ def modelConsts (env : Environment) : Array Name :=
   | none => #[]
   | some idx => env.header.moduleData[idx.toNat]!.constNames
 
-/-- Is `c` an auxiliary of law `l`: `l.something`, or the private form of such a name? -/
+/-- Does `c` contain a string component equal to `s`? -/
+def hasComponent (c : Name) (s : String) : Bool :=
+  match c with
+  | .anonymous => false
+  | .str p seg => seg == s || hasComponent p s
+  | .num p _ => hasComponent p s
+
+/-- Is `c` an auxiliary of law `l`: `l.something`, or the private form of such a name?
+Never exempts `Model.kernel.*` (even if a law is named `kernel`), `Model.extern.*`, or any
+name containing an `extern` component. -/
 def auxOf (laws : List Name) (c : Name) : Bool :=
   let c := (privateToUserName? c).getD c
-  laws.any fun l => l != c && l.isPrefixOf c && !(l ++ `stmt).isPrefixOf c
+  if (`Model.kernel).isPrefixOf c || (`Model.extern).isPrefixOf c || hasComponent c "extern" then
+    false
+  else
+    laws.any fun l => l != c && l.isPrefixOf c && !(l ++ `stmt).isPrefixOf c
 
 unsafe def main (args : List String) : IO UInt32 := do
   let real :: skel :: lawArgs := args
@@ -45,8 +57,12 @@ unsafe def main (args : List String) : IO UInt32 := do
   let skelEnv ← loadModel skel
   let known : Std.HashSet Name := (modelConsts skelEnv).foldl (·.insert ·) {}
   for c in modelConsts env do
-    unless known.contains c || auxOf laws c do
-      IO.println s!"EXTRA {c}"
+    unless known.contains c do
+      let forbiddenKind := match env.find? c with
+        | some (.axiomInfo _) | some (.opaqueInfo _) => true
+        | _ => false
+      if forbiddenKind || !auxOf laws c then
+        IO.println s!"EXTRA {c}"
   for l in laws do
     match env.find? l with
     | some (.thmInfo info) =>

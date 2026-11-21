@@ -112,7 +112,7 @@ def makeReport (file : String) (o : Opts) : IO (Except String String) := do
       catch _ => pure none
     | none => pure none
   let i : Input := { file, core, route := o.route, build := b, manifest, env, size,
-                     optimize := o.optimize, host := o.host }
+                     optimize := o.optimize, host := o.host, src := some src }
   return .ok (report i o.json)
 
 /-- The host-build options of a command line (SPEC-v3 §2.4, §4.6). -/

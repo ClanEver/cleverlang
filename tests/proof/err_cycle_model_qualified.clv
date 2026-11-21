@@ -1,0 +1,8 @@
+// Regression test (Item 1): cross-kernel circular proof of False via `Model.bogus`.
+// Must be rejected.
+law bogus(): 1u64 == 2u64
+  proof by exact helper
+
+law helper(): 1u64 == 2u64
+  proof by lean:
+    exact Model.bogus

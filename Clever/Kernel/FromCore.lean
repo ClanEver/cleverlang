@@ -332,9 +332,11 @@ def expr : Nat → Ctx → Expr → M (Option KT)
     modify fun s => { s with env := restore saved s.env }
     pure v
   | .unreachable t =>
-    match ← tyOf t with
-    | some (.bv w) => pure (some (lit w 0))
-    | some .bool => pure (some ⟨.bool, .blit false⟩)
+    let ty? ← tyOf t
+    pushEff ⟨.bool, .assert (.blit false) (.blit true)⟩
+    match ty? with
+    | some (.bv w) => pure (some ⟨.bv w, .assert (.blit false) (.lit w 0)⟩)
+    | some .bool => pure (some ⟨.bool, .assert (.blit false) (.blit false)⟩)
     | none => pure none
   | _ => refuse "this expression (arrays, records, tuples, slices, enums, heap values and Vec operations are not translated; a law over them is tested by `clever test`, not proven)"
 

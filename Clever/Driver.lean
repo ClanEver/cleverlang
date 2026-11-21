@@ -465,14 +465,42 @@ def buildMetal (core : Core.Program) (optimize : Bool := true)
     pure (k, ← Backend.Metal.emitMSL k km)
   pure (host, ks)
 
+/-- Strip leading `_root_.`, `Model.`, `kernel.` qualifiers from a dot-separated Lean name. -/
+private def stripLeanQualifiers (w : String) : String :=
+  let rec go (fuel : Nat) (s : String) : String :=
+    match fuel with
+    | 0 => s
+    | k + 1 =>
+      if s.startsWith "_root_." then go k (s.drop 7).toString
+      else if s.startsWith "Model." then go k (s.drop 6).toString
+      else if s.startsWith "kernel." then go k (s.drop 7).toString
+      else s
+  go 8 w
+
 /-- The laws (and `ensures` clauses) a proof uses as lemmas (SPEC-v3 §9.3): the laws a Clever
-script names, and the laws whose names occur as words in a Lean proof text. -/
+script names, and the laws whose names (plain or qualified, e.g. `kernel.L`, `Model.L`,
+`Model.kernel.L`) occur as words in a Lean proof text. -/
 def lemmaDeps (lawNames : List String) (proof : Option String) : List String :=
   match Kernel.route proof with
   | .ok (.clever ts) => Kernel.scriptLaws ts
   | .ok (.lean txt) =>
-    let words := (txt.split (fun c => !(c.isAlphanum || c == '_' || c == '.'))).toList.map (·.toString)
-    lawNames.filter fun n => words.contains n || words.contains (n.replace ".ensures." ".ensures_")
+    let clean := (txt.replace "«" "").replace "»" ""
+    let words := ((clean.split (fun c => !(c.isAlphanum || c == '_' || c == '.' || c == '$'))).toList.map (·.toString)).filter (· != "")
+    let suffixes := words.flatMap fun w =>
+      let parts := w.splitOn "."
+      (List.range parts.length).map fun i => ".".intercalate (parts.drop i)
+    let stripped := words.map stripLeanQualifiers
+    let matchesTarget (t : String) : Bool :=
+      suffixes.contains t ||
+      stripped.any fun r =>
+        r == t || (r.startsWith (t ++ ".") && !r.endsWith ".stmt" && !r.endsWith ".check")
+    lawNames.filter fun n =>
+      let leanEns := n.replace ".ensures." ".ensures_"
+      let mangled := Backend.LeanModel.instLeanBase n
+      let mangledEns := Backend.LeanModel.instLeanBase leanEns
+      matchesTarget n || matchesTarget leanEns ||
+        matchesTarget mangled || matchesTarget mangledEns ||
+        matchesTarget ("u_" ++ n) || matchesTarget (n ++ "_")
   | _ => []
 
 /-- Every law a Clever script names exists, and no law depends on itself through the laws
@@ -490,7 +518,12 @@ def checkLemmaGraph (core : Core.Program) : Except String Unit := do
         unless names.contains d do
           throw (pos.errorAt s!"the proof of `{n}` uses `{d}`, which is not a law of this program (a Lean proof starts with `lean:`)")
   let deps (n : String) : List String :=
-    ((nodes.find? (·.1 == n)).map fun (_, _, pr) => lemmaDeps names pr).getD [] |>.filter (· != n)
+    match nodes.find? (·.1 == n) with
+    | some (_, _, pr) =>
+      match Kernel.route pr with
+      | .ok (.clever _) => lemmaDeps names pr
+      | _ => (lemmaDeps names pr).filter (· != n)
+    | none => []
   -- depth-first search for a cycle
   let mut done : List String := []
   for (start, pos, _) in nodes do

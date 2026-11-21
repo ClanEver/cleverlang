@@ -25,20 +25,46 @@ open Clever.Backend.LeanModel (ModelParts LawPart modelParts)
 def kernelAxioms : List String := ["propext", "Classical.choice", "Quot.sound"]
 def nativeAxioms : List String := ["Lean.ofReduceBool", "Lean.trustCompiler"]
 
-/-- The guarded axioms of `pure extern` contracts (SPEC-v3 §4.7), allowed by name:
-`<Model>.extern.<f>.ensures_<k>`. -/
-def isExternAxiom (a : String) : Bool :=
-  match a.splitOn ".extern." with
-  | [_, rest] => (rest.splitOn ".ensures_").length == 2
-  | _ => false
+private def stripQuotes (s : String) : String :=
+  (s.replace "«" "").replace "»" ""
+
+/-- The guarded axioms of `pure extern` contracts (SPEC-v3 §4.7): must start with the exact
+prefix `<Model>.extern.` AND name an actual `pure extern` declared in `core` with an unproved
+`ensures` clause at index `k`. -/
+def isExternAxiom (core : Core.Program) (a : String) : Bool :=
+  let pfx := s!"{modelName}.extern."
+  if !a.startsWith pfx then false
+  else
+    let rest := (a.drop pfx.length).toString
+    match rest.splitOn ".ensures_" with
+    | [fnName, kStr] =>
+      match kStr.toNat? with
+      | some k =>
+        if toString k != kStr then false
+        else
+          let cleanFn := stripQuotes fnName
+          let direct := core.funcs.any fun f =>
+            f.isExtern && f.isPure && f.existsProof.isNone && k < f.ensures.length &&
+              (f.name == fnName || stripQuotes f.name == cleanFn)
+          if direct then true
+          else
+            match Backend.LeanModel.buildEnv (Backend.LeanModel.dropSuspend core) modelName with
+            | .ok (env, _) =>
+              core.funcs.any fun f =>
+                f.isExtern && f.isPure && f.existsProof.isNone && k < f.ensures.length &&
+                  stripQuotes (env.gname f.name) == cleanFn
+            | .error _ => false
+      | none => false
+    | _ => false
 
 /-- Status of a law from the audit's axiom list (§11.4). A law that rests on extern
 contracts is `proven (assuming extern.f.ensures_k, ...)`, never plain `proven`. -/
-def statusOfCore (axioms : List String) : String :=
-  let ext := axioms.filter isExternAxiom
+def statusOfCore (axioms : List String) (core : Core.Program := {}) : String :=
+  let ext := axioms.filter (isExternAxiom core)
   if !ext.isEmpty && !axioms.contains "sorryAx" &&
-      (axioms.filter (!isExternAxiom ·)).all kernelAxioms.contains then
-    let names := ext.map fun a => "extern." ++ ((a.splitOn ".extern.").getLast!)
+      (axioms.filter (!isExternAxiom core ·)).all kernelAxioms.contains then
+    let pfx := s!"{modelName}.extern."
+    let names := ext.map fun a => "extern." ++ (a.drop pfx.length).toString
     s!"proven (assuming {", ".intercalate names})"
   else if axioms.contains "sorryAx" then "failed"
   else if axioms.all kernelAxioms.contains then "proven"
@@ -53,21 +79,101 @@ def kernelAxiomLaw (a : String) : String := (a.drop (modelName.length + 8)).toSt
 /-- Status of a law from the audit's axiom list (§11.4). The axioms `kernel.L` of laws proven
 by Clever's kernel (SPEC-v3 §9.3) are allowed here; `kernelDeps` then requires that the
 kernel proved each of them in this run. -/
-def statusOf (axioms : List String) : String :=
-  statusOfCore (axioms.filter (!isKernelAxiom ·))
+def statusOf (axioms : List String) (core : Core.Program := {}) : String :=
+  statusOfCore (axioms.filter (!isKernelAxiom ·)) core
 
-/-- Laws proven in Lean that use laws proven by Clever's kernel (their axioms `kernel.L`):
-proven only if the kernel proved every such `L` in this run; the entry's message names
-them. -/
-def kernelDeps (entries : List Entry) : List Entry :=
-  entries.map fun e =>
+/-- The proof text of an entry (a law or an `ensures` clause). -/
+def proofTextOf (core : Core.Program) (e : Entry) : Option String :=
+  if e.kind == "law" then (core.findLaw? e.name).bind (·.proof)
+  else match e.function with
+    | some f => (core.findFunc? f).bind fun fn =>
+        ((e.name.splitOn ".ensures.").getLast?.bind (·.toNat?)).bind fun k =>
+          (fn.ensures[k]?).bind (·.proof)
+    | none => none
+
+/-- Post-audit cross-kernel verification and global DAG check over Lean and Clever kernel
+dependencies:
+1. Maps every `Model.kernel.<lean>` axiom to its Clever law name using `parts.laws` (the
+   exact LeanModel name mapping, never string-replacing `.ensures.`).
+2. Requires every `Model.kernel.*` axiom used by a Lean-proven law to correspond to a law
+   that Clever's kernel actually proved in this run.
+3. Enforces acyclicity (strict DAG) over the combined Lean + Clever kernel dependency graph
+   so no circular proof across kernels can ever be accepted. -/
+def kernelDeps (core : Core.Program) (parts : ModelParts) (entries : List Entry) : List Entry := Id.run do
+  let leanToClever : List (String × String) :=
+    parts.laws.map fun l => (stripQuotes l.lean, l.name)
+  let resolveKernel (k : String) : Option String :=
+    leanToClever.lookup (stripQuotes k)
+  let invScriptDeps (e : Entry) : List String :=
+    if e.kind != "invariant" then []
+    else match e.function, (e.name.splitOn ".invariant.").getLast?.bind (·.toNat?) with
+      | some f, some idx =>
+        match (core.findFunc? f).bind (·.loopInvs[idx]?) with
+        | some li =>
+          ([li.start, li.step].filterMap id).flatMap fun t =>
+            match Kernel.parseScript t with
+            | .ok ts => Kernel.scriptLaws ts
+            | .error _ => []
+        | none => []
+      | _, _ => []
+  -- Step 1: validate Lean laws' `Model.kernel.*` axioms against exact LeanModel mapping
+  let mut checked : List Entry := []
+  for e in entries do
     let ks := (e.axioms.filter isKernelAxiom).map kernelAxiomLaw
-    if ks.isEmpty || !e.status.startsWith "proven" || e.status == "proven (clever kernel)" then e
+    if ks.isEmpty || !e.status.startsWith "proven" || isKernelStatus e.status then
+      checked := checked ++ [e]
     else
-      let leanName (n : String) := n.replace ".ensures." ".ensures_"
-      let bad := ks.filter fun k => !(entries.any fun d => leanName d.name == k && d.status == "proven (clever kernel)")
-      if bad.isEmpty then { e with message := s!"uses {", ".intercalate ks} (clever kernel)" }
-      else { e with status := "failed", message := s!"uses {", ".intercalate bad}, which the Clever kernel did not prove" }
+      let mut resolved : List String := []
+      let mut bad : List String := []
+      for k in ks do
+        match resolveKernel k with
+        | some cn =>
+          if entries.any fun d => d.name == cn && isKernelStatus d.status then
+            resolved := resolved ++ [cn]
+          else bad := bad ++ [cn]
+        | none => bad := bad ++ [k]
+      if bad.isEmpty then
+        checked := checked ++ [{ e with message := s!"uses {", ".intercalate resolved} (clever kernel)" }]
+      else
+        let msg := s!"uses {", ".intercalate bad}, which the Clever kernel did not prove"
+        checked := checked ++ [{ e with status := "failed", message := msg }]
+  -- Step 2: global DAG check over combined Lean (kernel.* axioms) + Clever kernel (script lemmas)
+  let depsOf (e : Entry) : List String :=
+    if isKernelStatus e.status then
+      if e.kind == "invariant" then invScriptDeps e
+      else match Kernel.route (proofTextOf core e) with
+        | .ok (.clever ts) => Kernel.scriptLaws ts
+        | _ => []
+    else if e.status.startsWith "proven" then
+      ((e.axioms.filter isKernelAxiom).map kernelAxiomLaw).filterMap resolveKernel
+    else []
+  let entryMap : Std.HashMap String Entry :=
+    checked.foldl (fun m e => m.insert e.name e) {}
+  let hasCycleOrBadDep (start : String) : Option String := Id.run do
+    -- DFS tracking active path for cycle detection and checking all reachable deps are proven
+    let mut visited : Std.HashSet String := {}
+    let mut stack : List (String × List String) := [(start, [start])]
+    while !stack.isEmpty do
+      let (cur, path) := stack.head!
+      stack := stack.tail
+      let some ce := entryMap.get? cur | continue
+      for d in depsOf ce do
+        if path.contains d then
+          return some s!"circular proof dependency: {" -> ".intercalate (path ++ [d])}"
+        match entryMap.get? d with
+        | some de =>
+          if !de.status.startsWith "proven" then
+            return some s!"depends on unproven or failed law {d}"
+          if !visited.contains d then
+            visited := visited.insert d
+            stack := (d, path ++ [d]) :: stack
+        | none => pure ()
+    return none
+  return checked.map fun e =>
+    if !e.status.startsWith "proven" then e
+    else match hasCycleOrBadDep e.name with
+      | some why => { e with status := "failed", message := why }
+      | none => e
 
 def leanCmd : IO String := do pure ((← IO.getEnv "CLEVER_LEAN").getD "lean")
 
@@ -196,10 +302,28 @@ def runModel (parts : ModelParts) (laws : List (String × String)) :
     throw (IO.userError s!"proof audit failed: {audit.stderr}")
   pure (failed, alines, extras)
 
-/-- Check every law of `core` with Lean and the audit. Returns the manifest entries and
-whether Lean was started. -/
-def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool) :
-    IO (String × List Entry × Bool) := do
+/-- Serialize a single cached Lean proof verdict as valid JSON. -/
+private def cacheEntryJson (e : Entry) : String :=
+  Lean.Json.compress (.mkObj [
+    ("name", .str e.name),
+    ("kind", .str e.kind),
+    ("function", match e.function with | some f => .str f | none => .null),
+    ("key", .str e.key),
+    ("status", .str e.status),
+    ("axioms", .arr (e.axioms.map .str).toArray),
+    ("message", .str e.message)
+  ]) ++ "\n"
+
+/-- Parse a single cached Lean proof verdict from JSON. -/
+private def parseCacheEntry (text : String) : Option Entry :=
+  match Lean.Json.parse text with
+  | .ok j => entryOfJson j
+  | .error _ => none
+
+/-- Check every law of `core` with Lean and the audit. Returns the Lean version, manifest
+entries, whether Lean was started, and the emitted `ModelParts`. -/
+def checkLawsWithParts (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool) :
+    IO (String × List Entry × Bool × ModelParts) := do
   let parts ← match modelParts core modelName with
     | .ok p => pure p
     | .error e => throw (IO.userError e)
@@ -223,12 +347,11 @@ def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool)
       let f := cacheFile k
       if ← f.pathExists then
         let text ← IO.FS.readFile f
-        let (_, es) := parseManifest text
-        let axioms := (((text.splitOn "\n").findSome? fun l => fieldOf l "axiomlist").getD ""
-          |>.splitOn " ").filter (· != "")
-        cached := cached ++ [(es.find? (·.key == k.key)).map fun e => entryOf k e.status axioms]
+        let hit := (parseCacheEntry text).bind fun e =>
+          if e.key == k.key then some (entryOf k e.status e.axioms e.message) else none
+        cached := cached ++ [hit]
       else cached := cached ++ [none]
-  if cached.all (·.isSome) then return (ver, cached.filterMap id, false)
+  if cached.all (·.isSome) then return (ver, cached.filterMap id, false, parts)
   if let .error why := found then throw (IO.userError (leanNotFound why))
   let (failed, alines, extras) ← runModel parts (ks.map fun k => (k.law.name, k.law.lean))
   let mut entries : List Entry := []
@@ -248,7 +371,7 @@ def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool)
         let rest := (l.drop pfx.length).toString
         if rest.startsWith "ok" then
           let axioms := ((rest.drop 2).toString.splitOn " ").filter (· != "")
-          let st := statusOf axioms
+          let st := statusOf axioms core
           entries := entries ++ [entryOf k st axioms
             (if st == "failed" then s!"axioms: {" ".intercalate axioms}" else "")]
         else entries := entries ++ [entryOf k "failed" [] (rest.drop 4).toString]
@@ -257,18 +380,15 @@ def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool)
   IO.FS.createDirAll cacheDir
   for (k, e) in ks.zip entries do
     unless k.law.unproved do
-      IO.FS.writeFile (cacheFile k)
-        (e.json ++ "\n" ++ s!"\"axiomlist\": {jsonStr (" ".intercalate e.axioms)}\n")
-  pure (ver, entries, true)
+      IO.FS.writeFile (cacheFile k) (cacheEntryJson e)
+  pure (ver, entries, true, parts)
 
-/-- The proof text of an entry (a law or an `ensures` clause). -/
-def proofTextOf (core : Core.Program) (e : Entry) : Option String :=
-  if e.kind == "law" then (core.findLaw? e.name).bind (·.proof)
-  else match e.function with
-    | some f => (core.findFunc? f).bind fun fn =>
-        ((e.name.splitOn ".ensures.").getLast?.bind (·.toNat?)).bind fun k =>
-          (fn.ensures[k]?).bind (·.proof)
-    | none => none
+/-- Check every law of `core` with Lean and the audit. Returns the manifest entries and
+whether Lean was started. -/
+def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool) :
+    IO (String × List Entry × Bool) := do
+  let (ver, entries, ranLean, _) ← checkLawsWithParts core cacheDir verify
+  pure (ver, entries, ranLean)
 
 /-- The kernel translation of an entry's statement. -/
 def kernelLaw (core : Core.Program) (e : Entry) : Except String Kernel.FromCore.KLaw :=
@@ -508,10 +628,40 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
               if Kernel.Rec.checkLaw recSig (recCtx.toList.map (·.2)) rl.law p then
                 recCtx := recCtx.push (e.name, rl.law)
                 out := out.insert e.name { e with status := kernelStatus, axioms := [], message := "auto (data)" }
+  -- Only inject pure Lean-proven laws (NEVER any Lean law whose axioms include a
+  -- `Model.kernel.*` axiom, preventing cross-kernel circular proofs).
+  let mut leanLemmas : Std.HashMap String (List String) := {}
+  let mut blockedLeanLemmas : Std.HashSet String := {}
   for e in entries do
     if used.contains e.name && !names.contains e.name && e.status == "proven" then
-      if let .ok kl := kernelLaw core e then ctx := ctx.push (e.name, kl)
-      if let some r := recLaw? e.name then recCtx := recCtx.push (e.name, r.law)
+      if e.axioms.any isKernelAxiom then
+        blockedLeanLemmas := blockedLeanLemmas.insert e.name
+      else
+        let mut added := false
+        if let .ok kl := kernelLaw core e then
+          ctx := ctx.push (e.name, kl)
+          added := true
+        if let some r := recLaw? e.name then
+          recCtx := recCtx.push (e.name, r.law)
+          added := true
+        if added then
+          leanLemmas := leanLemmas.insert e.name e.axioms
+  -- For each kernel-proven law/invariant, track any Lean-proven lemmas (direct or transitive)
+  -- it depends on, so we surface it honestly instead of hiding it as pure `proven (clever kernel)`.
+  let mut kernelLeanDeps : Std.HashMap String (List String × List String) := {}
+  let leanDepsOf (kDeps : Std.HashMap String (List String × List String)) (lem : List String) :
+      List String × List String :=
+    let directNames := lem.filter (leanLemmas.contains ·)
+    let directAxs := directNames.flatMap fun d => leanLemmas.getD d []
+    let transNames := lem.flatMap fun d => (kDeps.getD d ([], [])).1
+    let transAxs := lem.flatMap fun d => (kDeps.getD d ([], [])).2
+    ((directNames ++ transNames).eraseDups, (directAxs ++ transAxs).eraseDups)
+  let formatLemmas (kDeps : Std.HashMap String (List String × List String)) (lem : List String) :
+      String :=
+    ", ".intercalate (lem.map fun d =>
+      if leanLemmas.contains d then s!"{d} (lean)"
+      else if !(kDeps.getD d ([], [])).1.isEmpty then s!"{d} (uses lean)"
+      else d)
   -- loop invariants (SPEC-v3 §9.7): each is proven before the first law in `order` that is
   -- not a law its scripts name, so that the laws after it can use its exit law
   let invKey (ig : Kernel.Rec.FromCore.InvGen) : String :=
@@ -575,15 +725,25 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
               if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
                 IO.eprintln s!"kernel: {ig.name}: invariant proven in {t1 - t0} ms"
               let lem := invDeps ig
+              let (lNames, lAxs) := leanDepsOf kernelLeanDeps lem
+              unless lNames.isEmpty do
+                kernelLeanDeps := kernelLeanDeps.insert ig.name (lNames, lAxs)
               let ok : Entry :=
                 { name := ig.name, kind := "invariant", function := some ig.fname,
-                  key := invKey ig, status := kernelStatus,
+                  key := invKey ig,
+                  status := if lNames.isEmpty then kernelStatus else kernelLeanStatus,
+                  axioms := if lNames.isEmpty then [] else lAxs,
                   message := "invariant (data)" ++ (if startHere then "" else ", start where used") ++
-                    (if lem.isEmpty then "" else s!"; uses {", ".intercalate lem}") }
+                    (if lem.isEmpty then "" else s!"; uses {formatLemmas kernelLeanDeps lem}") }
               invOut := invOut.push ok
     if n == "" then continue
     let some e := entries.find? (·.name == n) | continue
     let some ts := scripts.lookup n | continue
+    let blocked := (Kernel.scriptLaws ts).filter (blockedLeanLemmas.contains ·)
+    if !blocked.isEmpty then
+      let msg := s!"cannot use Lean lemma(s) {", ".intercalate blocked} that depend on Clever kernel axioms"
+      out := out.insert n { e with status := "failed", axioms := [], message := msg }
+      continue
     match kernelLaw core e with
     | .error m =>
       -- not a law over words alone: the data kernel
@@ -610,8 +770,14 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
               if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
                 IO.eprintln s!"kernel: {n}: data proof checked in {t1 - t0} ms"
               let lem := Kernel.scriptLaws ts
-              let msg := "script (data)" ++ (if lem.isEmpty then "" else s!"; uses {", ".intercalate lem}")
-              out := out.insert n { e with status := kernelStatus, axioms := [], message := msg }
+              let (lNames, lAxs) := leanDepsOf kernelLeanDeps lem
+              unless lNames.isEmpty do
+                kernelLeanDeps := kernelLeanDeps.insert n (lNames, lAxs)
+              let msg := "script (data)" ++ (if lem.isEmpty then "" else s!"; uses {formatLemmas kernelLeanDeps lem}")
+              out := out.insert n { e with
+                status := if lNames.isEmpty then kernelStatus else kernelLeanStatus,
+                axioms := if lNames.isEmpty then [] else lAxs,
+                message := msg }
             else out := out.insert n (fail "the kernel rejected the proof")
       | some (.error m2) => out := out.insert n (fail m2)
       | none => out := out.insert n (fail m)
@@ -657,9 +823,15 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
           if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
             IO.eprintln s!"kernel: {n}:{← times.get} proof checked in {t1 - t0} ms"
           let lem := (Kernel.scriptLaws ts)
+          let (lNames, lAxs) := leanDepsOf kernelLeanDeps lem
+          unless lNames.isEmpty do
+            kernelLeanDeps := kernelLeanDeps.insert n (lNames, lAxs)
           let msg := (if ts == [.bv 60] || (ts.length == 1 && match ts with | [.bv _] => true | _ => false)
-            then "bv" else "script") ++ (if lem.isEmpty then "" else s!"; uses {", ".intercalate lem}")
-          out := out.insert n { e with status := kernelStatus, axioms := [], message := msg }
+            then "bv" else "script") ++ (if lem.isEmpty then "" else s!"; uses {formatLemmas kernelLeanDeps lem}")
+          out := out.insert n { e with
+            status := if lNames.isEmpty then kernelStatus else kernelLeanStatus,
+            axioms := if lNames.isEmpty then [] else lAxs,
+            message := msg }
   pure (entries.map (fun e => (out.get? e.name).getD e) ++ invOut.toList)
 
 def describe (e : Entry) : String :=
@@ -670,6 +842,8 @@ def describe (e : Entry) : String :=
     s!"proven-native  {e.name}  {key}; axioms: {", ".intercalate e.axioms}] (Lean compiler trusted; licenses no assumption)"
   | "unproven" => s!"unproven       {e.name}"
   | "proven (clever kernel)" => s!"proven (clever kernel)  {e.name}  {key}; {e.message}]"
+  | "proven (clever kernel + lean)" =>
+    s!"proven (clever kernel + lean)  {e.name}  {key}; {e.message}; axioms: {", ".intercalate e.axioms}]"
   | st =>
     if st.startsWith "proven (assuming" then
       s!"{st}  {e.name}  {key}; axioms: {", ".intercalate e.axioms}]"
@@ -685,11 +859,11 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String)
     | .ok c => pure c
     | .error e => IO.eprintln (Driver.formatError file e); return 1
   let cacheDir : System.FilePath := cache.getD "out/proof-cache"
-  let (ver, entries, ranLean) ← try
-      checkLaws core cacheDir verifyAgainst.isSome
+  let (ver, entries, ranLean, parts) ← try
+      checkLawsWithParts core cacheDir verifyAgainst.isSome
     catch e => IO.eprintln s!"clever prove: {e}"; return 1
   let entries ← kernelEntries src core entries cacheDir verifyAgainst.isNone
-  let entries := kernelDeps entries
+  let entries := kernelDeps core parts entries
   for e in entries do IO.println (describe e)
   IO.println s!"{entries.length} laws; Lean {ver} {if ranLean then "ran" else "was not started (all keys cached)"}"
   let afterOk ← try after core entries
