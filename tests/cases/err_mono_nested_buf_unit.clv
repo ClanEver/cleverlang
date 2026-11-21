@@ -1,0 +1,7 @@
+// Mono: `badBufElem?` must reject nested `Buf<Buf<Unit>>` in generic instances
+fun <T> makeNested(): U64 {
+  val b = Buf<Buf<T>>()
+  b.len
+}
+
+export fun f(): U64 = makeNested<Unit>()

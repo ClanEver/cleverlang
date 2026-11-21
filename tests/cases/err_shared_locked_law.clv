@@ -1,0 +1,16 @@
+// Shared state: calling a function that uses `Locked<A>` inside a `law` is forbidden
+locked class Counter(var n: U64) {
+  fun inc(): U64 {
+    n = n +% 1u64
+    n
+  }
+}
+
+fun bump(): U64 {
+  val c = Counter(0u64).share()
+  c.inc()
+}
+
+law bad(): bump() == 1u64
+
+export fun f(): U64 = bump()

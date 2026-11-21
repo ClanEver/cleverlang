@@ -1,0 +1,11 @@
+// Tasks: moving a heap value in the parent while a spawned task holds `&b` must be rejected
+fun consume(b: Bytes): U64 = b.len
+
+export suspend fun f(n: U64): U64 {
+  val b = Bytes.zeros(n)
+  scope {
+    val t = spawn { b.len }
+    val k = consume(b)
+    t.await() +% k
+  }
+}

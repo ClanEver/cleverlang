@@ -1,0 +1,4 @@
+// Unsafe: `unsafe { }` is forbidden inside a `law`
+law bad(x: U64): unsafe { x == x }
+
+export fun f(x: U64): U64 = x

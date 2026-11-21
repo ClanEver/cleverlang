@@ -1,0 +1,6 @@
+// Secrecy: `compressLanes` with a secret mask indexes lookup tables and must be rejected
+export fun f(buf: &Array<U8, 16>, k: Secret<U64>): Secret<U64> {
+  val v = Vec<U8, 16>.loadLe(buf, 0u64)
+  val (out, cnt) = compressLanes(v, k)
+  cnt
+}

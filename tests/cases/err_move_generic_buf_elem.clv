@@ -1,0 +1,11 @@
+// Moves: generic function taking unrelated type param cannot move concrete `Bytes` out of `Buf<Bytes>`
+fun <T> steal(x: T, b: &Buf<Bytes>): U64 {
+  val s = b[0u64]
+  s.len
+}
+
+export fun f(): U64 {
+  var b = Buf<Bytes>()
+  b.push(Bytes.zeros(4u64))
+  steal<U64>(0u64, b)
+}

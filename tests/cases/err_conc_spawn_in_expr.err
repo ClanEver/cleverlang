@@ -1,0 +1,1 @@
+`x` is lent to a task until the end of its scope; it cannot be changed before the scope ends

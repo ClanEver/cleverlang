@@ -1,0 +1,6 @@
+// Elab: a record holding capabilities (`Io`) cannot be shared across two spawned tasks
+suspend fun main(io: Io): U64 = scope {
+  val t1 = spawn { io.args.len() }
+  val t2 = spawn { io.args.len() }
+  t1.await() +% t2.await()
+}

@@ -1,0 +1,8 @@
+// Moves: moving a heap element out of a borrowed fixed array (via generic `firstArr<Bytes>`) must be rejected
+data Wrap<T>(val arr: Array<T, 2>)
+
+fun <T> firstArr(a: &Array<T, 2>): T = a[0u64]
+
+fun take(w: &Wrap<Bytes>): U64 = firstArr(w.arr).len
+
+export fun f(): U64 = 0u64

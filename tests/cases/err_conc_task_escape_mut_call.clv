@@ -1,0 +1,13 @@
+// Elab: `Task<T>` cannot escape its `scope { }` through a `&mut` callee
+fun stash(dst: &mut Task<U64>?, t: Task<U64>) {
+  dst = Some(t)
+}
+
+export suspend fun f(): U64 {
+  var out: Task<U64>? = null
+  scope {
+    val t = spawn { 42u64 }
+    stash(out, t)
+  }
+  0u64
+}

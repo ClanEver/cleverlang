@@ -1,0 +1,6 @@
+// Unsafe: `unsafe { }` is forbidden inside `par for`
+export fun f(out: &mut Array<U64, 4>) {
+  par for (i, c in out.chunksExact(1)) {
+    c[0u64] = unsafe { i }
+  }
+}

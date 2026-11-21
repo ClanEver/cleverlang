@@ -136,26 +136,86 @@ def qualBody (ms : List (String × Bool)) (this : String) : FunBody → FunBody
   | .block p ss => .block p (ss.map (qualS ms this ""))
   | .none => .none
 
-/-- The name `This` in an expression (`This.empty()`) replaced by the head's name. -/
+mutual
+/-- The name `This` in an expression (`This.empty()`, `This.SIZE`, etc.) replaced by the head's name. -/
 partial def substThisE (h : String) (e : Expr) : Expr :=
   match e with
-  | .methodCall p (.ident q "This") m as => .methodCall p (.ident q h) m (as.map fun (.mk ap n v) => .mk ap n (substThisE h v))
-  | .methodCall p r m as => .methodCall p (substThisE h r) m (as.map fun (.mk ap n v) => .mk ap n (substThisE h v))
-  | .call p f as => .call p f (as.map fun (.mk ap n v) => .mk ap n (substThisE h v))
+  | .methodCall p (.ident q "This") m as => .methodCall p (.ident q h) m (as.map (substThisA h))
+  | .methodCall p r m as => .methodCall p (substThisE h r) m (as.map (substThisA h))
+  | .call p f as => .call p f (as.map (substThisA h))
+  | .tyCall p f ts as => .tyCall p f (ts.map (substThis (.named p h))) (as.map (substThisA h))
   | .binary p o a b => .binary p o (substThisE h a) (substThisE h b)
   | .unary p o a => .unary p o (substThisE h a)
   | .ifE p c a b => .ifE p (substThisE h c) (substThisE h a) (b.map (substThisE h))
+  | .whenE p arms el =>
+    .whenE p (arms.map fun (.mk q c b) => .mk q (substThisE h c) (substThisE h b)) (el.map (substThisE h))
+  | .block p ss => .block p (ss.map (substThisS h))
+  | .field p (.ident q "This") n => .field p (.ident q h) n
   | .field p r n => .field p (substThisE h r) n
   | .index p a i => .index p (substThisE h a) (substThisE h i)
-  | e => e
+  | .arrayLit p es => .arrayLit p (es.map (substThisE h))
+  | .arrayRepeat p e n => .arrayRepeat p (substThisE h e) n
+  | .tuple p es => .tuple p (es.map (substThisE h))
+  | .tupleField p r k => .tupleField p (substThisE h r) k
+  | .vecCons p l n m as => .vecCons p (substThis (.named p h) l) (substThis (.named p h) n) m (as.map (substThisA h))
+  | .strLit p ts es => .strLit p ts (es.map (substThisE h))
+  | .bufCons p el m as => .bufCons p (substThis (.named p h) el) m (as.map (substThisA h))
+  | .safeMember p r n as => .safeMember p (substThisE h r) n (as.map (·.map (substThisA h)))
+  | .elvis p a b => .elvis p (substThisE h a) (substThisE h b)
+  | .tryE p x => .tryE p (substThisE h x)
+  | .unwrap p x => .unwrap p (substThisE h x)
+  | .isE p x neg q => .isE p (substThisE h x) neg q
+  | .whenS p subj arms el =>
+    .whenS p (substThisE h subj) (arms.map fun (.mk q ps b) => .mk q ps (substThisE h b)) (el.map (substThisE h))
+  | .parReduce p gpu gr idx srcs b =>
+    .parReduce p gpu (gr.map (substThisE h)) idx
+      (srcs.map fun (.mk q n s sz ex el) => .mk q n (substThisE h s) (substThisE h sz) ex el) (substThisE h b)
+  | .lambda p ps ss => .lambda p ps (ss.map (substThisS h))
+  | .intLit .. | .floatLit .. | .boolLit .. | .unitLit .. | .ident .. | .bytesLit .. | .null .. => e
+
+partial def substThisA (h : String) : Arg → Arg
+  | .mk p n v => .mk p n (substThisE h v)
+
+partial def substThisL (h : String) : LValue → LValue
+  | .var p n => .var p n
+  | .index p b i => .index p (substThisL h b) (substThisE h i)
+  | .field p b n => .field p (substThisL h b) n
+
+partial def substThisS (h : String) : Stmt → Stmt
+  | .valDecl p n t e => .valDecl p n (t.map (substThis (.named p h))) (substThisE h e)
+  | .varDecl p n t e => .varDecl p n (t.map (substThis (.named p h))) (substThisE h e)
+  | .assign p lv op v => .assign p (substThisL h lv) op (substThisE h v)
+  | .forRange p v t lo hi b => .forRange p v (t.map (substThis (.named p h))) (substThisE h lo) (substThisE h hi) (b.map (substThisS h))
+  | .lanesFor p fp v t lo hi b => .lanesFor p fp v (t.map (substThis (.named p h))) (substThisE h lo) (substThisE h hi) (b.map (substThisS h))
+  | .whileLoop p c m b => .whileLoop p (substThisE h c) (m.map (substThisE h)) (b.map (substThisS h))
+  | .forChunks p par idx srcs b =>
+    .forChunks p par idx
+      (srcs.map fun (.mk q n s sz ex el) => .mk q n (substThisE h s) (substThisE h sz) ex el) (b.map (substThisS h))
+  | .forIn p vs s b => .forIn p vs (substThisE h s) (b.map (substThisS h))
+  | .ret p v => .ret p (v.map (substThisE h))
+  | .expr p e => .expr p (substThisE h e)
+  | .valTuple p ps e => .valTuple p ps (substThisE h e)
+  | .brk p => .brk p
 
 /-- `This` replaced by `h` in a type. -/
 partial def substThis (h : TypeExpr) : TypeExpr → TypeExpr
   | .named _ "This" => h
   | .array p e l => .array p (substThis h e) l
+  | .optional p e => .optional p (substThis h e)
   | .app p n as => .app p n (as.map (substThis h))
   | .tuple p ts => .tuple p (ts.map (substThis h))
+  | .fn p ps r o => .fn p (ps.map fun (m, t) => (m, substThis h t)) (substThis h r) o
   | t => t
+end
+
+/-- Does type parameter `v` occur as a type argument in head type `t`? -/
+partial def headUsesTvar (v : String) : TypeExpr → Bool
+  | .named _ n => n == v
+  | .app _ _ as => as.any (headUsesTvar v)
+  | .array _ e _ | .optional _ e => headUsesTvar v e
+  | .tuple _ ts => ts.any (headUsesTvar v)
+  | .fn _ ps r _ => ps.any (headUsesTvar v ·.2) || headUsesTvar v r
+  | .intArg .. => false
 
 /-- The builtin scalar type names an impl may be for. -/
 def scalarNames : List String :=
@@ -374,7 +434,7 @@ def desugar (prog : Program) : Except String (Program × List TraitInfo × List 
         unless tps.contains v do
           errAt i.pos s!"`impl {i.trait} for {hname}`: the bound on `{v}` is not on a type parameter of the impl"
       for (tp, v) in i.tparams do
-        unless (hname.splitOn v).length > 1 do
+        unless headUsesTvar v i.head do
           errAt tp s!"type parameter `{v}` of `impl {i.trait} for {hname}` does not occur in the head (SPEC-v3 §3.4 rule 4)"
       -- `Bytes` is `Buf<U8>`: an impl for each would be two impls for one type
       if let some o := impls.find? fun o => o.trait == i.trait &&

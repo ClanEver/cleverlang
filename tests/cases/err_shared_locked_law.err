@@ -1,0 +1,1 @@
+law bad cannot call `bump`, which uses `Atomic` or `Locked` shared state

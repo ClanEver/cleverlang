@@ -1,0 +1,1 @@
+`mask` of `impl Mask for M` has mismatched `Secret` labels compared to trait `Mask`

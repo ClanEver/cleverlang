@@ -1,0 +1,7 @@
+// Shared state: `Atomic` operations are forbidden inside `par for`
+export fun f(out: &mut Array<U64, 4>) {
+  val a = Atomic<U64>(0u64)
+  par for (i, c in out.chunksExact(1)) {
+    c[0u64] = a.fetchAdd(1u64)
+  }
+}

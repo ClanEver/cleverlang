@@ -1,0 +1,1 @@
+`unsafe { .. }` is not allowed in a contract, law, loop invariant or constant

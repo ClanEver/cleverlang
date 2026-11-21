@@ -1,0 +1,12 @@
+// Traits: type parameter `T` does not occur as a type argument in `Tree<U64>` (even though "T" is a substring of "Tree")
+trait Marker {
+  fun mark(&this): U64
+}
+
+data Tree<A>(val x: A)
+
+impl<T> Marker for Tree<U64> {
+  fun mark(&this): U64 = this.x
+}
+
+export fun f(t: &Tree<U64>): U64 = t.mark()

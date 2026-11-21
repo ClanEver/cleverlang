@@ -1,0 +1,6 @@
+// Unsafe: `unsafe { }` is forbidden inside `ensures`
+export fun f(x: U64): U64
+  ensures unsafe { result == x }
+{
+  x
+}

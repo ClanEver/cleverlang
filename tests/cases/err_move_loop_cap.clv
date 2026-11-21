@@ -1,0 +1,138 @@
+// Moves: a loop with >64 chained moves across iterations must fail cleanly instead of silently stopping
+export fun f(n: U64): U64 {
+  var b0 = Bytes.zeros(1u64)
+  var b1 = Bytes.zeros(1u64)
+  var b2 = Bytes.zeros(1u64)
+  var b3 = Bytes.zeros(1u64)
+  var b4 = Bytes.zeros(1u64)
+  var b5 = Bytes.zeros(1u64)
+  var b6 = Bytes.zeros(1u64)
+  var b7 = Bytes.zeros(1u64)
+  var b8 = Bytes.zeros(1u64)
+  var b9 = Bytes.zeros(1u64)
+  var b10 = Bytes.zeros(1u64)
+  var b11 = Bytes.zeros(1u64)
+  var b12 = Bytes.zeros(1u64)
+  var b13 = Bytes.zeros(1u64)
+  var b14 = Bytes.zeros(1u64)
+  var b15 = Bytes.zeros(1u64)
+  var b16 = Bytes.zeros(1u64)
+  var b17 = Bytes.zeros(1u64)
+  var b18 = Bytes.zeros(1u64)
+  var b19 = Bytes.zeros(1u64)
+  var b20 = Bytes.zeros(1u64)
+  var b21 = Bytes.zeros(1u64)
+  var b22 = Bytes.zeros(1u64)
+  var b23 = Bytes.zeros(1u64)
+  var b24 = Bytes.zeros(1u64)
+  var b25 = Bytes.zeros(1u64)
+  var b26 = Bytes.zeros(1u64)
+  var b27 = Bytes.zeros(1u64)
+  var b28 = Bytes.zeros(1u64)
+  var b29 = Bytes.zeros(1u64)
+  var b30 = Bytes.zeros(1u64)
+  var b31 = Bytes.zeros(1u64)
+  var b32 = Bytes.zeros(1u64)
+  var b33 = Bytes.zeros(1u64)
+  var b34 = Bytes.zeros(1u64)
+  var b35 = Bytes.zeros(1u64)
+  var b36 = Bytes.zeros(1u64)
+  var b37 = Bytes.zeros(1u64)
+  var b38 = Bytes.zeros(1u64)
+  var b39 = Bytes.zeros(1u64)
+  var b40 = Bytes.zeros(1u64)
+  var b41 = Bytes.zeros(1u64)
+  var b42 = Bytes.zeros(1u64)
+  var b43 = Bytes.zeros(1u64)
+  var b44 = Bytes.zeros(1u64)
+  var b45 = Bytes.zeros(1u64)
+  var b46 = Bytes.zeros(1u64)
+  var b47 = Bytes.zeros(1u64)
+  var b48 = Bytes.zeros(1u64)
+  var b49 = Bytes.zeros(1u64)
+  var b50 = Bytes.zeros(1u64)
+  var b51 = Bytes.zeros(1u64)
+  var b52 = Bytes.zeros(1u64)
+  var b53 = Bytes.zeros(1u64)
+  var b54 = Bytes.zeros(1u64)
+  var b55 = Bytes.zeros(1u64)
+  var b56 = Bytes.zeros(1u64)
+  var b57 = Bytes.zeros(1u64)
+  var b58 = Bytes.zeros(1u64)
+  var b59 = Bytes.zeros(1u64)
+  var b60 = Bytes.zeros(1u64)
+  var b61 = Bytes.zeros(1u64)
+  var b62 = Bytes.zeros(1u64)
+  var b63 = Bytes.zeros(1u64)
+  var b64 = Bytes.zeros(1u64)
+  var b65 = Bytes.zeros(1u64)
+  for (i in 0u64 until n) {
+    if (i == 0u64) { val drop0 = b0 }
+    if (i == 1u64) { b0 = b1 }
+    if (i == 2u64) { b1 = b2 }
+    if (i == 3u64) { b2 = b3 }
+    if (i == 4u64) { b3 = b4 }
+    if (i == 5u64) { b4 = b5 }
+    if (i == 6u64) { b5 = b6 }
+    if (i == 7u64) { b6 = b7 }
+    if (i == 8u64) { b7 = b8 }
+    if (i == 9u64) { b8 = b9 }
+    if (i == 10u64) { b9 = b10 }
+    if (i == 11u64) { b10 = b11 }
+    if (i == 12u64) { b11 = b12 }
+    if (i == 13u64) { b12 = b13 }
+    if (i == 14u64) { b13 = b14 }
+    if (i == 15u64) { b14 = b15 }
+    if (i == 16u64) { b15 = b16 }
+    if (i == 17u64) { b16 = b17 }
+    if (i == 18u64) { b17 = b18 }
+    if (i == 19u64) { b18 = b19 }
+    if (i == 20u64) { b19 = b20 }
+    if (i == 21u64) { b20 = b21 }
+    if (i == 22u64) { b21 = b22 }
+    if (i == 23u64) { b22 = b23 }
+    if (i == 24u64) { b23 = b24 }
+    if (i == 25u64) { b24 = b25 }
+    if (i == 26u64) { b25 = b26 }
+    if (i == 27u64) { b26 = b27 }
+    if (i == 28u64) { b27 = b28 }
+    if (i == 29u64) { b28 = b29 }
+    if (i == 30u64) { b29 = b30 }
+    if (i == 31u64) { b30 = b31 }
+    if (i == 32u64) { b31 = b32 }
+    if (i == 33u64) { b32 = b33 }
+    if (i == 34u64) { b33 = b34 }
+    if (i == 35u64) { b34 = b35 }
+    if (i == 36u64) { b35 = b36 }
+    if (i == 37u64) { b36 = b37 }
+    if (i == 38u64) { b37 = b38 }
+    if (i == 39u64) { b38 = b39 }
+    if (i == 40u64) { b39 = b40 }
+    if (i == 41u64) { b40 = b41 }
+    if (i == 42u64) { b41 = b42 }
+    if (i == 43u64) { b42 = b43 }
+    if (i == 44u64) { b43 = b44 }
+    if (i == 45u64) { b44 = b45 }
+    if (i == 46u64) { b45 = b46 }
+    if (i == 47u64) { b46 = b47 }
+    if (i == 48u64) { b47 = b48 }
+    if (i == 49u64) { b48 = b49 }
+    if (i == 50u64) { b49 = b50 }
+    if (i == 51u64) { b50 = b51 }
+    if (i == 52u64) { b51 = b52 }
+    if (i == 53u64) { b52 = b53 }
+    if (i == 54u64) { b53 = b54 }
+    if (i == 55u64) { b54 = b55 }
+    if (i == 56u64) { b55 = b56 }
+    if (i == 57u64) { b56 = b57 }
+    if (i == 58u64) { b57 = b58 }
+    if (i == 59u64) { b58 = b59 }
+    if (i == 60u64) { b59 = b60 }
+    if (i == 61u64) { b60 = b61 }
+    if (i == 62u64) { b61 = b62 }
+    if (i == 63u64) { b62 = b63 }
+    if (i == 64u64) { b63 = b64 }
+    if (i == 65u64) { b64 = b65 }
+  }
+  0u64
+}
