@@ -283,6 +283,24 @@ fi
 grep -E 'theorems$' <<<"$vout"
 echo "ok"
 
+# ---- compiler proofs: the scheduler's validator is sound (SPEC-v2 §6.2) ----
+echo "== axiom audit (proofs/sched_audit.lean)"
+lake build Clever.Flow.SchedProofs 2>&1 | tail -n 1
+if ! sout=$(lake env lean --run proofs/sched_audit.lean 2>&1); then
+  echo "$sout"; echo "FAIL: a scheduler-validator theorem is missing, a definition is partial, or one depends on an unexpected axiom"; exit 1
+fi
+grep -E 'theorems' <<<"$sout"
+echo "ok"
+
+# ---- compiler proofs: Elab's range analysis deletes only checks that cannot fail ----
+echo "== axiom audit (proofs/range_audit.lean)"
+lake build Clever.Core.RangeProofs 2>&1 | tail -n 1
+if ! rout=$(lake env lean --run proofs/range_audit.lean 2>&1); then
+  echo "$rout"; echo "FAIL: a range-analysis theorem is missing, rangeOf is partial, or one depends on an unexpected axiom"; exit 1
+fi
+grep -E 'theorems' <<<"$rout"
+echo "ok"
+
 # lib/crypto: statuses through `clever prove` (kernel + axiom audit) and its own mutants
 echo "== lib/crypto laws (tests/crypto/sha2_proofs.py)"
 if [[ $MUTANTS -eq 1 ]]; then

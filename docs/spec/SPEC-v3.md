@@ -2365,7 +2365,8 @@ to be zero, and only then is the report line plain `noabort: proven`. `clever c`
 What `noabort: proven` rests on (2026-11-17, stream `std-proofs`; the word is the report's,
 the obligation is a check of the build, not a theorem of the Lean model): the obligation is
 evaluated on the optimized Flow (`Flow/NoAbort.lean`), so a site counts as gone when (a) Elab's
-range analysis never emitted its check (tested, not proven), (b) the linear engine removed
+range analysis never emitted its check (its rules are proven sound against the Core evaluator,
+`Clever/Core/RangeProofs.lean`, with the trusted links listed there), (b) the linear engine removed
 it with a certificate its checker accepted (the checker is proven sound in Lean, SPEC-v2
 §1.6), (c) another optimizer pass removed it (interval analysis, constant folding, a proven
 `ensures` or loop invariant used as a fact), which the per-build translation validator
@@ -2572,7 +2573,7 @@ against the runtime.
 | Host capability refines its model | **assumed**, listed per capability and per member |
 | `pure extern` equals its model / satisfies its `ensures` | **assumed**, listed; laws that use a guarded `extern.*` axiom are reported `proven (assuming …)` |
 | One model value per host resource (affinity of capabilities, consuming attenuations, one capability per class per export) | tested (typing rules); it is what makes the next row meaningful |
-| `@noabort` | checked on the optimized Flow of each build (the report says `proven`), excluding resource, boundary and host traps unless `strict`; it rests on the proofs and certificates that removed each site, and also on Elab's range analysis (tested), the translation validator's walker (trusted) and Lower (tested) (§4.3) |
+| `@noabort` | checked on the optimized Flow of each build (the report says `proven`), excluding resource, boundary and host traps unless `strict`; it rests on the proofs and certificates that removed each site, and also on Elab's range analysis (rules proven, `Clever/Core/RangeProofs.lean`), the translation validator's walker (trusted) and Lower (tested) (§4.3) |
 | Laws about STFs written with `&mut Storage` | proven about the model (state passing); hold for the deployed code modulo the assumed refinement and the Substrate adapter (tested) |
 
 ### 4.11 Required tests

@@ -1020,14 +1020,15 @@ contains the table; the validator evaluates the table itself on every pair whose
 output inverts), so its cost is O(n²) comparisons plus one table evaluation per inverted
 pair; an unchanged region costs one equality test.
 
-`Clever/Flow/SchedProofs.lean` proves, for straight-line pure scalar instructions (`bin`,
-`not`, `zext`, `trunc`, `sext`, `select`, `mov`, `prim`) over a local store, that any
-permutation preserving the data dependencies of the table yields the same final store as
-the input. The instructions are modelled as writes of one local from a function of the
-locals they read (`PInst`, with that footprint as a hypothesis), and the permutation is
-described front to back as the list scheduler builds it (`Respects`: the next output item
-is independent of every input item it passes). Memory, guards and units are covered by
-tests.
+`Clever/Flow/SchedProofs.lean` proves the validator sound (`checkFunc_sound`, 2026-11-22):
+whatever it accepts ends exactly as the input does — the same locals, memory, stack pointer,
+branch, returned values, or trap reason and memory — on every machine state, for every callee
+and every assignment of objects to roots that keeps distinct roots disjoint and data
+segments read-only, whenever the input does not fail. The semantics is
+`Clever/Flow/SchedSem.lean`, a total restatement of the interpreter's machine on Flow (its
+module doc lists the departures: a call oracle, fuel for loop iterations only, `undef` for
+uninitialized reads in pure code, objects); the proof covers memory, guards, calls and units,
+and is audited by `proofs/sched_audit.lean`.
 
 ### 6.3 `lanes for`
 
@@ -1069,9 +1070,8 @@ for (i in m / 4 * 4 until m) { acc[0] = fwdRec(recs, i, acc[0]) }   // the tail
 
 | Claim | Status |
 |---|---|
-| Output is a dependency-respecting permutation | checked by the validator at compile time (tested validator) |
-| Such a permutation preserves pure scalar computation | proven (`SchedProofs.lean`) |
-| It preserves memory and trap behavior | tested (`Clever/Tests/Sched.lean`, the suite on the C target) |
+| Output is a dependency-respecting permutation | checked by the validator at compile time; that it accepts only such permutations is proven (`matchItems_respects`) |
+| Such a permutation preserves values, memory and trap behavior | proven against the Flow semantics `SchedSem.lean` (`SchedProofs.lean`, `checkFunc_sound`); the semantics' agreement with the interpreter is tested (`Clever/Tests/Sched.lean`, the suite on the C target) |
 | `lanes for` is the sequential loop | by construction (Elab expands it), tested against Python models |
 | The scheduled order is faster | measured (§10), never assumed |
 

@@ -1,28 +1,69 @@
+import Clever.Flow.SchedProofs.Lift
+
 /-!
-# Clever.Flow.SchedProofs — reordering pure scalar code preserves the final store (§6.2)
+# Clever.Flow.SchedProofs — the scheduler's validator is sound (SPEC-v2 §6.2, §6.5)
 
-SPEC-v2 §6.5: for straight-line pure scalar instructions (`bin`, `not`, `zext`, `trunc`,
-`sext`, `select`, `mov`, `prim`) over a local store, any permutation that keeps the data
-dependencies of the table of §6.1 yields the same final store as the input.
+The scheduler (`Flow/Sched.lean`) reorders the items of every region and hands its output to
+the independent validator `SchedCheck.checkFunc`; a rejection is an internal compiler error.
+This file and `Clever/Flow/SchedProofs/` prove that **everything the validator accepts is
+correct**:
 
-Each such instruction writes one local (`prim` with several results is several writes of
-the same shape) with a value computed from the locals it reads and nothing else: no memory,
-no trap. `PInst` is that shape: `dst`, the locals `srcs` it reads, and `eval`, which may
-look only at `srcs` (`footprint`). Two instructions are independent exactly when the data
-row of the table relates neither order (`Indep`: different destinations, neither reads the
-other's destination).
+```
+theorem Sem.checkFunc_sound (m : Module) (before after : Func)
+    (h : checkFunc m before after = .ok ()) (σ : Ctx) (hσ : σ.Good) (fuel : Nat) (s : St)
+    (hne : (execL σ (envOf m before) fuel before.body s).out ≠ .err) :
+    (execL σ (envOf m before) fuel after.body s).out =
+      (execL σ (envOf m before) fuel before.body s).out
+```
 
-A dependency-respecting permutation is described the way the list scheduler builds it
-(`Respects`): the output's first item `x` comes from anywhere in the input, provided every
-input item before it is independent of it, and the rest of the output respects the rest of
-the input. (The validator's pairwise condition — no inverted pair is dependent — implies
-this: the first output item has no dependent predecessor among the input items it passed.)
+The scheduled body ends exactly as the original one does — normally with the same locals,
+memory and stack pointer, by the same branch, returning the same values with the same memory,
+or trapping with the same reason and the same memory — from every machine state, for every
+callee (calls go to an arbitrary oracle), with any amount of loop fuel, whenever the original
+does not fail. The semantics is `Clever/Flow/SchedSem.lean`, a total restatement of the
+reference interpreter `Interp.exec` (which is `partial`, so nothing can be proved about it
+directly); its module doc lists the five places where it differs from the interpreter and why
+(call oracle, fuel, uninitialized reads in pure code, the flat-memory shortcuts, objects).
 
-Memory, guards and units are not covered here; they are tested (`Clever/Tests/Sched.lean`,
-the validator on every compile, and the differential suite).
+`σ.Good` is the assumption the dependency table of §6.1 rests on and nothing else: accesses
+through distinct roots (`alloca`s, `restrict` pointer parameters) stay in disjoint objects,
+data segments are read-only. The theorem holds for every `Env` the validator is given: the
+root and stability analysis of `envOf` is not trusted (a wrong root makes an access leave its
+object, which the semantics treats as undefined).
+
+How it is proved (each file's module doc has the details):
+
+* `SchedProofs/Mem`: the interpreter's memory as bytes at locations; `Mem.read`/`Mem.write`
+  frame and congruence lemmas.
+* `SchedProofs/Footprint` (`frame`): a run of a loop-free, non-barrier instruction writes
+  only the locals `info` lists, changes only the bytes its log marks as written, and logs only
+  accesses that `info`'s `mem` records account for, at the address and size they describe.
+* `SchedProofs/Stable` (`stable`): a run depends only on the locals `info` says it reads and on
+  the bytes it touches.
+* `SchedProofs/Commute`, `SchedProofs/Swap` (`commute`): two items that `depends` leaves
+  unordered commute; `acc_disjoint` is where `mayOverlap`'s three rules (distinct roots, data
+  segments, disjoint constant offsets from one address) meet `σ.Good`.
+* `SchedProofs/Region` (`run_respects`): a reordering in which no item moves above one it
+  depends on (`Respects`) is correct.
+* `SchedProofs/Check` (`matchItems_respects`): the validator's matching accepts only such
+  reorderings (its pairwise check that no inverted pair depends on each other is exactly that).
+* `SchedProofs/Lift` (`checkList_sound`, `checkFunc_sound`): regions, units, blocks, loops and
+  `ite`s, by induction on the input.
+
+`proofs/sched_audit.lean` checks that every theorem above depends only on `propext`,
+`Classical.choice` and `Quot.sound`.
+
+The section below is the first, pure-scalar version of §6.5 (an abstract store, no memory, no
+traps); `checkFunc_sound` supersedes it and it is kept as a small self-contained example.
 -/
 
 namespace Clever.Flow.Sched.Proofs
+
+/-! ## Pure scalar code on an abstract store
+
+For straight-line pure scalar instructions over a local store (`PInst`: a destination, the
+locals it reads, and an `eval` that looks only at those), any permutation that keeps the data
+dependencies (`Respects`, built front to back) yields the same final store (`run_respects`). -/
 
 /-- A pure instruction writing `dst` from the locals `srcs`. -/
 structure PInst (α : Type) where
@@ -104,3 +145,16 @@ theorem Respects.perm {l l' : List (PInst α)} (h : Respects l l') : l.Perm l' :
     exact (List.perm_middle).trans (List.Perm.cons x ih)
 
 end Clever.Flow.Sched.Proofs
+
+namespace Clever.Flow.Sched
+
+/-- **The scheduler's validator is sound** (the statement of `Sem.checkFunc_sound`, under the
+name the trust report and the audit use). -/
+theorem checkFunc_sound (m : Module) (before after : Func) (h : checkFunc m before after = .ok ())
+    (σ : Sem.Ctx) (hσ : σ.Good) (fuel : Nat) (s : Sem.St)
+    (hne : (Sem.execL σ (envOf m before) fuel before.body s).out ≠ .err) :
+    (Sem.execL σ (envOf m before) fuel after.body s).out =
+      (Sem.execL σ (envOf m before) fuel before.body s).out :=
+  Sem.checkFunc_sound m before after h σ hσ fuel s hne
+
+end Clever.Flow.Sched

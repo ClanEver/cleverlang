@@ -38,6 +38,8 @@ ops `Clever/Flow/InterpFastProofs.lean` lists.
 This machine is the reference. `clever run`, comptime and scripts run the same programs on the
 fast interpreter, `Clever/Flow/InterpFast.lean` (SPEC-v3 §6.11), which gives every call it
 does not finish itself back to `callFuncWith` here; `clever run --interp=spec` runs this one.
+`exec` is `partial`; `Clever/Flow/SchedSem.lean` restates it as a total function on Flow
+(using the value and memory functions below) for the scheduler's proofs.
 
 ## Memory model
 One flat little-endian byte memory: `[0, mem.size)` holds the caller's buffers (the `mem`
@@ -904,16 +906,20 @@ def free? (H : Heap) (x : Nat) : Option Heap := do
 /-- Block id and offset of a heap address. -/
 @[inline] def loc (x : Nat) : Nat × Nat := ((x - heapBase) >>> 32, (x - heapBase) % (2 ^ 32))
 
-/-- `n` bytes at `x`, if they lie inside one live block. -/
-def read (H : Heap) (x n : Nat) : Option ByteArray :=
-  let (id, off) := loc x
+/-- `n` bytes at offset `off` of block `id`, if they lie inside that live block. -/
+def readAt (H : Heap) (id off n : Nat) : Option ByteArray :=
   match H.blocks[id]? with
   | some (some b) => if off + n ≤ b.size then some (b.extract off (off + n)) else none
   | _ => none
 
-/-- Write `bs` at `x`, if it lies inside one live block. -/
-def write (H : Heap) (x : Nat) (bs : ByteArray) : Option Heap :=
-  let (id, off) := loc x
+/-- `n` bytes at `x`, if they lie inside one live block. (The block lookup is a function of
+its own, `readAt`, so that the Lean kernel can unfold `read` without evaluating the address
+arithmetic: `Clever/Flow/SchedProofs/Mem.lean` reasons about it.) -/
+def read (H : Heap) (x n : Nat) : Option ByteArray :=
+  H.readAt (loc x).1 (loc x).2 n
+
+/-- Write `bs` at offset `off` of block `id`, if it lies inside that live block. -/
+def writeAt (H : Heap) (id off : Nat) (bs : ByteArray) : Option Heap :=
   match H.blocks[id]? with
   | some (some b) =>
     if off + bs.size ≤ b.size then
@@ -921,6 +927,10 @@ def write (H : Heap) (x : Nat) (bs : ByteArray) : Option Heap :=
       some { H with blocks := blocks.set! id (some (bs.copySlice 0 b off bs.size)) }
     else none
   | _ => none
+
+/-- Write `bs` at `x`, if it lies inside one live block. -/
+def write (H : Heap) (x : Nat) (bs : ByteArray) : Option Heap :=
+  H.writeAt (loc x).1 (loc x).2 bs
 
 /-- `hrealloc` (SPEC-v3 §2.4): a new block of `size` bytes holding the first
 `min(size, size(x))` bytes of the live block at `x` (`none`: no old block), the rest zero
@@ -1442,28 +1452,28 @@ private def addrOps (a : CAddr) : List COp :=
   a.base :: a.index.toList
 
 /-- Little-endian read of `n ≤ 8` bytes at `a` (accumulator starts at 0). -/
-private def loadLE (M : ByteArray) (a : Nat) : Nat → UInt64 → UInt64
+def loadLE (M : ByteArray) (a : Nat) : Nat → UInt64 → UInt64
   | 0, acc => acc
   | k + 1, acc => loadLE M a k ((acc <<< 8) ||| (M.get! (a + k)).toUInt64)
 
 /-- Little-endian write of the low `n` bytes of `v` at `a`. -/
-private def storeLE : ByteArray → Nat → UInt64 → Nat → ByteArray
+def storeLE : ByteArray → Nat → UInt64 → Nat → ByteArray
   | M, _, _, 0 => M
   | M, a, v, k + 1 => storeLE (M.set! a v.toUInt8) (a + 1) (v >>> 8) k
 
-private def fill (M : ByteArray) (b : UInt8) (a n : Nat) : ByteArray := Id.run do
+def fill (M : ByteArray) (b : UInt8) (a n : Nat) : ByteArray := Id.run do
   let mut M := M
   for i in [a:a+n] do M := M.set! i b
   M
 
 /-- A load of width `w` at offset `x` of `B` (`none`: a `w1` byte that is not 0/1). -/
-@[inline] private def ldRV (B : ByteArray) (x : Nat) : W → Option RV
+@[inline] def ldRV (B : ByteArray) (x : Nat) : W → Option RV
   | .w128 => some (.v (loadLE B x 8 0) (loadLE B (x + 8) 8 0))
   | .w1 => let b := B.get! x; if b ≤ 1 then some (.v b.toUInt64 0) else none
   | w => some (.v (loadLE B x w.bytes 0) 0)
 
 /-- The bytes a store of width `w` writes. -/
-@[inline] private def stBytes (w : W) (lo hi : UInt64) : ByteArray :=
+@[inline] def stBytes (w : W) (lo hi : UInt64) : ByteArray :=
   match w with
   | .w128 => storeLE (storeLE (zeroBytes 16) 0 lo 8) 8 hi 8
   | .w1 => ByteArray.mk #[(lo &&& 1).toUInt8]
