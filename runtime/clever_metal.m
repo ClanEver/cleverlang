@@ -31,8 +31,22 @@ static NSUInteger g_tpg = 0;
 
 static double now_s(void) {
   static mach_timebase_info_data_t tb;
-  if (tb.denom == 0) mach_timebase_info(&tb);
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    mach_timebase_info(&tb);
+  });
   return (double)mach_absolute_time() * (double)tb.numer / (double)tb.denom * 1e-9;
+}
+
+static int round_up_page(size_t bytes, size_t page, size_t *out) {
+  if (page == 0) return 0;
+  if (bytes == 0) {
+    *out = page;
+    return 1;
+  }
+  if (bytes > SIZE_MAX - (page - 1)) return 0;
+  *out = ((bytes + page - 1) / page) * page;
+  return 1;
 }
 
 __attribute__((noreturn, format(printf, 1, 2)))
@@ -82,8 +96,8 @@ static struct { uintptr_t base; size_t len; void *buf; } g_reg[CLV_REG_MAX];
 
 void *clv_metal_alloc(size_t bytes) {
   size_t page = (size_t)getpagesize();
-  size_t n = (bytes + page - 1) / page * page;
-  if (n == 0) n = page;
+  size_t n;
+  if (!round_up_page(bytes, page, &n)) return NULL;
   void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
   if (p == MAP_FAILED) return NULL;
   os_unfair_lock_lock(&g_lock);
@@ -102,10 +116,10 @@ void *clv_metal_alloc(size_t bytes) {
 }
 
 void clv_metal_free(void *p, size_t bytes) {
-  size_t page = (size_t)getpagesize();
-  size_t n = (bytes + page - 1) / page * page;
-  if (n == 0) n = page;
   if (!p) return;
+  size_t page = (size_t)getpagesize();
+  size_t n;
+  if (!round_up_page(bytes, page, &n)) return;
   os_unfair_lock_lock(&g_lock);
   for (int i = 0; i < CLV_REG_MAX; i++)
     if (g_reg[i].buf && g_reg[i].base == (uintptr_t)p) {
@@ -197,46 +211,71 @@ void clv_metal_launch(clv_metal_kernel *k, uint64_t count,
 
     double t0 = now_s();
     uint64_t copied = 0, shared = 0;
-    id<MTLBuffer> mb[nbufs > 0 ? nbufs : 1];
-    NSUInteger moff[nbufs > 0 ? nbufs : 1];
-    int is_copy[nbufs > 0 ? nbufs : 1];
+    if (ncaps == 0 || !caps)
+      die("kernel %s: missing capture buffer", k->name);
+    if ((uint64_t)ncaps > 4096u / 8u)
+      die("kernel %s: captures (%u words, %llu bytes) exceed Metal 4096-byte setBytes limit",
+          k->name, ncaps, (unsigned long long)ncaps * 8ull);
+    NSMutableArray<id<MTLBuffer>> *mb = [NSMutableArray arrayWithCapacity:nbufs];
+    NSUInteger *moff = nbufs ? calloc(nbufs, sizeof *moff) : NULL;
+    int *is_copy = nbufs ? calloc(nbufs, sizeof *is_copy) : NULL;
+    if (nbufs && (!moff || !is_copy)) {
+      free(moff);
+      free(is_copy);
+      die("kernel %s: out of host memory for %u buffers", k->name, nbufs);
+    }
     for (uint32_t j = 0; j < nbufs; j++) {
       uint64_t len;
       if (bufs[j].stride == 0)
         len = bufs[j].bytes;      /* captured read-only memory (SPEC-v3 §5.3) */
-      else if (__builtin_mul_overflow(count, bufs[j].stride, &len))
+      else if (__builtin_mul_overflow(count, bufs[j].stride, &len)) {
+        free(moff);
+        free(is_copy);
         die("kernel %s: buffer %u is larger than the address space", k->name, j);
+      }
       if (len == 0) len = 1;
       moff[j] = 0;
       os_unfair_lock_lock(&g_lock);
-      mb[j] = registered_locked(bufs[j].ptr, len, &moff[j]);
+      id<MTLBuffer> buf = registered_locked(bufs[j].ptr, len, &moff[j]);
       os_unfair_lock_unlock(&g_lock);
-      if (mb[j]) {
+      if (buf) {
         is_copy[j] = 0;
         shared += len;
       } else if (((uintptr_t)bufs[j].ptr & (g_page - 1)) == 0) {
-        size_t whole = (len + g_page - 1) / g_page * g_page;
-        mb[j] = [g_dev newBufferWithBytesNoCopy:bufs[j].ptr
+        size_t whole;
+        if (len <= (uint64_t)SIZE_MAX && round_up_page((size_t)len, g_page, &whole)) {
+          buf = [g_dev newBufferWithBytesNoCopy:bufs[j].ptr
                                          length:whole
                                         options:MTLResourceStorageModeShared
                                     deallocator:nil];
-        is_copy[j] = 0;
-        shared += len;
-      } else {
-        mb[j] = nil;
+          if (buf) {
+            is_copy[j] = 0;
+            shared += len;
+          }
+        }
       }
-      if (!mb[j]) {
-        mb[j] = [g_dev newBufferWithBytes:bufs[j].ptr
-                                   length:len
+      if (!buf) {
+        if (len <= (uint64_t)SIZE_MAX)
+          buf = [g_dev newBufferWithBytes:bufs[j].ptr
+                                   length:(NSUInteger)len
                                   options:MTLResourceStorageModeShared];
         is_copy[j] = 1;
         copied += len;
       }
-      if (!mb[j]) die("kernel %s: cannot create a %llu-byte buffer", k->name,
-                      (unsigned long long)len);
+      if (!buf) {
+        free(moff);
+        free(is_copy);
+        die("kernel %s: cannot create a %llu-byte buffer", k->name,
+            (unsigned long long)len);
+      }
+      [mb addObject:buf];
     }
     id<MTLBuffer> trap = [g_dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
-    if (!trap) die("kernel %s: cannot create the trap buffer", k->name);
+    if (!trap) {
+      free(moff);
+      free(is_copy);
+      die("kernel %s: cannot create the trap buffer", k->name);
+    }
     memset(trap.contents, 0, 16);
 
     id<MTLCommandBuffer> cb = [g_queue commandBuffer];
@@ -263,14 +302,19 @@ void clv_metal_launch(clv_metal_kernel *k, uint64_t count,
     [cb commit];
     [cb waitUntilCompleted];
     double t2 = now_s();
-    if (cb.status != MTLCommandBufferStatusCompleted)
+    if (cb.status != MTLCommandBufferStatusCompleted) {
+      free(moff);
+      free(is_copy);
       die("kernel %s failed on the GPU: %s", k->name,
           cb.error ? cb.error.localizedDescription.UTF8String : "unknown error");
+    }
     int trapped = *(uint32_t *)trap.contents != 0;
     if (!trapped)
       for (uint32_t j = 0; j < nbufs; j++)
         if (is_copy[j] && bufs[j].writable)
           memcpy(bufs[j].ptr, mb[j].contents, (size_t)(count * bufs[j].stride));
+    free(moff);
+    free(is_copy);
     double t3 = now_s();
 
     os_unfair_lock_lock(&g_lock);
