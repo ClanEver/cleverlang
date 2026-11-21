@@ -34,18 +34,21 @@ def kindName : TrapReason → String
 partial def tempDefs (f : Func) (xs : List Inst) : List (LocalId × Inst) := xs.flatMap fun i =>
   let isTemp (d : LocalId) : Bool := !(f.findLocal? d).any (·.mutable)
   match i with
-  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .select d .. | .mov d .. | .addr d .. =>
+  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .select d .. | .mov d ..
+  | .addr d .. | .load d .. =>
     if isTemp d then [(d, i)] else []
+  | .prim ds .. => ds.filterMap fun d => if isTemp d then some (d, i) else none
   | .block _ b | .loop _ b => tempDefs f b
   | .ite _ t e => tempDefs f t ++ tempDefs f e
   | _ => []
 
 def instReads : Inst → List LocalId
   | .bin _ _ _ a b => [a, b].filterMap fun | .local x => some x | _ => none
-  | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .mov _ a =>
+  | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a | .mov _ a =>
     [a].filterMap fun | .local x => some x | _ => none
   | .select _ _ c a b => [c, a, b].filterMap fun | .local x => some x | _ => none
-  | .addr _ a => (a.base :: a.index.toList).filterMap fun | .local x => some x | _ => none
+  | .addr _ a | .load _ _ a => (a.base :: a.index.toList).filterMap fun | .local x => some x | _ => none
+  | .prim _ _ args => args.filterMap fun | .local x => some x | _ => none
   | _ => []
 
 /-- The guards of `xs`: `(site, condition)` of every `ite c [trap] []` (either arm), and

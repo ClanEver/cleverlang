@@ -66,6 +66,26 @@ structure ActorInfo where
   heapFields : List (Nat × Nat) := []
   deriving Inhabited
 
+def alignUp (n a : Nat) : Nat := (n + a - 1) / a * a
+
+def slotSize : VTy → Nat
+  | .bv .w128 => 16
+  | .bv _ | .ptr => 8
+  | .vec l n => alignUp (l.bytes * n) 16
+
+/-- Layout of an actor message block: `{next : ptr, member : U64, done : U64, _, result, args..}`.
+Sizes the result slot dynamically (`max 16 (slotSize resTy)`) and each argument slot
+(`max 16 (slotSize argTy)`) so values larger than 16 bytes (e.g. wide `Vec`) never overlap. -/
+def msgLayout (resTys argTys : List VTy) : Except String (Nat × List Nat) := do
+  if resTys.length > 1 then throw "Coro: actor member with several results"
+  let resSize := match resTys with | [t] => max 16 (slotSize t) | _ => 16
+  let mut off := 32 + resSize
+  let mut argOffs : List Nat := []
+  for ty in argTys do
+    argOffs := argOffs ++ [off]
+    off := off + max 16 (slotSize ty)
+  pure (off, argOffs)
+
 structure Ctx where
   /-- Names of the transformed functions (callers use `bodyName`). -/
   susp : List String
@@ -74,6 +94,8 @@ structure Ctx where
   /-- Task roots (entry bodies, spawn bodies, actors `A$actor`) and their function ids. -/
   fnids : List (String × Nat)
   actors : List ActorInfo := []
+  /-- Precomputed `(totalMsgSize, argOffsets)` per actor member (`A$member`). -/
+  actorMsgLayouts : Std.HashMap String (Nat × List Nat) := {}
 
 def bodyName (c : Ctx) (f : String) : String := if c.entries.contains f then f ++ "$body" else f
 
@@ -272,18 +294,22 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
     | .send a m =>
       let some info := c.actors.find? (·.name == a) | throw s!"Coro: unknown actor {a}"
       let some j := info.members.idxOf? m | throw s!"Coro: actor {a} has no member {m}"
+      let some (msgSize, argOffs) := c.actorMsgLayouts[a ++ "$" ++ m]?
+        | throw s!"Coro: missing message layout for actor {a}.{m}"
       let some id := args.head? | throw "Coro: send without an actor"
+      unless args.tail.length == argOffs.length do
+        throw s!"Coro: actor {a}.{m} argument count mismatch"
       let k ← nextPoint
       let msg ← newLocal .ptr "msg"
       modify fun s => { s with saved := s.saved.push msg }
       let isk ← newLocal (.bv .w1) "resuming"
-      let mut post : List Inst := [.halloc msg (.imm .w64 (48 + 16 * args.tail.length)) 16,
+      let mut post : List Inst := [.halloc msg (.imm .w64 msgSize) 16,
         .store .w64 { base := .local msg, offset := 8 } (.imm .w64 j)]
-      for (v, q) in args.tail.zipIdx do
+      for (v, off) in args.tail.zip argOffs do
         let ty ← match v with
           | .local id => tyOf id
           | .imm w _ => pure (VTy.bv w)
-        post := post ++ [storeAt ty { base := .local msg, offset := 48 + 16 * q } v]
+        post := post ++ [storeAt ty { base := .local msg, offset := off } v]
       post := post ++ [← lockI, .call .direct [] postFn [.local st.s, id, .local msg], ← unlockI,
                        .mov st.moved (.imm .w1 1)]
       let dn ← newLocal (.bv .w64) "done"
@@ -325,6 +351,8 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
         let ty ← match v with
           | .local id => tyOf id
           | .imm w _ => pure (VTy.bv w)
+        if slotSize ty > 16 then
+          throw s!"Coro: channel element type {ty} exceeds 16-byte slot size"
         let sum ← newLocal (.bv .w64) "end"
         let pos ← newLocal (.bv .w64) "pos"
         let l1 ← newLocal (.bv .w64) "len1"
@@ -338,6 +366,8 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
       else
         let [d] := ds | throw "Coro: receive without a result"
         let dty ← tyOf d
+        if slotSize dty > 16 then
+          throw s!"Coro: channel element type {dty} exceeds 16-byte slot size"
         let h1 ← newLocal (.bv .w64) "head1"
         let h2 ← newLocal (.bv .w64) "head2"
         let l1 ← newLocal (.bv .w64) "len1"
@@ -402,13 +432,6 @@ partial def allocasOf (xs : List Inst) : List (LocalId × Nat × Nat) := xs.flat
   | .ite _ t e => allocasOf t ++ allocasOf e
   | _ => []
 
-def alignUp (n a : Nat) : Nat := (n + a - 1) / a * a
-
-def slotSize : VTy → Nat
-  | .bv .w128 => 16
-  | .bv _ | .ptr => 8
-  | .vec l n => alignUp (l.bytes * n) 16
-
 partial def replaceSave (save : List Inst) (xs : List Inst) : List Inst := xs.flatMap fun
   | .call .direct [] n [] => if n == saveMarker then save else [.call .direct [] n []]
   | .block l b => [.block l (replaceSave save b)]
@@ -422,8 +445,11 @@ def transform (c : Ctx) (f : Func) : Except String (Func × Func) := do
   let name := bodyName c f.name
   let base := f.nextLocalId
   let locals0 := (f.locals.map fun l => { l with mutable := true }).toArray
-  -- frame layout: header, allocas, then the saves (laid out after the transform)
-  let mut off := frHeader
+  -- frame layout: header (`frState`, `frHeapResult`, dynamically-sized result slot),
+  -- then allocas, then the saves (laid out after the transform)
+  let resSize := match f.results with | [t] => max 16 (slotSize t) | _ => 16
+  let frameHeader := frResult + resSize
+  let mut off := frameHeader
   let mut allocs : Std.HashMap LocalId Nat := {}
   for (d, n, a) in allocasOf f.body do
     off := alignUp off (max (min a 16) 1)
@@ -450,7 +476,7 @@ def transform (c : Ctx) (f : Func) : Except String (Func × Func) := do
     off := alignUp off (if sz ≥ 16 then 16 else 8)
     slots := slots ++ [(id, ty, off)]
     off := off + sz
-  let size := alignUp (max off frHeader) 16
+  let size := alignUp (max off frameHeader) 16
   let fr : Operand := .local st.fr
   let save := slots.map fun (id, ty, o) => storeAt ty { base := fr, offset := o } (.local id)
   let restore := slots.map fun (id, ty, o) => loadAt id ty { base := fr, offset := o }
@@ -527,15 +553,16 @@ def actorStep (m : Module) (a : ActorInfo) : Except String Func := do
     let fname := a.name ++ "$" ++ mn
     let some f := m.findFunc? fname | throw s!"Coro: no member function {fname}"
     let nf := a.offsets.length
+    let (_, argOffs) ← msgLayout f.results (f.paramTys.drop nf)
     let mut arm : List Inst := []
     let mut cargs : List Operand := []
     for off in a.offsets do
       let (ls, p) := fresh locals .ptr "field"; locals := ls
       arm := arm ++ [.addr p { base := blk, offset := 32 + off }]
       cargs := cargs ++ [.local p]
-    for (ty, q) in (f.paramTys.drop nf).zipIdx do
+    for (ty, off) in (f.paramTys.drop nf).zip argOffs do
       let (ls, v) := fresh locals ty "arg"; locals := ls
-      arm := arm ++ [loadAt v ty { base := .local msg, offset := 48 + 16 * q }]
+      arm := arm ++ [loadAt v ty { base := .local msg, offset := off }]
       cargs := cargs ++ [.local v]
     let mut rs : List LocalId := []
     for ty in f.results do
@@ -565,7 +592,15 @@ def run (m : Module) (susp tasks : List String) (seed : Nat) (actors : List Acto
   if susp.isEmpty then return m
   let entries := (m.funcs.filter fun f => susp.contains f.name && f.export_.isSome).map (·.name)
   let roots := entries.map (· ++ "$body") ++ tasks ++ actors.map (·.name ++ "$actor")
-  let c : Ctx := { susp, entries, fnids := roots.zipIdx, actors }
+  let mut actorMsgLayouts : Std.HashMap String (Nat × List Nat) := {}
+  for a in actors do
+    let nf := a.offsets.length
+    for mn in a.members do
+      let fname := a.name ++ "$" ++ mn
+      let some f := m.findFunc? fname | throw s!"Coro: no member function {fname}"
+      let lay ← msgLayout f.results (f.paramTys.drop nf)
+      actorMsgLayouts := actorMsgLayouts.insert fname lay
+  let c : Ctx := { susp, entries, fnids := roots.zipIdx, actors, actorMsgLayouts }
   let mut out : List Func := []
   for f in m.funcs do
     if susp.contains f.name then

@@ -70,17 +70,17 @@ def cBody? (name : String) (ps : List String) : Option String := do
   let rest := String.ofList (name.toList.drop prefix_.length)
   let [op, bits] := rest.splitOn "$" | none
   let ct ← if bits == "32" then some "uint32_t" else if bits == "64" then some "uint64_t" else none
-  let p := s!"({ct} *)(void *){ps.getD 0 "0"}"
+  let decl := s!"typedef {ct} __attribute__((__may_alias__)) clv_a; clv_a *p = (clv_a *)(void *){ps.getD 0 "0"};"
   let sc := "__ATOMIC_SEQ_CST"
   match op, ps with
-  | "load", [_] => some s!"return __atomic_load_n({p}, {sc});"
-  | "swap", [_, v] => some s!"return __atomic_exchange_n({p}, ({ct}){v}, {sc});"
-  | "add", [_, v] => some s!"return __atomic_fetch_add({p}, ({ct}){v}, {sc});"
-  | "sub", [_, v] => some s!"return __atomic_fetch_sub({p}, ({ct}){v}, {sc});"
-  | "and", [_, v] => some s!"return __atomic_fetch_and({p}, ({ct}){v}, {sc});"
-  | "or", [_, v] => some s!"return __atomic_fetch_or({p}, ({ct}){v}, {sc});"
+  | "load", [_] => some s!"{decl} return __atomic_load_n(p, {sc});"
+  | "swap", [_, v] => some s!"{decl} return __atomic_exchange_n(p, ({ct}){v}, {sc});"
+  | "add", [_, v] => some s!"{decl} return __atomic_fetch_add(p, ({ct}){v}, {sc});"
+  | "sub", [_, v] => some s!"{decl} return __atomic_fetch_sub(p, ({ct}){v}, {sc});"
+  | "and", [_, v] => some s!"{decl} return __atomic_fetch_and(p, ({ct}){v}, {sc});"
+  | "or", [_, v] => some s!"{decl} return __atomic_fetch_or(p, ({ct}){v}, {sc});"
   | "cas", [_, e, n] =>
-    some s!"{ct} e = ({ct}){e}; return __atomic_compare_exchange_n({p}, &e, ({ct}){n}, 0, {sc}, {sc});"
+    some s!"{decl} clv_a e = ({ct}){e}; return __atomic_compare_exchange_n(p, &e, ({ct}){n}, 0, {sc}, {sc});"
   | _, _ => none
 
 end Clever.Flow.Atomic

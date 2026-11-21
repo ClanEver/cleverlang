@@ -39,56 +39,10 @@ function clvHex(s) {
   return out;
 }
 
-/** Rotate left / right by `k mod 32`. */
-function clvRotl(x, k) {
-  k &= 31;
-  return ((x << k) | (x >>> ((32 - k) & 31))) >>> 0;
-}
-function clvRotr(x, k) {
-  k &= 31;
-  return ((x >>> k) | (x << ((32 - k) & 31))) >>> 0;
-}
-
-/** High 32 bits of the 64-bit product of two 32-bit values (`int32` or `uint32` bits),
- * as an `int32` (w32 legalization expands `mulhiU`; kept for modules that leave it). */
-function clvMulhi(a, b) {
-  a >>>= 0; b >>>= 0;
-  const al = a & 0xffff, ah = a >>> 16, bl = b & 0xffff, bh = b >>> 16;
-  const t = ah * bl + ((al * bl) >>> 16);
-  const u = al * bh + (t & 0xffff);
-  return (ah * bh + Math.floor(t / 65536) + Math.floor(u / 65536)) | 0;
-}
-
-// Floats (SPEC-v3 §5.7). An F32 is its bits as one limb, an F64 its bits as (lo, hi) limbs;
-// a helper with an F64 or 64-bit result returns the low limb and leaves the high one in
-// `clvFH`. `+ - * / sqrt` on F64 are the JS operators (IEEE binary64, round to nearest even);
-// on F32 the binary64 result rounded by `Math.fround`, which is the correctly rounded F32
-// result for these five operations (binary64 has more than 2·24 + 2 significand bits). `fma`
-// and the conversions from 64-bit integers to F32 round the exact value once, in BigInt.
-// NaN payloads are not observable: `toBits` canonicalises.
-const clvFV = new DataView(new ArrayBuffer(8));
-let clvFH = 0;
-function clvF32(b) { clvFV.setUint32(0, b >>> 0, true); return clvFV.getFloat32(0, true); }
-function clvB32(f) { clvFV.setFloat32(0, f, true); return clvFV.getUint32(0, true); }
-function clvF64(lo, hi) {
-  clvFV.setUint32(0, lo >>> 0, true); clvFV.setUint32(4, hi >>> 0, true);
-  return clvFV.getFloat64(0, true);
-}
-function clvB64(f) {
-  clvFV.setFloat64(0, f, true);
-  clvFH = clvFV.getUint32(4, true);
-  return clvFV.getUint32(0, true);
-}
-function clvFAdd32(a, b) { return clvB32(Math.fround(clvF32(a) + clvF32(b))); }
-function clvFSub32(a, b) { return clvB32(Math.fround(clvF32(a) - clvF32(b))); }
-function clvFMul32(a, b) { return clvB32(Math.fround(clvF32(a) * clvF32(b))); }
-function clvFDiv32(a, b) { return clvB32(Math.fround(clvF32(a) / clvF32(b))); }
-function clvFSqrt32(a) { return clvB32(Math.fround(Math.sqrt(clvF32(a)))); }
-function clvFAdd64(al, ah, bl, bh) { return clvB64(clvF64(al, ah) + clvF64(bl, bh)); }
-function clvFSub64(al, ah, bl, bh) { return clvB64(clvF64(al, ah) - clvF64(bl, bh)); }
-function clvFMul64(al, ah, bl, bh) { return clvB64(clvF64(al, ah) * clvF64(bl, bh)); }
-function clvFDiv64(al, ah, bl, bh) { return clvB64(clvF64(al, ah) / clvF64(bl, bh)); }
-function clvFSqrt64(al, ah) { return clvB64(Math.sqrt(clvF64(al, ah))); }
+// Floats (SPEC-v3 §5.7). Pure helpers live at module level; stateful helpers that use the
+// scratch DataView `clvFV` and high-limb register `clvFH` live per-instance inside
+// `instantiate` so concurrent / reentrant instances cannot clobber each other.
+// Every 32-bit value inside generated code is a canonical signed `int32` (`| 0`).
 /** IEEE comparison `op` (0 eq, 1 ne, 2 lt, 3 le, 4 gt, 5 ge) as 0/1. */
 function clvFCmp(op, x, y) {
   switch (op) {
@@ -151,24 +105,6 @@ function clvFFmaBits(eb, mb, a, b, c) {
   if (s === 0n) return (pm === 0n && z[2] === 0n && np && z[1]) ? 1n << B(eb + mb) : 0n;
   return clvFRound(eb, mb, s < 0n, s < 0n ? -s : s, e);
 }
-function clvFFma32(a, b, c) {
-  return Number(clvFFmaBits(8, 23, BigInt(a >>> 0), BigInt(b >>> 0), BigInt(c >>> 0)));
-}
-function clvFFma64(al, ah, bl, bh, cl, ch) {
-  const j = (lo, hi) => (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0);
-  const r = clvFFmaBits(11, 52, j(al, ah), j(bl, bh), j(cl, ch));
-  clvFH = Number(r >> 32n);
-  return Number(r & 0xffffffffn);
-}
-/** The integer of `sbits` bits (limbs lo, hi; `signed`) as the float of `dbits` bits. */
-function clvFOfInt(signed, sbits, dbits, lo, hi) {
-  let v = (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0);
-  v = signed ? BigInt.asIntN(sbits, v) : BigInt.asUintN(sbits, v);
-  const neg = v < 0n;
-  const r = dbits === 32 ? clvFRound(8, 23, neg, neg ? -v : v, 0) : clvFRound(11, 52, neg, neg ? -v : v, 0);
-  clvFH = Number(r >> 32n);
-  return Number(r & 0xffffffffn);
-}
 /** The truncation toward zero of the float `x` (a JS number) to `dbits` bits, as limbs, or
  * `undefined` when it does not fit (NaN, ±∞, out of range). */
 function clvFTrunc(signed, dbits, x) {
@@ -179,24 +115,7 @@ function clvFTrunc(signed, dbits, x) {
   if (t < lo || t > hi) return undefined;
   return BigInt.asUintN(dbits, t);
 }
-function clvFToInt(signed, dbits, x) {
-  const r = clvFTrunc(signed, dbits, x);
-  if (r === undefined) { clvFH = 0; return 0; }
-  clvFH = Number(r >> 32n);
-  return Number(r & 0xffffffffn);
-}
 function clvFToIntOk(signed, dbits, x) { return clvFTrunc(signed, dbits, x) === undefined ? 0 : 1; }
-function clvFToBits32(a) {
-  a >>>= 0;
-  return (a & 0x7fffffff) > 0x7f800000 ? 0x7fc00000 : a;
-}
-function clvFToBits64(lo, hi) {
-  lo >>>= 0; hi >>>= 0;
-  const m = hi & 0x7fffffff;
-  if (m > 0x7ff00000 || (m === 0x7ff00000 && lo !== 0)) { clvFH = 0x7ff80000; return 0; }
-  clvFH = hi;
-  return lo;
-}
 
 // Conversions of the typed API (`instantiate(..).api`, SPEC-v3 §11.2): a JS value to the
 // w32 ABI's limbs and back.
@@ -228,26 +147,17 @@ function clvRes(r, bits, signed) {
   return signed ? BigInt.asIntN(bits, x) : x;
 }
 
-/** A float argument of the typed API (a JS number) as the limbs of its bits: an `F32`
- * rounded to binary32 first (SPEC-v3 §5.7). */
-function clvFArg(x, bits) {
-  if (bits === 32) return [clvB32(Math.fround(x))];
-  const lo = clvB64(x);
-  return [lo, clvFH];
-}
-
-/** A float result of the typed API from its limbs: a JS number. */
-function clvFRes(r, bits) {
-  const v = Array.isArray(r) ? r : [r];
-  return bits === 32 ? clvF32(v[0]) : clvF64(v[0], v[1]);
-}
-
 /** A float as `clever run` prints it (SPEC-v3 §0.8 F7): its bits, NaN canonical. */
 function clvFRender(x, bits) {
   if (Number.isNaN(x)) return bits === 32 ? "f32:0x7fc00000" : "f64:0x7ff8000000000000";
-  if (bits === 32) return "f32:0x" + clvB32(x).toString(16).padStart(8, "0");
-  const lo = clvB64(x);
-  return "f64:0x" + clvFH.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0");
+  const fv = new DataView(new ArrayBuffer(8));
+  if (bits === 32) {
+    fv.setFloat32(0, x, true);
+    return "f32:0x" + fv.getUint32(0, true).toString(16).padStart(8, "0");
+  }
+  fv.setFloat64(0, x, true);
+  return "f64:0x" + fv.getUint32(4, true).toString(16).padStart(8, "0") +
+    fv.getUint32(0, true).toString(16).padStart(8, "0");
 }
 
 // Running a module as a script (`node f.mjs FN ARGS...`): the export FN of the typed API is
@@ -274,24 +184,46 @@ function clvParseArg(k, s) {
   } else if (k === "f32" || k === "f64") {
     // a float: its bits (`f32:0x3fc00000`, as `clever run` prints it) or a decimal
     const bits = Number(k.slice(1));
+    const fv = new DataView(new ArrayBuffer(8));
+    const fromBits = (b) => {
+      if (bits === 32) { fv.setUint32(0, Number(b) >>> 0, true); return fv.getFloat32(0, true); }
+      fv.setUint32(0, Number(b & 0xffffffffn) >>> 0, true);
+      fv.setUint32(4, Number(b >> 32n) >>> 0, true);
+      return fv.getFloat64(0, true);
+    };
     const m = s.match(/^f(32|64):(0x[0-9a-fA-F]+)$/);
     if (m !== null && Number(m[1]) === bits) {
       const b = BigInt(m[2]);
-      if (b < 1n << BigInt(bits)) {
-        return bits === 32 ? clvF32(Number(b)) : clvF64(Number(b & 0xffffffffn), Number(b >> 32n));
-      }
+      if (b < 1n << BigInt(bits)) return fromBits(b);
     } else {
       const d = s.match(/^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([-+]?[0-9]+))?$/);
       if (d !== null) {
-        // the decimal rounded once to the format (not through binary64: no double rounding)
-        const [eb, mb] = bits === 32 ? [8, 23] : [11, 52];
+        // the decimal rounded once to the format (not through binary64: no double rounding);
+        // cap exponent and significant digits to prevent BigInt memory/CPU DoS
+        const neg = d[1] === "-";
         const frac = d[3] ?? "";
-        const mant = BigInt(d[2] + frac), e10 = Number(d[4] ?? "0") - frac.length;
+        const raw = (d[2] + frac).replace(/^0+/, "");
+        if (raw === "") return neg ? -0 : 0;
+        let trimmed = raw.replace(/0+$/, "");
+        const tz = raw.length - trimmed.length;
+        const exp = d[4] === undefined ? 0 : Number(d[4]);
+        let e10 = exp - frac.length + tz;
+        const maxExp = bits === 32 ? 45 : 315;
+        const minExp = bits === 32 ? -55 : -335;
+        const mag = e10 + trimmed.length;
+        if (!Number.isFinite(exp) || mag > maxExp) return neg ? -Infinity : Infinity;
+        if (mag < minExp) return neg ? -0 : 0;
+        if (trimmed.length > 800) {
+          e10 += trimmed.length - 801;
+          trimmed = trimmed.slice(0, 800) + "1";
+        }
+        const [eb, mb] = bits === 32 ? [8, 23] : [11, 52];
+        const mant = BigInt(trimmed);
         const num = e10 >= 0 ? mant * 10n ** BigInt(e10) : mant, den = e10 >= 0 ? 1n : 10n ** BigInt(-e10);
         const k = mb + 4 + den.toString(2).length, n = num << BigInt(k), q = n / den;
-        const r = n % den === 0n ? clvFRound(eb, mb, d[1] === "-", q, -k)
-          : clvFRound(eb, mb, d[1] === "-", 2n * q + 1n, -k - 1);
-        return bits === 32 ? clvF32(Number(r)) : clvF64(Number(r & 0xffffffffn), Number(r >> 32n));
+        const r = n % den === 0n ? clvFRound(eb, mb, neg, q, -k)
+          : clvFRound(eb, mb, neg, 2n * q + 1n, -k - 1);
+        return fromBits(r);
       }
     }
   } else if (k === "bytes" || k === "mbytes") {
@@ -359,6 +291,75 @@ function clvRunMain(instantiate, sigs, argv) {
 
 function clvInstanceTemplate(L) {
   // BEGIN INSTANCE
+  // Per-instance float scratch buffer & high-limb register (reentrant-safe across instances).
+  // All 32-bit limbs are returned as canonical signed `int32` (`| 0`).
+  const clvFV = new DataView(new ArrayBuffer(8));
+  let clvFH = 0;
+  function clvF32(b) { clvFV.setUint32(0, b >>> 0, true); return clvFV.getFloat32(0, true); }
+  function clvB32(f) { clvFV.setFloat32(0, f, true); return clvFV.getInt32(0, true); }
+  function clvF64(lo, hi) {
+    clvFV.setUint32(0, lo >>> 0, true); clvFV.setUint32(4, hi >>> 0, true);
+    return clvFV.getFloat64(0, true);
+  }
+  function clvB64(f) {
+    clvFV.setFloat64(0, f, true);
+    clvFH = clvFV.getInt32(4, true);
+    return clvFV.getInt32(0, true);
+  }
+  function clvFAdd32(a, b) { return clvB32(Math.fround(clvF32(a) + clvF32(b))); }
+  function clvFSub32(a, b) { return clvB32(Math.fround(clvF32(a) - clvF32(b))); }
+  function clvFMul32(a, b) { return clvB32(Math.fround(clvF32(a) * clvF32(b))); }
+  function clvFDiv32(a, b) { return clvB32(Math.fround(clvF32(a) / clvF32(b))); }
+  function clvFSqrt32(a) { return clvB32(Math.fround(Math.sqrt(clvF32(a)))); }
+  function clvFAdd64(al, ah, bl, bh) { return clvB64(clvF64(al, ah) + clvF64(bl, bh)); }
+  function clvFSub64(al, ah, bl, bh) { return clvB64(clvF64(al, ah) - clvF64(bl, bh)); }
+  function clvFMul64(al, ah, bl, bh) { return clvB64(clvF64(al, ah) * clvF64(bl, bh)); }
+  function clvFDiv64(al, ah, bl, bh) { return clvB64(clvF64(al, ah) / clvF64(bl, bh)); }
+  function clvFSqrt64(al, ah) { return clvB64(Math.sqrt(clvF64(al, ah))); }
+  function clvFFma32(a, b, c) {
+    return Number(clvFFmaBits(8, 23, BigInt(a >>> 0), BigInt(b >>> 0), BigInt(c >>> 0))) | 0;
+  }
+  function clvFFma64(al, ah, bl, bh, cl, ch) {
+    const j = (lo, hi) => (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0);
+    const r = clvFFmaBits(11, 52, j(al, ah), j(bl, bh), j(cl, ch));
+    clvFH = Number(r >> 32n) | 0;
+    return Number(r & 0xffffffffn) | 0;
+  }
+  function clvFOfInt(signed, sbits, dbits, lo, hi) {
+    let v = (BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0);
+    v = signed ? BigInt.asIntN(sbits, v) : BigInt.asUintN(sbits, v);
+    const neg = v < 0n;
+    const r = dbits === 32 ? clvFRound(8, 23, neg, neg ? -v : v, 0) : clvFRound(11, 52, neg, neg ? -v : v, 0);
+    clvFH = Number(r >> 32n) | 0;
+    return Number(r & 0xffffffffn) | 0;
+  }
+  function clvFToInt(signed, dbits, x) {
+    const r = clvFTrunc(signed, dbits, x);
+    if (r === undefined) { clvFH = 0; return 0; }
+    clvFH = Number(r >> 32n) | 0;
+    return Number(r & 0xffffffffn) | 0;
+  }
+  function clvFToBits32(a) {
+    a >>>= 0;
+    return ((a & 0x7fffffff) > 0x7f800000 ? 0x7fc00000 : a) | 0;
+  }
+  function clvFToBits64(lo, hi) {
+    lo >>>= 0; hi >>>= 0;
+    const m = hi & 0x7fffffff;
+    if (m > 0x7ff00000 || (m === 0x7ff00000 && lo !== 0)) { clvFH = 0x7ff80000; return 0; }
+    clvFH = hi | 0;
+    return lo | 0;
+  }
+  function clvFArg(x, bits) {
+    if (bits === 32) return [clvB32(Math.fround(x)) >>> 0];
+    const lo = clvB64(x);
+    return [lo >>> 0, clvFH >>> 0];
+  }
+  function clvFRes(r, bits) {
+    const v = Array.isArray(r) ? r : [r];
+    return bits === 32 ? clvF32(v[0]) : clvF64(v[0], v[1]);
+  }
+
   let buf = new ArrayBuffer(L.initialBytes);
   let u8 = new Uint8Array(buf);
   let dv = new DataView(buf);
@@ -483,6 +484,6 @@ function clvInstanceTemplate(L) {
 }
 
 export {
-  clvInstanceTemplate as _clvInstanceTemplate, clvRotl as _clvRotl, clvRotr as _clvRotr,
-  clvMulhi as _clvMulhi, clvArg as _clvArg, clvRes as _clvRes, clvRunMain as _clvRunMain,
+  clvInstanceTemplate as _clvInstanceTemplate, clvArg as _clvArg, clvRes as _clvRes,
+  clvRunMain as _clvRunMain,
 };

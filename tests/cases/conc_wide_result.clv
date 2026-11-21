@@ -1,0 +1,28 @@
+// Regression test for Coro frames with return values larger than 16 bytes
+// (`Vec<U64, 4>` = 32 bytes): returning a wide vector from a `suspend fun` must reserve
+// enough space in the frame header so allocas and saved locals are never overwritten.
+
+suspend fun makeWide(base: U64): Vec<U64, 4> {
+  var buf = [base + 1u64, base + 2u64, base + 3u64, base + 4u64]
+  val x = scope {
+    val t = spawn { base + 10u64 }
+    t.await()
+  }
+  buf[1] = x + 2u64
+  buf[3] = x + 4u64
+  Vec<U64, 4>(buf[0], buf[1], buf[2], buf[3])
+}
+
+suspend fun addWide(a: Vec<U64, 4>, tag: U64): Vec<U64, 4> {
+  val delta = scope {
+    val t = spawn { tag + 10u64 }
+    t.await()
+  }
+  Vec<U64, 4>(a.lane(0) + delta, a.lane(1) + delta, a.lane(2) + delta, a.lane(3) + delta)
+}
+
+export suspend fun testWide(base: U64): U64 {
+  val v = makeWide(base)
+  val w = addWide(v, base + 7u64)
+  w.lane(0) + w.lane(1) * 3u64 + w.lane(2) * 5u64 + w.lane(3) * 7u64
+}
