@@ -3770,4 +3770,115 @@ theorem joinSide_frame {cfg : Cfg} {st st' : St} {side j : Nat} {base : Side}
     rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
     exact hk2 x hx
 
+theorem fresh_spec {cfg : Cfg} {st st' : St} {j : Nat} (h : Ok fresh cfg st j st') :
+    j = st.next ∧ st'.store = st.store ∧ st'.next = st.next + 1 := by
+  unfold fresh at h; rw [ok_modifyGet] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨rfl, rfl, rfl⟩
+
+theorem RO.mutWrites (side : Nat) (xs : List Inst) : RO (mutWrites side xs) := by
+  unfold Validate.mutWrites
+  exact RO.bind (fun _ _ _ _ h => (ok_read.mp h).2) (fun _ => RO.pure _)
+
+theorem RO.eqTerms (what : String) (xs ys : List Nat) : RO (eqTerms what xs ys) := by
+  unfold Validate.eqTerms; split
+  · exact RO.pure _
+  · exact RO.throw _
+
+theorem RO.worldDiff (a b : Side) (what : String) : RO (worldDiff a b what) := by
+  unfold Validate.worldDiff; split
+  · exact RO.pure _
+  · exact RO.bind (RO.showTerm _ _) (fun _ => RO.bind (RO.showTerm _ _) (fun _ => RO.throw _))
+
+theorem mapM_use_ip {E : Env} {cfg : Cfg} {side : Nat} {s : Side} {tm : Std.HashMap LocalId VTy} :
+    ∀ (vs : List Operand) (tys : List VTy) {st st' : St} {ts : List Nat}, Inv E st.store →
+    TySide E tm st.store s → vs.length = tys.length → (∀ p ∈ vs.zip tys, FlowSem.OpTy tm p.1 p.2) →
+    Ok (vs.mapM (use side s)) cfg st ts st' → Grown E st st'
+  | [], _, st, st', ts, hinv, _, _, _, h => by
+    rw [List.mapM_nil, ok_pure] at h; obtain ⟨rfl, rfl⟩ := h; exact Grown.refl hinv
+  | o :: vs, [], _, _, _, _, _, hl, _, _ => by simp at hl
+  | o :: vs, ty :: tys, st, st', ts, hinv, hs, hl, hty, h => by
+    rw [List.mapM_cons] at h
+    ok_step h as t st1 h1
+    obtain ⟨g1, -, -⟩ := use_ip hinv hs (hty (o, ty) (by simp)) h1
+    ok_step h as ts' st2 h2
+    have g2 := mapM_use_ip vs tys g1.inv (hs.prefix g1.pre) (by simpa using hl)
+      (fun p hp => hty p (by simp [hp])) h2
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    exact g1.trans g2
+
+/-- What a walk keeps about a side without a run: its locals hold terms of their types, and it
+has no buffers and the memory it started with (the fragment has no memory instructions). -/
+def SideOk (E : Env) (tm : Std.HashMap LocalId VTy) (S : Store) (w : Nat) (s : Side) : Prop :=
+  TySide E tm S s ∧ s.regs = ∅ ∧ s.world = w
+
+theorem SideOk.prefix {E : Env} {tm : Std.HashMap LocalId VTy} {S S' : Store} {w : Nat} {s : Side}
+    (h : SideOk E tm S w s) (hp : Prefix S.nodes S'.nodes) : SideOk E tm S' w s :=
+  ⟨h.1.prefix hp, h.2.1, h.2.2⟩
+
+/-- `joinPaths` on the paths of a branch, without a run (the paths agree on what they do not
+write). -/
+theorem joinPaths_ip {E : Env} {cfg : Cfg} {st st' : St} {pre : Side × Side}
+    {paths : List (Side × Side)} {kIn kOut wIn wOut : List LocalId} {r : Option (Side × Side)}
+    {tm0 tm1 : Std.HashMap LocalId VTy} {w : Nat}
+    (htm0 : cfg.ty[0]! = tm0) (htm1 : cfg.ty[1]! = tm1)
+    (hinv : Inv E st.store) (hfr : Fresh st.store st.next)
+    (hok : ∀ p ∈ paths, SideOk E tm0 st.store w p.1 ∧ SideOk E tm1 st.store w p.2)
+    (hun0 : ∀ x, x ∉ wIn → ∀ p ∈ paths, ∀ q ∈ paths, p.1.vals[x]? = q.1.vals[x]?)
+    (hun1 : ∀ x, x ∉ wOut → ∀ p ∈ paths, ∀ q ∈ paths, p.2.vals[x]? = q.2.vals[x]?)
+    (h : Ok (joinPaths pre paths kIn kOut wIn wOut) cfg st r st') :
+    Grown E st st' ∧ Fresh st'.store st'.next ∧ ∀ a b, r = some (a, b) →
+      SideOk E tm0 st'.store w a ∧ SideOk E tm1 st'.store w b ∧
+      (∀ x, x ∉ wIn → ∀ p ∈ paths, a.vals[x]? = p.1.vals[x]?) ∧
+      (∀ x, x ∉ wOut → ∀ p ∈ paths, b.vals[x]? = p.2.vals[x]?) := by
+  unfold joinPaths at h
+  split at h
+  · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    exact ⟨Grown.refl hinv, hfr, fun _ _ h => by cases h⟩
+  · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    refine ⟨Grown.refl hinv, hfr, fun a b hab => ?_⟩
+    cases hab
+    obtain ⟨h1, h2⟩ := hok _ (List.mem_singleton_self _)
+    refine ⟨h1, h2, fun x _ p hp => ?_, fun x _ p hp => ?_⟩ <;>
+      (rw [List.mem_singleton] at hp; subst hp; rfl)
+  · next hne1 hne2 =>
+    obtain ⟨p0, rest, hp0⟩ := List.exists_cons_of_ne_nil (fun he => hne1 he)
+    have hp0m : p0 ∈ paths := by rw [hp0]; exact List.mem_cons_self ..
+    ok_step h as j st1 h1
+    obtain ⟨rfl, hs1, hn1⟩ := fresh_spec h1
+    have hinv1 : Inv E st1.store := by rw [hs1]; exact hinv
+    have hfr1 : Fresh st1.store st1.next := by rw [hs1, hn1]; exact hfr.mono (Nat.le_succ _)
+    have hj : st.next < st1.next := by rw [hn1]; exact Nat.lt_succ_self _
+    ok_step h as a st2 h2
+    obtain ⟨ga, ta, ra, wa, -, -, -, -⟩ := joinSide_spec (h := h2) (p0 := p0.1)
+      (rest := rest.map (·.1)) (by rw [hp0]; rfl) htm0 hinv1 hj hfr1
+      (fun q hq => by
+        obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq
+        have := (hok p hp).1.1; rw [hs1]; exact this)
+      (hok p0 hp0m).1.2.1
+      (fun q hq => by obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq; exact (hok p hp).1.2.2)
+      (fun x hx q hq => by obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq; exact hun0 x hx p hp p0 hp0m)
+    have fa := joinSide_frame (h := h2) (p0 := p0.1) (rest := rest.map (·.1)) (by rw [hp0]; rfl)
+      (fun x hx q hq => by obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq; exact hun0 x hx p hp p0 hp0m)
+    ok_step h as b st3 h3
+    obtain ⟨gb, tb, rb, wb, -, -, -, -⟩ := joinSide_spec (h := h3) (p0 := p0.2)
+      (rest := rest.map (·.2)) (by rw [hp0]; rfl) htm1 ga.inv (Nat.lt_of_lt_of_le hj ga.next)
+      (ga.fresh hfr1)
+      (fun q hq => by
+        obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq
+        have := (hok p hp).2.1
+        exact this.prefix (by have := ga.pre; rw [hs1] at this; exact this))
+      (hok p0 hp0m).2.2.1
+      (fun q hq => by obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq; exact (hok p hp).2.2.2)
+      (fun x hx q hq => by obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq; exact hun1 x hx p hp p0 hp0m)
+    have fb := joinSide_frame (h := h3) (p0 := p0.2) (rest := rest.map (·.2)) (by rw [hp0]; rfl)
+      (fun x hx q hq => by obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq; exact hun1 x hx p hp p0 hp0m)
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    have g1 : Grown E st st1 :=
+      ⟨hinv1, by rw [hs1]; exact Prefix.refl _, fun _ => hfr1, by rw [hn1]; exact Nat.le_succ _⟩
+    refine ⟨(g1.trans ga).trans gb, gb.fresh (ga.fresh hfr1), fun a' b' hab => ?_⟩
+    simp only [Option.some.injEq, Prod.mk.injEq] at hab
+    obtain ⟨rfl, rfl⟩ := hab
+    exact ⟨⟨ta.prefix gb.pre, ra, wa⟩, ⟨tb, rb, wb⟩,
+      fun x hx p hp => by rw [fa x hx, hun0 x hx p0 hp0m p hp],
+      fun x hx p hp => by rw [fb x hx, hun1 x hx p0 hp0m p hp]⟩
+
 end Clever.Flow.Validate
