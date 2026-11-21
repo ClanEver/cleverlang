@@ -1,0 +1,45 @@
+// Compound `&&`, `||`, and `!` guards under `@noabort`: all trap sites are eliminated.
+
+@noabort
+export fun andSlice(arr: &Slice<U64>, a: U64, b: U64): U64 =
+  if (a < arr.len && b < arr.len) { arr[a] +% arr[b] } else { 0u64 }
+
+@noabort
+export fun andTriple(arr: &Array<U64, 8>, i: U64, j: U64, k: U64): U64 =
+  if (i < 8u64 && j < 8u64 && k < 8u64) { arr[i] +% arr[j] +% arr[k] } else { 0u64 }
+
+@noabort
+export fun orReturn(buf: &Slice<U8>, i: U64): U8 {
+  if (i >= buf.len || buf[i] == 0u8) { return 0u8 }
+  buf[i]
+}
+
+@noabort
+export fun orTwoBounds(arr: &Slice<U64>, a: U64, b: U64): U64 {
+  if (a >= arr.len || b >= arr.len) { return 0u64 }
+  arr[a] +% arr[b]
+}
+
+@noabort
+export fun demorgan(arr: &Slice<U64>, a: U64, b: U64): U64 =
+  if (!(a >= arr.len || b >= arr.len)) { arr[a] +% arr[b] } else { 0u64 }
+
+@noabort
+export fun orUnion(arr: &Array<U64, 8>, i: U64): U64 =
+  if (i < 4u64 || i < 8u64) { arr[i] } else { 0u64 }
+
+@noabort
+export fun digitRange(c: U8): U8 {
+  if (c < 48u8 || c > 57u8) { return 0u8 }
+  c - 48u8
+}
+
+@noabort
+export fun scanLine(b: &Slice<U8>, i: U64, e: U64): U64 {
+  var k = i
+  while (k < e && k < b.len) decreases (b.len - k) {
+    if (b[k] == 10u8) { break }
+    k = k + 1u64
+  }
+  k
+}

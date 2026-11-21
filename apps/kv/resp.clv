@@ -43,14 +43,11 @@ fun respErrorText(kind: U64, out: &mut Buf<U8>) {
 @noabort
 fun decimalAt(b: &Bytes, i: U64, j: U64): U64 {
   val bad = 18446744073709551615u64
-  if (j <= i) { return bad }
-  if (j > b.len) { return bad }
-  if (j - i > 18u64) { return bad }
+  if (j <= i || j > b.len || j - i > 18u64) { return bad }
   var x = 0u64
   for (k in i until j) {
     val c = b[k]
-    if (c < 48u8) { return bad }
-    if (c > 57u8) { return bad }
+    if (c < 48u8 || c > 57u8) { return bad }
     x = x *% 10u64 +% (c - 48u8).toU64()
   }
   x
@@ -62,14 +59,11 @@ fun decimalAt(b: &Bytes, i: U64, j: U64): U64 {
 fun lineEnd(b: &Bytes, i: U64, e: U64): U64 {
   var k = i
   for (n in 0u64 until maxInline) {
-    if (k >= e) { return e }
-    if (k >= b.len) { return e }
+    if (k >= e || k >= b.len) { return e }
     if (b[k] == 13u8) {
       val k1 = k + 1u64
       if (k1 >= e) { return e }
-      if (k1 < b.len) {
-        if (b[k1] == 10u8) { return k }
-      }
+      if (k1 < b.len && b[k1] == 10u8) { return k }
     }
     k = k + 1u64
   }
@@ -84,8 +78,7 @@ fun parseInline(b: &Bytes, start: U64, e: U64, args: &mut Buf<U64>): U64 {
   var k = start
   var stop = e
   for (n in 0u64 until maxInline) {
-    if (k >= e) { break }
-    if (k >= b.len) { break }
+    if (k >= e || k >= b.len) { break }
     if (b[k] == 10u8) {
       stop = k
       break

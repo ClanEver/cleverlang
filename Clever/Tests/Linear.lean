@@ -329,10 +329,79 @@ def whileTests : IO Unit := do
     n := n + 1
   IO.println s!"while loops: measure checks as expected, {n} runs agree"
 
+/-- Compound `&&`, `||`, `!`, long chains, and `.w1` bitwise `and`/`or` in `assume`. -/
+def compoundCondTests : IO Unit := do
+  -- 1. Hand-built Flow IR: `assume (c1 && c2)` via `.bin .and .w1` eliminates both guards
+  let i64 : VTy := .bv .w64
+  let b1 : VTy := .bv .w1
+  let asmAnd := mkFn "asmAnd" [(0, i64), (1, i64), (2, i64)]
+    [(3, b1), (4, b1), (5, b1), (6, b1), (7, b1)]
+    [.bin 3 .ult .w64 (o 0) (o 2),
+     .bin 4 .ult .w64 (o 1) (o 2),
+     .bin 5 .and .w1 (o 3) (o 4),
+     .assume (o 5) "compound-assume",
+     .bin 6 .uge .w64 (o 0) (o 2), .ite (o 6) [.trap .outOfBounds 0] [],
+     .bin 7 .uge .w64 (o 1) (o 2), .ite (o 7) [.trap .outOfBounds 1] []]
+  check (removed asmAnd == 2) s!"assume (c1 && c2) removed {removed asmAnd} guards, expected 2"
+  -- 2. Source-level `&&`, `||`, `!`, `while`, long chains, and trapping twins (with TV strict!)
+  let src :=
+    "export fun andTwo(a: &Slice<U64>, i: U64, j: U64): U64 =\n" ++
+    "  if (i < a.len && j < a.len) { a[i] +% a[j] } else { 0u64 }\n" ++
+    "export fun orRet(a: &Slice<U64>, i: U64, j: U64): U64 {\n" ++
+    "  if (i >= a.len || j >= a.len) { return 0u64 }\n  a[i] +% a[j]\n}\n" ++
+    "export fun orRead(b: &Slice<U8>, i: U64): U8 {\n" ++
+    "  if (i >= b.len || b[i] == 0u8) { return 0u8 }\n  b[i]\n}\n" ++
+    "export fun demorgan(a: &Slice<U64>, i: U64, j: U64): U64 =\n" ++
+    "  if (!(i >= a.len || j >= a.len)) { a[i] +% a[j] } else { 0u64 }\n" ++
+    "export fun whileAnd(b: &Slice<U8>, i: U64, e: U64): U64 {\n" ++
+    "  var k = i\n" ++
+    "  while (k < e && k < b.len) decreases (b.len - k) {\n" ++
+    "    if (b[k] == 10u8) { break }\n    k = k + 1u64\n  }\n  k\n}\n" ++
+    "export fun longAnd(a: &Array<U64, 8>, i0: U64, i1: U64, i2: U64, i3: U64, i4: U64, i5: U64, i6: U64, i7: U64, i8: U64, i9: U64): U64 =\n" ++
+    "  if (i0 < 8 && i1 < 8 && i2 < 8 && i3 < 8 && i4 < 8 && i5 < 8 && i6 < 8 && i7 < 8 && i8 < 8 && i9 < 8) {\n" ++
+    "    a[i0] +% a[i4] +% a[i9]\n  } else { 0u64 }\n" ++
+    "export fun longOr(a: &Array<U64, 8>, i0: U64, i1: U64, i2: U64, i3: U64, i4: U64, i5: U64, i6: U64, i7: U64, i8: U64, i9: U64): U64 {\n" ++
+    "  if (i0 >= 8 || i1 >= 8 || i2 >= 8 || i3 >= 8 || i4 >= 8 || i5 >= 8 || i6 >= 8 || i7 >= 8 || i8 >= 8 || i9 >= 8) { return 0u64 }\n" ++
+    "  a[i0] +% a[i4] +% a[i9]\n}\n" ++
+    "export fun badOr(a: &Array<U64, 8>, i: U64, j: U64): U64 =\n" ++
+    "  if (i < 8 || j < 8) { a[i] } else { 0u64 }\n" ++
+    "export fun badAnd(a: &Array<U64, 8>, i: U64, j: U64): U64 =\n" ++
+    "  if (i < 8 && j < 9) { a[i] +% a[j] } else { 0u64 }\n" ++
+    "export fun badEarlyAnd(a: &Array<U64, 8>, i: U64, j: U64): U64 {\n" ++
+    "  if (i >= 8 && j >= 8) { return 0u64 }\n  a[i]\n}\n"
+  let .ok core := Clever.Driver.frontend src | throw (IO.userError "compound frontend failed")
+  let .ok built := Clever.Driver.buildFlow core .c true [] { tvStrict := true }
+    | throw (IO.userError "compound C pipeline (tvStrict) failed")
+  let traps (name : String) : Nat :=
+    ((built.module.findFunc? name).map fun f => (Optimize.trapSites f.body).length).getD 999
+  for f in ["andTwo", "orRet", "orRead", "demorgan", "whileAnd", "longAnd", "longOr"] do
+    check (traps f == 0) s!"{f}: {traps f} trap sites left, expected 0"
+  for f in ["badOr", "badAnd", "badEarlyAnd"] do
+    check (traps f ≥ 1) s!"{f}: trap site was unsoundly removed"
+  check built.linear.errors.isEmpty "compound internal errors"
+  -- Interpreter agreement on safe and trapping inputs
+  let .ok raw := Lower.lowerProgram core | throw (IO.userError "compound raw lowering failed")
+  let mem := ByteArray.mk (Array.replicate 64 (7 : UInt8))
+  let same (a b : Except String (Interp.Outcome × ByteArray)) : Bool := match a, b with
+    | .ok (.returned x, _), .ok (.returned y, _) => x == y
+    | .ok (.trapped _, _), .ok (.trapped _, _) => true
+    | _, _ => false
+  let u (v : Nat) : Interp.Val := .bv .w64 v
+  for (f, args) in [
+      ("andTwo", [.ptr 0, u 4, u 1, u 3]), ("andTwo", [.ptr 0, u 4, u 1, u 4]),
+      ("orRet", [.ptr 0, u 4, u 0, u 3]), ("orRet", [.ptr 0, u 4, u 4, u 1]),
+      ("demorgan", [.ptr 0, u 4, u 2, u 3]), ("demorgan", [.ptr 0, u 4, u 2, u 9]),
+      ("badOr", [.ptr 0, u 8, u 1]), ("badOr", [.ptr 0, u 1, u 8]),
+      ("badAnd", [.ptr 0, u 1, u 8]), ("badEarlyAnd", [.ptr 0, u 8, u 1])] do
+    check (same (Interp.callFunc raw f args mem) (Interp.callFunc built.module f args mem))
+      s!"compound {f} {repr args}: optimized result differs"
+  IO.println "compound &&/||/! conditions: ok"
+
 def main : IO Unit := do
   certTests
   ruleTests
   fragmentTests
   programTests
   whileTests
+  compoundCondTests
   IO.println "linear engine tests: ALL OK"
