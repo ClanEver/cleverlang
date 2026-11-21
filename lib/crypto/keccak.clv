@@ -149,3 +149,18 @@ export fun shake256Block2(s0: &mut Array<U64, 25>, s1: &mut Array<U64, 25>,
   keccakStoreLanes(out0, s0, 17)
   keccakStoreLanes(out1, s1, 17)
 }
+
+// ---- laws ----------------------------------------------------------------------------
+
+// Multi-rate padding pad10*1: ORing 0x80 into the final byte preserves all domain-separation
+// bits and sets the terminating bit, even when t == rate - 1.
+law keccak_pad_domain_sep(ds: U8):
+  ((ds | 0x80u8) & 0x80u8) == 0x80u8 && ((ds | 0x80u8) & ds) == ds
+  proof by bv
+
+// For every FIPS 202 rate (SHAKE128=168, SHA3-256/SHAKE256=136, SHA3-512=72),
+// the lane count is exact (rate = 8 * lanes) and rate <= 168 (the 168-byte scratch block).
+law keccak_fips202_rates(rate: U64):
+  (rate != 168u64 && rate != 136u64 && rate != 72u64) ||
+    (rate <= 168u64 && (rate / 8u64) * 8u64 == rate && rate / 8u64 < 25u64)
+  proof by bv

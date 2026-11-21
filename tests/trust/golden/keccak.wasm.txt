@@ -1,4 +1,4 @@
-build      program                  sha256:bf1abe3ca7ff1c83b170791decfbf3227fa3cb1a787d4a4bd7ad77fc578af784  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:2c03bc6188004f0eba6924476e8a33a606b1183b3a49eaa500a66a8cbfb9b43d  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
 proven     removed checks           226 (bounds 170, overflow 48, div 8)
            legalization             1 rewrites with a lemma: narrow unmasked op (the algorithm; its emission as Flow is tested)
@@ -6,7 +6,8 @@ checked    trap sites               34 (bounds 26, div 2, overflow 6)
            optimizer                37 of 37 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 37 of 37; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             1 rewrites without a lemma: narrow memory access (relaxed form)
-assumed    host obligations         12 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
+assumed    laws                     2 not proven (not checked 2)
+           host obligations         12 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
 trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity left out: --no-env) (not validated: SPEC-v3 §6.8)
            wasm-ld                  the linker clang runs (identity left out: --no-env)
            wasm engine              the host engine runs the module as the wasm specification says

@@ -251,9 +251,10 @@ compression) each break a proof.
 Not proven: the NTTs, the lazy-reduction bounds between butterflies, decompression, the
 byte encodings and the KEM itself. These are tested: `tests/models/crypto/mlkem768_ref.py`, a
 textbook FIPS 203 model that reproduces all 80 NIST ACVP ML-KEM-768 vectors, supplies the
-expected values for every backend. That no branch, index or division depends on a secret
-is checked by `clever secrets` only once `Secret<..>` labels are added; today the
-constant-time discipline is by review.
+expected values for every backend. Secret-dependent values across the field reductions, NTTs,
+noise sampling, compression, and KEM keygen/encaps/decaps are now typed with `Secret<..>`
+and verified constant-time by `clever secrets` (with explicit `declassify` only at public
+ciphertext/encapsulation-key/rejection-bit boundaries).
 
 ## `Eq.lawful` and the `Eq` laws (SPEC-v3 §3.4; every program with `Eq` impls)
 
@@ -339,7 +340,8 @@ Summary (laws in the module; the prelude's `Eq`/`Ord` laws and loop invariants n
 | `hash.clv` | 11 | 9 | 2 | 0 | the same |
 | `hashmap.clv` | 18 (+5 in `tests/cases/std_hashmap.clv`) | 16 | 2 | 5 | 16 kernel, of which 3 checked the wrong table |
 | `collections.clv` | 7 | 2 | 0 | 5 | 4 tested |
-| `strings.clv` | 11 | 2 | 0 | 9 | 9 tested |
+| `strings.clv` | 14 | 5 | 0 | 9 | 2 kernel, 9 tested |
+| `base64.clv` | 5 | 2 | 0 | 3 | 3 tested |
 | `time.clv` | 2 | 0 | 0 | 2 | the same |
 | `json.clv` | 2 (+4 derived `Codec<Json>` laws in `tests/cases/std_json.clv`) | 0 | 0 | 6 | the same |
 | `math.clv` | 4 | 0 | 0 | 4 | the same |
@@ -422,6 +424,9 @@ no law); the `Deque` (tested against Python's `deque`); `isSorted`, `contains`, 
 | `utf8_roundtrip` | **kernel** | every `U32` c: a scalar value encodes and `utf8DecodeAt` gives c and the sequence length back; a non-scalar is refused and nothing is written | `cases c < 128; cases c < 2048; cases c < 65536; simp` |
 | `utf8_encodes_table` | **kernel** | every c, bytes b0..b3, n: `utf8Encode` writes exactly b0..b(n-1) iff `utf8TableSays`, RFC 3629's table written out with no buffer, says so. `utf8TableSays` uses the same shifts and masks as `utf8Encode`, so what this adds over `utf8_roundtrip` is mainly that the bytes are written where and as the table says; that it is RFC 3629's table was checked by reading, not proven. `clever test` of this law is vacuous (random bytes almost never form an encoding, so both sides are false): a wrong mask in the 3-byte case passes 556 generated inputs and is refused only by the proof | the same script |
 | `utf8_decode_canonical` | tested | whatever `utf8DecodeAt` decodes from 4 bytes is the encoding of what it returns (it accepts no overlong form, surrogate or value above U+10FFFF) | the kernel's `simp` stops at the decoder's continuation-byte loop |
+| `is_eight_digits_spec` | **kernel** | `isEightDigits(x)` holds iff all 8 bytes of `x` are ASCII digits `'0'..'9'` | `bv` |
+| `not_digit_mask_spec` | **kernel** | `notDigit(w ^ 0x3030303030303030) & 0x8080808080808080` sets bit 7 at the first non-digit byte (and is 0 iff all 8 bytes are ASCII digits) | `bv` |
+| `four_value_spec` | **kernel** | for four decimal digits `d0..d3 < 10`, SWAR `fourValue` computes `1000·d0 + 100·d1 + 10·d2 + d3` | `bv` |
 | `radix_roundtrip`, `radix_roundtrip_signed` | tested | `parseU64(x.toStringRadix(b), b) == Ok(x)` for every base, and the signed one | |
 | `f64_roundtrip`, `f32_roundtrip` | tested | `parseF64(x.toStr())` gives x's bits (floats are outside the kernel fragment) | |
 | `split_join`, `trim_idempotent`, `replace_self`, `find_finds` | tested | `s.split(t).join(t) == s`, `trim` idempotent, `replace(a, a)` changes nothing, `find` finds the first occurrence | |
@@ -465,6 +470,50 @@ compiler's `__atomic` builtins are sequentially consistent; both are tested (Thr
 
 Not proven: Poly1305 and ChaCha20 as a whole, the AEAD construction; tested against RFC 8439's
 AEAD vectors (§2.8.2 and Appendix A.5, `tests/crypto/chacha20poly1305.expect`). These verdicts were not listed here before 2026-11-17.
+
+## Additional `lib/crypto` kernel laws & `Secret<..>` constant-time verification
+
+### Constant-time `Secret<..>` typing (`clever secrets`)
+
+Eight `lib/crypto/` modules are typed with `Secret<..>` and verified by `clever secrets` (zero secret-dependent branches, memory addresses, or traps):
+
+* `lib/crypto/safegcd.clv` (`signed62Secret`, `gcdStepsSecret`, `gcdUpdateFgSecret`, `Safegcd.updateDeSecret`, `normalizeSecret`, `invSecret`; 0 `declassify`)
+* `lib/crypto/x25519.clv` (all field arithmetic `feFold`..`feDbl`, `x25519`, `x25519_iter`; 1 explicit `declassify` at the public-key output of `x25519_base`)
+* `lib/crypto/chacha20poly1305.clv` (ChaCha20 vector/scalar rounds, Poly1305 key/MAC, `chacha20poly1305_seal`/`open`; explicit `declassify` only at ciphertext/tag outputs and the 1-bit authentication verdict)
+* `lib/crypto/blake2b.clv` (`mix`, `compress`, `hashWords*`, `blake2b512`, `blake2bPersonal512*`, `blake2b400Prefix128`/`Suffix16`; explicit `declassify` only at public `Bytes` digest boundaries)
+* `lib/crypto/blake2s.clv` (`b2sGWords`, `b2sG`, `b2sBlock`, `blake2sPersonal256`; 0 `declassify`)
+* `lib/crypto/sha256.clv` & `lib/crypto/sha512.clv` (portable + spec compression functions and `*_portable`/`*_spec` exports; 0 `declassify`)
+* `lib/crypto/mlkem768.clv` (field reductions, NTT/InvNTT, CBD noise, compression, PKE/KEM keygen/encaps/decaps; explicit `declassify` only at public ciphertext/ek/rejection boundaries)
+
+### Newly proven `lib/crypto` and `lib/std/base64.clv` kernel laws
+
+| file | law | status | statement | method |
+|---|---|---|---|---|
+| `lib/crypto/safegcd.clv` | `signed62_bounds` | **kernel** | `signed62(a)` limbs 0..3 are in `[0, 2^62)` and limb 4 is in `[0, 2^8)` | `simp; bv` |
+| `lib/crypto/safegcd.clv` | `signed62_repack` | **kernel** | `normalize`'s 62->64 bit repacking recovers `a` from `signed62(a)` | `simp; bv` |
+| `lib/crypto/safegcd.clv` | `signed62_secret_equiv` | **kernel** | `signed62Secret` matches `signed62` limb for limb | `simp; bv` |
+| `lib/crypto/safegcd.clv` | `divstep_mask_neg` | **kernel** | `(x ^ (m >> 63)) -% (m >> 63)` equals branchless conditional negation for all `I64` | `bv` |
+| `lib/crypto/x25519.clv` | `feSelect_spec` | **kernel** | constant-time `feSelect` selects `x` iff `c`, else `y`, across all 4 limbs | `simp; bv` |
+| `lib/crypto/x25519.clv` | `feFold_bound` | **kernel** | for `c < 2^58`, `feFold` output is strictly `< 2^255 + 2^64` | `simp; bv` |
+| `lib/crypto/x25519.clv` | `feCanon_fold_range` | **kernel** | `feCanon` pass 1 folds bit 255 (`2^255 ≡ 19`) into `< 2^255 + 19` | `bv` |
+| `lib/crypto/x25519.clv` | `feCanon_step_lt_p` | **kernel** | `feCanon` pass 2 produces a canonical residue `< 2^255 - 19` | `bv` |
+| `lib/crypto/blake2s.clv` | `blake2s_final_block_span` | **kernel** | final-block offset never underflows and leaves `1..64` bytes for non-empty inputs | `bv` |
+| `lib/crypto/blake2s.clv` | `blake2s_g_spec` | **kernel** | `b2sGWords` matches RFC 7693 §3.1 quarter-round G (shift-pair rotations) | `simp; bv` |
+| `lib/crypto/keccak.clv` | `keccak_pad_domain_sep` | **kernel** | `pad10*1` final byte `ds \| 0x80` sets bit 7 and preserves all bits of `ds` | `bv` |
+| `lib/crypto/keccak.clv` | `keccak_fips202_rates` | **kernel** | all FIPS 202 rates (168, 136, 72) fit the 168-byte scratch block and divide evenly into `< 25` 64-bit lanes | `bv` |
+| `lib/crypto/montfield.clv` | `condsub_mask_spec` | **kernel** | `MontField.condSub` branchless mask selects `r` iff `b && !carry`, else `d` | `cases; simp` |
+| `lib/crypto/montfield.clv` | `sub_borrow_mask_spec` | **kernel** | `MontField.sub`/`subW` branchless borrow mask adds `m` iff borrowed | `cases; simp` |
+| `lib/crypto/ed25519.clv` | `feWeak_bounds` | **kernel** | `feWeak` brings any 5x64-bit limbs below `2^51 + 19·2^13` (limb 0) and `2^51 + 2^13` (limbs 1..4) | `simp; bv` |
+| `lib/crypto/ed25519.clv` | `feSubLazy_bounds` | **kernel** | `feSubLazy(a, b)` never underflows and stays `< 2^54` for `a < 2^53` and tight `b` | `simp; bv` |
+| `lib/std/base64.clv` | `base64_group_pack_roundtrip` | **kernel** | 3-byte <-> 4x6-bit vector and scalar Base64 bit-packing agree and invert each other | `bv` |
+| `lib/std/base64.clv` | `base64_bad_marker` | **kernel** | shifted-OR error flag `>= 0x1000000` detects any `0xffffffff` sentinel iff present | `bv` |
+
+### Verified native kernel certificate checkers (`Clever/Kernel/Linear.lean`, `Clever/Kernel/Ring.lean`)
+
+Two new Lean-verified certificate checkers are wired into `Clever/Kernel/Kernel.lean` (`Proof.linear`, `Proof.ring`) and audited by `tests/kernel/audit.lean` (zero `sorry`, standard axioms `propext`, `Classical.choice`, `Quot.sound` only; unit-tested in `tests/kernel/linear_ring.lean`):
+
+* `Clever/Kernel/Linear.lean` (`checkLinear`, `checkLinear_sound`, `proveLinear?`): linear integer arithmetic over `BitVec` words reusing `Clever/Flow/Linear/{Cert,CertProofs,Search}.lean` with exact carry/borrow/quotient atoms and trap-freedom checking.
+* `Clever/Kernel/Ring.lean` (`checkRing`, `checkRing_sound`, `proveRing?`): multivariate polynomial ring & ideal-membership identities modulo `2^w`.
 
 ## Other laws in the repository (not part of this track)
 

@@ -1,11 +1,12 @@
-build      program                  sha256:f7a1510e274fabc6ed30a6b0f1de535729a4f98fb4cbdeb44f0ffc99cf97be6c  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:ed0f081cd8f93870231f8b66ce43cab8a3e632a8ad56f5a787a2b749541ebedd  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           311 (overflow 93, bounds 60, div 109, shift 49)
 checked    trap sites               744 (overflow 711, precondition 22, div 11)
            scheduled order          5036 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
            optimizer                904 of 904 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 904 of 904; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
-assumed    intrinsics               6: the instruction computes its reference body (tests/hw)
+assumed    laws                     2 not proven (not checked 2)
+           intrinsics               6: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            C semantics              signed conversion and `>>` are two's complement (clang)
            CPU                      executes the instructions as documented
@@ -2066,7 +2067,7 @@ function TP521.fromSigned62  (lib/crypto/montfield.clv:1157)
   checks      remaining      none
               removed        bounds (range) 8
   schedule    reordered      1 regions (52 items), validated
-function crypto::gcdSteps  (lib/crypto/montfield.clv:6085)
+function crypto::gcdSteps  (lib/crypto/montfield.clv:6337)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
 function hwSha256Ch  (lib/crypto/montfield.clv:17)

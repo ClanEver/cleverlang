@@ -22,9 +22,10 @@ package crypto
 // field) traps `overflow` in `sha256_final` / `sha256`; `sha256_update` traps `overflow`
 // if the byte count passes 2^64. Nothing else can trap.
 //
-// Secrecy: message, context and digest are ordinary `U8` here because `Secret<..>`
-// (SPEC-v1 §9) has not landed. The code is written to its rules already: no branch, index
-// or trap depends on message or state bytes, only on lengths.
+// Secrecy: the portable compression path (`compress`, `specCompress`, `round`, `schedule`,
+// `ch`, `maj`, `bigSigma*`, `smallSigma*`, `sha256_portable`, `sha256_spec`) is checked by
+// `Secret<..>` (SPEC-v1 §9): no branch, index or trap depends on message or state bytes.
+// `sha256CompressHw` delegates to the prelude `@hw` intrinsics (`Clever/Prelude/hw.clv`).
 //
 // Expected values: NIST CAVP SHA byte-oriented vectors (tests/vectors/nist-sha) and Python's
 // hashlib (tools/crypto/sha2_expect.py).
@@ -49,29 +50,32 @@ private const IV: Array<U32, 8> = [
 // ---- FIPS 180-4, as printed ----------------------------------------------------------
 
 // §3.2: ROTR^n(x) = (x >> n) | (x << (w - n)), written out for each n the standard uses.
-private fun specCh(x: U32, y: U32, z: U32): U32 = (x & y) ^ (~x & z)                 // (4.2)
-private fun specMaj(x: U32, y: U32, z: U32): U32 = (x & y) ^ (x & z) ^ (y & z)       // (4.3)
-private fun specBigSigma0(x: U32): U32 =                                             // (4.4)
+private fun specCh(x: Secret<U32>, y: Secret<U32>, z: Secret<U32>): Secret<U32> = (x & y) ^ (~x & z)                 // (4.2)
+private fun specMaj(x: Secret<U32>, y: Secret<U32>, z: Secret<U32>): Secret<U32> = (x & y) ^ (x & z) ^ (y & z)       // (4.3)
+private fun specBigSigma0(x: Secret<U32>): Secret<U32> =                                             // (4.4)
   ((x >> 2) | (x << 30)) ^ ((x >> 13) | (x << 19)) ^ ((x >> 22) | (x << 10))
-private fun specBigSigma1(x: U32): U32 =                                             // (4.5)
+private fun specBigSigma1(x: Secret<U32>): Secret<U32> =                                             // (4.5)
   ((x >> 6) | (x << 26)) ^ ((x >> 11) | (x << 21)) ^ ((x >> 25) | (x << 7))
-private fun specSmallSigma0(x: U32): U32 =                                           // (4.6)
+private fun specSmallSigma0(x: Secret<U32>): Secret<U32> =                                           // (4.6)
   ((x >> 7) | (x << 25)) ^ ((x >> 18) | (x << 14)) ^ (x >> 3)
-private fun specSmallSigma1(x: U32): U32 =                                           // (4.7)
+private fun specSmallSigma1(x: Secret<U32>): Secret<U32> =                                           // (4.7)
   ((x >> 17) | (x << 15)) ^ ((x >> 19) | (x << 13)) ^ (x >> 10)
 
 // §6.2.2 step 3: T1 and T2 of one round, from the working variables and K[t] + W[t].
-private fun specT1(e: U32, f: U32, g: U32, h: U32, kw: U32): U32 =
+private fun specT1(e: Secret<U32>, f: Secret<U32>, g: Secret<U32>, h: Secret<U32>,
+  kw: Secret<U32>): Secret<U32> =
   h +% specBigSigma1(e) +% specCh(e, f, g) +% kw
-private fun specT2(a: U32, b: U32, c: U32): U32 = specBigSigma0(a) +% specMaj(a, b, c)
+private fun specT2(a: Secret<U32>, b: Secret<U32>, c: Secret<U32>): Secret<U32> =
+  specBigSigma0(a) +% specMaj(a, b, c)
 
 // §6.2.2 step 1, t >= 16: W[t] = σ1(W[t-2]) + W[t-7] + σ0(W[t-15]) + W[t-16].
-private fun specSchedule(w2: U32, w7: U32, w15: U32, w16: U32): U32 =
+private fun specSchedule(w2: Secret<U32>, w7: Secret<U32>, w15: Secret<U32>,
+  w16: Secret<U32>): Secret<U32> =
   specSmallSigma1(w2) +% w7 +% specSmallSigma0(w15) +% w16
 
 // §6.2.2: one block. `st` is H(i-1) on entry and H(i) on return.
-private fun specCompress(st: &mut Array<U32, 8>, blk: &Array<U8, 64>) {
-  var w: Array<U32, 64> = [0; 64]
+private fun specCompress(st: &mut Array<Secret<U32>, 8>, blk: &Array<Secret<U8>, 64>) {
+  var w: Array<Secret<U32>, 64> = [0; 64]
   for (t in 0u64 until 16) { w[t] = blk.loadBe32(4 * t) }
   for (t in 16u64 until 64) {
     w[t] = specSchedule(w[t - 2], w[t - 7], w[t - 15], w[t - 16])
@@ -108,27 +112,27 @@ private fun specCompress(st: &mut Array<U32, 8>, blk: &Array<U8, 64>) {
 
 // ---- the implementation that ships ---------------------------------------------------
 
-private inline fun ch(x: U32, y: U32, z: U32): U32 = z ^ (x & (y ^ z))
-private inline fun maj(x: U32, y: U32, z: U32): U32 = (x & y) | (z & (x | y))
-private inline fun bigSigma0(x: U32): U32 = rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22)
-private inline fun bigSigma1(x: U32): U32 = rotr(x, 6) ^ rotr(x, 11) ^ rotr(x, 25)
-private inline fun smallSigma0(x: U32): U32 = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
-private inline fun smallSigma1(x: U32): U32 = rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
+private inline fun ch(x: Secret<U32>, y: Secret<U32>, z: Secret<U32>): Secret<U32> = z ^ (x & (y ^ z))
+private inline fun maj(x: Secret<U32>, y: Secret<U32>, z: Secret<U32>): Secret<U32> = (x & y) | (z & (x | y))
+private inline fun bigSigma0(x: Secret<U32>): Secret<U32> = rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22)
+private inline fun bigSigma1(x: Secret<U32>): Secret<U32> = rotr(x, 6) ^ rotr(x, 11) ^ rotr(x, 25)
+private inline fun smallSigma0(x: Secret<U32>): Secret<U32> = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
+private inline fun smallSigma1(x: Secret<U32>): Secret<U32> = rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
 
 // One round with the working variables left in place: only two of the eight change.
 // Returns (d + T1, T1 + T2), the values the standard assigns to e and a; the caller
 // renames instead of shifting the other six.
 private inline fun round(
-  a: U32,
-  b: U32,
-  c: U32,
-  d: U32,
-  e: U32,
-  f: U32,
-  g: U32,
-  h: U32,
-  kw: U32
-): (U32, U32)
+  a: Secret<U32>,
+  b: Secret<U32>,
+  c: Secret<U32>,
+  d: Secret<U32>,
+  e: Secret<U32>,
+  f: Secret<U32>,
+  g: Secret<U32>,
+  h: Secret<U32>,
+  kw: Secret<U32>
+): (Secret<U32>, Secret<U32>)
   ensures result.0 == d +% specT1(e, f, g, h, kw) &&
   result.1 == specT1(e, f, g, h, kw) +% specT2(a, b, c)
     proof by lean:
@@ -173,11 +177,12 @@ private inline fun round(
 }
 
 // The schedule word for round t >= 16 from the 16-word window.
-private inline fun schedule(w2: U32, w7: U32, w15: U32, w16: U32): U32 =
+private inline fun schedule(w2: Secret<U32>, w7: Secret<U32>, w15: Secret<U32>,
+  w16: Secret<U32>): Secret<U32> =
   w16 +% smallSigma0(w15) +% w7 +% smallSigma1(w2)
 
-private fun compress(st: &mut Array<U32, 8>, blk: &Array<U8, 64>) {
-  var w: Array<U32, 16> = [0; 16]
+private fun compress(st: &mut Array<Secret<U32>, 8>, blk: &Array<Secret<U8>, 64>) {
+  var w: Array<Secret<U32>, 16> = [0; 16]
   for (t in 0u64 until 16) { w[t] = blk.loadBe32(4 * t) }
   var a = st[0]
   var b = st[1]
@@ -291,6 +296,10 @@ private inline fun writeDigest(out: &mut Array<U8, 32>, st: &Array<U32, 8>) {
   for (i in 0u64 until 8) { out.storeBe32(4 * i, st[i]) }
 }
 
+private inline fun writeDigestSecret(out: &mut Array<Secret<U8>, 32>, st: &Array<Secret<U32>, 8>) {
+  for (i in 0u64 until 8) { out.storeBe32(4 * i, st[i]) }
+}
+
 // out = SHA-256(msg).
 export fun sha256(out: &mut Array<U8, 32>, msg: &Bytes) {
   var st = IV
@@ -301,20 +310,20 @@ export fun sha256(out: &mut Array<U8, 32>, msg: &Bytes) {
 }
 
 // The same through the portable `compress` (tests only: the hardware path's reference).
-export fun sha256_portable(out: &mut Array<U8, 32>, msg: &Bytes) {
-  var st = IV
+export fun sha256_portable(out: &mut Array<Secret<U8>, 32>, msg: &Bytes) {
+  var st: Array<Secret<U32>, 8> = [IV[0], IV[1], IV[2], IV[3], IV[4], IV[5], IV[6], IV[7]]
   for (i, blk in msg.chunksExact(64)) { compress(st, blk) }
   val n = msg.len % 64
   var last: Array<U8, 128> = [0; 128]
   val blocks = pad(last, msg.sub(msg.len - n, n), msg.len)
   compress(st, last.sub(0, 64))
   if (blocks == 2) { compress(st, last.sub(64, 64)) }
-  writeDigest(out, st)
+  writeDigestSecret(out, st)
 }
 
 // The same through the specification-style compression function (tests and laws only).
-export fun sha256_spec(out: &mut Array<U8, 32>, msg: &Bytes) {
-  var st = IV
+export fun sha256_spec(out: &mut Array<Secret<U8>, 32>, msg: &Bytes) {
+  var st: Array<Secret<U32>, 8> = [IV[0], IV[1], IV[2], IV[3], IV[4], IV[5], IV[6], IV[7]]
   for (i, blk in msg.chunksExact(64)) { specCompress(st, blk) }
   val n = msg.len % 64
   var last: Array<U8, 128> = [0; 128]
@@ -329,7 +338,7 @@ export fun sha256_spec(out: &mut Array<U8, 32>, msg: &Bytes) {
     specCompress(st, last.sub(0, 64))
     specCompress(st, last.sub(64, 64))
   }
-  writeDigest(out, st)
+  writeDigestSecret(out, st)
 }
 
 // ---- streaming -----------------------------------------------------------------------
@@ -408,12 +417,14 @@ private law schedule_spec(w2: U32, w7: U32, w15: U32, w16: U32): schedule(w2, w7
 // Proven by Lean against the model (the loop structure: renaming for shifting, the
 // 16-word window for the 64-word schedule); also tested on every vector through
 // `sha256_spec` (tests/crypto).
-private fun compressWord(st: Array<U32, 8>, blk: &Array<U8, 64>, i: U32): U32 {
+private fun compressWord(st: Array<Secret<U32>, 8>, blk: &Array<Secret<U8>, 64>,
+  i: U32): Secret<U32> {
   var s = st
   compress(s, blk)
   s[i & 7]
 }
-private fun specCompressWord(st: Array<U32, 8>, blk: &Array<U8, 64>, i: U32): U32 {
+private fun specCompressWord(st: Array<Secret<U32>, 8>, blk: &Array<Secret<U8>, 64>,
+  i: U32): Secret<U32> {
   var s = st
   specCompress(s, blk)
   s[i & 7]

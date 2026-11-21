@@ -25,29 +25,29 @@ function sqrtDigit  (lib/crypto/vesta-sqrt.clv:58)
 function vestaSqrtPublic  (lib/crypto/vesta-sqrt.clv:63)
   checks      remaining      bounds 4
               removed        overflow (range) 1008, bounds (range) 720, bounds (branch) 3
-function crypto::Fq.row  (lib/crypto/vesta-sqrt.clv:5851)
+function crypto::Fq.row  (lib/crypto/vesta-sqrt.clv:6103)
   checks      remaining      bounds 5
               removed        overflow (linear (1 facts, certificate checked)) 21, bounds (linear (2 facts, certificate checked)) 10
-function crypto::Fq.mul  (lib/crypto/vesta-sqrt.clv:5913)
+function crypto::Fq.mul  (lib/crypto/vesta-sqrt.clv:6165)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.sqPublicChain  (lib/crypto/vesta-sqrt.clv:5993)
+function crypto::Fq.sqPublicChain  (lib/crypto/vesta-sqrt.clv:6245)
   checks      remaining      precondition 1
   preconds    discharged     by range 1
-function crypto::Fq.toMont  (lib/crypto/vesta-sqrt.clv:6028)
+function crypto::Fq.toMont  (lib/crypto/vesta-sqrt.clv:6280)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.fromMont  (lib/crypto/vesta-sqrt.clv:6029)
+function crypto::Fq.fromMont  (lib/crypto/vesta-sqrt.clv:6281)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.mulPlain  (lib/crypto/vesta-sqrt.clv:6038)
+function crypto::Fq.mulPlain  (lib/crypto/vesta-sqrt.clv:6290)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.mulChain  (lib/crypto/vesta-sqrt.clv:6058)
+function crypto::Fq.mulChain  (lib/crypto/vesta-sqrt.clv:6310)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.mulTput  (lib/crypto/vesta-sqrt.clv:6069)
+function crypto::Fq.mulTput  (lib/crypto/vesta-sqrt.clv:6321)
   checks      remaining      none
               removed        overflow (range) 336, bounds (range) 244
-function crypto::pastaShape  (lib/crypto/vesta-sqrt.clv:6087)
+function crypto::pastaShape  (lib/crypto/vesta-sqrt.clv:6339)
   checks      remaining      precondition 3
