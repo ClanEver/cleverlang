@@ -372,7 +372,8 @@ calls they inlined; the checker expands them itself), folding, pruning, scalar r
 (`promote` emits a certificate: each new slot's buffer, offset and width), field shadows
 (`shadowCert`'s certificate: each shadow's cell and the loop heads it is valid at; above),
 the zero fills, ghost code and the linear engine's removals; its value rules are proven
-(`Clever/Flow/ValidateProofs.lean`), the walker is not. Loop expansion, the wasm-only
+(`Clever/Flow/ValidateProofs.lean`), and the walker is proven on scalar code with branches
+and joins (`checkFunc_sound` in `Clever/Flow/ValidateSound.lean`), not yet beyond. Loop expansion, the wasm-only
 steps and `cleanup` are still checked only by differential testing. `--tv=log`
 prints a rejection with both functions; the suite runs with `CLEVER_TV=strict`, so a
 rejection anywhere fails it. The verdicts are in the trust report (`checked optimizer`).

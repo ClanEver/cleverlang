@@ -419,7 +419,7 @@ theorem mkImm_spec {E : Env} {cfg : Cfg} {st st' : St} {n i : Nat} (hinv : Inv E
 
 /-- Step through one `bind` of a successful run: `ok_step h as a st₁ h₁` splits
 `h : Ok (x >>= f) ..` into `h₁ : Ok x .. a st₁` and `h : Ok (f a) ..`. -/
-macro "ok_step " h:ident " as " a:ident st:ident h1:ident : tactic =>
+local macro "ok_step " h:ident " as " a:ident st:ident h1:ident : tactic =>
   `(tactic| (rw [ok_bind] at $h:ident
              obtain ⟨$a:ident, $st:ident, $h1:ident, $h:ident⟩ := $h:ident
              try simp only [] at $h:ident))

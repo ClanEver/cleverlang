@@ -13,68 +13,68 @@ trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity 
            wasm engine              the host engine runs the module as the wasm specification says
            CPU                      executes the instructions as documented
 
-function Fp25519.toSigned62Secret  (lib/crypto/x448.clv:6372)
+function Fp25519.toSigned62Secret  (lib/crypto/x448.clv:6438)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
-function Fp25519.negInvWord  (lib/crypto/x448.clv:6534)
+function Fp25519.negInvWord  (lib/crypto/x448.clv:6600)
   checks      remaining      precondition 1
-function Fp25519.shr  (lib/crypto/x448.clv:6604)
+function Fp25519.shr  (lib/crypto/x448.clv:6670)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-function Fp25519.cmulMont  (lib/crypto/x448.clv:6619)
+function Fp25519.cmulMont  (lib/crypto/x448.clv:6685)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
-function Fp25519.charDiv  (lib/crypto/x448.clv:6692)
+function Fp25519.charDiv  (lib/crypto/x448.clv:6758)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
-function Fp25519.twoAdicity  (lib/crypto/x448.clv:6745)
+function Fp25519.twoAdicity  (lib/crypto/x448.clv:6811)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function Fp25519.nonResidue  (lib/crypto/x448.clv:6766)
+function Fp25519.nonResidue  (lib/crypto/x448.clv:6832)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function Fp25519.divstepBatches  (lib/crypto/x448.clv:6787)
+function Fp25519.divstepBatches  (lib/crypto/x448.clv:6853)
   checks      remaining      overflow 2
-function Fp25519.toSigned62  (lib/crypto/x448.clv:6791)
+function Fp25519.toSigned62  (lib/crypto/x448.clv:6857)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
-function crypto::Ed448Fp.sqrt  (lib/crypto/x448.clv:6116)
+function crypto::Ed448Fp.sqrt  (lib/crypto/x448.clv:6182)
   checks      remaining      overflow 2
-function crypto::Ed448Fp.toSigned62Secret  (lib/crypto/x448.clv:6372)
+function crypto::Ed448Fp.toSigned62Secret  (lib/crypto/x448.clv:6438)
   checks      remaining      none
               removed        bounds (range) 6, shift (range) 6
-function crypto::Ed448Fp.negInvWord  (lib/crypto/x448.clv:6534)
+function crypto::Ed448Fp.negInvWord  (lib/crypto/x448.clv:6600)
   checks      remaining      precondition 1
-function crypto::Ed448Fp.shr  (lib/crypto/x448.clv:6604)
+function crypto::Ed448Fp.shr  (lib/crypto/x448.clv:6670)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-function crypto::Ed448Fp.cmulMont  (lib/crypto/x448.clv:6619)
+function crypto::Ed448Fp.cmulMont  (lib/crypto/x448.clv:6685)
   checks      remaining      precondition 1, overflow 91
               removed        overflow (linear (1 facts, certificate checked)) 7
-function crypto::Ed448Fp.charDiv  (lib/crypto/x448.clv:6692)
+function crypto::Ed448Fp.charDiv  (lib/crypto/x448.clv:6758)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 13
-function crypto::Ed448Fp.twoAdicity  (lib/crypto/x448.clv:6745)
+function crypto::Ed448Fp.twoAdicity  (lib/crypto/x448.clv:6811)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function crypto::Ed448Fp.nonResidue  (lib/crypto/x448.clv:6766)
+function crypto::Ed448Fp.nonResidue  (lib/crypto/x448.clv:6832)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function crypto::Ed448Fp.divstepBatches  (lib/crypto/x448.clv:6787)
+function crypto::Ed448Fp.divstepBatches  (lib/crypto/x448.clv:6853)
   checks      remaining      overflow 2
-function crypto::Ed448Fp.toSigned62  (lib/crypto/x448.clv:6791)
+function crypto::Ed448Fp.toSigned62  (lib/crypto/x448.clv:6857)
   checks      remaining      none
               removed        bounds (range) 6, shift (range) 6
-function X448Ladder.ladder  (lib/crypto/x448.clv:5282)
+function X448Ladder.ladder  (lib/crypto/x448.clv:5348)
   checks      remaining      none
               removed        shift (range) 1
-function X25519Ladder.decodeU  (lib/crypto/x448.clv:5258)
+function X25519Ladder.decodeU  (lib/crypto/x448.clv:5324)
   checks      remaining      none
               removed        shift (linear (2 facts, certificate checked)) 1
-function X25519Ladder.ladder  (lib/crypto/x448.clv:5282)
+function X25519Ladder.ladder  (lib/crypto/x448.clv:5348)
   checks      remaining      none
               removed        shift (range) 1
-function crypto::montLadderBitSecret  (lib/crypto/x448.clv:5245)
+function crypto::montLadderBitSecret  (lib/crypto/x448.clv:5311)
   checks      remaining      shift 1
-function crypto::montMaskByteSecret  (lib/crypto/x448.clv:5248)
+function crypto::montMaskByteSecret  (lib/crypto/x448.clv:5314)
   checks      remaining      shift 1

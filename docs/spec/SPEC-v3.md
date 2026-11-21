@@ -2374,7 +2374,8 @@ range analysis never emitted its check (its rules are proven sound against the C
 it with a certificate its checker accepted (the checker is proven sound in Lean, SPEC-v2
 §1.6), (c) another optimizer pass removed it (interval analysis, constant folding, a proven
 `ensures` or loop invariant used as a fact), which the per-build translation validator
-checked (§6.12: its value rules are proven, its walker is trusted), or (d) a proof in the
+checked (§6.12: its value rules are proven, its walker is proven on scalar code with branches and
+joins, `checkFunc_sound`, and trusted beyond), or (d) a proof in the
 manifest removed it (proven by the kernel or Lean). Lower and the C/wasm backends are tested.
 So the line means: no trap site is left in what this build emits, as far as (a), (c)'s
 walker, Lower and the backends are right.
@@ -2577,7 +2578,7 @@ against the runtime.
 | Host capability refines its model | **assumed**, listed per capability and per member |
 | `pure extern` equals its model / satisfies its `ensures` | **assumed**, listed; laws that use a guarded `extern.*` axiom are reported `proven (assuming …)` |
 | One model value per host resource (affinity of capabilities, consuming attenuations, one capability per class per export) | tested (typing rules); it is what makes the next row meaningful |
-| `@noabort` | checked on the optimized Flow of each build (the report says `proven`), excluding resource, boundary and host traps unless `strict`; it rests on the proofs and certificates that removed each site, and also on Elab's range analysis (rules proven, `Clever/Core/RangeProofs.lean`), the translation validator's walker (trusted) and Lower (tested) (§4.3) |
+| `@noabort` | checked on the optimized Flow of each build (the report says `proven`), excluding resource, boundary and host traps unless `strict`; it rests on the proofs and certificates that removed each site, and also on Elab's range analysis (rules proven, `Clever/Core/RangeProofs.lean`), the translation validator's walker (proven on scalar code with branches and joins, `checkFunc_sound`; trusted beyond) and Lower (tested) (§4.3) |
 | Laws about STFs written with `&mut Storage` | proven about the model (state passing); hold for the deployed code modulo the assumed refinement and the Substrate adapter (tested) |
 
 ### 4.11 Required tests
@@ -3801,9 +3802,20 @@ audited by `proofs/validate_audit.lean` in `proofs/check.sh` and the suite): eve
 fits its width, `binRng` holds the result for every operator, the refinement of an interval
 by a comparison with a constant, `x op x`, comparisons as order facts and the transitivity
 and symmetry rules, and the rewrites of the term builder (commutation, re-association of
-constants, `x + 0`, `zext(c) * y`). The walker is **not** proven: it relies on each
-instruction's symbolic meaning matching `Interp` (the interpreter is a `partial def`, so a
-proof needs a total semantics first), on the region discipline (a non-escaping buffer is
+constants, `x + 0`, `zext(c) * y`). The walker is proven on a fragment, in
+`Clever/Flow/ValidateSound.lean` against `FlowSem` (`Clever/Flow/ValidateSem.lean`, a total
+semantics of Flow written from `Interp`, whose machine is a `partial def`; 231 theorems of
+both files in the same audit, standard axioms only): `checkFunc_sound` says that when the
+checker accepts two well-typed functions made of scalar operations (`bin`, `not`, `zext`,
+`trunc`, `sext`, `mov`, `select`), `ret`, `trap` and nested `ite` of these, with no inlining
+log and no trap sites removed by the linear engine, the output refines the input
+(`FlowSem.Refines`); this covers straight-line code (`checkFunc_sound_straight`), both arms
+of every branch (the arm a run takes, `walk_br`, and the arm it skips, `walk_ip`) and joins
+(`join_live`; a `phi` takes the value of the path the run took). That `FlowSem` means what
+`Interp` runs is a reading of the same definitions, not a theorem. Beyond that fragment
+(`block`, `br`, `brIf`, loops, memory, calls and the other events, `assume`, the guards the
+linear engine removed, ghost blocks, the replay of inlining) the walker is **not** proven:
+it relies on each instruction's symbolic meaning matching `Interp`, on the region discipline (a non-escaping buffer is
 reached only through the pointers it tracks; a callee lent one, and what it calls, reach it
 only through that argument and only until the call returns, which rests on the scan of
 `paramUse` and on every executed access lying inside the object its base points into, the
@@ -3864,7 +3876,8 @@ on the C, wasm (LLVM), direct wasm and JS routes, inlining included (2,714 funct
 and `--tv=on`, load below 3, Apple M5 Max): 26.0 s without the validator, 30.8 s with it
 (+18%; the budget is +20%). Not built: validation of loop expansion (needs a
 lowering without expansion to compare with), of the wasm-only steps and of `cleanup`; a
-proof of the walker (needs a total Flow semantics).
+proof of the walker beyond scalar code with branches and joins (`checkFunc_sound` against
+`FlowSem`, 6.12.3: loops, memory, calls, `assume`, ghost code and inlining are not proven).
 
 ---
 

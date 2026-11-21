@@ -575,11 +575,28 @@ Two new Lean-verified certificate checkers are wired into `Clever/Kernel/Kernel.
 * `Clever/Kernel/Linear.lean` (`checkLinear`, `checkLinear_sound`, `proveLinear?`): linear integer arithmetic over `BitVec` words reusing `Clever/Flow/Linear/{Cert,CertProofs,Search}.lean` with exact carry/borrow/quotient atoms and trap-freedom checking.
 * `Clever/Kernel/Ring.lean` (`checkRing`, `checkRing_sound`, `proveRing?`): multivariate polynomial ring & ideal-membership identities modulo `2^w`.
 
-## Compiler proofs (scheduler validator, range analysis)
+## Compiler proofs (translation validator, scheduler validator, range analysis)
 
-Two parts of the compiler's trusted base are proven in Lean, with no `sorry` and no axioms
+Three parts of the compiler's trusted base are proven in Lean, with no `sorry` and no axioms
 beyond `propext`, `Classical.choice`, `Quot.sound` (each audit fails, at elaboration time, on
 a missing theorem, an extra axiom or a `partial` definition among those listed).
+
+**The optimizer's translation validator** (`Clever/Flow/Validate.lean`, SPEC-v3 §6.12; audit
+`proofs/validate_audit.lean`, every theorem of `ValidateSem.lean` and `ValidateSound.lean`,
+231 theorems, with the value rules of `ValidateProofs.lean`). `checkFunc_sound`: when
+`checkFunc` accepts two well-typed functions made of scalar operations (`bin`, `not`, `zext`,
+`trunc`, `sext`, `mov`, `select`), `ret`, `trap` and nested `ite` of these, with no inlining
+log and no trap sites removed by the linear engine, the output refines the input
+(`FlowSem.Refines`). It covers straight-line code (`checkFunc_sound_straight`), branches (the
+arm the run takes, `walk_br`, and the arm it skips, where the walker must still keep the term
+graph's invariant, `walk_ip`) and joins (`join_live`: a `phi` takes the value of the path the
+run took, `Env.pick`). To make this possible the walker is total (structural recursion on
+fuel, `Std.TreeMap`/`Std.HashMap` with lemmas). What it rests
+on: `Clever/Flow/ValidateSem.lean` (`FlowSem`), a total semantics of Flow written from
+`Interp`, which matches the interpreter by reading, not by proof. Not proven yet: `block`,
+`br`, `brIf`, loops, memory (regions and the world), calls and the other events, `assume`,
+the guards the linear engine removed, ghost blocks and the replay of inlining; for those the
+walker stays trusted as before (`Validate.lean`'s header).
 
 **The scheduler's validator** (`Clever/Flow/SchedCheck.lean`, SPEC-v2 §6.2; audit
 `proofs/sched_audit.lean`, 35 theorems and 27 definitions). `checkFunc_sound`: if

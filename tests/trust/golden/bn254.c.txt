@@ -16,1296 +16,1296 @@ trusted    C compiler               the host's C compiler (identity left out: --
            libc                     calloc, free, mmap and mprotect
            CPU                      executes the instructions as documented
 
-function BnFp.condSub  (lib/crypto/bn254.clv:5332)
+function BnFp.condSub  (lib/crypto/bn254.clv:5398)
   checks      remaining      none
   schedule    reordered      1 regions (41 items), validated
-function BnFp.add  (lib/crypto/bn254.clv:5345)
+function BnFp.add  (lib/crypto/bn254.clv:5411)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function BnFp.sub  (lib/crypto/bn254.clv:5358)
+function BnFp.sub  (lib/crypto/bn254.clv:5424)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function BnFp.addLazy  (lib/crypto/bn254.clv:5380)
+function BnFp.addLazy  (lib/crypto/bn254.clv:5446)
   checks      remaining      none
   schedule    reordered      3 regions (68 items), validated
-function BnFp.neg  (lib/crypto/bn254.clv:5392)
+function BnFp.neg  (lib/crypto/bn254.clv:5458)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function BnFp.dbl  (lib/crypto/bn254.clv:5393)
+function BnFp.dbl  (lib/crypto/bn254.clv:5459)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function BnFp.half  (lib/crypto/bn254.clv:5396)
+function BnFp.half  (lib/crypto/bn254.clv:5462)
   checks      remaining      none
   schedule    reordered      3 regions (38 items), validated
-function BnFp.mul  (lib/crypto/bn254.clv:5415)
+function BnFp.mul  (lib/crypto/bn254.clv:5481)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function BnFp.mulCall  (lib/crypto/bn254.clv:5417)
+function BnFp.mulCall  (lib/crypto/bn254.clv:5483)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function BnFp.mulInline  (lib/crypto/bn254.clv:5418)
+function BnFp.mulInline  (lib/crypto/bn254.clv:5484)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function BnFp.wide  (lib/crypto/bn254.clv:5424)
+function BnFp.wide  (lib/crypto/bn254.clv:5490)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function BnFp.wideSq  (lib/crypto/bn254.clv:5448)
+function BnFp.wideSq  (lib/crypto/bn254.clv:5514)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function BnFp.foldPm  (lib/crypto/bn254.clv:5489)
+function BnFp.foldPm  (lib/crypto/bn254.clv:5555)
   checks      remaining      none
   schedule    reordered      4 regions (113 items), validated
-function BnFp.mulPm  (lib/crypto/bn254.clv:5527)
+function BnFp.mulPm  (lib/crypto/bn254.clv:5593)
   checks      remaining      none
   schedule    reordered      13 regions (297 items), validated
-function BnFp.mulFriendly  (lib/crypto/bn254.clv:5531)
+function BnFp.mulFriendly  (lib/crypto/bn254.clv:5597)
   checks      remaining      none
   schedule    reordered      22 regions (352 items), validated
-function BnFp.mulNoCarry  (lib/crypto/bn254.clv:5578)
+function BnFp.mulNoCarry  (lib/crypto/bn254.clv:5644)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function BnFp.mulCarry  (lib/crypto/bn254.clv:5621)
+function BnFp.mulCarry  (lib/crypto/bn254.clv:5687)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function BnFp.sq  (lib/crypto/bn254.clv:5666)
+function BnFp.sq  (lib/crypto/bn254.clv:5732)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function BnFp.sqFriendly  (lib/crypto/bn254.clv:5672)
+function BnFp.sqFriendly  (lib/crypto/bn254.clv:5738)
   checks      remaining      none
   schedule    reordered      20 regions (317 items), validated
-function BnFp.mulFriendlyW  (lib/crypto/bn254.clv:5678)
+function BnFp.mulFriendlyW  (lib/crypto/bn254.clv:5744)
   checks      remaining      none
   schedule    reordered      23 regions (363 items), validated
-function BnFp.redcFriendly  (lib/crypto/bn254.clv:5684)
+function BnFp.redcFriendly  (lib/crypto/bn254.clv:5750)
   checks      remaining      none
   schedule    reordered      14 regions (179 items), validated
-function BnFp.redcP256  (lib/crypto/bn254.clv:5723)
+function BnFp.redcP256  (lib/crypto/bn254.clv:5789)
   checks      remaining      none
   schedule    reordered      2 regions (136 items), validated
-function BnFp.sqCall  (lib/crypto/bn254.clv:5754)
+function BnFp.sqCall  (lib/crypto/bn254.clv:5820)
   checks      remaining      none
   schedule    reordered      10 regions (251 items), validated
-function BnFp.mulW  (lib/crypto/bn254.clv:5773)
+function BnFp.mulW  (lib/crypto/bn254.clv:5839)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function BnFp.sqW  (lib/crypto/bn254.clv:5774)
+function BnFp.sqW  (lib/crypto/bn254.clv:5840)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function BnFp.addW  (lib/crypto/bn254.clv:5778)
+function BnFp.addW  (lib/crypto/bn254.clv:5844)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function BnFp.subW  (lib/crypto/bn254.clv:5799)
+function BnFp.subW  (lib/crypto/bn254.clv:5865)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function BnFp.subWK  (lib/crypto/bn254.clv:5821)
+function BnFp.subWK  (lib/crypto/bn254.clv:5887)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function BnFp.redc  (lib/crypto/bn254.clv:5837)
+function BnFp.redc  (lib/crypto/bn254.clv:5903)
   checks      remaining      none
   schedule    reordered      6 regions (188 items), validated
-function BnFp.isZero  (lib/crypto/bn254.clv:5869)
+function BnFp.isZero  (lib/crypto/bn254.clv:5935)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function BnFp.eq  (lib/crypto/bn254.clv:5874)
+function BnFp.eq  (lib/crypto/bn254.clv:5940)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFp.choose  (lib/crypto/bn254.clv:5880)
+function BnFp.choose  (lib/crypto/bn254.clv:5946)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFp.toMont  (lib/crypto/bn254.clv:5894)
+function BnFp.toMont  (lib/crypto/bn254.clv:5960)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function BnFp.fromMont  (lib/crypto/bn254.clv:5895)
+function BnFp.fromMont  (lib/crypto/bn254.clv:5961)
   checks      remaining      none
   schedule    reordered      9 regions (299 items), validated
-function BnFp.pow  (lib/crypto/bn254.clv:5909)
+function BnFp.pow  (lib/crypto/bn254.clv:5975)
   checks      remaining      none
   schedule    reordered      27 regions (720 items), validated
-function BnFp.legendre  (lib/crypto/bn254.clv:5923)
+function BnFp.legendre  (lib/crypto/bn254.clv:5989)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function BnFp.updateFg  (lib/crypto/bn254.clv:5936)
+function BnFp.updateFg  (lib/crypto/bn254.clv:6002)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function BnFp.updateDe  (lib/crypto/bn254.clv:5960)
+function BnFp.updateDe  (lib/crypto/bn254.clv:6026)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function BnFp.normalize  (lib/crypto/bn254.clv:5988)
+function BnFp.normalize  (lib/crypto/bn254.clv:6054)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function BnFp.invPlain  (lib/crypto/bn254.clv:6009)
+function BnFp.invPlain  (lib/crypto/bn254.clv:6075)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function BnFp.inv  (lib/crypto/bn254.clv:6028)
+function BnFp.inv  (lib/crypto/bn254.clv:6094)
   checks      remaining      none
   schedule    reordered      14 regions (358 items), validated
-function BnFp.sqrt  (lib/crypto/bn254.clv:6046)
+function BnFp.sqrt  (lib/crypto/bn254.clv:6112)
   checks      remaining      overflow 2
   schedule    reordered      112 regions (2944 items), validated
-function BnFp.toBytes  (lib/crypto/bn254.clv:6079)
+function BnFp.toBytes  (lib/crypto/bn254.clv:6145)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function BnFp.fromBytes  (lib/crypto/bn254.clv:6091)
+function BnFp.fromBytes  (lib/crypto/bn254.clv:6157)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function BnFp.condSubSecret  (lib/crypto/bn254.clv:6111)
+function BnFp.condSubSecret  (lib/crypto/bn254.clv:6177)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
-function BnFp.addSecret  (lib/crypto/bn254.clv:6123)
+function BnFp.addSecret  (lib/crypto/bn254.clv:6189)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function BnFp.subSecret  (lib/crypto/bn254.clv:6135)
+function BnFp.subSecret  (lib/crypto/bn254.clv:6201)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function BnFp.negSecret  (lib/crypto/bn254.clv:6153)
+function BnFp.negSecret  (lib/crypto/bn254.clv:6219)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function BnFp.dblSecret  (lib/crypto/bn254.clv:6154)
+function BnFp.dblSecret  (lib/crypto/bn254.clv:6220)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function BnFp.wideSecret  (lib/crypto/bn254.clv:6156)
+function BnFp.wideSecret  (lib/crypto/bn254.clv:6222)
   checks      remaining      none
   schedule    reordered      9 regions (188 items), validated
-function BnFp.foldPmSecret  (lib/crypto/bn254.clv:6178)
+function BnFp.foldPmSecret  (lib/crypto/bn254.clv:6244)
   checks      remaining      none
   schedule    reordered      4 regions (116 items), validated
-function BnFp.mulCarrySecret  (lib/crypto/bn254.clv:6215)
+function BnFp.mulCarrySecret  (lib/crypto/bn254.clv:6281)
   checks      remaining      none
   schedule    reordered      14 regions (410 items), validated
-function BnFp.mulSecret  (lib/crypto/bn254.clv:6258)
+function BnFp.mulSecret  (lib/crypto/bn254.clv:6324)
   checks      remaining      none
   schedule    reordered      14 regions (410 items), validated
-function BnFp.isZeroSecret  (lib/crypto/bn254.clv:6263)
+function BnFp.isZeroSecret  (lib/crypto/bn254.clv:6329)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function BnFp.eqSecret  (lib/crypto/bn254.clv:6269)
+function BnFp.eqSecret  (lib/crypto/bn254.clv:6335)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFp.chooseSecret  (lib/crypto/bn254.clv:6275)
+function BnFp.chooseSecret  (lib/crypto/bn254.clv:6341)
   checks      remaining      none
   schedule    reordered      1 regions (18 items), validated
-function BnFp.toBytesSecret  (lib/crypto/bn254.clv:6292)
+function BnFp.toBytesSecret  (lib/crypto/bn254.clv:6358)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function BnFp.toSigned62Secret  (lib/crypto/bn254.clv:6302)
+function BnFp.toSigned62Secret  (lib/crypto/bn254.clv:6368)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function BnFp.fromSigned62Secret  (lib/crypto/bn254.clv:6315)
+function BnFp.fromSigned62Secret  (lib/crypto/bn254.clv:6381)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function BnFp.updateFgSecret  (lib/crypto/bn254.clv:6328)
+function BnFp.updateFgSecret  (lib/crypto/bn254.clv:6394)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function BnFp.updateDeSecret  (lib/crypto/bn254.clv:6350)
+function BnFp.updateDeSecret  (lib/crypto/bn254.clv:6416)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function BnFp.normalizeSecret  (lib/crypto/bn254.clv:6378)
+function BnFp.normalizeSecret  (lib/crypto/bn254.clv:6444)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function BnFp.invPlainSecret  (lib/crypto/bn254.clv:6398)
+function BnFp.invPlainSecret  (lib/crypto/bn254.clv:6464)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function BnFp.invSecret  (lib/crypto/bn254.clv:6414)
+function BnFp.invSecret  (lib/crypto/bn254.clv:6480)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function BnFp.testOp  (lib/crypto/bn254.clv:6422)
+function BnFp.testOp  (lib/crypto/bn254.clv:6488)
   checks      remaining      none
   schedule    reordered      31 regions (869 items), validated
-function BnFp.negInvWord  (lib/crypto/bn254.clv:6464)
+function BnFp.negInvWord  (lib/crypto/bn254.clv:6530)
   checks      remaining      precondition 1
-function BnFp.powTwo  (lib/crypto/bn254.clv:6481)
+function BnFp.powTwo  (lib/crypto/bn254.clv:6547)
   checks      remaining      none
   schedule    reordered      2 regions (33 items), validated
-function BnFp.subSmall  (lib/crypto/bn254.clv:6503)
+function BnFp.subSmall  (lib/crypto/bn254.clv:6569)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function BnFp.addSmall  (lib/crypto/bn254.clv:6515)
+function BnFp.addSmall  (lib/crypto/bn254.clv:6581)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function BnFp.allOnesAbove  (lib/crypto/bn254.clv:6527)
+function BnFp.allOnesAbove  (lib/crypto/bn254.clv:6593)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function BnFp.shr  (lib/crypto/bn254.clv:6534)
+function BnFp.shr  (lib/crypto/bn254.clv:6600)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function BnFp.cmulMont  (lib/crypto/bn254.clv:6549)
+function BnFp.cmulMont  (lib/crypto/bn254.clv:6615)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      2 regions (523 items), validated
-function BnFp.cadd  (lib/crypto/bn254.clv:6592)
+function BnFp.cadd  (lib/crypto/bn254.clv:6658)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function BnFp.cneg  (lib/crypto/bn254.clv:6607)
+function BnFp.cneg  (lib/crypto/bn254.clv:6673)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function BnFp.charDiv  (lib/crypto/bn254.clv:6622)
+function BnFp.charDiv  (lib/crypto/bn254.clv:6688)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function BnFp.cpow  (lib/crypto/bn254.clv:6636)
+function BnFp.cpow  (lib/crypto/bn254.clv:6702)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function BnFp.ceq  (lib/crypto/bn254.clv:6646)
+function BnFp.ceq  (lib/crypto/bn254.clv:6712)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFp.fullOrder  (lib/crypto/bn254.clv:6656)
+function BnFp.fullOrder  (lib/crypto/bn254.clv:6722)
   checks      remaining      none
   schedule    reordered      1 regions (24 items), validated
-function BnFp.twoAdicity  (lib/crypto/bn254.clv:6675)
+function BnFp.twoAdicity  (lib/crypto/bn254.clv:6741)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function BnFp.nonResidue  (lib/crypto/bn254.clv:6696)
+function BnFp.nonResidue  (lib/crypto/bn254.clv:6762)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function BnFp.divstepBatches  (lib/crypto/bn254.clv:6717)
+function BnFp.divstepBatches  (lib/crypto/bn254.clv:6783)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function BnFp.toSigned62  (lib/crypto/bn254.clv:6721)
+function BnFp.toSigned62  (lib/crypto/bn254.clv:6787)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function BnFp.fromSigned62  (lib/crypto/bn254.clv:6736)
+function BnFp.fromSigned62  (lib/crypto/bn254.clv:6802)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function BnFr.condSub  (lib/crypto/bn254.clv:5332)
+function BnFr.condSub  (lib/crypto/bn254.clv:5398)
   checks      remaining      none
   schedule    reordered      1 regions (41 items), validated
-function BnFr.add  (lib/crypto/bn254.clv:5345)
+function BnFr.add  (lib/crypto/bn254.clv:5411)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function BnFr.sub  (lib/crypto/bn254.clv:5358)
+function BnFr.sub  (lib/crypto/bn254.clv:5424)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function BnFr.addLazy  (lib/crypto/bn254.clv:5380)
+function BnFr.addLazy  (lib/crypto/bn254.clv:5446)
   checks      remaining      none
   schedule    reordered      3 regions (68 items), validated
-function BnFr.neg  (lib/crypto/bn254.clv:5392)
+function BnFr.neg  (lib/crypto/bn254.clv:5458)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function BnFr.dbl  (lib/crypto/bn254.clv:5393)
+function BnFr.dbl  (lib/crypto/bn254.clv:5459)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function BnFr.half  (lib/crypto/bn254.clv:5396)
+function BnFr.half  (lib/crypto/bn254.clv:5462)
   checks      remaining      none
   schedule    reordered      3 regions (38 items), validated
-function BnFr.mul  (lib/crypto/bn254.clv:5415)
+function BnFr.mul  (lib/crypto/bn254.clv:5481)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function BnFr.mulCall  (lib/crypto/bn254.clv:5417)
+function BnFr.mulCall  (lib/crypto/bn254.clv:5483)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function BnFr.mulInline  (lib/crypto/bn254.clv:5418)
+function BnFr.mulInline  (lib/crypto/bn254.clv:5484)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function BnFr.wide  (lib/crypto/bn254.clv:5424)
+function BnFr.wide  (lib/crypto/bn254.clv:5490)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function BnFr.wideSq  (lib/crypto/bn254.clv:5448)
+function BnFr.wideSq  (lib/crypto/bn254.clv:5514)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function BnFr.foldPm  (lib/crypto/bn254.clv:5489)
+function BnFr.foldPm  (lib/crypto/bn254.clv:5555)
   checks      remaining      none
   schedule    reordered      4 regions (113 items), validated
-function BnFr.mulPm  (lib/crypto/bn254.clv:5527)
+function BnFr.mulPm  (lib/crypto/bn254.clv:5593)
   checks      remaining      none
   schedule    reordered      13 regions (297 items), validated
-function BnFr.mulFriendly  (lib/crypto/bn254.clv:5531)
+function BnFr.mulFriendly  (lib/crypto/bn254.clv:5597)
   checks      remaining      none
   schedule    reordered      22 regions (352 items), validated
-function BnFr.mulNoCarry  (lib/crypto/bn254.clv:5578)
+function BnFr.mulNoCarry  (lib/crypto/bn254.clv:5644)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function BnFr.mulCarry  (lib/crypto/bn254.clv:5621)
+function BnFr.mulCarry  (lib/crypto/bn254.clv:5687)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function BnFr.sq  (lib/crypto/bn254.clv:5666)
+function BnFr.sq  (lib/crypto/bn254.clv:5732)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function BnFr.sqFriendly  (lib/crypto/bn254.clv:5672)
+function BnFr.sqFriendly  (lib/crypto/bn254.clv:5738)
   checks      remaining      none
   schedule    reordered      20 regions (317 items), validated
-function BnFr.mulFriendlyW  (lib/crypto/bn254.clv:5678)
+function BnFr.mulFriendlyW  (lib/crypto/bn254.clv:5744)
   checks      remaining      none
   schedule    reordered      23 regions (363 items), validated
-function BnFr.redcFriendly  (lib/crypto/bn254.clv:5684)
+function BnFr.redcFriendly  (lib/crypto/bn254.clv:5750)
   checks      remaining      none
   schedule    reordered      14 regions (179 items), validated
-function BnFr.redcP256  (lib/crypto/bn254.clv:5723)
+function BnFr.redcP256  (lib/crypto/bn254.clv:5789)
   checks      remaining      none
   schedule    reordered      2 regions (136 items), validated
-function BnFr.sqCall  (lib/crypto/bn254.clv:5754)
+function BnFr.sqCall  (lib/crypto/bn254.clv:5820)
   checks      remaining      none
   schedule    reordered      10 regions (251 items), validated
-function BnFr.mulW  (lib/crypto/bn254.clv:5773)
+function BnFr.mulW  (lib/crypto/bn254.clv:5839)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function BnFr.sqW  (lib/crypto/bn254.clv:5774)
+function BnFr.sqW  (lib/crypto/bn254.clv:5840)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function BnFr.addW  (lib/crypto/bn254.clv:5778)
+function BnFr.addW  (lib/crypto/bn254.clv:5844)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function BnFr.subW  (lib/crypto/bn254.clv:5799)
+function BnFr.subW  (lib/crypto/bn254.clv:5865)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function BnFr.subWK  (lib/crypto/bn254.clv:5821)
+function BnFr.subWK  (lib/crypto/bn254.clv:5887)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function BnFr.redc  (lib/crypto/bn254.clv:5837)
+function BnFr.redc  (lib/crypto/bn254.clv:5903)
   checks      remaining      none
   schedule    reordered      6 regions (188 items), validated
-function BnFr.isZero  (lib/crypto/bn254.clv:5869)
+function BnFr.isZero  (lib/crypto/bn254.clv:5935)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function BnFr.eq  (lib/crypto/bn254.clv:5874)
+function BnFr.eq  (lib/crypto/bn254.clv:5940)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFr.choose  (lib/crypto/bn254.clv:5880)
+function BnFr.choose  (lib/crypto/bn254.clv:5946)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFr.toMont  (lib/crypto/bn254.clv:5894)
+function BnFr.toMont  (lib/crypto/bn254.clv:5960)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function BnFr.fromMont  (lib/crypto/bn254.clv:5895)
+function BnFr.fromMont  (lib/crypto/bn254.clv:5961)
   checks      remaining      none
   schedule    reordered      9 regions (299 items), validated
-function BnFr.pow  (lib/crypto/bn254.clv:5909)
+function BnFr.pow  (lib/crypto/bn254.clv:5975)
   checks      remaining      none
   schedule    reordered      27 regions (720 items), validated
-function BnFr.legendre  (lib/crypto/bn254.clv:5923)
+function BnFr.legendre  (lib/crypto/bn254.clv:5989)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function BnFr.updateFg  (lib/crypto/bn254.clv:5936)
+function BnFr.updateFg  (lib/crypto/bn254.clv:6002)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function BnFr.updateDe  (lib/crypto/bn254.clv:5960)
+function BnFr.updateDe  (lib/crypto/bn254.clv:6026)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function BnFr.normalize  (lib/crypto/bn254.clv:5988)
+function BnFr.normalize  (lib/crypto/bn254.clv:6054)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function BnFr.invPlain  (lib/crypto/bn254.clv:6009)
+function BnFr.invPlain  (lib/crypto/bn254.clv:6075)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function BnFr.inv  (lib/crypto/bn254.clv:6028)
+function BnFr.inv  (lib/crypto/bn254.clv:6094)
   checks      remaining      none
   schedule    reordered      14 regions (358 items), validated
-function BnFr.sqrt  (lib/crypto/bn254.clv:6046)
+function BnFr.sqrt  (lib/crypto/bn254.clv:6112)
   checks      remaining      none
   schedule    reordered      110 regions (2923 items), validated
-function BnFr.toBytes  (lib/crypto/bn254.clv:6079)
+function BnFr.toBytes  (lib/crypto/bn254.clv:6145)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function BnFr.fromBytes  (lib/crypto/bn254.clv:6091)
+function BnFr.fromBytes  (lib/crypto/bn254.clv:6157)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function BnFr.condSubSecret  (lib/crypto/bn254.clv:6111)
+function BnFr.condSubSecret  (lib/crypto/bn254.clv:6177)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
-function BnFr.addSecret  (lib/crypto/bn254.clv:6123)
+function BnFr.addSecret  (lib/crypto/bn254.clv:6189)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function BnFr.subSecret  (lib/crypto/bn254.clv:6135)
+function BnFr.subSecret  (lib/crypto/bn254.clv:6201)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function BnFr.negSecret  (lib/crypto/bn254.clv:6153)
+function BnFr.negSecret  (lib/crypto/bn254.clv:6219)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function BnFr.dblSecret  (lib/crypto/bn254.clv:6154)
+function BnFr.dblSecret  (lib/crypto/bn254.clv:6220)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function BnFr.wideSecret  (lib/crypto/bn254.clv:6156)
+function BnFr.wideSecret  (lib/crypto/bn254.clv:6222)
   checks      remaining      none
   schedule    reordered      9 regions (188 items), validated
-function BnFr.foldPmSecret  (lib/crypto/bn254.clv:6178)
+function BnFr.foldPmSecret  (lib/crypto/bn254.clv:6244)
   checks      remaining      none
   schedule    reordered      4 regions (116 items), validated
-function BnFr.mulCarrySecret  (lib/crypto/bn254.clv:6215)
+function BnFr.mulCarrySecret  (lib/crypto/bn254.clv:6281)
   checks      remaining      none
   schedule    reordered      14 regions (410 items), validated
-function BnFr.mulSecret  (lib/crypto/bn254.clv:6258)
+function BnFr.mulSecret  (lib/crypto/bn254.clv:6324)
   checks      remaining      none
   schedule    reordered      14 regions (410 items), validated
-function BnFr.isZeroSecret  (lib/crypto/bn254.clv:6263)
+function BnFr.isZeroSecret  (lib/crypto/bn254.clv:6329)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function BnFr.eqSecret  (lib/crypto/bn254.clv:6269)
+function BnFr.eqSecret  (lib/crypto/bn254.clv:6335)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFr.chooseSecret  (lib/crypto/bn254.clv:6275)
+function BnFr.chooseSecret  (lib/crypto/bn254.clv:6341)
   checks      remaining      none
   schedule    reordered      1 regions (18 items), validated
-function BnFr.toBytesSecret  (lib/crypto/bn254.clv:6292)
+function BnFr.toBytesSecret  (lib/crypto/bn254.clv:6358)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function BnFr.toSigned62Secret  (lib/crypto/bn254.clv:6302)
+function BnFr.toSigned62Secret  (lib/crypto/bn254.clv:6368)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function BnFr.fromSigned62Secret  (lib/crypto/bn254.clv:6315)
+function BnFr.fromSigned62Secret  (lib/crypto/bn254.clv:6381)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function BnFr.updateFgSecret  (lib/crypto/bn254.clv:6328)
+function BnFr.updateFgSecret  (lib/crypto/bn254.clv:6394)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function BnFr.updateDeSecret  (lib/crypto/bn254.clv:6350)
+function BnFr.updateDeSecret  (lib/crypto/bn254.clv:6416)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function BnFr.normalizeSecret  (lib/crypto/bn254.clv:6378)
+function BnFr.normalizeSecret  (lib/crypto/bn254.clv:6444)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function BnFr.invPlainSecret  (lib/crypto/bn254.clv:6398)
+function BnFr.invPlainSecret  (lib/crypto/bn254.clv:6464)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function BnFr.invSecret  (lib/crypto/bn254.clv:6414)
+function BnFr.invSecret  (lib/crypto/bn254.clv:6480)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function BnFr.testOp  (lib/crypto/bn254.clv:6422)
+function BnFr.testOp  (lib/crypto/bn254.clv:6488)
   checks      remaining      none
   schedule    reordered      31 regions (869 items), validated
-function BnFr.negInvWord  (lib/crypto/bn254.clv:6464)
+function BnFr.negInvWord  (lib/crypto/bn254.clv:6530)
   checks      remaining      precondition 1
-function BnFr.powTwo  (lib/crypto/bn254.clv:6481)
+function BnFr.powTwo  (lib/crypto/bn254.clv:6547)
   checks      remaining      none
   schedule    reordered      2 regions (33 items), validated
-function BnFr.subSmall  (lib/crypto/bn254.clv:6503)
+function BnFr.subSmall  (lib/crypto/bn254.clv:6569)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function BnFr.addSmall  (lib/crypto/bn254.clv:6515)
+function BnFr.addSmall  (lib/crypto/bn254.clv:6581)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function BnFr.allOnesAbove  (lib/crypto/bn254.clv:6527)
+function BnFr.allOnesAbove  (lib/crypto/bn254.clv:6593)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function BnFr.shr  (lib/crypto/bn254.clv:6534)
+function BnFr.shr  (lib/crypto/bn254.clv:6600)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function BnFr.cmulMont  (lib/crypto/bn254.clv:6549)
+function BnFr.cmulMont  (lib/crypto/bn254.clv:6615)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      2 regions (523 items), validated
-function BnFr.cadd  (lib/crypto/bn254.clv:6592)
+function BnFr.cadd  (lib/crypto/bn254.clv:6658)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function BnFr.cneg  (lib/crypto/bn254.clv:6607)
+function BnFr.cneg  (lib/crypto/bn254.clv:6673)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function BnFr.charDiv  (lib/crypto/bn254.clv:6622)
+function BnFr.charDiv  (lib/crypto/bn254.clv:6688)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function BnFr.cpow  (lib/crypto/bn254.clv:6636)
+function BnFr.cpow  (lib/crypto/bn254.clv:6702)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function BnFr.ceq  (lib/crypto/bn254.clv:6646)
+function BnFr.ceq  (lib/crypto/bn254.clv:6712)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFr.fullOrder  (lib/crypto/bn254.clv:6656)
+function BnFr.fullOrder  (lib/crypto/bn254.clv:6722)
   checks      remaining      none
   schedule    reordered      1 regions (24 items), validated
-function BnFr.twoAdicity  (lib/crypto/bn254.clv:6675)
+function BnFr.twoAdicity  (lib/crypto/bn254.clv:6741)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function BnFr.nonResidue  (lib/crypto/bn254.clv:6696)
+function BnFr.nonResidue  (lib/crypto/bn254.clv:6762)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function BnFr.divstepBatches  (lib/crypto/bn254.clv:6717)
+function BnFr.divstepBatches  (lib/crypto/bn254.clv:6783)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function BnFr.toSigned62  (lib/crypto/bn254.clv:6721)
+function BnFr.toSigned62  (lib/crypto/bn254.clv:6787)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function BnFr.fromSigned62  (lib/crypto/bn254.clv:6736)
+function BnFr.fromSigned62  (lib/crypto/bn254.clv:6802)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function BnFp2.c0  (lib/crypto/bn254.clv:9412)
+function BnFp2.c0  (lib/crypto/bn254.clv:9478)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function BnFp2.c1  (lib/crypto/bn254.clv:9417)
+function BnFp2.c1  (lib/crypto/bn254.clv:9483)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function BnFp2.join  (lib/crypto/bn254.clv:9422)
+function BnFp2.join  (lib/crypto/bn254.clv:9488)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFp2.part0  (lib/crypto/bn254.clv:9430)
+function BnFp2.part0  (lib/crypto/bn254.clv:9496)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function BnFp2.part1  (lib/crypto/bn254.clv:9435)
+function BnFp2.part1  (lib/crypto/bn254.clv:9501)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function BnFp2.mulBeta  (lib/crypto/bn254.clv:9443)
+function BnFp2.mulBeta  (lib/crypto/bn254.clv:9509)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function BnFp2.add  (lib/crypto/bn254.clv:9446)
+function BnFp2.add  (lib/crypto/bn254.clv:9512)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnFp2.sub  (lib/crypto/bn254.clv:9448)
+function BnFp2.sub  (lib/crypto/bn254.clv:9514)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnFp2.neg  (lib/crypto/bn254.clv:9450)
+function BnFp2.neg  (lib/crypto/bn254.clv:9516)
   checks      remaining      none
   schedule    reordered      1 regions (5 items), validated
-function BnFp2.dbl  (lib/crypto/bn254.clv:9451)
+function BnFp2.dbl  (lib/crypto/bn254.clv:9517)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function BnFp2.half  (lib/crypto/bn254.clv:9452)
+function BnFp2.half  (lib/crypto/bn254.clv:9518)
   checks      remaining      none
   schedule    reordered      8 regions (96 items), validated
-function BnFp2.addLazy  (lib/crypto/bn254.clv:9453)
+function BnFp2.addLazy  (lib/crypto/bn254.clv:9519)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function BnFp2.conj  (lib/crypto/bn254.clv:9455)
+function BnFp2.conj  (lib/crypto/bn254.clv:9521)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function BnFp2.mul  (lib/crypto/bn254.clv:9460)
+function BnFp2.mul  (lib/crypto/bn254.clv:9526)
   checks      remaining      none
   schedule    reordered      40 regions (1070 items), validated
-function BnFp2.sq  (lib/crypto/bn254.clv:9475)
+function BnFp2.sq  (lib/crypto/bn254.clv:9541)
   checks      remaining      none
   schedule    reordered      29 regions (763 items), validated
-function BnFp2.w0  (lib/crypto/bn254.clv:9499)
+function BnFp2.w0  (lib/crypto/bn254.clv:9565)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFp2.w1  (lib/crypto/bn254.clv:9504)
+function BnFp2.w1  (lib/crypto/bn254.clv:9570)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFp2.joinW  (lib/crypto/bn254.clv:9509)
+function BnFp2.joinW  (lib/crypto/bn254.clv:9575)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function BnFp2.mulWI  (lib/crypto/bn254.clv:9519)
+function BnFp2.mulWI  (lib/crypto/bn254.clv:9585)
   checks      remaining      none
   schedule    reordered      28 regions (556 items), validated
-function BnFp2.mulW  (lib/crypto/bn254.clv:9530)
+function BnFp2.mulW  (lib/crypto/bn254.clv:9596)
   checks      remaining      none
   schedule    reordered      28 regions (556 items), validated
-function BnFp2.sqWI  (lib/crypto/bn254.clv:9533)
+function BnFp2.sqWI  (lib/crypto/bn254.clv:9599)
   checks      remaining      none
   schedule    reordered      23 regions (473 items), validated
-function BnFp2.sqW  (lib/crypto/bn254.clv:9538)
+function BnFp2.sqW  (lib/crypto/bn254.clv:9604)
   checks      remaining      none
   schedule    reordered      23 regions (473 items), validated
-function BnFp2.addW  (lib/crypto/bn254.clv:9539)
+function BnFp2.addW  (lib/crypto/bn254.clv:9605)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnFp2.subW  (lib/crypto/bn254.clv:9541)
+function BnFp2.subW  (lib/crypto/bn254.clv:9607)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnFp2.subWK  (lib/crypto/bn254.clv:9543)
+function BnFp2.subWK  (lib/crypto/bn254.clv:9609)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnFp2.mulByOnePlusGenW  (lib/crypto/bn254.clv:9545)
+function BnFp2.mulByOnePlusGenW  (lib/crypto/bn254.clv:9611)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnFp2.redcI  (lib/crypto/bn254.clv:9549)
+function BnFp2.redcI  (lib/crypto/bn254.clv:9615)
   checks      remaining      none
   schedule    reordered      14 regions (410 items), validated
-function BnFp2.redc  (lib/crypto/bn254.clv:9550)
+function BnFp2.redc  (lib/crypto/bn254.clv:9616)
   checks      remaining      none
   schedule    reordered      15 regions (413 items), validated
-function BnFp2.mulBase  (lib/crypto/bn254.clv:9553)
+function BnFp2.mulBase  (lib/crypto/bn254.clv:9619)
   checks      remaining      none
   schedule    reordered      28 regions (728 items), validated
-function BnFp2.mulByGen  (lib/crypto/bn254.clv:9557)
+function BnFp2.mulByGen  (lib/crypto/bn254.clv:9623)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function BnFp2.mulByOnePlusGen  (lib/crypto/bn254.clv:9559)
+function BnFp2.mulByOnePlusGen  (lib/crypto/bn254.clv:9625)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function BnFp2.inv  (lib/crypto/bn254.clv:9563)
+function BnFp2.inv  (lib/crypto/bn254.clv:9629)
   checks      remaining      none
   schedule    reordered      53 regions (1456 items), validated
-function BnFp2.frob  (lib/crypto/bn254.clv:9571)
+function BnFp2.frob  (lib/crypto/bn254.clv:9637)
   checks      remaining      none
   schedule    reordered      14 regions (360 items), validated
-function BnFp2.choose  (lib/crypto/bn254.clv:9583)
+function BnFp2.choose  (lib/crypto/bn254.clv:9649)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function BnFp2.pow  (lib/crypto/bn254.clv:9590)
+function BnFp2.pow  (lib/crypto/bn254.clv:9656)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function BnFp2.sqrt  (lib/crypto/bn254.clv:9607)
+function BnFp2.sqrt  (lib/crypto/bn254.clv:9673)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFp2.sgn0  (lib/crypto/bn254.clv:9619)
+function BnFp2.sgn0  (lib/crypto/bn254.clv:9685)
   checks      remaining      none
   schedule    reordered      2 regions (18 items), validated
-function BnFp2.toBytes  (lib/crypto/bn254.clv:9622)
+function BnFp2.toBytes  (lib/crypto/bn254.clv:9688)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function BnFp2.fromBytes  (lib/crypto/bn254.clv:9632)
+function BnFp2.fromBytes  (lib/crypto/bn254.clv:9698)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function BnFp2.ceq  (lib/crypto/bn254.clv:9652)
+function BnFp2.ceq  (lib/crypto/bn254.clv:9718)
   checks      remaining      none
   schedule    reordered      2 regions (36 items), validated
-function BnFp2.cpow  (lib/crypto/bn254.clv:9660)
+function BnFp2.cpow  (lib/crypto/bn254.clv:9726)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function BnFp2.c0Secret  (lib/crypto/bn254.clv:9678)
+function BnFp2.c0Secret  (lib/crypto/bn254.clv:9744)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function BnFp2.c1Secret  (lib/crypto/bn254.clv:9683)
+function BnFp2.c1Secret  (lib/crypto/bn254.clv:9749)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function BnFp2.joinSecret  (lib/crypto/bn254.clv:9688)
+function BnFp2.joinSecret  (lib/crypto/bn254.clv:9754)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function BnFp2.mulBetaSecret  (lib/crypto/bn254.clv:9697)
+function BnFp2.mulBetaSecret  (lib/crypto/bn254.clv:9763)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function BnFp2.addSecret  (lib/crypto/bn254.clv:9702)
+function BnFp2.addSecret  (lib/crypto/bn254.clv:9768)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnFp2.subSecret  (lib/crypto/bn254.clv:9705)
+function BnFp2.subSecret  (lib/crypto/bn254.clv:9771)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnFp2.negSecret  (lib/crypto/bn254.clv:9708)
+function BnFp2.negSecret  (lib/crypto/bn254.clv:9774)
   checks      remaining      none
   schedule    reordered      1 regions (5 items), validated
-function BnFp2.dblSecret  (lib/crypto/bn254.clv:9710)
+function BnFp2.dblSecret  (lib/crypto/bn254.clv:9776)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnFp2.conjSecret  (lib/crypto/bn254.clv:9711)
+function BnFp2.conjSecret  (lib/crypto/bn254.clv:9777)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function BnFp2.mulByGenSecret  (lib/crypto/bn254.clv:9713)
+function BnFp2.mulByGenSecret  (lib/crypto/bn254.clv:9779)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function BnFp2.mulByOnePlusGenSecret  (lib/crypto/bn254.clv:9715)
+function BnFp2.mulByOnePlusGenSecret  (lib/crypto/bn254.clv:9781)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function BnFp2.mulSecret  (lib/crypto/bn254.clv:9719)
+function BnFp2.mulSecret  (lib/crypto/bn254.clv:9785)
   checks      remaining      none
   schedule    reordered      1 regions (14 items), validated
-function BnFp2.sqSecret  (lib/crypto/bn254.clv:9731)
+function BnFp2.sqSecret  (lib/crypto/bn254.clv:9797)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function BnFp2.isZeroSecret  (lib/crypto/bn254.clv:9750)
+function BnFp2.isZeroSecret  (lib/crypto/bn254.clv:9816)
   checks      remaining      none
   schedule    reordered      1 regions (5 items), validated
-function BnFp2.eqSecret  (lib/crypto/bn254.clv:9752)
+function BnFp2.eqSecret  (lib/crypto/bn254.clv:9818)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnFp2.chooseSecret  (lib/crypto/bn254.clv:9754)
+function BnFp2.chooseSecret  (lib/crypto/bn254.clv:9820)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function BnFp2.toBytesSecret  (lib/crypto/bn254.clv:9765)
+function BnFp2.toBytesSecret  (lib/crypto/bn254.clv:9831)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function BnG1.neg  (lib/crypto/bn254.clv:11718)
+function BnG1.neg  (lib/crypto/bn254.clv:11784)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function BnG1.isIdentity  (lib/crypto/bn254.clv:11719)
+function BnG1.isIdentity  (lib/crypto/bn254.clv:11785)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function BnG1.eq  (lib/crypto/bn254.clv:11724)
+function BnG1.eq  (lib/crypto/bn254.clv:11790)
   checks      remaining      none
   schedule    reordered      54 regions (1456 items), validated
-function BnG1.addA0  (lib/crypto/bn254.clv:11728)
+function BnG1.addA0  (lib/crypto/bn254.clv:11794)
   checks      remaining      none
   schedule    reordered      192 regions (5141 items), validated
-function BnG1.addAm3  (lib/crypto/bn254.clv:11760)
+function BnG1.addAm3  (lib/crypto/bn254.clv:11826)
   checks      remaining      none
   schedule    reordered      193 regions (5162 items), validated
-function BnG1.addAny  (lib/crypto/bn254.clv:11802)
+function BnG1.addAny  (lib/crypto/bn254.clv:11868)
   checks      remaining      none
   schedule    reordered      234 regions (6261 items), validated
-function BnG1.dblA0  (lib/crypto/bn254.clv:11844)
+function BnG1.dblA0  (lib/crypto/bn254.clv:11910)
   checks      remaining      none
   schedule    reordered      124 regions (3355 items), validated
-function BnG1.dblAm3  (lib/crypto/bn254.clv:11867)
+function BnG1.dblAm3  (lib/crypto/bn254.clv:11933)
   checks      remaining      none
   schedule    reordered      181 regions (4884 items), validated
-function BnG1.dblAny  (lib/crypto/bn254.clv:11906)
+function BnG1.dblAny  (lib/crypto/bn254.clv:11972)
   checks      remaining      none
   schedule    reordered      220 regions (5971 items), validated
-function BnG1.onCurve  (lib/crypto/bn254.clv:11944)
+function BnG1.onCurve  (lib/crypto/bn254.clv:12010)
   checks      remaining      none
   schedule    reordered      44 regions (1185 items), validated
-function BnG1.toAffine  (lib/crypto/bn254.clv:11950)
+function BnG1.toAffine  (lib/crypto/bn254.clv:12016)
   checks      remaining      none
   schedule    reordered      28 regions (728 items), validated
-function BnG1.bitAt  (lib/crypto/bn254.clv:11972)
+function BnG1.bitAt  (lib/crypto/bn254.clv:12038)
   checks      remaining      none
               removed        bounds (range) 1
-function BnG1.window  (lib/crypto/bn254.clv:11975)
+function BnG1.window  (lib/crypto/bn254.clv:12041)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function BnG1.lookup  (lib/crypto/bn254.clv:11985)
+function BnG1.lookup  (lib/crypto/bn254.clv:12051)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (96 items), validated
-function BnG1.toJac  (lib/crypto/bn254.clv:12003)
+function BnG1.toJac  (lib/crypto/bn254.clv:12069)
   checks      remaining      none
   schedule    reordered      39 regions (1065 items), validated
-function BnG1.fromJac  (lib/crypto/bn254.clv:12004)
+function BnG1.fromJac  (lib/crypto/bn254.clv:12070)
   checks      remaining      none
   schedule    reordered      40 regions (1075 items), validated
-function BnG1.dblJ  (lib/crypto/bn254.clv:12009)
+function BnG1.dblJ  (lib/crypto/bn254.clv:12075)
   checks      remaining      none
   schedule    reordered      98 regions (2635 items), validated
-function BnG1.dbl5JJ  (lib/crypto/bn254.clv:12041)
+function BnG1.dbl5JJ  (lib/crypto/bn254.clv:12107)
   checks      remaining      none
   schedule    reordered      98 regions (2645 items), validated
-function BnG1.addJ  (lib/crypto/bn254.clv:12049)
+function BnG1.addJ  (lib/crypto/bn254.clv:12115)
   checks      remaining      none
   schedule    reordered      210 regions (5729 items), validated
-function BnG1.dbl5J  (lib/crypto/bn254.clv:12072)
+function BnG1.dbl5J  (lib/crypto/bn254.clv:12138)
   checks      remaining      none
   schedule    reordered      79 regions (2140 items), validated
-function BnG1.mulPlain  (lib/crypto/bn254.clv:12082)
+function BnG1.mulPlain  (lib/crypto/bn254.clv:12148)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (125 items), validated
-function BnG1.orderWords  (lib/crypto/bn254.clv:12095)
+function BnG1.orderWords  (lib/crypto/bn254.clv:12161)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function BnG1.tableJ  (lib/crypto/bn254.clv:12107)
+function BnG1.tableJ  (lib/crypto/bn254.clv:12173)
   checks      remaining      none
   schedule    reordered      100 regions (2655 items), validated
-function BnG1.mulJac  (lib/crypto/bn254.clv:12130)
+function BnG1.mulJac  (lib/crypto/bn254.clv:12196)
   checks      remaining      overflow 3
               removed        overflow (range) 75, bounds (range) 13, overflow (linear (1 facts, certificate checked)) 12
   schedule    reordered      128 regions (3664 items), validated
-function BnG1.mul2  (lib/crypto/bn254.clv:12148)
+function BnG1.mul2  (lib/crypto/bn254.clv:12214)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      1 regions (13 items), validated
-function BnG1.mulShiftRound  (lib/crypto/bn254.clv:12176)
+function BnG1.mulShiftRound  (lib/crypto/bn254.clv:12242)
   checks      remaining      none
   schedule    reordered      1 regions (234 items), validated
-function BnG1.high  (lib/crypto/bn254.clv:12201)
+function BnG1.high  (lib/crypto/bn254.clv:12267)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function BnG1.mulGlv  (lib/crypto/bn254.clv:12211)
+function BnG1.mulGlv  (lib/crypto/bn254.clv:12277)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      58 regions (1535 items), validated
-function BnG1.encode  (lib/crypto/bn254.clv:12247)
+function BnG1.encode  (lib/crypto/bn254.clv:12313)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnG1.decode  (lib/crypto/bn254.clv:12262)
+function BnG1.decode  (lib/crypto/bn254.clv:12328)
   checks      remaining      none
   schedule    reordered      30 regions (781 items), validated
-function BnG1.reduceToScalar  (lib/crypto/bn254.clv:12289)
+function BnG1.reduceToScalar  (lib/crypto/bn254.clv:12355)
   checks      remaining      none
   schedule    reordered      2 regions (22 items), validated
-function BnG1.ecdsaVerify  (lib/crypto/bn254.clv:12309)
+function BnG1.ecdsaVerify  (lib/crypto/bn254.clv:12375)
   checks      remaining      none
   schedule    reordered      31 regions (777 items), validated
-function BnG1.negSecret  (lib/crypto/bn254.clv:12347)
+function BnG1.negSecret  (lib/crypto/bn254.clv:12413)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function BnG1.isIdentitySecret  (lib/crypto/bn254.clv:12348)
+function BnG1.isIdentitySecret  (lib/crypto/bn254.clv:12414)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function BnG1.addA0Secret  (lib/crypto/bn254.clv:12363)
+function BnG1.addA0Secret  (lib/crypto/bn254.clv:12429)
   checks      remaining      none
   schedule    reordered      1 regions (67 items), validated
-function BnG1.addAm3Secret  (lib/crypto/bn254.clv:12394)
+function BnG1.addAm3Secret  (lib/crypto/bn254.clv:12460)
   checks      remaining      none
   schedule    reordered      1 regions (87 items), validated
-function BnG1.addAnySecret  (lib/crypto/bn254.clv:12435)
+function BnG1.addAnySecret  (lib/crypto/bn254.clv:12501)
   checks      remaining      none
   schedule    reordered      1 regions (80 items), validated
-function BnG1.dblA0Secret  (lib/crypto/bn254.clv:12473)
+function BnG1.dblA0Secret  (lib/crypto/bn254.clv:12539)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function BnG1.dblAm3Secret  (lib/crypto/bn254.clv:12495)
+function BnG1.dblAm3Secret  (lib/crypto/bn254.clv:12561)
   checks      remaining      none
   schedule    reordered      1 regions (70 items), validated
-function BnG1.dblAnySecret  (lib/crypto/bn254.clv:12533)
+function BnG1.dblAnySecret  (lib/crypto/bn254.clv:12599)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function BnG1.toAffineSecret  (lib/crypto/bn254.clv:12568)
+function BnG1.toAffineSecret  (lib/crypto/bn254.clv:12634)
   checks      remaining      none
   schedule    reordered      2 regions (23 items), validated
-function BnG1.bitAtSecret  (lib/crypto/bn254.clv:12583)
+function BnG1.bitAtSecret  (lib/crypto/bn254.clv:12649)
   checks      remaining      none
               removed        bounds (range) 1
-function BnG1.windowSecret  (lib/crypto/bn254.clv:12586)
+function BnG1.windowSecret  (lib/crypto/bn254.clv:12652)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function BnG1.lookupSecret  (lib/crypto/bn254.clv:12594)
+function BnG1.lookupSecret  (lib/crypto/bn254.clv:12660)
   checks      remaining      none
   schedule    reordered      1 regions (90 items), validated
-function BnG1.mulSecret  (lib/crypto/bn254.clv:12602)
+function BnG1.mulSecret  (lib/crypto/bn254.clv:12668)
   checks      remaining      none
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (123 items), validated
-function BnG1.encodePublicFromSecret  (lib/crypto/bn254.clv:12614)
+function BnG1.encodePublicFromSecret  (lib/crypto/bn254.clv:12680)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnG1.ecdh  (lib/crypto/bn254.clv:12630)
+function BnG1.ecdh  (lib/crypto/bn254.clv:12696)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function BnFp6.part  (lib/crypto/bn254.clv:9790)
+function BnFp6.part  (lib/crypto/bn254.clv:9856)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 8, overflow (linear (2 facts, certificate checked)) 7, bounds (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (38 items), validated
-function BnFp6.cpart  (lib/crypto/bn254.clv:9795)
+function BnFp6.cpart  (lib/crypto/bn254.clv:9861)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 8, overflow (linear (2 facts, certificate checked)) 7, bounds (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (38 items), validated
-function BnFp6.join3  (lib/crypto/bn254.clv:9800)
+function BnFp6.join3  (lib/crypto/bn254.clv:9866)
   checks      remaining      none
   schedule    reordered      1 regions (49 items), validated
-function BnFp6.add  (lib/crypto/bn254.clv:9813)
+function BnFp6.add  (lib/crypto/bn254.clv:9879)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.sub  (lib/crypto/bn254.clv:9819)
+function BnFp6.sub  (lib/crypto/bn254.clv:9885)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.neg  (lib/crypto/bn254.clv:9825)
+function BnFp6.neg  (lib/crypto/bn254.clv:9891)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.dbl  (lib/crypto/bn254.clv:9827)
+function BnFp6.dbl  (lib/crypto/bn254.clv:9893)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
   schedule    reordered      1 regions (13 items), validated
-function BnFp6.half  (lib/crypto/bn254.clv:9828)
+function BnFp6.half  (lib/crypto/bn254.clv:9894)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      30 regions (348 items), validated
-function BnFp6.addLazy  (lib/crypto/bn254.clv:9830)
+function BnFp6.addLazy  (lib/crypto/bn254.clv:9896)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
   schedule    reordered      1 regions (13 items), validated
-function BnFp6.partW  (lib/crypto/bn254.clv:9839)
+function BnFp6.partW  (lib/crypto/bn254.clv:9905)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 16, overflow (linear (2 facts, certificate checked)) 15, bounds (linear (2 facts, certificate checked)) 15
   schedule    reordered      1 regions (70 items), validated
-function BnFp6.join3W  (lib/crypto/bn254.clv:9844)
+function BnFp6.join3W  (lib/crypto/bn254.clv:9910)
   checks      remaining      none
   schedule    reordered      1 regions (97 items), validated
-function BnFp6.mulW  (lib/crypto/bn254.clv:9857)
+function BnFp6.mulW  (lib/crypto/bn254.clv:9923)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
   schedule    reordered      1 regions (30 items), validated
-function BnFp6.addW  (lib/crypto/bn254.clv:9873)
+function BnFp6.addW  (lib/crypto/bn254.clv:9939)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      1 regions (10 items), validated
-function BnFp6.subW  (lib/crypto/bn254.clv:9876)
+function BnFp6.subW  (lib/crypto/bn254.clv:9942)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      1 regions (10 items), validated
-function BnFp6.subWK  (lib/crypto/bn254.clv:9879)
+function BnFp6.subWK  (lib/crypto/bn254.clv:9945)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      1 regions (10 items), validated
-function BnFp6.mulByGenW  (lib/crypto/bn254.clv:9881)
+function BnFp6.mulByGenW  (lib/crypto/bn254.clv:9947)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
   schedule    reordered      1 regions (5 items), validated
-function BnFp6.redc  (lib/crypto/bn254.clv:9883)
+function BnFp6.redc  (lib/crypto/bn254.clv:9949)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.mul  (lib/crypto/bn254.clv:9889)
+function BnFp6.mul  (lib/crypto/bn254.clv:9955)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.sq  (lib/crypto/bn254.clv:9908)
+function BnFp6.sq  (lib/crypto/bn254.clv:9974)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.mulBase  (lib/crypto/bn254.clv:9922)
+function BnFp6.mulBase  (lib/crypto/bn254.clv:9988)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.mulByGen  (lib/crypto/bn254.clv:9926)
+function BnFp6.mulByGen  (lib/crypto/bn254.clv:9992)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.mulByOnePlusGen  (lib/crypto/bn254.clv:9928)
+function BnFp6.mulByOnePlusGen  (lib/crypto/bn254.clv:9994)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function BnFp6.inv  (lib/crypto/bn254.clv:9932)
+function BnFp6.inv  (lib/crypto/bn254.clv:9998)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.frob  (lib/crypto/bn254.clv:9944)
+function BnFp6.frob  (lib/crypto/bn254.clv:10010)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      1 regions (10 items), validated
-function BnFp6.fromMont  (lib/crypto/bn254.clv:9951)
+function BnFp6.fromMont  (lib/crypto/bn254.clv:10017)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.toMont  (lib/crypto/bn254.clv:9953)
+function BnFp6.toMont  (lib/crypto/bn254.clv:10019)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.isZero  (lib/crypto/bn254.clv:9956)
+function BnFp6.isZero  (lib/crypto/bn254.clv:10022)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.eq  (lib/crypto/bn254.clv:9958)
+function BnFp6.eq  (lib/crypto/bn254.clv:10024)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.sgn0  (lib/crypto/bn254.clv:9968)
+function BnFp6.sgn0  (lib/crypto/bn254.clv:10034)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      2 regions (34 items), validated
-function BnFp6.toBytes  (lib/crypto/bn254.clv:9971)
+function BnFp6.toBytes  (lib/crypto/bn254.clv:10037)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      6 regions (63 items), validated
-function BnFp6.fromBytes  (lib/crypto/bn254.clv:9979)
+function BnFp6.fromBytes  (lib/crypto/bn254.clv:10045)
   checks      remaining      none
   schedule    reordered      3 regions (59 items), validated
-function BnFp6.cpow  (lib/crypto/bn254.clv:10020)
+function BnFp6.cpow  (lib/crypto/bn254.clv:10086)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function BnFp6.partSecret  (lib/crypto/bn254.clv:10037)
+function BnFp6.partSecret  (lib/crypto/bn254.clv:10103)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 8, overflow (linear (2 facts, certificate checked)) 7, bounds (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (38 items), validated
-function BnFp6.join3Secret  (lib/crypto/bn254.clv:10042)
+function BnFp6.join3Secret  (lib/crypto/bn254.clv:10108)
   checks      remaining      none
   schedule    reordered      1 regions (49 items), validated
-function BnFp6.addSecret  (lib/crypto/bn254.clv:10054)
+function BnFp6.addSecret  (lib/crypto/bn254.clv:10120)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
   schedule    reordered      1 regions (10 items), validated
-function BnFp6.subSecret  (lib/crypto/bn254.clv:10061)
+function BnFp6.subSecret  (lib/crypto/bn254.clv:10127)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
   schedule    reordered      1 regions (10 items), validated
-function BnFp6.negSecret  (lib/crypto/bn254.clv:10068)
+function BnFp6.negSecret  (lib/crypto/bn254.clv:10134)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      1 regions (7 items), validated
-function BnFp6.dblSecret  (lib/crypto/bn254.clv:10071)
+function BnFp6.dblSecret  (lib/crypto/bn254.clv:10137)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
   schedule    reordered      1 regions (10 items), validated
-function BnFp6.mulByGenSecret  (lib/crypto/bn254.clv:10072)
+function BnFp6.mulByGenSecret  (lib/crypto/bn254.clv:10138)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.mulByOnePlusGenSecret  (lib/crypto/bn254.clv:10074)
+function BnFp6.mulByOnePlusGenSecret  (lib/crypto/bn254.clv:10140)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function BnFp6.mulSecret  (lib/crypto/bn254.clv:10077)
+function BnFp6.mulSecret  (lib/crypto/bn254.clv:10143)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.sqSecret  (lib/crypto/bn254.clv:10094)
+function BnFp6.sqSecret  (lib/crypto/bn254.clv:10160)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      1 regions (21 items), validated
-function BnFp6.invSecret  (lib/crypto/bn254.clv:10107)
+function BnFp6.invSecret  (lib/crypto/bn254.clv:10173)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.isZeroSecret  (lib/crypto/bn254.clv:10120)
+function BnFp6.isZeroSecret  (lib/crypto/bn254.clv:10186)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      1 regions (8 items), validated
-function BnFp6.eqSecret  (lib/crypto/bn254.clv:10123)
+function BnFp6.eqSecret  (lib/crypto/bn254.clv:10189)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
   schedule    reordered      1 regions (11 items), validated
-function BnFp6.fromMontSecret  (lib/crypto/bn254.clv:10134)
+function BnFp6.fromMontSecret  (lib/crypto/bn254.clv:10200)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.toMontSecret  (lib/crypto/bn254.clv:10137)
+function BnFp6.toMontSecret  (lib/crypto/bn254.clv:10203)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.toBytesSecret  (lib/crypto/bn254.clv:10140)
+function BnFp6.toBytesSecret  (lib/crypto/bn254.clv:10206)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      6 regions (63 items), validated
-function BnG2.neg  (lib/crypto/bn254.clv:11718)
+function BnG2.neg  (lib/crypto/bn254.clv:11784)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnG2.toAffine  (lib/crypto/bn254.clv:11950)
+function BnG2.toAffine  (lib/crypto/bn254.clv:12016)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function BnG2.bitAt  (lib/crypto/bn254.clv:11972)
+function BnG2.bitAt  (lib/crypto/bn254.clv:12038)
   checks      remaining      none
               removed        bounds (range) 1
-function BnG2.window  (lib/crypto/bn254.clv:11975)
+function BnG2.window  (lib/crypto/bn254.clv:12041)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function BnG2.lookup  (lib/crypto/bn254.clv:11985)
+function BnG2.lookup  (lib/crypto/bn254.clv:12051)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (96 items), validated
-function BnG2.toJac  (lib/crypto/bn254.clv:12003)
+function BnG2.toJac  (lib/crypto/bn254.clv:12069)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function BnG2.addJ  (lib/crypto/bn254.clv:12049)
+function BnG2.addJ  (lib/crypto/bn254.clv:12115)
   checks      remaining      none
   schedule    reordered      1 regions (44 items), validated
-function BnG2.mulPlain  (lib/crypto/bn254.clv:12082)
+function BnG2.mulPlain  (lib/crypto/bn254.clv:12148)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (126 items), validated
-function BnG2.orderWords  (lib/crypto/bn254.clv:12095)
+function BnG2.orderWords  (lib/crypto/bn254.clv:12161)
   checks      remaining      none
               removed        bounds (range) 4
   schedule    reordered      1 regions (10 items), validated
-function BnG2.tableJ  (lib/crypto/bn254.clv:12107)
+function BnG2.tableJ  (lib/crypto/bn254.clv:12173)
   checks      remaining      none
   schedule    reordered      2 regions (12 items), validated
-function BnG2.mulJac  (lib/crypto/bn254.clv:12130)
+function BnG2.mulJac  (lib/crypto/bn254.clv:12196)
   checks      remaining      overflow 3
               removed        overflow (range) 75, bounds (range) 13, overflow (linear (1 facts, certificate checked)) 12
   schedule    reordered      4 regions (213 items), validated
-function BnG2.mul2  (lib/crypto/bn254.clv:12148)
+function BnG2.mul2  (lib/crypto/bn254.clv:12214)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      1 regions (13 items), validated
-function BnG2.mulShiftRound  (lib/crypto/bn254.clv:12176)
+function BnG2.mulShiftRound  (lib/crypto/bn254.clv:12242)
   checks      remaining      none
   schedule    reordered      1 regions (234 items), validated
-function BnG2.high  (lib/crypto/bn254.clv:12201)
+function BnG2.high  (lib/crypto/bn254.clv:12267)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function BnG2.mulGlv  (lib/crypto/bn254.clv:12211)
+function BnG2.mulGlv  (lib/crypto/bn254.clv:12277)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      42 regions (1281 items), validated
-function BnG2.encode  (lib/crypto/bn254.clv:12247)
+function BnG2.encode  (lib/crypto/bn254.clv:12313)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnG2.decode  (lib/crypto/bn254.clv:12262)
+function BnG2.decode  (lib/crypto/bn254.clv:12328)
   checks      remaining      none
   schedule    reordered      2 regions (24 items), validated
-function BnG2.reduceToScalar  (lib/crypto/bn254.clv:12289)
+function BnG2.reduceToScalar  (lib/crypto/bn254.clv:12355)
   checks      remaining      none
               removed        bounds (range) 4
   schedule    reordered      2 regions (30 items), validated
-function BnG2.ecdsaVerify  (lib/crypto/bn254.clv:12309)
+function BnG2.ecdsaVerify  (lib/crypto/bn254.clv:12375)
   checks      remaining      none
   schedule    reordered      31 regions (777 items), validated
-function BnG2.negSecret  (lib/crypto/bn254.clv:12347)
+function BnG2.negSecret  (lib/crypto/bn254.clv:12413)
   checks      remaining      none
   schedule    reordered      1 regions (5 items), validated
-function BnG2.isIdentitySecret  (lib/crypto/bn254.clv:12348)
+function BnG2.isIdentitySecret  (lib/crypto/bn254.clv:12414)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function BnG2.addA0Secret  (lib/crypto/bn254.clv:12363)
+function BnG2.addA0Secret  (lib/crypto/bn254.clv:12429)
   checks      remaining      none
   schedule    reordered      1 regions (67 items), validated
-function BnG2.addAm3Secret  (lib/crypto/bn254.clv:12394)
+function BnG2.addAm3Secret  (lib/crypto/bn254.clv:12460)
   checks      remaining      none
   schedule    reordered      1 regions (87 items), validated
-function BnG2.addAnySecret  (lib/crypto/bn254.clv:12435)
+function BnG2.addAnySecret  (lib/crypto/bn254.clv:12501)
   checks      remaining      none
   schedule    reordered      1 regions (80 items), validated
-function BnG2.dblA0Secret  (lib/crypto/bn254.clv:12473)
+function BnG2.dblA0Secret  (lib/crypto/bn254.clv:12539)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function BnG2.dblAm3Secret  (lib/crypto/bn254.clv:12495)
+function BnG2.dblAm3Secret  (lib/crypto/bn254.clv:12561)
   checks      remaining      none
   schedule    reordered      1 regions (70 items), validated
-function BnG2.dblAnySecret  (lib/crypto/bn254.clv:12533)
+function BnG2.dblAnySecret  (lib/crypto/bn254.clv:12599)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function BnG2.toAffineSecret  (lib/crypto/bn254.clv:12568)
+function BnG2.toAffineSecret  (lib/crypto/bn254.clv:12634)
   checks      remaining      none
   schedule    reordered      2 regions (19 items), validated
-function BnG2.bitAtSecret  (lib/crypto/bn254.clv:12583)
+function BnG2.bitAtSecret  (lib/crypto/bn254.clv:12649)
   checks      remaining      none
               removed        bounds (range) 1
-function BnG2.windowSecret  (lib/crypto/bn254.clv:12586)
+function BnG2.windowSecret  (lib/crypto/bn254.clv:12652)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function BnG2.lookupSecret  (lib/crypto/bn254.clv:12594)
+function BnG2.lookupSecret  (lib/crypto/bn254.clv:12660)
   checks      remaining      none
   schedule    reordered      1 regions (90 items), validated
-function BnG2.mulSecret  (lib/crypto/bn254.clv:12602)
+function BnG2.mulSecret  (lib/crypto/bn254.clv:12668)
   checks      remaining      none
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (123 items), validated
-function BnG2.encodePublicFromSecret  (lib/crypto/bn254.clv:12614)
+function BnG2.encodePublicFromSecret  (lib/crypto/bn254.clv:12680)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function BnG2.ecdh  (lib/crypto/bn254.clv:12630)
+function BnG2.ecdh  (lib/crypto/bn254.clv:12696)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function BnFp12.join  (lib/crypto/bn254.clv:9422)
+function BnFp12.join  (lib/crypto/bn254.clv:9488)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.mulBeta  (lib/crypto/bn254.clv:9443)
+function BnFp12.mulBeta  (lib/crypto/bn254.clv:9509)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      1 regions (9 items), validated
-function BnFp12.add  (lib/crypto/bn254.clv:9446)
+function BnFp12.add  (lib/crypto/bn254.clv:9512)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      2 regions (26 items), validated
-function BnFp12.sub  (lib/crypto/bn254.clv:9448)
+function BnFp12.sub  (lib/crypto/bn254.clv:9514)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      2 regions (26 items), validated
-function BnFp12.neg  (lib/crypto/bn254.clv:9450)
+function BnFp12.neg  (lib/crypto/bn254.clv:9516)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
   schedule    reordered      2 regions (20 items), validated
-function BnFp12.dbl  (lib/crypto/bn254.clv:9451)
+function BnFp12.dbl  (lib/crypto/bn254.clv:9517)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      2 regions (26 items), validated
-function BnFp12.half  (lib/crypto/bn254.clv:9452)
+function BnFp12.half  (lib/crypto/bn254.clv:9518)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
   schedule    reordered      62 regions (704 items), validated
-function BnFp12.addLazy  (lib/crypto/bn254.clv:9453)
+function BnFp12.addLazy  (lib/crypto/bn254.clv:9519)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      2 regions (26 items), validated
-function BnFp12.conj  (lib/crypto/bn254.clv:9455)
+function BnFp12.conj  (lib/crypto/bn254.clv:9521)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      1 regions (10 items), validated
-function BnFp12.mul  (lib/crypto/bn254.clv:9460)
+function BnFp12.mul  (lib/crypto/bn254.clv:9526)
   checks      remaining      none
               removed        overflow (range) 528, bounds (range) 264
-function BnFp12.sq  (lib/crypto/bn254.clv:9475)
+function BnFp12.sq  (lib/crypto/bn254.clv:9541)
   checks      remaining      none
               removed        overflow (range) 576, bounds (range) 288
-function BnFp12.joinW  (lib/crypto/bn254.clv:9509)
+function BnFp12.joinW  (lib/crypto/bn254.clv:9575)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.mulWI  (lib/crypto/bn254.clv:9519)
+function BnFp12.mulWI  (lib/crypto/bn254.clv:9585)
   checks      remaining      none
               removed        overflow (range) 864, bounds (range) 432
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.mulW  (lib/crypto/bn254.clv:9530)
+function BnFp12.mulW  (lib/crypto/bn254.clv:9596)
   checks      remaining      none
               removed        overflow (range) 864, bounds (range) 432
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.sqWI  (lib/crypto/bn254.clv:9533)
+function BnFp12.sqWI  (lib/crypto/bn254.clv:9599)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.sqW  (lib/crypto/bn254.clv:9538)
+function BnFp12.sqW  (lib/crypto/bn254.clv:9604)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.addW  (lib/crypto/bn254.clv:9539)
+function BnFp12.addW  (lib/crypto/bn254.clv:9605)
   checks      remaining      none
               removed        overflow (range) 384, bounds (range) 192
   schedule    reordered      3 regions (26 items), validated
-function BnFp12.subW  (lib/crypto/bn254.clv:9541)
+function BnFp12.subW  (lib/crypto/bn254.clv:9607)
   checks      remaining      none
               removed        overflow (range) 384, bounds (range) 192
   schedule    reordered      3 regions (26 items), validated
-function BnFp12.subWK  (lib/crypto/bn254.clv:9543)
+function BnFp12.subWK  (lib/crypto/bn254.clv:9609)
   checks      remaining      none
               removed        overflow (range) 384, bounds (range) 192
   schedule    reordered      3 regions (26 items), validated
-function BnFp12.mulByOnePlusGenW  (lib/crypto/bn254.clv:9545)
+function BnFp12.mulByOnePlusGenW  (lib/crypto/bn254.clv:9611)
   checks      remaining      none
               removed        overflow (range) 480, bounds (range) 240
   schedule    reordered      2 regions (16 items), validated
-function BnFp12.redcI  (lib/crypto/bn254.clv:9549)
+function BnFp12.redcI  (lib/crypto/bn254.clv:9615)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      2 regions (26 items), validated
-function BnFp12.redc  (lib/crypto/bn254.clv:9550)
+function BnFp12.redc  (lib/crypto/bn254.clv:9616)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      2 regions (26 items), validated
-function BnFp12.mulByGen  (lib/crypto/bn254.clv:9557)
+function BnFp12.mulByGen  (lib/crypto/bn254.clv:9623)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      1 regions (9 items), validated
-function BnFp12.mulByOnePlusGen  (lib/crypto/bn254.clv:9559)
+function BnFp12.mulByOnePlusGen  (lib/crypto/bn254.clv:9625)
   checks      remaining      none
               removed        overflow (range) 240, bounds (range) 120
   schedule    reordered      1 regions (13 items), validated
-function BnFp12.inv  (lib/crypto/bn254.clv:9563)
+function BnFp12.inv  (lib/crypto/bn254.clv:9629)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.isZero  (lib/crypto/bn254.clv:9580)
+function BnFp12.isZero  (lib/crypto/bn254.clv:9646)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp12.eq  (lib/crypto/bn254.clv:9581)
+function BnFp12.eq  (lib/crypto/bn254.clv:9647)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.pow  (lib/crypto/bn254.clv:9590)
+function BnFp12.pow  (lib/crypto/bn254.clv:9656)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function BnFp12.sqrt  (lib/crypto/bn254.clv:9607)
+function BnFp12.sqrt  (lib/crypto/bn254.clv:9673)
   checks      remaining      none
               removed        overflow (range) 528, bounds (range) 264
   schedule    reordered      5 regions (55 items), validated
-function BnFp12.sgn0  (lib/crypto/bn254.clv:9619)
+function BnFp12.sgn0  (lib/crypto/bn254.clv:9685)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp12.toBytes  (lib/crypto/bn254.clv:9622)
+function BnFp12.toBytes  (lib/crypto/bn254.clv:9688)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.fromBytes  (lib/crypto/bn254.clv:9632)
+function BnFp12.fromBytes  (lib/crypto/bn254.clv:9698)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.cpow  (lib/crypto/bn254.clv:9660)
+function BnFp12.cpow  (lib/crypto/bn254.clv:9726)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function BnFp12.joinSecret  (lib/crypto/bn254.clv:9688)
+function BnFp12.joinSecret  (lib/crypto/bn254.clv:9754)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.mulBetaSecret  (lib/crypto/bn254.clv:9697)
+function BnFp12.mulBetaSecret  (lib/crypto/bn254.clv:9763)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      1 regions (7 items), validated
-function BnFp12.addSecret  (lib/crypto/bn254.clv:9702)
+function BnFp12.addSecret  (lib/crypto/bn254.clv:9768)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      3 regions (26 items), validated
-function BnFp12.subSecret  (lib/crypto/bn254.clv:9705)
+function BnFp12.subSecret  (lib/crypto/bn254.clv:9771)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      3 regions (26 items), validated
-function BnFp12.negSecret  (lib/crypto/bn254.clv:9708)
+function BnFp12.negSecret  (lib/crypto/bn254.clv:9774)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
   schedule    reordered      3 regions (20 items), validated
-function BnFp12.dblSecret  (lib/crypto/bn254.clv:9710)
+function BnFp12.dblSecret  (lib/crypto/bn254.clv:9776)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      3 regions (26 items), validated
-function BnFp12.conjSecret  (lib/crypto/bn254.clv:9711)
+function BnFp12.conjSecret  (lib/crypto/bn254.clv:9777)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      2 regions (13 items), validated
-function BnFp12.mulByGenSecret  (lib/crypto/bn254.clv:9713)
+function BnFp12.mulByGenSecret  (lib/crypto/bn254.clv:9779)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
   schedule    reordered      2 regions (13 items), validated
-function BnFp12.mulByOnePlusGenSecret  (lib/crypto/bn254.clv:9715)
+function BnFp12.mulByOnePlusGenSecret  (lib/crypto/bn254.clv:9781)
   checks      remaining      none
               removed        overflow (range) 240, bounds (range) 120
   schedule    reordered      2 regions (16 items), validated
-function BnFp12.mulSecret  (lib/crypto/bn254.clv:9719)
+function BnFp12.mulSecret  (lib/crypto/bn254.clv:9785)
   checks      remaining      none
               removed        overflow (range) 528, bounds (range) 264
   schedule    reordered      2 regions (16 items), validated
-function BnFp12.sqSecret  (lib/crypto/bn254.clv:9731)
+function BnFp12.sqSecret  (lib/crypto/bn254.clv:9797)
   checks      remaining      none
               removed        overflow (range) 576, bounds (range) 288
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.invSecret  (lib/crypto/bn254.clv:9743)
+function BnFp12.invSecret  (lib/crypto/bn254.clv:9809)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.isZeroSecret  (lib/crypto/bn254.clv:9750)
+function BnFp12.isZeroSecret  (lib/crypto/bn254.clv:9816)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
   schedule    reordered      2 regions (18 items), validated
-function BnFp12.eqSecret  (lib/crypto/bn254.clv:9752)
+function BnFp12.eqSecret  (lib/crypto/bn254.clv:9818)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
   schedule    reordered      2 regions (24 items), validated
-function BnFp12.fromMontSecret  (lib/crypto/bn254.clv:9761)
+function BnFp12.fromMontSecret  (lib/crypto/bn254.clv:9827)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.toMontSecret  (lib/crypto/bn254.clv:9763)
+function BnFp12.toMontSecret  (lib/crypto/bn254.clv:9829)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function BnFp12.toBytesSecret  (lib/crypto/bn254.clv:9765)
+function BnFp12.toBytesSecret  (lib/crypto/bn254.clv:9831)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
 function bnReadBe  (lib/crypto/bn254.clv:78)
@@ -1382,13 +1382,13 @@ function bn254G1MulSecret  (lib/crypto/bn254.clv:416)
 function bn254G2MulSecret  (lib/crypto/bn254.clv:420)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::gcdSteps  (lib/crypto/bn254.clv:7318)
+function crypto::gcdSteps  (lib/crypto/bn254.clv:7384)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::gcdStepsSecret  (lib/crypto/bn254.clv:7377)
+function crypto::gcdStepsSecret  (lib/crypto/bn254.clv:7443)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::boothSignMagSecret  (lib/crypto/bn254.clv:11688)
+function crypto::boothSignMagSecret  (lib/crypto/bn254.clv:11754)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
 function hwSha256Ch  (lib/crypto/bn254.clv:17)
