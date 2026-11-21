@@ -2500,8 +2500,15 @@ fun binarySearchLaw(b: &Buf<U64>, x: U64): Bool {
   if (r == null) { i == b.len || b[i] != x } else { r == i && i < b.len && b[i] == x }
 }
 
-// (tested, with bounds_split below for the searches themselves)
+// lowerBound never answers past the end (for every buffer, sorted or not): the data kernel's
+// `simp`, from the loop's proven invariant `base <= len && size <= len - base`
+law lower_bound_spec(b: Buf<U64>, x: U64): b.lowerBound(x) <= b.len
+  proof by simp
+
+// proven with lowerBound opaque (the data kernel rewrites its call with lower_bound_spec
+// instead of unfolding the loop); bounds_split below tests the searches themselves
 law binary_search_spec(b: Buf<U64>, x: U64): binarySearchLaw(b, x)
+  proof by simp [lower_bound_spec]
 
 private fun insertAtMatchesSwaps(b: &Buf<U64>, index: U64, x: U64): Bool {
   val i = if (index <= b.len) { index } else { index % (b.len + 1u64) }

@@ -13,8 +13,9 @@ fail=0
 if [[ ${1:-} == --proofs ]]; then
   # every law of lib/std with a proof is proven, by Clever's kernel or by Lean (`clever prove`;
   # docs/guides/PROOF_STATUS.md lists them): hash.clv and hashmap.clv (SPEC-v3 §17.11), the
-  # searches of collections.clv (§17.4), UTF-8 in strings.clv (§17.2); the others are tested
-  for f in lib/std/hash.clv lib/std/hashmap.clv lib/std/collections.clv lib/std/strings.clv; do
+  # searches of collections.clv (§17.4), UTF-8 in strings.clv (§17.2), unix_roundtrip in time.clv
+  # (§17.6); the others are tested
+  for f in lib/std/hash.clv lib/std/hashmap.clv lib/std/collections.clv lib/std/strings.clv lib/std/time.clv; do
     out=$("$CLEVER" prove "$f" 2>&1) || true
     rm -f "${f%.clv}.proofs.json"
     for l in $(awk '/^law /{n=$2; sub(/\(.*/, "", n)} /^  proof by/{if (n != "") print n; n=""}' "$f"); do
@@ -46,9 +47,9 @@ export CLEVER N
   # @derive(Codec<Json>) (SPEC-v3 §17.5): the Codec laws of the derived impls of std_json's records
   for l in 'Codec<Json>.roundtrip<Point>' 'Codec<Json>.canonical<Point>' 'Codec<Json>.roundtrip<User>' \
     'Codec<Json>.canonical<User>'; do echo "law tests/cases/std_json.clv '$l'"; done
-  # the Eq and Ord laws of String and Bytes (Clever/Prelude/ord_text.clv, SPEC-v3 §2.13): not
-  # proven (`clever prove` reports them unproven: the built-in `==` and `compareTo` are loops
-  # without invariants), tested here on a program that sorts strings
+  # the Eq and Ord laws of String and Bytes (Clever/Prelude/ord_text.clv, SPEC-v3 §2.13): proven
+  # in the Lean model (`clever_text_laws`, docs/guides/PROOF_STATUS.md), and tested here too, on a
+  # program that sorts strings
   for T in String Bytes; do
     for l in "Eq.reflexive<$T>" "Eq.symmetric<$T>" "Eq.transitive<$T>" "Ord.consistent<$T>" \
       "Ord.antisymmetric<$T>" "Ord.leTransitive<$T>"; do echo "law tests/cases/std_collections.clv '$l'"; done
@@ -57,7 +58,8 @@ export CLEVER N
   # transitivity and antisymmetry are exercised (on random strings they hold vacuously)
   for l in tiny_text_eq_ord tiny_bytes_eq_ord; do echo "law tests/cases/std_collections.clv $l"; done
   # lib/crypto's laws with no proof (docs/guides/PROOF_STATUS.md calls them tested; the proven
-  # ones are checked by tests/kernel and proofs/): chacha20poly1305's rot8_is_rotl
+  # ones are checked by tests/kernel and proofs/: rot8_is_rotl since 2026-11-22, by
+  # tests/crypto/sha2_proofs.py); none at present
   for f in lib/crypto/*.clv; do
     for l in $(awk '/^law /{if (n != "") print n; n=$2; sub(/\(.*/, "", n); next}
         /^  proof by/{n=""} END{if (n != "") print n}' "$f"); do echo "law $f $l"; done

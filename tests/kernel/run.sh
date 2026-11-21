@@ -218,6 +218,18 @@ if [[ $sfail -ne 0 ]]; then echo "FAIL: std bounds facts"; fail=1
 elif [[ $sskip -ne 0 ]]; then echo "SKIPPED: std bounds invariants refused at load $load1 (solver limit); the targets agree with Python ($counts checks)"
 else echo "ok (both invariants proven; bounds checks 4 without, 2 with the facts)"; fi
 
+echo "== std's binarySearch with lowerBound opaque (tests/kernel/std_search.clv)"
+# lower_bound_spec (lowerBound <= len, from the proven loop invariant) and binary_search_spec by
+# `simp [lower_bound_spec]`: the data kernel rewrites the call instead of unfolding the loop
+qout=$("$CLEVER" prove tests/kernel/std_search.clv -o "$OUT/std_search.proofs.json" --cache "$OUT/cache" || true)
+qfail=0
+for l in lower_bound_spec binary_search_spec; do
+  grep -qE "^proven \(clever kernel\)  $l " <<<"$qout" || { echo "$l not proven"; grep " $l " <<<"$qout" | head -2; qfail=1; }
+done
+grep -qE "^proven \(clever kernel\)  binary_search_spec .*uses lower_bound_spec" <<<"$qout" ||
+  { echo "binary_search_spec does not use lower_bound_spec"; qfail=1; }
+if [[ $qfail -ne 0 ]]; then echo "FAIL: std searches"; fail=1; else echo "ok (lower_bound_spec, binary_search_spec)"; fi
+
 echo "== a loop condition that assigns a local is not translated with its invariant"
 # `while ({ j = j + 1; ... })` and `while (bump(&mut j) && ...)`: the laws used to see a loop
 # whose `j` never changed and proved a false `ensures`, which then removed a bounds check

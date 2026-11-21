@@ -29,6 +29,10 @@ them proven by the kernel), every Lean proof checked by the Lean kernel using on
   `exp7Raw`) is congruent mod p to the exact result for all inputs, and so is every lane of
   the external and internal linear layers, which sum exactly in U128 and reduce once (18
   laws). No copy, so no drift check is needed.
+* `proofs/poseidon2_loops.lean` — the whole lazy permutation against the canonical one
+  (`Poseidon2.permute_equiv`: for every canonical state both succeed through all 4 + 22 + 4
+  rounds and every lazy lane is congruent mod p to the canonical lane), against the models of
+  `examples/poseidon2.clv` and `examples/poseidon2_lazy.clv`; `proofs/check_poseidon2_loops.sh`.
 
 ## Check
 

@@ -130,18 +130,29 @@ input. `proofs/check_poseidon2_loops.sh` checks the emitted models and axiom use
 `Poseidon2.loopSimulation`. That lemma lifts a relation preserved by one pair of successful
 loop steps to two completed loops with shifted indices.
 
-The missing step theorem must show that if the canonical state is normalized and the lazy
-state projects to that canonical state plus the current round constant, then both round
-bodies succeed, the new canonical state is normalized, and the new lazy state projects to
-the new canonical state plus the next constant. It must connect the emitted canonical
-S-box and linear-layer code to the lazy lane laws. The 4 initial, 22 internal and 4 terminal
-rounds also need the phase-boundary applications, including the separate first-terminal
-constant addition and the zero constant at the final output.
+**The whole permutation is proven** (2026-11-22, `proofs/poseidon2_loops.lean`, checked by
+`proofs/check_poseidon2_loops.sh` against the models of both files):
 
-The direct model proofs check with Lean's kernel. The `clever prove --via lean` audit
-rejects automatically generated equation declarations such as `Model.loopNat.eq_def`
-and `Model.meCoef.eq_1`. The kernel's bounded whole-permutation `simp` attempt timed out.
-The canonical and lazy code are also checked against the recorded vectors.
+| theorem | status | statement | method |
+|---|---|---|---|
+| `Poseidon2.permute_equiv` | proven | for every canonical state `s` (all lanes < p), `Canonical.permute s` (`examples/poseidon2.clv`) and `Lazy.permuteLazy s` both succeed through all 4 + 22 + 4 rounds, the canonical result is canonical, and every lane of the lazy result is congruent mod p to the canonical lane (so `canon` of it, what `perm_chain_out_fast` returns, is the canonical lane) | `loopSimulation` with `stepE` (initial rounds 0..2 against lazy 1..3, terminal likewise) and `stepI` (internal 0..20 against lazy 1..21), the phase boundaries applied directly; axioms `propext`, `Classical.choice`, `Quot.sound` |
+| `Poseidon2.stepE`, `Poseidon2.stepI` | proven | the step theorems: if the canonical state is normalized and the lazy state projects to it plus the current round's constants, both round bodies succeed, the new canonical state is normalized and the new lazy state projects to it plus the next round's constants | `stepE_core` / `stepI_core`: the canonical round (exact) and the lazy lane laws below |
+| `c_add`, `c_reduce128`, `c_mul`, `c_exp7` | proven | the canonical field code of `examples/poseidon2.clv` is `x mod p` and does not trap (on canonical inputs for `add`; `reduce128` is the proof of `reduce128_spec` in `examples/goldilocks_laws.clv`, the same FIELD code) | carry cases, `omega` |
+| `c_extLinear`, `c_intLinear`, `c_extRound`, `c_intRound` | proven | the canonical layers are M_E = circ(2 M4, M4, M4) and M_I = diag(DIAG) + 1 mod p, lane by lane, and the rounds add the constants and apply x^7 | `mat4` per block, the lane loops by induction (`c_lane_loop`, `c_fold_add`), a linear identity per lane (`omega`) |
+| `lz_ext`, `lz_int`, `lz_exp7`, `lz_arc`, `lz_row` | proven | the lazy layers in numbers: lane k of `extLinearAdd s a` ≡ (M_E s)_k + a_k, of `intRound s y rc` ≡ (M_I t)_k (+ rc on lane 0) with t = (y, s1..s11), `exp7Raw x` ≡ x^7, `addRoundConstant a b` ≡ a + b (b < p), `row t r` is row r | from the lazy laws above (`extLinearAdd_spec`, `intRound_spec`, `exp7Raw_spec`, `addRoundConstant_spec`, `row_spec`); `meCoef` evaluated by `decide` |
+
+The phase boundaries: the fourth initial round pairs with the lazy S-box and M_E carrying the
+first internal constant in lane 0; the last internal round with the lazy round whose next
+constant is 0, followed by the separate `addRoundConstant` of the first terminal constants;
+the last terminal round with the lazy S-box and M_E with zero constants. The proof file checks
+in about 15 s.
+
+The direct model proofs check with Lean's kernel. They are a separate Lean file, not law
+text: the `clever prove --via lean` audit rejects automatically generated equation
+declarations such as `Model.loopNat.eq_def` and `Model.meCoef.eq_1`, which the loop proofs
+need, so `permute_equiv` is checked by `proofs/check_poseidon2_loops.sh` (Lean's kernel and the
+axiom audit), not by `clever prove`. Not proven: that the C, wasm and JS backends compute
+the models (tested: the canonical and lazy code are checked against the recorded vectors).
 
 ## `lib/crypto/sha256.clv` and `lib/crypto/sha512.clv` (SHA-2, laws in the source)
 
@@ -271,7 +282,7 @@ every impl. Which impls prove them:
 | `I8` .. `I128` | proven | proven | `clever_eq_laws` (`law .. proof by lean:` in the impl) |
 | derived (`@derive(Eq)`) on a non-generic record or enum whose fields are integers, `Bool` or such types | proven | proven | the impl's laws get `proof by lean: clever_eq_laws` from `Core.Derive` |
 | derived on a generic, recursive or other type; written by hand | not stated | tested (`clever test`) | |
-| `String`, `Bytes` (`Clever/Prelude/ord_text.clv`) | not stated | tested, weakly (`tests/std/run.sh`, 60 generated inputs each; `clever prove` reports them `unproven`). Random strings are rarely equal, so `transitive` and `antisymmetric` hold vacuously on almost every input (`clever laws --vacuity`: transitivity's guard is true on 311 of 316 inputs), so `tests/std/run.sh` also tests every one of these laws on strings of up to 3 letters of "ab", equal about 1 pair in 9 (`tiny_text_eq_ord`, `tiny_bytes_eq_ord` in `tests/cases/std_collections.clv`; a planted wrong `Equal` case fails them) | none: their `eq` is the built-in `==`, a loop with no invariant the kernel could use |
+| `String`, `Bytes` (`Clever/Prelude/ord_text.clv`) | not stated | **proven** (2026-11-22, `proof by lean: clever_text_laws` in the impls; `clever prove` reports all six of each `proven`, axioms `propext`, `Classical.choice`, `Quot.sound`, for example in `clever prove lib/std/hash.clv`: 94 of 94). Also tested (`tests/std/run.sh`, 60 generated inputs each, and every law on strings of up to 3 letters of "ab", equal about 1 pair in 9: `tiny_text_eq_ord`, `tiny_bytes_eq_ord` in `tests/cases/std_collections.clv`) | Lean, against the model: the model's `==` of the bytes (the word loop of `Core.Elab.bufCompareSyntax`: little-endian words, then the overlapping last word, or a byte loop below 8 bytes) is `.ok (decide (clvText a = clvText b))` and its `compareTo` (big-endian words, then bytes, then the lengths) the lexicographic order `clvLex` of the bytes (`clvTextEq_spec`, `clvTextCmp_spec` in `preludeText` of `Clever/Backend/LeanModel.lean`); `clvText a` is the first `size mod 2^64` bytes, as the model's lengths are `UInt64.ofNat size`. `clever_text_laws` rewrites the impls' `eq` and `compare` with these facts (each impl's body is, by `rfl`, the definition the fact is about, so a change in the lowering makes the proof fail) and closes each law with a fact about lists (`clvLex_eq_iff`, `clvLex_swap`, `clvLex_trans`). Not claimed: that the C, wasm and JS lowerings of `==` and `compareTo` match the model (tested) |
 
 `Eq.lawful<T>` is stated by the Lean model, not in Clever: `∀ a b, Eq.eq<T>(a, b) = .ok (decide (a = b))`,
 i.e. `eq` does not trap and is equality (Lean's `LawfulBEq`). The model proves it by splitting
@@ -291,11 +302,12 @@ prelude impls for `Bool`, `U8` .. `U128` and `I8` .. `I128` are **kernel** (`law
 simp` in the impl, the data kernel: `compare` returns the enum `Ordering`; 33 laws, tested
 only before 2026-11-15). `clever prove` reports them `proven (clever kernel)` in every program
 that includes the prelude (`tests/kernel/data.clv` is one). The `Ord` laws of `String` and
-`Bytes` (`compare` over the built-in `compareTo`) are **not proven**: every program that names
-`String` or `Bytes` as a type argument includes them, and `clever prove` lists the six laws of
-each as `unproven` (12 in all, for example in `clever prove lib/std/hash.clv`); they and the
-three `Eq` laws are tested by `tests/std/run.sh` since 2026-11-17 (until then the prelude's
-comment called them tested, but no test named them).
+`Bytes` (`compare` over the built-in `compareTo`) are **proven** in the Lean model since
+2026-11-22 (`clever_text_laws`, the row above): every program that names `String` or `Bytes` as
+a type argument includes them, and `clever prove` lists the six laws of each as `proven` (12 in
+all, for example in `clever prove lib/std/hash.clv`; until 2026-11-22 they were `unproven`); they
+and the three `Eq` laws are also tested by `tests/std/run.sh` since 2026-11-17 (until then the
+prelude's comment called them tested, but no test named them).
 
 ## Imperative and heap code (`tests/kernel/imperative.clv`, data kernel, SPEC-v3 §9.7)
 
@@ -332,7 +344,7 @@ tree (2026-11-17), and the important properties that have no law yet. Status wor
 **kernel** = `proven (clever kernel)`; proven = Lean, against the model of this exact source;
 tested = `clever test` on generated inputs (`tests/std/run.sh`, 60 per law) and, for most,
 chosen inputs on every target (`tests/cases/std_*`); **unstated** = no law exists. `tests/std/run.sh`
-fails if a law of `hash`, `hashmap`, `collections` or `strings` that has a `proof by` is not
+fails if a law of `hash`, `hashmap`, `collections`, `strings` or `time` that has a `proof by` is not
 reported proven. Like every row in this file, a proof is about the Lean model or the kernel's
 translation of the Core (the data kernel's translation is tested, `clever kernel rec-diff`);
 Lower and the C, wasm and JS backends are tested.
@@ -343,10 +355,10 @@ Summary (laws in the module; the prelude's `Eq`/`Ord` laws and loop invariants n
 |---|---|---|---|---|---|
 | `hash.clv` | 11 | 9 | 2 | 0 | the same |
 | `hashmap.clv` | 18 (+5 in `tests/cases/std_hashmap.clv`) | 16 | 2 | 5 | 16 kernel, of which 3 checked the wrong table |
-| `collections.clv` | 7 | 2 | 0 | 5 | 4 tested |
-| `strings.clv` | 14 | 5 | 0 | 9 | 2 kernel, 9 tested |
+| `collections.clv` | 17 | 2 | 0 | 15 | 4 tested |
+| `strings.clv` | 43 | 14 | 0 | 29 | 2 kernel, 9 tested |
 | `base64.clv` | 5 | 2 | 0 | 3 | 3 tested |
-| `time.clv` | 2 | 0 | 0 | 2 | the same |
+| `time.clv` | 2 | 0 | 1 | 1 | 2 tested |
 | `json.clv` | 2 (+4 derived `Codec<Json>` laws in `tests/cases/std_json.clv`) | 0 | 0 | 6 | the same |
 | `math.clv` | 4 | 0 | 0 | 4 | the same |
 | `path.clv` | 8 | 0 | 0 | 8 | the same |
@@ -402,21 +414,30 @@ keeps every entry (both tested by `hm_model` across resizes).
 
 | law | status | statement | method |
 |---|---|---|---|
-| `lower_bound_spec` | **kernel** | every `b: Buf<U64>`, x: the element before `b.lowerBound(x)` is below x and the one at it is not (none before 0, none at `len`) | `simp`, with the loop's `invariant` (`Buf$lowerBound<U64>.invariant.0`, **kernel**) |
-| `upper_bound_spec` | **kernel** | the same for `upperBound`: the element before is not above x, the one at it is | `simp` with `Buf$upperBound<U64>.invariant.0` (**kernel**) |
-| `binary_search_spec` | tested | `binarySearch(x)` is the `lowerBound` index when the element there is x, else null | through `binarySearch` the kernel's `simp` unrolls `lowerBound`'s loop instead of using its exit law; `simp [lower_bound_spec]` fails the same way ("no progress after 200 steps", tried 2026-11-17) |
+| `lower_bound_spec` | **kernel** (2026-11-22) | every `b: Buf<U64>` (sorted or not) and x: `b.lowerBound(x) <= b.len` | `simp`, with the loop's `invariant` (`Buf$lowerBound<U64>.invariant.0`, **kernel**) |
+| `binary_search_spec` | **kernel** (2026-11-22) | every `b: Buf<U64>`, x: `binarySearch(x)` is the `lowerBound` index when the element there is x, else null (and then that index is `len` or holds another value) | `simp [lower_bound_spec]`: the data kernel keeps `lowerBound` opaque and rewrites its call with `lower_bound_spec` (opaque `Rec` rewriting) instead of unrolling the loop, which is what refused it on 2026-11-17 ("no progress after 200 steps") |
 | `sort_sorted_permutation`, `sort_unstable_sorted_permutation` | tested | both sorts give a sorted permutation (counted with a `Map`) | |
 | `dedup_strict` | tested | dedup of a sorted buffer is strictly increasing with the same values | |
 | `heap_order` | tested | popping a `MinHeap` gives the values in ascending order | |
 
-The two search proofs are about the `U64` instances; the generic code is the same for every
+The search proofs are about the `U64` instances; the generic code is the same for every
 `T: Ord`, but each instance is its own Core function and its own proof, and only `U64`'s is
-made. In a sorted buffer the two boundary facts are the usual definition of the bounds. The
+made. That the bounds split a sorted buffer around x (the usual definition of the bounds) is
+tested (`bounds_split`), not proven: the branch's boundary laws were of the old `lo`/`hi` loop and
+were not carried over (SPEC-v3, 2026-11-17), and there is no `upper_bound_spec` beyond the loop
+invariant `Buf$upperBound<U64>.invariant.0` (**kernel**). Where the two search laws are checked:
+`clever prove lib/std/collections.clv` does not reach the kernel on this branch, because the
+module's Lean model does not check (the `.mono` proofs of the sorting networks `net13` and `net9`,
+added with the unstable sort's networks, time out even at 10x the heartbeats; a compiler bug, not
+a law), so `tests/kernel/std_search.clv` states the same two laws about std's own
+`Buf$lowerBound<U64>` / `Buf$binarySearch<U64>` (a program that imports `std` and instantiates
+only the searches) and `tests/kernel/run.sh` requires both `proven (clever kernel)`,
+`binary_search_spec` using `lower_bound_spec` (about 50 s). The
 `invariant` annotations leave the emitted C byte-identical (checked with `clever c` on a
-program calling all three searches). `clever prove lib/std/collections.clv` now takes about
-160 s; before 2026-11-17 it did not finish in 600 s, because the data kernel translated the
-tested sort laws too (fixed in `Proof/Prove.lean`: the kernel's signature holds only the laws
-it can use).
+program calling all three searches). `clever prove lib/std/collections.clv` took about 160 s
+on 2026-11-17 (before that it did not finish in 600 s, because the data kernel translated the
+tested sort laws too; fixed in `Proof/Prove.lean`: the kernel's signature holds only the laws
+it can use); since the sorting networks it stops at the model check above.
 **Unstated:** sort stability (tested by `tests/cases/std_collections`'s stability witness,
 no law); the `Deque` (tested against Python's `deque`); `isSorted`, `contains`, `indexOf`,
 `reverse`, `retain`.
@@ -427,7 +448,7 @@ no law); the `Deque` (tested against Python's `deque`); `isSorted`, `contains`, 
 |---|---|---|---|
 | `utf8_roundtrip` | **kernel** | every `U32` c: a scalar value encodes and `utf8DecodeAt` gives c and the sequence length back; a non-scalar is refused and nothing is written | `cases c < 128; cases c < 2048; cases c < 65536; simp` |
 | `utf8_encodes_table` | **kernel** | every c, bytes b0..b3, n: `utf8Encode` writes exactly b0..b(n-1) iff `utf8TableSays`, RFC 3629's table written out with no buffer, says so. `utf8TableSays` uses the same shifts and masks as `utf8Encode`, so what this adds over `utf8_roundtrip` is mainly that the bytes are written where and as the table says; that it is RFC 3629's table was checked by reading, not proven. `clever test` of this law is vacuous (random bytes almost never form an encoding, so both sides are false): a wrong mask in the 3-byte case passes 556 generated inputs and is refused only by the proof | the same script |
-| `utf8_decode_canonical` | tested | whatever `utf8DecodeAt` decodes from 4 bytes is the encoding of what it returns (it accepts no overlong form, surrogate or value above U+10FFFF) | the kernel's `simp` stops at the decoder's continuation-byte loop |
+| `utf8_decode_canonical` | **kernel** (2026-11-22) | whatever `utf8DecodeAt` decodes from 4 bytes is the encoding of what it returns (it accepts no overlong form, surrogate or value above U+10FFFF) | one law per class of lead byte, each within `simp`'s step budget: `utf8_dec_ascii`, `utf8_dec_invalid`, `utf8_dec_2`, `utf8_dec_3`, and for four bytes `utf8_dec_4_bad2` / `utf8_dec_4_bad3` / `utf8_dec_4_cont` combined into `utf8_dec_4` (all **kernel**). Each splits on the lead byte (the length becomes a constant) and on the continuation bytes (the decoder's loop unrolls), and rewrites the encoder with `utf8_encodes_table` (`simp [utf8_encodes_table]`), so what is left is words only and the solver closes it; each reads `if (class) C else true`, the form in which `simp` applies a lemma once its premise follows from the case hypotheses, which is how `utf8_dec_4` and `utf8_decode_canonical` combine them (`use` the class laws, split on the lead byte, `simp`). Until 2026-11-22 tested only: one script for all classes exceeded the 1500-step budget, and without `utf8_encodes_table` the encoder's tests of the decoded value exceed the size the solver is asked about |
 | `is_eight_digits_spec` | **kernel** | `isEightDigits(x)` holds iff all 8 bytes of `x` are ASCII digits `'0'..'9'` | `bv` |
 | `not_digit_mask_spec` | **kernel** | `notDigit(w ^ 0x3030303030303030) & 0x8080808080808080` sets bit 7 at the first non-digit byte (and is 0 iff all 8 bytes are ASCII digits) | `bv` |
 | `four_value_spec` | **kernel** | for four decimal digits `d0..d3 < 10`, SWAR `fourValue` computes `1000·d0 + 100·d1 + 10·d2 + d3` | `bv` |
@@ -437,15 +458,22 @@ no law); the `Deque` (tested against Python's `deque`); `isSorted`, `contains`, 
 
 What the UTF-8 proofs give: `utf8Encode` is the table of RFC 3629 §3 (the table in
 `utf8TableSays` is read against the RFC, not proven to be it), and decoding inverts it on
-every scalar value. **Not proven:** the converse (`utf8_decode_canonical`, tested), that
+every scalar value, and (`utf8_decode_canonical`) whatever the decoder accepts is an encoding.
+**Not proven:** that
 `utf8ErrorAt` and the built-in validation of `String` (§2.2) accept exactly the concatenations
 of encodings, and `fromUtf8Lossy`'s maximal subparts (tested against Python's codec).
+
+### `time.clv`
+
+| law | status | statement | method |
+|---|---|---|---|
+| `unix_roundtrip` | proven (2026-11-22; tested before) | every `t: I64`: for s = t % 2^40 (below 2^40 seconds either side of 1970, about 35 000 years), `dateTimeOfUnix(s, 0)` gives s back under `toUnix`, a month in 1..12 and a day in 1..`daysInMonth(year, month)`, and no checked operation of either traps | Lean against the model (`proof by lean` in the law, about 20 s). Each checked `I64` operation (Hinnant's `civil_from_days` and `days_from_civil`, the seconds of the day; about 45) is a step lemma that gives the result word by linear facts about its value: no overflow, and a quotient by its two bounds, never by `/`. The calendar is pure `Int` arithmetic, proven once at the top by peeling one division at a time (`Nat.div_eq_of_lt_le`-style bounds), so no `omega` call sees a division: `eraB` (in an era of 400 years the year of era is 0..399 and the day of year 0..365, 365 only in a leap year), `monthB` (the months of a March-based year and their lengths), `invB` (`days_from_civil` inverts it) and `dayB` (the day is within `daysInMonth`, leap years by explicit witnesses of divisibility). No day is enumerated |
+| `iso_roundtrip` | tested | calendar → RFC 3339 text → calendar is the identity for years 0000..9999 with nanoseconds | the round trip reads and writes `Bytes` (the text) |
 
 ### The other modules
 
 | module | laws | status | why not proven |
 |---|---|---|---|
-| `time.clv` | `unix_roundtrip` (seconds → calendar → seconds, fields in range), `iso_roundtrip` | tested | `unix_roundtrip` is linear arithmetic with constant divisions (`omega` territory) but about 40 checked `I64` operations would each need a no-overflow bridge to `Int`; not done |
 | `json.clv` | `json_normal_form`, `json_string_roundtrip`; derived `Codec<Json>.roundtrip`, `.canonical` for two records | tested | numbers are `F64`; the parser is recursive over text |
 | `math.clv` | `floor_bounds`, `round_nearest`, `sin_cos`, `atan2_quadrant` | tested | floats are outside the kernel fragment; the error bounds are measured (`tests/models/mathref.py`), not proven |
 | `path.clv` | 8 laws (`normalize` idempotent and clean, join/parent/name, stem/extension, components) | tested | loops over bytes without invariants |
@@ -470,7 +498,7 @@ compiler's `__atomic` builtins are sequentially consistent; both are tested (Thr
 |---|---|---|---|
 | `poly_fold` | **kernel** | the reduction step of `polyBlock`: (d >> 2) + (d & ~3) = 5 (d >> 2) for every d that does not wrap, so folding 2^130 ≡ 5 adds exactly 5q | `bv` |
 | `clamp_s1` | **kernel** | for a clamped r1, s1 = r1 + (r1 >> 2) = 5 r1 / 4 exactly | `bv` |
-| `rot8_is_rotl` | tested (`tests/std/run.sh`, 60 generated inputs; before 2026-11-17 no suite ran it) | the byte-shuffle `rot8` equals `rotl` by 8 in a lane | vectors are outside the kernel fragment |
+| `rot8_is_rotl` | proven (2026-11-22; tested by `tests/std/run.sh` before) | every x: lane 2 of the byte-shuffle `rot8` of (x, x ^ 1, x, x) equals `rotl(x, 8)` | Lean against the model (vectors are outside the kernel fragment): lane 2 of `rot8 v` is bits 64..95 of the image of the shuffled bytes (`rfl` for a vector variable), i.e. bytes 11, 8, 9, 10 of v's image, which are the bytes of x (`omega` per byte); `rotl` as `(x mod 2^24) * 256 + x / 2^24`. Axioms `propext`, `Quot.sound`; `tests/crypto/sha2_proofs.py` (run by `proofs/check.sh`) requires the status and plants a mutant (two bytes of lane 2 swapped) that breaks it |
 
 Not proven: Poly1305 and ChaCha20 as a whole, the AEAD construction; tested against RFC 8439's
 AEAD vectors (§2.8.2 and Appendix A.5, `tests/crypto/chacha20poly1305.expect`). These verdicts were not listed here before 2026-11-17.

@@ -838,6 +838,72 @@ law clamp_s1(x: U64): (x & 0x0ffffffc0ffffffcu64) +% ((x & 0x0ffffffc0ffffffcu64
   ((x & 0x0ffffffc0ffffffcu64) >> 2) *% 5u64
   proof by bv
 
-// rot8 (a byte shuffle) equals rotl by 8 in every lane. Tested; not in the kernel fragment.
+// rot8 (a byte shuffle) equals rotl by 8 in a lane. Vectors are outside the kernel fragment, so
+// the proof is Lean's, against the model: lane 2 of rot8 is bits 64..95 of the image of the
+// shuffled bytes (`rfl`), which are bytes 11, 8, 9, 10 of the input's image, the bytes of x.
 private fun rot8lane(x: U32): U32 = declassify(rot8(Vec<U32, 4>(x, x ^ 1u32, x, x))).lane(2)
 law rot8_is_rotl(x: U32): rot8lane(x) == rotl(x, 8)
+  proof by lean:
+    intro x
+    apply beq_iff_eq.mpr
+    apply UInt32.toNat_inj.mp
+    have hx := x.toNat_lt
+    have hm := (x ^^^ 1).toNat_lt
+    have u8 : ∀ n : Nat, (UInt8.ofNat n).toNat = n % 256 := fun n => UInt8.toNat_ofNat ..
+    have lt8 : ∀ n : Nat, (UInt8.ofNat n).toNat < 256 := fun n => (UInt8.ofNat n).toNat_lt
+    -- lane 2 of `rot8 v`: bits 64..95 of the image of the shuffled bytes of v's image I
+    have lane2 : ∀ v : Vector UInt32 4, idxU (rot8 v) 2 = UInt32.ofNat (clvImage 8
+        (let I := clvImage 32 (v.toList.map (·.toNat)); [(UInt8.ofNat (I >>> 24)).toNat, (UInt8.ofNat (I >>> 0)).toNat, (UInt8.ofNat (I >>> 8)).toNat, (UInt8.ofNat (I >>> 16)).toNat, (UInt8.ofNat (I >>> 56)).toNat, (UInt8.ofNat (I >>> 32)).toNat, (UInt8.ofNat (I >>> 40)).toNat, (UInt8.ofNat (I >>> 48)).toNat, (UInt8.ofNat (I >>> 88)).toNat, (UInt8.ofNat (I >>> 64)).toNat, (UInt8.ofNat (I >>> 72)).toNat, (UInt8.ofNat (I >>> 80)).toNat, (UInt8.ofNat (I >>> 120)).toNat, (UInt8.ofNat (I >>> 96)).toNat, (UInt8.ofNat (I >>> 104)).toNat, (UInt8.ofNat (I >>> 112)).toNat]) >>> 64) := fun v => rfl
+    have list4 : ∀ a b c d : UInt32, (#v[a, b, c, d] : Vector UInt32 4).toList.map (·.toNat) =
+        [a.toNat, b.toNat, c.toNat, d.toNat] := fun _ _ _ _ => rfl
+    -- bits 64..95 of a 16-byte image are its bytes 8..11
+    have img8 : ∀ c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15 : Nat, c0 < 256 → c1 < 256 → c2 < 256 → c3 < 256 → c4 < 256 → c5 < 256 → c6 < 256 → c7 < 256 → c8 < 256 → c9 < 256 → c10 < 256 → c11 < 256 → c12 < 256 → c13 < 256 → c14 < 256 → c15 < 256 →
+        (clvImage 8 [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15] >>> 64) % 4294967296 = c8 + c9 * 256 + c10 * 65536 + c11 * 16777216 := by
+      intro c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15 h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15
+      delta clvImage
+      simp only [List.foldr, Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow, Nat.zero_mul, Nat.add_zero]
+      omega
+    -- byte k of lane 2 of the image of [n, m, n, n] is byte k of n
+    have img32 : ∀ n m k : Nat, n < 4294967296 → m < 4294967296 → k < 4 →
+        (clvImage 32 [n, m, n, n] >>> (64 + 8 * k)) % 256 = (n >>> (8 * k)) % 256 := by
+      intro n m k hn hm hk
+      have hI : clvImage 32 [n, m, n, n] = (n + m * 2 ^ 32) + 2 ^ 64 * (n + n * 2 ^ 32) := by
+        delta clvImage; simp only [List.foldr, Nat.shiftLeft_eq, Nat.zero_mul, Nat.add_zero]; omega
+      have hlo : n + m * 2 ^ 32 < 2 ^ 64 := by omega
+      rw [hI, Nat.shiftRight_eq_div_pow, Nat.shiftRight_eq_div_pow, Nat.pow_add, ← Nat.div_div_eq_div_mul,
+        Nat.add_mul_div_left _ _ (Nat.two_pow_pos 64), Nat.div_eq_of_lt hlo, Nat.zero_add]
+      rcases (by omega : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3) with rfl | rfl | rfl | rfl
+      · simp only [Nat.reduceMul, Nat.pow_zero, Nat.div_one]; omega
+      · simp only [Nat.reduceMul, Nat.reducePow]
+        rw [show n + n * 4294967296 = n + 256 * (256 * (n * 65536)) by omega, Nat.add_mul_div_left _ _ (by decide),
+          Nat.add_mul_mod_self_left]
+      · simp only [Nat.reduceMul, Nat.reducePow]
+        rw [show n + n * 4294967296 = n + 65536 * (256 * (n * 256)) by omega, Nat.add_mul_div_left _ _ (by decide),
+          Nat.add_mul_mod_self_left]
+      · simp only [Nat.reduceMul, Nat.reducePow]
+        rw [show n + n * 4294967296 = n + 16777216 * (256 * n) by omega, Nat.add_mul_div_left _ _ (by decide),
+          Nat.add_mul_mod_self_left]
+    -- rotl by 8 in numbers
+    have hr : (U32.rotl x 8).toNat = (x.toNat % 16777216) * 256 + x.toNat / 16777216 := by
+      simp only [U32.rotl]
+      rw [UInt32.toNat_or]
+      have h1 : (x <<< ((8 : UInt32) % 32)).toNat = (x.toNat % 16777216) * 2 ^ 8 := by
+        rw [UInt32.toNat_shiftLeft]
+        simp only [Nat.shiftLeft_eq, UInt32.reduceMod, UInt32.reduceToNat, Nat.reduceMod, Nat.reducePow]
+        omega
+      have h2 : (x >>> ((32 - (8 : UInt32) % 32) % 32)).toNat = x.toNat / 16777216 := by
+        rw [UInt32.toNat_shiftRight]; simp [Nat.shiftRight_eq_div_pow]
+      rw [h1, h2, Nat.mul_comm, ← Nat.two_pow_add_eq_or_of_lt (by omega)]
+    show (idxU (rot8 #v[x, x ^^^ 1, x, x]) 2).toNat = _
+    rw [lane2, list4]
+    simp only []
+    rw [UInt32.toNat_ofNat', img8 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (lt8 _) (lt8 _) (lt8 _) (lt8 _) (lt8 _)
+      (lt8 _) (lt8 _) (lt8 _) (lt8 _) (lt8 _) (lt8 _) (lt8 _) (lt8 _) (lt8 _) (lt8 _) (lt8 _), u8, u8, u8, u8]
+    have b3 := img32 x.toNat (x ^^^ 1).toNat 3 hx hm (by decide)
+    have b0 := img32 x.toNat (x ^^^ 1).toNat 0 hx hm (by decide)
+    have b1 := img32 x.toNat (x ^^^ 1).toNat 1 hx hm (by decide)
+    have b2 := img32 x.toNat (x ^^^ 1).toNat 2 hx hm (by decide)
+    simp only [Nat.reduceMul, Nat.reduceAdd] at b0 b1 b2 b3
+    rw [b0, b1, b2, b3, hr]
+    simp only [Nat.shiftRight_eq_div_pow, Nat.reducePow, Nat.pow_zero, Nat.div_one]
+    omega

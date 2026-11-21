@@ -1490,9 +1490,13 @@ a slot is `sizeOf(V?)` bytes. Keys are still `U8`..`U64`, `Bool`, `Bytes` and `S
 **`Eq` and `Ord` of text** (`Clever/Prelude/ord_text.clv`): `String` and `Bytes` implement
 `Eq` and `Ord` (bytewise, codepoint order for `String`), so `Buf<String>` sorts, searches and
 deduplicates through `collections.clv`. The impls are appended to a program that names
-`String` or `Bytes` as a type argument; their trait laws are tested, not proven (on generated
-random strings, which are rarely equal, and on strings of up to 3 letters of "ab", which often
-are: `tiny_text_eq_ord` and `tiny_bytes_eq_ord` in `tests/cases/std_collections.clv`). `==` and
+`String` or `Bytes` as a type argument; their six trait laws each are proven in the Lean model
+(`proof by lean: clever_text_laws`, 2026-11-22: the model's `==` of two byte sequences is
+equality of their bytes and `compareTo` their lexicographic order, proved once for the word
+loops of `Core.Elab.bufCompareSyntax` in `preludeText` of `Clever/Backend/LeanModel.lean`), and
+tested (on generated random strings, which are rarely equal, and on strings of up to 3 letters
+of "ab", which often are: `tiny_text_eq_ord` and `tiny_bytes_eq_ord` in
+`tests/cases/std_collections.clv`). `==` and
 `<` on two buffers (§2.2) take elements with an `Eq` / `Ord` impl (records, enums, text).
 
 **`collections.clv` (§17.4) generalised** with minimal changes: the `less`, `keep` lambdas
@@ -4827,8 +4831,8 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     33 laws, `proof by simp` in `Clever/Prelude/ord.clv`; `Ordering` is an enum), proven
     in every program that includes the prelude. `lib/std/time.clv`'s `unix_roundtrip` now
     translates (signed arithmetic and sharing) but stays tested: `simp` does not prove it in
-    5 minutes (64-bit division by the calendar's constants, bit-blasted); `iso_roundtrip`
-    reads `Bytes`. The other laws of `lib/std`, `apps/kv` and `examples` that are not proven
+    5 minutes (64-bit division by the calendar's constants, bit-blasted; proven in Lean on
+    2026-11-22, §17.6); `iso_roundtrip` reads `Bytes`. The other laws of `lib/std`, `apps/kv` and `examples` that are not proven
     read heap values or floats (below).
 
 - **The word translation, proven** (stream `kernel-trust`, 2026-11-15). `fromCore` is out of
@@ -7438,7 +7442,8 @@ the bytes `utf8Encode` writes are those of `utf8TableSays`, RFC 3629's table wri
 without a buffer (with the same shifts and masks: that it is the RFC's table is read, not
 proven; generated inputs are vacuous for this law, so only the proof checks it);
 the converse, `utf8_decode_canonical` (what `utf8DecodeAt` accepts is an encoding), is
-tested: the kernel's `simp` does not unfold the decoder's continuation-byte loop): `parseU64(x.toStringRadix(b), b) == Ok(x)` and
+proven by the kernel too (2026-11-22, one law per class of lead byte, the encoder rewritten
+by `utf8_encodes_table`)): `parseU64(x.toStringRadix(b), b) == Ok(x)` and
 the signed one for every base; `parseF64(x.toStr())` gives `x`'s bits for every `F64` and
 `parseF32(x.toStr())` for every `F32` (NaN: the canonical NaN); `s.split(t).join(t) == s` for a
 non-empty `t`; `trim` idempotent; `s.replace(a, a) == s`; `find` finds the first occurrence;
@@ -7815,7 +7820,10 @@ through both sorts, and comparators that are no order on plain records.
 that imports `std`; `tests/kernel/std_bounds.clv`, checked by `tests/kernel/run.sh`). With
 `--use-proofs` the program's C has 2 bounds checks instead of 4 (the `this[mid]` of both
 searches), every target agrees with Python's `bisect`, and ASan + UBSan pass with each removed
-guard kept as a checked assumption. The step's word-arithmetic question goes to CaDiCaL with
+guard kept as a checked assumption. **Proven** too (2026-11-22, data kernel, U64): `lower_bound_spec`
+(`lowerBound(x) <= len`, for every buffer) and `binary_search_spec` by `simp [lower_bound_spec]`,
+which keeps `lowerBound` opaque and rewrites its call (`tests/kernel/std_search.clv`; stated in
+`collections.clv` too). The step's word-arithmetic question goes to CaDiCaL with
 `simp`'s 4 s limit: proven at load 8, refused at load 40+ (the test says SKIPPED above load 16
 rather than failing). That the sorts return a sorted permutation, stability, and the deque and
 heap laws are tested, not proven: the kernel's loop invariants have no list lemmas
@@ -8554,7 +8562,8 @@ text.
   kept), every field range-checked (the day against its month and leap year, seconds
   0..59), errors `ParseError.InvalidDigit(at)` at the first wrong byte, or `Empty`.
 - **Laws** (`clever test` in `tests/std`): `unix_roundtrip` (seconds → calendar → seconds is
-  the identity, every field in range) and `iso_roundtrip` (calendar → text → calendar for
+  the identity, every field in range; **proven** in Lean against the model since 2026-11-22,
+  docs/guides/PROOF_STATUS.md) and `iso_roundtrip` (calendar → text → calendar for
   years 0000..9999 with nanoseconds). **Tests:** `tests/cases/std_time` (77 calls on every
   target against Python's `datetime` and integer arithmetic): eras from year -4713 to 9999
   and beyond 2^31 seconds, leap days and centuries, weekdays, offsets, fractions, 13 malformed
