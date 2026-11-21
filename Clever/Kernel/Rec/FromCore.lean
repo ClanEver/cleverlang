@@ -1569,6 +1569,9 @@ partial def sliceOpE (cx : Ctx) (t : CTy) (op : SliceOp) (pls : List Place) (arg
     let (d, _) ← listElem b.ty
     assignPlace cx pl ⟨.call (← takeFn d) (pairTm b.tm (← idx64 x)), b.ty⟩
     pure unitT
+  | .bufSwap, [pl], [] =>
+    let _ ← place cx pl
+    pure unitT
   | .bufSwap, [pl], [i, j] =>
     let b ← place cx pl
     let iv ← expr cx i

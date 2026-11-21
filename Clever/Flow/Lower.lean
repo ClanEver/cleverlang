@@ -2122,6 +2122,16 @@ partial def bufOp (ty : Ty) (op : Core.SliceOp) (places : List Core.Place) (args
       heapRange false h' k len et
     emit (.ite shrink sb [])
     pure none
+  | .bufSwap, [p], [] =>
+    -- `b.makeUnique()`: detach a shared buffer in place so subsequent writes skip CoW checks
+    let et ← elemOf p.ty
+    let cell ← cellOf p
+    let h ← cellHandle cell
+    let len ← lenOf h
+    assumeStableLen p len
+    let _ ← if ← cowKnown (cowChainP p) then pure h else uniqueH cell h len et
+    cowAdd (cowChainP p)
+    pure none
   | .bufSwap, [p], [i, j] =>
     -- both indices checked against the length (`i` first), then the block made unique, then
     -- the two elements exchanged as bytes: a move, no reference count changes (§2.13)

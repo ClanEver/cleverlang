@@ -86,7 +86,7 @@ fun <T: Eq> Buf<T>.dedup(&mut this) {
 // written there too: it will be overwritten by the next accepted element or truncated.
 private fun <T: Eq> dedupPlain(b: &mut Buf<T>) requires b.len >= 2u64 {
   var last = b[0u64]
-  b.swap(0u64, 0u64)
+  b.makeUnique()
   var w = 1u64
   for (i in 1u64 until b.len) {
     val x = b[i]
@@ -101,7 +101,7 @@ private fun <T: Eq> dedupPlain(b: &mut Buf<T>) requires b.len >= 2u64 {
 }
 
 private fun <T: Eq> dedupHeap(b: &mut Buf<T>) requires b.len >= 2u64 {
-  b.swap(0u64, 0u64)
+  b.makeUnique()
   var w = 1u64
   for (i in 1u64 until b.len) {
     val keep = b[i] != b[w - 1u64]
@@ -173,7 +173,7 @@ fun <T> Buf<T>.insertAt(&mut this, i: U64, x: T) {
   shiftUp(this, i, this.len - 1u64)
 }
 
-// Move a[e] to i and a[i, e) to a[i + 1, e]. The self-swap establishes uniqueness
+// Move a[e] to i and a[i, e) to a[i + 1, e]. `makeUnique()` establishes uniqueness
 // before the copy loop, whose bounds let the compiler eliminate the per-element checks.
 private fun <T> shiftUp(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a.len {
   if (isPlain<T>()) {
@@ -184,7 +184,7 @@ private fun <T> shiftUp(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a
 }
 
 private fun <T> shiftUpPlain(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a.len {
-  a.swap(e, e)
+  a.makeUnique()
   val x = a[e]
   for (t in 0u64 until e - i) {
     val j = e - t
@@ -195,7 +195,7 @@ private fun <T> shiftUpPlain(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && 
 
 // Swap-based tail moves preserve ownership of heap elements.
 private fun <T> shiftUpSwaps(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a.len {
-  a.swap(e, e)
+  a.makeUnique()
   for (t in 0u64 until e - i) {
     val j = e - t
     a.swap(j, j - 1u64)
@@ -204,13 +204,13 @@ private fun <T> shiftUpSwaps(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && 
 
 // Move a[i + 1, e] to a[i, e), leaving the last element for the caller to truncate.
 private fun <T> shiftDown(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a.len {
-  a.swap(i, i)
+  a.makeUnique()
   for (j in i until e) { a[j] = a[j + 1u64] }
 }
 
 // Rotate a[i, e] down by one, leaving the removed element at e for pop.
 private fun <T> shiftDownSwaps(a: &mut Buf<T>, i: U64, e: U64) requires i <= e && e < a.len {
-  a.swap(i, i)
+  a.makeUnique()
   for (j in i until e) { a.swap(j, j + 1u64) }
 }
 
@@ -247,7 +247,7 @@ fun <T> Buf<T>.extend(&mut this, other: &Buf<T>) {
 // Keep only the elements for which `keep` holds, in order.
 fun <T> Buf<T>.retain(&mut this, keep: (&T) -> Bool) {
   if (this.len == 0u64) { return }
-  this.swap(0u64, 0u64)
+  this.makeUnique()
   var w = 0u64
   if (isPlain<T>()) {
     for (i in 0u64 until this.len) {
@@ -488,7 +488,7 @@ private fun <T> radixPasses(
 private fun <T> copyBack(a: &mut Buf<T>, s: &Buf<T>, lo: U64, hi: U64)
   requires lo < hi && hi <= a.len && hi <= s.len
 {
-  a.swap(lo, lo)
+  a.makeUnique()
   for (i in lo until hi) { a[i] = s[i] }
 }
 
@@ -506,7 +506,7 @@ private fun <T> radixCount(
   requires lo < hi && hi <= src.len && 1u64 <= p && p <= 8u64 && 256u64 * p <= cnt.len &&
   base < 64u64
 {
-  cnt.swap(0u64, 0u64)
+  cnt.makeUnique()
   if (p == 2u64) {
     for (i in lo until hi) {
       val k = key(src[i]) >> base
@@ -549,9 +549,9 @@ private fun <T> radixScatter(
 )
   requires lo < hi && hi <= src.len && hi <= dst.len && 256u64 <= off.len && sh < 64u64
 {
-  src.swap(lo, lo)
-  dst.swap(lo, lo)
-  off.swap(0u64, 0u64)
+  src.makeUnique()
+  dst.makeUnique()
+  off.makeUnique()
   if (isPlain<T>()) {
     // plain elements: one copy each, the source left as it is
     for (i in lo until hi) {
@@ -686,7 +686,7 @@ private fun <T> insertionRange(a: &mut Buf<T>, s: U64, e: U64, less: (&T, &T) ->
   requires s <= e && e <= a.len
 {
   if (e - s < 2u64) { return }
-  a.swap(s, s)
+  a.makeUnique()
   for (i in s + 1u64 until e) {
     var p = i
     for (t in 0u64 until i - s) {
@@ -758,7 +758,7 @@ private fun <T> mergeBi(
   requires 1u64 <= half && half <= len && 2u64 * half <= len && len <= 2u64 * half + 1u64 &&
   sl + len <= src.len && dl + len <= dst.len
 {
-  dst.swap(dl, dl)
+  dst.makeUnique()
   val m = sl + half
   val top = sl + len - 1u64
   val dend = dl + len
@@ -809,7 +809,7 @@ private fun <T> insertTail(
   requires 1u64 <= pre && pre <= cnt && sb <= src.len && cnt <= src.len - sb && db <= dst.len &&
   cnt <= dst.len - db
 {
-  dst.swap(db, db)
+  dst.makeUnique()
   for (i in pre until cnt) {
     var p = i
     for (t in 0u64 until i) {
@@ -852,7 +852,7 @@ private fun <T> smallSortPlain(
   } else if (len >= 8u64) {
     sort4Plain(a, lo, less)
     sort4Plain(a, mid, less)
-    s.swap(sb, sb)
+    s.makeUnique()
     for (k in 0u64 until 4u64) {
       s[sb + k] = a[lo + k]
       s[sb + h + k] = a[mid + k]
@@ -914,7 +914,7 @@ private fun <T> partitionInto(
     // plain elements (no heap value inside, `isPlain`): one copy each, src left as it is (its
     // range is dead until a later level writes it again)
     // 2 elements a pass (the loop over j is expanded), then the rest: fewer taken branches
-    dst.swap(lo, lo)
+    dst.makeUnique()
     val blocks = (hi - lo) / 2u64
     val done = lo + 2u64 * blocks
     if (!rev) {
@@ -962,10 +962,9 @@ private fun <T> partitionInto(
     }
     return l - lo
   }
-  // both blocks made unique once (a swap of an element with itself): the loop's swaps then
-  // skip the copy-on-write check (§2.13)
-  src.swap(lo, lo)
-  dst.swap(lo, lo)
+  // both blocks made unique once: the loop's swaps then skip the copy-on-write check (§2.13)
+  src.makeUnique()
+  dst.makeUnique()
   if (!rev) {
     for (k in lo until hi) {
       // l - lo elements went left so far, k - l right: the right part's next slot is
@@ -994,7 +993,7 @@ private fun <T> homeRange(a: &mut Buf<T>, s: &mut Buf<T>, lo: U64, hi: U64, inS:
   if (isPlain<T>()) {
     // plain elements: copied (reversed in place when they are in a)
     if (inS) {
-      a.swap(lo, lo)
+      a.makeUnique()
       if (rev) {
         for (k in lo until hi) { a[k] = s[top - (k - lo)] }
       } else {
@@ -1010,8 +1009,8 @@ private fun <T> homeRange(a: &mut Buf<T>, s: &mut Buf<T>, lo: U64, hi: U64, inS:
       }
     }
   } else if (inS) {
-    a.swap(lo, lo)
-    s.swap(lo, lo)
+    a.makeUnique()
+    s.makeUnique()
     if (rev) {
       for (k in lo until hi) { a.swapWith(k, s, top - (k - lo)) }
     } else {
@@ -1261,8 +1260,8 @@ private fun <T> mergePlain(
   hi: U64,
   less: (&T, &T) -> Bool
 ) requires lo < mid && mid < hi && hi <= a.len && hi <= s.len {
-  a.swap(lo, lo)
-  s.swap(lo, lo)
+  a.makeUnique()
+  s.makeUnique()
   for (k in lo until hi) { s[k] = a[k] }
   var i = lo
   var j = mid
@@ -1850,7 +1849,7 @@ private fun <T> net13(a: &mut Buf<T>, b: U64, less: (&T, &T) -> Bool)
 private fun <T> insertRest(a: &mut Buf<T>, lo: U64, pre: U64, cnt: U64, less: (&T, &T) -> Bool)
   requires 1u64 <= pre && pre <= cnt && lo <= a.len && cnt <= a.len - lo
 {
-  a.swap(lo, lo)
+  a.makeUnique()
   for (i in pre until cnt) {
     val x = a[lo + i]
     var p = i
@@ -1898,7 +1897,7 @@ private fun <T> smallSortNet(
     return
   }
   val h = len / 2u64
-  s.swap(0u64, 0u64)
+  s.makeUnique()
   for (k in 0u64 until len) { s[k] = a[lo + k] }
   netRegion(s, 0u64, h, less)
   if (h <= s.len && len - h <= s.len - h) { netRegion(s, h, len - h, less) }
@@ -1927,7 +1926,7 @@ private fun <T> partitionAt(a: &mut Buf<T>, lo: U64, hi: U64, eq: Bool, less: (&
 private fun <T> lomuto(a: &mut Buf<T>, lo: U64, hi: U64, eq: Bool, less: (&T, &T) -> Bool): U64
   requires lo < hi && hi <= a.len
 {
-  a.swap(lo, lo)
+  a.makeUnique()
   val pivot = a[lo]
   var l = lo + 1u64
   // two elements a pass (the loop over j is expanded), then the last one of an odd count
@@ -1983,7 +1982,7 @@ private fun <T> blockPartition(
 ): U64
   requires lo < hi && hi <= a.len
 {
-  a.swap(lo, lo)
+  a.makeUnique()
   val pivot = a[lo]
   // a[lo + 1, first) goes left and a[last, hi) does not
   var first = lo + 1u64

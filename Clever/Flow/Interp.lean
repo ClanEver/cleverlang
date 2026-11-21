@@ -140,6 +140,8 @@ inductive NetH where
   | conn (bytes : ByteArray) (pos : Nat) (idx : Nat) (shut : Bool)
   /-- A readiness poller (SPEC-v3 §4.13). -/
   | poller
+  /-- A UDP socket bound to `port`. -/
+  | udp (port : Nat)
   deriving Inhabited
 
 /-- What the standard capabilities changed in the world during a run: the file system (from
@@ -1205,7 +1207,7 @@ def netCall (name : String) (args : List Val) (M : Mem)
     ret { ws with netH := ws.netH.push (some (.listener (if port == 0 then 40000 else port))) } M (ws.netH.size + 1)
   | "clever_net_port", [.bv _ l] =>
     match (ws.netH[l - 1]?).join with
-    | some (.listener port) => ret ws M (if l == 0 then 0 else port)
+    | some (.listener port) | some (.udp port) => ret ws M (if l == 0 then 0 else port)
     | _ => ret ws M 0
   | "clever_net_accept", [.bv _ l] =>
     match (ws.netH[l - 1]?).join with
@@ -1236,7 +1238,7 @@ def netCall (name : String) (args : List Val) (M : Mem)
     ret { ws with netH := ws.netH.push (some .poller) } M (ws.netH.size + 1)
   | "clever_net_watch", [.bv _ p, .bv _ h, .bv _ i] =>
     match (ws.netH[p - 1]?).join, (ws.netH[h - 1]?).join with
-    | some .poller, some (.listener _) | some .poller, some (.conn _ _ _ _) =>
+    | some .poller, some (.listener _) | some .poller, some (.conn _ _ _ _) | some .poller, some (.udp _) =>
       if p == 0 || h == 0 || i > 3 then return ← ret ws M fsFail
       let netW := ws.netW.filter (·.1 != h)
       ret { ws with netW := if i == 0 then netW else netW.push (h, p, i) } M 0
@@ -1250,6 +1252,9 @@ def netCall (name : String) (args : List Val) (M : Mem)
         if q != p then none else
         match (ws.netH[h - 1]?).join with
         | some (.listener _) => if i % 2 == 1 && ws.peer < peers.size then some (h, 1) else none
+        | some (.udp _) =>
+          let fl := (if i % 2 == 1 && ws.peer < peers.size then 1 else 0) + (if i / 2 % 2 == 1 then 2 else 0)
+          if fl == 0 then none else some (h, fl)
         | some (.conn _ _ _ _) => some (h, i)
         | _ => none
       let evs := ready.extract 0 (n / 16)
@@ -1280,6 +1285,46 @@ def netCall (name : String) (args : List Val) (M : Mem)
       let bs := s!"127.0.0.1:{50000 + i}".toUTF8
       let M ← wr M x (bs.extract 0 (min n bs.size))
       ret ws M bs.size
+    | _ => ret ws M fsFail
+  | "clever_net_udp_bind", [.ptr _, .bv _ _, .bv _ port] =>
+    if port > 65535 then ret ws M 0
+    else ret { ws with netH := ws.netH.push (some (.udp (if port == 0 then 40000 else port))) } M (ws.netH.size + 1)
+  | "clever_net_udp_port", [.bv _ s] =>
+    match (ws.netH[s - 1]?).join with
+    | some (.udp port) => ret ws M (if s == 0 then 0 else port)
+    | _ => ret ws M 0
+  | "clever_net_udp_send_to", [.bv _ s, .ptr hp, .bv _ hn, .bv _ port, .ptr sp, .bv _ sn] =>
+    match (ws.netH[s - 1]?).join with
+    | some (.udp _) =>
+      if s == 0 || hn == 0 || hn ≥ 256 || port > 65535 then return ← ret ws M fsFail
+      let hbs ← rd hp hn
+      if hbs.data.any (· == 0) then return ← ret ws M fsFail
+      let sbs ← rd sp sn
+      let host := String.fromUTF8! hbs
+      let line := s!"udp {s} -> {host}:{port}: {netEscape sbs}\n"
+      ret ws { M with err := M.err ++ line.toUTF8 } sn
+    | _ => ret ws M fsFail
+  | "clever_net_udp_recv_from", [.bv _ s, .ptr bp, .bv _ bn, .ptr pp, .bv _ pn] =>
+    match (ws.netH[s - 1]?).join with
+    | some (.udp _) =>
+      if s == 0 then return ← ret ws M fsFail
+      match peers[ws.peer]? with
+      | none => ret ws M (fsFail - 1)
+      | some b =>
+        let bs := b.extract 0 (min b.size bn)
+        let M ← wr M bp bs
+        let M ← if pn > 0 then do
+            let ptxt := s!"127.0.0.1:{50000 + ws.peer}".toUTF8
+            let pad := ptxt.extract 0 (min pn ptxt.size) ++ ByteArray.mk (Array.replicate (pn - min pn ptxt.size) 0)
+            wr M pp pad
+          else pure M
+        ret { ws with peer := ws.peer + 1 } M bs.size
+    | _ => ret ws M fsFail
+  | "clever_net_udp_close", [.bv _ s] =>
+    match (ws.netH[s - 1]?).join with
+    | some (.udp _) =>
+      if s == 0 then ret ws M fsFail
+      else ret { ws with netH := ws.netH.set! (s - 1) none, netW := ws.netW.filter (·.1 != s) } M 0
     | _ => ret ws M fsFail
   | _, _ => throw s!"Interp: {name}: bad arguments"
 

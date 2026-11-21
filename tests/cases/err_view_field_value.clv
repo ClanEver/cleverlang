@@ -1,7 +1,7 @@
-// record fields stay immutable outside record slices
+// record fields stay immutable on `val` records
 data P(val x: U64)
 fun f(): U64 {
-  var p = P(1)
+  val p = P(1)
   p.x = 2
   p.x
 }

@@ -38,6 +38,7 @@ function splitmix(seed, n) {
   return z ^ (z >> 31n);
 }
 const FAIL = (1n << 64n) - 1n;
+const AGAIN = FAIL - 1n;
 const progArgs = process.argv.slice(3).map((a) => Buffer.from(a));
 const root = process.env.CLEVER_ROOT || ".";
 const dirs = [""];
@@ -112,7 +113,7 @@ const escape = (b) => {
 const recv = (o, c, b, n) => {
   netOp(o);
   const h = netGet(c);
-  if (!h || h.listener || h.poller) return FAIL;
+  if (!h || h.listener || h.poller || h.udp) return FAIL;
   const k = Math.min(h.data.length - h.pos, Number(n));
   bytes(b, n).set(h.data.subarray(h.pos, h.pos + k));
   h.pos += k;
@@ -300,7 +301,7 @@ const imports = { env: {
     netHs.push({ listener: true, port: port === 0n ? 40000n : port });
     return BigInt(netHs.length);
   },
-  clever_net_port: (o, l) => { netOp(o); const h = netGet(l); return h && h.listener ? h.port : 0n; },
+  clever_net_port: (o, l) => { netOp(o); const h = netGet(l); return h && (h.listener || h.udp) ? h.port : 0n; },
   clever_net_accept: (o, l) => { netOp(o); const h = netGet(l); return h && h.listener ? peer() : 0n; },
   clever_net_recv: (o, c, b, n) => recv(o, c, b, n),
   clever_net_recv_timeout: (o, c, b, n) => recv(o, c, b, n),
@@ -309,19 +310,19 @@ const imports = { env: {
   clever_net_shutdown: (o, c) => {
     netOp(o);
     const h = netGet(c);
-    if (!h || h.listener || h.poller) return FAIL;
+    if (!h || h.listener || h.poller || h.udp) return FAIL;
     h.shut = true;
     return 0n;
   },
   clever_net_set_nodelay: (o, c, on) => {
     netOp(o);
     const h = netGet(c);
-    return !h || h.listener || h.poller || on > 1n ? FAIL : 0n;
+    return !h || h.listener || h.poller || h.udp || on > 1n ? FAIL : 0n;
   },
   clever_net_peer_addr: (o, c, b, n) => {
     netOp(o);
     const h = netGet(c);
-    if (!h || h.listener || h.poller) return FAIL;
+    if (!h || h.listener || h.poller || h.udp) return FAIL;
     const t = Buffer.from(`127.0.0.1:${50000 + h.idx}`);
     bytes(b, n).set(t.subarray(0, Math.min(Number(n), t.length)));
     return BigInt(t.length);
@@ -329,7 +330,7 @@ const imports = { env: {
   clever_net_send: (o, c, b, n) => {
     netOp(o);
     const h = netGet(c);
-    if (!h || h.listener || h.poller || h.shut) return FAIL;
+    if (!h || h.listener || h.poller || h.udp || h.shut) return FAIL;
     writeSync(2, `net ${c}: ${escape(bytes(b, n))}\n`);
     return n;
   },
@@ -366,6 +367,7 @@ const imports = { env: {
       if (!y || y.watch !== p || !y.interest) continue;
       let fl = 0n;
       if (y.listener) fl = (y.interest & 1n) && nextPeer < peers.length ? 1n : 0n;
+      else if (y.udp) fl = ((y.interest & 1n) && nextPeer < peers.length ? 1n : 0n) | (y.interest & 2n);
       else fl = y.interest;
       if (!fl) continue;
       ev.setBigUint64(16 * k, BigInt(i + 1), true);
@@ -375,6 +377,50 @@ const imports = { env: {
     return k ? BigInt(k) : FAIL;
   },
   clever_net_pair: (o) => { netOp(o); return 0n; },
+  clever_net_udp_bind: (o, a, an, port) => {
+    netOp(o);
+    if (!peers || port > 65535n) return 0n;
+    netHs.push({ udp: true, port: port === 0n ? 40000n : port });
+    return BigInt(netHs.length);
+  },
+  clever_net_udp_port: (o, s) => {
+    netOp(o);
+    const h = netGet(s);
+    return h && h.udp ? h.port : 0n;
+  },
+  clever_net_udp_send_to: (o, s, host, hn, port, src, sn) => {
+    netOp(o);
+    const h = netGet(s);
+    if (!h || !h.udp || hn === 0n || hn >= 256n || port > 65535n) return FAIL;
+    const hb = bytes(host, hn);
+    if (hb.includes(0)) return FAIL;
+    writeSync(2, `udp ${s} -> ${Buffer.from(hb).toString("latin1")}:${port}: ${escape(bytes(src, sn))}\n`);
+    return sn;
+  },
+  clever_net_udp_recv_from: (o, s, b, bn, p, pn) => {
+    netOp(o);
+    const h = netGet(s);
+    if (!h || !h.udp) return FAIL;
+    if (!peers || nextPeer >= peers.length) return AGAIN;
+    const idx = nextPeer++;
+    const data = peers[idx];
+    const cp = Math.min(data.length, Number(bn));
+    if (cp > 0) bytes(b, bn).set(data.subarray(0, cp));
+    if (pn > 0n) {
+      const pb = bytes(p, pn);
+      pb.fill(0);
+      const t = Buffer.from(`127.0.0.1:${50000 + idx}`);
+      pb.set(t.subarray(0, Math.min(Number(pn), t.length)));
+    }
+    return BigInt(cp);
+  },
+  clever_net_udp_close: (o, s) => {
+    netOp(o);
+    const h = netGet(s);
+    if (!h || !h.udp) return FAIL;
+    netHs[Number(s) - 1] = null;
+    return 0n;
+  },
   clever_io_write: (o, d, n) => out(o, bytes(d, n), false),
   clever_io_println: (o, d, n) => out(o, bytes(d, n), true),
   clever_io_print_u64: (o, x) => out(o, Buffer.from(BigInt.asUintN(64, x).toString()), true),

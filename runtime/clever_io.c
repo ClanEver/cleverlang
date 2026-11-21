@@ -911,7 +911,7 @@ uint64_t clever_fs_open_dir(uint8_t *fs, uint8_t *p, uint64_t n) {
 /* ---- network ------------------------------------------------------------------------ */
 
 /* the oracle (CLEVER_NET): each peer's bytes; handles from 1 in creation order */
-/* kind: 0 connection, 1 listener, 2 poller; watch/interest: the poller that reports it */
+/* kind: 0 connection, 1 listener, 2 poller, 3 udp; watch/interest: the poller that reports it */
 /* idx: the oracle's peer number of a connection; shut: its write half closed */
 typedef struct {
   int listener;
@@ -931,7 +931,7 @@ static size_t *clv_net_peer_len, clv_net_npeers, clv_net_next;
 static clv_net_h *clv_net_hs;
 static size_t clv_net_nhs;
 
-/* Tracked non-oracle descriptors: 0 untracked, 1 connection, 2 listener, 3 poller */
+/* Tracked non-oracle descriptors: 0 untracked, 1 connection, 2 listener, 3 poller, 4 udp */
 static unsigned char *clv_net_fds;
 static size_t clv_net_nfds;
 
@@ -1250,12 +1250,12 @@ uint64_t clever_net_port(uint8_t *net, uint64_t l) {
   if (clv_net_op(net) == 1) {
     pthread_mutex_lock(&clv_net_mu);
     clv_net_h *h = clv_net_get_locked(l);
-    uint64_t p = h && h->listener == 1 ? h->port : 0;
+    uint64_t p = h && (h->listener == 1 || h->listener == 3) ? h->port : 0;
     pthread_mutex_unlock(&clv_net_mu);
     return p;
   }
   int kind = clv_net_fd_kind(l);
-  if (kind != 1 && kind != 2) return 0;
+  if (kind != 1 && kind != 2 && kind != 4) return 0;
   struct sockaddr_storage a;
   socklen_t len = sizeof a;
   if (getsockname((int)(l - 1), (struct sockaddr *)&a, &len) != 0) return 0;
@@ -1526,7 +1526,7 @@ uint64_t clever_net_watch(uint8_t *net, uint64_t p, uint64_t h, uint64_t interes
     return 0;
   }
   int hk = clv_net_fd_kind(h);
-  if (clv_net_fd_kind(p) != 3 || (hk != 1 && hk != 2) || interest > 3) return CLV_FAIL;
+  if (clv_net_fd_kind(p) != 3 || (hk != 1 && hk != 2 && hk != 4) || interest > 3) return CLV_FAIL;
   int fd = (int)(h - 1);
   int fl = fcntl(fd, F_GETFL, 0);
   if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) != 0) return CLV_FAIL;
@@ -1569,6 +1569,7 @@ uint64_t clever_net_wait(uint8_t *net, uint64_t p, uint8_t *evs, uint64_t n, uin
       if (!y->open || y->watch != p || !y->interest) continue;
       uint64_t fl = 0;
       if (y->listener == 1) fl = (y->interest & 1) && clv_net_next < clv_net_npeers ? 1 : 0;
+      else if (y->listener == 3) fl = ((y->interest & 1) && clv_net_next < clv_net_npeers ? 1 : 0) | (y->interest & 2);
       else fl = (y->interest & 1) | (y->interest & 2);
       if (!fl) continue;
       clv_io_st(evs + 16 * k, (uint64_t)i + 1);
@@ -1667,4 +1668,216 @@ uint64_t clever_net_pair(uint8_t *net) {
     return 0;
   }
   return ((uint64_t)sv[0] + 1) << 32 | ((uint64_t)sv[1] + 1);
+}
+
+/* ---- UDP sockets -------------------------------------------------------------------- */
+
+uint64_t clever_net_udp_bind(uint8_t *net, uint8_t *addr, uint64_t n, uint64_t port) {
+  if (clv_net_op(net) == 1) {
+    if (port > 65535) return 0;
+    clv_net_h h = {3, port ? port : 40000, 0, 0, 0, 1, 0, 0, 0, 0};
+    pthread_mutex_lock(&clv_net_mu);
+    uint64_t id = clv_net_new_locked(h);
+    pthread_mutex_unlock(&clv_net_mu);
+    return id;
+  }
+  char text[64];
+  if (n == 0 || !addr || n >= sizeof text || port > 65535 || memchr(addr, 0, (size_t)n)) return 0;
+  memcpy(text, addr, (size_t)n);
+  text[n] = 0;
+  struct sockaddr_storage ss = {0};
+  socklen_t sl;
+  struct sockaddr_in *a4 = (struct sockaddr_in *)&ss;
+  struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&ss;
+  if (inet_pton(AF_INET, text, &a4->sin_addr) == 1) {
+    a4->sin_family = AF_INET;
+    a4->sin_port = htons((uint16_t)port);
+    sl = sizeof *a4;
+  } else if (inet_pton(AF_INET6, text, &a6->sin6_addr) == 1) {
+    a6->sin6_family = AF_INET6;
+    a6->sin6_port = htons((uint16_t)port);
+    sl = sizeof *a6;
+  } else return 0;
+  int fd = clv_socket_cloexec(ss.ss_family, SOCK_DGRAM, 0);
+  if (fd < 0) return 0;
+  int one = 1;
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  if (ss.ss_family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+  if (bind(fd, (struct sockaddr *)&ss, sl) != 0) {
+    close(fd);
+    return 0;
+  }
+  if (!clv_net_track_fd(fd, 4)) {
+    close(fd);
+    return 0;
+  }
+  return (uint64_t)fd + 1;
+}
+
+uint64_t clever_net_udp_port(uint8_t *net, uint64_t s) {
+  if (clv_net_op(net) == 1) {
+    pthread_mutex_lock(&clv_net_mu);
+    clv_net_h *h = clv_net_get_locked(s);
+    uint64_t p = h && h->listener == 3 ? h->port : 0;
+    pthread_mutex_unlock(&clv_net_mu);
+    return p;
+  }
+  if (clv_net_fd_kind(s) != 4) return 0;
+  struct sockaddr_storage a;
+  socklen_t len = sizeof a;
+  if (getsockname((int)(s - 1), (struct sockaddr *)&a, &len) != 0) return 0;
+  if (a.ss_family == AF_INET) return ntohs(((struct sockaddr_in *)&a)->sin_port);
+  if (a.ss_family == AF_INET6) return ntohs(((struct sockaddr_in6 *)&a)->sin6_port);
+  return 0;
+}
+
+uint64_t clever_net_udp_send_to(uint8_t *net, uint64_t s, uint8_t *host, uint64_t hn,
+    uint64_t port, uint8_t *src, uint64_t sn) {
+  if (clv_net_op(net) == 1) {
+    if (hn == 0 || !host || hn >= 256 || port > 65535 || memchr(host, 0, (size_t)hn)) return CLV_FAIL;
+    pthread_mutex_lock(&clv_net_mu);
+    clv_net_h *h = clv_net_get_locked(s);
+    if (!h || h->listener != 3) {
+      pthread_mutex_unlock(&clv_net_mu);
+      return CLV_FAIL;
+    }
+    fflush(stdout);
+    fprintf(stderr, "udp %llu -> %.*s:%llu: ", (unsigned long long)s, (int)hn, (const char *)host,
+        (unsigned long long)port);
+    for (uint64_t i = 0; i < sn; i++) {
+      uint8_t b = src[i];
+      if (b == 10) fputs("\\n", stderr);
+      else if (b == 92) fputs("\\\\", stderr);
+      else if (b >= 32 && b < 127) fputc(b, stderr);
+      else fprintf(stderr, "\\x%02x", b);
+    }
+    fputc('\n', stderr);
+    pthread_mutex_unlock(&clv_net_mu);
+    return sn;
+  }
+  char name[256];
+  if (clv_net_fd_kind(s) != 4 || hn == 0 || !host || hn >= sizeof name || port > 65535 ||
+      memchr(host, 0, (size_t)hn) || sn > (uint64_t)SIZE_MAX || (sn > 0 && !src)) return CLV_FAIL;
+  memcpy(name, host, (size_t)hn);
+  name[hn] = 0;
+  struct sockaddr_storage ss = {0};
+  socklen_t sl = 0;
+  struct sockaddr_in *a4 = (struct sockaddr_in *)&ss;
+  struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&ss;
+  const void *payload = sn ? (const void *)src : (const void *)"";
+  if (inet_pton(AF_INET, name, &a4->sin_addr) == 1) {
+    a4->sin_family = AF_INET;
+    a4->sin_port = htons((uint16_t)port);
+    sl = sizeof *a4;
+  } else if (inet_pton(AF_INET6, name, &a6->sin6_addr) == 1) {
+    a6->sin6_family = AF_INET6;
+    a6->sin6_port = htons((uint16_t)port);
+    sl = sizeof *a6;
+  } else {
+    struct sockaddr_storage local = {0};
+    socklen_t ll = sizeof local;
+    int fam = AF_UNSPEC;
+    if (getsockname((int)(s - 1), (struct sockaddr *)&local, &ll) == 0) fam = local.ss_family;
+    char ps[16];
+    snprintf(ps, sizeof ps, "%llu", (unsigned long long)port);
+    struct addrinfo hints = {0}, *res = 0;
+    hints.ai_family = fam;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(name, ps, &hints, &res) != 0 || !res) return CLV_FAIL;
+    if (res->ai_addrlen > sizeof ss) {
+      freeaddrinfo(res);
+      return CLV_FAIL;
+    }
+    memcpy(&ss, res->ai_addr, res->ai_addrlen);
+    sl = res->ai_addrlen;
+    freeaddrinfo(res);
+  }
+  ssize_t r;
+  do r = sendto((int)(s - 1), payload, (size_t)sn, 0, (struct sockaddr *)&ss, sl);
+  while (r < 0 && errno == EINTR);
+  if (r < 0) return errno == EAGAIN || errno == EWOULDBLOCK ? CLV_AGAIN : CLV_FAIL;
+  return (uint64_t)r;
+}
+
+uint64_t clever_net_udp_recv_from(uint8_t *net, uint64_t s, uint8_t *buf, uint64_t bn,
+    uint8_t *peer, uint64_t pn) {
+  if (clv_net_op(net) == 1) {
+    if (bn > (uint64_t)SIZE_MAX || pn > (uint64_t)SIZE_MAX) return CLV_FAIL;
+    pthread_mutex_lock(&clv_net_mu);
+    clv_net_h *h = clv_net_get_locked(s);
+    if (!h || h->listener != 3) {
+      pthread_mutex_unlock(&clv_net_mu);
+      return CLV_FAIL;
+    }
+    if (clv_net_next >= clv_net_npeers) {
+      pthread_mutex_unlock(&clv_net_mu);
+      return CLV_AGAIN;
+    }
+    size_t idx = clv_net_next++;
+    size_t cp = clv_net_peer_len[idx] < bn ? clv_net_peer_len[idx] : (size_t)bn;
+    if (cp && buf) memcpy(buf, clv_net_peers[idx], cp);
+    char text[80];
+    snprintf(text, sizeof text, "127.0.0.1:%llu", (unsigned long long)(50000 + idx));
+    if (pn && peer) {
+      memset(peer, 0, (size_t)pn);
+      size_t L = strlen(text);
+      size_t pc = L < pn ? L : (size_t)pn;
+      if (pc) memcpy(peer, text, pc);
+    }
+    pthread_mutex_unlock(&clv_net_mu);
+    return (uint64_t)cp;
+  }
+  if (clv_net_fd_kind(s) != 4 || bn > (uint64_t)SIZE_MAX || pn > (uint64_t)SIZE_MAX ||
+      (bn > 0 && !buf) || (pn > 0 && !peer)) return CLV_FAIL;
+  uint8_t dummy = 0;
+  struct sockaddr_storage from = {0};
+  socklen_t flen = sizeof from;
+  ssize_t r;
+  do r = recvfrom((int)(s - 1), bn ? (void *)buf : (void *)&dummy, (size_t)bn, 0,
+      (struct sockaddr *)&from, &flen);
+  while (r < 0 && errno == EINTR);
+  if (r < 0) return errno == EAGAIN || errno == EWOULDBLOCK ? CLV_AGAIN : CLV_FAIL;
+  if (pn) {
+    memset(peer, 0, (size_t)pn);
+    char text[80] = {0};
+    char host[INET6_ADDRSTRLEN];
+    if (from.ss_family == AF_INET6) {
+      struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&from;
+      if (inet_ntop(AF_INET6, &a6->sin6_addr, host, sizeof host))
+        snprintf(text, sizeof text, "[%s]:%u", host, ntohs(a6->sin6_port));
+    } else if (from.ss_family == AF_INET) {
+      struct sockaddr_in *a4 = (struct sockaddr_in *)&from;
+      if (inet_ntop(AF_INET, &a4->sin_addr, host, sizeof host))
+        snprintf(text, sizeof text, "%s:%u", host, ntohs(a4->sin_port));
+    }
+    size_t L = strlen(text);
+    size_t pc = L < pn ? L : (size_t)pn;
+    if (pc) memcpy(peer, text, pc);
+  }
+  return (uint64_t)r;
+}
+
+uint64_t clever_net_udp_close(uint8_t *net, uint64_t s) {
+  if (clv_net_op(net) == 1) {
+    pthread_mutex_lock(&clv_net_mu);
+    clv_net_h *x = clv_net_get_locked(s);
+    if (!x || x->listener != 3) {
+      pthread_mutex_unlock(&clv_net_mu);
+      return CLV_FAIL;
+    }
+    x->open = 0;
+    pthread_mutex_unlock(&clv_net_mu);
+    return 0;
+  }
+  if (s == 0 || s - 1 > (uint64_t)INT_MAX) return CLV_FAIL;
+  pthread_mutex_lock(&clv_net_mu);
+  size_t idx = (size_t)(s - 1);
+  if (idx >= clv_net_nfds || clv_net_fds[idx] != 4) {
+    pthread_mutex_unlock(&clv_net_mu);
+    return CLV_FAIL;
+  }
+  clv_net_fds[idx] = 0;
+  int r = close((int)idx);
+  pthread_mutex_unlock(&clv_net_mu);
+  return r == 0 ? 0 : CLV_FAIL;
 }

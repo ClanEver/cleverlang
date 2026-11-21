@@ -1,0 +1,6 @@
+data Point(val x: U64, val y: U64)
+
+fun f(p: &Point): U64 {
+  p.x = 3u64
+  p.x
+}

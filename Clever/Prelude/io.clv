@@ -335,6 +335,21 @@ fun NetAt.recvTimeout(&mut this, c: U64, buf: &mut Bytes, ms: U64): U64 = this.r
 fun NetAt.shutdown(&mut this, c: U64): U64 = this.answer()
 fun NetAt.setNoDelay(&mut this, c: U64, on: U64): U64 = this.answer()
 fun NetAt.peerAddr(&mut this, c: U64, buf: &mut Bytes): U64 = this.recv(c, buf)
+fun NetAt.udpBind(&mut this, addr: &Bytes, port: U64): U64 = this.answer()
+fun NetAt.udpSendTo(&mut this, s: U64, host: &Bytes, port: U64, src: &Bytes): U64 = this.answer()
+fun NetAt.udpRecvFrom(&mut this, s: U64, buf: &mut Bytes, peer: &mut Bytes): U64 {
+  val r = ioNetAnswer(this.stream, this.ops)
+  for (k in 0u64 until buf.len) {
+    if (k < r) { buf[k] = ioNetByte(this.stream, this.ops, k).truncU8() }
+  }
+  for (k in 0u64 until peer.len) {
+    peer[k] = ioNetByte(this.stream, this.ops, buf.len + k).truncU8()
+  }
+  this = NetAt(this.stream, this.ops + 1)
+  r
+}
+fun NetAt.udpPort(&mut this, s: U64): U64 = this.answer()
+fun NetAt.udpClose(&mut this, s: U64): U64 = this.answer()
 
 // TCP. Handles are numbers; 0 is a failure. A handle made non-blocking by `watch` never
 // blocks: `recv` and `send` answer `netAgain` and `accept` answers 0 when they would.
@@ -388,6 +403,19 @@ cap class Net models NetAt {
   // two connected handles (a local socket pair), as `(a << 32) | b`; 0 on failure (and
   // always under the network oracle)
   extern fun pair(&mut this): U64 = "clever_net_pair"
+  // a UDP socket bound to `addr` (IPv4 or IPv6) and `port` (0: any free port); 0 on failure
+  extern fun udpBind(&mut this, addr: &Bytes, port: U64): U64 = "clever_net_udp_bind"
+  // sends datagram `src` to `host`:`port` (IPv4, IPv6 or hostname): bytes sent, `netAgain`
+  // when non-blocking and would block, or `fsFail` on error
+  extern fun udpSendTo(&mut this, s: U64, host: &Bytes, port: U64, src: &Bytes): U64 = "clever_net_udp_send_to"
+  // receives a datagram into `buf` and writes the sender's address (`1.2.3.4:5678` or
+  // `[::1]:5678`, zero-padded) into `peer`: datagram bytes received, `netAgain` when
+  // non-blocking and empty, or `fsFail` on error
+  extern fun udpRecvFrom(&mut this, s: U64, buf: &mut Bytes, peer: &mut Bytes): U64 = "clever_net_udp_recv_from"
+  // the port a UDP socket is bound to (0 on failure)
+  extern fun udpPort(&mut this, s: U64): U64 = "clever_net_udp_port"
+  // closes a UDP socket (0 on success, `fsFail` on error)
+  extern fun udpClose(&mut this, s: U64): U64 = "clever_net_udp_close"
 
   // two networks for two concurrent users (attenuation: consumes this one); the model
   // divides the answers into two independent sequences

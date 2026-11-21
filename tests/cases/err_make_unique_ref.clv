@@ -1,0 +1,4 @@
+fun f(b: &Buf<U64>): U64 {
+  b.makeUnique()
+  b.len
+}
