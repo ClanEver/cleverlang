@@ -127,6 +127,29 @@ def relImplies : Rel → Rel → Bool
   | .lt, .le | .lt, .ne => true
   | a, b => a == b
 
+/-- `x r y` from order facts (`look a`: the facts `a r' b` known on the path, as `(r', b)`):
+a fact that implies it, the symmetric fact for `=` and `≠`, or a chain through one middle
+term (`holdsRelL_sound`). -/
+def holdsRelL (look : Nat → List (Rel × Nat)) (r : Rel) (x y : Nat) : Bool :=
+  (look x).any (fun (r', y') => y' == y && relImplies r' r) ||
+  ((r == .eq || r == .ne) &&
+    (look y).any fun (r', x') => x' == x && (r' == r || (r == .ne && r' == .lt))) ||
+  (look x).any fun (r1, m) => (look m).any fun (r2, y') =>
+    y' == y && match relChain r1 r2 with
+      | some r3 => relImplies r3 r
+      | none => false
+
+/-- The order facts show that `a op b` is `truth`. -/
+def cmpSide (look : Nat → List (Rel × Nat)) (op : BinOp) (a b : Nat) (truth : Bool) : Bool :=
+  match cmpRel op truth with
+  | some (r, flip) => if flip then holdsRelL look r b a else holdsRelL look r a b
+  | none => false
+
+/-- `a op b` (an unsigned comparison) decided from order facts (`decideCmpL_sound`). -/
+def decideCmpL (look : Nat → List (Rel × Nat)) (op : BinOp) (a b : Nat) : Option Bool :=
+  if cmpSide look op a b true then some true
+  else if cmpSide look op a b false then some false else none
+
 /-- `(x + c₁) + c₂ = x + ((c₁ + c₂) mod 2^w)` (`addConst_sound`). -/
 def addConst (w : W) (c₁ c₂ : Nat) : Nat := (c₁ + c₂) % w.modulus
 
