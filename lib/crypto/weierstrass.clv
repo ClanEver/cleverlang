@@ -867,11 +867,27 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
     x
   }
 
+  // [d] p for the digit of the window bits x, from the table of p, constant time: every
+  // entry is read under a mask that is all ones for the digit's entry only, so the
+  // entries are ORed together (two operations per limb, against three for a select), Y = 1
+  // is ORed in for d = 0 (the identity (0 : 1 : 0), projective or Jacobian), and the sign
+  // is applied by a conditional negation.
   inline fun lookupSecret(t: &Array<SecretPoint, 16>, x: Secret<U64>): SecretPoint {
     val (neg, mag) = boothSignMagSecret(x)
-    var r = identitySecret()
-    for (i in 0u32 until 16) { r = chooseSecret((i + 1).toU64() == mag, t[i], r) }
-    SecretPoint(r.x, F.chooseSecret(neg, F.negSecret(r.y), r.y), r.z)
+    val m0 = 0u64 -% select(mag == 0u64, 1u64, 0u64)
+    var rx: Array<Secret<U64>, F.W> = [0u64; F.W]
+    var ry: Array<Secret<U64>, F.W> = [0u64; F.W]
+    var rz: Array<Secret<U64>, F.W> = [0u64; F.W]
+    for (j in 0u32 until F.W) { ry[j] = F.ONE[j] & m0 }
+    for (i in 0u32 until 16) {
+      val m = 0u64 -% select((i + 1).toU64() == mag, 1u64, 0u64)
+      for (j in 0u32 until F.W) {
+        rx[j] = rx[j] | (t[i].x[j] & m)
+        ry[j] = ry[j] | (t[i].y[j] & m)
+        rz[j] = rz[j] | (t[i].z[j] & m)
+      }
+    }
+    SecretPoint(rx, F.chooseSecret(neg, F.negSecret(ry), ry), rz)
   }
 
   // [k] p for a secret scalar k (S.W limbs, any value), constant time checked by
