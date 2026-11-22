@@ -213,10 +213,10 @@ target `.wasm` and its legalizer stay: wasm-c is legalized for it (`Legalize.leg
 --direct` is a new emitter, `Clever/Backend/WasmDirect.lean`, written to be proved and fast:
 Wasm 2.0 (multi-value, bulk memory, sign extension, `simd128` for 128-bit `Vec`s), no clang,
 LLVM or wasm-opt. Instruction selection goes to an abstract syntax with a total semantics
-(`Clever/Backend/WasmSem.lean`), two Wasm-to-Wasm passes follow (stackification, local
-coalescing), then the encoder. `Clever/Backend/WasmSound.lean` proves `emitWasm_sound`
+(`Clever/Backend/WasmSem.lean`), three Wasm-to-Wasm passes follow (stackification, local
+coalescing, peephole rewrites), then the encoder. `Clever/Backend/WasmSound.lean` proves `emitWasm_sound`
 (instruction selection on a scalar fragment, with offset folding and the four-multiply
-`mulhiU 64`; both passes for every function) with only the standard axioms
+`mulhiU 64`; the three passes for every function) with only the standard axioms
 (`proofs/wasm_audit.lean`). The default `clever wasm` stays the LLVM route and §0.4's
 consensus decision is unchanged; `wasm-direct` is an opt-in target of `tools/difftest.py`.
 The float primitives are not supported there yet (a skip). Measurements:

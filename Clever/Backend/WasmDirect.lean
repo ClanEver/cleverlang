@@ -36,7 +36,9 @@ external tool and is written to be proved (`Clever/Backend/WasmSound.lean`).
    instruction list, written before it is read there, is live only on an interval of that
    list. Locals of the same type with disjoint intervals share a slot (greedy interval
    colouring), lists at the same nesting depth share a pool, unused locals disappear.
-4. **Encoding** (`encodeModule`): the binary format of WebAssembly 2.0 with multi-value
+4. **Peephole rewrites** (`peephole`): `iN.const 0; iN.eq` → `iN.eqz`, and a `br 0` that
+   ends a `block` body or an `if` arm goes (`Clever/Backend/WasmPasses/Peephole.lean`).
+5. **Encoding** (`encodeModule`): the binary format of WebAssembly 2.0 with multi-value
    results, bulk memory, sign extension and `simd128` (only modules with vectors use it).
 
 ## Wasm ABI (as the LLVM route, `tools/wasm_run.mjs`)
@@ -66,11 +68,11 @@ open Clever.Flow
 open Clever.Backend.Wasm
 
 
-/-- Steps 2 and 3: stackification, then local coalescing. -/
+/-- Steps 2 to 4: stackification, local coalescing, the peephole rewrites. -/
 def optimizeFn (window : Nat) (fn : Fn) : Fn :=
   let body := stackify window fn.body
   let (locals, body) := coalesce fn.params fn.locals body
-  { fn with locals, body }
+  { fn with locals, body := peephole body }
 
 def selFunc (mc : ModCtx) (f : Func) : R Fn := do
   let fn ← selNaive mc f

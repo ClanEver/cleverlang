@@ -1,4 +1,4 @@
-build      program                  sha256:f116193cf72b23458532b8284146b8305e116f7a0c552b57e1269cf279bd302b  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:0a5090dbf41d7fc08aad2c8deb959278b888a2738d2f3329abfee5fb2fe7de0c  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 checked    trap sites               0
            scheduled order          32 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
@@ -22,36 +22,36 @@ function crypto::gcdSteps  (lib/crypto/weierstrass.clv:8387)
 function crypto::gcdStepsSecret  (lib/crypto/weierstrass.clv:8446)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function hwSha256Ch  (lib/crypto/weierstrass.clv:17)
+function hwSha256Maj  (lib/crypto/weierstrass.clv:23)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha256Round  (lib/crypto/weierstrass.clv:26)
+function hwSha256Round  (lib/crypto/weierstrass.clv:31)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha256Rounds4  (lib/crypto/weierstrass.clv:44)
+function sha256Rounds4  (lib/crypto/weierstrass.clv:49)
   checks      remaining      none
   schedule    reordered      8 regions (68 items), validated
-function sha256Sched4  (lib/crypto/weierstrass.clv:67)
+function sha256Sched4  (lib/crypto/weierstrass.clv:72)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function hwSha512Ch  (lib/crypto/weierstrass.clv:80)
+function hwSha512Maj  (lib/crypto/weierstrass.clv:86)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha512Round  (lib/crypto/weierstrass.clv:88)
+function hwSha512Round  (lib/crypto/weierstrass.clv:93)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha512Rounds2  (lib/crypto/weierstrass.clv:107)
+function sha512Rounds2  (lib/crypto/weierstrass.clv:112)
   checks      remaining      none
   schedule    reordered      4 regions (34 items), validated
-function sha512Sched2  (lib/crypto/weierstrass.clv:130)
+function sha512Sched2  (lib/crypto/weierstrass.clv:135)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function hwKeccakF1600  (lib/crypto/weierstrass.clv:164)
+function hwKeccakF1600  (lib/crypto/weierstrass.clv:169)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600  (lib/crypto/weierstrass.clv:243)
+function keccakP1600  (lib/crypto/weierstrass.clv:248)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600x2  (lib/crypto/weierstrass.clv:247)
+function keccakP1600x2  (lib/crypto/weierstrass.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated

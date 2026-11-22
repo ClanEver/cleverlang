@@ -1,4 +1,4 @@
-build      program                  sha256:eaf870781d510ce72f3ffee9ea5249c1c94715a8c0f83332c4dc088b3aff4f7e  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:5d2a47c8530afdcef799f8b6385afbae89678536760e8fa639ac1c734bd50c2c  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
            limits                   heap 64 MiB (SPEC-v3 §2.5)
 proven     removed checks           23555 (bounds 7643, shift 12, overflow 15886, div 14)
@@ -1391,36 +1391,36 @@ function crypto::gcdStepsSecret  (lib/crypto/bn254.clv:7443)
 function crypto::boothSignMagSecret  (lib/crypto/bn254.clv:11754)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function hwSha256Ch  (lib/crypto/bn254.clv:17)
+function hwSha256Maj  (lib/crypto/bn254.clv:23)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha256Round  (lib/crypto/bn254.clv:26)
+function hwSha256Round  (lib/crypto/bn254.clv:31)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha256Rounds4  (lib/crypto/bn254.clv:44)
+function sha256Rounds4  (lib/crypto/bn254.clv:49)
   checks      remaining      none
   schedule    reordered      8 regions (68 items), validated
-function sha256Sched4  (lib/crypto/bn254.clv:67)
+function sha256Sched4  (lib/crypto/bn254.clv:72)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function hwSha512Ch  (lib/crypto/bn254.clv:80)
+function hwSha512Maj  (lib/crypto/bn254.clv:86)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha512Round  (lib/crypto/bn254.clv:88)
+function hwSha512Round  (lib/crypto/bn254.clv:93)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha512Rounds2  (lib/crypto/bn254.clv:107)
+function sha512Rounds2  (lib/crypto/bn254.clv:112)
   checks      remaining      none
   schedule    reordered      4 regions (34 items), validated
-function sha512Sched2  (lib/crypto/bn254.clv:130)
+function sha512Sched2  (lib/crypto/bn254.clv:135)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function hwKeccakF1600  (lib/crypto/bn254.clv:164)
+function hwKeccakF1600  (lib/crypto/bn254.clv:169)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600  (lib/crypto/bn254.clv:243)
+function keccakP1600  (lib/crypto/bn254.clv:248)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600x2  (lib/crypto/bn254.clv:247)
+function keccakP1600x2  (lib/crypto/bn254.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated

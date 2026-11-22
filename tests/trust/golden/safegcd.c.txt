@@ -1,4 +1,4 @@
-build      program                  sha256:0ef396f38b749d1982bfdaa8c2392068090a3d6d327c845454b9938edb993a46  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:9358c4b1d2e23405cdd3230adfdd9b9e97d21583a0b520191f5c3329ccfb8e6f  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 checked    trap sites               0
            scheduled order          43 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
@@ -37,36 +37,36 @@ function signed62Repacks  (lib/crypto/safegcd.clv:306)
 function signed62SecretMatches  (lib/crypto/safegcd.clv:320)
   checks      remaining      none
   schedule    reordered      3 regions (69 items), validated
-function hwSha256Ch  (lib/crypto/safegcd.clv:17)
+function hwSha256Maj  (lib/crypto/safegcd.clv:23)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha256Round  (lib/crypto/safegcd.clv:26)
+function hwSha256Round  (lib/crypto/safegcd.clv:31)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha256Rounds4  (lib/crypto/safegcd.clv:44)
+function sha256Rounds4  (lib/crypto/safegcd.clv:49)
   checks      remaining      none
   schedule    reordered      8 regions (68 items), validated
-function sha256Sched4  (lib/crypto/safegcd.clv:67)
+function sha256Sched4  (lib/crypto/safegcd.clv:72)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function hwSha512Ch  (lib/crypto/safegcd.clv:80)
+function hwSha512Maj  (lib/crypto/safegcd.clv:86)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha512Round  (lib/crypto/safegcd.clv:88)
+function hwSha512Round  (lib/crypto/safegcd.clv:93)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha512Rounds2  (lib/crypto/safegcd.clv:107)
+function sha512Rounds2  (lib/crypto/safegcd.clv:112)
   checks      remaining      none
   schedule    reordered      4 regions (34 items), validated
-function sha512Sched2  (lib/crypto/safegcd.clv:130)
+function sha512Sched2  (lib/crypto/safegcd.clv:135)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function hwKeccakF1600  (lib/crypto/safegcd.clv:164)
+function hwKeccakF1600  (lib/crypto/safegcd.clv:169)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600  (lib/crypto/safegcd.clv:243)
+function keccakP1600  (lib/crypto/safegcd.clv:248)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600x2  (lib/crypto/safegcd.clv:247)
+function keccakP1600x2  (lib/crypto/safegcd.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated

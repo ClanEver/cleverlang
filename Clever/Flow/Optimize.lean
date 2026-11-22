@@ -96,6 +96,8 @@ structure InlineState where
   sites : Array Site := #[]
   /-- `Options.inlineCap`: `inline fun`s costlier than this (`inlinedCost`) stay calls. -/
   alwaysMax : Option Nat := none
+  /-- `Options.inlineKeep`: `inlineBody` leaves a callee that calls one of these alone. -/
+  keep : List String := []
   /-- Direct calls visited so far, in the order the inliner visits them (an inlined body is
   visited right after its call). -/
   visits : Nat := 0
@@ -195,6 +197,16 @@ partial def inlineAlways (m : Module) (depth : Nat) (xs : List Inst) :
     | _ => out := out ++ [i]
   return out
 
+/-- Does the code call one of `names`? -/
+def callsAny (names : List String) : List Inst → Bool
+  | [] => false
+  | i :: is =>
+    (match i with
+      | .call .direct _ name _ => names.contains name
+      | .block _ b | .loop _ b => callsAny names b
+      | .ite _ t e => callsAny names t || callsAny names e
+      | _ => false) || callsAny names is
+
 partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
     StateM InlineState (List Inst) := do
   let mut out := []
@@ -217,8 +229,12 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
         -- so a copy of the rest at every write only grows the caller, which LLVM then
         -- declines to inline (SPEC-v3 §17.11)
         let coldName := name == "clv$buf$reserve"
-        if depth > 0 && f.hw.isNone && !lockName && !coldName && cost f.body ≤ 180 && cost f.body ≤ st.budget &&
-            f.paramTys.contains .ptr && !hasStackOrLoop f.body then
+        -- nor a callee that calls a function of `keep` (`Options.inlineKeep`): the copy
+        -- would keep those calls (`inlineAlways` has run), where the callee's own body has
+        -- them inlined
+        let partial_ := !st.keep.isEmpty && callsAny st.keep f.body
+        if depth > 0 && f.hw.isNone && !lockName && !coldName && !partial_ && cost f.body ≤ 180 &&
+            cost f.body ≤ st.budget && f.paramTys.contains .ptr && !hasStackOrLoop f.body then
           let base := st.next
           let newLocals := f.locals.map fun l => { l with id := base + l.id }
           let locals := st.locals.map fun l =>
@@ -1790,6 +1806,10 @@ structure Options where
   SPEC-v3 §11.2: its 32-bit limb code is four times larger, and V8 compiles huge functions
   with gigabytes of memory). `none`: inline every one (SPEC-v1 §4.7). -/
   inlineCap : Option Nat := none
+  /-- `inline fun`s whose callers the heuristic inliner (`inlineBody`) does not copy: the
+  copy would keep their calls, since `inlineAlways` ran before (`clever wasm --direct`: the
+  hardware intrinsics, made `inline fun`s there; on the C route the C compiler inlines). -/
+  inlineKeep : List String := []
   /-- `-g` (SPEC-v3 §6.6): `Lower` wraps the code of every statement in a block labelled
   `line$N` (N its source line) for the C printer's `#line`; not an optimizer option, but
   carried with the build options to `Lower` like `seed`. -/
@@ -1848,7 +1868,8 @@ def optimizeFunc (m : Module) (wasm : Bool) (opts : Options) (sites : Array Site
   let f := { f with body := st.hoisted ++ body, locals := st.locals }
   let (body, st, inlBody) := if opts.on "inline" then
       let (b, st') := (inlineBody m 2 f.body).run
-        { locals := f.locals, next := f.nextLocalId, budget := 4000, sites := st.sites }
+        { locals := f.locals, next := f.nextLocalId, budget := 4000, sites := st.sites,
+          keep := opts.inlineKeep }
       (b, st', st'.log.toList)
     else (f.body, st, [])
   let sites := st.sites

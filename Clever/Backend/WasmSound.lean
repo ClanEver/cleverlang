@@ -2,18 +2,20 @@ import Clever.Backend.WasmDirect
 import Clever.Backend.WasmProofs.Isel
 import Clever.Backend.WasmProofs.Stackify
 import Clever.Backend.WasmProofs.Coalesce
+import Clever.Backend.WasmProofs.Peephole
 
 /-!
 # Clever.Backend.WasmSound — the direct Wasm emitter is correct
 
-`clever wasm --direct` (`Clever/Backend/WasmDirect.lean`) compiles a function in three
+`clever wasm --direct` (`Clever/Backend/WasmDirect.lean`) compiles a function in four
 steps, all proved here against the semantics of `Clever/Backend/WasmSem.lean`:
 
 1. **instruction selection** (`selNaive`, with offset folding and the four-multiply
    `mulhiU 64`) against the Flow semantics of `Clever/Backend/WasmProofs/Src.lean`, for
    every function in the fragment `inFragment` (`WasmProofs/Isel.lean`: `sel_list`);
-2. **stackification** (`WasmProofs/Stackify.lean`: `stackify_fref`) and
-3. **local coalescing** (`WasmProofs/Coalesce.lean`: `coalesce_fref`), for every function
+2. **stackification** (`WasmProofs/Stackify.lean`: `stackify_fref`),
+3. **local coalescing** (`WasmProofs/Coalesce.lean`: `coalesce_fref`) and
+4. **the peephole rewrites** (`WasmProofs/Peephole.lean`: `peephole_fref`), for every function
    and every caller, whatever it is: they are Wasm-to-Wasm refinements, so they hold for
    code outside the fragment too (vectors, calls, bulk memory, frames).
 
@@ -40,11 +42,15 @@ theorem FRef.trans {f g h : Fn} (h1 : FRef f g) (h2 : FRef g h) : FRef f h := by
   have hne : runFn C' n g args m gl ≠ .err := by rw [e1]; exact hf
   rw [h2.2.2 C' C' (CRef.refl C') n args m gl hne, e1]
 
-/-- Steps 2 and 3, stackification then coalescing, refine every function. -/
+/-- Steps 2 to 4, stackification, coalescing and the peephole rewrites, refine every
+function. -/
 theorem optimizeFn_fref (w : Nat) (fn : Fn) : FRef fn (optimizeFn w fn) := by
   have h1 := stackify_fref w fn
   have h2 := coalesce_fref fn.params fn.results fn.locals (stackify w fn.body)
-  exact FRef.trans h1 h2
+  have h3 := peephole_fref ⟨fn.params, fn.results,
+    (coalesce fn.params fn.locals (stackify w fn.body)).1,
+    (coalesce fn.params fn.locals (stackify w fn.body)).2⟩
+  exact FRef.trans (FRef.trans h1 h2) h3
 
 /-! ## Instruction selection, at the level of a function -/
 

@@ -1,4 +1,4 @@
-build      program                  sha256:eaf870781d510ce72f3ffee9ea5249c1c94715a8c0f83332c4dc088b3aff4f7e  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:5d2a47c8530afdcef799f8b6385afbae89678536760e8fa639ac1c734bd50c2c  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
            limits                   heap 64 MiB (SPEC-v3 §2.5)
 proven     removed checks           23555 (bounds 7643, shift 12, overflow 15886, div 14)

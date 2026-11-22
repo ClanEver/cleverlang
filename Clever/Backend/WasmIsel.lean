@@ -33,8 +33,8 @@ structure Options where
   inlineMem : Nat := 64
   /-- How far back (in instructions) stackification looks for a definition. -/
   window : Nat := 512
-  /-- Run the stackification and coalescing passes (`--no-opt` keeps them: they are part
-  of the emitter, not of the Flow optimizer). -/
+  /-- Run the stackification, coalescing and peephole passes (`--no-opt` keeps them: they
+  are part of the emitter, not of the Flow optimizer). -/
   passes : Bool := true
   names : Bool := true
   deriving Repr, Inhabited

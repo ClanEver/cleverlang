@@ -371,7 +371,7 @@ def findWasmCC : IO (Option String) := do
   return none
 
 /-- `clever wasm --direct`: the direct Wasm 2.0 emitter (`Driver.compileWasmDirect`).
-`CLEVER_WASM_DIRECT_PASSES=0` skips its stackification and coalescing passes. -/
+`CLEVER_WASM_DIRECT_PASSES=0` skips its stackification, coalescing and peephole passes. -/
 def cmdWasmDirect (file : String) (out : Option String) (optimize : Bool)
     (manifest : Option String := none) (opts : Flow.Optimize.Options := {}) : IO UInt32 :=
   withSource file fun src => do
@@ -578,10 +578,13 @@ def mainCompiler (argv : List String) : IO UInt32 := do
     -- `CLEVER_FLOW_FN=NAME`: only that function, as readable text, built with the options
     -- given (`--opt-off`), for reading what the optimizer left
     let only ← IO.getEnv "CLEVER_FLOW_FN"
+    -- `CLEVER_FLOW_DIRECT=1`: the Flow `clever wasm --direct` hands its emitter
+    let direct := (← IO.getEnv "CLEVER_FLOW_DIRECT") == some "1"
     emitWith file out fun src => do
       match only with
       | some n =>
-        let m ← Driver.toFlow (← Driver.frontend src) t optimize [] opts
+        let m ← if direct then Driver.toFlowWasmDirect (← Driver.frontend src) optimize [] opts
+          else Driver.toFlow (← Driver.frontend src) t optimize [] opts
         match m.findFunc? n with
         | some f => return "\n".intercalate (Flow.Validate.showInsts "" f.body) ++ "\n"
         | none => throw s!"no function {n} (functions: {", ".intercalate (m.funcs.map (·.name))})"

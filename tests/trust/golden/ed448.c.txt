@@ -1,4 +1,4 @@
-build      program                  sha256:32859122490448cf944858bcb713efcdb7463748d1114c2d9dcb5901426e35f0  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:06034d8eb02703c563f86ec6328590d3bf035ba7432fe2385d4ab9ea79c8b6c6  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
            limits                   heap 64 MiB (SPEC-v3 §2.5)
 proven     removed checks           162 (bounds 72, shift 25, overflow 37, div 28)
@@ -568,36 +568,36 @@ function crypto::gcdSteps  (lib/crypto/ed448.clv:7384)
 function crypto::gcdStepsSecret  (lib/crypto/ed448.clv:7443)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function hwSha256Ch  (lib/crypto/ed448.clv:17)
+function hwSha256Maj  (lib/crypto/ed448.clv:23)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha256Round  (lib/crypto/ed448.clv:26)
+function hwSha256Round  (lib/crypto/ed448.clv:31)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha256Rounds4  (lib/crypto/ed448.clv:44)
+function sha256Rounds4  (lib/crypto/ed448.clv:49)
   checks      remaining      none
   schedule    reordered      8 regions (68 items), validated
-function sha256Sched4  (lib/crypto/ed448.clv:67)
+function sha256Sched4  (lib/crypto/ed448.clv:72)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function hwSha512Ch  (lib/crypto/ed448.clv:80)
+function hwSha512Maj  (lib/crypto/ed448.clv:86)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha512Round  (lib/crypto/ed448.clv:88)
+function hwSha512Round  (lib/crypto/ed448.clv:93)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha512Rounds2  (lib/crypto/ed448.clv:107)
+function sha512Rounds2  (lib/crypto/ed448.clv:112)
   checks      remaining      none
   schedule    reordered      4 regions (34 items), validated
-function sha512Sched2  (lib/crypto/ed448.clv:130)
+function sha512Sched2  (lib/crypto/ed448.clv:135)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function hwKeccakF1600  (lib/crypto/ed448.clv:164)
+function hwKeccakF1600  (lib/crypto/ed448.clv:169)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600  (lib/crypto/ed448.clv:243)
+function keccakP1600  (lib/crypto/ed448.clv:248)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600x2  (lib/crypto/ed448.clv:247)
+function keccakP1600x2  (lib/crypto/ed448.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated

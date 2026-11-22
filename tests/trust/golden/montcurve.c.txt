@@ -1,4 +1,4 @@
-build      program                  sha256:577a074fd82bdf26f0b5270d49f1202d411a000cd7af312bc5bba2d40d734668  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:c6e404f1df48d862aedc51ad0587f99416e391575776bb458f984c1f259cad3c  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 checked    trap sites               2 (shift 2)
            scheduled order          32 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
@@ -22,36 +22,36 @@ function crypto::gcdSteps  (lib/crypto/montcurve.clv:7384)
 function crypto::gcdStepsSecret  (lib/crypto/montcurve.clv:7443)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function hwSha256Ch  (lib/crypto/montcurve.clv:17)
+function hwSha256Maj  (lib/crypto/montcurve.clv:23)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha256Round  (lib/crypto/montcurve.clv:26)
+function hwSha256Round  (lib/crypto/montcurve.clv:31)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha256Rounds4  (lib/crypto/montcurve.clv:44)
+function sha256Rounds4  (lib/crypto/montcurve.clv:49)
   checks      remaining      none
   schedule    reordered      8 regions (68 items), validated
-function sha256Sched4  (lib/crypto/montcurve.clv:67)
+function sha256Sched4  (lib/crypto/montcurve.clv:72)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function hwSha512Ch  (lib/crypto/montcurve.clv:80)
+function hwSha512Maj  (lib/crypto/montcurve.clv:86)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha512Round  (lib/crypto/montcurve.clv:88)
+function hwSha512Round  (lib/crypto/montcurve.clv:93)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha512Rounds2  (lib/crypto/montcurve.clv:107)
+function sha512Rounds2  (lib/crypto/montcurve.clv:112)
   checks      remaining      none
   schedule    reordered      4 regions (34 items), validated
-function sha512Sched2  (lib/crypto/montcurve.clv:130)
+function sha512Sched2  (lib/crypto/montcurve.clv:135)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function hwKeccakF1600  (lib/crypto/montcurve.clv:164)
+function hwKeccakF1600  (lib/crypto/montcurve.clv:169)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600  (lib/crypto/montcurve.clv:243)
+function keccakP1600  (lib/crypto/montcurve.clv:248)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600x2  (lib/crypto/montcurve.clv:247)
+function keccakP1600x2  (lib/crypto/montcurve.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated

@@ -48,6 +48,11 @@ structure St where
   consts : Std.HashMap LocalId (List Nat) := {}
   /-- The data segments made for constant lookup tables, in every function so far. -/
   tables : Array DataSeg := #[]
+  /-- The lanes of the vector temps (each written once, like a temp). -/
+  stable : Std.HashSet LocalId := {}
+  /-- Byte lanes known to be byte `i` of a word `src` of width `w` (a narrowing `cast` took
+  it apart; `src` an immediate, a temp or a temp's lane): `(src, i, w)`. -/
+  bytesOf : Std.HashMap LocalId (Operand × Nat × W) := {}
 
 abbrev SM := StateT St (Except String)
 
@@ -139,6 +144,32 @@ def mulHiDbl (round : Bool) (l : W) (a b : Operand) : SM Operand := do
   emit (.select m (.bv l) both (imm l (l.modulus - 1)) (imm l 0))
   bin .xor l (.local r) (.local m)
 
+/-- Is the operand's value the same wherever it is read (an immediate, a temp, a lane of a
+vector temp)? -/
+def isStable : Operand → SM Bool
+  | .imm .. => pure true
+  | .local x => do let s ← get; pure (s.stable.contains x || s.temps.contains x)
+
+/-- What `bytesOf` knows of an operand. -/
+def byteOf : Operand → SM (Option (Operand × Nat × W))
+  | .local t => do pure ((← get).bytesOf.get? t)
+  | .imm .. => pure none
+
+/-- The `r` byte lanes of one result lane of a widening `cast` from `w8` to `l2`, lowest
+first, when they are the bytes of one word `src` of width `l2`: `(src, true)` in reverse
+order (its byte swap: a big-endian load or store, `Lower`'s `vswap`), `(src, false)` in
+order (the word itself). -/
+def wordOf (l l2 : W) (r : Nat) (parts : List (Option (Operand × Nat × W))) :
+    Option (Operand × Bool) :=
+  if l != .w8 || !(l2 == .w16 || l2 == .w32 || l2 == .w64) || parts.length != r then none else
+  match parts.head? with
+  | some (some (src, _, w)) =>
+    if w != l2 then none
+    else if parts.zipIdx.all (fun (p, k) => p == some (src, r - 1 - k, w)) then some (src, true)
+    else if parts.zipIdx.all (fun (p, k) => p == some (src, k, w)) then some (src, false)
+    else none
+  | _ => none
+
 /-- `c ? a : b` at width `w`, into a fresh temp. -/
 def sel (w : W) (c a b : Operand) : SM Operand := do
   let d ← fresh (.bv w) "lane"
@@ -166,6 +197,10 @@ def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
   let set (i : Nat) (v : Operand) : SM Unit := do
     let some d := out[i]? | throw s!"Scalarize: primitive `{p.name}`: no result lane {i}"
     emit (.mov d v)
+    -- a byte lane copied into a lane of a vector temp is still that byte
+    if let some e ← byteOf v then
+      if (← get).stable.contains d then
+        modify fun s => { s with bytesOf := s.bytesOf.insert d e }
   match p with
   | .cons l n =>
     for i in List.range n do set i (← scalarOf (as[i]?.getD []))
@@ -266,20 +301,30 @@ def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
         let v ← if sh == 0 then pure src else bin .lshr l src (imm l sh)
         let d ← fresh (.bv l2) "lane"
         emit (.trunc d l l2 v)
+        if l2 == .w8 && (← isStable src) then
+          modify fun s => { s with bytesOf := s.bytesOf.insert d (src, j % r, l) }
         set j (.local d)
     else
       -- each result lane is `r` source lanes, the lowest in the low bits
       let r := l2.bits / l.bits
       for j in List.range n2 do
-        let mut acc : Option Operand := none
-        for k in List.range r do
-          let z ← fresh (.bv l2) "lane"
-          emit (.zext z l l2 (lane 0 (j * r + k)))
-          let part ← if k == 0 then pure (.local z) else bin .shl l2 (.local z) (imm l2 (k * l.bits))
-          acc := some (← match acc with
-            | none => pure part
-            | some a => bin .or l2 a part)
-        set j (acc.getD (imm l2 0))
+        let parts ← (List.range r).mapM fun k => byteOf (lane 0 (j * r + k))
+        match wordOf l l2 r parts with
+        | some (src, true) =>
+          let d ← fresh (.bv l2) "lane"
+          emit (.prim [d] (.scalar (.byteSwap l2)) [src])
+          set j (.local d)
+        | some (src, false) => set j src
+        | none =>
+          let mut acc : Option Operand := none
+          for k in List.range r do
+            let z ← fresh (.bv l2) "lane"
+            emit (.zext z l l2 (lane 0 (j * r + k)))
+            let part ← if k == 0 then pure (.local z) else bin .shl l2 (.local z) (imm l2 (k * l.bits))
+            acc := some (← match acc with
+              | none => pure part
+              | some a => bin .or l2 a part)
+          set j (acc.getD (imm l2 0))
   | .eor3 =>
     for i in List.range 2 do
       set i (← bin .xor .w64 (← bin .xor .w64 (lane 0 i) (lane 1 i)) (lane 2 i))
@@ -491,6 +536,8 @@ def func (tables : Array DataSeg) (f : Func) : Except String (Func × Array Data
       | .vec lw n =>
         let ls ← (List.range n).mapM fun k => fresh (.bv lw) s!"{l.name}_{k}" l.mutable
         modify fun s => { s with lanes := s.lanes.insert l.id (lw, ls) }
+        if !l.mutable && !f.params.contains l.id then
+          modify fun s => { s with stable := ls.foldl (·.insert ·) s.stable }
       | _ => modify fun s => { s with locals := s.locals.push l }
     let params ← flatIds f.params
     let results := f.results.flatMap fun

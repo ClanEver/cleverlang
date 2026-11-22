@@ -129,12 +129,23 @@ def keepKeys (p : Nat → Bool) (o : Own) : Own := o.filter (fun e => p e.1)
 
 def ownSet (o : Own) (s x : Nat) : Own := (s, x) :: keepKeys (fun k => k != s) o
 
-/-- Every owner of `t` is an owner in `cur`. -/
-def subOwn (t cur : Own) : Bool := t.all (fun e => ownOf cur e.1 == ownOf t e.1)
+/-- The owner of every slot of `o` (the first pair of a slot counts, as for `ownOf`), to look
+owners up in `O(log n)` instead of `ownOf`'s `O(n)`. -/
+def ownMap (o : Own) : Std.TreeMap Nat Nat := o.foldr (fun e m => m.insert e.1 e.2) {}
 
-/-- The owners `a` and `b` share. -/
+/-- Every owner of `t` is an owner in `cur`. -/
+def subOwn (t cur : Own) : Bool :=
+  let mt := ownMap t
+  let mc := ownMap cur
+  t.all (fun e => mc[e.1]? == mt[e.1]?)
+
+/-- The owners `a` and `b` share. (Through `ownMap`: with `ownOf` this was quadratic in the
+number of slots, and the meets at block exits dominated the compile time of a function
+with a thousand coalesced locals.) -/
 def meetOwn (a b : Own) : Own :=
-  keepKeys (fun s => (ownOf a s).isSome && ownOf a s == ownOf b s) a
+  let ma := ownMap a
+  let mb := ownMap b
+  keepKeys (fun s => (ma[s]?).isSome && ma[s]? == mb[s]?) a
 
 /-- Per slot, the local the code writes to it: `some y` when only `y` does, `none` when
 several do. Added to `m`. -/
@@ -152,8 +163,6 @@ def writers (ρ : Nat → Nat) : List Instr → Std.TreeMap Nat (Option Nat) →
       | _ => m
     writers ρ is m
 
-/-- The owner of every slot of `o` (the first pair of a slot counts). -/
-def ownMap (o : Own) : Std.TreeMap Nat Nat := o.foldr (fun e m => m.insert e.1 e.2) {}
 
 /-- The owners that survive every write of `body`: no local other than the owner writes
 their slot there. (Any sublist of `o` is sound, `entryOwn_le`; this one is the largest that

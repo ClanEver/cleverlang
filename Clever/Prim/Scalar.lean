@@ -246,15 +246,26 @@ def expand? (p : ScalarPrim) (dsts : List LocalId) (args : List Operand) (fresh 
     let b := b.push (.bin s .sub w d (.local cz))
     some (b.push (.bin bo .or .w1 b1 b2)).done
   | .byteSwap w, [d], [x] =>
-    let k := w.bytes
-    let step (st : XB × Operand) (i : Nat) : XB × Operand :=
-      let (b, acc) := st
-      let (b, sh) := if i == 0 then (b, x) else b.bin .lshr w x (.imm w (8 * i))
-      let (b, m) := b.bin .and w sh (.imm w 0xFF)
-      let up := 8 * (k - 1 - i)
-      let (b, l) := if up == 0 then (b, m) else b.bin .shl w m (.imm w up)
-      b.bin .or w acc l
-    let (b, r) := (List.range k).foldl step (b, .imm w 0)
+    -- in log steps: swap the bytes of every 16-bit unit (`(v >> 8) & m | (v & m) << 8`), at
+    -- 64 bits then the 16-bit units of every 32-bit one, then rotate by half the width
+    -- (16 bits: one swap; 32: 6 operations; 64: 11, against 4 per byte one byte at a time)
+    let swap (st : XB × Operand) (sh mask : Nat) : XB × Operand :=
+      let (b, v) := st
+      let (b, hi) := b.bin .lshr w v (.imm w sh)
+      let (b, hi) := b.bin .and w hi (.imm w mask)
+      let (b, lo) := b.bin .and w v (.imm w mask)
+      let (b, lo) := b.bin .shl w lo (.imm w sh)
+      b.bin .or w hi lo
+    let (b, r) := match w with
+      | .w16 =>
+        let (b, hi) := b.bin .lshr w x (.imm w 8)
+        let (b, lo) := b.bin .shl w x (.imm w 8)
+        b.bin .or w hi lo
+      | .w32 => let (b, v) := swap (b, x) 8 0x00FF00FF; b.bin .rotl w v (.imm w 16)
+      | _ =>
+        let (b, v) := swap (b, x) 8 0x00FF00FF00FF00FF
+        let (b, v) := swap (b, v) 16 0x0000FFFF0000FFFF
+        b.bin .rotl w v (.imm w 32)
     some (b.push (.mov d r)).done
   | .select t, [d], [c, x, y] => some (b.push (.select d t c x y)).done
   | .ctz w, [d], [x] | .clz w, [d], [x] =>

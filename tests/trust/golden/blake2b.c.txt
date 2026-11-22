@@ -1,4 +1,4 @@
-build      program                  sha256:dd80ad7cb4dece5e66c04778d18e10db81fad7d4c09c290715ad4c47cc1ade40  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:1ce79665516c5e7e766871d5f2f4decfc72b66b2196163a0cced5434d01a5a01  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
            limits                   heap 64 MiB (SPEC-v3 §2.5)
 proven     removed checks           2355 (bounds 2351, overflow 4)
@@ -87,36 +87,36 @@ function selftestSeq  (lib/crypto/blake2b.clv:355)
 function selftest  (lib/crypto/blake2b.clv:371)
   checks      remaining      none
   schedule    reordered      1 regions (538 items), validated
-function hwSha256Ch  (lib/crypto/blake2b.clv:17)
+function hwSha256Maj  (lib/crypto/blake2b.clv:23)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha256Round  (lib/crypto/blake2b.clv:26)
+function hwSha256Round  (lib/crypto/blake2b.clv:31)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha256Rounds4  (lib/crypto/blake2b.clv:44)
+function sha256Rounds4  (lib/crypto/blake2b.clv:49)
   checks      remaining      none
   schedule    reordered      8 regions (68 items), validated
-function sha256Sched4  (lib/crypto/blake2b.clv:67)
+function sha256Sched4  (lib/crypto/blake2b.clv:72)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function hwSha512Ch  (lib/crypto/blake2b.clv:80)
+function hwSha512Maj  (lib/crypto/blake2b.clv:86)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha512Round  (lib/crypto/blake2b.clv:88)
+function hwSha512Round  (lib/crypto/blake2b.clv:93)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha512Rounds2  (lib/crypto/blake2b.clv:107)
+function sha512Rounds2  (lib/crypto/blake2b.clv:112)
   checks      remaining      none
   schedule    reordered      4 regions (34 items), validated
-function sha512Sched2  (lib/crypto/blake2b.clv:130)
+function sha512Sched2  (lib/crypto/blake2b.clv:135)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function hwKeccakF1600  (lib/crypto/blake2b.clv:164)
+function hwKeccakF1600  (lib/crypto/blake2b.clv:169)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600  (lib/crypto/blake2b.clv:243)
+function keccakP1600  (lib/crypto/blake2b.clv:248)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600x2  (lib/crypto/blake2b.clv:247)
+function keccakP1600x2  (lib/crypto/blake2b.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated
