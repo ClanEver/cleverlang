@@ -3380,6 +3380,13 @@ structure Notes where
   gpuLoops : List GpuLoop := []
   deriving Repr, Inhabited
 
+/-- Does `is` call a function or loop (at any depth)? -/
+partial def callsOrLoops (is : List Inst) : Bool := is.any fun
+  | .call .. | .loop .. => true
+  | .block _ b => callsOrLoops b
+  | .ite _ t e => callsOrLoops t || callsOrLoops e
+  | _ => false
+
 def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exported : Bool) :
     Except String (Func × Notes × List Func × Array Site) := do
   let sret := f.ret.isAggregate
@@ -3481,7 +3488,10 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
                 emit (.block lbl code)
             modify fun s => { s with vars := saved, vcFields := savedVc.insert q.name v }
           -- SPEC-v2 §1.3: every conjunct, lowered as the wrapper lowers it, as ghost code in
-          -- a `ghost$` block that the optimizer reads and then deletes (no code is emitted)
+          -- a `ghost$` block that the optimizer reads and then deletes (no code is emitted).
+          -- Not a conjunct that calls a function or loops (`strIsUtf8(b)`): the fact engines
+          -- read comparisons, not a call's result, and the translation validator cannot skip a
+          -- call or a loop of ghost code (`Validate.ghostPure`), so it would reject the function
           for r in f.requires do
             for c in conjuncts r.clause do
               let lbl ← newLabel "ghost$"
@@ -3490,7 +3500,7 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
                 let v ← scalar c
                 modify fun s => { s with ghost := false }
                 if let some v := v then emit (.assume v s!"ghost requires {r.text}")
-              emit (.block lbl code)
+              unless callsOrLoops code do emit (.block lbl code)
         if f.recGroup.isEmpty then cowUnit b (retE b)
         else
           -- SPEC-v3 §3.7: the caller's measure, compared at every call into the group
