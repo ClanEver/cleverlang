@@ -22,9 +22,17 @@ if [[ "$MODE" == "emit" ]]; then
   mkdir -p "$BUNDLE_DIR/bench" "$BUNDLE_DIR/runtime"
   "$CLEVER" cuda bench/gpu/nbody.clv -o "$BUNDLE_DIR/bench/nbody_cuda.c"
   "$CLEVER" c bench/gpu/nbody.clv -o "$BUNDLE_DIR/bench/nbody_cpu.c"
+  "$CLEVER" cuda bench/cuda/nbody_tiled.clv -o "$BUNDLE_DIR/bench/nbody_tiled_cuda.c"
   "$CLEVER" cuda tests/cases/gpu_poseidon2.clv -o "$BUNDLE_DIR/bench/p2_canon_cuda.c"
   "$CLEVER" cuda bench/cuda/p2lazy.clv -o "$BUNDLE_DIR/bench/p2_lazy_cuda.c"
+  "$CLEVER" cuda bench/cuda/p2gl64.clv -o "$BUNDLE_DIR/bench/p2_gl64_cuda.c"
   "$CLEVER" cuda tests/cases/gpu_msm.clv -o "$BUNDLE_DIR/bench/msm_cuda.c"
+  "$CLEVER" cuda bench/gpu/nbody.clv --cu -o "$BUNDLE_DIR/bench/nbody_clever.cu"
+  "$CLEVER" cuda bench/cuda/nbody_tiled.clv --cu -o "$BUNDLE_DIR/bench/nbody_tiled_clever.cu"
+  "$CLEVER" cuda tests/cases/gpu_poseidon2.clv --cu -o "$BUNDLE_DIR/bench/p2_canon_clever.cu"
+  "$CLEVER" cuda bench/cuda/p2lazy.clv --cu -o "$BUNDLE_DIR/bench/p2_lazy_clever.cu"
+  "$CLEVER" cuda bench/cuda/p2gl64.clv --cu -o "$BUNDLE_DIR/bench/p2_gl64_clever.cu"
+  "$CLEVER" cuda tests/cases/gpu_msm.clv --cu -o "$BUNDLE_DIR/bench/msm_clever.cu"
   cp bench/cuda/*.c bench/cuda/*.cu "$BUNDLE_DIR/bench/"
   cp bench/gpu/kernels/points.py "$BUNDLE_DIR/bench/"
   cp runtime/clever_cuda.h runtime/clever_cuda.c runtime/clever_rt.h runtime/clever_rt.c "$BUNDLE_DIR/runtime/"
@@ -46,8 +54,10 @@ else
   mkdir -p "$B"
   "$CLEVER" cuda bench/gpu/nbody.clv -o "$B/nbody_cuda.c"
   "$CLEVER" c bench/gpu/nbody.clv -o "$B/nbody_cpu.c"
+  "$CLEVER" cuda bench/cuda/nbody_tiled.clv -o "$B/nbody_tiled_cuda.c"
   "$CLEVER" cuda tests/cases/gpu_poseidon2.clv -o "$B/p2_canon_cuda.c"
   "$CLEVER" cuda bench/cuda/p2lazy.clv -o "$B/p2_lazy_cuda.c"
+  "$CLEVER" cuda bench/cuda/p2gl64.clv -o "$B/p2_gl64_cuda.c"
   "$CLEVER" cuda tests/cases/gpu_msm.clv -o "$B/msm_cuda.c"
   cp bench/cuda/*.c bench/cuda/*.cu bench/gpu/kernels/points.py "$B/"
 fi
@@ -72,12 +82,14 @@ echo "Compiling runtime and benchmarks..."
 
 # 1. N-body
 "$CC" -std=c11 -O3 -DUSE_CUDA_RT -I"$RT" -w "$B/nbody_cuda.c" "$B/bench_nbody.c" "$OUT/clever_cuda.o" $CU_LIB -o "$OUT/nbody_clever_cuda"
+"$CC" -std=c11 -O3 -DUSE_CUDA_RT -I"$RT" -w "$B/nbody_tiled_cuda.c" "$B/bench_nbody_tiled.c" "$OUT/clever_cuda.o" $CU_LIB -o "$OUT/nbody_tiled_clever_cuda"
 "$CC" -std=c11 -O3 -march=native -w "$B/nbody_cpu.c" "$B/bench_nbody.c" -lm -o "$OUT/nbody_clever_cpu"
 nvcc -O3 -arch=native "$B/ref_nbody.cu" -o "$OUT/nbody_hand_cuda"
 
-# 2. Poseidon2 (canonical + lazy + hand-written CUDA)
+# 2. Poseidon2 (canonical + lazy + gl64 + hand-written CUDA)
 "$CC" -std=c11 -O3 -march=native -I"$RT" -w "$B/p2_canon_cuda.c" "$B/bench_poseidon2.c" "$OUT/clever_cuda.o" "$OUT/clever_rt.o" $CU_LIB -o "$OUT/p2_canon_clever"
 "$CC" -std=c11 -O3 -march=native -I"$RT" -w "$B/p2_lazy_cuda.c" "$B/bench_poseidon2.c" "$OUT/clever_cuda.o" "$OUT/clever_rt.o" $CU_LIB -o "$OUT/p2_lazy_clever"
+"$CC" -std=c11 -O3 -march=native -I"$RT" -w "$B/p2_gl64_cuda.c" "$B/bench_poseidon2.c" "$OUT/clever_cuda.o" "$OUT/clever_rt.o" $CU_LIB -o "$OUT/p2_gl64_clever"
 nvcc -O3 -arch=native "$B/ref_poseidon2.cu" -o "$OUT/p2_hand_cuda"
 
 # 3. Vesta MSM + Pasta Fq 256-bit Montgomery mul
@@ -90,12 +102,15 @@ echo "1. N-body Gravitational Acceleration (all-pairs, 20 FLOP/pair)"
 echo "================================================================"
 for N in 16384 32768 65536; do
   echo "--- N = $N ---"
-  echo -n "  clever_cuda exact: " ; "$OUT/nbody_clever_cuda" "$N" 5
-  echo -n "  hand_cuda   exact: " ; "$OUT/nbody_hand_cuda"   "$N" 5
-  echo -n "  clever_cuda fast : " ; "$OUT/nbody_clever_cuda" "$N" 5 fast
-  echo -n "  hand_cuda   fast : " ; "$OUT/nbody_hand_cuda"   "$N" 5 fast
+  echo -n "  clever_cuda exact      : " ; "$OUT/nbody_clever_cuda" "$N" 5
+  echo -n "  hand_cuda   exact      : " ; "$OUT/nbody_hand_cuda"   "$N" 5
+  echo -n "  clever_cuda tiled_exact: " ; "$OUT/nbody_tiled_clever_cuda" "$N" 5 tiled_exact
+  echo -n "  clever_cuda fast       : " ; "$OUT/nbody_clever_cuda" "$N" 5 fast
+  echo -n "  hand_cuda   fast       : " ; "$OUT/nbody_hand_cuda"   "$N" 5 fast
+  echo -n "  clever_cuda fast_rsqrt : " ; "$OUT/nbody_tiled_clever_cuda" "$N" 5 rsqrt
+  echo -n "  clever_cuda tiled_fast : " ; "$OUT/nbody_tiled_clever_cuda" "$N" 5 tiled_fast
   if [[ "$N" == "16384" ]]; then
-    echo -n "  clever_cpu  1core: " ; "$OUT/nbody_clever_cpu" "$N" 1
+    echo -n "  clever_cpu  1core      : " ; "$OUT/nbody_clever_cpu" "$N" 1
   fi
 done
 
@@ -104,9 +119,11 @@ echo "================================================================"
 echo "2. Poseidon2 Goldilocks-12 Batch Hashing (262,144 states x 64 = 16.78M perms)"
 echo "================================================================"
 echo "--- Clever CUDA (canonical permuteFast) ---"
-"$OUT/p2_canon_clever" 262144 64 5 1
+"$OUT/p2_canon_clever" 262144 64 5 0
 echo "--- Clever CUDA (lazy permuteLazy) ---"
 "$OUT/p2_lazy_clever" 262144 64 5 0
+echo "--- Clever CUDA (64-bit gl64 permuteGl64) ---"
+"$OUT/p2_gl64_clever" 262144 64 5 1
 echo "--- Hand-written CUDA C++ (nvcc -O3) ---"
 "$OUT/p2_hand_cuda" 262144 64 5
 

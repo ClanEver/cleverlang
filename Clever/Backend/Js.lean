@@ -263,6 +263,9 @@ where
       | .mul w => pure s!"clvFMul{w.bits}({A})"
       | .div w => pure s!"clvFDiv{w.bits}({A})"
       | .sqrt w => pure s!"clvFSqrt{w.bits}({A})"
+      | .rsqrt w =>
+        if f32? w then pure s!"clvFDiv32(0x3f800000, clvFSqrt32({A}))"
+        else pure s!"clvFDiv64(0, 0x3ff00000, clvFSqrt64({A}), clvFH)"
       | .fma w => pure s!"clvFFma{w.bits}({A})"
       | .neg w =>
         if f32? w then pure s!"({as[0]!} ^ 0x80000000)"

@@ -1058,6 +1058,8 @@ structure St where
   /-- The variants of the `Fn<sig>` enums, in order: enum, the function its `apply` arm calls
   (the lambda's function, or a named function), and the types of the captures it holds. -/
   fnArms    : List (String × String × List Ty) := []
+  /-- Extra `@rolled`/`@unroll` loop hints emitted by built-in desugarings (e.g. `gpuLoadTile`). -/
+  extraLoopHints : List (Pos × Bool) := []
   deriving Inhabited
 
 abbrev ElabM := StateT St (Except String)
@@ -1877,7 +1879,7 @@ def builtinMethod (h m : String) : Bool :=
   (ints.contains h && ((convTarget? m).isSome || Prim.names.contains m || m == "toF32" || m == "toF64")) ||
   ((h == "F32" || h == "F64") && ((convTarget? m).isSome ||
     ["toF32", "toF64", "toBits", "sqrt", "abs", "fma", "fast"].contains m)) ||
-  (h == "FastF32" && ["sqrt", "abs", "fma", "exact"].contains m) ||
+  (h == "FastF32" && ["sqrt", "rsqrt", "abs", "fma", "exact"].contains m) ||
   ((h == "Array" || h == "Bytes" || h == "Buf") &&
     (places.contains m || (sliceLoadStore? m).isSome || m.startsWith "push")) ||
   ((h == "Bytes" || h == "Buf") && (m == "swap" || m == "makeUnique")) ||
@@ -4274,6 +4276,63 @@ partial def elabUnsafeBuiltin? (p : Pos) (f : String) (tas : Option (List Syntax
     return some (.sliceOp .rawPtr p .rawOffset [] [ptr', k'] false)
   | _, _ => throwAt p s!"`{f}`: wrong number of arguments (SPEC-v3 §11.4)"
 
+partial def elabGpuLoadTile (p : Pos) (args : List Syntax.Arg) (exp : Option Ty) : ElabM Expr := do
+  if args.any (·.name.isSome) then throwAt p "`gpuLoadTile` takes positional arguments"
+  let [dstA, srcA, offA] := args.map (·.value)
+    | throwAt p s!"`gpuLoadTile` takes 3 arguments (tile, src, offset), got {args.length}"
+  expectTy p exp .unit
+  let (dstPl, dstKind) ← elabPlaceExpr dstA
+  let isMut := match dstKind with
+    | some .var | some (.param .refMut) => true
+    | _ => false
+  unless isMut do
+    throwAt dstA.pos "`gpuLoadTile`: destination tile must be mutable (`var` or `&mut`)"
+  let .array elemTy n := dstPl.ty
+    | throwAt dstA.pos s!"`gpuLoadTile`: destination must be a fixed-size `Array<T, N>`, found {dstPl.ty}"
+  unless n > 0 do
+    throwAt dstA.pos "`gpuLoadTile`: destination array must be non-empty"
+  let zeroE : Expr ← match elemTy with
+    | .uint _ | .sint _ => pure (.lit elemTy 0)
+    | .float w false => pure (.prim elemTy (.float (.fromBits (Prim.wOf w))) [.lit (.uint w) 0])
+    | .float w true =>
+      let f0 : Expr := .prim (.float w false) (.float (.fromBits (Prim.wOf w))) [.lit (.uint w) 0]
+      pure (.prim elemTy (.float (.relabel (Prim.wOf w))) [f0])
+    | .bool => pure (.boolLit .bool false)
+    | _ => throwAt dstA.pos s!"`gpuLoadTile`: tile element type must be a scalar or float, found {elemTy}"
+  let (srcPl, _) ← elabPlaceExpr srcA
+  let (srcElem, srcLenE) : Ty × Expr ← match srcPl.ty with
+    | .slice et => pure (et, .sliceOp .u64 p .len [srcPl] [] false)
+    | .array et m => pure (et, .lit .u64 m)
+    | t => throwAt srcA.pos s!"`gpuLoadTile`: source must be a `Slice<T>` or `Array<T, M>`, found {t}"
+  unless srcElem == elemTy do
+    throwAt srcA.pos s!"`gpuLoadTile`: element type mismatch between destination `{elemTy}` and source `{srcElem}`"
+  let offE ← elabExpr offA (some .u64)
+  -- Keep the tile-load loop rolled so GPU backends can recognize and promote it to `__shared__`.
+  modify fun s => { s with extraLoopHints := s.extraLoopHints ++ [(p, false)] }
+  let offVar ← freshFrom "tile$off"
+  let lenVar ← freshFrom "tile$len"
+  let availVar ← freshFrom "tile$avail"
+  let kVar ← freshFrom "clv$gpu_tile"
+  let offRef : Expr := .var .u64 offVar .own
+  let lenRef : Expr := .var .u64 lenVar .own
+  let availRef : Expr := .var .u64 availVar .own
+  let kRef : Expr := .var .u64 kVar .own
+  let availInit : Expr :=
+    .ite .u64 (.binary .bool p .ult offRef lenRef)
+      (.binary .u64 p .subWrap lenRef offRef)
+      (.lit .u64 0)
+  let siExpr : Expr := .binary .u64 p .addWrap offRef kRef
+  let srcLoad : Expr := .ofPlace elemTy (.index elemTy p srcPl siExpr true)
+  let valExpr : Expr := .ite elemTy (.binary .bool p .ult kRef availRef) srcLoad zeroE
+  let assignStmt : Stmt := .assign p (.index elemTy p dstPl kRef true) valExpr
+  let loopStmt : Stmt := .forRange p kVar .w64 (.lit .u64 0) (.lit .u64 n) [assignStmt]
+  pure (.block .unit [
+    .let p offVar .u64 false offE,
+    .let p lenVar .u64 false srcLenE,
+    .let p availVar .u64 false availInit,
+    loopStmt
+  ] (.unit .unit))
+
 partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Option Ty) :
     ElabM Expr := do
   if (← lookupLocal? f).isNone then
@@ -4297,6 +4356,7 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
     expectTy p exp (.buf .u8)
     return .sliceOp (.buf .u8) p .bufNew [] [] false
   if f == "par" && (← findDecl? f).isNone then return ← elabParLet p args exp
+  if f == "gpuLoadTile" && (← findDecl? f).isNone then return ← elabGpuLoadTile p args exp
   if let some e ← elabUnsafeBuiltin? p f none args exp then return e
   if (f == "scope" || f == "spawn") && (← findDecl? f).isNone then
     match args with
@@ -7175,7 +7235,7 @@ partial def elabFloatMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args :
       let b ← elabExpr a.value (some (.uint w))
       return some (.prim t (.float (.fromBits (Prim.wOf w))) [b])
   let conv := m == "toF32" || m == "toF64"
-  unless conv || ["sqrt", "abs", "fma", "toBits", "fast", "exact"].contains m do return none
+  unless conv || ["sqrt", "rsqrt", "abs", "fma", "toBits", "fast", "exact"].contains m do return none
   if needsContext recv then
     if conv then throwAt p s!"cannot infer the type of the receiver of `{m}()`; add a suffix (e.g. `1u64`)"
     return none
@@ -7218,9 +7278,12 @@ partial def elabFloatMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args :
   if m == "toBits" then
     expectTy p exp (.uint w)
     return some (.prim (.uint w) (.float (.toBits fw)) [r])
+  if m == "rsqrt" && !fast then
+    throwAt p "`rsqrt()` is only defined on FastF32 (approximate on GPUs); convert with `.fast()` first"
   expectTy p exp r.ty
   match m with
   | "sqrt" => return some (.prim r.ty (.float (fprimOf r.ty (.sqrt fw))) [r])
+  | "rsqrt" => return some (.prim r.ty (.float (.fast (.rsqrt fw))) [r])
   | "abs" => return some (.prim r.ty (.float (fprimOf r.ty (.abs fw))) [r])
   | _ =>
     let ys ← args.mapM fun a => elabExpr a.value (some r.ty)
@@ -8743,10 +8806,10 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
         if codeBudget.isSome then throwAt p "`@budget` is given twice"
         unless 0 < c do throwAt p "the code budget must be at least 1 B"
         codeBudget := some c
-    let loopHints := prog.decls.flatMap fun d => match d with
-      | .loopHints hs => hs
-      | _ => []
     let s ← get
+    let loopHints := (prog.decls.flatMap fun d => match d with
+      | .loopHints hs => hs
+      | _ => []) ++ s.extraLoopHints
     let p0 : Program := {
       heapLimit, codeBudget, loopHints
       consts := prog.decls.flatMap fun d => match d with

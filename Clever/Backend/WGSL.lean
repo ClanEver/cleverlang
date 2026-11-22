@@ -333,11 +333,11 @@ def inferFloatBufs (wk : WgslKernel) (elems : Std.HashMap Root Nat) (links : Lis
   for f in m.funcs do
     let mut fl : Std.HashSet LocalId := {}
     let isF32Res (fp : FloatPrim) : Bool := match fp.exact with
-      | .add .w32 | .sub .w32 | .mul .w32 | .div .w32 | .sqrt .w32 | .fma .w32
+      | .add .w32 | .sub .w32 | .mul .w32 | .div .w32 | .sqrt .w32 | .rsqrt .w32 | .fma .w32
       | .neg .w32 | .abs .w32 | .ofInt _ _ .w32 | .fromBits .w32 | .relabel .w32 => true
       | _ => false
     let isF32Arg (fp : FloatPrim) : Bool := match fp.exact with
-      | .add .w32 | .sub .w32 | .mul .w32 | .div .w32 | .sqrt .w32 | .fma .w32
+      | .add .w32 | .sub .w32 | .mul .w32 | .div .w32 | .sqrt .w32 | .rsqrt .w32 | .fma .w32
       | .neg .w32 | .abs .w32 | .cmp _ .w32 | .toInt _ .w32 _ | .toIntOk _ .w32 _
       | .toBits .w32 | .relabel .w32 => true
       | _ => false
@@ -1001,7 +1001,7 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     let err (msg : String) : M Unit :=
       liftM (m := Except String) (profileErr fc.wk s!"{msg} (in `{fc.fname}`)")
     let w64 : Bool := match fp.exact with
-      | .add w | .sub w | .mul w | .div w | .sqrt w | .fma w | .neg w | .abs w | .cmp _ w
+      | .add w | .sub w | .mul w | .div w | .sqrt w | .rsqrt w | .fma w | .neg w | .abs w | .cmp _ w
       | .toBits w | .fromBits w | .relabel w => w == .w64
       | .fast _ => false
       | .cvt .. => true
@@ -1028,6 +1028,8 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
         | .fast (.mul _) | .mul _ => pure s!"clv_f32_mul({a[0]!}, {a[1]!})"
         | .fast (.div _) | .div _ => pure s!"clv_f32_div({a[0]!}, {a[1]!})"
         | .fast (.sqrt _) | .sqrt _ => pure s!"clv_f32_sqrt({a[0]!})"
+        | .fast (.rsqrt _) => pure (bitsOf s!"inverseSqrt({f 0})")
+        | .rsqrt _ => pure s!"clv_f32_div(0x3f800000u, clv_f32_sqrt({a[0]!}))"
         | .fast (.fma _) | .fma _ => pure s!"clv_f32_fma({a[0]!}, {a[1]!}, {a[2]!})"
         | .fast (.neg _) | .neg _ => pure s!"({a[0]!} ^ 0x80000000u)"
         | .fast (.abs _) | .abs _ => pure s!"({a[0]!} & 0x7fffffffu)"

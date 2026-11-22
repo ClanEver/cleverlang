@@ -85,10 +85,47 @@ module PastaField(M: Array<U64, 4>) {
   }
 
   // a * b / R mod m (the Montgomery product), for canonical a and b.
+  // CIOS (Coarsely Integrated Operand Scanning): interleaves each 4x1 row multiply with one
+  // sparse Montgomery reduction step (M2 = 0, M3 = 2^62), keeping only 4 live limbs instead
+  // of an 8-limb full product (`2*m < 2^255`, so `r < 2*m` holds after every step).
   inline fun mul(a: Array<U64, 4>, b: Array<U64, 4>): Array<U64, 4> {
-    var t: Array<U64, 8> = [0; 8]
-    for (i in 0u32 until 4) { row(t, a, b[i], i) }
-    reduce(t)
+    val a0 = a[0]
+    val a1 = a[1]
+    val a2 = a[2]
+    val a3 = a[3]
+    var r0 = 0u64
+    var r1 = 0u64
+    var r2 = 0u64
+    var r3 = 0u64
+    for (i in 0u32 until 4) {
+      val bi = b[i]
+      // (s0, t1, t2, t3, t4) = (r0, r1, r2, r3, 0) + a * bi
+      val (s0, c0) = addCarry(r0, a0 *% bi, false)
+      val (s1, c1) = addCarry(r1, a1 *% bi, c0)
+      val (s2, c2) = addCarry(r2, a2 *% bi, c1)
+      val (s3, c3) = addCarry(r3, a3 *% bi, c2)
+      val (hi0, _) = addCarry(mulHi(a3, bi), 0u64, c3)
+      val (t1, d0) = addCarry(s1, mulHi(a0, bi), false)
+      val (t2, d1) = addCarry(s2, mulHi(a1, bi), d0)
+      val (t3, d2) = addCarry(s3, mulHi(a2, bi), d1)
+      val (t4, _)  = addCarry(hi0, 0u64, d2)
+      // k = s0 * (-m^-1 mod 2^64); r = ((s0, t1, t2, t3, t4) + k * m) / 2^64
+      val k = s0 *% PINV
+      val (_, e0)  = addCarry(s0, k *% M0, false)
+      val (u0, e1) = addCarry(t1, k *% M1, e0)
+      val (u1, e2) = addCarry(t2, 0u64, e1)
+      val (u2, e3) = addCarry(t3, k *% M3, e2)
+      val (u3, _)  = addCarry(t4, mulHi(k, M3), e3)
+      val (v0, f0) = addCarry(u0, mulHi(k, M0), false)
+      val (v1, f1) = addCarry(u1, mulHi(k, M1), f0)
+      val (v2, f2) = addCarry(u2, 0u64, f1)
+      val (v3, _)  = addCarry(u3, 0u64, f2)
+      r0 = v0
+      r1 = v1
+      r2 = v2
+      r3 = v3
+    }
+    canon([r0, r1, r2, r3])
   }
 
   // a * a / R mod m: the six cross products once, doubled, plus the squares.

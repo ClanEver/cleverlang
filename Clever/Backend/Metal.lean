@@ -526,7 +526,7 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     let err (msg : String) : M Unit :=
       liftM (m := Except String) (profileErr fc.k s!"{msg} (in `{fc.fname}`)")
     let w64 : Bool := match fp.exact with
-      | .add w | .sub w | .mul w | .div w | .sqrt w | .fma w | .neg w | .abs w | .cmp _ w
+      | .add w | .sub w | .mul w | .div w | .sqrt w | .rsqrt w | .fma w | .neg w | .abs w | .cmp _ w
       | .toBits w | .fromBits w | .relabel w => w == .w64
       | .fast _ => false
       | .cvt .. => true
@@ -553,6 +553,7 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
       | .fast (.mul _) => pure (native "*")
       | .fast (.div _) => pure (bitsOf s!"fast::divide({f 0}, {f 1})")
       | .fast (.sqrt _) => pure (bitsOf s!"fast::sqrt({f 0})")
+      | .fast (.rsqrt _) => pure (bitsOf s!"fast::rsqrt({f 0})")
       | .fast (.fma _) => pure (bitsOf s!"fma({f 0}, {f 1}, {f 2})")
       | .fast (.cmp op _) => do
         let t ← opTy fc (.local d)
@@ -569,6 +570,7 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
       | .fma _ => pure s!"clv_f32_fma((uint){a[0]!}, (uint){a[1]!}, (uint){a[2]!})"
       | .div _ => pure s!"clv_f32_div((uint){a[0]!}, (uint){a[1]!})"
       | .sqrt _ => pure s!"clv_f32_sqrt((uint){a[0]!})"
+      | .rsqrt _ => pure s!"clv_f32_div(0x3f800000u, clv_f32_sqrt((uint){a[0]!}))"
       | .neg _ => pure s!"(uint){a[0]!} ^ 0x80000000u"
       | .abs _ => pure s!"(uint){a[0]!} & 0x7fffffffu"
       | .cmp op _ =>

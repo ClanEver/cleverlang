@@ -1,0 +1,29 @@
+// Checked GPU workgroup shared tile memory (`gpuLoadTile`) and `FastF32.rsqrt()` tests.
+// Covers non-multiple-of-blockDim sizes (1, 7, 17, 255, 256, 257), zero-padded tail loads,
+// FastF32.rsqrt(), and deadlock-free trap reporting when a thread traps before a tile barrier.
+
+export fun tileDot(out: &mut Slice<U32>, src: &Slice<U32>) {
+  val n = src.len
+  val numTiles = (n +% 15u64) / 16u64
+  par(gpu) for (i, o in out.chunksExact(1)) {
+    val xi = src[i]
+    var acc = 0u32
+    var tile = [0u32; 16]
+    for (t in 0u64 until numTiles) {
+      val base = 16u64 *% t
+      val rem = n -% base
+      val limit = if (rem < 16u64) { rem } else { 16u64 }
+      gpuLoadTile(tile, src, base)
+      for (k in 0u64 until limit) {
+        acc = acc +% (xi *% tile[k])
+      }
+    }
+    o[0] = acc
+  }
+}
+
+export fun rsqrtBatch(out: &mut Slice<F32>, x: &Slice<F32>) {
+  par(gpu) for (i, o in out.chunksExact(1)) {
+    o[0] = x[i].fast().rsqrt().exact()
+  }
+}

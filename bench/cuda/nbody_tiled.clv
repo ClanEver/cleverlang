@@ -1,0 +1,125 @@
+// Shared-memory tiled all-pairs N-body gravitational acceleration on CUDA GPU.
+// Uses checked workgroup tile memory (`gpuLoadTile` -> `__shared__` + `__syncthreads()`)
+// and `FastF32.rsqrt()` (`rsqrtf` / `MUFU.RSQ`), matching NVIDIA `cuda-samples`
+// (`5_Domain_Specific/nbody` / GPU Gems 3) while keeping 0 inner-loop bounds checks
+// under `CLEVER_TV=strict` and bit-exact CPU/Interp equivalence.
+
+export fun accelTiledExact(out: &mut Slice<F32>, p: &Slice<F32>) {
+  val n = p.len / 4u64
+  val numTiles = (n +% 255u64) / 256u64
+  par(gpu) for (i, a in out.chunksExact(3)) {
+    val xi = p[4u64 * i]
+    val yi = p[4u64 * i + 1u64]
+    val zi = p[4u64 * i + 2u64]
+    var ax = 0.0f32
+    var ay = 0.0f32
+    var az = 0.0f32
+    var tile = [0.0f32; 1024]
+    for (t in 0u64 until numTiles) {
+      val tileBase = 256u64 *% t
+      val rem = n -% tileBase
+      gpuLoadTile(tile, p, 4u64 *% tileBase)
+      if (rem >= 256u64) {
+        for (k in 0u64 until 256u64) {
+          val dx = tile[4u64 * k] - xi
+          val dy = tile[4u64 * k + 1u64] - yi
+          val dz = tile[4u64 * k + 2u64] - zi
+          val d2 = dx * dx + dy * dy + dz * dz + 0.01f32
+          val inv = 1.0f32 / d2.sqrt()
+          val s = tile[4u64 * k + 3u64] * inv * inv * inv
+          ax = ax + dx * s
+          ay = ay + dy * s
+          az = az + dz * s
+        }
+      } else {
+        for (k in 0u64 until rem) {
+          val dx = tile[4u64 * k] - xi
+          val dy = tile[4u64 * k + 1u64] - yi
+          val dz = tile[4u64 * k + 2u64] - zi
+          val d2 = dx * dx + dy * dy + dz * dz + 0.01f32
+          val inv = 1.0f32 / d2.sqrt()
+          val s = tile[4u64 * k + 3u64] * inv * inv * inv
+          ax = ax + dx * s
+          ay = ay + dy * s
+          az = az + dz * s
+        }
+      }
+    }
+    a[0] = ax
+    a[1] = ay
+    a[2] = az
+  }
+}
+
+export fun accelTiledFast(out: &mut Slice<F32>, p: &Slice<F32>) {
+  val n = p.len / 4u64
+  val numTiles = (n +% 255u64) / 256u64
+  par(gpu) for (i, a in out.chunksExact(3)) {
+    val xi = p[4u64 * i].fast()
+    val yi = p[4u64 * i + 1u64].fast()
+    val zi = p[4u64 * i + 2u64].fast()
+    var ax: FastF32 = 0.0
+    var ay: FastF32 = 0.0
+    var az: FastF32 = 0.0
+    var tile = [0.0f32; 1024]
+    for (t in 0u64 until numTiles) {
+      val tileBase = 256u64 *% t
+      val rem = n -% tileBase
+      gpuLoadTile(tile, p, 4u64 *% tileBase)
+      if (rem >= 256u64) {
+        for (k in 0u64 until 256u64) {
+          val dx = tile[4u64 * k].fast() - xi
+          val dy = tile[4u64 * k + 1u64].fast() - yi
+          val dz = tile[4u64 * k + 2u64].fast() - zi
+          val d2 = dx * dx + dy * dy + dz * dz + 0.01
+          val inv = d2.rsqrt()
+          val s = tile[4u64 * k + 3u64].fast() * inv * inv * inv
+          ax = ax + dx * s
+          ay = ay + dy * s
+          az = az + dz * s
+        }
+      } else {
+        for (k in 0u64 until rem) {
+          val dx = tile[4u64 * k].fast() - xi
+          val dy = tile[4u64 * k + 1u64].fast() - yi
+          val dz = tile[4u64 * k + 2u64].fast() - zi
+          val d2 = dx * dx + dy * dy + dz * dz + 0.01
+          val inv = d2.rsqrt()
+          val s = tile[4u64 * k + 3u64].fast() * inv * inv * inv
+          ax = ax + dx * s
+          ay = ay + dy * s
+          az = az + dz * s
+        }
+      }
+    }
+    a[0] = ax.exact()
+    a[1] = ay.exact()
+    a[2] = az.exact()
+  }
+}
+
+export fun accelFastRsqrt(out: &mut Slice<F32>, p: &Slice<F32>) {
+  val n = p.len / 4u64
+  par(gpu) for (i, a in out.chunksExact(3)) {
+    val xi = p[4u64 * i].fast()
+    val yi = p[4u64 * i + 1u64].fast()
+    val zi = p[4u64 * i + 2u64].fast()
+    var ax: FastF32 = 0.0
+    var ay: FastF32 = 0.0
+    var az: FastF32 = 0.0
+    for (j in 0u64 until n) {
+      val dx = p[4u64 * j].fast() - xi
+      val dy = p[4u64 * j + 1u64].fast() - yi
+      val dz = p[4u64 * j + 2u64].fast() - zi
+      val d2 = dx * dx + dy * dy + dz * dz + 0.01
+      val inv = d2.rsqrt()
+      val s = p[4u64 * j + 3u64].fast() * inv * inv * inv
+      ax = ax + dx * s
+      ay = ay + dy * s
+      az = az + dz * s
+    }
+    a[0] = ax.exact()
+    a[1] = ay.exact()
+    a[2] = az.exact()
+  }
+}
