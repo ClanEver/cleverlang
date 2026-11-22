@@ -3,9 +3,21 @@ import Clever.Flow.LegalizeProofs
 import Clever.Flow.CallSem
 
 /-!
-# Clever.Flow.LegalizeSound — the limb legalization is sound against `CallSem`
+# Clever.Flow.LegalizeSoundCore — the instruction-level simulation of the limb legalization
 
-Work in progress; see the end of the file for the main theorems.
+The core of `Clever/Flow/LegalizeSound.lean` (which states the main theorems):
+
+* the rewriting monad `LM` run step by step (`bind_ok`, `Ext`, `Grows`: every rewrite only
+  appends code and allocates locals);
+* `Sim`: straight-line emitted code over fresh locals computes given values, whatever the
+  callee oracle; the limb operations and the `LegalizeLimb` pair algorithms as `Sim`s;
+* the representation relation `Rel` between an original state and a rewritten one (`RepsOK`:
+  how `legFunc` represents every local), operand reads (`rd_spec`) and destination writes;
+* `execP`: `CallSem.exec` restricted to runs that respect the rewrite's preconditions
+  (`preB`), and `sim_all`: the rewrite of any typed instruction list simulates it, given a
+  `StepOK` lemma for each simple instruction (all proved here, `stepOK_*`) and the pair
+  operations a configuration needs (`PairBinOK`; the rotates, `mulhiU` and division are
+  discharged in `LegalizeSound{Rot,Mulhi,Div}.lean`).
 -/
 
 namespace Clever.Flow.LegalizeSound
@@ -2580,7 +2592,7 @@ def OutRel (c : Cfg) (tm : Std.HashMap LocalId VTy) (reps : Std.HashMap LocalId 
     (results : List VTy) : Out → Out → Prop
   | .next σ, .next σ' => Rel c tm reps σ σ'
   | .br l σ, .br l' σ' => l = l' ∧ Rel c tm reps σ σ'
-  | .ret vs _, .ret vs' _ => vs' = flatVals c results vs
+  | .ret vs _, .ret vs' _ => vs' = flatVals c results vs ∧ ValsTy results vs
   | .trap r _, .trap r' _ => r = r'
   | _, _ => False
 
@@ -3259,10 +3271,10 @@ theorem sim_succ (hc : CfgOK c) (hRO : RepsOK c tm reps N K)
       | some xs =>
       rw [hv] at hx; simp only at hx; subst hx
       obtain ⟨ls, s3, h3, h4⟩ := bind_ok.1 hi
-      obtain ⟨rfl, hfl, -⟩ := rds_spec hc hRO hR hs vs results xs ls s3 hti hv h3
+      obtain ⟨rfl, hfl, hvt⟩ := rds_spec hc hRO hR hs vs results xs ls s3 hti hv h3
       have := ext_code_eq e1 (emit_ext h4); subst this
       exact ⟨.ret (flatVals c results xs) σ',
-        reach_stop ⟨2, by simp [exec, hfl], by simp⟩ trivial, rfl⟩
+        reach_stop ⟨2, by simp [exec, hfl], by simp⟩ trivial, rfl, hvt⟩
     | call k ds g args =>
       cases k with
       | extern => simp only at hx; exact absurd hx.symm ho
@@ -4440,6 +4452,36 @@ theorem pbok_of_sim {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} (hA : Ag
     refine ⟨σ1, r1, a1, ?_, ?_⟩
     · rw [hm, j1]; exact h1 _ (List.mem_cons_self ..)
     · rw [hm, j2]; exact h1 _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))
+
+/-- `pbok_of_sim` with the values of the limbs as numbers: a pair rewrite simulated (`Sim`)
+with the limbs of the wide operation satisfies `PairBinOK`. -/
+theorem pbok_of_simN (hc : CfgOK c) {op : BinOp} {call : Oracle}
+    (k : Pair → Pair → LM Pair) (hk : ∀ a b s, pairBin op a b c s = k a b c s)
+    (hsim : ∀ (old : Ins) (a b : Pair) (X Y : Nat), X < c.wide.modulus → Y < c.wide.modulus →
+      ((op = .shl ∨ op = .lshr) → Y < c.wide.bits) →
+      Gets old a.1 (X % c.limb.modulus) → Gets old a.2 (X / c.limb.modulus) →
+      Gets old b.1 (Y % c.limb.modulus) → Gets old b.2 (Y / c.limb.modulus) →
+      ∀ n0, Sim c 0 n0 old [] (k a b) (fun r =>
+        [(r.1, binNat op c.wide X Y % c.limb.modulus), (r.2, binNat op c.wide X Y / c.limb.modulus)])) :
+    PairBinOK c call op := by
+  intro s a b r s' X Y old hX hY hsh ha1 ha2 hb1 hb2 hbel hrun
+  rw [hk] at hrun
+  obtain ⟨cs, e, -, sp, x⟩ := hsim old a b X Y hX hY hsh ha1 ha2 hb1 hb2 s.next s r s'
+    (Nat.le_refl _) hbel (fun _ h => by cases h) (fun _ h => by cases h) hrun
+  refine ⟨cs, e, ?_, ?_, fun σ hso => ?_⟩
+  · rcases sp _ (List.mem_cons_self ..) with h | h
+    · cases hr : r.1 with
+      | imm _ _ => trivial
+      | «local» i => rw [hr] at h; exact absurd h (Nat.not_lt_zero _)
+    · exact h
+  · rcases sp _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)) with h | h
+    · cases hr : r.2 with
+      | imm _ _ => trivial
+      | «local» i => rw [hr] at h; exact absurd h (Nat.not_lt_zero _)
+    · exact h
+  · obtain ⟨σ1, r1, a1, h1⟩ := x call σ hso (fun _ h => by cases h)
+    exact ⟨σ1, r1, a1, h1 _ (List.mem_cons_self ..),
+      h1 _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))⟩
 
 theorem read_run (c : Cfg) (s : LSt) : (read : LM Cfg) c s = .ok (c, s) := rfl
 

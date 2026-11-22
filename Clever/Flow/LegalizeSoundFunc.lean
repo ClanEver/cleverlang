@@ -1,4 +1,4 @@
-import Clever.Flow.LegalizeSound
+import Clever.Flow.LegalizeSoundCore
 /-! WIP: function-level glue for Legalize soundness (stepOK for all simple instructions given
 `HardOK`/`RotOK`; the `legFunc` setup-loop invariant). Not yet imported by `Clever.lean`. -/
 open Clever.Flow Clever.Flow.Legalize Clever.Flow.CallSem Clever.Flow.LegalizeSound
