@@ -594,3 +594,75 @@ Rust, `u64Push` 2.23× → 1.15× Rust, `recPush` 1.62× → 1.00× Rust; on mac
 syscalls are eliminated completely). `strPush` retains its 2.5–3.2× advantage over
 Rust (`0.31–0.41×`) and even speeds up 4–5% on fresh `10k`/`100k` runs, and all
 `HashMap` workloads show zero regression (`0.94–1.02×`).
+
+## Branch-free erase (2026-11-22, `feat/v01-sweep`)
+
+Apple M5 Max, Apple clang 21.0.0 at `-O3`, Rust 1.98.1 (fat LTO, one codegen unit), one
+`tools/heavy.sh` session holding the host lock, load 5.11 at the start and 5.27 at the end.
+Before = f2cd19cb's `lib/std`, after = the branch (d8c0671e's `hashmap.clv`), both through
+the same compiler. A fresh process per sample (best of 5 inside it), 11 rounds in an order
+reversed every round, hashbrown 0.16 with FxHash and with foldhash in every round; medians,
+the median of the per-round paired ratios, and the rounds won. Checksums agreed. "best hb"
+is the faster hashbrown median (FxHash in every row).
+
+**The change.** `eraseAt` grew `growth` (the slot's group still has an `EMPTY` byte, so the
+slot becomes `EMPTY`) or `tombs` (a tombstone) under a branch on the table's contents,
+which was mispredicted often enough to cost about 6 ns per removal at 10^5 keys. Both
+counters now move, by `e` and `1 - e`, and clang emits two `cinc` instead of a branch;
+the linear engine removes the underflow check on `1 - e`. Only `erase` and `mutateShared`
+change in the generated C. xctrace's CPU Counters: mispredicted work in `remove` (10^5
+keys, 30 reps) fell from 32.5 of 70.1 ms to 15.0 of 47.7 ms, about what the build phase
+alone has.
+
+| Workload | n | before → after (ms) | after / before (won) | best hb (ms) | before / hb | after / hb (won) | after vs hashbrown |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Insert | 10^5 | 0.887 → 0.902 | 1.012 (4/11) | 0.959 | 0.927 | 0.938 (10/11) | **win** |
+| Insert | 10^6 | 13.603 → 13.549 | 0.989 (9/11) | 14.786 | 0.916 | 0.916 (11/11) | **win** |
+| Lookup | 10^5 | 1.458 → 1.489 | 1.018 (3/11) | 1.477 | 0.990 | 1.009 (5/11) | tie |
+| Lookup | 10^6 | 21.448 → 21.380 | 0.998 (6/11) | 19.941 | 1.075 | 1.067 (0/11) | loss |
+| Remove | 10^5 | 2.000 → 1.426 | **0.712 (11/11)** | 1.374 | 1.458 | 1.038 (0/11) | tie (was a 1.46 loss) |
+| Remove | 10^6 | 27.718 → 27.501 | 0.997 (6/11) | 24.175 | 1.149 | 1.142 (0/11) | loss |
+| Reserved insert | 10^5 | 0.372 → 0.384 | 1.027 (2/11) | 0.315 | 1.185 | 1.221 (0/11) | loss |
+| Reserved insert | 10^6 | 4.238 → 4.177 | 1.007 (5/11) | 3.913 | 1.078 | 1.070 (0/11) | loss |
+| Byte keys | 10^5 | 4.049 → 4.383 | 0.976 (7/11) | 3.282 | 1.260 | 1.296 (0/11) | loss |
+| Byte keys | 10^6 | 120.700 → 118.618 | 0.983 (6/11) | 76.756 | 1.573 | 1.587 (0/11) | loss |
+| Iterate | 10^5 | 1.503 → 1.671 | 1.126 (0/11), placement | 2.234 | 0.672 | 0.752 (11/11) | **win** |
+| Iterate | 10^6 | 31.300 → 31.047 | 0.994 (6/11) | 34.582 | 0.897 | 0.896 (11/11) | **win** |
+
+Every row but removal at 10^5 runs code identical to before. Iterate at 10^5 (1.126)
+is placement: `_iterate` moved because `erase` shrank, and with both binaries built with
+`-falign-functions=64` the same C ties (iterate 0.999 at 10^5 (7/11) and at 10^6, insert
+1.003 and 1.000; the aligned after-build against the default before-build: iterate 0.963,
+10/11). Byte keys at 10^5 are bimodal in this run: the medians move the other way from
+the paired ratio. Removal at 10^5 goes from a 1.46 loss to a tie at the edge, and SipHash
+removal at 10^5 was 0.80× (9 rounds, the task branch).
+
+Tried and rejected (paired runs on the task branch): swapping heap entries in `rebuild`
+(`swapWith`, as the sorts do) instead of share-and-drop, byte keys 1.071 at 10^5 (3/9)
+and 1.009 at 10^6; branch-free counters in `insertFree` (a churn workload: remove the
+oldest, insert a new key) 1.008 at 10^5 and 1.023 at 10^6; `ctz(m | 1 << 63) >> 3` as a
+range hint so clang merges `eraseAt`'s reload of the group word with `findSlot`'s (no merge
+in the assembly, one more `orr` per match; not timed). Upper bounds from editing the
+generated C, not library changes: without any bounds trap in lookup 0.985 at 10^5 and 0.976
+at 10^6; FoldHasher alone, without the hasher's mode branch, 1.004 and 0.985; both 1.011
+and 0.978 (all-hit lookups at 10^6: 0.972 and 0.959). The two surviving `ctrl` checks and
+the mode branch are worth at most about 4% on lookups; removing the checks needs the two
+loads of `ctrl.len` unified in the compiler.
+
+What is left. Lookup and removal at 10^6 are memory stalls, not instructions: a hit costs
+36.8 cycles against hashbrown's 20.8 and a miss 15.2 against 10.2, at 48.6 instructions
+against 39.1 per hit (per-phase cycles, the fewest of 7 processes). Reserved insertion at
+10^5 retires about 110 instructions per insert against 81: the map record is reloaded after
+every byte store (the C's `uint8_t *` stores alias everything) and each insert makes two
+copy-on-write checks, both compiler- or language-level. Byte keys at 10^6 are at parity
+for reserved insertion (220–230 M cycles against 214 M); the gap is growth (407 M
+against 282 M cycles): inside `rebuild` about 6 ms fills the new table, 35 ms moves the
+entries and 6 ms drops the old table, and with every reference count removed from the C the
+move still took about 35 ms (about 23 ms without the key dereference), so rehashing heap
+keys and the mandated fill and drop of heap slots cost it, not reference counts.
+
+Outside `lib/std` (not investigated further): with `REPS=3`, reserved insertion of 10^6
+`Bytes` keys takes 40 ms on the first repetition and about 115 ms on each later one
+(hashbrown: 42 and 32 ms). A likely cause is that `runtime/clever_heap.h` puts freed slab
+blocks on a LIFO list in table order, so later allocations land on scattered cache lines.
+The bench's best-of-N hides it; a program that churns heap keys would pay it.

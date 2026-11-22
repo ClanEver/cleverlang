@@ -9034,6 +9034,15 @@ and rejected variants are in `docs/perf/HASHMAP.md`. `tests/cases/std_hashmap_sh
 covers growth, removal, heap value replacement, clear and tombstone reuse
 across snapshots.
 
+**Branch-free erase** (2026-11-22, `feat/v01-sweep`). `eraseAt` moves both counters, the
+growth budget by `e` and the tombstones by `1 - e` (`e`: the slot's group still has an
+empty byte), instead of branching on the table's contents. Paired against f2cd19cb, 11
+rounds: removal at 10^5 0.712× of before (11/11), from 1.458× to 1.038× the faster
+hashbrown (FxHash); every other row runs the same code (insertion 0.94 / 0.92× hashbrown
+at 10^5 / 10^6, iteration 0.75 / 0.90×, lookup 1.01 / 1.07×, removal at 10^6 1.14×,
+reserved insertion 1.22 / 1.07×, byte keys 1.30 / 1.59×). The table, what was tried and
+what is left are in `docs/perf/HASHMAP.md`.
+
 **Change log.**
 - 2026-11-15: §17.11 added (stream `std-hash`): `hash.clv`, `hashmap.clv`, the four
   compiler changes above, `bench/hashmap`.
@@ -9049,6 +9058,7 @@ across snapshots.
   covers the 10^6-key tables); the instruction-bound remark corrected; the quiet rerun
   above; `Buf` growth policy (§2.4) fixes the in-process regression of plain `realloc`.
 - 2026-11-18 (stream `perf/hashmap-hot`): scalar counters, byte control stores, first-group probing and shared-table coverage.
+- 2026-11-22 (`feat/v01-sweep`): branch-free counters in `eraseAt`; the benchmark above.
 
 ### 17.12 System I/O: `lib/std/io.clv`, `path.clv`, `log.clv`
 
