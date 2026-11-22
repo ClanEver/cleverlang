@@ -985,10 +985,88 @@ module MontField(N: U32, M: Array<U64, N>) {
     t
   }
 
-  fun mulSecret(a: &Array<Secret<U64>, N>, b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> =
+  // a * b / R mod m and a^2 / R mod m on secret limbs: for P-256's prime inlined at every
+  // use, the full product or square and then the shift reduction, as `mul` and `sq` do;
+  // for every other modulus one function per instance.
+  inline fun mulSecret(a: &Array<Secret<U64>, N>,
+    b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> =
+    if (P256SHAPE) { redcP256Secret(wideSecret(a, b)) } else { mulSecretCall(a, b) }
+  fun mulSecretCall(a: &Array<Secret<U64>, N>,
+    b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> =
     if (PM) { foldPmSecret(wideSecret(a, b)) } else { mulCarrySecret(a, b) }
+  inline fun sqSecret(a: &Array<Secret<U64>, N>): Array<Secret<U64>, N> =
+    if (P256SHAPE) { redcP256Secret(wideSqSecret(a)) } else { mulSecretCall(a, a) }
 
-  inline fun sqSecret(a: &Array<Secret<U64>, N>): Array<Secret<U64>, N> = mulSecret(a, a)
+  // ---- P-256 on secret limbs: the twins of `wideSq` and `redcP256` ---------------------
+  //
+  // ECDH multiplies secret points, so the products of P-256's Jacobian doubling and
+  // addition (lib/crypto/weierstrass.clv) run here; functions are not polymorphic in
+  // secrecy (SPEC-v1 §9.2), so these repeat the public ones line for line.
+
+  // The 2N-word square (`wideSq`).
+  inline fun wideSqSecret(a: &Array<Secret<U64>, N>): Array<Secret<U64>, NN> {
+    var t: Array<Secret<U64>, NN> = [0u64; NN]
+    for (i in 0u32 until N - 1) {
+      val ai = a[i]
+      var c: Secret<Bool> = false
+      for (j in i + 1 until N) {
+        val (s, co) = addCarry(t[i + j], a[j] *% ai, c)
+        t[i + j] = s
+        c = co
+      }
+      var d: Secret<Bool> = false
+      for (j in i + 1 until N - 1) {
+        val (s, co) = addCarry(t[i + j + 1], mulHi(a[j], ai), d)
+        t[i + j + 1] = s
+        d = co
+      }
+      val (h, _) = addCarry(mulHi(a[N - 1], ai), select(c, 1u64, 0u64), d)
+      t[i + N] = h
+    }
+    var top: Secret<U64> = 0u64
+    for (k in 0u32 until NN) {
+      val v = t[k]
+      t[k] = (v << 1) | top
+      top = v >> 63
+    }
+    var e: Secret<Bool> = false
+    for (i in 0u32 until N) {
+      val (s0, c0) = addCarry(t[2 * i], a[i] *% a[i], e)
+      val (s1, c1) = addCarry(t[2 * i + 1], mulHi(a[i], a[i]), c0)
+      t[2 * i] = s0
+      t[2 * i + 1] = s1
+      e = c1
+    }
+    t
+  }
+
+  // w / R mod m for P-256's prime and a 2N-word w below m R (`redcP256`).
+  inline fun redcP256Secret(w: &Array<Secret<U64>, NN>): Array<Secret<U64>, N> {
+    var t: Array<Secret<U64>, N> = [0u64; N]
+    for (j in 0u32 until N) { t[j] = w[j] }
+    var hi: Secret<Bool> = false
+    for (i in 0u32 until N) {
+      val k = t[0]
+      val v = ((k.toU128() << 64) | k.toU128()) -% (k.toU128() << 32)
+      val (s0, c0) = addCarry(t[1], k << 32, false)
+      val (s1, c1) = addCarry(t[2], k >> 32, c0)
+      val (s2, c2) = addCarry(t[N - 1], v.truncU64(), c1)
+      val (s3, c3) = addCarry(select(hi, 1u64, 0u64), (v >> 64).truncU64(), c2)
+      t[0] = s0
+      t[1] = s1
+      t[2] = s2
+      t[N - 1] = s3
+      hi = c3
+    }
+    var c: Secret<Bool> = false
+    for (j in 0u32 until N) {
+      val (s, co) = addCarry(t[j], w[N + j], c)
+      t[j] = s
+      c = co
+    }
+    condSubSecret(t, c | hi)
+    t
+  }
 
   inline fun isZeroSecret(a: &Array<Secret<U64>, N>): Secret<Bool> {
     var acc: Secret<U64> = 0u64
