@@ -249,6 +249,7 @@ def enc (K : List CTy) : DV → Val
   | .unit => .unit
   | .tup vs => tupV (encs K vs)
   | .vnt t k fs => .tag (dIdx K t) k (tupV (encs K fs))
+  | .seq ety xs => listLit (dIdx K (.buf ety)) (encs K xs)
 def encs (K : List CTy) : List DV → List Val
   | [] => []
   | v :: vs => enc K v :: encs K vs
@@ -257,17 +258,18 @@ end
 mutual
 /-- The kernel type the translation holds for a value agrees with it where the translation
 reads it: a Boolean is `.bool`, a `w`-bit word `.bv w` (and its number is below `2^w`), a
-tuple's components agree. -/
-def TyOK : RTy → DV → Prop
+tuple's components agree, a sequence's type is the datatype registered for `.buf ety`. -/
+def TyOK (K : List CTy) : RTy → DV → Prop
   | T, .bool _ => T = .bool
   | T, .word w n => T = .bv w.bits ∧ n < 2 ^ w.bits
   | _, .unit => True
-  | T, .tup vs => TyOKs T vs
+  | T, .tup vs => TyOKs K T vs
   | _, .vnt .. => True
-def TyOKs : RTy → List DV → Prop
+  | T, .seq ety _ => ∃ d, T = .data d ∧ K.findIdx? (tyEq · (.buf (eraseTyT ety))) = some d
+def TyOKs (K : List CTy) : RTy → List DV → Prop
   | _, [] => True
-  | T, [v] => TyOK T v
-  | T, v :: v' :: vs => ∃ A B, T = .pair A B ∧ TyOK A v ∧ TyOKs B (v' :: vs)
+  | T, [v] => TyOK K T v
+  | T, v :: v' :: vs => ∃ A B, T = .pair A B ∧ TyOK K A v ∧ TyOKs K B (v' :: vs)
 end
 
 /-! ## Association lists -/
@@ -341,7 +343,7 @@ theorem mem_of_lookup {β} {l : List (String × β)} {x : String} {v : β} (h : 
 
 /-- A Core value and the term the translation holds for it. -/
 def Rel (C : Nat → Val → Res) (K : List CTy) (A : Env) (v : DV) (t : TT) : Prop :=
-  ev C A t.tm = .ok (enc K v) ∧ TyOK t.ty v
+  ev C A t.tm = .ok (enc K v) ∧ TyOK K t.ty v
 
 /-- The locals: the same names, related values. -/
 def EnvRel (C : Nat → Val → Res) (K : List CTy) (A : Env) (ρ : VEnv) (env : List (String × TT)) : Prop :=
@@ -376,6 +378,74 @@ def OutS (C : Nat → Val → Res) (K : List CTy) (A : Env) (res : R VEnv) (s : 
 /-- The keys of the datatypes registered so far (`tyOf`). -/
 def keys (s : St) : List CTy := s.datas.toList.map (·.1)
 
+/-- Datatypes are only appended (existing entries keep both key and payload). -/
+def DExt (s s' : St) : Prop := ∃ l, s'.datas.toList = s.datas.toList ++ l
+
+theorem DExt.refl (s : St) : DExt s s := ⟨[], by simp⟩
+
+theorem DExt.trans {s1 s2 s3 : St} (h1 : DExt s1 s2) (h2 : DExt s2 s3) : DExt s1 s3 := by
+  obtain ⟨a, ha⟩ := h1; obtain ⟨b, hb⟩ := h2; exact ⟨a ++ b, by rw [hb, ha, List.append_assoc]⟩
+
+theorem DExt.of_eq {s s' : St} (hd : s'.datas = s.datas) : DExt s s' := ⟨[], by simp [hd]⟩
+
+theorem DExt.keys {s s' : St} (h : DExt s s') : ∃ l, keys s' = keys s ++ l := by
+  obtain ⟨l, hl⟩ := h; exact ⟨l.map (·.1), by simp [FromCoreSound.keys, hl]⟩
+
+theorem DExt.size {s s' : St} (h : DExt s s') : s.datas.size ≤ s'.datas.size := by
+  obtain ⟨l, hl⟩ := h
+  have := congrArg List.length hl
+  simp at this; omega
+
+theorem DExt.same {s s' : St} (h : DExt s s') {k : Nat} (hk : k < s.datas.size) :
+    s'.datas[k]? = s.datas[k]? := by
+  obtain ⟨l, hl⟩ := h
+  rw [← Array.getElem?_toList, ← Array.getElem?_toList, hl, List.getElem?_append_left (by simp [hk])]
+
+/-- Every list datatype entry in `s` maps its element type `e` to a matching kernel type `E`. -/
+def DatasOK (p : Program) (K : List CTy) (s : St) : Prop :=
+  ∀ d e E, s.datas[d]? = some (Clever.Core.Ty.buf e, [Clever.Kernel.Rec.Ty.unit, Clever.Kernel.Rec.Ty.pair E (Clever.Kernel.Rec.Ty.data d)]) →
+    ∀ v, CoreSem.hasTy p e v = true → TyOK K E v
+
+theorem DatasOK.empty (p : Program) (K : List CTy) : DatasOK p K {} := by
+  intro d e E h; simp at h
+
+/-- Every sequence helper registered in `s.helpers` has the matching body at its index in `s.fns`. -/
+def HelpersOK (s : St) : Prop :=
+  ∀ nm i, (nm, i) ∈ s.helpers →
+    (∀ d : Nat, nm = s!"$len{d}" → ∃ fn, s.fns[i]? = some (nm, fn) ∧
+      fn.body = .ite (isNilTm v0) (u64 0) (.op2 (.bin .add) (.call i (tailTm v0)) (u64 1))) ∧
+    (∀ d : Nat, nm = s!"$get{d}" → ∃ fn E, s.fns[i]? = some (nm, fn) ∧
+      fn.body = .ite (isNilTm (.op1 .fst v0)) (.trap E)
+        (.ite (.eq (.op1 .snd v0) (u64 0)) (headTm (.op1 .fst v0))
+          (.call i (pairTm (tailTm (.op1 .fst v0)) (.op2 (.bin .sub) (.op1 .snd v0) (u64 1)))))) ∧
+    (∀ d : Nat, nm = s!"$set{d}" → ∃ fn, s.fns[i]? = some (nm, fn) ∧
+      fn.body = .ite (isNilTm (.op1 .fst v0)) (.trap (.data d))
+        (.ite (.eq (.op1 .fst (.op1 .snd v0)) (u64 0))
+          (consTm d (.op1 .snd (.op1 .snd v0)) (tailTm (.op1 .fst v0)))
+          (consTm d (headTm (.op1 .fst v0))
+            (.call i (pairTm (tailTm (.op1 .fst v0))
+              (pairTm (.op2 (.bin .sub) (.op1 .fst (.op1 .snd v0)) (u64 1))
+                (.op1 .snd (.op1 .snd v0)))))))) ∧
+    (∀ d : Nat, nm = s!"$app{d}" → ∃ fn, s.fns[i]? = some (nm, fn) ∧
+      fn.body = .ite (isNilTm (.op1 .fst v0)) (.op1 .snd v0)
+        (consTm d (headTm (.op1 .fst v0)) (.call i (pairTm (tailTm (.op1 .fst v0)) (.op1 .snd v0))))) ∧
+    (∀ d : Nat, nm = s!"$take{d}" → ∃ fn, s.fns[i]? = some (nm, fn) ∧
+      fn.body = .ite (isNilTm (.op1 .fst v0)) (nilTm d)
+        (.ite (.eq (.op1 .snd v0) (u64 0)) (nilTm d)
+          (consTm d (headTm (.op1 .fst v0))
+            (.call i (pairTm (tailTm (.op1 .fst v0)) (.op2 (.bin .sub) (.op1 .snd v0) (u64 1))))))) ∧
+    (∀ d : Nat, nm = s!"$drop{d}" → ∃ fn, s.fns[i]? = some (nm, fn) ∧
+      fn.body = .ite (.eq (.op1 .snd v0) (u64 0)) (.op1 .fst v0)
+        (.ite (isNilTm (.op1 .fst v0)) (nilTm d)
+          (.call i (pairTm (tailTm (.op1 .fst v0)) (.op2 (.bin .sub) (.op1 .snd v0) (u64 1)))))) ∧
+    (∀ d : Nat, nm = s!"$rep{d}" → ∃ fn, s.fns[i]? = some (nm, fn) ∧
+      fn.body = .ite (.eq (.op1 .fst v0) (u64 0)) (nilTm d)
+        (consTm d (.op1 .snd v0)
+          (.call i (pairTm (.op2 (.bin .sub) (.op1 .fst v0) (u64 1)) (.op1 .snd v0)))))
+
+theorem HelpersOK.empty : HelpersOK {} := by
+  intro nm i h; simp at h
+
 /-- The functions only grow: the entries made so far stay as they are (an entry is set once,
 by the frame that pushed it, before the frame ends, so a step that starts after the push leaves
 it alone), and so do the Core functions registered so far. -/
@@ -383,7 +453,7 @@ structure FP (s s' : St) : Prop where
   size : s.fns.size ≤ s'.fns.size
   same : ∀ i, i < s.fns.size → s'.fns[i]? = s.fns[i]?
   users : ∀ g i, s.userFns.lookup g = some i → s'.userFns.lookup g = some i
-  helpers : ∃ l, s'.helpers = l ++ s.helpers ∧ ∀ e ∈ l, s.fns.size ≤ e.2
+  helpers : ∃ l, s'.helpers = l ++ s.helpers ∧ ∀ e ∈ l, s.fns.size ≤ e.2 ∧ e.2 < s'.fns.size
   /-- A Core function registered in the step has an entry of its name. -/
   uname : ∀ g i, s'.userFns.lookup g = some i → s.userFns.lookup g = some i ∨ (s'.fns[i]?).map (·.1) = some g
   /-- Only entries made in the step are certified in it. -/
@@ -403,8 +473,8 @@ theorem FP.trans {s1 s2 s3 : St} (h1 : FP s1 s2) (h2 : FP s2 s3) : FP s1 s3 := b
    fun g i h => h2.users g i (h1.users g i h),
    ⟨l2 ++ l1, by rw [e2, e1, List.append_assoc], fun e he => by
      rcases List.mem_append.1 he with he | he
-     · exact Nat.le_trans h1.size (b2 e he)
-     · exact b1 e he⟩, fun g i h => ?_, fun j hj => ?_, by rw [h2.memo, h1.memo], fun g i h => ?_⟩
+     · exact ⟨Nat.le_trans h1.size (b2 e he).1, (b2 e he).2⟩
+     · exact ⟨(b1 e he).1, Nat.lt_of_lt_of_le (b1 e he).2 h2.size⟩⟩, fun g i h => ?_, fun j hj => ?_, by rw [h2.memo, h1.memo], fun g i h => ?_⟩
   · rcases h2.uname g i h with h | h
     · rcases h1.uname g i h with h' | h'
       · exact .inl h'
@@ -431,20 +501,30 @@ theorem FP.of_eq {s s' : St} (hf : s'.fns = s.fns) (hu : s'.userFns = s.userFns)
    ⟨[], by rw [hh]; rfl, by simp⟩, fun _ _ h => .inl (by rw [← hu]; exact h),
    fun _ h => .inl (by rw [← hc]; exact h), hm, fun _ _ h => .inl (by rw [← hu]; exact h)⟩
 
+theorem FP.hw {s s' : St} (h : FP s s') (hw : ∀ e ∈ s.helpers, e.2 < s.fns.size) :
+    ∀ e ∈ s'.helpers, e.2 < s'.fns.size := by
+  intro e he
+  obtain ⟨lh, ehl, bhl⟩ := h.helpers
+  rw [ehl] at he
+  rcases List.mem_append.1 he with h' | h'
+  · exact (bhl e h').2
+  · exact Nat.lt_of_lt_of_le (hw e h') h.size
+
 /-- What every step of the translation keeps: datatypes are only added, effects only appended,
 functions only added. -/
 structure Step (s s' : St) : Prop where
-  keys : ∃ l, keys s' = keys s ++ l
+  dext : DExt s s'
   eff : ∃ l, s'.eff.toList = s.eff.toList ++ l
   fns : FP s s'
 
-theorem Step.refl (s : St) : Step s s := ⟨⟨[], by simp⟩, ⟨[], by simp⟩, FP.refl s⟩
+theorem Step.keys {s s' : St} (h : Step s s') : ∃ l, keys s' = keys s ++ l := h.dext.keys
+
+theorem Step.refl (s : St) : Step s s := ⟨DExt.refl s, ⟨[], by simp⟩, FP.refl s⟩
 
 theorem Step.trans {s1 s2 s3 : St} (h1 : Step s1 s2) (h2 : Step s2 s3) : Step s1 s3 := by
-  obtain ⟨⟨a, ha⟩, ⟨b, hb⟩, f1⟩ := h1
-  obtain ⟨⟨c, hc⟩, ⟨d, hd⟩, f2⟩ := h2
-  exact ⟨⟨a ++ c, by rw [hc, ha, List.append_assoc]⟩, ⟨b ++ d, by rw [hd, hb, List.append_assoc]⟩,
-    f1.trans f2⟩
+  obtain ⟨d1, ⟨b, hb⟩, f1⟩ := h1
+  obtain ⟨d2, ⟨d, hd⟩, f2⟩ := h2
+  exact ⟨d1.trans d2, ⟨b ++ d, by rw [hd, hb, List.append_assoc]⟩, f1.trans f2⟩
 
 theorem keysExt_trans {s1 s2 s3 : St} (h1 : ∃ l, keys s2 = keys s1 ++ l) (h2 : ∃ l, keys s3 = keys s2 ++ l) :
     ∃ l, keys s3 = keys s1 ++ l := by
@@ -454,18 +534,20 @@ theorem keysExt_trans {s1 s2 s3 : St} (h1 : ∃ l, keys s2 = keys s1 ++ l) (h2 :
 may fail (it was recorded because it may). -/
 def NC (T : Nat → Bool) (s : St) : Prop :=
   (∀ p ∈ s.env, cbelow s.fns.size p.2.tm = true) ∧ (∀ t ∈ s.eff.toList, cbelow s.fns.size t = true) ∧
-    (∀ t ∈ s.eff.toList, mayFail0 T t = true)
+    (∀ t ∈ s.eff.toList, mayFail0 T t = true) ∧ (∀ e ∈ s.helpers, e.2 < s.fns.size)
 
 theorem NC.grow {T : Nat → Bool} {s s' : St} (h : NC T s) (he : s'.env = s.env) (hf : s'.eff = s.eff)
-    (hn : s.fns.size ≤ s'.fns.size) : NC T s' :=
+    (hn : s.fns.size ≤ s'.fns.size) (hh : s'.helpers = s.helpers := by rfl) : NC T s' :=
   ⟨by rw [he]; exact fun p hp => cb_mono hn _ (h.1 p hp),
-   by rw [hf]; exact fun t ht => cb_mono hn _ (h.2.1 t ht), by rw [hf]; exact h.2.2⟩
+   by rw [hf]; exact fun t ht => cb_mono hn _ (h.2.1 t ht),
+   by rw [hf]; exact h.2.2.1,
+   by rw [hh]; exact fun e he => Nat.lt_of_lt_of_le (h.2.2.2 e he) hn⟩
 
 /-- `K` extends the keys of `s`: the datatypes the translation registers later. -/
 def KPre (s : St) (K : List CTy) : Prop := ∃ l, K = keys s ++ l
 
 theorem KPre.of_step {s s' : St} {K : List CTy} (h : Step s s') (hK : KPre s' K) : KPre s K := by
-  obtain ⟨⟨a, ha⟩, _⟩ := h
+  obtain ⟨a, ha⟩ := h.keys
   obtain ⟨b, hb⟩ := hK
   exact ⟨a ++ b, by rw [hb, ha, List.append_assoc]⟩
 
@@ -502,7 +584,7 @@ theorem totalIn_eq {s s' : St} {f : Nat} (hf : f < s.fns.size)
 
 theorem totalIn_fp {s s' : St} (h : FP s s') {f : Nat} (hf : f < s.fns.size) :
     totalIn s' f = totalIn s f :=
-  totalIn_eq hf (by rw [h.same f hf]) h.helpers
+  totalIn_eq hf (by rw [h.same f hf]) (by obtain ⟨l, e, b⟩ := h.helpers; exact ⟨l, e, fun x hx => (b x hx).1⟩)
 
 theorem TP.of_fp {T : Nat → Bool} {s s' : St} (h : FP s s') (hT : TP T s') : TP T s := by
   intro f hf
@@ -527,9 +609,10 @@ structure Ext (sf : St) (O : List Nat) (s : St) : Prop where
   head : ∀ i, i < s.fns.size → (sf.fns[i]?).map hd = (s.fns[i]?).map hd
   users : ∀ g i, s.userFns.lookup g = some i → sf.userFns.lookup g = some i
   helpers : ∃ l, sf.helpers = l ++ s.helpers ∧ ∀ e ∈ l, s.fns.size ≤ e.2
-  cert : ∀ j, j < s.fns.size → j ∈ sf.cert → j ∈ s.cert
+  dsame : ∀ k, k < s.datas.size → sf.datas[k]? = s.datas[k]?
 
-theorem Ext.of_fp {sf : St} {O : List Nat} {s s' : St} (h : FP s s') (he : Ext sf O s') : Ext sf O s := by
+theorem Ext.of_fp {sf : St} {O : List Nat} {s s' : St} (hd : DExt s s') (h : FP s s')
+    (he : Ext sf O s') : Ext sf O s := by
   obtain ⟨l1, e1, b1⟩ := h.helpers
   obtain ⟨l2, e2, b2⟩ := he.helpers
   exact ⟨Nat.le_trans h.size he.size,
@@ -539,40 +622,40 @@ theorem Ext.of_fp {sf : St} {O : List Nat} {s s' : St} (h : FP s s') (he : Ext s
    ⟨l2 ++ l1, by rw [e2, e1, List.append_assoc], fun e hm => by
      rcases List.mem_append.1 hm with hm | hm
      · exact Nat.le_trans h.size (b2 e hm)
-     · exact b1 e hm⟩, fun j hj hc => by
-     rcases h.cert j (he.cert j (Nat.lt_of_lt_of_le hj h.size) hc) with h' | ⟨ha, _⟩
-     · exact h'
-     · omega⟩
+     · exact (b1 e hm).1⟩,
+   fun k hk => by rw [he.dsame k (Nat.lt_of_lt_of_le hk hd.size), hd.same hk]⟩
 
 /-- The result type of entry `i` of `sf`. -/
 def retOf (sf : St) (i : Nat) : RTy := ((sf.fns[i]?).map (·.2.ret)).getD .unit
 
 /-- Core's call of `g` at fuel `m` (at arguments of its parameters' types) and the callee's answer
-at entry `i` agree. -/
+at entry `i` agree (including `&mut` final values packed into the result tuple). -/
 def CallRel (C : Nat → Val → Res) (sf : St) (p : Program) (K : List CTy) (m : Nat) (g : String)
     (i : Nat) : Prop :=
-  ∀ vs, match CoreSem.callFn m p g vs with
-    | .ok v => C i (tupV (encs K vs)) = .ok (enc K v) ∧ TyOK (retOf sf i) v
+  ∀ vs, match CoreSem.callFnMut m p g vs with
+    | .ok (v, ms) =>
+      let res := if ms.isEmpty then v else .tup (v :: ms)
+      C i (tupV (encs K vs)) = .ok (enc K res) ∧ TyOK K (retOf sf i) res
     | .trap => C i (tupV (encs K vs)) = .trap
     | .err => True
 
 /-- Every Core function registered in `s` is called right, at fuel up to `m`. -/
 def CallOK (C : Nat → Val → Res) (sf : St) (p : Program) (K : List CTy) (m : Nat) (s : St) : Prop :=
-  ∀ g i, s.userFns.lookup g = some i → i ∈ sf.cert → ∀ m', m' ≤ m → CallRel C sf p K m' g i
+  ∀ g i, s.userFns.lookup g = some i → ∀ m', m' ≤ m → CallRel C sf p K m' g i
 
 /-- The Core functions `s` has finished are called right one fuel further than those of `s`
 are: what their translated bodies give (the induction of `callOK_all`). -/
 def Good (C : Nat → Val → Res) (sf : St) (p : Program) (K : List CTy) (O : List Nat) (s : St) : Prop :=
-  ∀ g i, s.userFns.lookup g = some i → i ∈ sf.cert → i ∉ O → ∀ m, CallOK C sf p K m s →
+  ∀ g i, s.userFns.lookup g = some i → i ∉ O → ∀ m, CallOK C sf p K m s →
     CallRel C sf p K (m + 1) g i
 
 theorem CallOK.of_fp {C : Nat → Val → Res} {sf : St} {p : Program} {K : List CTy} {m : Nat}
     {s s' : St} (h : FP s s') (hc : CallOK C sf p K m s') : CallOK C sf p K m s :=
-  fun g i hg hc' m' hm' => hc g i (h.users g i hg) hc' m' hm'
+  fun g i hg m' hm' => hc g i (h.users g i hg) m' hm'
 
 theorem CallOK.mono {C : Nat → Val → Res} {sf : St} {p : Program} {K : List CTy} {m m' : Nat}
     {s : St} (hm : m' ≤ m) (hc : CallOK C sf p K m s) : CallOK C sf p K m' s :=
-  fun g i hg hc' k hk => hc g i hg hc' k (Nat.le_trans hk hm)
+  fun g i hg k hk => hc g i hg k (Nat.le_trans hk hm)
 
 /-- The global facts a step's meaning rests on: the datatypes `K`, the total functions `T`, the
 final state `sf` (with the open frames `O`, all pushed before `s`) and the Core functions called
@@ -582,36 +665,38 @@ structure GQ (T : Nat → Bool) (sf : St) (O : List Nat) (s s' : St) (K : List C
   ext : Ext sf O s'
   kpre : KPre s' K
   tp : TP T s'
-  /-- Every Core function registered is certified in the end (the scope of the theorems). -/
-  allc : ∀ g i, s'.userFns.lookup g = some i → i ∈ sf.cert
   /-- Of the state the step starts from: the entries of registered functions bear their names,
-  the certified ones are entries, no `when` scrutinee is memoized. -/
+  helpers are in range, and no `when` scrutinee is memoized. -/
   un : ∀ g i, s.userFns.lookup g = some i → (s.fns[i]?).map (·.1) = some g
-  cw : ∀ j ∈ s.cert, j < s.fns.size
+  hw : ∀ e ∈ s.helpers, e.2 < s.fns.size
   mem : s.memo = []
 
 structure GP (C : Nat → Val → Res) (T : Nat → Bool) (sf : St) (p : Program) (O : List Nat)
     (s s' : St) (K : List CTy) (m : Nat) : Prop where
   q : GQ T sf O s s' K
   call : CallOK C sf p K m s'
+  dok : DatasOK p K sf
+  hok : HelpersOK sf
 
 /-- Datatypes and functions only grow (effects and locals may be anything: a step between two
 paths that resets them). -/
 structure KF (s s' : St) : Prop where
-  keys : ∃ l, keys s' = keys s ++ l
+  dext : DExt s s'
   fns : FP s s'
 
-theorem KF.refl (s : St) : KF s s := ⟨⟨[], by simp⟩, FP.refl s⟩
+theorem KF.keys {s s' : St} (h : KF s s') : ∃ l, keys s' = keys s ++ l := h.dext.keys
+
+theorem KF.refl (s : St) : KF s s := ⟨DExt.refl s, FP.refl s⟩
 
 theorem KF.trans {s1 s2 s3 : St} (h1 : KF s1 s2) (h2 : KF s2 s3) : KF s1 s3 :=
-  ⟨keysExt_trans h1.keys h2.keys, h1.fns.trans h2.fns⟩
+  ⟨h1.dext.trans h2.dext, h1.fns.trans h2.fns⟩
 
 theorem KF.of_eq {s s' : St} (hd : s'.datas = s.datas) (hf : s'.fns = s.fns)
     (hu : s'.userFns = s.userFns) (hh : s'.helpers = s.helpers := by rfl)
     (hc : s'.cert = s.cert := by rfl) (hm : s'.memo = s.memo := by rfl) : KF s s' :=
-  ⟨⟨[], by rw [List.append_nil]; simp only [FromCoreSound.keys, hd]⟩, FP.of_eq hf hu hh hc hm⟩
+  ⟨DExt.of_eq hd, FP.of_eq hf hu hh hc hm⟩
 
-theorem Step.kf {s s' : St} (h : Step s s') : KF s s' := ⟨h.keys, h.fns⟩
+theorem Step.kf {s s' : St} (h : Step s s') : KF s s' := ⟨h.dext, h.fns⟩
 
 theorem KPre.of_kf {s s' : St} {K : List CTy} (h : KF s s') (hK : KPre s' K) : KPre s K :=
   kpre_of_keys h.keys hK
@@ -619,8 +704,8 @@ theorem KPre.of_kf {s s' : St} {K : List CTy} (h : KF s s') (hK : KPre s' K) : K
 /-- A segment `s1 .. s2` of a step `s .. s'`. -/
 theorem GQ.sub {T : Nat → Bool} {sf : St} {O : List Nat} {s s1 s2 s' : St} {K : List CTy}
     (h1 : KF s s1) (h2 : KF s2 s') (h : GQ T sf O s s' K) : GQ T sf O s1 s2 K :=
-  ⟨fun i hi => Nat.le_trans (h.open_lt i hi) h1.fns.size, h.ext.of_fp h2.fns,
-   KPre.of_kf h2 h.kpre, TP.of_fp h2.fns h.tp, fun g i hg => h.allc g i (h2.fns.users g i hg),
+  ⟨fun i hi => Nat.le_trans (h.open_lt i hi) h1.fns.size, h.ext.of_fp h2.dext h2.fns,
+   KPre.of_kf h2 h.kpre, TP.of_fp h2.fns h.tp,
    fun g i hg => by
      rcases h1.fns.uname g i hg with h' | h'
      · have := h.un g i h'
@@ -630,10 +715,12 @@ theorem GQ.sub {T : Nat → Bool} {sf : St} {O : List Nat} {s s1 s2 s' : St} {K 
          | some _ => exact (Array.getElem?_eq_some_iff.1 hx).1
        rw [h1.fns.same i hi]; exact this
      · exact h',
-   fun j hj => by
-     rcases h1.fns.cert j hj with h' | ⟨_, hb⟩
-     · exact Nat.lt_of_lt_of_le (h.cw j h') h1.fns.size
-     · exact hb,
+   fun e he => by
+     obtain ⟨lh, ehl, bhl⟩ := h1.fns.helpers
+     rw [ehl] at he
+     rcases List.mem_append.1 he with h' | h'
+     · exact (bhl e h').2
+     · exact Nat.lt_of_lt_of_le (h.hw e h') h1.fns.size,
    by rw [h1.fns.memo]; exact h.mem⟩
 
 /-- The first of two steps. -/
@@ -647,7 +734,7 @@ theorem GQ.r {T : Nat → Bool} {sf : St} {O : List Nat} {s s1 s' : St} {K : Lis
 theorem GP.sub {C : Nat → Val → Res} {T : Nat → Bool} {sf : St} {p : Program} {O : List Nat}
     {s s1 s2 s' : St} {K : List CTy} {m : Nat} (h1 : KF s s1) (h2 : KF s2 s')
     (h : GP C T sf p O s s' K m) : GP C T sf p O s1 s2 K m :=
-  ⟨h.q.sub h1 h2, h.call.of_fp h2.fns⟩
+  ⟨h.q.sub h1 h2, h.call.of_fp h2.fns, h.dok, h.hok⟩
 
 theorem GP.l {C : Nat → Val → Res} {T : Nat → Bool} {sf : St} {p : Program} {O : List Nat}
     {s s1 s' : St} {K : List CTy} {m : Nat} (h2 : Step s1 s') (h : GP C T sf p O s s' K m) :
@@ -660,7 +747,7 @@ theorem GP.r {C : Nat → Val → Res} {T : Nat → Bool} {sf : St} {p : Program
 theorem GP.mono {C : Nat → Val → Res} {T : Nat → Bool} {sf : St} {p : Program} {O : List Nat}
     {s s' : St} {K : List CTy} {m m' : Nat} (hm : m' ≤ m) (h : GP C T sf p O s s' K m) :
     GP C T sf p O s s' K m' :=
-  ⟨h.q, h.call.mono hm⟩
+  ⟨h.q, h.call.mono hm, h.dok, h.hok⟩
 
 theorem GP.dn {C : Nat → Val → Res} {T : Nat → Bool} {sf : St} {p : Program} {O : List Nat}
     {s s' : St} {K : List CTy} {m : Nat} (h : GP C T sf p O s s' K (m + 1)) : GP C T sf p O s s' K m :=
@@ -668,13 +755,13 @@ theorem GP.dn {C : Nat → Val → Res} {T : Nat → Bool} {sf : St} {p : Progra
 
 /-- A step keeps the finished Core functions called right. -/
 def GS (C : Nat → Val → Res) (T : Nat → Bool) (sf : St) (p : Program) (s s' : St) : Prop :=
-  ∀ K O, GQ T sf O s s' K → Good C sf p K O s → Good C sf p K O s'
+  ∀ K O, GQ T sf O s s' K → DatasOK p K sf → HelpersOK sf → Good C sf p K O s → Good C sf p K O s'
 
 theorem GS.of_users {C : Nat → Val → Res} {T : Nat → Bool} {sf : St} {p : Program} {s s' : St}
     (hu : s'.userFns = s.userFns) : GS C T sf p s s' := by
-  intro K O _ hg g i hgi hci hO m hc
+  intro K O _ _ _ hg g i hgi hO m hc
   rw [hu] at hgi
-  exact hg g i hgi hci hO m (fun g' i' h hc' m' hm => hc g' i' (by rw [hu]; exact h) hc' m' hm)
+  exact hg g i hgi hO m (fun g' i' h m' hm => hc g' i' (by rw [hu]; exact h) m' hm)
 
 theorem GS.refl {C : Nat → Val → Res} {T : Nat → Bool} {sf : St} {p : Program} (s : St) :
     GS C T sf p s s := GS.of_users rfl
@@ -682,7 +769,7 @@ theorem GS.refl {C : Nat → Val → Res} {T : Nat → Bool} {sf : St} {p : Prog
 theorem GS.transK {C : Nat → Val → Res} {T : Nat → Bool} {sf : St} {p : Program} {s s1 s' : St}
     (st1 : KF s s1) (st2 : KF s1 s') (h1 : GS C T sf p s s1) (h2 : GS C T sf p s1 s') :
     GS C T sf p s s' :=
-  fun K O hq hg => h2 K O (hq.sub st1 (KF.refl s')) (h1 K O (hq.sub (KF.refl s) st2) hg)
+  fun K O hq hd hh hg => h2 K O (hq.sub st1 (KF.refl s')) hd hh (h1 K O (hq.sub (KF.refl s) st2) hd hh hg)
 
 theorem GS.trans {C : Nat → Val → Res} {T : Nat → Bool} {sf : St} {p : Program} {s s1 s' : St}
     (st1 : Step s s1) (st2 : Step s1 s') (h1 : GS C T sf p s s1) (h2 : GS C T sf p s1 s') :
@@ -928,19 +1015,19 @@ theorem mapM_ok {α β} {f : α → M β} {Q : St → St → Prop} {R : α → �
 def TyQ (s s' : St) : Prop :=
   s'.env = s.env ∧ s'.eff = s.eff ∧
     (s'.fns = s.fns ∧ s'.userFns = s.userFns ∧ s'.helpers = s.helpers ∧ s'.cert = s.cert ∧ s'.memo = s.memo) ∧
-    ∃ l, keys s' = keys s ++ l
+    DExt s s'
 
-theorem TyQ.refl (s : St) : TyQ s s := ⟨rfl, rfl, ⟨rfl, rfl, rfl, rfl, rfl⟩, [], by simp⟩
+theorem TyQ.refl (s : St) : TyQ s s := ⟨rfl, rfl, ⟨rfl, rfl, rfl, rfl, rfl⟩, DExt.refl s⟩
 
 theorem TyQ.trans {s1 s2 s3 : St} (h1 : TyQ s1 s2) (h2 : TyQ s2 s3) : TyQ s1 s3 := by
-  obtain ⟨e1, f1, ⟨g1, u1, w1, c1, m1⟩, a, ha⟩ := h1
-  obtain ⟨e2, f2, ⟨g2, u2, w2, c2, m2⟩, b, hb⟩ := h2
+  obtain ⟨e1, f1, ⟨g1, u1, w1, c1, m1⟩, d1⟩ := h1
+  obtain ⟨e2, f2, ⟨g2, u2, w2, c2, m2⟩, d2⟩ := h2
   exact ⟨e2.trans e1, f2.trans f1, ⟨g2.trans g1, u2.trans u1, w2.trans w1, c2.trans c1, m2.trans m1⟩,
-    a ++ b, by rw [hb, ha, List.append_assoc]⟩
+    d1.trans d2⟩
 
 theorem TyQ.step {s s' : St} (h : TyQ s s') : Step s s' := by
-  obtain ⟨_, he, ⟨hg, hu, hw, hc, hm⟩, l, hl⟩ := h
-  exact ⟨⟨l, hl⟩, ⟨[], by simp [he]⟩, FP.of_eq hg hu hw hc hm⟩
+  obtain ⟨_, he, ⟨hg, hu, hw, hc, hm⟩, hd⟩ := h
+  exact ⟨hd, ⟨[], by simp [he]⟩, FP.of_eq hg hu hw hc hm⟩
 
 theorem keys_push (s : St) (k : CTy) (x : List RTy) :
     keys { s with datas := s.datas.push (k, x) } = keys s ++ [k] := by
@@ -962,14 +1049,11 @@ theorem register_q {s s3 s4 : St} {k : CTy} {x : List RTy}
     (hq : TyQ { s with datas := s.datas.push (k, []) } s3)
     (h4 : s4 = { s3 with datas := s3.datas.set! s.datas.size (k, x) }) : TyQ s s4 := by
   subst h4
-  obtain ⟨e1, f1, ⟨g1, u1, w1, c1, m1⟩, l1, hk1⟩ := hq
+  obtain ⟨e1, f1, ⟨g1, u1, w1, c1, m1⟩, l1, hl1⟩ := hq
   refine ⟨by simpa using e1, by simpa using f1, ⟨by simpa using g1, by simpa using u1, by simpa using w1,
-    by simpa using c1, by simpa using m1⟩, [k] ++ l1, ?_⟩
-  have hk : (keys s3)[s.datas.size]? = some k := by
-    rw [hk1, keys_push]
-    have : (keys s).length = s.datas.size := by simp [keys]
-    simp [List.getElem?_append_right, this]
-  rw [keys_set _ _ _ _ hk, hk1, keys_push, List.append_assoc]
+    by simpa using c1, by simpa using m1⟩, (k, x) :: l1, ?_⟩
+  simp only [Array.toList_set!, hl1, Array.toList_push, List.append_assoc, List.singleton_append]
+  rw [List.set_append]; simp
 
 theorem tyOf_q : ∀ (fu : Nat) (p : Program) (t0 : CTy) (s s' : St) (T : RTy),
     tyOfN fu p t0 s = .ok (T, s') → TyQ s s' := by
@@ -1110,7 +1194,7 @@ theorem tyOf_adt : ∀ (fu : Nat) (p : Program) (t0 : CTy) (s s' : St) (T : RTy)
         subst hs'
         subst h9'
         refine ⟨_, hT, ?_⟩
-        obtain ⟨-, -, -, l1, hk1⟩ := q1
+        obtain ⟨l1, hk1⟩ := q1.2.2.2.keys
         have hnone : (keys s2).findIdx? (tyEq · (Ty.adt n as)) = none := by
           rw [findIdx_keys, hfi]
         rw [keys_set _ _ _ _ (by rw [hk1, keys_push]; simp [List.getElem?_append_right,
@@ -1118,10 +1202,67 @@ theorem tyOf_adt : ∀ (fu : Nat) (p : Program) (t0 : CTy) (s s' : St) (T : RTy)
           List.append_assoc, List.findIdx?_append, hnone]
         simp [List.findIdx?_cons, tyEq_refl, keys]
 
-theorem tyoks_tuple {p : Program} :
+/-- The datatype `tyOf` gives a sequence type is the first with `.buf e` as key. -/
+theorem tyOf_seq : ∀ (fu : Nat) (p : Program) (t0 : CTy) (s s' : St) (T : RTy) (e : CTy),
+    tyOfN fu p t0 s = .ok (T, s') →
+    (eraseTyT t0 = .buf e ∨ eraseTyT t0 = .slice e ∨ ∃ k, eraseTyT t0 = .array e k) →
+    ∃ d, T = .data d ∧ (keys s').findIdx? (tyEq · (.buf e)) = some d := by
+  intro fu p t0 s s' T e h hE
+  cases fu with
+  | zero => simp only [tyOfN] at h; exact absurd h tooDeep_ne
+  | succ fu =>
+    have hgo : ∀ (s s' : St) (T : RTy),
+        (do
+          let __do_lift ← get
+          match Array.findIdx? (fun x => tyEq x.fst e.buf) __do_lift.datas with
+            | some i => pure (Ty.data i)
+            | none => do
+              let __do_lift ← get
+              modify fun s =>
+                  { datas := s.datas.push (e.buf, []), fns := s.fns, env := s.env, eff := s.eff,
+                    memo := s.memo, invs := s.invs, broke := s.broke, dispN := s.dispN,
+                    measures := s.measures, userFns := s.userFns, helpers := s.helpers, cert := s.cert }
+              let E ← tyOfN fu p e
+              modify fun s =>
+                  { datas := s.datas.set! __do_lift.datas.size
+                      (e.buf, [Ty.unit, Ty.pair E (Ty.data __do_lift.datas.size)]),
+                    fns := s.fns, env := s.env, eff := s.eff, memo := s.memo, invs := s.invs,
+                    broke := s.broke, dispN := s.dispN, measures := s.measures, userFns := s.userFns,
+                    helpers := s.helpers, cert := s.cert }
+              pure (Ty.data __do_lift.datas.size) : M RTy) s = .ok (T, s') →
+        ∃ d, T = .data d ∧ (keys s').findIdx? (tyEq · (.buf e)) = some d := by
+      intro s s' T h
+      obtain ⟨st, s1, h1, h2⟩ := bind_ok h
+      obtain ⟨ha, hb⟩ := get_ok h1; subst ha hb
+      cases hfi : Array.findIdx? (fun (x : CTy × List RTy) => tyEq x.fst e.buf) s1.datas with
+      | some i =>
+        simp only [hfi] at h2; obtain ⟨rfl, rfl⟩ := pure_ok h2
+        exact ⟨i, rfl, by rw [findIdx_keys, hfi]⟩
+      | none =>
+        simp only [hfi] at h2
+        obtain ⟨st2, s2, h3, h4⟩ := bind_ok h2
+        obtain ⟨ha2, hb2⟩ := get_ok h3; subst ha2 hb2
+        obtain ⟨_, s3, h5, h6⟩ := bind_ok h4
+        have := modify_ok h5; subst this
+        obtain ⟨E, s4, h7, h8⟩ := bind_ok h6
+        have q1 := tyOf_q fu p e _ _ _ h7
+        obtain ⟨_, s5, h9, h10⟩ := bind_ok h8
+        have h9' := modify_ok h9
+        obtain ⟨hT, hs'⟩ := pure_ok h10; subst hs' h9'
+        refine ⟨_, hT, ?_⟩
+        obtain ⟨l1, hk1⟩ := q1.2.2.2.keys
+        have hnone : (keys s2).findIdx? (tyEq · (.buf e)) = none := by rw [findIdx_keys, hfi]
+        rw [keys_set _ _ _ _ (by rw [hk1, keys_push]; simp [List.getElem?_append_right,
+          show (keys s2).length = s2.datas.size by simp [keys]]), hk1, keys_push,
+          List.append_assoc, List.findIdx?_append, hnone]
+        simp [List.findIdx?_cons, tyEq_refl, keys]
+    simp only [tyOfN] at h
+    rcases hE with hE | hE | ⟨k, hE⟩ <;> (rw [hE] at h; exact hgo s s' T h)
+
+theorem tyoks_tuple {K : List CTy} {p : Program} :
     ∀ {ts : List CTy} {Ts : List RTy} {vs : List DV},
-    Forall2 (fun a b => ∀ v, CoreSem.hasTy p a v = true → TyOK b v) ts Ts →
-    CoreSem.hasTys p ts vs = true → TyOKs (tupleTy Ts) vs
+    Forall2 (fun a b => ∀ v, CoreSem.hasTy p a v = true → TyOK K b v) ts Ts →
+    CoreSem.hasTys p ts vs = true → TyOKs K (tupleTy Ts) vs
   | [], [], [], _, _ => by simp [TyOKs]
   | [t], [T], [v], h, hv => by
     simp only [CoreSem.hasTys, Bool.and_eq_true] at hv
@@ -1146,50 +1287,90 @@ theorem forall2_map_fields {R : CTy → RTy → Prop} :
   | [], _ :: _, h | _ :: _, [], h => h.elim
 
 /-- A value of type `t` agrees with the kernel type `tyOf` gives `t`. -/
-theorem tyOf_tyok : ∀ (fu : Nat) (p : Program) (t0 : CTy) (v : DV) (s s' : St) (T : RTy),
-    CoreSem.hasTy p t0 v = true → tyOfN fu p t0 s = .ok (T, s') → TyOK T v := by
+theorem tyOf_tyok : ∀ (fu : Nat) (p : Program) (K : List CTy) (t0 : CTy) (v : DV) (s s' : St) (T : RTy),
+    KPre s' K → CoreSem.hasTy p t0 v = true → tyOfN fu p t0 s = .ok (T, s') → TyOK K T v := by
   intro fu
   induction fu with
-  | zero => intro p t0 v s s' T _ h; simp only [tyOfN] at h; exact absurd h tooDeep_ne
+  | zero => intro p K t0 v s s' T _ _ h; simp only [tyOfN] at h; exact absurd h tooDeep_ne
   | succ fu ih =>
-    intro p t0 v s s' T hv h
-    simp only [tyOfN] at h
+    intro p K t0 v s s' T hK hv h
     cases v with
     | unit => simp [TyOK]
     | vnt => simp [TyOK]
     | bool b =>
+      simp only [tyOfN] at h
       simp only [CoreSem.hasTy] at hv
       generalize eraseTyT t0 = t at h hv
       cases t <;> simp at hv
       obtain ⟨rfl, rfl⟩ := pure_ok h; simp [TyOK]
     | word w n =>
+      simp only [tyOfN] at h
       simp only [CoreSem.hasTy] at hv
       generalize eraseTyT t0 = t at h hv
       cases t <;> simp at hv
       · obtain ⟨rfl, rfl⟩ := pure_ok h; simp [TyOK, hv.1, hv.2]
       · obtain ⟨rfl, rfl⟩ := pure_ok h; simp [TyOK, hv.1, hv.2]
     | tup vs =>
+      simp only [tyOfN] at h
       simp only [CoreSem.hasTy] at hv
       generalize eraseTyT t0 = t at h hv
       cases t <;> simp only [Bool.false_eq_true] at hv <;> simp only at h
       case tuple ts =>
         obtain ⟨Ts, h1, rfl⟩ := map_ok h
-        have := (mapM_ok TyQ.refl TyQ.trans
-          (R := fun a b => ∀ v, CoreSem.hasTy p a v = true → TyOK b v)
-          (fun a s b s' h => ⟨tyOf_q fu p a s s' b h, fun v hv => ih p a v s s' b hv h⟩) h1).2
+        have hrel : ∀ {l : List CTy} {s1 s2 : St} {Rs : List RTy},
+            l.mapM (tyOfN fu p) s1 = .ok (Rs, s2) → KPre s2 K →
+            Forall2 (fun a b => ∀ v, CoreSem.hasTy p a v = true → TyOK K b v) l Rs := by
+          intro l
+          induction l with
+          | nil => intro s1 s2 Rs hm _; rw [List.mapM_nil] at hm; obtain ⟨rfl, -⟩ := pure_ok hm; trivial
+          | cons a l ihl =>
+            intro s1 s2 Rs hm hK2
+            rw [List.mapM_cons] at hm
+            obtain ⟨b, sa, ha, hm2⟩ := bind_ok hm
+            obtain ⟨bs, sb, hbs, hm3⟩ := bind_ok hm2
+            obtain ⟨rfl, rfl⟩ := pure_ok hm3
+            have qb := (mapM_ok TyQ.refl TyQ.trans (R := fun _ _ => True)
+              (fun a' s' b' s'' h' => ⟨tyOf_q fu p a' s' s'' b' h', trivial⟩) hbs).1
+            exact ⟨fun v hv => ih p K a v s1 sa b (KPre.of_step qb.step hK2) hv ha, ihl hbs hK2⟩
         simp only [TyOK]
-        exact tyoks_tuple this hv
+        exact tyoks_tuple (hrel h1 hK) hv
       case record r =>
         cases hd : p.findData? r with
         | none => simp [hd] at hv
         | some d =>
           simp only [hd] at hv h
           obtain ⟨Ts, h1, rfl⟩ := map_ok h
-          have := (mapM_ok TyQ.refl TyQ.trans
-            (R := fun (a : FieldDef) b => ∀ v, CoreSem.hasTy p a.ty v = true → TyOK b v)
-            (fun a s b s' h => ⟨tyOf_q fu p a.ty s s' b h, fun v hv => ih p a.ty v s s' b hv h⟩) h1).2
+          have hrel : ∀ {l : List FieldDef} {s1 s2 : St} {Rs : List RTy},
+              l.mapM (fun f => tyOfN fu p f.ty) s1 = .ok (Rs, s2) → KPre s2 K →
+              Forall2 (fun (a : FieldDef) b => ∀ v, CoreSem.hasTy p a.ty v = true → TyOK K b v) l Rs := by
+            intro l
+            induction l with
+            | nil => intro s1 s2 Rs hm _; rw [List.mapM_nil] at hm; obtain ⟨rfl, -⟩ := pure_ok hm; trivial
+            | cons a l ihl =>
+              intro s1 s2 Rs hm hK2
+              rw [List.mapM_cons] at hm
+              obtain ⟨b, sa, ha, hm2⟩ := bind_ok hm
+              obtain ⟨bs, sb, hbs, hm3⟩ := bind_ok hm2
+              obtain ⟨rfl, rfl⟩ := pure_ok hm3
+              have qb := (mapM_ok TyQ.refl TyQ.trans (R := fun _ _ => True)
+                (fun (a' : FieldDef) s' b' s'' h' => ⟨tyOf_q fu p a'.ty s' s'' b' h', trivial⟩) hbs).1
+              exact ⟨fun v hv => ih p K a.ty v s1 sa b (KPre.of_step qb.step hK2) hv ha, ihl hbs hK2⟩
           simp only [TyOK]
-          exact tyoks_tuple (forall2_map_fields this) hv
+          exact tyoks_tuple (forall2_map_fields (hrel h1 hK)) hv
+    | seq ety xs =>
+      simp only [CoreSem.hasTy] at hv
+      have hcase : ∃ e, (eraseTyT t0 = .buf e ∨ eraseTyT t0 = .slice e ∨ ∃ k, eraseTyT t0 = .array e k) ∧
+          tyEq (eraseTyT ety) e = true := by
+        cases hE : eraseTyT t0 <;> simp only [hE, Bool.and_eq_true, Bool.false_eq_true] at hv
+        case buf e => exact ⟨e, .inl rfl, hv.1⟩
+        case array e k => exact ⟨e, .inr (.inr ⟨k, rfl⟩), hv.1.1⟩
+        case slice e => exact ⟨e, .inr (.inl rfl), hv.1⟩
+      obtain ⟨e, hE, hte⟩ := hcase
+      obtain ⟨d, rfl, hfi⟩ := tyOf_seq (fu + 1) p t0 s s' T e h hE
+      obtain ⟨l, rfl⟩ := hK
+      have heq : eraseTyT ety = e := (tyEq_iff _ _).1 hte
+      refine ⟨d, rfl, ?_⟩
+      rw [heq, List.findIdx?_append, hfi]; rfl
 
 /-! ## Equality of data -/
 
@@ -1215,7 +1396,7 @@ theorem hasTy_cross {p : Program} {t : CTy} {a b : DV} (ha : CoreSem.hasTy p t a
     (hb : CoreSem.hasTy p t b = true)
     (hab : match a, b with
       | .bool _, .bool _ | .word .., .word .. | .unit, .unit | .tup _, .tup _
-      | .vnt .., .vnt .. => False
+      | .vnt .., .vnt .. | .seq .., .seq .. => False
       | _, _ => True) : False := by
   cases a <;> cases b <;> simp only at hab <;> simp only [CoreSem.hasTy] at ha hb <;>
     (generalize eraseTyT t = t' at ha hb; cases t' <;> simp_all)
@@ -1275,14 +1456,47 @@ theorem enc_beq (K : List CTy) (p : Program) : ∀ (t : CTy) (a b : DV),
               exact enc_beqs K p _ as bs ha.2 hb.2
             · have : (k == j) = false := by simpa using hkj
               simp [this, hkj]
+  | t, .seq e1 as, .seq e2 bs, ha, hb => by
+    simp only [CoreSem.hasTy] at ha hb
+    simp only [CoreSem.DV.beq, enc]
+    have hse : ∃ e, tyEq (eraseTyT e1) e = true ∧ tyEq (eraseTyT e2) e = true ∧
+        CoreSem.hasTyAll p e as = true ∧ CoreSem.hasTyAll p e bs = true := by
+      cases ht : eraseTyT t <;> simp only [ht, Bool.and_eq_true, Bool.false_eq_true] at ha hb
+      case buf e => exact ⟨e, ha.1, hb.1, ha.2, hb.2⟩
+      case array e k => exact ⟨e, ha.1.1, hb.1.1, ha.2, hb.2⟩
+      case slice e => exact ⟨e, ha.1, hb.1, ha.2, hb.2⟩
+    obtain ⟨e, he1, he2, has, hbs⟩ := hse
+    have e1' := tyEq_sound _ _ he1
+    have e2' := tyEq_sound _ _ he2
+    have hd : dIdx K (.buf e1) = dIdx K (.buf e2) := by
+      simp only [dIdx, eraseTyT, e1', e2']
+    rw [hd]
+    exact enc_beqs_list K p e (dIdx K (.buf e2)) as bs has hbs
   | t, .bool _, .word .., ha, hb | t, .bool _, .unit, ha, hb | t, .bool _, .tup _, ha, hb
-  | t, .bool _, .vnt .., ha, hb | t, .word .., .bool _, ha, hb | t, .word .., .unit, ha, hb
-  | t, .word .., .tup _, ha, hb | t, .word .., .vnt .., ha, hb | t, .unit, .bool _, ha, hb
-  | t, .unit, .word .., ha, hb | t, .unit, .tup _, ha, hb | t, .unit, .vnt .., ha, hb
+  | t, .bool _, .vnt .., ha, hb | t, .bool _, .seq .., ha, hb
+  | t, .word .., .bool _, ha, hb | t, .word .., .unit, ha, hb
+  | t, .word .., .tup _, ha, hb | t, .word .., .vnt .., ha, hb | t, .word .., .seq .., ha, hb
+  | t, .unit, .bool _, ha, hb | t, .unit, .word .., ha, hb | t, .unit, .tup _, ha, hb
+  | t, .unit, .vnt .., ha, hb | t, .unit, .seq .., ha, hb
   | t, .tup _, .bool _, ha, hb | t, .tup _, .word .., ha, hb | t, .tup _, .unit, ha, hb
-  | t, .tup _, .vnt .., ha, hb | t, .vnt .., .bool _, ha, hb | t, .vnt .., .word .., ha, hb
-  | t, .vnt .., .unit, ha, hb | t, .vnt .., .tup _, ha, hb =>
+  | t, .tup _, .vnt .., ha, hb | t, .tup _, .seq .., ha, hb
+  | t, .vnt .., .bool _, ha, hb | t, .vnt .., .word .., ha, hb
+  | t, .vnt .., .unit, ha, hb | t, .vnt .., .tup _, ha, hb | t, .vnt .., .seq .., ha, hb
+  | t, .seq .., .bool _, ha, hb | t, .seq .., .word .., ha, hb | t, .seq .., .unit, ha, hb
+  | t, .seq .., .tup _, ha, hb | t, .seq .., .vnt .., ha, hb =>
     (hasTy_cross ha hb trivial).elim
+theorem enc_beqs_list (K : List CTy) (p : Program) (e : CTy) (d : Nat) : ∀ (as bs : List DV),
+    CoreSem.hasTyAll p e as = true → CoreSem.hasTyAll p e bs = true →
+    (CoreSem.DV.beqs as bs = true ↔ listLit d (encs K as) = listLit d (encs K bs))
+  | [], [], _, _ => by simp [CoreSem.DV.beqs, encs, listLit]
+  | [], _ :: _, _, _ => by simp [CoreSem.DV.beqs, encs, listLit]
+  | _ :: _, [], _, _ => by simp [CoreSem.DV.beqs, encs, listLit]
+  | a :: as, b :: bs, ha, hb => by
+    simp only [CoreSem.hasTyAll, Bool.and_eq_true] at ha hb
+    simp only [CoreSem.DV.beqs, Bool.and_eq_true, encs, listLit, List.foldr_cons,
+      Val.tag.injEq, Val.pair.injEq, true_and]
+    exact ⟨fun ⟨h1, h2⟩ => ⟨(enc_beq K p e a b ha.1 hb.1).1 h1, (enc_beqs_list K p e d as bs ha.2 hb.2).1 h2⟩,
+      fun ⟨h1, h2⟩ => ⟨(enc_beq K p e a b ha.1 hb.1).2 h1, (enc_beqs_list K p e d as bs ha.2 hb.2).2 h2⟩⟩
 theorem enc_beqs (K : List CTy) (p : Program) : ∀ (ts : List CTy) (as bs : List DV),
     CoreSem.hasTys p ts as = true → CoreSem.hasTys p ts bs = true →
     (CoreSem.DV.beqs as bs = true ↔ tupV (encs K as) = tupV (encs K bs))
@@ -1745,14 +1959,37 @@ mutual
 Core functions `G` names. -/
 def fragE (G : String → Bool) : Expr → Bool
   | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. | .unreachable _ | .unwrapFail .. => true
-  | .unary _ _ a | .field _ a _ _ _ | .variantField _ a _ _ => fragE G a
+  | .unary _ _ a | .field _ a _ _ _ | .variantField _ a _ _ | .arrayRepeat _ a _ => fragE G a
   | .cast t k a => castOK k && !(a.ty.isSInt || t.isSInt) && fragE G a
   | .binary _ _ op a b => opOK op && fragE G a && fragE G b
   | .ite _ c a b => fragE G c && fragE G a && fragE G b
   | .block _ ss r => fragSs G ss && fragE G r
-  | .tuple _ es | .record _ _ es | .construct _ _ es => fragEs G es
+  | .tuple _ es | .record _ _ es | .construct _ _ es | .arrayLit _ es => fragEs G es
   | .cases _ sc arms d => fragE G sc && !(sc matches .call ..) && fragArms G arms && fragOpt G d && !arms.isEmpty
+  | .call _ _ g args => G g && fragArgs G args
+  | .ofPlace _ pl => fragPl pl
+  | .index _ _ a i _ => fragE G a && fragE G i
+  | .sliceOp _ _ op pls args _ => fragSliceOp G op pls args
   | _ => false
+def fragSliceOp (G : String → Bool) (op : SliceOp) (pls : List Place) (args : List Expr) : Bool :=
+  match op, pls, args with
+  | .bufShare, [pl], [] => fragPl pl
+  | .len, [pl], [] => fragPl pl
+  | .bufNew, [], [] => true
+  | .bufWithCap, [], [e] => fragE G e
+  | .bufLit _, [], [] => true
+  | .bufOfSlice, [pl], [] => fragPl pl
+  | .bufZeros, [], [e] => fragE G e
+  | .bufPush, [.var ..], [v] => fragE G v
+  | .bufAppend, [.var .., pl2], [] => fragPl pl2
+  | .bufTruncate, [.var ..], [e] => fragE G e
+  | .bufResize, [.var ..], [ne, fe] | .bufResizeUninit, [.var ..], [ne, fe] =>
+    fragE G ne && fragE G fe
+  | .bufSwap, [pl], [] => fragPl pl
+  | .bufSwap, [.var ..], [ie, je] => fragE G ie && fragE G je
+  | .copyFrom, [.var .., pl2], [] => fragPl pl2
+  | .fill, [.var ..], [fe] => fragE G fe
+  | _, _, _ => false
 def fragEs (G : String → Bool) : List Expr → Bool
   | [] => true
   | e :: es => fragE G e && fragEs G es
@@ -1763,8 +2000,10 @@ def fragOpt (G : String → Bool) : Option Expr → Bool
   | some e => fragE G e
   | none => true
 def fragS (G : String → Bool) : Stmt → Bool
-  | .let _ _ _ _ e | .expr _ e => fragE G e
+  | .let _ _ _ _ e | .expr _ e | .letTuple _ _ e => fragE G e
   | .assign _ (.var ..) e => fragE G e
+  | .assign _ (.index _ _ (.var ..) i _) e => fragE G i && fragE G e
+  | .forRange _ _ _ (.lit _ a) (.lit _ b) body => decide (b ≤ a + 64) && fragSs G body
   | _ => false
 def fragSs (G : String → Bool) : List Stmt → Bool
   | [] => true
@@ -1798,14 +2037,15 @@ theorem frag_ctl (G : String → Bool) : ∀ e : Expr, fragE G e = true → expr
     simp [exprCtl, frag_ctl G c h.1.1, frag_ctl G a h.1.2, frag_ctl G b h.2]
   | .block _ ss r, h => by
     simp only [fragE, Bool.and_eq_true] at h; simp [exprCtl, fragSs_ctl G ss h.1, frag_ctl G r h.2]
-  | .tuple _ es, h | .record _ _ es, h | .construct _ _ es, h => by
+  | .tuple _ es, h | .record _ _ es, h | .construct _ _ es, h | .arrayLit _ es, h => by
     simp only [fragE] at h; simp [exprCtl, fragEs_ctl G es h]
   | .cases _ sc arms d, h => by
     simp only [fragE, Bool.and_eq_true] at h
     simp [exprCtl, frag_ctl G sc h.1.1.1.1, fragArms_ctl G arms h.1.1.2, fragOpt_ctl G d h.1.2]
-  | .call .., h | .ofPlace .., h | .sliceOp .., h
-  | .intrinsic .., h | .index .., h | .arrayLit .., h | .arrayRepeat .., h
-  | .prim .., h => by simp [fragE] at h
+  | .call _ _ _ args, h => by
+    simp only [fragE, Bool.and_eq_true] at h; simp [exprCtl, fragArgs_ctl G args h.2]
+  | .ofPlace .., _ | .sliceOp .., _ | .index .., _ | .arrayRepeat .., _ => rfl
+  | .intrinsic .., h | .prim .., h => by simp [fragE] at h
 theorem fragEs_ctl (G : String → Bool) : ∀ es : List Expr, fragEs G es = true → exprsCtl es = false
   | [], _ => rfl
   | e :: es, h => by
@@ -1819,13 +2059,47 @@ theorem fragOpt_ctl (G : String → Bool) : ∀ d : Option Expr, fragOpt G d = t
   | some e, h => by simp only [fragOpt] at h; simp [optCtl, frag_ctl G e h]
   | none, _ => rfl
 theorem fragS_ctl (G : String → Bool) : ∀ st : Stmt, fragS G st = true → stmtCtl st = false
-  | .let _ _ _ _ e, h | .expr _ e, h => by
+  | .let _ _ _ _ e, h | .expr _ e, h | .letTuple _ _ e, h => by
     simp only [fragS] at h; simp [stmtCtl, frag_ctl G e h]
   | .assign _ (.var ..) e, h => by simp only [fragS] at h; simp [stmtCtl, frag_ctl G e h]
-  | .assign _ (.const ..) _, h | .assign _ (.index ..) _, h | .assign _ (.field ..) _, h
-  | .assign _ (.sub ..) _, h | .assign _ (.records ..) _, h | .assign _ (.variantField ..) _, h
-  | .forRange .., h | .ret .., h | .forChunks .., h | .while .., h | .brk _, h
-  | .letTuple .., h => by
+  | .assign _ (.index _ _ (.var ..) _ _) e, h => by
+    simp only [fragS, Bool.and_eq_true] at h; simp [stmtCtl, frag_ctl G e h.2]
+  | .forRange _ _ _ (.lit _ a) (.lit _ b) body, h => by
+    simp only [fragS, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp [stmtCtl, fragSs_ctl G body h.2, decide_eq_false (by omega : ¬ b > a + 64)]
+  | .assign _ (.const ..) _, h | .assign _ (.index _ _ (.const ..) _ _) _, h
+  | .assign _ (.index _ _ (.index ..) _ _) _, h | .assign _ (.index _ _ (.field ..) _ _) _, h
+  | .assign _ (.index _ _ (.sub ..) _ _) _, h | .assign _ (.index _ _ (.records ..) _ _) _, h
+  | .assign _ (.index _ _ (.variantField ..) _ _) _, h
+  | .assign _ (.field ..) _, h | .assign _ (.sub ..) _, h | .assign _ (.records ..) _, h
+  | .assign _ (.variantField ..) _, h
+  | .forRange _ _ _ (.lit ..) (.boolLit ..) _, h | .forRange _ _ _ (.lit ..) (.unit _) _, h
+  | .forRange _ _ _ (.lit ..) (.var ..) _, h | .forRange _ _ _ (.lit ..) (.const ..) _, h
+  | .forRange _ _ _ (.lit ..) (.unary ..) _, h | .forRange _ _ _ (.lit ..) (.binary ..) _, h
+  | .forRange _ _ _ (.lit ..) (.cast ..) _, h | .forRange _ _ _ (.lit ..) (.ite ..) _, h
+  | .forRange _ _ _ (.lit ..) (.block ..) _, h | .forRange _ _ _ (.lit ..) (.unreachable _) _, h
+  | .forRange _ _ _ (.lit ..) (.unwrapFail ..) _, h | .forRange _ _ _ (.lit ..) (.tuple ..) _, h
+  | .forRange _ _ _ (.lit ..) (.record ..) _, h | .forRange _ _ _ (.lit ..) (.field ..) _, h
+  | .forRange _ _ _ (.lit ..) (.construct ..) _, h | .forRange _ _ _ (.lit ..) (.variantField ..) _, h
+  | .forRange _ _ _ (.lit ..) (.cases ..) _, h | .forRange _ _ _ (.lit ..) (.call ..) _, h
+  | .forRange _ _ _ (.lit ..) (.ofPlace ..) _, h | .forRange _ _ _ (.lit ..) (.sliceOp ..) _, h
+  | .forRange _ _ _ (.lit ..) (.intrinsic ..) _, h | .forRange _ _ _ (.lit ..) (.index ..) _, h
+  | .forRange _ _ _ (.lit ..) (.arrayLit ..) _, h | .forRange _ _ _ (.lit ..) (.arrayRepeat ..) _, h
+  | .forRange _ _ _ (.lit ..) (.prim ..) _, h
+  | .forRange _ _ _ (.boolLit ..) _ _, h | .forRange _ _ _ (.unit _) _ _, h
+  | .forRange _ _ _ (.var ..) _ _, h | .forRange _ _ _ (.const ..) _ _, h
+  | .forRange _ _ _ (.unary ..) _ _, h | .forRange _ _ _ (.binary ..) _ _, h
+  | .forRange _ _ _ (.cast ..) _ _, h | .forRange _ _ _ (.ite ..) _ _, h
+  | .forRange _ _ _ (.block ..) _ _, h | .forRange _ _ _ (.unreachable _) _ _, h
+  | .forRange _ _ _ (.unwrapFail ..) _ _, h | .forRange _ _ _ (.tuple ..) _ _, h
+  | .forRange _ _ _ (.record ..) _ _, h | .forRange _ _ _ (.field ..) _ _, h
+  | .forRange _ _ _ (.construct ..) _ _, h | .forRange _ _ _ (.variantField ..) _ _, h
+  | .forRange _ _ _ (.cases ..) _ _, h | .forRange _ _ _ (.call ..) _ _, h
+  | .forRange _ _ _ (.ofPlace ..) _ _, h | .forRange _ _ _ (.sliceOp ..) _ _, h
+  | .forRange _ _ _ (.intrinsic ..) _ _, h | .forRange _ _ _ (.index ..) _ _, h
+  | .forRange _ _ _ (.arrayLit ..) _ _, h | .forRange _ _ _ (.arrayRepeat ..) _ _, h
+  | .forRange _ _ _ (.prim ..) _ _, h
+  | .ret .., h | .forChunks .., h | .while .., h | .brk _, h => by
     simp [fragS] at h
 theorem fragSs_ctl (G : String → Bool) : ∀ ss : List Stmt, fragSs G ss = true → stmtsCtl ss = false
   | [], _ => rfl
@@ -1864,7 +2138,9 @@ theorem frag_k (G : String → Bool) (p : Program) : ∀ e : Expr, fragE G e = t
     simp [exprK?, frag_ctl G sc h.1.1.1.1, fragArms_k G p arms h.1.1.2, fragOpt_k G p d h.1.2]
   | .binary _ _ _ a b, h => by
     simp only [fragE, Bool.and_eq_true] at h; simp [exprK?, frag_k G p a h.1.2, frag_k G p b h.2]
-  | .call .., h => by simp [fragE] at h
+  | .call _ _ c args, h => by
+    simp only [fragE, Bool.and_eq_true] at h
+    simp [exprK?, fragArgs_noMut G p c args h.2, fragArgs_ctl G args h.2]
   | .lit .., h | .boolLit .., h | .unit _, h | .var .., h | .const .., h | .unreachable _, h
   | .unwrapFail .., h | .unary .., h | .field .., h | .variantField .., h | .cast .., h
   | .tuple .., h | .record .., h | .construct .., h | .intrinsic .., h | .index .., h
@@ -1879,19 +2155,204 @@ theorem fragOpt_k (G : String → Bool) (p : Program) : ∀ d : Option Expr, fra
   | some e, h => by simp only [fragOpt] at h; simp [optK?, frag_k G p e h]
   | none, _ => rfl
 theorem fragS_k (G : String → Bool) (p : Program) : ∀ st : Stmt, fragS G st = true → stmtK? p st = false
-  | .let _ _ _ _ e, h | .expr _ e, h => by
+  | .let _ _ _ _ e, h | .expr _ e, h | .letTuple _ _ e, h => by
     simp only [fragS] at h; simp [stmtK?, frag_k G p e h]
   | .assign _ (.var ..) e, h => by simp only [fragS] at h; simp [stmtK?, frag_k G p e h]
-  | .assign _ (.const ..) _, h | .assign _ (.index ..) _, h | .assign _ (.field ..) _, h
-  | .assign _ (.sub ..) _, h | .assign _ (.records ..) _, h | .assign _ (.variantField ..) _, h
-  | .forRange .., h | .ret .., h | .forChunks .., h | .while .., h | .brk _, h
-  | .letTuple .., h => by
+  | .assign _ (.index _ _ (.var ..) _ _) e, h => by
+    simp only [fragS, Bool.and_eq_true] at h; simp [stmtK?, frag_k G p e h.2]
+  | .forRange _ _ _ (.lit _ a) (.lit _ b) body, h => by
+    simp only [fragS, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp [stmtK?, fragSs_k G p body h.2, decide_eq_false (by omega : ¬ b > a + 64)]
+  | .assign _ (.const ..) _, h | .assign _ (.index _ _ (.const ..) _ _) _, h
+  | .assign _ (.index _ _ (.index ..) _ _) _, h | .assign _ (.index _ _ (.field ..) _ _) _, h
+  | .assign _ (.index _ _ (.sub ..) _ _) _, h | .assign _ (.index _ _ (.records ..) _ _) _, h
+  | .assign _ (.index _ _ (.variantField ..) _ _) _, h
+  | .assign _ (.field ..) _, h | .assign _ (.sub ..) _, h | .assign _ (.records ..) _, h
+  | .assign _ (.variantField ..) _, h
+  | .forRange _ _ _ (.lit ..) (.boolLit ..) _, h | .forRange _ _ _ (.lit ..) (.unit _) _, h
+  | .forRange _ _ _ (.lit ..) (.var ..) _, h | .forRange _ _ _ (.lit ..) (.const ..) _, h
+  | .forRange _ _ _ (.lit ..) (.unary ..) _, h | .forRange _ _ _ (.lit ..) (.binary ..) _, h
+  | .forRange _ _ _ (.lit ..) (.cast ..) _, h | .forRange _ _ _ (.lit ..) (.ite ..) _, h
+  | .forRange _ _ _ (.lit ..) (.block ..) _, h | .forRange _ _ _ (.lit ..) (.unreachable _) _, h
+  | .forRange _ _ _ (.lit ..) (.unwrapFail ..) _, h | .forRange _ _ _ (.lit ..) (.tuple ..) _, h
+  | .forRange _ _ _ (.lit ..) (.record ..) _, h | .forRange _ _ _ (.lit ..) (.field ..) _, h
+  | .forRange _ _ _ (.lit ..) (.construct ..) _, h | .forRange _ _ _ (.lit ..) (.variantField ..) _, h
+  | .forRange _ _ _ (.lit ..) (.cases ..) _, h | .forRange _ _ _ (.lit ..) (.call ..) _, h
+  | .forRange _ _ _ (.lit ..) (.ofPlace ..) _, h | .forRange _ _ _ (.lit ..) (.sliceOp ..) _, h
+  | .forRange _ _ _ (.lit ..) (.intrinsic ..) _, h | .forRange _ _ _ (.lit ..) (.index ..) _, h
+  | .forRange _ _ _ (.lit ..) (.arrayLit ..) _, h | .forRange _ _ _ (.lit ..) (.arrayRepeat ..) _, h
+  | .forRange _ _ _ (.lit ..) (.prim ..) _, h
+  | .forRange _ _ _ (.boolLit ..) _ _, h | .forRange _ _ _ (.unit _) _ _, h
+  | .forRange _ _ _ (.var ..) _ _, h | .forRange _ _ _ (.const ..) _ _, h
+  | .forRange _ _ _ (.unary ..) _ _, h | .forRange _ _ _ (.binary ..) _ _, h
+  | .forRange _ _ _ (.cast ..) _ _, h | .forRange _ _ _ (.ite ..) _ _, h
+  | .forRange _ _ _ (.block ..) _ _, h | .forRange _ _ _ (.unreachable _) _ _, h
+  | .forRange _ _ _ (.unwrapFail ..) _ _, h | .forRange _ _ _ (.tuple ..) _ _, h
+  | .forRange _ _ _ (.record ..) _ _, h | .forRange _ _ _ (.field ..) _ _, h
+  | .forRange _ _ _ (.construct ..) _ _, h | .forRange _ _ _ (.variantField ..) _ _, h
+  | .forRange _ _ _ (.cases ..) _ _, h | .forRange _ _ _ (.call ..) _ _, h
+  | .forRange _ _ _ (.ofPlace ..) _ _, h | .forRange _ _ _ (.sliceOp ..) _ _, h
+  | .forRange _ _ _ (.intrinsic ..) _ _, h | .forRange _ _ _ (.index ..) _ _, h
+  | .forRange _ _ _ (.arrayLit ..) _ _, h | .forRange _ _ _ (.arrayRepeat ..) _ _, h
+  | .forRange _ _ _ (.prim ..) _ _, h
+  | .ret .., h | .forChunks .., h | .while .., h | .brk _, h => by
     simp [fragS] at h
 theorem fragSs_k (G : String → Bool) (p : Program) : ∀ ss : List Stmt, fragSs G ss = true → stmtsK? p ss = false
   | [], _ => rfl
   | st :: ss, h => by
     simp only [fragSs, Bool.and_eq_true] at h; simp [stmtsK?, fragS_k G p st h.1, fragSs_k G p ss h.2]
 end
+
+/-! ### `for`-freedom (for `evalK_lift` on direct function bodies) -/
+
+mutual
+def noForS : Stmt → Bool
+  | .forRange .. => false
+  | .assign _ (.index _ _ (.var ..) i _) e => !exprCtl i && noForE i && noForE e
+  | .let _ _ _ _ e | .assign _ _ e | .expr _ e | .letTuple _ _ e | .ret _ e => noForE e
+  | .while _ c m b => noForE c && (match m with | some e => noForE e | none => true) && noForSs b
+  | .forChunks _ _ _ _ b => noForSs b
+  | .brk _ => true
+def noForSs : List Stmt → Bool
+  | [] => true
+  | s :: ss => noForS s && noForSs ss
+def noForE : Expr → Bool
+  | .block _ ss r => noForSs ss && noForE r
+  | .ite _ c a b => noForE c && noForE a && noForE b
+  | .cases _ s arms d => noForE s && noForArms arms && noForOpt d
+  | .binary _ _ _ a b => noForE a && noForE b
+  | _ => true
+def noForArms : List CaseArm → Bool
+  | [] => true
+  | .mk _ b :: arms => noForE b && noForArms arms
+def noForOpt : Option Expr → Bool
+  | none => true
+  | some e => noForE e
+end
+
+theorem noForArms_mem : ∀ {arms : List CaseArm} {vs : List Nat} {b : Expr}, noForArms arms = true →
+    CaseArm.mk vs b ∈ arms → noForE b = true
+  | [], _, _, _, h => by simp at h
+  | .mk ws b' :: arms, vs, b, hc, hm => by
+    simp only [noForArms, Bool.and_eq_true] at hc
+    simp only [List.mem_cons] at hm
+    rcases hm with hm | hm
+    · cases hm; exact hc.1
+    · exact noForArms_mem hc.2 hm
+
+def noForBody : Expr → Bool
+  | .block _ ss r => noForSs ss && noForE r
+  | e => noForE e
+
+/-! ### CPS fragment (`fragKE`/`fragKS`) and hidden-name discipline (`noDollar`) -/
+
+def noDollar (x : String) : Bool := x.toList.head? != some '$'
+
+mutual
+/-- An expression of the full CPS fragment: all direct expressions plus early `return`, `break`,
+runtime-bound `for` loops, `while` loops (with or without `decreases`), and `&mut` calls. -/
+def fragKE (G : String → Bool) : Expr → Bool
+  | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. | .unreachable _ | .unwrapFail .. => true
+  | .unary _ _ a | .field _ a _ _ _ | .variantField _ a _ _ | .arrayRepeat _ a _ => fragE G a
+  | .cast t k a => castOK k && !(a.ty.isSInt || t.isSInt) && fragE G a
+  | .binary _ _ op a b =>
+    if op == .and || op == .or then fragE G a && fragKE G b
+    else opOK op && fragKE G a && fragKE G b
+  | .ite _ c a b => fragE G c && fragKE G a && fragKE G b
+  | .block _ ss r => fragKSs G ss && fragKE G r
+  | .tuple _ es | .record _ _ es | .construct _ _ es | .arrayLit _ es => fragEs G es
+  | .cases _ sc arms d => fragE G sc && !(sc matches .call ..) && fragKArms G arms && fragKOpt G d && !arms.isEmpty
+  | .call _ _ g args => G g && fragKArgs G args
+  | .ofPlace _ pl => fragPl pl
+  | .index _ _ a i _ => fragE G a && fragE G i
+  | .sliceOp _ _ op pls args _ => fragSliceOp G op pls args
+  | _ => false
+def fragKArms (G : String → Bool) : List CaseArm → Bool
+  | [] => true
+  | .mk _ b :: arms => fragKE G b && fragKArms G arms
+def fragKOpt (G : String → Bool) : Option Expr → Bool
+  | some e => fragKE G e
+  | none => true
+def fragKS (G : String → Bool) : Stmt → Bool
+  | .let _ _ _ _ e | .expr _ e => fragKE G e
+  | .letTuple _ _ e => fragE G e
+  | .assign _ (.var ..) e => fragKE G e
+  | .assign _ (.index _ _ (.var ..) i _) e => fragE G i && fragKE G e
+  | .ret _ e => fragKE G e
+  | .brk _ => true
+  | .forRange _ _ _ lo hi body => fragE G lo && fragE G hi && fragKSs G body
+  | .while _ c m body => fragE G c && (match m with | some e => fragE G e | none => true) && fragKSs G body
+  | _ => false
+def fragKSs (G : String → Bool) : List Stmt → Bool
+  | [] => true
+  | s :: ss => fragKS G s && fragKSs G ss
+def fragKArgs (G : String → Bool) : List CallArg → Bool
+  | [] => true
+  | a :: as => fragKArg G a && fragKArgs G as
+def fragKArg (G : String → Bool) : CallArg → Bool
+  | .val e | .refTemp e => fragE G e
+  | .ref pl => fragPl pl
+  | .refMut (.var ..) => true
+  | .refMut (.index _ _ (.var ..) i _) => fragE G i
+  | .refMut _ => false
+end
+
+mutual
+/-- No user identifier in a place starts with `$` (reserved for compiler hidden locals). -/
+def noDollarPl : Place → Bool
+  | .var _ x _ => noDollar x
+  | .const .. => true
+  | .index _ _ b i _ => noDollarPl b && noDollarE i
+  | .sub _ _ b o n _ => noDollarPl b && noDollarE o && noDollarE n
+  | .field _ b _ _ _ | .variantField _ b _ _ => noDollarPl b
+  | .records _ _ b _ _ _ => noDollarPl b
+def noDollarPls : List Place → Bool
+  | [] => true
+  | p :: ps => noDollarPl p && noDollarPls ps
+def noDollarE : Expr → Bool
+  | .var _ x _ => noDollar x
+  | .lit .. | .boolLit .. | .unit _ | .const .. | .unreachable _ | .unwrapFail .. => true
+  | .unary _ _ a | .cast _ _ a | .field _ a _ _ _ | .variantField _ a _ _ | .arrayRepeat _ a _ => noDollarE a
+  | .binary _ _ _ a b | .index _ _ a b _ => noDollarE a && noDollarE b
+  | .ite _ c a b => noDollarE c && noDollarE a && noDollarE b
+  | .block _ ss r => noDollarSs ss && noDollarE r
+  | .tuple _ es | .record _ _ es | .construct _ _ es | .arrayLit _ es | .intrinsic _ _ es | .prim _ _ es => noDollarEs es
+  | .cases _ sc arms d => noDollarE sc && noDollarArms arms && noDollarOpt d
+  | .call _ _ _ args => noDollarArgs args
+  | .ofPlace _ pl => noDollarPl pl
+  | .sliceOp _ _ _ pls args _ => noDollarPls pls && noDollarEs args
+def noDollarEs : List Expr → Bool
+  | [] => true
+  | e :: es => noDollarE e && noDollarEs es
+def noDollarArms : List CaseArm → Bool
+  | [] => true
+  | .mk _ b :: arms => noDollarE b && noDollarArms arms
+def noDollarOpt : Option Expr → Bool
+  | some e => noDollarE e
+  | none => true
+def noDollarS : Stmt → Bool
+  | .let _ x _ _ e => noDollar x && noDollarE e
+  | .letTuple _ ns e => ns.all (fun (nm, _) => match nm with | some x => noDollar x | none => true) && noDollarE e
+  | .assign _ pl e => noDollarPl pl && noDollarE e
+  | .expr _ e | .ret _ e => noDollarE e
+  | .brk _ => true
+  | .forRange _ x _ lo hi body => noDollar x && noDollarE lo && noDollarE hi && noDollarSs body
+  | .while _ c m body => noDollarE c && noDollarOpt m && noDollarSs body
+  | .forChunks _ _ _ _ body => noDollarSs body
+def noDollarSs : List Stmt → Bool
+  | [] => true
+  | s :: ss => noDollarS s && noDollarSs ss
+def noDollarArgs : List CallArg → Bool
+  | [] => true
+  | a :: as => noDollarArg a && noDollarArgs as
+def noDollarArg : CallArg → Bool
+  | .val e | .refTemp e => noDollarE e
+  | .ref pl | .refMut pl => noDollarPl pl
+end
+
+/-- A law of the full CPS fragment: its claim (with no `$`-prefixed user identifiers). -/
+def fragKLaw (G : String → Bool) (l : Clever.Core.Law) : Bool :=
+  l.params.all (fun q => noDollar q.name) && fragKE G l.claim && noDollarE l.claim
 
 /-! ### Functions of the fragment -/
 
@@ -1906,20 +2367,29 @@ def fragBody (G : String → Bool) : Expr → Bool
   | .block _ ss r => fragTail G ss && fragE G r
   | e => fragE G e
 
-/-- A Core function of the fragment: a body of the fragment, `requires` of the fragment, no
-`&mut` parameter, no `decreases` measure, no loop invariant, not extern or `suspend`, a name
-that is not a sequence helper's. -/
-def fragFn (G : String → Bool) (f : Func) : Bool :=
+/-- Distinct names (true of elaborated Core's parameter lists). -/
+def nodupStr : List String → Bool
+  | [] => true
+  | x :: xs => !xs.contains x && nodupStr xs
+
+/-- A Core function of the fragment: may have `&mut` parameters, early `return`, `while` loops,
+runtime-bound `for` loops, sequences, and recursive/helper calls; no `decreases` on recursive
+functions, no loop invariants, not extern or `suspend`, distinct non-`$` parameter names. -/
+def fragFn (G : String → Bool) (p : Program) (f : Func) : Bool :=
   !f.isExtern && !f.isSuspend && f.decreases.isEmpty && f.loopInvs.isEmpty &&
-    f.params.all (·.mode != .refMut) && !totalHelper f.name &&
-    f.requires.all (fun r => fragE G r.clause) &&
+    !totalHelper f.name && nodupStr (f.params.map (·.name)) &&
+    f.params.all (fun q => noDollar q.name) &&
+    f.requires.all (fun r => fragE G r.clause && noDollarE r.clause) &&
     (match f.body with
-     | some b => fragBody G b
+     | some b =>
+       fragKE G b && noDollarE b &&
+       (if f.params.any (·.mode == .refMut) || bodyNeedsK p b then true
+        else fragBody G b && noForBody b)
      | none => false)
 
 /-- Every function `G` names is a function of the fragment. -/
 def FragG (p : Program) (G : String → Bool) : Prop :=
-  ∀ g, G g = true → ∃ f, p.findFunc? g = some f ∧ f.name = g ∧ fragFn G f = true
+  ∀ g, G g = true → ∃ f, p.findFunc? g = some f ∧ f.name = g ∧ fragFn G p f = true
 
 /-! ## The statements, one per function of the translation -/
 
@@ -1956,9 +2426,9 @@ def tailK (m1 m2 : Nat) (p : Program) (ρ : VEnv) (ss : List Stmt) (r : Expr) : 
   | .val _ ρ1 => do
     let o2 ← CoreSem.evalK m2 p ρ1 r
     match o2 with
-    | .val v _ | .ret v => pure v
+    | .val v _ | .ret v _ => pure v
     | .brk _ => .err
-  | .ret v => pure v
+  | .ret v _ => pure v
   | .brk _ => .err
 
 /-- `fnIndex` registers a Core function of `G` (translating its body the first time). -/
@@ -1966,36 +2436,188 @@ def PF1 (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (G : String →
     (g : String) : Prop :=
   FragG cx.prog G → G g = true → ∀ (s s' : St) (i : Nat), fnIndex n cx g s = .ok (i, s') →
     KF s s' ∧ s'.env = s.env ∧ s'.eff = s.eff ∧ GS C Tot sf cx.prog s s' ∧
-    s'.userFns.lookup g = some i ∧ i < s'.fns.size
+    s'.userFns.lookup g = some i
 
 /-- `tailStmts`: the statements of a function body then its result, translated directly; the
 term with its effects means the body's result. -/
 def PT1 (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (G : String → Bool) (n : Nat) (cx : Ctx)
     (ss : List Stmt) (r : Expr) : Prop :=
   FragG cx.prog G → (∀ f, cx.self = some f → f.decreases.isEmpty = true) →
-  fragTail G ss = true → fragE G r = true → ∀ (s s' : St) (v : TT), tailStmts n cx ss r s = .ok (v, s') →
+  fragTail G ss = true → fragE G r = true → noForSs ss = true → noForE r = true →
+  ∀ (s s' : St) (v : TT), tailStmts n cx ss r s = .ok (v, s') →
     Step s s' ∧ GS C Tot sf cx.prog s s' ∧
     ∀ K A M ρ O, NC Tot s → GP C Tot sf cx.prog O s s' K M → EnvRel C K A ρ s.env →
       allOk C A s.eff.toList = true → ∀ m1 m2, m1 ≤ M → m2 ≤ M →
       Fin K (tailK m1 m2 cx.prog ρ ss r) (ev C A (seqs s'.eff.toList v.tm))
 
+/-- Every variable in `dom` is currently bound in `ρ`. -/
+def HasScope (dom : List String) (ρ : VEnv) : Prop :=
+  ∀ x ∈ dom, (ρ.lookup x).isSome = true
+
+/-- All local names in `s.env` are distinct (so `visible s.env = s.env`). -/
+def NodupEnv (s : St) : Prop :=
+  nodupStr (s.env.map (·.1)) = true
+
+/-- Every `$`-prefixed hidden local in `s.env` carries a tag strictly below `(fnsSize, envLen)`
+(or for `$loop{id}.*`, `id < fnsSize`), so freshly minted `$tmp`/`$idx`/`$loop` names never collide
+with existing entries of `s.env`. -/
+def dollarKeyOK (fnsSize envLen : Nat) (x : String) : Prop :=
+  noDollar x = true ∨
+  (∃ (id : Nat) (suf : String), x = s!"$loop{id}.{suf}" ∧ id < fnsSize) ∨
+  (∃ (F L : Nat), x = s!"$tmp{F}.{L}" ∧ (F < fnsSize ∨ (F = fnsSize ∧ L < envLen))) ∨
+  (∃ (F L j : Nat), x = s!"$idx{F}.{L}.{j}" ∧ (F < fnsSize ∨ (F = fnsSize ∧ L < envLen)))
+
+/-- Every entry of `s.env` satisfies `dollarKeyOK s.fns.size s.env.length`. -/
+def FreshDollar (s : St) : Prop :=
+  ∀ p ∈ s.env, dollarKeyOK s.fns.size s.env.length p.1
+
+/-- Context invariant for CPS translation (`exprK` / `stmtsK`): `cx.muts` matches `cx.self`'s
+`&mut` parameters and `cx.self` has no `decreases` or `loopInvs`. -/
+def CtxOK (cx : Ctx) : Prop :=
+  (∀ f, cx.self = some f → f.decreases.isEmpty = true ∧ f.loopInvs.isEmpty = true ∧
+    cx.muts = (f.params.filter (·.mode == .refMut)).map (·.name)) ∧
+  (cx.self = none → cx.muts = [])
+
+/-- Encoding of a function's final answer `(dv, ρ)` given its `&mut` parameter list `mutPs`. -/
+def encFinal (p : Program) (K : List CTy) (mutPs : List Param) (dv : DV) (ρ : VEnv) : Option Val :=
+  if mutPs.isEmpty then some (enc K dv)
+  else (CoreSem.readMutOuts p ρ mutPs).map fun mvs => tupV (enc K dv :: encs K mvs)
+
+/-- A Core CPS outcome (`Out`) matched against a kernel `Res`. -/
+def OutK (RVal : DV → VEnv → Res → Prop) (RRet : DV → VEnv → Res → Prop)
+    (RBrk : VEnv → Res → Prop) (o : R CoreSem.Out) (x : Res) : Prop :=
+  match o with
+  | .ok (.val dv ρ') => RVal dv ρ' x
+  | .ok (.ret dv ρ') => RRet dv ρ' x
+  | .ok (.brk ρ') => RBrk ρ' x
+  | .trap => x = .trap
+  | .err => True
+
+/-- Structural soundness of a `kv` continuation: it only extends the signature, preserves `Good`,
+and propagates any already-trapped pending effect or trapping value unconditionally. -/
+def KvStruct (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (cx : Ctx) (kv : TT → M Tm) : Prop :=
+  ∀ (v : TT) (s0 s1 : St) (t : Tm), kv v s0 = .ok (t, s1) →
+    KF s0 s1 ∧ GS C Tot sf cx.prog s0 s1 ∧
+    (∀ A, allOk C A s0.eff.toList = false → ev C A t = .trap) ∧
+    (∀ A, TP Tot s1 → NC Tot s0 → cbelow s0.fns.size v.tm = true →
+      ev C A v.tm = .trap → mayFail0 Tot v.tm = true → ev C A t = .trap)
+
+/-- Structural soundness of a `next` continuation. -/
+def NextStruct (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (cx : Ctx) (next : M Tm) : Prop :=
+  ∀ (s0 s1 : St) (t : Tm), next s0 = .ok (t, s1) →
+    KF s0 s1 ∧ GS C Tot sf cx.prog s0 s1 ∧ (∀ A, allOk C A s0.eff.toList = false → ev C A t = .trap)
+
+/-- Structural soundness of `k.ret` and `k.brk`. -/
+def KStruct (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (cx : Ctx) (k : K) : Prop :=
+  (∀ kr, k.ret = some kr → ∀ (fin : Tm) (s0 s1 : St) (t : Tm), kr fin s0 = .ok (t, s1) →
+    KF s0 s1 ∧ GS C Tot sf cx.prog s0 s1 ∧ s1.eff = #[] ∧
+    (∀ A, allOk C A s0.eff.toList = false → ev C A t = .trap) ∧
+    (∀ A, ev C A fin = .trap → ev C A t = .trap)) ∧
+  (∀ kb, k.brk = some kb → ∀ (s0 s1 : St) (t : Tm), kb s0 = .ok (t, s1) →
+    KF s0 s1 ∧ GS C Tot sf cx.prog s0 s1 ∧ (∀ A, allOk C A s0.eff.toList = false → ev C A t = .trap))
+
+/-- Semantic soundness of a `kv` continuation at datatypes `Ks`, fuel bound `Mf`, and minimum
+function-table size `Fmin`. -/
+def KvSem (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (cx : Ctx) (Ks : List CTy) (Mf Fmin : Nat)
+    (kv : TT → FromCore.M Tm) (RVal : DV → VEnv → Res → Prop) : Prop :=
+  ∀ (v : TT) (s0 s1 : St) (t : Tm), kv v s0 = .ok (t, s1) →
+    ∀ A ρ O, NC Tot s0 → NodupEnv s0 → FreshDollar s0 → Fmin ≤ s0.fns.size →
+      cbelow s0.fns.size v.tm = true →
+      GP C Tot sf cx.prog O s0 s1 Ks Mf → EnvRel C Ks A ρ s0.env → HasScope cx.muts ρ →
+      allOk C A s0.eff.toList = true →
+        ∀ dv, Rel C Ks A dv v → RVal dv ρ (ev C A t)
+
+/-- Semantic soundness of a `next` continuation at datatypes `Ks`, fuel bound `Mf`, and minimum
+function-table size `Fmin`. -/
+def NextSem (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (cx : Ctx) (Ks : List CTy) (Mf Fmin : Nat)
+    (next : FromCore.M Tm) (RNext : VEnv → Res → Prop) : Prop :=
+  ∀ (s0 s1 : St) (t : Tm), next s0 = .ok (t, s1) →
+    ∀ A ρ O, NC Tot s0 → NodupEnv s0 → FreshDollar s0 → Fmin ≤ s0.fns.size →
+      GP C Tot sf cx.prog O s0 s1 Ks Mf →
+      EnvRel C Ks A ρ s0.env → HasScope cx.muts ρ →
+      allOk C A s0.eff.toList = true → RNext ρ (ev C A t)
+
+/-- Semantic soundness of `k.ret` and `k.brk` at datatypes `Ks`, fuel bound `Mf`, and break scope
+`brkNames`. Note `k.ret` never reads `s0.env` (the `&mut` values are already packed into `fin`). -/
+def KSem (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (cx : Ctx) (Ks : List CTy) (Mf : Nat)
+    (k : FromCore.K) (brkNames : List String) (RRet : DV → VEnv → Res → Prop) (RBrk : VEnv → Res → Prop) : Prop :=
+  (∀ kr, k.ret = some kr → ∀ (fin : Tm) (s0 s1 : St) (t : Tm), kr fin s0 = .ok (t, s1) →
+    ∀ A O, NC Tot s0 → cbelow s0.fns.size fin = true → GP C Tot sf cx.prog O s0 s1 Ks Mf →
+      allOk C A s0.eff.toList = true →
+        ∀ dv ρ, match cx.self with
+          | some f =>
+            let mutPs := f.params.filter (·.mode == .refMut)
+            match encFinal cx.prog Ks mutPs dv ρ with
+            | some fv => ev C A fin = .ok fv → RRet dv ρ (ev C A t)
+            | none => True
+          | none => ev C A fin = .ok (enc Ks dv) → RRet dv ρ (ev C A t)) ∧
+  (∀ kb, k.brk = some kb → ∀ (s0 s1 : St) (t : Tm), kb s0 = .ok (t, s1) →
+    ∀ A ρ O, NC Tot s0 → GP C Tot sf cx.prog O s0 s1 Ks Mf → EnvRel C Ks A ρ s0.env →
+      HasScope cx.muts ρ → HasScope brkNames ρ →
+      allOk C A s0.eff.toList = true → RBrk ρ (ev C A t)) ∧
+  (∀ dv ρ1 ρ2 x, (∀ y ∈ cx.muts, ρ1.lookup y = ρ2.lookup y) → RRet dv ρ1 x → RRet dv ρ2 x) ∧
+  (∀ ρ1 ρ2 x, (∀ y ∈ brkNames, ρ1.lookup y = ρ2.lookup y) → RBrk ρ1 x → RBrk ρ2 x) ∧
+  (k.ret.isSome = true → ∀ f, cx.self = some f → ∀ dv ρ x,
+    encFinal cx.prog Ks (f.params.filter (·.mode == .refMut)) dv ρ = none → RRet dv ρ x)
+
+/-- Soundness of `exprK` on the full CPS fragment (`fragKE`). -/
+def PEK1 (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (G : String → Bool) (n : Nat) (cx : Ctx)
+    (e : Expr) : Prop :=
+  FragG cx.prog G → CtxOK cx → fragKE G e = true → noDollarE e = true →
+  ∀ (k : K) (kv : TT → M Tm) (s s' : St) (t : Tm),
+    KStruct C Tot sf cx k → KvStruct C Tot sf cx kv →
+    exprK n cx k e kv s = .ok (t, s') →
+    KF s s' ∧ GS C Tot sf cx.prog s s' ∧
+    (∀ A, allOk C A s.eff.toList = false → ev C A t = .trap) ∧
+    ∀ K M brkNames RVal RRet RBrk,
+      KSem C Tot sf cx K M k brkNames RRet RBrk →
+      KvSem C Tot sf cx K M s.fns.size kv RVal →
+      ∀ A ρ O, NC Tot s → NodupEnv s → FreshDollar s → GP C Tot sf cx.prog O s s' K M →
+        EnvRel C K A ρ s.env → HasScope cx.muts ρ → HasScope brkNames ρ →
+        allOk C A s.eff.toList = true → ∀ m ≤ M, OutK RVal RRet RBrk (CoreSem.evalK m cx.prog ρ e) (ev C A t)
+
+/-- Soundness of `stmtsK` on the full CPS fragment (`fragKSs`). -/
+def PSK1 (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (G : String → Bool) (n : Nat) (cx : Ctx)
+    (ss : List Stmt) : Prop :=
+  FragG cx.prog G → CtxOK cx → fragKSs G ss = true → noDollarSs ss = true →
+  ∀ (k : K) (next : M Tm) (s s' : St) (t : Tm),
+    KStruct C Tot sf cx k → NextStruct C Tot sf cx next →
+    stmtsK n cx k ss next s = .ok (t, s') →
+    KF s s' ∧ GS C Tot sf cx.prog s s' ∧
+    (∀ A, allOk C A s.eff.toList = false → ev C A t = .trap) ∧
+    ∀ K M brkNames RNext RRet RBrk,
+      KSem C Tot sf cx K M k brkNames RRet RBrk →
+      NextSem C Tot sf cx K M s.fns.size next RNext →
+      ∀ A ρ O, NC Tot s → NodupEnv s → FreshDollar s → GP C Tot sf cx.prog O s s' K M →
+        EnvRel C K A ρ s.env → HasScope cx.muts ρ → HasScope brkNames ρ →
+        allOk C A s.eff.toList = true →
+          ∀ m ≤ M, OutK (fun _ ρ' x => RNext ρ' x) RRet RBrk (CoreSem.execsK m cx.prog ρ ss) (ev C A t)
+
 structure All (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (G : String → Bool) (n : Nat) : Prop where
   e : ∀ cx e, fragE G e = true → PE1 C Tot sf G n cx e
   s : ∀ cx st, fragS G st = true → PS1 C Tot sf G n cx st
+  f : ∀ cx g, PF1 C Tot sf G n cx g
+  t : ∀ cx ss r, PT1 C Tot sf G n cx ss r
+  ek : ∀ cx e, PEK1 C Tot sf G n cx e
+  sk : ∀ cx ss, PSK1 C Tot sf G n cx ss
 
 theorem all_zero : All C Tot sf G 0 :=
   ⟨fun _ _ _ _ _ _ _ h => by simp only [expr] at h; exact absurd h tooDeep_ne,
-   fun _ _ _ _ _ _ _ h => by simp only [stmt] at h; exact absurd h tooDeep_ne⟩
+   fun _ _ _ _ _ _ _ h => by simp only [stmt] at h; exact absurd h tooDeep_ne,
+   fun _ _ _ _ _ _ _ h => by simp only [fnIndex] at h; exact absurd h tooDeep_ne,
+   fun _ _ _ _ _ _ _ _ _ _ _ _ h => by simp only [tailStmts] at h; exact absurd h tooDeep_ne,
+   fun _ _ _ _ _ _ _ _ _ _ _ _ _ h => by simp only [exprK] at h; exact absurd h tooDeep_ne,
+   fun _ _ _ _ _ _ _ _ _ _ _ _ _ h => by simp only [stmtsK] at h; exact absurd h tooDeep_ne⟩
 
 theorem tyOf_q' {p : Program} {t : CTy} {s s' : St} {T : RTy} (h : tyOf p t s = .ok (T, s')) :
     TyQ s s' := tyOf_q _ _ _ _ _ _ h
 
-theorem tyOf_tyok' {p : Program} {t : CTy} {v : DV} {s s' : St} {T : RTy}
-    (hv : CoreSem.hasTy p t v = true) (h : tyOf p t s = .ok (T, s')) : TyOK T v :=
-  tyOf_tyok _ _ _ _ _ _ _ hv h
+theorem tyOf_tyok' {p : Program} {K : List CTy} {t : CTy} {v : DV} {s s' : St} {T : RTy}
+    (hK : KPre s' K) (hv : CoreSem.hasTy p t v = true) (h : tyOf p t s = .ok (T, s')) : TyOK K T v :=
+  tyOf_tyok _ _ _ _ _ _ _ _ hK hv h
 
 theorem TyQ.nc {s s' : St} (h : TyQ s s') (hn : NC Tot s) : NC Tot s' :=
-  hn.grow h.1 h.2.1 (Nat.le_of_eq (by rw [h.2.2.1.1]))
+  hn.grow h.1 h.2.1 (Nat.le_of_eq (by rw [h.2.2.1.1])) h.2.2.1.2.2.1
 
 theorem TyQ.gs {p : Program} {s s' : St} (h : TyQ s s') : GS C Tot sf p s s' := GS.of_users h.2.2.1.2.1
 
@@ -2031,7 +2653,7 @@ theorem pe_lit {n : Nat} {cx : Ctx} {t : CTy} {k : Nat} : PE1 C Tot sf G (n + 1)
       have hv : ∀ w', t = .uint w' ∨ t = .sint w' → k < 2 ^ w'.bits →
           OutE C Tot K A (.ok (.word w' k, ρ)) s' (bvLit w k) := by
         intro w' ht hk
-        have hty := tyOf_tyok' (v := .word w' k) (by
+        have hty := tyOf_tyok' (K := K) hG.q.kpre (v := .word w' k) (by
           rcases ht with rfl | rfl <;> simp [CoreSem.hasTy, eraseTyT, hk]) h1
         simp only [TyOK, Ty.bv.injEq] at hty
         obtain ⟨rfl, -⟩ := hty
@@ -2508,7 +3130,7 @@ theorem andor_ok {n : Nat} {cx : Ctx} {t : CTy} {pos : Pos} {op : BinOp} {l r0 :
     obtain ⟨rfl, -⟩ := mergeEnv_ok h15
     exact ⟨_, _, _, _, env, h1, hat, h9, hbt, by simpa using h15, rfl, by simp⟩
 
-theorem nc_clear {s : St} (h : NC Tot s) : NC Tot { s with eff := #[] } := ⟨h.1, by simp, by simp⟩
+theorem nc_clear {s : St} (h : NC Tot s) : NC Tot { s with eff := #[] } := ⟨h.1, by simp, by simp, h.2.2.2⟩
 
 theorem keys_clear (s : St) : keys { s with eff := #[] } = keys s := rfl
 
@@ -2522,9 +3144,9 @@ theorem pe_andor {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} {t : CTy} {pos : P
   have kf1 : KF s1 { s1 with eff := #[] } := KF.of_eq rfl rfl rfl
   have kf2 : KF s2 { s2 with env := env, eff := s1.eff } := KF.of_eq rfl rfl rfl
   have hstep : Step s { s2 with env := env, eff := s1.eff } := by
-    obtain ⟨⟨k1, hk1⟩, ⟨e1, he1⟩, f1⟩ := st1
-    obtain ⟨⟨k2, hk2⟩, -, f2⟩ := st2
-    exact ⟨⟨k1 ++ k2, by simp only [keys] at hk1 hk2 ⊢; rw [hk2, hk1, List.append_assoc]⟩, ⟨e1, he1⟩,
+    obtain ⟨d1, ⟨e1, he1⟩, f1⟩ := st1
+    obtain ⟨d2, -, f2⟩ := st2
+    exact ⟨d1.trans (kf1.dext.trans (d2.trans kf2.dext)), ⟨e1, he1⟩,
       f1.trans (kf1.fns.trans (f2.trans kf2.fns))⟩
   have hnc : TP Tot { s2 with env := env, eff := s1.eff } → NC Tot s →
       NC Tot { s2 with env := env, eff := s1.eff } ∧
@@ -2541,7 +3163,7 @@ theorem pe_andor {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} {t : CTy} {pos : P
       rw [cb_seqs]; simp only [hb, Bool.and_true, List.all_eq_true]
       exact fun x hx => n2.2.1 x hx
     have h1env : ∀ p ∈ s1.env, cbelow s2.fns.size p.2.tm = true := fun p hp => cb_mono hz _ (n1.1 p hp)
-    refine ⟨⟨?_, fun t ht => cb_mono hz _ (n1.2.1 t ht), n1.2.2⟩, ?_⟩
+    refine ⟨⟨?_, fun t ht => cb_mono hz _ (n1.2.1 t ht), n1.2.2.1, n2.2.2.2⟩, ?_⟩
     · rcases hop with rfl | rfl
       · exact mergeEnv_nc ha' n2.1 h1env h1env (by simpa using hm)
       · exact mergeEnv_nc ha' h1env n2.1 h1env (by simpa using hm)
@@ -2594,7 +3216,7 @@ theorem pe_andor {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} {t : CTy} {pos : P
           · split <;> first | exact o2 | rfl
         · have hm2 : mayFail0 Tot (seqs s2.eff.toList b.tm) = true := by
             rcases o2 with o2 | ⟨-, o2⟩
-            · exact mayFail0_of_trap n2.2.2 o2 _
+            · exact mayFail0_of_trap n2.2.2.1 o2 _
             · rw [mayFail0_seqs, o2]; simp
           rcases hop with rfl | rfl <;>
             simp_all [boolT, Tm.band, Tm.bor, mayFail0, mayFailT, Tm.ff, Tm.tt]
@@ -2742,7 +3364,7 @@ theorem pe_cast {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} {t : CTy} {ck : Cas
         -- the target is an unsigned type of `tw` bits
         have htw : ∀ w, t = .uint w → tw = w.bits := by
           intro w ht
-          have := tyOf_tyok' (v := .word w 0) (by subst ht; simp [CoreSem.hasTy, eraseTyT, Nat.two_pow_pos]) h3
+          have := tyOf_tyok' (K := K) hG.q.kpre (v := .word w 0) (by subst ht; simp [CoreSem.hasTy, eraseTyT, Nat.two_pow_pos]) h3
           simp only [TyOK, Ty.bv.injEq] at this
           exact this.1
         apply outE_of_outV hok2 henv2
@@ -3043,7 +3665,7 @@ theorem pe_tuple_gen {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} {t : CTy} {es 
       | ok res2 =>
         obtain ⟨v', ρ'⟩ := res2
         obtain ⟨hty, rfl, rfl⟩ := typed_ok ht
-        exact ⟨by rw [q2.2.1]; exact hok1, ⟨tupleTm_ok hrel, tyOf_tyok' hty h3⟩,
+        exact ⟨by rw [q2.2.1]; exact hok1, ⟨tupleTm_ok hrel, tyOf_tyok' hG.q.kpre hty h3⟩,
           by rw [q2.1]; exact henv⟩
 
 theorem pe_tuple {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} {t : CTy} {es : List Expr}
@@ -3224,7 +3846,7 @@ theorem pe_component {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} (hP : FragG cx
                 · exact h
                 · rw [List.getElem?_eq_none h] at hx; cases hx
               have hfx : fs[i] = x := by rw [List.getElem?_eq_getElem hi] at hx; exact Option.some.inj hx
-              refine ⟨by rw [q2.2.1]; exact hok1, ⟨?_, tyOf_tyok' hty h3⟩, by rw [q2.1]; exact henv⟩
+              refine ⟨by rw [q2.2.1]; exact hok1, ⟨?_, tyOf_tyok' hG.q.kpre hty h3⟩, by rw [q2.1]; exact henv⟩
               have hw := hwrap A v.tm va fs k i hp hrel.1
               rw [hlen, ev_proj_encs hi hw, hfx]
         · trivial
@@ -3447,11 +4069,11 @@ theorem record_fns {t : Tm} {s s' : St} (h : record t s = .ok ((), s')) :
 theorem record_nc {t : Tm} {s s' : St} (h : record t s = .ok ((), s')) (hT : TP Tot s) (hn : NC Tot s)
     (ht : cbelow s.fns.size t = true) : NC Tot s' := by
   rcases record_ok h with ⟨rfl, hm⟩ | ⟨rfl, -⟩
-  · refine ⟨hn.1, fun x hx => ?_, fun x hx => ?_⟩ <;>
+  · refine ⟨hn.1, fun x hx => ?_, fun x hx => ?_, hn.2.2.2⟩ <;>
       simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hx <;> rcases hx with hx | rfl
     · exact hn.2.1 x hx
     · exact ht
-    · exact hn.2.2 x hx
+    · exact hn.2.2.1 x hx
     · exact hm Tot hT ht
   · exact hn
 
@@ -3526,7 +4148,7 @@ theorem pe_ite {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} {t : CTy} {c a b : E
     obtain ⟨l2, hl2⟩ := h2e
     obtain ⟨lE, hlE⟩ := hE (.ite cv.tm (effTerm sa.eff) (effTerm sb.eff))
     have kf := (kf12.trans (kfA.trans kfb))
-    refine ⟨kf.keys, ⟨l2 ++ lE, ?_⟩, kf.fns⟩
+    refine ⟨kf.dext, ⟨l2 ++ lE, ?_⟩, kf.fns⟩
     subst hs'; simp only []; rw [hlE, hl2]; simp
   have hst : Step s s' := st1.trans hst1
   have hT_of : TP Tot s' → TP Tot sb ∧ TP Tot sa ∧ TP Tot s2 ∧ TP Tot s1 := by
@@ -3548,16 +4170,16 @@ theorem pe_ite {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} {t : CTy} {c a b : E
     obtain ⟨n1, hc1⟩ := nc1 t1 hn
     have n2 := record_nc h3 t1 n1 hc1
     obtain ⟨n4, ha4⟩ := nc4 ta (nc_clear n2)
-    obtain ⟨n5, hb5⟩ := nc5 tb ⟨by rw [he2]; exact fun p hp => cb_mono z1a _ (n1.1 p hp), by simp, by simp⟩
+    obtain ⟨n5, hb5⟩ := nc5 tb ⟨by rw [he2]; exact fun p hp => cb_mono z1a _ (n1.1 p hp), by simp, by simp, n4.2.2.2⟩
     have z1 : s1.fns.size ≤ sb.fns.size := by rw [← rf2]; exact kfA.fns.size
     have z2 : s2.fns.size ≤ sb.fns.size := kfA.fns.size
     have za : sa.fns.size ≤ sb.fns.size := st5.fns.size
     subst hs'
     obtain ⟨hE1, hE2⟩ := ite_effs_nc (N := sb.fns.size) (cb_mono z1 _ hc1)
       (fun t ht => cb_mono z2 _ (n2.2.1 t ht)) (fun t ht => cb_mono za _ (n4.2.1 t ht)) n5.2.1
-      n2.2.2 n4.2.2 n5.2.2
+      n2.2.2.1 n4.2.2.1 n5.2.2.1
     refine ⟨⟨mergeEnv_nc (cb_mono z1 _ hc1) (fun p hp => cb_mono za _ (n4.1 p hp)) n5.1
-      (fun p hp => cb_mono z2 _ (n2.1 p hp)) hm, hE1, hE2⟩, ?_⟩
+      (fun p hp => cb_mono z2 _ (n2.1 p hp)) hm, hE1, hE2, n5.2.2.2⟩, ?_⟩
     exact hknc _ (cb_mono z1 _ hc1) (cb_mono za _ ha4) hb5
   · obtain ⟨tb, ta, t2, t1⟩ := hT_of hG.q.tp
     obtain ⟨n1, hc1⟩ := nc1 t1 hN
@@ -3639,7 +4261,8 @@ theorem pe_ite {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} {t : CTy} {c a b : E
             exact branch a va sa _ out4 (nc_clear n2)
               (hG.dn.sub (st1.kf.trans (kf12.trans kf2c)) (kfa.trans (st5.kf.trans kfb))) rfl rfl rfl rfl rfl
           | false =>
-            exact branch b vb sb _ out5 ⟨by rw [he2]; exact fun p hp => cb_mono z1a _ (n1.1 p hp), by simp, by simp⟩
+            exact branch b vb sb _ out5 ⟨by rw [he2]; exact fun p hp => cb_mono z1a _ (n1.1 p hp), by simp, by simp,
+                st4.fns.hw n2.2.2.2⟩
               (hG.dn.sub (st1.kf.trans (kf12.trans (kf2c.trans (st4.kf.trans kfa)))) kfb) rfl rfl rfl
               rfl rfl
         | _ => trivial
@@ -3717,11 +4340,11 @@ theorem out_record {K : List CTy} {A : Env} {r : R (DV × VEnv)} {s1 s2 : St} {v
 
 theorem record_step {t : Tm} {s s' : St} (h : record t s = .ok ((), s')) : Step s s' := by
   rcases record_ok h with ⟨rfl, -⟩ | ⟨rfl, -⟩
-  · exact ⟨⟨[], by simp [keys]⟩, ⟨[t], by simp [Array.toList_push]⟩, FP.of_eq rfl rfl⟩
+  · exact ⟨DExt.refl _, ⟨[t], by simp [Array.toList_push]⟩, FP.of_eq rfl rfl⟩
   · exact Step.refl _
 
 theorem bindVar_step {x : String} {v : TT} {s s' : St} (h : bindVar x v s = .ok ((), s')) : Step s s' := by
-  rw [bindVar_ok h]; exact ⟨⟨[], by simp [keys]⟩, ⟨[], by simp⟩, FP.of_eq rfl rfl⟩
+  rw [bindVar_ok h]; exact ⟨DExt.refl _, ⟨[], by simp⟩, FP.of_eq rfl rfl⟩
 
 theorem record_gs {p : Program} {t : Tm} {s s' : St} (h : record t s = .ok ((), s')) :
     GS C Tot sf p s s' := GS.of_eq (record_fns h).2.1
@@ -3864,7 +4487,7 @@ theorem pe_block {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} {t : CTy} {ss : Li
   rw [hk, hs']
   obtain ⟨st1, nc1, gs1, out1⟩ := pe_stmts ih hP ss hs _ s1 _ h2
   obtain ⟨st2, nc2, gs2, out2⟩ := ih.e cx res hr hP s1 s2 v h4
-  have st3 : Step s2 s3 := by rw [hs3]; exact ⟨⟨[], by simp [keys]⟩, ⟨[], by simp⟩, FP.of_eq rfl rfl⟩
+  have st3 : Step s2 s3 := by rw [hs3]; exact ⟨DExt.refl _, ⟨[], by simp⟩, FP.of_eq rfl rfl⟩
   have gs3 : GS C Tot sf cx.prog s2 s3 := by rw [hs3]; exact GS.of_eq rfl
   refine ⟨st1.trans (st2.trans st3), fun hT hn => ?_, GS.trans st1 (st2.trans st3) gs1 (GS.trans st2 st3 gs2 gs3),
     fun K A m ρ O hN hG hρ hok => ?_⟩
@@ -4029,6 +4652,7 @@ theorem armsE_ok {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} (hP : FragG cx.pro
     armsE (expr n cx) sc saved arms s = .ok (out, s') →
     KF s s' ∧ GS C Tot sf cx.prog s s' ∧
     (TP Tot s' → (∀ p ∈ saved, cbelow s.fns.size p.2.tm = true) → cbelow s.fns.size sc = true →
+      (∀ e ∈ s.helpers, e.2 < s.fns.size) →
       ∀ e ∈ out, EntryNC Tot s'.fns.size e) ∧
     Forall2 (ArmRel G n cx sc saved s s') arms out := by
   intro arms
@@ -4037,7 +4661,7 @@ theorem armsE_ok {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} (hP : FragG cx.pro
     intro _ s s' out h
     simp only [armsE] at h
     obtain ⟨rfl, rfl⟩ := pure_ok h
-    exact ⟨KF.refl _, GS.refl _, fun _ _ _ => by simp, trivial⟩
+    exact ⟨KF.refl _, GS.refl _, fun _ _ _ _ => by simp, trivial⟩
   | cons arm rest ihr =>
     intro hf s s' out h
     obtain ⟨vs, body⟩ := arm
@@ -4056,7 +4680,7 @@ theorem armsE_ok {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} (hP : FragG cx.pro
     have kf0 : KF s s0 := by rw [hs0]; exact KF.of_eq rfl rfl rfl
     refine ⟨kf0.trans (stb.kf.trans kfr),
       GS.transK kf0 (stb.kf.trans kfr) (by rw [hs0]; exact GS.of_eq rfl) (GS.transK stb.kf kfr gsb gsr),
-      fun hT hsv hsc e he => ?_, ⟨rfl, hf.1, s0, _, by rw [hs0], by rw [hs0], h3, rfl, rfl, kf0, kfr⟩,
+      fun hT hsv hsc hhw e he => ?_, ⟨rfl, hf.1, s0, _, by rw [hs0], by rw [hs0], h3, rfl, rfl, kf0, kfr⟩,
       Forall2.imp (ArmRel.widen (kf0.trans stb.kf)) rr⟩
     have z0 : s.fns.size ≤ s0.fns.size := kf0.fns.size
     have z1 := stb.fns.size
@@ -4064,11 +4688,11 @@ theorem armsE_ok {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} (hP : FragG cx.pro
     rcases he with rfl | he
     · have t1 := TP.of_fp kfr.fns hT
       obtain ⟨n1, hv⟩ := ncb t1 ⟨by rw [hs0]; exact fun p hp => cb_mono (by rw [← hs0]; exact z0) _ (hsv p hp),
-        by rw [hs0]; simp, by rw [hs0]; simp⟩
+        by rw [hs0]; simp, by rw [hs0]; simp, kf0.fns.hw hhw⟩
       exact EntryNC.mono kfr.fns.size
-        ⟨armCond_nc (cb_mono (Nat.le_trans z0 z1) _ hsc) vs, hv, n1.1, n1.2.1, n1.2.2⟩
+        ⟨armCond_nc (cb_mono (Nat.le_trans z0 z1) _ hsc) vs, hv, n1.1, n1.2.1, n1.2.2.1⟩
     · exact ncr hT (fun p hp => cb_mono (Nat.le_trans z0 z1) _ (hsv p hp))
-        (cb_mono (Nat.le_trans z0 z1) _ hsc) e he
+        (cb_mono (Nat.le_trans z0 z1) _ hsc) ((kf0.trans stb.kf).fns.hw hhw) e he
 
 theorem foldArms_syn {saved : List (String × TT)} : ∀ (out : List (Tm × TT × List (String × TT) × Array Tm))
     (last : TT × List (String × TT) × Tm × Bool) (s s' : St) (r : TT × List (String × TT) × Tm × Bool),
@@ -4206,7 +4830,7 @@ theorem cases_suffix {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} (hP : FragG cx
         simp only [hcb, ite_true] at hres heff ⊢
         have o := (ih.e cx body hfb hP s0 s1 v hexpr).2.2.2 K A m ρ1 O
           ⟨by rw [hs0e]; exact fun p hp => cb_mono hk0.fns.size _ (hsaved p hp), by rw [hs0f]; simp,
-            by rw [hs0f]; simp⟩ (hG.sub hk0 hk1)
+            by rw [hs0f]; simp, hk0.fns.hw hG.q.hw⟩ (hG.sub hk0 hk1)
           (by rw [hs0e]; exact hρ) (by rw [hs0f]; rfl)
         unfold armE
         cases hb : CoreSem.eval m cx.prog ρ1 body with
@@ -4329,7 +4953,7 @@ theorem pe_cases_core {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} (hP : FragG c
     · exact ⟨[], by simp⟩
   have hstep : Step s s' := by
     have kf := st1.kf.trans kf1e
-    refine ⟨kf.keys, ?_, kf.fns⟩
+    refine ⟨kf.dext, ?_, kf.fns⟩
     obtain ⟨l, hl⟩ := heffs
     obtain ⟨l1, hl1⟩ := (st1.trans (st2.trans q3.step)).eff
     exact ⟨l1 ++ l, by rw [hl, hl1, List.append_assoc]⟩
@@ -4363,21 +4987,21 @@ theorem pe_cases_core {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} (hP : FragG c
       obtain ⟨kfd, kfc⟩ := hdflt d v sd hdd hfd hd hS5
       subst hS5
       obtain ⟨nsd, hv⟩ := (ih.e cx d hfd hP _ _ _ hd).2.1 t5
-        ⟨fun p hp => cb_mono (kfA.trans kfc).fns.size _ (n3.1 p hp), by simp, by simp⟩
-      refine ⟨hv, nsd.1, effTerm_cb nsd.2.1, fun h => effTerm_mayFail0 ?_ nsd.2.2⟩
+        ⟨fun p hp => cb_mono (kfA.trans kfc).fns.size _ (n3.1 p hp), by simp, by simp, (kfA.trans kfc).fns.hw n3.2.2.2⟩
+      refine ⟨hv, nsd.1, effTerm_cb nsd.2.1, fun h => effTerm_mayFail0 ?_ nsd.2.2.1⟩
       simpa [Array.isEmpty_iff] using h
   refine ⟨hstep, fun hT hn => ?_, hgs, fun K A m ρ O hN hG hρ hok => ?_⟩
   · obtain ⟨t5, t4, t3, t1⟩ := hTs hT
     obtain ⟨n3, hsvnc⟩ := hnc3 t1 hn
     have hent : ∀ e ∈ out, EntryNC Tot S5.fns.size e := fun e he =>
-      (ncA t4 n3.1 (cb_mono z13 _ hsvnc) e he).mono z45
+      (ncA t4 n3.1 (cb_mono z13 _ hsvnc) n3.2.2.2 e he).mono z45
     obtain ⟨l1, l2, l3, l4⟩ := hlastNC hT hn
     obtain ⟨r1, r2, r3⟩ := ncF S5.fns.size hent l1 l2 l3 (fun p hp => cb_mono z35 _ (n3.1 p hp))
     have r4 := mfF (fun e he => (hent e he).2.2.2.2) l4
     have es' : s'.fns = S5.fns := by rw [hs']
     refine ⟨?_, by rw [es']; exact r1⟩
     rw [hs']
-    refine ⟨r2, ?_, ?_⟩
+    refine ⟨r2, ?_, ?_, (kfA.trans kf45).fns.hw n3.2.2.2⟩
     · split
       · simp only [Array.toList_push, List.mem_append, List.mem_singleton]
         rintro x (hx | rfl)
@@ -4388,9 +5012,9 @@ theorem pe_cases_core {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} (hP : FragG c
       · rename_i hany
         simp only [Array.toList_push, List.mem_append, List.mem_singleton]
         rintro x (hx | rfl)
-        · exact n3.2.2 x hx
+        · exact n3.2.2.1 x hx
         · exact r4 hany
-      · exact n3.2.2
+      · exact n3.2.2.1
   · obtain ⟨t5, t4, t3, t1⟩ := hTs hG.q.tp
     obtain ⟨n3, hsvnc⟩ := hnc3 t1 hN
     have hfinal : allOk C A s'.eff.toList =
@@ -4430,7 +5054,7 @@ theorem pe_cases_core {n : Nat} (ih : All C Tot sf G n) {cx : Ctx} (hP : FragG c
             · obtain ⟨kfd, kfc⟩ := hdflt d v sd hdd hfd hd hS5
               subst hdd hl
               have od := (ih.e cx d hfd hP _ _ _ hd).2.2.2 K A m ρ1 O
-                ⟨fun p hp => cb_mono (kfA.trans kfc).fns.size _ (n3.1 p hp), by simp, by simp⟩
+                ⟨fun p hp => cb_mono (kfA.trans kfc).fns.size _ (n3.1 p hp), by simp, by simp, (kfA.trans kfc).fns.hw n3.2.2.2⟩
                 (hG.dn.sub (st1.kf.trans (kf12.trans (q3.step.kf.trans (kfA.trans kfc))))
                   (by rw [← hS5]; exact kf5')) hρ1 rfl
               refine ⟨?_, fun h => ?_⟩
