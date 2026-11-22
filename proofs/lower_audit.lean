@@ -1,0 +1,85 @@
+import Lean
+import Clever.Flow.LowerSound
+/-!
+Axiom audit of the Core → Flow lowering proofs (`Clever/Flow/LowerSound.lean`).
+
+Checked twice: when the file is elaborated (`lake env lean proofs/lower_audit.lean` fails if
+a required theorem is missing, or if any theorem of the module depends on an axiom other
+than `propext`, `Classical.choice`, `Quot.sound`: no `sorryAx`, no `Lean.ofReduceBool`), and
+by `main`:
+
+    lake env lean --run proofs/lower_audit.lean
+
+which prints every theorem of the module with its axioms and exits nonzero on the same
+conditions.
+-/
+open Lean
+
+/-- The theorems the claims of `LowerSound.lean` rest on (every theorem of the module is
+audited; these must also exist). -/
+def required : List Name := [
+  -- running the lowering monad
+  `Clever.Flow.LowerSound.run_bind, `Clever.Flow.LowerSound.bin_run,
+  `Clever.Flow.LowerSound.trapIf_run, `Clever.Flow.LowerSound.collect_run,
+  -- running Flow code (CallSem), one instruction at a time
+  `Clever.Flow.LowerSound.reach_bin, `Clever.Flow.LowerSound.reach_ite,
+  `Clever.Flow.LowerSound.reach_check_pass, `Clever.Flow.LowerSound.reach_check_fire,
+  -- the checks of `Lower.lean` (*Checks*), against `CoreSem.evalBin`
+  `Clever.Flow.LowerSound.one_val, `Clever.Flow.LowerSound.one_noTrap,
+  `Clever.Flow.LowerSound.addChecked_ok, `Clever.Flow.LowerSound.addChecked_trap,
+  `Clever.Flow.LowerSound.subChecked_ok, `Clever.Flow.LowerSound.subChecked_trap,
+  `Clever.Flow.LowerSound.mulChecked_ok, `Clever.Flow.LowerSound.mulChecked_trap,
+  `Clever.Flow.LowerSound.mul128_ok, `Clever.Flow.LowerSound.mul128_trap,
+  `Clever.Flow.LowerSound.mul_div_check, `Clever.Flow.LowerSound.check_op_ok,
+  `Clever.Flow.LowerSound.check_op_trap,
+  -- the schemes `Lower.lean` runs
+  `Clever.Flow.LowerSound.binScheme_sound, `Clever.Flow.LowerSound.unaryScheme_sound,
+  `Clever.Flow.LowerSound.castScheme_sound]
+
+def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+
+/-- The axioms of `c`, or `none` if `c` is not a theorem of `env`. -/
+def axiomsOf (env : Environment) (c : Name) : IO (Option (List Name)) := do
+  let some (.thmInfo _) := env.find? c | return none
+  let (axs, _) ← (collectAxioms c : CoreM (Array Name)).toIO
+    { fileName := "<audit>", fileMap := default } { env }
+  return some axs.toList
+
+/-- Every theorem of the module and every required one; the report lines and whether all
+passed. -/
+def audit (env : Environment) : IO (List String × Bool) := do
+  let mut lines : List String := []
+  let mut ok := true
+  let some idx := env.getModuleIdx? `Clever.Flow.LowerSound
+    | return (["module Clever.Flow.LowerSound not found"], false)
+  let mut n := 0
+  for c in env.header.moduleData[idx.toNat]!.constNames do
+    let some (.thmInfo _) := env.find? c | continue
+    if c.isInternal then continue
+    if (c.getString!).startsWith "eq_" then continue
+    let some axs ← axiomsOf env c | continue
+    n := n + 1
+    let extra := axs.filter (!allowed.contains ·)
+    if extra.isEmpty then lines := lines ++ [s!"  {c}: {axs}"]
+    else
+      lines := lines ++ [s!"  {c}: EXTRA AXIOMS {extra}"]
+      ok := false
+  for c in required do
+    if (← axiomsOf env c).isNone then
+      lines := lines ++ [s!"  MISSING theorem {c}"]
+      ok := false
+  return (lines ++ [s!"{n} theorems"], ok)
+
+-- at elaboration: fail if a theorem is missing or uses another axiom
+open Elab Command in
+run_cmd do
+  let (lines, ok) ← audit (← getEnv)
+  logInfo (String.intercalate "\n" lines)
+  unless ok do throwError "lower_audit: a theorem is missing or uses a non-standard axiom"
+
+unsafe def main : IO UInt32 := do
+  initSearchPath (← findSysroot)
+  let env ← importModules #[{ module := `Clever.Flow.LowerSound }] {} (trustLevel := 0)
+  let (lines, ok) ← audit env
+  for l in lines do IO.println l
+  return if ok then 0 else 1
