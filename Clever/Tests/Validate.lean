@@ -229,10 +229,11 @@ def inlined (arg : Operand) (k : Nat) (acc : Bool) : Case :=
   let callee : Func := Func.mk "h" [0] [b64] [loc 0 b64, loc 1 b64]
     [.bin 1 .add .w64 (lv 0) (i64 1), .ret [lv 1]] none false none [] true
   let m : Module := { funcs := [callee] }
+  let fls := [loc 0 b64, loc 1 b64 true]
   let ls := [loc 0 b64, loc 1 b64 true, loc 100 b64, loc 101 b64]
   { name := s!"inlining (argument {repr arg}, constant {k})", accept := acc
     hints := { module := some m, inlAlways := [(0, 100, 0)] }
-    f := fn [0] [b64] ls [.call .direct [1] "h" [lv 0], .ret [lv 1]]
+    f := fn [0] [b64] fls [.call .direct [1] "h" [lv 0], .ret [lv 1]]
     g := fn [0] [b64] ls [.mov 100 arg,
       .block "inl_100_exit" [.bin 101 .add .w64 (lv 100) (i64 k), .mov 1 (lv 101), .br "inl_100_exit"],
       .ret [lv 1]] }
@@ -380,6 +381,88 @@ def writtenWant : List (String × Nat) :=
   [("reads", 1), ("stores", 3), ("returns", 1), ("toExtern", 1), ("toPar", 1), ("passesOn", 3),
    ("lends", 3), ("unknown", 1), ("clv$atomic$add", 1)]
 
+/-- A mutable local unbound on entry to a loop (written in one arm of a preceding `if`):
+`checkLoopRel` once compared `opnd` on both sides (`undef == undef`) and bound both heads to a
+shared `lphi`, accepting a loop that returned `7` on the input and `9` on the output. -/
+def loopUnboundJoint : Case :=
+  let ls := [loc 0 b64, loc 1 b64 true, loc 2 b1]
+  let mk (k : Nat) : List Inst :=
+    [.bin 2 .eq .w64 (lv 0) (i64 0),
+     .ite (lv 2) [.mov 1 (i64 k)] [],
+     .loop "head" [.ite (lv 2) [.ret [lv 1]] [], .mov 1 (i64 1), .br "head"]]
+  { name := "unbound joint local at loop head", accept := false
+    f := fn [0] [b64] ls (mk 7)
+    g := fn [0] [b64] ls (mk 9) }
+
+/-- A mutable pointer parameter overwritten with a local `alloca` in one branch: `regionScan`
+once failed to treat parameters as non-region sources, assigning `roots[p] = some buf` and
+routing the store through `p` into the local region instead of `world`, allowing the output to
+drop the store to caller memory. -/
+def paramReassignedToAlloca : Case :=
+  let ls := [loc 0 .ptr true, loc 1 .ptr, loc 2 b1]
+  { name := "mutable pointer param reassigned to alloca", accept := false
+    f := fn [0, 2] [] ls
+      [.alloca 1 16 8, .ite (lv 2) [.mov 0 (lv 1)] [], .store .w64 (at_ 0) (i64 42), .ret []]
+    g := fn [0, 2] [] ls
+      [.alloca 1 16 8, .ite (lv 2) [.mov 0 (lv 1)] [], .ret []] }
+
+/-- Different-width cells at the same offset in two arms of an `if` (`w64` then, `w32` else):
+`joinSide` once overwrote offset 0 with the narrower `w32` entry while keeping `clean = true`,
+making a subsequent load of offset 4 fold to `0` even though the `then` arm wrote `1` there. -/
+def joinCellWidthOverwrite : Case :=
+  let ls := [loc 0 b1, loc 1 .ptr, loc 2 b32]
+  { name := "join cell width overwrite keeps clean", accept := false
+    f := fn [0] [b32] ls
+      [.alloca 1 8 8,
+       .ite (lv 0) [.store .w64 (at_ 1 0) (i64 (1 <<< 32))] [.store .w32 (at_ 1 0) (i32 0)],
+       .load 2 .w32 (at_ 1 4), .ret [lv 2]]
+    g := fn [0] [b32] ls [.ret [i32 0]] }
+
+/-- Storing `w8` and loading `w1` on the output: `w1` and `w8` both have `bytes = 1`, so
+`loadReg` once forwarded the `w8` value to a `w1` load even though the interpreter errors on
+bytes above 1. -/
+def storeW8LoadW1 : Case :=
+  let b8 : VTy := .bv .w8
+  let ls := [loc 0 b8, loc 1 .ptr, loc 2 b8]
+  { name := "store w8 then load w1 on output", accept := false
+    f := fn [0] [b8] ls [.alloca 1 8 8, .store .w8 (at_ 1) (lv 0), .load 2 .w8 (at_ 1), .ret [lv 2]]
+    g := fn [0] [b8] ls [.alloca 1 8 8, .store .w8 (at_ 1) (lv 0), .load 2 .w1 (at_ 1), .ret [lv 2]] }
+
+/-- Out-of-bounds load from a clean region on the output: `loadReg` once folded it to `0`
+without checking bounds unless the destination was in `cert`. -/
+def oobRegionLoad : Case :=
+  let ls := [loc 1 .ptr, loc 2 b64]
+  { name := "out-of-bounds load from clean region on output", accept := false
+    f := fn [] [b64] ls [.ret [i64 0]]
+    g := fn [] [b64] ls [.alloca 1 8 8, .load 2 .w64 (at_ 1 100), .ret [lv 2]] }
+
+/-- Inlining replay with a colliding renaming base (`base = 0`): `replay` once failed to check
+that `base + l.id` is disjoint from caller locals, letting the callee clobber caller local `0`. -/
+def inlinedBaseCollision : Case :=
+  let callee : Func := Func.mk "h" [0] [b64] [loc 0 b64 true]
+    [.mov 0 (i64 99), .ret [lv 0]] none false none [] true
+  let m : Module := { funcs := [callee] }
+  let ls := [loc 0 b64 true, loc 1 b64 true]
+  { name := "inlining replay local base collision", accept := false
+    hints := { module := some m, inlAlways := [(0, 0, 0)] }
+    f := fn [0] [b64] ls [.call .direct [1] "h" [lv 0], .ret [lv 0]]
+    g := fn [0] [b64] ls [.ret [i64 99]] }
+
+/-- Inlining replay where a callee has an unused declared local `0 : bv1` and `base = 0`:
+`funcLocalIds` once omitted unused `f.locals` entries, letting `expandInlined` append `0 : bv1`
+to `f'.locals` and overwrite caller param `0 : bv8` in `tyMap`, making `0 < 2` fold to `1`. -/
+def inlinedUnusedLocalCollision : Case :=
+  let b8 : VTy := .bv .w8
+  let callee : Func := Func.mk "h_dead" [2] [b64] [loc 0 b1, loc 2 b64]
+    [.ret [lv 2]] none false none [] true
+  let m : Module := { funcs := [callee] }
+  let ls := [loc 0 b8, loc 1 b64, loc 3 b1]
+  { name := "inlining replay unused local type shadow", accept := false
+    hints := { module := some m, inlBody := [(0, 0, 0)] }
+    f := fn [0] [b1] ls
+      [.call .direct [1] "h_dead" [i64 5], .bin 3 .ult .w8 (lv 0) (.imm .w8 2), .ret [lv 3]]
+    g := fn [0] [b1] ls [.ret [.imm .w1 1]] }
+
 def cases : List Case := [
   shadowCall true 0 true, shadowCall false 0 false, shadowCall true 1 false,
   shadowAlias true, shadowAlias false, shadowLoop true, shadowLoop false,
@@ -390,6 +473,8 @@ def cases : List Case := [
   foldPrune, rangeGuard true 4 true, rangeGuard true 3 false, rangeGuard false 4 true,
   promoteLoop 8 true, promoteLoop 0 false, zeroFill false, zeroFill true,
   ghostLinear [7] true, ghostLinear [] false, invariantSlot, ghostObserved false, ghostObserved true, loopTemp,
+  loopUnboundJoint, paramReassignedToAlloca, joinCellWidthOverwrite, storeW8LoadW1, oobRegionLoad,
+  inlinedBaseCollision, inlinedUnusedLocalCollision,
   wrongConst, offByOne, storeOrder true false, storeOrder false true, cachedAcrossCall,
   loopCarried, trapReason, callArgs, oneArmTemp false, oneArmTemp true]
 

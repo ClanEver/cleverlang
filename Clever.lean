@@ -43,6 +43,7 @@ import Clever.Flow.ValidateRules
 import Clever.Flow.Validate
 import Clever.Flow.ValidateProofs
 import Clever.Flow.ValidateSem
+import Clever.Flow.ValidateMemSem
 import Clever.Flow.ValidateSound
 import Clever.Prim.BoundsProofs
 import Clever.Flow.Optimize
