@@ -1,8 +1,13 @@
-//! ML-KEM-768 (FIPS 203) from libcrux-ml-kem's NEON instantiation behind the C signatures
-//! of the Clever exports of lib/crypto/mlkem768.clv (the deterministic `_internal`
-//! algorithms: keygen from d || z, encaps from m), for bench/scoreboard/mlkem.c.
+//! ML-KEM-768 (FIPS 203) from libcrux-ml-kem's NEON instantiation (on aarch64; the portable
+//! one elsewhere, for bench/wasm_direct's wasm32 build) behind the C signatures of the Clever
+//! exports of lib/crypto/mlkem768.clv (the deterministic `_internal` algorithms: keygen from
+//! d || z, encaps from m), for bench/scoreboard/mlkem.c.
 #![no_std]
-use libcrux_ml_kem::mlkem768::{neon, MlKem768Ciphertext, MlKem768PrivateKey, MlKem768PublicKey};
+#[cfg(target_arch = "aarch64")]
+use libcrux_ml_kem::mlkem768::neon;
+#[cfg(not(target_arch = "aarch64"))]
+use libcrux_ml_kem::mlkem768::portable as neon;
+use libcrux_ml_kem::mlkem768::{MlKem768Ciphertext, MlKem768PrivateKey, MlKem768PublicKey};
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

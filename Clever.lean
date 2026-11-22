@@ -49,6 +49,7 @@ import Clever.Flow.ValidateSem
 import Clever.Flow.ValidateSound
 import Clever.Prim.BoundsProofs
 import Clever.Flow.Optimize
+import Clever.Flow.TailRec
 import Clever.Flow.NoAbort
 import Clever.Flow.SchedCheck
 import Clever.Flow.Sched
@@ -70,6 +71,9 @@ import Clever.Backend.LeanKeywords
 import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
 import Clever.Backend.Js
+import Clever.Backend.WasmSem
+import Clever.Backend.WasmDirect
+import Clever.Backend.WasmSound
 import Clever.Backend.LeanModel.Mem
 import Clever.Backend.Metal
 import Clever.Driver

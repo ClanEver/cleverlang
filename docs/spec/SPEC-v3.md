@@ -209,6 +209,19 @@ route at the cost of a seventh target on every program. `Clever/Backend/Wasm.lea
 The wasm-direct rows of the tables in this file and in SPEC-v1/v2 are history. The Flow
 target `.wasm` and its legalizer stay: wasm-c is legalized for it (`Legalize.legalizeWasmC`).
 
+**Amendment (2026-11-22, user decision): a verified direct emitter returns.** `clever wasm
+--direct` is a new emitter, `Clever/Backend/WasmDirect.lean`, written to be proved and fast:
+Wasm 2.0 (multi-value, bulk memory, sign extension, `simd128` for 128-bit `Vec`s), no clang,
+LLVM or wasm-opt. Instruction selection goes to an abstract syntax with a total semantics
+(`Clever/Backend/WasmSem.lean`), two Wasm-to-Wasm passes follow (stackification, local
+coalescing), then the encoder. `Clever/Backend/WasmSound.lean` proves `emitWasm_sound`
+(instruction selection on a scalar fragment, with offset folding and the four-multiply
+`mulhiU 64`; both passes for every function) with only the standard axioms
+(`proofs/wasm_audit.lean`). The default `clever wasm` stays the LLVM route and §0.4's
+consensus decision is unchanged; `wasm-direct` is an opt-in target of `tools/difftest.py`.
+The float primitives are not supported there yet (a skip). Measurements:
+`docs/perf/WASM-DIRECT.md`.
+
 ### 0.5 Owner keys
 
 | Key | Builds | Wave |
@@ -6722,6 +6735,10 @@ in the commit.
   reference; §16.7 the numbers: P-256 ECDH 1.62 to 1.12 of AWS-LC's assembly (1.10 by
   cycles; the goal of 1.1 not met), the BLS12-381 pairing 1.28 to 0.99 and 1.02 of blst
   (a tie).
+- 2026-11-22 (user decision, `feat/verified-fast-wasm`): §0.4 amended: `clever wasm --direct`
+  returns as a verified Wasm 2.0 emitter (`Clever/Backend/WasmDirect.lean`, proofs in
+  `Clever/Backend/WasmSound.lean`, `proofs/wasm_audit.lean`); the default route and the
+  consensus decision are unchanged.
 
 ## 16. curvekit: fields and curves
 

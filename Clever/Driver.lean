@@ -13,10 +13,13 @@ import Clever.Core.ParOutline
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
 import Clever.Flow.Optimize
+import Clever.Flow.TailRec
 import Clever.Flow.Sched
 import Clever.Flow.Interp
 import Clever.Flow.InterpFast
 import Clever.Backend.C
+import Clever.Backend.WasmDirect
+import Clever.Backend.WasmSound
 import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
 import Clever.Backend.Js
@@ -657,7 +660,8 @@ route (`toFlowWasmC`: a module whose source holds no `Vec` stays wasm MVP, SPEC-
 and an alternative written with vectors would make it a SIMD module) and `--no-opt` run
 the reference. -/
 def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
+    (legal : Option (Flow.Module → Except String Flow.Module) := none) :
     Except String Built := do
   let core := { core with concSeed := opts.seed }
   let enabled := optimize && t != .interp
@@ -675,7 +679,9 @@ def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
   -- SPEC-v2 §6: the C path only, after `Optimize` and before `Legalize`
   let (m, sched) ← if enabled && t == .c && opts.sched then Flow.Sched.run m
     else pure (m, [])
-  let m ← Flow.Legalize.legalize t m optimize
+  let m ← match legal with
+    | some l => l m
+    | none => Flow.Legalize.legalize t m optimize
   let m ← if enabled && wasmLike then Flow.Optimize.cleanup m else pure m
   pure { module := m, notes, elisions, linear, sched, tvLog := opts.tvLog }
 
@@ -755,6 +761,70 @@ def compileWasmC (src : String) (optimize : Bool := true)
     (host : Backend.C.HostOpts := {}) : Except String String := do
   let core ← frontend src host.caps
   Backend.C.emitCWith .wasm32 (← toFlowWasmC core optimize proven opts) false host
+
+/-- Core → Flow for the direct wasm emitter (`clever wasm --direct`): lowered and optimized as
+for `Target.wasm` (innermost literal loops expanded, small scalar helpers flattened, if-
+conversion: the wasm-only steps of docs/guides/OPTIMIZER.md, tuned for V8), then legalized by
+`Legalize.legalizeWasmDirect`, which keeps `mulhiU 64` and, when the emitter can map them to
+`simd128` (`Backend.WasmDirect.vecOk`), the 128-bit vectors. Last, self tail calls become
+loops (`Flow.TailRec`, as LLVM's tail-recursion elimination on the other route). -/
+def toFlowWasmDirect (core : Core.Program) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
+    (flow : String := "hybrid") (simd : Bool := true) : Except String Flow.Module := do
+  -- keep the vectors as `v128` when every one of them maps to `simd128` (true without
+  -- vectors: then only the float primitives are kept, and the emitter names them)
+  let legal (m : Flow.Module) : Except String Flow.Module :=
+    Flow.Legalize.legalizeWasmDirect m
+      (!Backend.WasmDirect.hasVec m ||
+        (simd && Backend.WasmDirect.vecOk m && Backend.WasmDirect.vecWorthIt m)) optimize
+  -- what Legalize rejects for the reference route, the direct emitter does not compile
+  let direct (e : String) : String :=
+    e.replace "is not supported by the reference wasm emitter" "is not supported by the direct wasm emitter"
+  if flow == "c" || flow == "hybrid" then
+    -- small literal loops expanded at every depth, as on the LLVM route (`toFlowWasmC`), so
+    -- fixed arrays become scalars (`promote`); `hybrid` adds the wasm-only optimizer steps
+    -- of the `.wasm` pipeline (scalar helper flattening, selects, if-conversion), tuned for
+    -- V8. A hardware intrinsic has no instruction here: its reference body is the code, and
+    -- it is inlined like an `inline fun` (LLVM inlines it on the other route).
+    let core := { core with concSeed := opts.seed }
+    let (m, _) ← Flow.Lower.lowerProgramWith core (optimize && opts.on "expand") false optimize
+      (if optimize then proven else [])
+    let m := if optimize then
+        { m with funcs := m.funcs.map fun f =>
+            if f.hw.isSome then { f with hw := none, inline_ := true } else f }
+      else m
+    let m ← if optimize then
+        if flow == "hybrid" then do pure (← Flow.Optimize.optimizeFull m true opts).1
+        else Flow.Optimize.optimize m false opts
+      else pure m
+    let m ← (legal m).mapError direct
+    let m ← if optimize then Flow.Optimize.cleanup m else pure m
+    pure (Flow.TailRec.tailRec m)
+  else
+    let b ← (buildFlow core .wasm optimize proven opts (some legal)).mapError direct
+    pure (Flow.TailRec.tailRec b.module)
+
+/-- `clever wasm --direct`: Clever's own Wasm 2.0 emitter (`Backend.WasmDirect`), no clang.
+`passes = false` (`CLEVER_WASM_DIRECT_PASSES=0`) skips stackification and coalescing. -/
+def compileWasmDirect (src : String) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
+    (passes : Bool := true) (flow : String := "hybrid") (simd : Bool := true) :
+    Except String ByteArray := do
+  let core ← frontend src
+  Backend.WasmDirect.emit (← toFlowWasmDirect core optimize proven opts flow simd) passes
+
+/-- `compileWasmDirect` and the functions in the fragment `emitWasm_sound` covers
+(`Backend.WasmDirect.Proof.inFragment`), by name. -/
+def compileWasmDirectReport (src : String) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
+    (passes : Bool := true) (flow : String := "hybrid") (simd : Bool := true) :
+    Except String (ByteArray × List String × Nat) := do
+  let core ← frontend src
+  let m ← toFlowWasmDirect core optimize proven opts flow simd
+  let out ← Backend.WasmDirect.emitWith
+    { Backend.WasmDirect.defaultOptions m with passes } m
+  let inFrag := m.funcs.filter (Backend.WasmDirect.Proof.inFragment out.ctx ·)
+  pure (out.bytes, inFrag.map (·.name), m.funcs.length)
 
 /-- clang flags of the LLVM wasm route, except the optimization flags (`wasmCOptFlags`) and
 the input / output. The target is wasm MVP plus multi-value results, the feature set of the

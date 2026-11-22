@@ -5,7 +5,7 @@ The test harness and developer tools. Benchmarks are in `bench/`, reference mode
 
 | file | what |
 |---|---|
-| `difftest.py` | differential runner behind `tests/run.sh`: `clever check` / `run` / `c` / `wasm` / `js` / `lean --calls` for every `tests/cases/*.clv` and `examples/*.clv`, compared with `.expect` / `.err`, the Poseidon2 vectors and the Rust oracle; prints a table, exit 1 on any mismatch |
+| `difftest.py` | differential runner behind `tests/run.sh`: `clever check` / `run` / `c` / `wasm` / `js` / `lean --calls` for every `tests/cases/*.clv` and `examples/*.clv`, compared with `.expect` / `.err`, the Poseidon2 vectors and the Rust oracle; prints a table, exit 1 on any mismatch. `--targets interp,wasm,wasm-direct` adds `clever wasm --direct` (opt-in) |
 | `c_harness.py` | generates the C driver that calls scalar exports of a `clever c` output (fork per call; trap = fatal signal) |
 | `wasm_run.mjs` | Node driver for `clever wasm` output, either route (fresh instance per call; trap = `WebAssembly.RuntimeError`) |
 | `clvsig.py` | reads `export fun` / `extern fun` signatures from a `.clv` file (decides which calls are scalar-only and can go through C / wasm) |

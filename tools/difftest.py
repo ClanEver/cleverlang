@@ -20,6 +20,10 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
                 scalar, Unit, a tuple or an array (records stay interpreter-only);
       - wasm:   `clever wasm` (the default LLVM route: wasm32 C linked by clang) + Node
                 (tools/wasm_run.mjs), the same exports;
+      - wasm-direct (not by default; `--targets ...,wasm-direct`): `clever wasm --direct`
+                (Clever's own Wasm 2.0 emitter, no clang) + Node, the same harness; checked
+                with `wasm-validate` for Wasm 2.0; a program it rejects as "not supported by
+                the direct wasm emitter" (the float primitives) is a skip;
       - js:     `clever js` (SPEC-v3 §11.2, the module legalized for w32) + Node, the same
                 harness (tools/wasm_run.mjs with the w32 ABI); traps must give the
                 interpreter's reason exactly;
@@ -80,7 +84,11 @@ TARGETS = ["interp", "interp-spec", "c", "wasm", "js", "lean"]
 # Not run by default: the interpreter on the Flow `clever js` prints (legalized for w32,
 # SPEC-v3 §11.2 interp row), so the 32-bit limb rewrites are tested in the reference
 # semantics, trap reasons included (tests/js/run.sh).
-EXTRA_TARGETS = ["interp-w32"]
+# `wasm-direct`: `clever wasm --direct` (Clever's own Wasm 2.0 emitter, no clang) + Node, the
+# same harness and ABI as wasm; a program the emitter rejects with DIRECT_ONLY is a skip.
+EXTRA_TARGETS = ["interp-w32", "wasm-direct"]
+# A wasm-direct build that fails with this text is skipped, not failed (SPEC-v1 §2 F6).
+DIRECT_ONLY = "not supported by the direct wasm emitter"
 
 
 # ---------------------------------------------------------------- helpers
@@ -478,6 +486,7 @@ STATIC_INPUTS = {
 }
 STATIC_INPUTS["interp-spec"] = STATIC_INPUTS["interp"]
 STATIC_INPUTS["interp-w32"] = STATIC_INPUTS["interp"]
+STATIC_INPUTS["wasm-direct"] = ("tools/wasm_run.mjs", "Clever/Driver.lean", "Main.lean")
 
 
 def static_keys(o):
@@ -497,6 +506,7 @@ def static_keys(o):
                                                "/usr/local/opt/llvm/bin/clang", "clang") if cc]
                 + [[o.node, "--version"], ["wasm-validate", "--version"]],
         "js": [[o.node, "--version"]],
+        "wasm-direct": [[o.node, "--version"], ["wasm-validate", "--version"]],
         "lean": [[o.lake, "--version"]],
     }
     interp_src = [f for f in _tree("Clever", (".lean",))
@@ -818,14 +828,24 @@ class Runner:
                 cell.add(got == w, f"{fn} {' '.join(args)}{tag}: want {short(w, 120)!r}, "
                                    f"got {short(got, 120)!r}")
 
-    # -- wasm (the LLVM route: wasm32 C linked by clang)
-    def wasm(self, name, src, sigs, calls, cell):
-        tag = ""
-        wfile = os.path.join(self.out, name + ".wasm")
-        code, so, se = sh([self.o.clever, "wasm", src, *self.flags, "-o", wfile])
+    # -- wasm (the LLVM route: wasm32 C linked by clang; or the direct emitter)
+    def wasm(self, name, src, sigs, calls, cell, direct=False):
+        tag = ".direct" if direct else ""
+        wfile = os.path.join(self.out, name + tag + ".wasm")
+        extra = ["--direct"] if direct else []
+        # `-g` is the C route's; the direct emitter builds the same unoptimized Flow
+        flags = ["--no-opt"] if direct and self.o.debug_info else self.flags
+        code, so, se = sh([self.o.clever, "wasm", src, *flags, *extra, "-o", wfile])
+        if code == 1 and direct and DIRECT_ONLY in se:
+            return cell.skip(short(se))
         if code != 0:
-            return cell.err(f"clever wasm: {short(se or so)}")
-        if self.wasm_validate:
+            return cell.err(f"clever wasm{' --direct' if direct else ''}: {short(se or so)}")
+        if self.wasm_validate and direct:
+            # Wasm 2.0: multi-value, bulk memory, sign extension, simd128
+            code, so, se = sh([self.wasm_validate, wfile])
+            if code != 0:
+                return cell.err(f"wasm-validate (Wasm 2.0): {short(se or so)}")
+        elif self.wasm_validate:
             # a module that holds a `Vec` is built with -msimd128 (SPEC-v1 §7.4); every
             # other module must stay MVP plus multi-value
             feats = MVP_MULTIVALUE
@@ -854,6 +874,9 @@ class Runner:
             got = sigs[fn].native_got(lines[i]) if i < len(lines) else f"<missing> {short(se, 200)}"
             w = native_expect(want)
             cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
+
+    def wasm_direct(self, name, src, sigs, calls, cell):
+        return self.wasm(name, src, sigs, calls, cell, direct=True)
 
     # -- JS (SPEC-v3 §11.2): the ES module `clever js` prints, run by Node
     def js(self, name, src, sigs, calls, cell):
@@ -1078,7 +1101,7 @@ def main(argv):
     if not os.path.exists(o.clever):
         print(f"clever binary not found: {o.clever} (run `lake build` first)")
         return 2
-    missing = [t for t, tool in (("c", o.cc), ("wasm", o.node),
+    missing = [t for t, tool in (("c", o.cc), ("wasm", o.node), ("wasm-direct", o.node),
                                  ("js", o.node), ("lean", o.lake))
                if t in targets and not shutil.which(tool)]
     if missing:
@@ -1211,7 +1234,8 @@ def main(argv):
             cells["interp-spec"].skip()
         if "interp-w32" in targets:
             work.append(lambda: timed(rel, "interp-w32", r.interp, rel, calls, cells["interp-w32"], ["--target", "js"]))
-        for t, fn in (("c", r.c), ("wasm", r.wasm), ("js", r.js)):
+        for t, fn in (("c", r.c), ("wasm", r.wasm), ("js", r.js)) + (
+                (("wasm-direct", r.wasm_direct),) if "wasm-direct" in targets else ()):
             if t in targets:
                 work.append(lambda t=t, fn=fn: timed(rel, t, fn, name, rel, sigs, native, cells[t]))
             else:
@@ -1240,7 +1264,8 @@ def main(argv):
                 ec["interp-spec"].skip()
             if "interp-w32" in targets:
                 r.interp(rel, esmall, ec["interp-w32"], ["--target", "js"])
-            for t, fn in (("c", r.c), ("wasm", r.wasm), ("js", r.js)):
+            for t, fn in (("c", r.c), ("wasm", r.wasm), ("js", r.js)) + (
+                    (("wasm-direct", r.wasm_direct),) if "wasm-direct" in targets else ()):
                 if t in targets:
                     fn(name + "_extra", rel, sigs, ecalls, ec[t])
                 else:
