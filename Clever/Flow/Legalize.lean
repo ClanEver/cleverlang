@@ -56,12 +56,13 @@ namespace Clever.Flow.Legalize
 section Validate
 
 structure VEnv where
-  m      : Module
-  t      : Option Target
+  m          : Module
+  t          : Option Target
   /-- Exact forms only (Lower output, C). -/
-  exact  : Bool
-  f      : Func
-  tys    : Std.HashMap LocalId Local
+  exact      : Bool
+  f          : Func
+  tys        : Std.HashMap LocalId Local
+  allowIdx64 : Bool := false
 
 /-- Width of byte counts and heap sizes: `bv 32` on `w32`, else `bv 64`. -/
 def VEnv.countW (e : VEnv) : W := if e.t == some .w32 then .w32 else .w64
@@ -115,8 +116,9 @@ def checkAddr (a : Addr) : VM Unit := do
   | none => pure ()
   | some i =>
     let w ← bvWidth i "address index"
-    let t := (← read).t
-    if (t == some .wasm || t == some .w32) && w != .w32 then
+    let e ← read
+    let t := e.t
+    if (t == some .wasm || t == some .w32) && !e.allowIdx64 && w != .w32 then
       vfail s!"{t.getD .wasm} address index of width {w}"
 
 partial def vInsts (labels : List String) (is : List Inst) : VM Unit :=
@@ -128,7 +130,7 @@ where
     | .bin d op w a b =>
       unless op.validAt w do vfail s!"{op.mnemonic} at width {w}"
       if op.isSigned && (e.t == some .wasm || e.t == some .w32) then
-        if op == .mulhiS then vfail s!"{op.mnemonic} survived legalization"
+        if op == .mulhiS && !e.allowIdx64 then vfail s!"{op.mnemonic} survived legalization"
         unless w == .w32 || (w == .w64 && e.t == some .wasm) do
           vfail s!"{op.mnemonic} at width {w} survived legalization"
       expectTy a (.bv w) op.mnemonic
@@ -286,7 +288,7 @@ where
       for (v, r) in vs.zip e.f.results do expectTy v r "ret"
 
 def validateFunc (m : Module) (t : Option Target) (exact : Bool) (f : Func)
-    (allowVec : Bool := false) : Except String Unit := do
+    (allowVec : Bool := false) (allowIdx64 : Bool := false) : Except String Unit := do
   let mut tys : Std.HashMap LocalId Local := {}
   for l in f.locals do
     if tys.contains l.id then throw s!"invalid Flow in `{f.name}`: duplicate local {l.id}"
@@ -296,7 +298,7 @@ def validateFunc (m : Module) (t : Option Target) (exact : Bool) (f : Func)
     tys := tys.insert l.id l
   for p in f.params do
     unless tys.contains p do throw s!"invalid Flow in `{f.name}`: undeclared parameter {p}"
-  let env : VEnv := { m, t, exact, f, tys }
+  let env : VEnv := { m, t, exact, f, tys, allowIdx64 }
   let ((), writes) ← ((vInsts [] f.body).run env).run {}
   for (id, n) in writes.toList do
     if f.params.contains id then
@@ -308,10 +310,10 @@ def validateFunc (m : Module) (t : Option Target) (exact : Bool) (f : Func)
 forms if `t` is `none` or `c`, relaxed forms otherwise), call signatures, labels in scope,
 single static writes of temps, `mulhiU` widths, and (for `some t`) `Target.supports` plus the
 wasm/w32 restrictions. Does not check dominance of temps. -/
-def validate (t : Option Target) (m : Module) (allowVec : Bool := false) :
-    Except String Unit := do
+def validate (t : Option Target) (m : Module) (allowVec : Bool := false)
+    (allowIdx64 : Bool := false) : Except String Unit := do
   let exact := t == none || t == some .c
-  for f in m.funcs do validateFunc m t exact f allowVec
+  for f in m.funcs do validateFunc m t exact f allowVec allowIdx64
   if let some t := t then
     for i in m.imports do
       for ty in i.params ++ i.results do
@@ -347,6 +349,11 @@ structure Cfg where
   /-- Use the two-step middle column for the high limb product (`mulhiLimb`). `--no-opt`
   turns it off and gets the original four-sum expansion, byte for byte. -/
   shortMulhi : Bool := true
+  /-- Keep 64-bit `Addr.index` without truncating to 32-bit (64-bit GPU backends: CUDA). -/
+  keepIdx64 : Bool := false
+  /-- Keep native 32/64-bit `ScalarPrim`s (`addCarry`, `subBorrow`, `clz`, `ctz`, `byteSwap`,
+  `select`) and `mulhiU 32` / `mulhiS 32/64` for targets with hardware PTX/GPU support. -/
+  keepScalarPrim : Bool := false
 
 def wasmCfg : Cfg :=
   { target := .wasm, limb := .w64, wide := .w128, boolW := .w32,
@@ -719,9 +726,9 @@ def legAddr (a : Addr) : LM Addr := do
     | some i =>
       match ← rd i with
       | .one x w =>
-        if c.target == .wasm && w != .w32 then some <$> truncL w .w32 x else pure (some x)
+        if c.target == .wasm && !c.keepIdx64 && w != .w32 then some <$> truncL w .w32 x else pure (some x)
       | .two x _ =>
-        if c.target == .wasm then some <$> truncL c.limb .w32 x else pure (some x)
+        if c.target == .wasm && !c.keepIdx64 then some <$> truncL c.limb .w32 x else pure (some x)
       | .ptr _ | .vec .. => lfail "pointer or vector used as an address index"
   pure { a with base, index }
 
@@ -736,8 +743,7 @@ def countOf (n : Operand) : LM Operand := do
   | _ => lfail "byte count is a pointer or vector"
 
 /-- Comparison of two rewritten operands at original width `w`; returns a `boolW` value. -/
-def cmpLV (op : BinOp) (w : W) (A B : LV) : LM Operand := do
-  let c ← read
+def cmpLV (op : BinOp) (_w : W) (A B : LV) : LM Operand := do
   match A, B with
   | .two a0 a1, .two b0 b1 => pairCmp op (a0, a1) (b0, b1)
   | .one x p, .one y _ =>
@@ -749,12 +755,14 @@ def nativeBin (d : LocalId) (op : BinOp) (w : W) (x y : Operand) : LM Unit := do
   if op == .mulhiU then
     if w == c.limb then emitL (.mov d (← mulhiLimb x y))
     else if w == .w32 then
-      -- wasm: through a 64-bit product
-      let zx ← zextL .w32 .w64 x
-      let zy ← zextL .w32 .w64 y
-      let p ← bn .mul .w64 zx zy
-      let h ← bn .lshr .w64 p (imm .w64 32)
-      emitL (.trunc d .w64 .w32 h)
+      if c.keepScalarPrim then emitL (.bin d .mulhiU .w32 x y)
+      else
+        -- wasm: through a 64-bit product
+        let zx ← zextL .w32 .w64 x
+        let zy ← zextL .w32 .w64 y
+        let p ← bn .mul .w64 zx zy
+        let h ← bn .lshr .w64 p (imm .w64 32)
+        emitL (.trunc d .w64 .w32 h)
     else if w == .w1 then emitL (.mov d (imm .w1 0))
     else lfail s!"mulhiU at {w}"
   else emitL (.bin d op w x y)
@@ -1148,11 +1156,18 @@ def legImport (c : Cfg) (i : Import) : Except String Import := do
   let (r, _) ← (act.run { c with fname := s!"import {i.name}" }).run {}
   pure r
 
+/-- Does a CUDA target keep this `ScalarPrim` natively instead of expanding it? -/
+private def keepNativePrim : Prim → Bool
+  | .scalar (.addCarry w) | .scalar (.subBorrow w)
+  | .scalar (.clz w) | .scalar (.ctz w) | .scalar (.byteSwap w) => w == .w32 || w == .w64
+  | .scalar (.select (.bv w)) => w == .w32 || w == .w64
+  | _ => false
+
 /-- Replace every primitive that has an `expand?` rewrite by that rewrite (plain scalar
 Flow). Both wasm routes do this before the limb rewrite, so a scalar primitive needs no
 wasm-specific code: wasm has no carry flag, and LLVM compiles the expansion of `addCarry` as
 it would the builtin. A primitive without a rewrite is left in place. -/
-partial def expandPrims (f : Func) : Func := Id.run do
+partial def expandPrims (f : Func) (keepNative : Bool := false) : Func := Id.run do
   let (body, locals) := go f.body (f.locals.toArray, f.nextLocalId) |>.run
   { f with body, locals := locals.1.toList }
 where
@@ -1162,7 +1177,9 @@ where
     for i in is do
       match i with
       | .prim ds p args =>
-        match p.expand? ds args st.2 with
+        if keepNative && keepNativePrim p then
+          out := out.push i
+        else match p.expand? ds args st.2 with
         | some x =>
           st := (st.1 ++ x.locals.toArray, st.2 + x.locals.length)
           out := out ++ (x.insts.map xinst).toArray
@@ -1283,15 +1300,15 @@ where
     | _ => pure [.bin d op w a b]
 
 /-- The signed ops each target has: wasm `i32`/`i64` `div_s rem_s shr_s lt_s ..` and
-`i64.extend_i32_s`; wgsl `i32` only. -/
+`i64.extend_i32_s`; wgsl `i32` only; CUDA also has native `mulhiS` (`__mulhi`/`__mul64hi`). -/
 def signedNative (c : Cfg) (op : BinOp) (w : W) : Bool :=
-  op != .mulhiS && (w == .w32 || (c.target == .wasm && w == .w64))
+  (op != .mulhiS || c.keepScalarPrim) && (w == .w32 || (c.target == .wasm && w == .w64))
 
 def sextNative (c : Cfg) (f t : W) : Bool := c.target == .wasm && f == .w32 && t == .w64
 
 def legalizeWith (c : Cfg) (m : Module) : Except String Module := do
   let m := { m with funcs := m.funcs.map (fun f =>
-    desugarSigned (signedNative c) (sextNative c) (expandPrims f)) }
+    desugarSigned (signedNative c) (sextNative c) (expandPrims f c.keepScalarPrim)) }
   let mut fs : Array Func := #[]
   let mut needDiv := false
   for f in m.funcs do
@@ -1324,6 +1341,15 @@ backend expands a kept `mulhiU 64` the same way Legalize does). -/
 def legalizeWasmC (m : Module) : Except String Module := do
   let m' ← legalizeWith { wasmCfg with keepMulhi := true, keepVec := true } m
   validate (some .wasm) m' (allowVec := true)
+  pure m'
+
+/-- Legalize for CUDA: split `U128` into `(lo, hi) : bv 64`, keep 64-bit address indices,
+keep `mulhiU`/`mulhiS` at 32/64 bits, and keep native 32/64-bit `ScalarPrim`s (`addCarry`,
+`subBorrow`, `clz`, `ctz`, `byteSwap`, `select`) for hardware PTX emission. -/
+def legalizeCuda (m : Module) : Except String Module := do
+  let cfg := { wasmCfg with keepMulhi := true, keepVec := true, keepIdx64 := true, keepScalarPrim := true }
+  let m' ← legalizeWith cfg m
+  validate (some .wasm) m' (allowVec := true) (allowIdx64 := true)
   pure m'
 
 /-- Rewrite `m` so that it only uses what `t` supports (`Target.supports` plus the per-target

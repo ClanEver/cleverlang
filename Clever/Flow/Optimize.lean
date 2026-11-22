@@ -1925,10 +1925,10 @@ def optimize (m : Module) (wasm : Bool := false) (opts : Options := {}) : Except
 
 /-- Legalization introduces constant limbs and shift cases. Fold those after splitting,
 without re-running inlining or memory promotion on the target's relaxed instruction forms. -/
-def cleanup (m : Module) : Except String Module := do
+def cleanup (m : Module) (allowIdx64 : Bool := false) : Except String Module := do
   let fs := m.funcs.map fun f => prune (foldFunc {} f).1
   let m := { m with funcs := fs }
-  Legalize.validate m.target m (allowVec := true)
+  Legalize.validate m.target m (allowVec := true) (allowIdx64 := allowIdx64)
   return m
 
 /-- Number of `trap` instructions left in a function, by reason (SPEC-v1 §12). -/

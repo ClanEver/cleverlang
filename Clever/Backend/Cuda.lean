@@ -46,14 +46,17 @@ functions check `*clv_tf != 0u` and return. The `__global__` entry records any t
 namespace Clever.Backend.Cuda
 
 open Clever.Flow
-open Clever.Flow.GpuKernel (Kernel usesDefs flat sanitize)
+open Clever.Flow.GpuKernel (Kernel usesDefs flat sanitize opLocals addrLocals)
 
 /-! ## Pointer types & memory roots -/
 
-/-- A CUDA pointer type: element width in bytes (`1`, `2`, `4`, `8`) and constness. -/
+/-- A CUDA pointer type: element width in bytes (`1`, `2`, `4`, `8`), constness, and
+whether this parameter is known non-aliasing (`__restrict__`) with all writable sibling
+parameters at its call site. -/
 structure PTy where
   elem    : Nat
   isConst : Bool
+  noAlias : Bool := false
   deriving Repr, BEq, Inhabited, DecidableEq, Hashable
 
 def elemTy : Nat → String
@@ -64,6 +67,9 @@ def PTy.str (p : PTy) : String :=
 
 def PTy.restrictStr (p : PTy) : String :=
   if p.isConst then s!"const {elemTy p.elem}* __restrict__" else s!"{elemTy p.elem}* __restrict__"
+
+def PTy.paramStr (p : PTy) : String :=
+  if p.noAlias then p.restrictStr else p.str
 
 /-- A memory root: buffer parameter `k`, a data segment, or the `alloca` `id` of function `fn`. -/
 inductive Root where
@@ -213,7 +219,7 @@ def analyseRoots (pos : Pos) (what : String) (m : Module) (entry : String)
 /-! ## Code emission -/
 
 structure PSt where
-  insts     : Array (String × List PTy) := #[]
+  insts     : Array (String × List PTy × List Root) := #[]
   protos    : Array String := #[]
   out       : Array String := #[]
   usesBytes : Bool := false
@@ -225,12 +231,12 @@ def emit (line : String) : M Unit := modify fun s => { s with out := s.out.push 
 
 def fail {α : Type} (msg : String) : M α := throw s!"CUDA backend: {msg}"
 
-def instIndex (f : String) (ptys : List PTy) : M Nat := do
+def instIndex (f : String) (ptys : List PTy) (roots : List Root) : M Nat := do
   let s ← get
-  match s.insts.findIdx? (· == (f, ptys)) with
+  match s.insts.findIdx? (fun (g, ps, _) => g == f && ps == ptys) with
   | some i => pure i
   | none =>
-    set { s with insts := s.insts.push (f, ptys) }
+    set { s with insts := s.insts.push (f, ptys, roots) }
     pure s.insts.size
 
 def instName (pfx f : String) (i : Nat) : String :=
@@ -262,17 +268,19 @@ inductive Frame where
   | merged (exit l : String)
 
 structure FCtx where
-  pfx     : String
-  pos     : Pos
-  what    : String
-  m       : Module
-  elems   : Std.HashMap Root Nat
-  f       : Func
-  locals  : Std.HashMap LocalId Local
-  ptys    : Std.HashMap LocalId PTy
-  labels  : Std.HashMap String Nat
-  traps   : Std.HashSet String
-  retZero : String
+  pfx       : String
+  pos       : Pos
+  what      : String
+  m         : Module
+  elems     : Std.HashMap Root Nat
+  f         : Func
+  locals    : Std.HashMap LocalId Local
+  useCounts : Std.HashMap LocalId Nat
+  ptys      : Std.HashMap LocalId PTy
+  roots     : Std.HashMap LocalId Root
+  labels    : Std.HashMap String Nat
+  traps     : Std.HashSet String
+  retZero   : String
 
 def FCtx.fname (fc : FCtx) : String := fc.f.name
 
@@ -297,6 +305,13 @@ def ptyOf (fc : FCtx) (o : Operand) : M PTy :=
   | .local id => match fc.ptys[id]? with
     | some p => pure p
     | none => fail s!"`{fc.fname}`: pointer local {id} has no known origin"
+  | .imm .. => fail s!"`{fc.fname}`: immediate used as a pointer"
+
+def rootOf (fc : FCtx) (o : Operand) : M Root :=
+  match o with
+  | .local id => match fc.roots[id]? with
+    | some r => pure r
+    | none => fail s!"`{fc.fname}`: pointer local {id} has no known root"
   | .imm .. => fail s!"`{fc.fname}`: immediate used as a pointer"
 
 def offExpr (fc : FCtx) (a : Addr) (e : Nat) : M String := do
@@ -523,9 +538,169 @@ def floatExpr (fc : FCtx) (d : LocalId) (fp : FloatPrim) (args : List Operand) :
     | _ => rhs
   pure rhs
 
+/-- Pure, non-trapping instruction that can be scheduled before a carry chain. Returns
+`(writtenLocal, readLocals, isLoad)`. -/
+def pureScalarInfo : Inst → Option (LocalId × List LocalId × Bool)
+  | .bin d op _ a b =>
+    match op with
+    | .udiv | .urem | .sdiv | .srem => none
+    | _ => some (d, opLocals a ++ opLocals b, false)
+  | .not d _ a | .zext d _ _ a | .trunc d _ _ a | .sext d _ _ a | .mov d a =>
+    some (d, opLocals a, false)
+  | .select d _ c a b => some (d, opLocals c ++ opLocals a ++ opLocals b, false)
+  | .load d _ a => some (d, addrLocals a, true)
+  | _ => none
+
+/-- Try to fuse a multi-limb 64-bit `addCarry` or `subBorrow` chain (up to 8 limbs) into a
+single hardware PTX carry-flag chain (`add.cc.u64` / `addc.cc.u64` or `sub.cc.u64` /
+`subc.cc.u64`), scheduling independent loads/ALU ops before the chain and dependent stores
+into scalar temps after it. Returns `some (isSub, pre, chain, post, tail)` when at least
+2 links are fused. -/
+def tryCarryChain (fc : FCtx) (is : List Inst) :
+    Option (Bool × List Inst × List (LocalId × LocalId × Operand × Operand) × List Inst × List Inst) :=
+  let isImmZero (o : Operand) : Bool := match o with | .imm _ 0 => true | _ => false
+  let singleUseCarry (id : LocalId) : Bool :=
+    ((fc.locals[id]?.map (!·.mutable)).getD false) && fc.useCounts.getD id 0 == 1
+  let start? : Option (Bool × LocalId × LocalId × Operand × Operand × List Inst) :=
+    match is with
+    | .prim [s0, c0] (.scalar (.addCarry .w64)) [a0, b0, .imm _ 0] :: rest =>
+      if !(isImmZero a0 && isImmZero b0) && s0 != c0 && singleUseCarry c0 then
+        some (false, s0, c0, a0, b0, rest)
+      else none
+    | .prim [s0, c0] (.scalar (.subBorrow .w64)) [a0, b0, .imm _ 0] :: rest =>
+      if !isImmZero b0 && s0 != c0 && singleUseCarry c0 then
+        some (true, s0, c0, a0, b0, rest)
+      else none
+    | _ => none
+  match start? with
+  | none => none
+  | some (isSub, s0, c0, a0, b0, rest0) => Id.run do
+    let insAll (st : Std.HashSet LocalId) (xs : List LocalId) : Std.HashSet LocalId :=
+      xs.foldl (fun h x => h.insert x) st
+    let hasAny (st : Std.HashSet LocalId) (xs : List LocalId) : Bool :=
+      xs.any (st.contains ·)
+    let mut pre : Array Inst := #[]
+    let mut chain : Array (LocalId × LocalId × Operand × Operand) := #[(s0, c0, a0, b0)]
+    let mut post : Array Inst := #[]
+    let mut afterRegs : Std.HashSet LocalId := insAll {} [s0, c0]
+    let mut chainInputs : Std.HashSet LocalId := insAll {} (opLocals a0 ++ opLocals b0)
+    let mut postInputs : Std.HashSet LocalId := {}
+    let mut liveCarry : LocalId := c0
+    let mut best : Option (List Inst × List (LocalId × LocalId × Operand × Operand) × List Inst × List Inst) := none
+    let mut cur := rest0
+    while !cur.isEmpty && chain.size < 8 do
+      let ins := cur.head!
+      let next := cur.tail
+      let matchedLink? : Option (LocalId × LocalId × Operand × Operand) :=
+        match isSub, ins with
+        | false, .prim [s', c'] (.scalar (.addCarry .w64)) [a', b', .local lc] =>
+          if lc == liveCarry then some (s', c', a', b') else none
+        | true, .prim [s', c'] (.scalar (.subBorrow .w64)) [a', b', .local lc] =>
+          if lc == liveCarry then some (s', c', a', b') else none
+        | _, _ => none
+      if let some (s', c', a', b') := matchedLink? then
+        let inOps := opLocals a' ++ opLocals b'
+        if s' != c' && !hasAny afterRegs inOps &&
+           !afterRegs.contains s' && !afterRegs.contains c' &&
+           !chainInputs.contains s' && !chainInputs.contains c' &&
+           !postInputs.contains s' && !postInputs.contains c' then
+          chain := chain.push (s', c', a', b')
+          afterRegs := insAll afterRegs [s', c']
+          chainInputs := insAll chainInputs inOps
+          best := some (pre.toList, chain.toList, post.toList, next)
+          if singleUseCarry c' then
+            liveCarry := c'
+            cur := next
+          else
+            break
+        else
+          break
+      else if let some (d, rs, isLoad) := pureScalarInfo ins then
+        if rs.contains liveCarry then
+          break
+        else if !hasAny afterRegs rs &&
+                !afterRegs.contains d && !chainInputs.contains d && !postInputs.contains d then
+          pre := pre.push ins
+          cur := next
+        else if !isLoad && !postInputs.contains d && !chainInputs.contains d then
+          post := post.push ins
+          afterRegs := afterRegs.insert d
+          postInputs := insAll postInputs rs
+          cur := next
+        else
+          break
+      else
+        break
+    match best with
+    | some (p, ch, q, tl) => some (isSub, p, ch, q, tl)
+    | none => none
+
+/-- Emit a fused multi-limb 64-bit PTX carry/borrow chain (`chain.length ≥ 2`). -/
+def emitCarryChain (fc : FCtx) (ind : String) (isSub : Bool)
+    (chain : List (LocalId × LocalId × Operand × Operand)) : M Unit := do
+  let k := chain.length
+  let lastCo := (chain.getLast!).2.1
+  let needCo := fc.useCounts.getD lastCo 0 > 0
+  let isImmZero (o : Operand) : Bool := match o with | .imm _ 0 => true | _ => false
+  let mut outs : Array String := #[]
+  for (s, _, _, _) in chain do
+    outs := outs.push s!"\"=&l\"(l{s})"
+  if needCo then
+    outs := outs.push s!"\"=r\"(l{lastCo})"
+  let mut ins : Array String := #[]
+  let mut nextSlot : Nat := outs.size
+  let mut ptx : Array String := #[]
+  for ((_, _, a, b), j) in chain.zipIdx do
+    let isLast := j + 1 == k
+    let (pa, pb) ← do
+      if !isSub && isImmZero a && !isImmZero b then
+        -- Commute `0 + b` -> `b + 0` so literal `0` sits in operand 2
+        let sb := s!"%{nextSlot}"
+        nextSlot := nextSlot + 1
+        ins := ins.push s!"\"l\"((clv_u64){opnd fc b})"
+        pure (sb, "0")
+      else
+        let sa := s!"%{nextSlot}"
+        nextSlot := nextSlot + 1
+        ins := ins.push s!"\"l\"((clv_u64){opnd fc a})"
+        if isImmZero b then
+          pure (sa, "0")
+        else
+          let sb := s!"%{nextSlot}"
+          nextSlot := nextSlot + 1
+          ins := ins.push s!"\"l\"((clv_u64){opnd fc b})"
+          pure (sa, sb)
+    let op :=
+      if j == 0 then
+        if isSub then "sub.cc.u64" else "add.cc.u64"
+      else if isLast && !needCo then
+        if isSub then "subc.u64" else "addc.u64"
+      else
+        if isSub then "subc.cc.u64" else "addc.cc.u64"
+    ptx := ptx.push s!"{op} %{j}, {pa}, {pb};"
+  if needCo then
+    if isSub then
+      ptx := ptx.push s!"subc.u32 %{k}, 0, 0; neg.s32 %{k}, %{k};"
+    else
+      ptx := ptx.push s!"addc.u32 %{k}, 0, 0;"
+  let ptxStr := " ".intercalate ptx.toList
+  let outStr := ", ".intercalate outs.toList
+  let inStr := ", ".intercalate ins.toList
+  emit s!"{ind}asm(\"{ptxStr}\" : {outStr} : {inStr});"
+
 mutual
-partial def insts (fc : FCtx) (frames : List Frame) (ind : String) (is : List Inst) : M Unit :=
-  is.forM (inst fc frames ind)
+partial def insts (fc : FCtx) (frames : List Frame) (ind : String) : List Inst → M Unit
+  | [] => pure ()
+  | is@(i :: rest) => do
+    match tryCarryChain fc is with
+    | some (isSub, pre, ch, post, tl) =>
+      insts fc frames ind pre
+      emitCarryChain fc ind isSub ch
+      insts fc frames ind post
+      insts fc frames ind tl
+    | none =>
+      inst fc frames ind i
+      insts fc frames ind rest
 
 partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M Unit
   | .bin d op w a b => do
@@ -591,6 +766,71 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     emit s!"{ind}for (clv_u64 clv_i = 0ull; clv_i < (clv_u64){opnd fc n}; clv_i++) {d}[clv_i] = (clv_u8){opnd fc byte};"
   | .prim [d] (.ct .ctBool) [a] => do
     emit s!"{ind}\{ clv_u64 clv_cb = ({opnd fc a} != 0u) ? 1ull : 0ull; asm volatile(\"\" : \"+l\"(clv_cb)); l{d} = clv_cb; }"
+  | .prim [s, co] (.scalar (.addCarry w)) [a, b, cin] => do
+    let sa := opnd fc a
+    let sb := opnd fc b
+    let sc := opnd fc cin
+    let isZ (o : Operand) : Bool := match o with | .imm _ 0 => true | _ => false
+    if w == .w64 then
+      if isZ a && isZ cin then
+        emit s!"{ind}l{s} = (clv_u64){sb}; l{co} = 0u;"
+      else if isZ b && isZ cin then
+        emit s!"{ind}l{s} = (clv_u64){sa}; l{co} = 0u;"
+      else if isZ cin then
+        emit s!"{ind}asm(\"add.cc.u64 %0, %2, %3; addc.u32 %1, 0, 0;\" : \"=l\"(l{s}), \"=r\"(l{co}) : \"l\"((clv_u64){sa}), \"l\"((clv_u64){sb}));"
+      else if isZ a then
+        emit s!"{ind}asm(\"add.cc.u64 %0, %2, %3; addc.u32 %1, 0, 0;\" : \"=l\"(l{s}), \"=r\"(l{co}) : \"l\"((clv_u64){sb}), \"l\"((clv_u64){sc}));"
+      else if isZ b then
+        emit s!"{ind}asm(\"add.cc.u64 %0, %2, %3; addc.u32 %1, 0, 0;\" : \"=l\"(l{s}), \"=r\"(l{co}) : \"l\"((clv_u64){sa}), \"l\"((clv_u64){sc}));"
+      else
+        emit s!"{ind}\{ clv_u32 clv_cc; asm(\"add.cc.u32 %0, %5, 0xffffffffU; addc.cc.u64 %1, %3, %4; addc.u32 %2, 0, 0;\" : \"=&r\"(clv_cc), \"=&l\"(l{s}), \"=r\"(l{co}) : \"l\"((clv_u64){sa}), \"l\"((clv_u64){sb}), \"r\"((clv_u32){sc})); }"
+    else if w == .w32 then
+      if isZ a && isZ cin then
+        emit s!"{ind}l{s} = (clv_u32){sb}; l{co} = 0u;"
+      else if isZ b && isZ cin then
+        emit s!"{ind}l{s} = (clv_u32){sa}; l{co} = 0u;"
+      else if isZ cin then
+        emit s!"{ind}asm(\"add.cc.u32 %0, %2, %3; addc.u32 %1, 0, 0;\" : \"=r\"(l{s}), \"=r\"(l{co}) : \"r\"((clv_u32){sa}), \"r\"((clv_u32){sb}));"
+      else
+        emit s!"{ind}\{ clv_u32 clv_cc; asm(\"add.cc.u32 %0, %5, 0xffffffffU; addc.cc.u32 %1, %3, %4; addc.u32 %2, 0, 0;\" : \"=&r\"(clv_cc), \"=&r\"(l{s}), \"=r\"(l{co}) : \"r\"((clv_u32){sa}), \"r\"((clv_u32){sb}), \"r\"((clv_u32){sc})); }"
+    else fail s!"`{fc.fname}`: addCarry at width {w} survived legalization"
+  | .prim [s, co] (.scalar (.subBorrow w)) [a, b, bin] => do
+    let sa := opnd fc a
+    let sb := opnd fc b
+    let sc := opnd fc bin
+    let isZ (o : Operand) : Bool := match o with | .imm _ 0 => true | _ => false
+    if w == .w64 then
+      if isZ b && isZ bin then
+        emit s!"{ind}l{s} = (clv_u64){sa}; l{co} = 0u;"
+      else if isZ bin then
+        emit s!"{ind}asm(\"sub.cc.u64 %0, %2, %3; subc.u32 %1, 0, 0; neg.s32 %1, %1;\" : \"=l\"(l{s}), \"=r\"(l{co}) : \"l\"((clv_u64){sa}), \"l\"((clv_u64){sb}));"
+      else if isZ b then
+        emit s!"{ind}asm(\"sub.cc.u64 %0, %2, %3; subc.u32 %1, 0, 0; neg.s32 %1, %1;\" : \"=l\"(l{s}), \"=r\"(l{co}) : \"l\"((clv_u64){sa}), \"l\"((clv_u64){sc}));"
+      else
+        emit s!"{ind}\{ clv_u32 clv_cc; asm(\"sub.cc.u32 %0, 0, %5; subc.cc.u64 %1, %3, %4; subc.u32 %2, 0, 0; neg.s32 %2, %2;\" : \"=&r\"(clv_cc), \"=&l\"(l{s}), \"=r\"(l{co}) : \"l\"((clv_u64){sa}), \"l\"((clv_u64){sb}), \"r\"((clv_u32){sc})); }"
+    else if w == .w32 then
+      if isZ b && isZ bin then
+        emit s!"{ind}l{s} = (clv_u32){sa}; l{co} = 0u;"
+      else if isZ bin then
+        emit s!"{ind}asm(\"sub.cc.u32 %0, %2, %3; subc.u32 %1, 0, 0; neg.s32 %1, %1;\" : \"=r\"(l{s}), \"=r\"(l{co}) : \"r\"((clv_u32){sa}), \"r\"((clv_u32){sb}));"
+      else
+        emit s!"{ind}\{ clv_u32 clv_cc; asm(\"sub.cc.u32 %0, 0, %5; subc.cc.u32 %1, %3, %4; subc.u32 %2, 0, 0; neg.s32 %2, %2;\" : \"=&r\"(clv_cc), \"=&r\"(l{s}), \"=r\"(l{co}) : \"r\"((clv_u32){sa}), \"r\"((clv_u32){sb}), \"r\"((clv_u32){sc})); }"
+    else fail s!"`{fc.fname}`: subBorrow at width {w} survived legalization"
+  | .prim [d] (.scalar (.clz w)) [a] => do
+    if w == .w64 then emit s!"{ind}l{d} = (clv_u64)__clzll((clv_i64){opnd fc a});"
+    else emit s!"{ind}l{d} = (clv_u32)__clz((clv_i32){opnd fc a});"
+  | .prim [d] (.scalar (.ctz w)) [a] => do
+    let x := opnd fc a
+    if w == .w64 then emit s!"{ind}l{d} = ({x} == 0ull) ? 64ull : (clv_u64)(__ffsll((clv_i64){x}) - 1);"
+    else emit s!"{ind}l{d} = ({x} == 0u) ? 32u : (clv_u32)(__ffs((clv_i32){x}) - 1);"
+  | .prim [d] (.scalar (.byteSwap w)) [a] => do
+    let x := opnd fc a
+    if w == .w64 then
+      emit s!"{ind}l{d} = ((clv_u64)__byte_perm((clv_u32){x}, 0u, 0x0123u) << 32) | (clv_u64)__byte_perm((clv_u32)({x} >> 32), 0u, 0x0123u);"
+    else
+      emit s!"{ind}l{d} = __byte_perm((clv_u32){x}, 0u, 0x0123u);"
+  | .prim [d] (.scalar (.select _)) [c, a, b] => do
+    emit s!"{ind}l{d} = ({opnd fc c} != 0u) ? {opnd fc a} : {opnd fc b};"
   | .prim [d] (.float fp) args => do
     let rhs ← floatExpr fc d fp args
     emit s!"{ind}l{d} = {rhs};"
@@ -607,8 +847,15 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     if kind == .extern then
       liftM (m := Except String) (profileErr fc.pos fc.what s!"the extern function `{callee}` cannot be called from the GPU")
     let some g := fc.m.findFunc? callee | fail s!"`{fc.fname}`: call to unknown function {callee}"
-    let ptys ← (args.filter (isPtr fc.f)).mapM (ptyOf fc)
-    let name := instName fc.pfx callee (← instIndex callee ptys)
+    let ptrArgs := args.filter (isPtr fc.f)
+    let rawPtys ← ptrArgs.mapM (ptyOf fc)
+    let argRoots ← ptrArgs.mapM (rootOf fc)
+    let prZip := (rawPtys.zip argRoots).zipIdx
+    let ptys := prZip.map fun ((p, r), j) =>
+      let aliases := prZip.any fun ((pk, rk), k) =>
+        k != j && rk == r && (!p.isConst || !pk.isConst)
+      { p with noAlias := !aliases }
+    let name := instName fc.pfx callee (← instIndex callee ptys argRoots)
     let canTrap := fc.traps.contains callee
     let as_ := args.map (opnd fc) ++ (if canTrap then ["clv_tf"] else [])
     let call := s!"{name}({", ".intercalate as_})"
@@ -671,7 +918,8 @@ def ptrTypes (pos : Pos) (what : String) (elems : Std.HashMap Root Nat)
       Except String (Std.HashMap LocalId PTy) :=
     match env[d]? with
     | some p0 =>
-      if p0 == p then pure env
+      if p0.elem == p.elem && p0.isConst == p.isConst then
+        pure (env.insert d { p0 with noAlias := p0.noAlias && p.noAlias })
       else profileErr pos what s!"in `{f.name}` a pointer is chosen at run time between different arrays"
     | none => pure (env.insert d p)
   let look (env : Std.HashMap LocalId PTy) (o : Operand) : Except String PTy :=
@@ -682,8 +930,8 @@ def ptrTypes (pos : Pos) (what : String) (elems : Std.HashMap Root Nat)
     | .imm .. => throw s!"CUDA backend: internal error: `{f.name}`: immediate used as a pointer"
   for i in flat f.body do
     match i with
-    | .alloca d _ _ => env ← set env d ⟨elems.getD (.stack f.name d) 1, false⟩
-    | .dataAddr d seg => env ← set env d ⟨elems.getD (.data seg) 1, true⟩
+    | .alloca d _ _ => env ← set env d { elem := elems.getD (.stack f.name d) 1, isConst := false }
+    | .dataAddr d seg => env ← set env d { elem := elems.getD (.data seg) 1, isConst := true }
     | .addr d a => env ← set env d (← look env a.base)
     | .mov d s => if isPtr f s then env ← set env d (← look env s)
     | .select d .ptr _ a _ => env ← set env d (← look env a)
@@ -692,10 +940,14 @@ def ptrTypes (pos : Pos) (what : String) (elems : Std.HashMap Root Nat)
 
 def printInstance (pfx : String) (pos : Pos) (what : String) (m : Module)
     (elems : Std.HashMap Root Nat) (traps : Std.HashSet String)
-    (idx : Nat) (fname : String) (ptys : List PTy) : M Unit := do
+    (idx : Nat) (fname : String) (ptys : List PTy) (roots : List Root) : M Unit := do
   let some f := m.findFunc? fname | fail s!"unknown function `{fname}`"
   let env ← liftM (m := Except String) (ptrTypes pos what elems f ptys)
+  let renv ← liftM (m := Except String) (rootEnv pos what f roots)
   let locals : Std.HashMap LocalId Local := f.locals.foldl (fun h l => h.insert l.id l) {}
+  let (allReads, _) := usesDefs f.body
+  let useCounts : Std.HashMap LocalId Nat :=
+    allReads.foldl (fun h id => h.insert id (h.getD id 0 + 1)) {}
   let (defs, _) := labelsOf f.body
   let labels : Std.HashMap String Nat :=
     defs.reverse.zipIdx.foldl (fun h (l, i) => h.insert l (i + 1)) {}
@@ -705,16 +957,16 @@ def printInstance (pfx : String) (pos : Pos) (what : String) (m : Module)
     | [_] => "return 0;"
     | rs => "{ " ++ ret ++ " clv_rz; " ++
         " ".intercalate (rs.zipIdx.map fun (_, i) => s!"clv_rz.r{i} = 0;") ++ " return clv_rz; }"
-  let fc : FCtx := { pfx, pos, what, m, elems, f, locals, ptys := env, labels, traps, retZero }
+  let fc : FCtx := { pfx, pos, what, m, elems, f, locals, useCounts, ptys := env, roots := renv, labels, traps, retZero }
   let canTrap := traps.contains fname
   let mut ps : List String := []
   for id in f.params do
     match ← localTy fc id with
-    | .ptr => ps := ps ++ [s!"{(← ptyOf fc (.local id)).str} l{id}"]
+    | .ptr => ps := ps ++ [s!"{(← ptyOf fc (.local id)).paramStr} l{id}"]
     | .bv w => ps := ps ++ [s!"{← liftM (m := Except String) (bvTy fname w)} l{id}"]
     | .vec .. => fail s!"`{fname}`: vector parameter"
-  if canTrap then ps := ps ++ ["clv_u32* clv_tf"]
-  let sig := s!"__device__ static {ret} {instName pfx fname idx}({", ".intercalate ps})"
+  if canTrap then ps := ps ++ ["clv_u32* __restrict__ clv_tf"]
+  let sig := s!"__device__ __forceinline__ static {ret} {instName pfx fname idx}({", ".intercalate ps})"
   modify fun s => { s with protos := s.protos.push (sig ++ ";") }
   emit (sig ++ " {")
   let (reads, writes) := usesDefs f.body
@@ -795,17 +1047,18 @@ private def emitGpuKernelUnit (pfx : String) (k : Kernel) (m : Module) :
   let nb := nc + k.capBufs.length
   let bufTys : List PTy := (List.range nb).map fun i =>
     let isRo := if i < nc then !(k.writable.getD i false) else true
-    ⟨elems.getD (.buf i) 1, isRo⟩
+    ⟨elems.getD (.buf i) 1, isRo, true⟩
+  let bufRoots : List Root := (List.range nb).map Root.buf
   unless entry.params.length == 1 + nb + k.caps.length do
     throw s!"CUDA backend: kernel `{k.entry}`: unexpected parameter list after legalization"
   let act : M Unit := do
-    let _ ← instIndex k.entry bufTys
+    let _ ← instIndex k.entry bufTys bufRoots
     let mut done := 0
     for _ in [: 100000] do
       let all := (← get).insts
       if done ≥ all.size then break
-      let (f, ptys) := all[done]!
-      printInstance pfx k.pos k.what m elems traps done f ptys
+      let (f, ptys, roots) := all[done]!
+      printInstance pfx k.pos k.what m elems traps done f ptys roots
       done := done + 1
   let ((), st) ← act.run {}
   let mut structs : List String := []
@@ -934,15 +1187,16 @@ private def emitKernelFunUnit (pfx : String) (core : Core.Program) (cf : Core.Fu
   let elems ← analyseRoots cf.pos who m cf.name bufStrides
   let traps := trapSet m
   let bufTys : List PTy := (List.range bufStrides.length).map fun i =>
-    ⟨elems.getD (.buf i) 1, bufRo.getD i true⟩
+    ⟨elems.getD (.buf i) 1, bufRo.getD i true, true⟩
+  let bufRoots : List Root := (List.range bufStrides.length).map Root.buf
   let act : M Unit := do
-    let _ ← instIndex cf.name bufTys
+    let _ ← instIndex cf.name bufTys bufRoots
     let mut done := 0
     for _ in [: 100000] do
       let all := (← get).insts
       if done ≥ all.size then break
-      let (f, ptys) := all[done]!
-      printInstance pfx cf.pos who m elems traps done f ptys
+      let (f, ptys, roots) := all[done]!
+      printInstance pfx cf.pos who m elems traps done f ptys roots
       done := done + 1
   let ((), st) ← act.run {}
   let mut structs : List String := []

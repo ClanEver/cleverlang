@@ -227,6 +227,37 @@ structure St where
 
 abbrev M := StateT St (Except String)
 
+/-- Does `is` contain a `block` labelled `exit`? -/
+private partial def hasBlock (exit : String) : List Inst → Bool
+  | [] => false
+  | .block l b :: rest => l == exit || hasBlock exit b || hasBlock exit rest
+  | .loop _ b :: rest => hasBlock exit b || hasBlock exit rest
+  | .ite _ t e :: rest => hasBlock exit t || hasBlock exit e || hasBlock exit rest
+  | _ :: rest => hasBlock exit rest
+
+/-- Top-level instructions of `f.body` strictly before the top-level statement containing
+`block exit [...]` (so every instruction returned executes unconditionally before the loop). -/
+private def prefixBefore (exit : String) : List Inst → List Inst
+  | [] => []
+  | i :: rest => if hasBlock exit [i] then [] else i :: prefixBefore exit rest
+
+/-- If `ins` is a pure, total, non-trapping scalar definition `d := expr`, return
+`some (d, localsReadByExpr)`. Used to clone relational pre-loop definitions (such as
+`n = p.len / 4`) into an outlined GPU kernel so Flow's optimizer and linear bounds checker
+can prove inner-loop bounds checks away soundly. -/
+private def safePreDef : Inst → Option (LocalId × List LocalId)
+  | .bin d op w a b =>
+    let ok : Bool := match op with
+      | .udiv | .urem => match b with | .imm _ k => k != 0 | _ => false
+      | .sdiv | .srem => false
+      | .shl | .lshr | .ashr => match b with | .imm _ k => Nat.blt k w.bits | _ => false
+      | _ => true
+    if ok then some (d, opLocals a ++ opLocals b) else none
+  | .not d _ a | .zext d _ _ a | .trunc d _ _ a | .sext d _ _ a | .mov d a =>
+    some (d, opLocals a)
+  | .select d (.bv _) c a b => some (d, opLocals c ++ opLocals a ++ opLocals b)
+  | _ => none
+
 /-- Outline the loop `block exit [loop lp body]` of `f`, described by `g`. Returns the
 instructions that replace it. -/
 def outline (m : Module) (loops : List Lower.GpuLoop) (f : Func) (g : Lower.GpuLoop)
@@ -329,14 +360,59 @@ def outline (m : Module) (loops : List Lower.GpuLoop) (f : Func) (g : Lower.GpuL
       | _ => false
     if bad then
       err "the body writes memory from outside the loop; captured memory is read-only in a kernel (SPEC-v3 §5.3)"
+  -- Clone pure, non-trapping pre-loop scalar definitions (e.g. `n = p.len / 4`) whose
+  -- operands are already captured (or transitively defined from captures) into the kernel's
+  -- prologue so Flow's linear engine can prove inner-loop bounds checks away soundly.
+  let (_, allWrites) := usesDefs f.body
+  let writeCount : Std.HashMap LocalId Nat :=
+    allWrites.foldl (fun h id => h.insert id (h.getD id 0 + 1)) {}
+  let isImmAfterDef (id : LocalId) : Bool :=
+    if f.params.contains id then writeCount.getD id 0 == 0
+    else writeCount.getD id 0 == 1
+  let pfx := prefixBefore g.exit f.body
+  let mut defOf : Std.HashMap LocalId (Inst × List LocalId) := {}
+  for ins in pfx do
+    if let some (d, ops) := safePreDef ins then
+      if !f.params.contains d && writeCount.getD d 0 == 1 && ops.all isImmAfterDef then
+        defOf := defOf.insert d (ins, ops)
+  let capSet0 : Std.HashSet LocalId := caps.foldl (fun s (id, _) => s.insert id) {}
+  let mut cloned : Std.HashSet LocalId := {}
+  for _ in [: caps.length + 1] do
+    let mut changed := false
+    for (id, _) in caps do
+      if cloned.contains id then continue
+      if let some (_, ops) := defOf[id]? then
+        if ops.all (fun x => capSet0.contains x) then
+          cloned := cloned.insert id
+          changed := true
+    if !changed then break
+  let clonedPre : List Inst := pfx.filter fun ins =>
+    match safePreDef ins with
+    | some (d, _) => cloned.contains d
+    | none => false
+  caps := caps.filter fun (id, _) => !cloned.contains id
+  pre := pre ++ clonedPre.toArray
+  -- The loop only executes iterations with `i < count`; expose that invariant inside the
+  -- outlined kernel (when `count` is already in scope) so pre-loop bounds checks on `i`
+  -- can also be proved away soundly.
+  let countInScope : Bool := match count with
+    | .imm .w64 _ => true
+    | .local cid => cid == i || caps.any (·.1 == cid) || cloned.contains cid
+    | _ => false
+  let mut extraLocals : List Local := []
+  if countInScope then
+    let cmpId : LocalId := (f.locals.foldl (fun mx l => max mx l.id) 0) + 1
+    extraLocals := [{ id := cmpId, ty := .bv .w1, name := "gpu_i_lt_n", mutable := false }]
+    pre := pre.push (.bin cmpId .ult .w64 (.local i) count)
+    pre := pre.push (.assume (.local cmpId) "par(gpu) thread index < count")
   -- the kernel function
   let k := (← get).kernels.size
   let entry := s!"gpu${k}${f.name}"
   let params := i :: chunkIds ++ bufs.map (·.1) ++ caps.map (·.1)
   let used := setOf (reads ++ writes ++ params ++ moved)
-  let locals := f.locals.filterMap fun l =>
+  let locals := (f.locals.filterMap fun l =>
     if !used.contains l.id then none
-    else if params.contains l.id then some { l with mutable := false } else some l
+    else if params.contains l.id then some { l with mutable := false } else some l) ++ extraLocals
   let kf : Func := {
     name := entry, params, results := [], locals
     body := pre.toList ++ core

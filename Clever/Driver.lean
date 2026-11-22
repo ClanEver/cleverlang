@@ -825,8 +825,8 @@ def buildCuda (core : Core.Program) (optimize : Bool := true)
   let host ← Flow.Legalize.legalize .c host optimize
   let ks ← r.kernels.mapM fun k => do
     let km ← if optimize then Flow.Optimize.optimize k.module else pure k.module
-    let km ← Flow.Legalize.legalizeWasmC km
-    let km ← if optimize then Flow.Optimize.cleanup km else pure km
+    let km ← Flow.Legalize.legalizeCuda km
+    let km ← if optimize then Flow.Optimize.cleanup km (allowIdx64 := true) else pure km
     pure (k, ← Backend.Cuda.emitCU k km)
   pure (host, ks)
 
@@ -849,8 +849,8 @@ def compileCU (src : String) (optimize : Bool := true)
     (if optimize then proven else [])
   let legalizeKernel (km : Flow.Module) : Except String Flow.Module := do
     let km ← if optimize then Flow.Optimize.optimize km else pure km
-    let km ← Flow.Legalize.legalizeWasmC km
-    if optimize then Flow.Optimize.cleanup km else pure km
+    let km ← Flow.Legalize.legalizeCuda km
+    if optimize then Flow.Optimize.cleanup km (allowIdx64 := true) else pure km
   let r ← Flow.GpuKernel.extract m notes.gpuLoops "clever_cuda"
   let mut ks : List (Flow.GpuKernel.Kernel × Flow.Module) := []
   for k in r.kernels do
