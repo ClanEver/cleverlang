@@ -132,6 +132,12 @@ structure St where
   userFns : List (String × Nat) := []
   /-- The sequence helpers made so far (`helperFn`), by name. -/
   helpers : List (String × Nat) := []
+  /-- The Core functions whose body was translated by the direct translation (`fnBody`), whose
+  meaning `Clever/Kernel/Rec/FromCoreSound.lean` proves preserved. A body translated by the
+  continuation-passing translation (`exprK`: a `return` before the end, a loop, `&mut`, or a
+  term too large otherwise) is not among them, and neither is a function first translated
+  inside one (its certificates are dropped when that body is done). -/
+  cert : List Nat := []
 
 abbrev M := StateT St (Except String)
 
@@ -218,13 +224,17 @@ def mayFailT (total : Nat → Bool) : Tm → Bool
 def totalHelper (name : String) : Bool :=
   ["$len", "$app", "$take", "$drop", "$rep"].any fun (p : String) => name.startsWith p
 
+/-- The functions `mayFailT` may take for total: the sequence helpers `helperFn` made that
+evaluate at every argument of their type (`totalHelper`), and only those — a Core function
+or a join point whose name looks like a helper's is not one. -/
+def totalFn (st : St) (f : Nat) : Bool :=
+  match st.fns[f]? with
+  | some (n, _) => totalHelper n && st.helpers.contains (n, f)
+  | none => false
+
 def record (t : Tm) : M Unit := do
   checkSize t
-  let fns := (← get).fns
-  let total (f : Nat) : Bool := match fns[f]? with
-    | some (n, _) => totalHelper n
-    | none => false
-  if mayFailT total t then pushEff t else pure ()
+  if mayFailT (totalFn (← get)) t then pushEff t else pure ()
 
 def lookupVar (n : String) : M TT := do
   match (← get).env.lookup n with
@@ -1255,17 +1265,20 @@ def fnIndex (fuel : Nat) (cx : Ctx) (name : String) : M Nat := do
     set { outer with env := penv, eff := #[] }
     let cx' : Ctx := { cx with self := some f, selfEnv := penv, muts := muts.map (·.name),
                                finalTy := ret }
-    let cps (cx' : Ctx) : M Tm := do
+    let cps (cx' : Ctx) : M (Tm × Bool) := do
       -- the continuation-passing translation (`exprK`): `return`, loops, `&mut` calls
+      let cert0 := (← get).cert
       if !f.decreases.isEmpty then
         for (q, v) in penv do bindVar ("$entry." ++ q) v
       for r in f.requires do
         let c ← expr fu cx' r.clause
         pushEff (.assert .bool (← asBool c) .tt)
       let k : K := { resTy := ret, ret := some emit }
-      exprK fu cx' k body fun v => do emit (← finalOf fu cx' v)
+      let t ← exprK fu cx' k body fun v => do emit (← finalOf fu cx' v)
+      modify fun s => { s with cert := cert0 }
+      pure (t, false)
     -- (a body with a local bound to a call is translated with sharing: SPEC-v3 §9.7)
-    let bodyTm ← if !muts.isEmpty || bodyNeedsK p body || !f.loopInvs.isEmpty then cps { cx' with share := exprLetsCall body }
+    let (bodyTm, direct) ← if !muts.isEmpty || bodyNeedsK p body || !f.loopInvs.isEmpty then cps { cx' with share := exprLetsCall body }
       else if exprLetsCall body && (body matches .block ..) && sharePlain then cps { cx' with share := true }
       else
         tryCatch (do
@@ -1275,14 +1288,15 @@ def fnIndex (fuel : Nat) (cx : Ctx) (name : String) : M Nat := do
           let v ← fnBody fu cx' body
           let t := seqs (← get).eff.toList v.tm
           checkSize t
-          pure t)
+          pure (t, true))
           fun e =>
             -- too large: again with sharing
             if (e.splitOn "more than").length > 1 then cps { cx' with share := true } else throw e
     let inner ← get
     checkSize bodyTm
     set { inner with env := outer.env, eff := outer.eff,
-                     fns := inner.fns.set! i (name, { arg, ret, body := bodyTm }) }
+                     fns := inner.fns.set! i (name, { arg, ret, body := bodyTm }),
+                     cert := if direct then i :: inner.cert else inner.cert }
     -- the start of each loop invariant of this function reached on every path of its body:
     -- the invariant at the loop's arguments, over the parameters, under the `requires`
     let st2 ← get
@@ -1832,11 +1846,9 @@ def stmtsK (fuel : Nat) (cx : Ctx) (k : K) (ss : List Stmt) (next : M Tm) : M Tm
       -- (also when a local was just bound to a call: it is computed once, not at every use)
       let boundCall ← match s with
         | .let _ n _ _ _ | .assign _ (.var _ n _) _ => do
-          let fns := (← get).fns
+          let st ← get
           let v ← lookupVar n
-          pure (mayFailT (fun f => match fns[f]? with
-            | some (nm, _) => totalHelper nm
-            | none => false) v.tm && !(v.tm matches .var _))
+          pure (mayFailT (totalFn st) v.tm && !(v.tm matches .var _))
         | _ => pure false
       if (boundCall ||
           (← get).env.foldl (fun n (_, v) => n + sizeUpTo 2000 v.tm) 0 > 2000) then

@@ -422,9 +422,9 @@ def checkReqs : Nat → Program → VEnv → List Requires → R VEnv
     | _ => .err
 
 /-- Evaluate an expression that may `return` or `break` inside (in a block, a branch, an arm,
-an operand). A construct without them inside is `eval`'s (`evalK_lift` in
-`Clever/Kernel/Rec/FromCoreSound.lean`); the scrutinee of a `when` and the left operand of
-`&&`/`||` are evaluated by `eval`, as the translation refuses a `return` there. -/
+an operand). On an expression without them it is `eval`'s, one fuel later at every node
+(`evalK_lift` in `Clever/Kernel/Rec/FromCoreSound/Calls.lean`): each construct here spends its
+fuel as `eval` does, and every other one is `eval` with the fuel left. -/
 def evalK : Nat → Program → VEnv → Expr → R Out
   | 0, _, _, _ => .err
   | n + 1, p, ρ, e =>
@@ -442,9 +442,9 @@ def evalK : Nat → Program → VEnv → Expr → R Out
     | .val _ _ => .err
     | o => pure o
   | .cases _ s arms d => do
-    let (v, ρ1) ← eval n p ρ s
-    match v with
-    | .vnt _ k _ =>
+    let o ← evalK n p ρ s
+    match o with
+    | .val (.vnt _ k _) ρ1 =>
       match pick arms k with
       | some body => do let o ← evalK n p ρ1 body; pure (o.scope ρ1)
       | none =>
@@ -453,7 +453,8 @@ def evalK : Nat → Program → VEnv → Expr → R Out
         | none => .err
     | _ => .err
   | .binary _ _ .and a b => do
-    let (v, ρ1) ← eval n p ρ a
+    let o ← evalK n p ρ a
+    let .val v ρ1 := o | .err
     match v with
     | .bool true => do
       let o ← evalK n p ρ1 b
@@ -464,7 +465,8 @@ def evalK : Nat → Program → VEnv → Expr → R Out
     | .bool false => pure (.val (.bool false) ρ1)
     | _ => .err
   | .binary _ _ .or a b => do
-    let (v, ρ1) ← eval n p ρ a
+    let o ← evalK n p ρ a
+    let .val v ρ1 := o | .err
     match v with
     | .bool false => do
       let o ← evalK n p ρ1 b
@@ -488,7 +490,8 @@ def evalK : Nat → Program → VEnv → Expr → R Out
 /-- Statements that may `return` or `break`; a statement list ends normally with `unit`. -/
 def execsK : Nat → Program → VEnv → List Stmt → R Out
   | 0, _, _, _ => .err
-  | _ + 1, _, ρ, [] => .ok (.val .unit ρ)
+  | 1, _, _, [] => .err
+  | _ + 2, _, ρ, [] => .ok (.val .unit ρ)
   | n + 1, p, ρ, s :: ss => do
     let o ← execK n p ρ s
     match o with
