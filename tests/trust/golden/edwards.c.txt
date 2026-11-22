@@ -12,10 +12,10 @@ trusted    C compiler               the host's C compiler (identity left out: --
 
 function edwardsNibbleSecret  (lib/crypto/edwards.clv:18)
   checks      remaining      shift 1
-function crypto::gcdSteps  (lib/crypto/edwards.clv:7421)
+function crypto::gcdSteps  (lib/crypto/edwards.clv:7494)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::gcdStepsSecret  (lib/crypto/edwards.clv:7480)
+function crypto::gcdStepsSecret  (lib/crypto/edwards.clv:7553)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
 function hwSha256Maj  (lib/crypto/edwards.clv:23)

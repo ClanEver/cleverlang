@@ -16,10 +16,10 @@ function boothSignMagSecret  (lib/crypto/weierstrass.clv:27)
 function boothSignMagMatches  (lib/crypto/weierstrass.clv:989)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function crypto::gcdSteps  (lib/crypto/weierstrass.clv:8424)
+function crypto::gcdSteps  (lib/crypto/weierstrass.clv:8497)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::gcdStepsSecret  (lib/crypto/weierstrass.clv:8483)
+function crypto::gcdStepsSecret  (lib/crypto/weierstrass.clv:8556)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
 function hwSha256Maj  (lib/crypto/weierstrass.clv:23)

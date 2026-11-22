@@ -1,10 +1,10 @@
-build      program                  sha256:aee7cf0d24512b8a93c1a088e81fd565cc356ff8b36d19901f5d17f14a6ea953  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:84cddbf5af1284043599fa56dd3d3fe981f706931da6478caa3c78fc590912bc  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
            limits                   heap 64 MiB (SPEC-v3 §2.5)
-proven     removed checks           25849 (overflow 17406, bounds 8409, shift 16, div 18)
-checked    trap sites               186 (overflow 150, bounds 15, unreachable 12, precondition 4, div 2, out of memory 3)
-           scheduled order          1953 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                609 of 609 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 609 of 609; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+proven     removed checks           26319 (overflow 17719, bounds 8566, shift 16, div 18)
+checked    trap sites               184 (overflow 149, bounds 14, unreachable 12, precondition 4, div 2, out of memory 3)
+           scheduled order          1960 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           optimizer                614 of 614 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 614 of 614; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
            heap runtime             refines the model (Flow helpers and allocator; differential and sanitizer builds)
 assumed    host obligations         1 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
@@ -72,1320 +72,1326 @@ function groth16Verify  (lib/crypto/groth16.clv:241)
 function groth16_check  (lib/crypto/groth16.clv:258)
   checks      remaining      unreachable 1
   schedule    reordered      1 regions (15 items), validated
-function crypto::Bls12Fp.condSub  (lib/crypto/groth16.clv:5398)
+function crypto::Bls12Fp.condSub  (lib/crypto/groth16.clv:5471)
   checks      remaining      none
   schedule    reordered      1 regions (59 items), validated
-function crypto::Bls12Fp.add  (lib/crypto/groth16.clv:5411)
+function crypto::Bls12Fp.add  (lib/crypto/groth16.clv:5484)
   checks      remaining      none
   schedule    reordered      2 regions (73 items), validated
-function crypto::Bls12Fp.sub  (lib/crypto/groth16.clv:5424)
+function crypto::Bls12Fp.sub  (lib/crypto/groth16.clv:5497)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function crypto::Bls12Fp.addLazy  (lib/crypto/groth16.clv:5446)
+function crypto::Bls12Fp.addLazy  (lib/crypto/groth16.clv:5519)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Bls12Fp.neg  (lib/crypto/groth16.clv:5458)
+function crypto::Bls12Fp.neg  (lib/crypto/groth16.clv:5531)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function crypto::Bls12Fp.dbl  (lib/crypto/groth16.clv:5459)
+function crypto::Bls12Fp.dbl  (lib/crypto/groth16.clv:5532)
   checks      remaining      none
   schedule    reordered      2 regions (73 items), validated
-function crypto::Bls12Fp.half  (lib/crypto/groth16.clv:5462)
+function crypto::Bls12Fp.half  (lib/crypto/groth16.clv:5535)
   checks      remaining      none
   schedule    reordered      3 regions (48 items), validated
-function crypto::Bls12Fp.mulCall  (lib/crypto/groth16.clv:5483)
+function crypto::Bls12Fp.mulCall  (lib/crypto/groth16.clv:5556)
   checks      remaining      none
   schedule    reordered      19 regions (701 items), validated
-function crypto::Bls12Fp.mulInline  (lib/crypto/groth16.clv:5484)
+function crypto::Bls12Fp.mulInline  (lib/crypto/groth16.clv:5557)
   checks      remaining      none
   schedule    reordered      19 regions (701 items), validated
-function crypto::Bls12Fp.wide  (lib/crypto/groth16.clv:5490)
+function crypto::Bls12Fp.wide  (lib/crypto/groth16.clv:5563)
   checks      remaining      none
   schedule    reordered      13 regions (360 items), validated
-function crypto::Bls12Fp.wideSq  (lib/crypto/groth16.clv:5514)
+function crypto::Bls12Fp.wideSq  (lib/crypto/groth16.clv:5587)
   checks      remaining      none
   schedule    reordered      6 regions (190 items), validated
-function crypto::Bls12Fp.foldPm  (lib/crypto/groth16.clv:5555)
+function crypto::Bls12Fp.foldPm  (lib/crypto/groth16.clv:5628)
   checks      remaining      none
   schedule    reordered      4 regions (157 items), validated
-function crypto::Bls12Fp.mulPm  (lib/crypto/groth16.clv:5593)
+function crypto::Bls12Fp.mulPm  (lib/crypto/groth16.clv:5666)
   checks      remaining      none
   schedule    reordered      17 regions (517 items), validated
-function crypto::Bls12Fp.mulFriendly  (lib/crypto/groth16.clv:5597)
+function crypto::Bls12Fp.mulFriendly  (lib/crypto/groth16.clv:5670)
   checks      remaining      none
   schedule    reordered      32 regions (608 items), validated
-function crypto::Bls12Fp.mulNoCarry  (lib/crypto/groth16.clv:5644)
+function crypto::Bls12Fp.mulNoCarry  (lib/crypto/groth16.clv:5717)
   checks      remaining      none
   schedule    reordered      19 regions (701 items), validated
-function crypto::Bls12Fp.mulCarry  (lib/crypto/groth16.clv:5687)
+function crypto::Bls12Fp.mulCarry  (lib/crypto/groth16.clv:5760)
   checks      remaining      none
   schedule    reordered      20 regions (752 items), validated
-function crypto::Bls12Fp.sqFriendly  (lib/crypto/groth16.clv:5738)
+function crypto::Bls12Fp.sqFriendly  (lib/crypto/groth16.clv:5811)
   checks      remaining      none
   schedule    reordered      26 regions (459 items), validated
-function crypto::Bls12Fp.mulFriendlyW  (lib/crypto/groth16.clv:5744)
+function crypto::Bls12Fp.mulFriendlyW  (lib/crypto/groth16.clv:5817)
   checks      remaining      none
   schedule    reordered      33 regions (629 items), validated
-function crypto::Bls12Fp.redcFriendly  (lib/crypto/groth16.clv:5750)
+function crypto::Bls12Fp.redcFriendly  (lib/crypto/groth16.clv:5823)
   checks      remaining      none
   schedule    reordered      20 regions (269 items), validated
-function crypto::Bls12Fp.redcP256  (lib/crypto/groth16.clv:5789)
+function crypto::Bls12Fp.redcP256  (lib/crypto/groth16.clv:5862)
   checks      remaining      none
   schedule    reordered      2 regions (202 items), validated
-function crypto::Bls12Fp.sqCall  (lib/crypto/groth16.clv:5820)
+function crypto::Bls12Fp.sqCall  (lib/crypto/groth16.clv:5893)
   checks      remaining      none
   schedule    reordered      10 regions (347 items), validated
-function crypto::Bls12Fp.mulW  (lib/crypto/groth16.clv:5839)
+function crypto::Bls12Fp.mulW  (lib/crypto/groth16.clv:5912)
   checks      remaining      none
   schedule    reordered      13 regions (360 items), validated
-function crypto::Bls12Fp.sqW  (lib/crypto/groth16.clv:5840)
+function crypto::Bls12Fp.sqW  (lib/crypto/groth16.clv:5913)
   checks      remaining      none
   schedule    reordered      6 regions (190 items), validated
-function crypto::Bls12Fp.addW  (lib/crypto/groth16.clv:5844)
+function crypto::Bls12Fp.addW  (lib/crypto/groth16.clv:5917)
   checks      remaining      none
   schedule    reordered      1 regions (94 items), validated
-function crypto::Bls12Fp.subW  (lib/crypto/groth16.clv:5865)
+function crypto::Bls12Fp.subW  (lib/crypto/groth16.clv:5938)
   checks      remaining      none
   schedule    reordered      1 regions (76 items), validated
-function crypto::Bls12Fp.subWK  (lib/crypto/groth16.clv:5887)
+function crypto::Bls12Fp.subWK  (lib/crypto/groth16.clv:5960)
   checks      remaining      none
   schedule    reordered      1 regions (49 items), validated
-function crypto::Bls12Fp.redc  (lib/crypto/groth16.clv:5903)
+function crypto::Bls12Fp.redc  (lib/crypto/groth16.clv:5975)
   checks      remaining      none
-  schedule    reordered      8 regions (364 items), validated
-function crypto::Bls12Fp.isZero  (lib/crypto/groth16.clv:5935)
+  schedule    reordered      8 regions (376 items), validated
+function crypto::Bls12Fp.isZero  (lib/crypto/groth16.clv:6008)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fp.eq  (lib/crypto/groth16.clv:5940)
+function crypto::Bls12Fp.eq  (lib/crypto/groth16.clv:6013)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Bls12Fp.choose  (lib/crypto/groth16.clv:5946)
+function crypto::Bls12Fp.choose  (lib/crypto/groth16.clv:6019)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Bls12Fp.pow  (lib/crypto/groth16.clv:5975)
+function crypto::Bls12Fp.pow  (lib/crypto/groth16.clv:6048)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fp.legendre  (lib/crypto/groth16.clv:5989)
+function crypto::Bls12Fp.legendre  (lib/crypto/groth16.clv:6062)
   checks      remaining      none
   schedule    reordered      3 regions (46 items), validated
-function crypto::Bls12Fp.updateFg  (lib/crypto/groth16.clv:6002)
+function crypto::Bls12Fp.updateFg  (lib/crypto/groth16.clv:6075)
   checks      remaining      none
   schedule    reordered      1 regions (196 items), validated
-function crypto::Bls12Fp.updateDe  (lib/crypto/groth16.clv:6026)
+function crypto::Bls12Fp.updateDe  (lib/crypto/groth16.clv:6099)
   checks      remaining      none
   schedule    reordered      1 regions (291 items), validated
-function crypto::Bls12Fp.normalize  (lib/crypto/groth16.clv:6054)
+function crypto::Bls12Fp.normalize  (lib/crypto/groth16.clv:6127)
   checks      remaining      none
   schedule    reordered      4 regions (161 items), validated
-function crypto::Bls12Fp.invPlain  (lib/crypto/groth16.clv:6075)
+function crypto::Bls12Fp.invPlain  (lib/crypto/groth16.clv:6148)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function crypto::Bls12Fp.inv  (lib/crypto/groth16.clv:6094)
+function crypto::Bls12Fp.inv  (lib/crypto/groth16.clv:6167)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function crypto::Bls12Fp.sqrt  (lib/crypto/groth16.clv:6112)
+function crypto::Bls12Fp.sqrt  (lib/crypto/groth16.clv:6185)
   checks      remaining      overflow 2
   schedule    reordered      3 regions (12 items), validated
-function crypto::Bls12Fp.toBytes  (lib/crypto/groth16.clv:6145)
+function crypto::Bls12Fp.toBytes  (lib/crypto/groth16.clv:6218)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fp.fromBytes  (lib/crypto/groth16.clv:6157)
+function crypto::Bls12Fp.fromBytes  (lib/crypto/groth16.clv:6230)
   checks      remaining      none
   schedule    reordered      2 regions (36 items), validated
-function crypto::Bls12Fp.condSubSecret  (lib/crypto/groth16.clv:6177)
+function crypto::Bls12Fp.condSubSecret  (lib/crypto/groth16.clv:6250)
   checks      remaining      none
   schedule    reordered      1 regions (61 items), validated
-function crypto::Bls12Fp.addSecret  (lib/crypto/groth16.clv:6189)
+function crypto::Bls12Fp.addSecret  (lib/crypto/groth16.clv:6262)
   checks      remaining      none
   schedule    reordered      2 regions (75 items), validated
-function crypto::Bls12Fp.subSecret  (lib/crypto/groth16.clv:6201)
+function crypto::Bls12Fp.subSecret  (lib/crypto/groth16.clv:6274)
   checks      remaining      none
   schedule    reordered      1 regions (53 items), validated
-function crypto::Bls12Fp.negSecret  (lib/crypto/groth16.clv:6219)
+function crypto::Bls12Fp.negSecret  (lib/crypto/groth16.clv:6292)
   checks      remaining      none
   schedule    reordered      1 regions (53 items), validated
-function crypto::Bls12Fp.dblSecret  (lib/crypto/groth16.clv:6220)
+function crypto::Bls12Fp.dblSecret  (lib/crypto/groth16.clv:6293)
   checks      remaining      none
   schedule    reordered      2 regions (75 items), validated
-function crypto::Bls12Fp.wideSecret  (lib/crypto/groth16.clv:6222)
+function crypto::Bls12Fp.wideSecret  (lib/crypto/groth16.clv:6295)
   checks      remaining      none
   schedule    reordered      13 regions (366 items), validated
-function crypto::Bls12Fp.foldPmSecret  (lib/crypto/groth16.clv:6244)
+function crypto::Bls12Fp.foldPmSecret  (lib/crypto/groth16.clv:6317)
   checks      remaining      none
   schedule    reordered      4 regions (160 items), validated
-function crypto::Bls12Fp.mulCarrySecret  (lib/crypto/groth16.clv:6281)
+function crypto::Bls12Fp.mulCarrySecret  (lib/crypto/groth16.clv:6354)
   checks      remaining      none
   schedule    reordered      20 regions (778 items), validated
-function crypto::Bls12Fp.mulSecret  (lib/crypto/groth16.clv:6324)
+function crypto::Bls12Fp.mulSecret  (lib/crypto/groth16.clv:6397)
   checks      remaining      none
   schedule    reordered      20 regions (778 items), validated
-function crypto::Bls12Fp.isZeroSecret  (lib/crypto/groth16.clv:6329)
+function crypto::Bls12Fp.isZeroSecret  (lib/crypto/groth16.clv:6402)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fp.eqSecret  (lib/crypto/groth16.clv:6335)
+function crypto::Bls12Fp.eqSecret  (lib/crypto/groth16.clv:6408)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Bls12Fp.chooseSecret  (lib/crypto/groth16.clv:6341)
+function crypto::Bls12Fp.chooseSecret  (lib/crypto/groth16.clv:6414)
   checks      remaining      none
   schedule    reordered      1 regions (26 items), validated
-function crypto::Bls12Fp.toBytesSecret  (lib/crypto/groth16.clv:6358)
+function crypto::Bls12Fp.toBytesSecret  (lib/crypto/groth16.clv:6431)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fp.toSigned62Secret  (lib/crypto/groth16.clv:6368)
+function crypto::Bls12Fp.toSigned62Secret  (lib/crypto/groth16.clv:6441)
   checks      remaining      none
               removed        bounds (range) 5, shift (range) 5
   schedule    reordered      1 regions (44 items), validated
-function crypto::Bls12Fp.fromSigned62Secret  (lib/crypto/groth16.clv:6381)
+function crypto::Bls12Fp.fromSigned62Secret  (lib/crypto/groth16.clv:6454)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function crypto::Bls12Fp.updateFgSecret  (lib/crypto/groth16.clv:6394)
+function crypto::Bls12Fp.updateFgSecret  (lib/crypto/groth16.clv:6467)
   checks      remaining      none
   schedule    reordered      1 regions (196 items), validated
-function crypto::Bls12Fp.updateDeSecret  (lib/crypto/groth16.clv:6416)
+function crypto::Bls12Fp.updateDeSecret  (lib/crypto/groth16.clv:6489)
   checks      remaining      none
   schedule    reordered      1 regions (291 items), validated
-function crypto::Bls12Fp.normalizeSecret  (lib/crypto/groth16.clv:6444)
+function crypto::Bls12Fp.normalizeSecret  (lib/crypto/groth16.clv:6517)
   checks      remaining      none
   schedule    reordered      4 regions (161 items), validated
-function crypto::Bls12Fp.invPlainSecret  (lib/crypto/groth16.clv:6464)
+function crypto::Bls12Fp.invPlainSecret  (lib/crypto/groth16.clv:6537)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function crypto::Bls12Fp.invSecret  (lib/crypto/groth16.clv:6480)
+function crypto::Bls12Fp.invSecret  (lib/crypto/groth16.clv:6553)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function crypto::Bls12Fp.testOp  (lib/crypto/groth16.clv:6488)
+function crypto::Bls12Fp.testOp  (lib/crypto/groth16.clv:6561)
   checks      remaining      none
   schedule    reordered      5 regions (229 items), validated
-function crypto::Bls12Fp.negInvWord  (lib/crypto/groth16.clv:6530)
+function crypto::Bls12Fp.negInvWord  (lib/crypto/groth16.clv:6603)
   checks      remaining      precondition 1
-function crypto::Bls12Fp.powTwo  (lib/crypto/groth16.clv:6547)
+function crypto::Bls12Fp.powTwo  (lib/crypto/groth16.clv:6620)
   checks      remaining      none
   schedule    reordered      2 regions (47 items), validated
-function crypto::Bls12Fp.subSmall  (lib/crypto/groth16.clv:6569)
+function crypto::Bls12Fp.subSmall  (lib/crypto/groth16.clv:6642)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function crypto::Bls12Fp.addSmall  (lib/crypto/groth16.clv:6581)
+function crypto::Bls12Fp.addSmall  (lib/crypto/groth16.clv:6654)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function crypto::Bls12Fp.allOnesAbove  (lib/crypto/groth16.clv:6593)
+function crypto::Bls12Fp.allOnesAbove  (lib/crypto/groth16.clv:6666)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function crypto::Bls12Fp.shr  (lib/crypto/groth16.clv:6600)
+function crypto::Bls12Fp.shr  (lib/crypto/groth16.clv:6673)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function crypto::Bls12Fp.cmulMont  (lib/crypto/groth16.clv:6615)
+function crypto::Bls12Fp.cmulMont  (lib/crypto/groth16.clv:6688)
   checks      remaining      precondition 1, overflow 66
               removed        overflow (linear (1 facts, certificate checked)) 6
   schedule    reordered      2 regions (1153 items), validated
-function crypto::Bls12Fp.cadd  (lib/crypto/groth16.clv:6658)
+function crypto::Bls12Fp.cadd  (lib/crypto/groth16.clv:6731)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
-function crypto::Bls12Fp.cneg  (lib/crypto/groth16.clv:6673)
+function crypto::Bls12Fp.cneg  (lib/crypto/groth16.clv:6746)
   checks      remaining      none
   schedule    reordered      2 regions (46 items), validated
-function crypto::Bls12Fp.charDiv  (lib/crypto/groth16.clv:6688)
+function crypto::Bls12Fp.charDiv  (lib/crypto/groth16.clv:6761)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 11
   schedule    reordered      1 regions (62 items), validated
-function crypto::Bls12Fp.cpow  (lib/crypto/groth16.clv:6702)
+function crypto::Bls12Fp.cpow  (lib/crypto/groth16.clv:6775)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function crypto::Bls12Fp.ceq  (lib/crypto/groth16.clv:6712)
+function crypto::Bls12Fp.ceq  (lib/crypto/groth16.clv:6785)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Bls12Fp.fullOrder  (lib/crypto/groth16.clv:6722)
+function crypto::Bls12Fp.fullOrder  (lib/crypto/groth16.clv:6795)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function crypto::Bls12Fp.twoAdicity  (lib/crypto/groth16.clv:6741)
+function crypto::Bls12Fp.twoAdicity  (lib/crypto/groth16.clv:6814)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function crypto::Bls12Fp.nonResidue  (lib/crypto/groth16.clv:6762)
+function crypto::Bls12Fp.nonResidue  (lib/crypto/groth16.clv:6835)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (35 items), validated
-function crypto::Bls12Fp.divstepBatches  (lib/crypto/groth16.clv:6783)
+function crypto::Bls12Fp.divstepBatches  (lib/crypto/groth16.clv:6856)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function crypto::Bls12Fp.toSigned62  (lib/crypto/groth16.clv:6787)
+function crypto::Bls12Fp.toSigned62  (lib/crypto/groth16.clv:6860)
   checks      remaining      none
               removed        bounds (range) 5, shift (range) 5
   schedule    reordered      1 regions (44 items), validated
-function crypto::Bls12Fp.fromSigned62  (lib/crypto/groth16.clv:6802)
+function crypto::Bls12Fp.fromSigned62  (lib/crypto/groth16.clv:6875)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function crypto::Bls12Fr.condSub  (lib/crypto/groth16.clv:5398)
+function crypto::Bls12Fr.condSub  (lib/crypto/groth16.clv:5471)
   checks      remaining      none
   schedule    reordered      1 regions (41 items), validated
-function crypto::Bls12Fr.add  (lib/crypto/groth16.clv:5411)
+function crypto::Bls12Fr.add  (lib/crypto/groth16.clv:5484)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function crypto::Bls12Fr.sub  (lib/crypto/groth16.clv:5424)
+function crypto::Bls12Fr.sub  (lib/crypto/groth16.clv:5497)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function crypto::Bls12Fr.addLazy  (lib/crypto/groth16.clv:5446)
+function crypto::Bls12Fr.addLazy  (lib/crypto/groth16.clv:5519)
   checks      remaining      none
   schedule    reordered      3 regions (68 items), validated
-function crypto::Bls12Fr.neg  (lib/crypto/groth16.clv:5458)
+function crypto::Bls12Fr.neg  (lib/crypto/groth16.clv:5531)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function crypto::Bls12Fr.dbl  (lib/crypto/groth16.clv:5459)
+function crypto::Bls12Fr.dbl  (lib/crypto/groth16.clv:5532)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function crypto::Bls12Fr.half  (lib/crypto/groth16.clv:5462)
+function crypto::Bls12Fr.half  (lib/crypto/groth16.clv:5535)
   checks      remaining      none
   schedule    reordered      3 regions (38 items), validated
-function crypto::Bls12Fr.mul  (lib/crypto/groth16.clv:5481)
+function crypto::Bls12Fr.mul  (lib/crypto/groth16.clv:5554)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function crypto::Bls12Fr.mulCall  (lib/crypto/groth16.clv:5483)
+function crypto::Bls12Fr.mulCall  (lib/crypto/groth16.clv:5556)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function crypto::Bls12Fr.mulInline  (lib/crypto/groth16.clv:5484)
+function crypto::Bls12Fr.mulInline  (lib/crypto/groth16.clv:5557)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function crypto::Bls12Fr.wide  (lib/crypto/groth16.clv:5490)
+function crypto::Bls12Fr.wide  (lib/crypto/groth16.clv:5563)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function crypto::Bls12Fr.wideSq  (lib/crypto/groth16.clv:5514)
+function crypto::Bls12Fr.wideSq  (lib/crypto/groth16.clv:5587)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function crypto::Bls12Fr.foldPm  (lib/crypto/groth16.clv:5555)
+function crypto::Bls12Fr.foldPm  (lib/crypto/groth16.clv:5628)
   checks      remaining      none
   schedule    reordered      4 regions (113 items), validated
-function crypto::Bls12Fr.mulPm  (lib/crypto/groth16.clv:5593)
+function crypto::Bls12Fr.mulPm  (lib/crypto/groth16.clv:5666)
   checks      remaining      none
   schedule    reordered      13 regions (297 items), validated
-function crypto::Bls12Fr.mulFriendly  (lib/crypto/groth16.clv:5597)
+function crypto::Bls12Fr.mulFriendly  (lib/crypto/groth16.clv:5670)
   checks      remaining      none
   schedule    reordered      22 regions (352 items), validated
-function crypto::Bls12Fr.mulNoCarry  (lib/crypto/groth16.clv:5644)
+function crypto::Bls12Fr.mulNoCarry  (lib/crypto/groth16.clv:5717)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function crypto::Bls12Fr.mulCarry  (lib/crypto/groth16.clv:5687)
+function crypto::Bls12Fr.mulCarry  (lib/crypto/groth16.clv:5760)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function crypto::Bls12Fr.sq  (lib/crypto/groth16.clv:5732)
+function crypto::Bls12Fr.sq  (lib/crypto/groth16.clv:5805)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function crypto::Bls12Fr.sqFriendly  (lib/crypto/groth16.clv:5738)
+function crypto::Bls12Fr.sqFriendly  (lib/crypto/groth16.clv:5811)
   checks      remaining      none
   schedule    reordered      20 regions (317 items), validated
-function crypto::Bls12Fr.mulFriendlyW  (lib/crypto/groth16.clv:5744)
+function crypto::Bls12Fr.mulFriendlyW  (lib/crypto/groth16.clv:5817)
   checks      remaining      none
   schedule    reordered      23 regions (363 items), validated
-function crypto::Bls12Fr.redcFriendly  (lib/crypto/groth16.clv:5750)
+function crypto::Bls12Fr.redcFriendly  (lib/crypto/groth16.clv:5823)
   checks      remaining      none
   schedule    reordered      14 regions (179 items), validated
-function crypto::Bls12Fr.redcP256  (lib/crypto/groth16.clv:5789)
+function crypto::Bls12Fr.redcP256  (lib/crypto/groth16.clv:5862)
   checks      remaining      none
   schedule    reordered      2 regions (136 items), validated
-function crypto::Bls12Fr.sqCall  (lib/crypto/groth16.clv:5820)
+function crypto::Bls12Fr.sqCall  (lib/crypto/groth16.clv:5893)
   checks      remaining      none
   schedule    reordered      10 regions (251 items), validated
-function crypto::Bls12Fr.mulW  (lib/crypto/groth16.clv:5839)
+function crypto::Bls12Fr.mulW  (lib/crypto/groth16.clv:5912)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function crypto::Bls12Fr.sqW  (lib/crypto/groth16.clv:5840)
+function crypto::Bls12Fr.sqW  (lib/crypto/groth16.clv:5913)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function crypto::Bls12Fr.addW  (lib/crypto/groth16.clv:5844)
+function crypto::Bls12Fr.addW  (lib/crypto/groth16.clv:5917)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function crypto::Bls12Fr.subW  (lib/crypto/groth16.clv:5865)
+function crypto::Bls12Fr.subW  (lib/crypto/groth16.clv:5938)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function crypto::Bls12Fr.subWK  (lib/crypto/groth16.clv:5887)
+function crypto::Bls12Fr.subWK  (lib/crypto/groth16.clv:5960)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function crypto::Bls12Fr.redc  (lib/crypto/groth16.clv:5903)
+function crypto::Bls12Fr.redc  (lib/crypto/groth16.clv:5975)
   checks      remaining      none
-  schedule    reordered      6 regions (188 items), validated
-function crypto::Bls12Fr.isZero  (lib/crypto/groth16.clv:5935)
+  schedule    reordered      6 regions (196 items), validated
+function crypto::Bls12Fr.isZero  (lib/crypto/groth16.clv:6008)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function crypto::Bls12Fr.eq  (lib/crypto/groth16.clv:5940)
+function crypto::Bls12Fr.eq  (lib/crypto/groth16.clv:6013)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function crypto::Bls12Fr.choose  (lib/crypto/groth16.clv:5946)
+function crypto::Bls12Fr.choose  (lib/crypto/groth16.clv:6019)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function crypto::Bls12Fr.toMont  (lib/crypto/groth16.clv:5960)
+function crypto::Bls12Fr.toMont  (lib/crypto/groth16.clv:6033)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function crypto::Bls12Fr.fromMont  (lib/crypto/groth16.clv:5961)
+function crypto::Bls12Fr.fromMont  (lib/crypto/groth16.clv:6034)
   checks      remaining      none
   schedule    reordered      9 regions (299 items), validated
-function crypto::Bls12Fr.pow  (lib/crypto/groth16.clv:5975)
+function crypto::Bls12Fr.pow  (lib/crypto/groth16.clv:6048)
   checks      remaining      none
   schedule    reordered      27 regions (720 items), validated
-function crypto::Bls12Fr.legendre  (lib/crypto/groth16.clv:5989)
+function crypto::Bls12Fr.legendre  (lib/crypto/groth16.clv:6062)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function crypto::Bls12Fr.updateFg  (lib/crypto/groth16.clv:6002)
+function crypto::Bls12Fr.updateFg  (lib/crypto/groth16.clv:6075)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function crypto::Bls12Fr.updateDe  (lib/crypto/groth16.clv:6026)
+function crypto::Bls12Fr.updateDe  (lib/crypto/groth16.clv:6099)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function crypto::Bls12Fr.normalize  (lib/crypto/groth16.clv:6054)
+function crypto::Bls12Fr.normalize  (lib/crypto/groth16.clv:6127)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function crypto::Bls12Fr.invPlain  (lib/crypto/groth16.clv:6075)
+function crypto::Bls12Fr.invPlain  (lib/crypto/groth16.clv:6148)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function crypto::Bls12Fr.inv  (lib/crypto/groth16.clv:6094)
+function crypto::Bls12Fr.inv  (lib/crypto/groth16.clv:6167)
   checks      remaining      none
   schedule    reordered      14 regions (358 items), validated
-function crypto::Bls12Fr.sqrt  (lib/crypto/groth16.clv:6112)
+function crypto::Bls12Fr.sqrt  (lib/crypto/groth16.clv:6185)
   checks      remaining      none
   schedule    reordered      110 regions (2923 items), validated
-function crypto::Bls12Fr.toBytes  (lib/crypto/groth16.clv:6145)
+function crypto::Bls12Fr.toBytes  (lib/crypto/groth16.clv:6218)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fr.fromBytes  (lib/crypto/groth16.clv:6157)
+function crypto::Bls12Fr.fromBytes  (lib/crypto/groth16.clv:6230)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function crypto::Bls12Fr.condSubSecret  (lib/crypto/groth16.clv:6177)
+function crypto::Bls12Fr.condSubSecret  (lib/crypto/groth16.clv:6250)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
-function crypto::Bls12Fr.addSecret  (lib/crypto/groth16.clv:6189)
+function crypto::Bls12Fr.addSecret  (lib/crypto/groth16.clv:6262)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function crypto::Bls12Fr.subSecret  (lib/crypto/groth16.clv:6201)
+function crypto::Bls12Fr.subSecret  (lib/crypto/groth16.clv:6274)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function crypto::Bls12Fr.negSecret  (lib/crypto/groth16.clv:6219)
+function crypto::Bls12Fr.negSecret  (lib/crypto/groth16.clv:6292)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function crypto::Bls12Fr.dblSecret  (lib/crypto/groth16.clv:6220)
+function crypto::Bls12Fr.dblSecret  (lib/crypto/groth16.clv:6293)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function crypto::Bls12Fr.wideSecret  (lib/crypto/groth16.clv:6222)
+function crypto::Bls12Fr.wideSecret  (lib/crypto/groth16.clv:6295)
   checks      remaining      none
   schedule    reordered      9 regions (188 items), validated
-function crypto::Bls12Fr.foldPmSecret  (lib/crypto/groth16.clv:6244)
+function crypto::Bls12Fr.foldPmSecret  (lib/crypto/groth16.clv:6317)
   checks      remaining      none
   schedule    reordered      4 regions (116 items), validated
-function crypto::Bls12Fr.mulCarrySecret  (lib/crypto/groth16.clv:6281)
+function crypto::Bls12Fr.mulCarrySecret  (lib/crypto/groth16.clv:6354)
   checks      remaining      none
   schedule    reordered      14 regions (410 items), validated
-function crypto::Bls12Fr.mulSecret  (lib/crypto/groth16.clv:6324)
+function crypto::Bls12Fr.mulSecret  (lib/crypto/groth16.clv:6397)
   checks      remaining      none
   schedule    reordered      14 regions (410 items), validated
-function crypto::Bls12Fr.isZeroSecret  (lib/crypto/groth16.clv:6329)
+function crypto::Bls12Fr.isZeroSecret  (lib/crypto/groth16.clv:6402)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function crypto::Bls12Fr.eqSecret  (lib/crypto/groth16.clv:6335)
+function crypto::Bls12Fr.eqSecret  (lib/crypto/groth16.clv:6408)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function crypto::Bls12Fr.chooseSecret  (lib/crypto/groth16.clv:6341)
+function crypto::Bls12Fr.chooseSecret  (lib/crypto/groth16.clv:6414)
   checks      remaining      none
   schedule    reordered      1 regions (18 items), validated
-function crypto::Bls12Fr.toBytesSecret  (lib/crypto/groth16.clv:6358)
+function crypto::Bls12Fr.toBytesSecret  (lib/crypto/groth16.clv:6431)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fr.toSigned62Secret  (lib/crypto/groth16.clv:6368)
+function crypto::Bls12Fr.toSigned62Secret  (lib/crypto/groth16.clv:6441)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function crypto::Bls12Fr.fromSigned62Secret  (lib/crypto/groth16.clv:6381)
+function crypto::Bls12Fr.fromSigned62Secret  (lib/crypto/groth16.clv:6454)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Bls12Fr.updateFgSecret  (lib/crypto/groth16.clv:6394)
+function crypto::Bls12Fr.updateFgSecret  (lib/crypto/groth16.clv:6467)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function crypto::Bls12Fr.updateDeSecret  (lib/crypto/groth16.clv:6416)
+function crypto::Bls12Fr.updateDeSecret  (lib/crypto/groth16.clv:6489)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function crypto::Bls12Fr.normalizeSecret  (lib/crypto/groth16.clv:6444)
+function crypto::Bls12Fr.normalizeSecret  (lib/crypto/groth16.clv:6517)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function crypto::Bls12Fr.invPlainSecret  (lib/crypto/groth16.clv:6464)
+function crypto::Bls12Fr.invPlainSecret  (lib/crypto/groth16.clv:6537)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function crypto::Bls12Fr.invSecret  (lib/crypto/groth16.clv:6480)
+function crypto::Bls12Fr.invSecret  (lib/crypto/groth16.clv:6553)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function crypto::Bls12Fr.testOp  (lib/crypto/groth16.clv:6488)
+function crypto::Bls12Fr.testOp  (lib/crypto/groth16.clv:6561)
   checks      remaining      none
   schedule    reordered      31 regions (869 items), validated
-function crypto::Bls12Fr.negInvWord  (lib/crypto/groth16.clv:6530)
+function crypto::Bls12Fr.negInvWord  (lib/crypto/groth16.clv:6603)
   checks      remaining      precondition 1
-function crypto::Bls12Fr.powTwo  (lib/crypto/groth16.clv:6547)
+function crypto::Bls12Fr.powTwo  (lib/crypto/groth16.clv:6620)
   checks      remaining      none
   schedule    reordered      2 regions (33 items), validated
-function crypto::Bls12Fr.subSmall  (lib/crypto/groth16.clv:6569)
+function crypto::Bls12Fr.subSmall  (lib/crypto/groth16.clv:6642)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fr.addSmall  (lib/crypto/groth16.clv:6581)
+function crypto::Bls12Fr.addSmall  (lib/crypto/groth16.clv:6654)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fr.allOnesAbove  (lib/crypto/groth16.clv:6593)
+function crypto::Bls12Fr.allOnesAbove  (lib/crypto/groth16.clv:6666)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function crypto::Bls12Fr.shr  (lib/crypto/groth16.clv:6600)
+function crypto::Bls12Fr.shr  (lib/crypto/groth16.clv:6673)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function crypto::Bls12Fr.cmulMont  (lib/crypto/groth16.clv:6615)
+function crypto::Bls12Fr.cmulMont  (lib/crypto/groth16.clv:6688)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      2 regions (523 items), validated
-function crypto::Bls12Fr.cadd  (lib/crypto/groth16.clv:6658)
+function crypto::Bls12Fr.cadd  (lib/crypto/groth16.clv:6731)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function crypto::Bls12Fr.cneg  (lib/crypto/groth16.clv:6673)
+function crypto::Bls12Fr.cneg  (lib/crypto/groth16.clv:6746)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function crypto::Bls12Fr.charDiv  (lib/crypto/groth16.clv:6688)
+function crypto::Bls12Fr.charDiv  (lib/crypto/groth16.clv:6761)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function crypto::Bls12Fr.cpow  (lib/crypto/groth16.clv:6702)
+function crypto::Bls12Fr.cpow  (lib/crypto/groth16.clv:6775)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function crypto::Bls12Fr.ceq  (lib/crypto/groth16.clv:6712)
+function crypto::Bls12Fr.ceq  (lib/crypto/groth16.clv:6785)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function crypto::Bls12Fr.fullOrder  (lib/crypto/groth16.clv:6722)
+function crypto::Bls12Fr.fullOrder  (lib/crypto/groth16.clv:6795)
   checks      remaining      none
   schedule    reordered      1 regions (24 items), validated
-function crypto::Bls12Fr.twoAdicity  (lib/crypto/groth16.clv:6741)
+function crypto::Bls12Fr.twoAdicity  (lib/crypto/groth16.clv:6814)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function crypto::Bls12Fr.nonResidue  (lib/crypto/groth16.clv:6762)
+function crypto::Bls12Fr.nonResidue  (lib/crypto/groth16.clv:6835)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function crypto::Bls12Fr.divstepBatches  (lib/crypto/groth16.clv:6783)
+function crypto::Bls12Fr.divstepBatches  (lib/crypto/groth16.clv:6856)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function crypto::Bls12Fr.toSigned62  (lib/crypto/groth16.clv:6787)
+function crypto::Bls12Fr.toSigned62  (lib/crypto/groth16.clv:6860)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function crypto::Bls12Fr.fromSigned62  (lib/crypto/groth16.clv:6802)
+function crypto::Bls12Fr.fromSigned62  (lib/crypto/groth16.clv:6875)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Bls12Fp2.c0  (lib/crypto/groth16.clv:9557)
+function crypto::Bls12Fp2.c0  (lib/crypto/groth16.clv:9630)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fp2.c1  (lib/crypto/groth16.clv:9562)
+function crypto::Bls12Fp2.c1  (lib/crypto/groth16.clv:9635)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fp2.join  (lib/crypto/groth16.clv:9567)
+function crypto::Bls12Fp2.join  (lib/crypto/groth16.clv:9640)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Bls12Fp2.part0  (lib/crypto/groth16.clv:9575)
+function crypto::Bls12Fp2.part0  (lib/crypto/groth16.clv:9648)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fp2.part1  (lib/crypto/groth16.clv:9580)
+function crypto::Bls12Fp2.part1  (lib/crypto/groth16.clv:9653)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fp2.mulBeta  (lib/crypto/groth16.clv:9588)
+function crypto::Bls12Fp2.mulBeta  (lib/crypto/groth16.clv:9661)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function crypto::Bls12Fp2.add  (lib/crypto/groth16.clv:9591)
+function crypto::Bls12Fp2.add  (lib/crypto/groth16.clv:9664)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12Fp2.sub  (lib/crypto/groth16.clv:9593)
+function crypto::Bls12Fp2.sub  (lib/crypto/groth16.clv:9666)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12Fp2.neg  (lib/crypto/groth16.clv:9595)
+function crypto::Bls12Fp2.neg  (lib/crypto/groth16.clv:9668)
   checks      remaining      none
   schedule    reordered      1 regions (5 items), validated
-function crypto::Bls12Fp2.dbl  (lib/crypto/groth16.clv:9596)
+function crypto::Bls12Fp2.dbl  (lib/crypto/groth16.clv:9669)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function crypto::Bls12Fp2.half  (lib/crypto/groth16.clv:9597)
+function crypto::Bls12Fp2.half  (lib/crypto/groth16.clv:9670)
   checks      remaining      none
   schedule    reordered      8 regions (124 items), validated
-function crypto::Bls12Fp2.addLazy  (lib/crypto/groth16.clv:9598)
+function crypto::Bls12Fp2.addLazy  (lib/crypto/groth16.clv:9671)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function crypto::Bls12Fp2.conj  (lib/crypto/groth16.clv:9600)
+function crypto::Bls12Fp2.conj  (lib/crypto/groth16.clv:9673)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function crypto::Bls12Fp2.mul  (lib/crypto/groth16.clv:9605)
+function crypto::Bls12Fp2.mul  (lib/crypto/groth16.clv:9678)
   checks      remaining      none
-  schedule    reordered      60 regions (1879 items), validated
-function crypto::Bls12Fp2.sq  (lib/crypto/groth16.clv:9620)
+  schedule    reordered      60 regions (1903 items), validated
+function crypto::Bls12Fp2.sq  (lib/crypto/groth16.clv:9693)
   checks      remaining      none
-  schedule    reordered      49 regions (1587 items), validated
-function crypto::Bls12Fp2.w0  (lib/crypto/groth16.clv:9644)
-  checks      remaining      none
-  schedule    reordered      1 regions (25 items), validated
-function crypto::Bls12Fp2.w1  (lib/crypto/groth16.clv:9649)
+  schedule    reordered      49 regions (1611 items), validated
+function crypto::Bls12Fp2.w0  (lib/crypto/groth16.clv:9717)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Bls12Fp2.joinW  (lib/crypto/groth16.clv:9654)
+function crypto::Bls12Fp2.w1  (lib/crypto/groth16.clv:9722)
+  checks      remaining      none
+  schedule    reordered      1 regions (25 items), validated
+function crypto::Bls12Fp2.joinW  (lib/crypto/groth16.clv:9727)
   checks      remaining      none
   schedule    reordered      1 regions (49 items), validated
-function crypto::Bls12Fp2.mulWI  (lib/crypto/groth16.clv:9664)
+function crypto::Bls12Fp2.mulWI  (lib/crypto/groth16.clv:9737)
   checks      remaining      none
   schedule    reordered      40 regions (1084 items), validated
-function crypto::Bls12Fp2.mulW  (lib/crypto/groth16.clv:9675)
+function crypto::Bls12Fp2.mulW  (lib/crypto/groth16.clv:9748)
   checks      remaining      none
   schedule    reordered      40 regions (1084 items), validated
-function crypto::Bls12Fp2.sqWI  (lib/crypto/groth16.clv:9678)
+function crypto::Bls12Fp2.sqWI  (lib/crypto/groth16.clv:9751)
   checks      remaining      none
   schedule    reordered      29 regions (798 items), validated
-function crypto::Bls12Fp2.sqW  (lib/crypto/groth16.clv:9683)
+function crypto::Bls12Fp2.sqW  (lib/crypto/groth16.clv:9756)
   checks      remaining      none
   schedule    reordered      29 regions (798 items), validated
-function crypto::Bls12Fp2.addW  (lib/crypto/groth16.clv:9684)
+function crypto::Bls12Fp2.addW  (lib/crypto/groth16.clv:9757)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12Fp2.subW  (lib/crypto/groth16.clv:9686)
+function crypto::Bls12Fp2.subW  (lib/crypto/groth16.clv:9759)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12Fp2.subWK  (lib/crypto/groth16.clv:9688)
+function crypto::Bls12Fp2.subWK  (lib/crypto/groth16.clv:9761)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12Fp2.mulByOnePlusGenW  (lib/crypto/groth16.clv:9690)
+function crypto::Bls12Fp2.mulByOnePlusGenW  (lib/crypto/groth16.clv:9763)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12Fp2.redcI  (lib/crypto/groth16.clv:9694)
+function crypto::Bls12Fp2.redcI  (lib/crypto/groth16.clv:9767)
   checks      remaining      none
-  schedule    reordered      18 regions (778 items), validated
-function crypto::Bls12Fp2.redc  (lib/crypto/groth16.clv:9695)
+  schedule    reordered      18 regions (802 items), validated
+function crypto::Bls12Fp2.redc  (lib/crypto/groth16.clv:9768)
   checks      remaining      none
-  schedule    reordered      19 regions (781 items), validated
-function crypto::Bls12Fp2.mulByGen  (lib/crypto/groth16.clv:9702)
+  schedule    reordered      19 regions (805 items), validated
+function crypto::Bls12Fp2.mulByGen  (lib/crypto/groth16.clv:9775)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function crypto::Bls12Fp2.mulByOnePlusGen  (lib/crypto/groth16.clv:9704)
+function crypto::Bls12Fp2.mulByOnePlusGen  (lib/crypto/groth16.clv:9777)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function crypto::Bls12Fp2.frob  (lib/crypto/groth16.clv:9716)
+function crypto::Bls12Fp2.frob  (lib/crypto/groth16.clv:9789)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12Fp2.choose  (lib/crypto/groth16.clv:9728)
+function crypto::Bls12Fp2.choose  (lib/crypto/groth16.clv:9801)
   checks      remaining      none
   schedule    reordered      1 regions (49 items), validated
-function crypto::Bls12Fp2.pow  (lib/crypto/groth16.clv:9735)
+function crypto::Bls12Fp2.pow  (lib/crypto/groth16.clv:9808)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fp2.sqrt  (lib/crypto/groth16.clv:9752)
+function crypto::Bls12Fp2.sqrt  (lib/crypto/groth16.clv:9825)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function crypto::Bls12Fp2.sgn0  (lib/crypto/groth16.clv:9764)
+function crypto::Bls12Fp2.sgn0  (lib/crypto/groth16.clv:9837)
   checks      remaining      none
   schedule    reordered      2 regions (26 items), validated
-function crypto::Bls12Fp2.toBytes  (lib/crypto/groth16.clv:9767)
+function crypto::Bls12Fp2.toBytes  (lib/crypto/groth16.clv:9840)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12Fp2.fromBytes  (lib/crypto/groth16.clv:9777)
+function crypto::Bls12Fp2.fromBytes  (lib/crypto/groth16.clv:9850)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12Fp2.ceq  (lib/crypto/groth16.clv:9797)
+function crypto::Bls12Fp2.ceq  (lib/crypto/groth16.clv:9870)
   checks      remaining      none
   schedule    reordered      2 regions (52 items), validated
-function crypto::Bls12Fp2.cpow  (lib/crypto/groth16.clv:9805)
+function crypto::Bls12Fp2.cpow  (lib/crypto/groth16.clv:9878)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function crypto::Bls12Fp2.c0Secret  (lib/crypto/groth16.clv:9823)
+function crypto::Bls12Fp2.c0Secret  (lib/crypto/groth16.clv:9896)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fp2.c1Secret  (lib/crypto/groth16.clv:9828)
+function crypto::Bls12Fp2.c1Secret  (lib/crypto/groth16.clv:9901)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fp2.joinSecret  (lib/crypto/groth16.clv:9833)
+function crypto::Bls12Fp2.joinSecret  (lib/crypto/groth16.clv:9906)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Bls12Fp2.mulBetaSecret  (lib/crypto/groth16.clv:9842)
+function crypto::Bls12Fp2.mulBetaSecret  (lib/crypto/groth16.clv:9915)
   checks      remaining      none
   schedule    reordered      1 regions (53 items), validated
-function crypto::Bls12Fp2.addSecret  (lib/crypto/groth16.clv:9847)
+function crypto::Bls12Fp2.addSecret  (lib/crypto/groth16.clv:9920)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12Fp2.subSecret  (lib/crypto/groth16.clv:9850)
+function crypto::Bls12Fp2.subSecret  (lib/crypto/groth16.clv:9923)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12Fp2.negSecret  (lib/crypto/groth16.clv:9853)
+function crypto::Bls12Fp2.negSecret  (lib/crypto/groth16.clv:9926)
   checks      remaining      none
   schedule    reordered      1 regions (5 items), validated
-function crypto::Bls12Fp2.dblSecret  (lib/crypto/groth16.clv:9855)
+function crypto::Bls12Fp2.dblSecret  (lib/crypto/groth16.clv:9928)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12Fp2.conjSecret  (lib/crypto/groth16.clv:9856)
+function crypto::Bls12Fp2.conjSecret  (lib/crypto/groth16.clv:9929)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function crypto::Bls12Fp2.mulByGenSecret  (lib/crypto/groth16.clv:9858)
+function crypto::Bls12Fp2.mulByGenSecret  (lib/crypto/groth16.clv:9931)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function crypto::Bls12Fp2.mulByOnePlusGenSecret  (lib/crypto/groth16.clv:9860)
+function crypto::Bls12Fp2.mulByOnePlusGenSecret  (lib/crypto/groth16.clv:9933)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function crypto::Bls12Fp2.mulSecret  (lib/crypto/groth16.clv:9864)
+function crypto::Bls12Fp2.mulSecret  (lib/crypto/groth16.clv:9937)
   checks      remaining      none
   schedule    reordered      1 regions (14 items), validated
-function crypto::Bls12Fp2.sqSecret  (lib/crypto/groth16.clv:9876)
+function crypto::Bls12Fp2.sqSecret  (lib/crypto/groth16.clv:9949)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function crypto::Bls12Fp2.isZeroSecret  (lib/crypto/groth16.clv:9895)
+function crypto::Bls12Fp2.isZeroSecret  (lib/crypto/groth16.clv:9968)
   checks      remaining      none
   schedule    reordered      1 regions (5 items), validated
-function crypto::Bls12Fp2.eqSecret  (lib/crypto/groth16.clv:9897)
+function crypto::Bls12Fp2.eqSecret  (lib/crypto/groth16.clv:9970)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12Fp2.chooseSecret  (lib/crypto/groth16.clv:9899)
+function crypto::Bls12Fp2.chooseSecret  (lib/crypto/groth16.clv:9972)
   checks      remaining      none
   schedule    reordered      1 regions (49 items), validated
-function crypto::Bls12Fp2.toBytesSecret  (lib/crypto/groth16.clv:9910)
+function crypto::Bls12Fp2.toBytesSecret  (lib/crypto/groth16.clv:9983)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12G1.neg  (lib/crypto/groth16.clv:11863)
+function crypto::Bls12G1.neg  (lib/crypto/groth16.clv:11936)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function crypto::Bls12G1.isIdentity  (lib/crypto/groth16.clv:11864)
+function crypto::Bls12G1.isIdentity  (lib/crypto/groth16.clv:11937)
   checks      remaining      none
   schedule    reordered      1 regions (14 items), validated
-function crypto::Bls12G1.addA0  (lib/crypto/groth16.clv:11873)
+function crypto::Bls12G1.addA0  (lib/crypto/groth16.clv:11946)
   checks      remaining      none
   schedule    reordered      1 regions (67 items), validated
-function crypto::Bls12G1.addAm3  (lib/crypto/groth16.clv:11905)
+function crypto::Bls12G1.addAm3  (lib/crypto/groth16.clv:11978)
   checks      remaining      none
   schedule    reordered      1 regions (87 items), validated
-function crypto::Bls12G1.addAny  (lib/crypto/groth16.clv:11947)
+function crypto::Bls12G1.addAny  (lib/crypto/groth16.clv:12020)
   checks      remaining      none
   schedule    reordered      1 regions (80 items), validated
-function crypto::Bls12G1.dblA0  (lib/crypto/groth16.clv:11989)
+function crypto::Bls12G1.dblA0  (lib/crypto/groth16.clv:12062)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::Bls12G1.dblAm3  (lib/crypto/groth16.clv:12012)
+function crypto::Bls12G1.dblAm3  (lib/crypto/groth16.clv:12085)
   checks      remaining      none
   schedule    reordered      1 regions (70 items), validated
-function crypto::Bls12G1.dblAny  (lib/crypto/groth16.clv:12051)
+function crypto::Bls12G1.dblAny  (lib/crypto/groth16.clv:12124)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function crypto::Bls12G1.toAffine  (lib/crypto/groth16.clv:12095)
+function crypto::Bls12G1.toAffine  (lib/crypto/groth16.clv:12168)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12G1.bitAt  (lib/crypto/groth16.clv:12117)
+function crypto::Bls12G1.bitAt  (lib/crypto/groth16.clv:12190)
   checks      remaining      none
               removed        bounds (range) 1
-function crypto::Bls12G1.window  (lib/crypto/groth16.clv:12120)
+function crypto::Bls12G1.window  (lib/crypto/groth16.clv:12193)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function crypto::Bls12G1.lookup  (lib/crypto/groth16.clv:12130)
+function crypto::Bls12G1.lookup  (lib/crypto/groth16.clv:12203)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (96 items), validated
-function crypto::Bls12G1.toJac  (lib/crypto/groth16.clv:12148)
+function crypto::Bls12G1.toJac  (lib/crypto/groth16.clv:12221)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function crypto::Bls12G1.dblJ  (lib/crypto/groth16.clv:12154)
+function crypto::Bls12G1.dblJ  (lib/crypto/groth16.clv:12227)
   checks      remaining      none
   schedule    reordered      1 regions (27 items), validated
-function crypto::Bls12G1.dbl5JJ  (lib/crypto/groth16.clv:12186)
+function crypto::Bls12G1.dbl5JJ  (lib/crypto/groth16.clv:12259)
   checks      remaining      none
   schedule    reordered      1 regions (46 items), validated
-function crypto::Bls12G1.addJ  (lib/crypto/groth16.clv:12194)
+function crypto::Bls12G1.addJ  (lib/crypto/groth16.clv:12267)
   checks      remaining      none
   schedule    reordered      1 regions (44 items), validated
-function crypto::Bls12G1.mulPlain  (lib/crypto/groth16.clv:12227)
+function crypto::Bls12G1.mulPlain  (lib/crypto/groth16.clv:12300)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (125 items), validated
-function crypto::Bls12G1.orderWords  (lib/crypto/groth16.clv:12240)
+function crypto::Bls12G1.orderWords  (lib/crypto/groth16.clv:12313)
   checks      remaining      none
               removed        bounds (range) 4
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12G1.tableJ  (lib/crypto/groth16.clv:12252)
+function crypto::Bls12G1.tableJ  (lib/crypto/groth16.clv:12325)
   checks      remaining      none
   schedule    reordered      3 regions (58 items), validated
-function crypto::Bls12G1.mulJac  (lib/crypto/groth16.clv:12275)
+function crypto::Bls12G1.mulJac  (lib/crypto/groth16.clv:12348)
   checks      remaining      overflow 3
               removed        overflow (range) 75, bounds (range) 13, overflow (linear (1 facts, certificate checked)) 12
   schedule    reordered      4 regions (213 items), validated
-function crypto::Bls12G1.mul2  (lib/crypto/groth16.clv:12293)
+function crypto::Bls12G1.mul2  (lib/crypto/groth16.clv:12366)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12G1.mulShiftRound  (lib/crypto/groth16.clv:12321)
+function crypto::Bls12G1.mulShiftRound  (lib/crypto/groth16.clv:12394)
   checks      remaining      none
   schedule    reordered      1 regions (234 items), validated
-function crypto::Bls12G1.high  (lib/crypto/groth16.clv:12346)
+function crypto::Bls12G1.high  (lib/crypto/groth16.clv:12419)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12G1.mulGlv  (lib/crypto/groth16.clv:12356)
+function crypto::Bls12G1.mulGlv  (lib/crypto/groth16.clv:12429)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      45 regions (1205 items), validated
-function crypto::Bls12G1.encode  (lib/crypto/groth16.clv:12392)
+function crypto::Bls12G1.encode  (lib/crypto/groth16.clv:12465)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12G1.decode  (lib/crypto/groth16.clv:12407)
+function crypto::Bls12G1.decode  (lib/crypto/groth16.clv:12480)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function crypto::Bls12G1.reduceToScalar  (lib/crypto/groth16.clv:12434)
+function crypto::Bls12G1.reduceToScalar  (lib/crypto/groth16.clv:12507)
   checks      remaining      none
               removed        bounds (range) 4
   schedule    reordered      2 regions (26 items), validated
-function crypto::Bls12G1.ecdsaVerify  (lib/crypto/groth16.clv:12454)
+function crypto::Bls12G1.ecdsaVerify  (lib/crypto/groth16.clv:12527)
   checks      remaining      none
   schedule    reordered      31 regions (777 items), validated
-function crypto::Bls12G1.negSecret  (lib/crypto/groth16.clv:12492)
+function crypto::Bls12G1.negSecret  (lib/crypto/groth16.clv:12565)
   checks      remaining      none
   schedule    reordered      1 regions (53 items), validated
-function crypto::Bls12G1.isIdentitySecret  (lib/crypto/groth16.clv:12493)
+function crypto::Bls12G1.isIdentitySecret  (lib/crypto/groth16.clv:12566)
   checks      remaining      none
   schedule    reordered      1 regions (14 items), validated
-function crypto::Bls12G1.addA0Secret  (lib/crypto/groth16.clv:12508)
+function crypto::Bls12G1.addA0Secret  (lib/crypto/groth16.clv:12581)
   checks      remaining      none
   schedule    reordered      1 regions (67 items), validated
-function crypto::Bls12G1.addAm3Secret  (lib/crypto/groth16.clv:12539)
+function crypto::Bls12G1.addAm3Secret  (lib/crypto/groth16.clv:12612)
   checks      remaining      none
   schedule    reordered      1 regions (87 items), validated
-function crypto::Bls12G1.addAnySecret  (lib/crypto/groth16.clv:12580)
+function crypto::Bls12G1.addAnySecret  (lib/crypto/groth16.clv:12653)
   checks      remaining      none
   schedule    reordered      1 regions (80 items), validated
-function crypto::Bls12G1.dblA0Secret  (lib/crypto/groth16.clv:12618)
+function crypto::Bls12G1.dblA0Secret  (lib/crypto/groth16.clv:12691)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::Bls12G1.dblAm3Secret  (lib/crypto/groth16.clv:12640)
+function crypto::Bls12G1.dblAm3Secret  (lib/crypto/groth16.clv:12713)
   checks      remaining      none
   schedule    reordered      1 regions (70 items), validated
-function crypto::Bls12G1.dblAnySecret  (lib/crypto/groth16.clv:12678)
+function crypto::Bls12G1.dblAnySecret  (lib/crypto/groth16.clv:12751)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function crypto::Bls12G1.toAffineSecret  (lib/crypto/groth16.clv:12713)
+function crypto::Bls12G1.toAffineSecret  (lib/crypto/groth16.clv:12786)
   checks      remaining      none
   schedule    reordered      2 regions (27 items), validated
-function crypto::Bls12G1.bitAtSecret  (lib/crypto/groth16.clv:12728)
+function crypto::Bls12G1.bitAtSecret  (lib/crypto/groth16.clv:12801)
   checks      remaining      none
               removed        bounds (range) 1
-function crypto::Bls12G1.windowSecret  (lib/crypto/groth16.clv:12731)
+function crypto::Bls12G1.windowSecret  (lib/crypto/groth16.clv:12804)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function crypto::Bls12G1.lookupSecret  (lib/crypto/groth16.clv:12739)
+function crypto::Bls12G1.lookupSecret  (lib/crypto/groth16.clv:12812)
   checks      remaining      none
   schedule    reordered      1 regions (90 items), validated
-function crypto::Bls12G1.mulSecret  (lib/crypto/groth16.clv:12747)
+function crypto::Bls12G1.mulSecret  (lib/crypto/groth16.clv:12820)
   checks      remaining      none
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (123 items), validated
-function crypto::Bls12G1.encodePublicFromSecret  (lib/crypto/groth16.clv:12759)
+function crypto::Bls12G1.encodePublicFromSecret  (lib/crypto/groth16.clv:12832)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12G1.ecdh  (lib/crypto/groth16.clv:12775)
+function crypto::Bls12G1.ecdh  (lib/crypto/groth16.clv:12848)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function crypto::Bls12Fp6.part  (lib/crypto/groth16.clv:9935)
+function crypto::Bls12Fp6.part  (lib/crypto/groth16.clv:10008)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 11, bounds (linear (2 facts, certificate checked)) 11
   schedule    reordered      1 regions (54 items), validated
-function crypto::Bls12Fp6.cpart  (lib/crypto/groth16.clv:9940)
+function crypto::Bls12Fp6.cpart  (lib/crypto/groth16.clv:10013)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 11, bounds (linear (2 facts, certificate checked)) 11
   schedule    reordered      1 regions (54 items), validated
-function crypto::Bls12Fp6.join3  (lib/crypto/groth16.clv:9945)
+function crypto::Bls12Fp6.join3  (lib/crypto/groth16.clv:10018)
   checks      remaining      none
   schedule    reordered      1 regions (73 items), validated
-function crypto::Bls12Fp6.mulXi  (lib/crypto/groth16.clv:9955)
+function crypto::Bls12Fp6.mulXi  (lib/crypto/groth16.clv:10028)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fp6.add  (lib/crypto/groth16.clv:9958)
+function crypto::Bls12Fp6.add  (lib/crypto/groth16.clv:10031)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function crypto::Bls12Fp6.sub  (lib/crypto/groth16.clv:9964)
+function crypto::Bls12Fp6.sub  (lib/crypto/groth16.clv:10037)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function crypto::Bls12Fp6.neg  (lib/crypto/groth16.clv:9970)
+function crypto::Bls12Fp6.neg  (lib/crypto/groth16.clv:10043)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function crypto::Bls12Fp6.dbl  (lib/crypto/groth16.clv:9972)
+function crypto::Bls12Fp6.dbl  (lib/crypto/groth16.clv:10045)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fp6.half  (lib/crypto/groth16.clv:9973)
+function crypto::Bls12Fp6.half  (lib/crypto/groth16.clv:10046)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      30 regions (456 items), validated
-function crypto::Bls12Fp6.addLazy  (lib/crypto/groth16.clv:9975)
+function crypto::Bls12Fp6.addLazy  (lib/crypto/groth16.clv:10048)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fp6.partW  (lib/crypto/groth16.clv:9984)
+function crypto::Bls12Fp6.partW  (lib/crypto/groth16.clv:10057)
   checks      remaining      overflow 2, bounds 1
   schedule    reordered      1 regions (12 items), validated
-function crypto::Bls12Fp6.join3W  (lib/crypto/groth16.clv:9989)
+function crypto::Bls12Fp6.join3W  (lib/crypto/groth16.clv:10062)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function crypto::Bls12Fp6.mulW  (lib/crypto/groth16.clv:10002)
+function crypto::Bls12Fp6.mulW  (lib/crypto/groth16.clv:10075)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      2 regions (38 items), validated
-function crypto::Bls12Fp6.addW  (lib/crypto/groth16.clv:10018)
+function crypto::Bls12Fp6.addW  (lib/crypto/groth16.clv:10091)
   checks      remaining      none
               removed        overflow (range) 12, bounds (range) 6
   schedule    reordered      4 regions (30 items), validated
-function crypto::Bls12Fp6.subW  (lib/crypto/groth16.clv:10021)
+function crypto::Bls12Fp6.subW  (lib/crypto/groth16.clv:10094)
   checks      remaining      none
               removed        overflow (range) 12, bounds (range) 6
   schedule    reordered      4 regions (30 items), validated
-function crypto::Bls12Fp6.subWK  (lib/crypto/groth16.clv:10024)
+function crypto::Bls12Fp6.subWK  (lib/crypto/groth16.clv:10097)
   checks      remaining      none
               removed        overflow (range) 12, bounds (range) 6
   schedule    reordered      4 regions (30 items), validated
-function crypto::Bls12Fp6.mulByGenW  (lib/crypto/groth16.clv:10026)
+function crypto::Bls12Fp6.mulByGenW  (lib/crypto/groth16.clv:10099)
   checks      remaining      none
               removed        overflow (range) 6, bounds (range) 3
   schedule    reordered      2 regions (16 items), validated
-function crypto::Bls12Fp6.redc  (lib/crypto/groth16.clv:10028)
+function crypto::Bls12Fp6.redc  (lib/crypto/groth16.clv:10101)
   checks      remaining      none
               removed        overflow (range) 6, bounds (range) 3
-function crypto::Bls12Fp6.mul  (lib/crypto/groth16.clv:10034)
+function crypto::Bls12Fp6.mul  (lib/crypto/groth16.clv:10107)
   checks      remaining      none
               removed        overflow (range) 150, bounds (range) 75
-function crypto::Bls12Fp6.sq  (lib/crypto/groth16.clv:10053)
+function crypto::Bls12Fp6.sq  (lib/crypto/groth16.clv:10126)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function crypto::Bls12Fp6.mulBase  (lib/crypto/groth16.clv:10067)
+function crypto::Bls12Fp6.mulBase  (lib/crypto/groth16.clv:10140)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function crypto::Bls12Fp6.mulByGen  (lib/crypto/groth16.clv:10071)
+function crypto::Bls12Fp6.mulByGen  (lib/crypto/groth16.clv:10144)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function crypto::Bls12Fp6.mulByOnePlusGen  (lib/crypto/groth16.clv:10073)
+function crypto::Bls12Fp6.mulByOnePlusGen  (lib/crypto/groth16.clv:10146)
   checks      remaining      none
               removed        overflow (range) 216, bounds (range) 108
-function crypto::Bls12Fp6.inv  (lib/crypto/groth16.clv:10077)
+function crypto::Bls12Fp6.inv  (lib/crypto/groth16.clv:10150)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function crypto::Bls12Fp6.frob  (lib/crypto/groth16.clv:10089)
+function crypto::Bls12Fp6.frob  (lib/crypto/groth16.clv:10162)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fp6.fromMont  (lib/crypto/groth16.clv:10096)
+function crypto::Bls12Fp6.fromMont  (lib/crypto/groth16.clv:10169)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function crypto::Bls12Fp6.toMont  (lib/crypto/groth16.clv:10098)
+function crypto::Bls12Fp6.toMont  (lib/crypto/groth16.clv:10171)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function crypto::Bls12Fp6.isZero  (lib/crypto/groth16.clv:10101)
+function crypto::Bls12Fp6.isZero  (lib/crypto/groth16.clv:10174)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function crypto::Bls12Fp6.eq  (lib/crypto/groth16.clv:10103)
+function crypto::Bls12Fp6.eq  (lib/crypto/groth16.clv:10176)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function crypto::Bls12Fp6.sgn0  (lib/crypto/groth16.clv:10113)
+function crypto::Bls12Fp6.sgn0  (lib/crypto/groth16.clv:10186)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      2 regions (50 items), validated
-function crypto::Bls12Fp6.toBytes  (lib/crypto/groth16.clv:10116)
+function crypto::Bls12Fp6.toBytes  (lib/crypto/groth16.clv:10189)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      6 regions (87 items), validated
-function crypto::Bls12Fp6.fromBytes  (lib/crypto/groth16.clv:10124)
+function crypto::Bls12Fp6.fromBytes  (lib/crypto/groth16.clv:10197)
   checks      remaining      none
   schedule    reordered      3 regions (83 items), validated
-function crypto::Bls12Fp6.cpow  (lib/crypto/groth16.clv:10165)
+function crypto::Bls12Fp6.cpow  (lib/crypto/groth16.clv:10238)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function crypto::Bls12Fp6.partSecret  (lib/crypto/groth16.clv:10182)
+function crypto::Bls12Fp6.partSecret  (lib/crypto/groth16.clv:10255)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 11, bounds (linear (2 facts, certificate checked)) 11
   schedule    reordered      1 regions (54 items), validated
-function crypto::Bls12Fp6.join3Secret  (lib/crypto/groth16.clv:10187)
+function crypto::Bls12Fp6.join3Secret  (lib/crypto/groth16.clv:10260)
   checks      remaining      none
   schedule    reordered      1 regions (73 items), validated
-function crypto::Bls12Fp6.mulXiSecret  (lib/crypto/groth16.clv:10197)
+function crypto::Bls12Fp6.mulXiSecret  (lib/crypto/groth16.clv:10270)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function crypto::Bls12Fp6.addSecret  (lib/crypto/groth16.clv:10199)
+function crypto::Bls12Fp6.addSecret  (lib/crypto/groth16.clv:10272)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fp6.subSecret  (lib/crypto/groth16.clv:10206)
+function crypto::Bls12Fp6.subSecret  (lib/crypto/groth16.clv:10279)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fp6.negSecret  (lib/crypto/groth16.clv:10213)
+function crypto::Bls12Fp6.negSecret  (lib/crypto/groth16.clv:10286)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12Fp6.dblSecret  (lib/crypto/groth16.clv:10216)
+function crypto::Bls12Fp6.dblSecret  (lib/crypto/groth16.clv:10289)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fp6.mulByGenSecret  (lib/crypto/groth16.clv:10217)
+function crypto::Bls12Fp6.mulByGenSecret  (lib/crypto/groth16.clv:10290)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (5 items), validated
-function crypto::Bls12Fp6.mulByOnePlusGenSecret  (lib/crypto/groth16.clv:10219)
+function crypto::Bls12Fp6.mulByOnePlusGenSecret  (lib/crypto/groth16.clv:10292)
   checks      remaining      none
               removed        overflow (range) 216, bounds (range) 108
-function crypto::Bls12Fp6.mulSecret  (lib/crypto/groth16.clv:10222)
+function crypto::Bls12Fp6.mulSecret  (lib/crypto/groth16.clv:10295)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      1 regions (30 items), validated
-function crypto::Bls12Fp6.sqSecret  (lib/crypto/groth16.clv:10239)
+function crypto::Bls12Fp6.sqSecret  (lib/crypto/groth16.clv:10312)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (21 items), validated
-function crypto::Bls12Fp6.invSecret  (lib/crypto/groth16.clv:10252)
+function crypto::Bls12Fp6.invSecret  (lib/crypto/groth16.clv:10325)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function crypto::Bls12Fp6.isZeroSecret  (lib/crypto/groth16.clv:10265)
+function crypto::Bls12Fp6.isZeroSecret  (lib/crypto/groth16.clv:10338)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (8 items), validated
-function crypto::Bls12Fp6.eqSecret  (lib/crypto/groth16.clv:10268)
+function crypto::Bls12Fp6.eqSecret  (lib/crypto/groth16.clv:10341)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      1 regions (11 items), validated
-function crypto::Bls12Fp6.fromMontSecret  (lib/crypto/groth16.clv:10279)
+function crypto::Bls12Fp6.fromMontSecret  (lib/crypto/groth16.clv:10352)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function crypto::Bls12Fp6.toMontSecret  (lib/crypto/groth16.clv:10282)
+function crypto::Bls12Fp6.toMontSecret  (lib/crypto/groth16.clv:10355)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function crypto::Bls12Fp6.toBytesSecret  (lib/crypto/groth16.clv:10285)
+function crypto::Bls12Fp6.toBytesSecret  (lib/crypto/groth16.clv:10358)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      6 regions (87 items), validated
-function crypto::Bls12G2.neg  (lib/crypto/groth16.clv:11863)
+function crypto::Bls12G2.neg  (lib/crypto/groth16.clv:11936)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12G2.toAffine  (lib/crypto/groth16.clv:12095)
+function crypto::Bls12G2.toAffine  (lib/crypto/groth16.clv:12168)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12G2.bitAt  (lib/crypto/groth16.clv:12117)
+function crypto::Bls12G2.bitAt  (lib/crypto/groth16.clv:12190)
   checks      remaining      none
               removed        bounds (range) 1
-function crypto::Bls12G2.window  (lib/crypto/groth16.clv:12120)
+function crypto::Bls12G2.window  (lib/crypto/groth16.clv:12193)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function crypto::Bls12G2.lookup  (lib/crypto/groth16.clv:12130)
+function crypto::Bls12G2.lookup  (lib/crypto/groth16.clv:12203)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (96 items), validated
-function crypto::Bls12G2.toJac  (lib/crypto/groth16.clv:12148)
+function crypto::Bls12G2.toJac  (lib/crypto/groth16.clv:12221)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function crypto::Bls12G2.addJ  (lib/crypto/groth16.clv:12194)
+function crypto::Bls12G2.addJ  (lib/crypto/groth16.clv:12267)
   checks      remaining      none
   schedule    reordered      1 regions (44 items), validated
-function crypto::Bls12G2.mulPlain  (lib/crypto/groth16.clv:12227)
+function crypto::Bls12G2.mulPlain  (lib/crypto/groth16.clv:12300)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (126 items), validated
-function crypto::Bls12G2.orderWords  (lib/crypto/groth16.clv:12240)
+function crypto::Bls12G2.orderWords  (lib/crypto/groth16.clv:12313)
   checks      remaining      none
               removed        bounds (range) 4
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12G2.tableJ  (lib/crypto/groth16.clv:12252)
+function crypto::Bls12G2.tableJ  (lib/crypto/groth16.clv:12325)
   checks      remaining      none
   schedule    reordered      2 regions (12 items), validated
-function crypto::Bls12G2.mulJac  (lib/crypto/groth16.clv:12275)
+function crypto::Bls12G2.mulJac  (lib/crypto/groth16.clv:12348)
   checks      remaining      overflow 3
               removed        overflow (range) 75, bounds (range) 13, overflow (linear (1 facts, certificate checked)) 12
   schedule    reordered      4 regions (213 items), validated
-function crypto::Bls12G2.mul2  (lib/crypto/groth16.clv:12293)
+function crypto::Bls12G2.mul2  (lib/crypto/groth16.clv:12366)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12G2.mulShiftRound  (lib/crypto/groth16.clv:12321)
+function crypto::Bls12G2.mulShiftRound  (lib/crypto/groth16.clv:12394)
   checks      remaining      none
   schedule    reordered      1 regions (234 items), validated
-function crypto::Bls12G2.high  (lib/crypto/groth16.clv:12346)
+function crypto::Bls12G2.high  (lib/crypto/groth16.clv:12419)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12G2.mulGlv  (lib/crypto/groth16.clv:12356)
+function crypto::Bls12G2.mulGlv  (lib/crypto/groth16.clv:12429)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      42 regions (1281 items), validated
-function crypto::Bls12G2.encode  (lib/crypto/groth16.clv:12392)
+function crypto::Bls12G2.encode  (lib/crypto/groth16.clv:12465)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12G2.decode  (lib/crypto/groth16.clv:12407)
+function crypto::Bls12G2.decode  (lib/crypto/groth16.clv:12480)
   checks      remaining      none
   schedule    reordered      2 regions (24 items), validated
-function crypto::Bls12G2.reduceToScalar  (lib/crypto/groth16.clv:12434)
+function crypto::Bls12G2.reduceToScalar  (lib/crypto/groth16.clv:12507)
   checks      remaining      none
               removed        bounds (range) 4
   schedule    reordered      2 regions (38 items), validated
-function crypto::Bls12G2.ecdsaVerify  (lib/crypto/groth16.clv:12454)
+function crypto::Bls12G2.ecdsaVerify  (lib/crypto/groth16.clv:12527)
   checks      remaining      none
   schedule    reordered      31 regions (777 items), validated
-function crypto::Bls12G2.negSecret  (lib/crypto/groth16.clv:12492)
+function crypto::Bls12G2.negSecret  (lib/crypto/groth16.clv:12565)
   checks      remaining      none
   schedule    reordered      1 regions (5 items), validated
-function crypto::Bls12G2.isIdentitySecret  (lib/crypto/groth16.clv:12493)
+function crypto::Bls12G2.isIdentitySecret  (lib/crypto/groth16.clv:12566)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12G2.addA0Secret  (lib/crypto/groth16.clv:12508)
+function crypto::Bls12G2.addA0Secret  (lib/crypto/groth16.clv:12581)
   checks      remaining      none
   schedule    reordered      1 regions (67 items), validated
-function crypto::Bls12G2.addAm3Secret  (lib/crypto/groth16.clv:12539)
+function crypto::Bls12G2.addAm3Secret  (lib/crypto/groth16.clv:12612)
   checks      remaining      none
   schedule    reordered      1 regions (87 items), validated
-function crypto::Bls12G2.addAnySecret  (lib/crypto/groth16.clv:12580)
+function crypto::Bls12G2.addAnySecret  (lib/crypto/groth16.clv:12653)
   checks      remaining      none
   schedule    reordered      1 regions (80 items), validated
-function crypto::Bls12G2.dblA0Secret  (lib/crypto/groth16.clv:12618)
+function crypto::Bls12G2.dblA0Secret  (lib/crypto/groth16.clv:12691)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::Bls12G2.dblAm3Secret  (lib/crypto/groth16.clv:12640)
+function crypto::Bls12G2.dblAm3Secret  (lib/crypto/groth16.clv:12713)
   checks      remaining      none
   schedule    reordered      1 regions (70 items), validated
-function crypto::Bls12G2.dblAnySecret  (lib/crypto/groth16.clv:12678)
+function crypto::Bls12G2.dblAnySecret  (lib/crypto/groth16.clv:12751)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function crypto::Bls12G2.toAffineSecret  (lib/crypto/groth16.clv:12713)
+function crypto::Bls12G2.toAffineSecret  (lib/crypto/groth16.clv:12786)
   checks      remaining      none
   schedule    reordered      2 regions (19 items), validated
-function crypto::Bls12G2.bitAtSecret  (lib/crypto/groth16.clv:12728)
+function crypto::Bls12G2.bitAtSecret  (lib/crypto/groth16.clv:12801)
   checks      remaining      none
               removed        bounds (range) 1
-function crypto::Bls12G2.windowSecret  (lib/crypto/groth16.clv:12731)
+function crypto::Bls12G2.windowSecret  (lib/crypto/groth16.clv:12804)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function crypto::Bls12G2.lookupSecret  (lib/crypto/groth16.clv:12739)
+function crypto::Bls12G2.lookupSecret  (lib/crypto/groth16.clv:12812)
   checks      remaining      none
   schedule    reordered      1 regions (90 items), validated
-function crypto::Bls12G2.mulSecret  (lib/crypto/groth16.clv:12747)
+function crypto::Bls12G2.mulSecret  (lib/crypto/groth16.clv:12820)
   checks      remaining      none
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (123 items), validated
-function crypto::Bls12G2.encodePublicFromSecret  (lib/crypto/groth16.clv:12759)
+function crypto::Bls12G2.encodePublicFromSecret  (lib/crypto/groth16.clv:12832)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function crypto::Bls12G2.ecdh  (lib/crypto/groth16.clv:12775)
+function crypto::Bls12G2.ecdh  (lib/crypto/groth16.clv:12848)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function crypto::Bls12Fp12.join  (lib/crypto/groth16.clv:9567)
+function crypto::Bls12Fp12.join  (lib/crypto/groth16.clv:9640)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12Fp12.mulBeta  (lib/crypto/groth16.clv:9588)
+function crypto::Bls12Fp12.mulBeta  (lib/crypto/groth16.clv:9661)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (8 items), validated
-function crypto::Bls12Fp12.add  (lib/crypto/groth16.clv:9591)
+function crypto::Bls12Fp12.add  (lib/crypto/groth16.clv:9664)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      2 regions (26 items), validated
-function crypto::Bls12Fp12.sub  (lib/crypto/groth16.clv:9593)
+function crypto::Bls12Fp12.sub  (lib/crypto/groth16.clv:9666)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      2 regions (26 items), validated
-function crypto::Bls12Fp12.neg  (lib/crypto/groth16.clv:9595)
+function crypto::Bls12Fp12.neg  (lib/crypto/groth16.clv:9668)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      2 regions (20 items), validated
-function crypto::Bls12Fp12.dbl  (lib/crypto/groth16.clv:9596)
+function crypto::Bls12Fp12.dbl  (lib/crypto/groth16.clv:9669)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      2 regions (26 items), validated
-function crypto::Bls12Fp12.half  (lib/crypto/groth16.clv:9597)
+function crypto::Bls12Fp12.half  (lib/crypto/groth16.clv:9670)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      62 regions (920 items), validated
-function crypto::Bls12Fp12.addLazy  (lib/crypto/groth16.clv:9598)
+function crypto::Bls12Fp12.addLazy  (lib/crypto/groth16.clv:9671)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      2 regions (26 items), validated
-function crypto::Bls12Fp12.conj  (lib/crypto/groth16.clv:9600)
+function crypto::Bls12Fp12.conj  (lib/crypto/groth16.clv:9673)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fp12.mul  (lib/crypto/groth16.clv:9605)
+function crypto::Bls12Fp12.mul  (lib/crypto/groth16.clv:9678)
   checks      remaining      none
               removed        overflow (range) 1134, bounds (range) 567
   schedule    reordered      15 regions (112 items), validated
-function crypto::Bls12Fp12.sq  (lib/crypto/groth16.clv:9620)
+function crypto::Bls12Fp12.sq  (lib/crypto/groth16.clv:9693)
   checks      remaining      none
               removed        overflow (range) 864, bounds (range) 432
-function crypto::Bls12Fp12.joinW  (lib/crypto/groth16.clv:9654)
+function crypto::Bls12Fp12.joinW  (lib/crypto/groth16.clv:9727)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12Fp12.mulWI  (lib/crypto/groth16.clv:9664)
+function crypto::Bls12Fp12.mulWI  (lib/crypto/groth16.clv:9737)
   checks      remaining      none
               removed        overflow (range) 330, bounds (range) 165
   schedule    reordered      15 regions (112 items), validated
-function crypto::Bls12Fp12.mulW  (lib/crypto/groth16.clv:9675)
+function crypto::Bls12Fp12.mulW  (lib/crypto/groth16.clv:9748)
   checks      remaining      none
               removed        overflow (range) 330, bounds (range) 165
   schedule    reordered      15 regions (112 items), validated
-function crypto::Bls12Fp12.sqWI  (lib/crypto/groth16.clv:9678)
+function crypto::Bls12Fp12.sqWI  (lib/crypto/groth16.clv:9751)
   checks      remaining      none
               removed        overflow (range) 432, bounds (range) 216
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12Fp12.sqW  (lib/crypto/groth16.clv:9683)
+function crypto::Bls12Fp12.sqW  (lib/crypto/groth16.clv:9756)
   checks      remaining      none
               removed        overflow (range) 432, bounds (range) 216
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12Fp12.addW  (lib/crypto/groth16.clv:9684)
+function crypto::Bls12Fp12.addW  (lib/crypto/groth16.clv:9757)
   checks      remaining      none
               removed        overflow (range) 24, bounds (range) 12
   schedule    reordered      9 regions (66 items), validated
-function crypto::Bls12Fp12.subW  (lib/crypto/groth16.clv:9686)
+function crypto::Bls12Fp12.subW  (lib/crypto/groth16.clv:9759)
   checks      remaining      none
               removed        overflow (range) 24, bounds (range) 12
   schedule    reordered      9 regions (66 items), validated
-function crypto::Bls12Fp12.subWK  (lib/crypto/groth16.clv:9688)
+function crypto::Bls12Fp12.subWK  (lib/crypto/groth16.clv:9761)
   checks      remaining      none
               removed        overflow (range) 24, bounds (range) 12
   schedule    reordered      9 regions (66 items), validated
-function crypto::Bls12Fp12.mulByOnePlusGenW  (lib/crypto/groth16.clv:9690)
+function crypto::Bls12Fp12.mulByOnePlusGenW  (lib/crypto/groth16.clv:9763)
   checks      remaining      none
               removed        overflow (range) 30, bounds (range) 15
   schedule    reordered      11 regions (82 items), validated
-function crypto::Bls12Fp12.redcI  (lib/crypto/groth16.clv:9694)
+function crypto::Bls12Fp12.redcI  (lib/crypto/groth16.clv:9767)
   checks      remaining      none
               removed        overflow (range) 12, bounds (range) 6
-function crypto::Bls12Fp12.redc  (lib/crypto/groth16.clv:9695)
+function crypto::Bls12Fp12.redc  (lib/crypto/groth16.clv:9768)
   checks      remaining      none
               removed        overflow (range) 12, bounds (range) 6
-function crypto::Bls12Fp12.mulByGen  (lib/crypto/groth16.clv:9702)
+function crypto::Bls12Fp12.mulByGen  (lib/crypto/groth16.clv:9775)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (8 items), validated
-function crypto::Bls12Fp12.mulByOnePlusGen  (lib/crypto/groth16.clv:9704)
+function crypto::Bls12Fp12.mulByOnePlusGen  (lib/crypto/groth16.clv:9777)
   checks      remaining      none
               removed        overflow (range) 360, bounds (range) 180
   schedule    reordered      1 regions (13 items), validated
-function crypto::Bls12Fp12.inv  (lib/crypto/groth16.clv:9708)
+function crypto::Bls12Fp12.inv  (lib/crypto/groth16.clv:9781)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
-function crypto::Bls12Fp12.isZero  (lib/crypto/groth16.clv:9725)
+function crypto::Bls12Fp12.isZero  (lib/crypto/groth16.clv:9798)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function crypto::Bls12Fp12.eq  (lib/crypto/groth16.clv:9726)
+function crypto::Bls12Fp12.eq  (lib/crypto/groth16.clv:9799)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
-function crypto::Bls12Fp12.pow  (lib/crypto/groth16.clv:9735)
+function crypto::Bls12Fp12.pow  (lib/crypto/groth16.clv:9808)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function crypto::Bls12Fp12.sqrt  (lib/crypto/groth16.clv:9752)
+function crypto::Bls12Fp12.sqrt  (lib/crypto/groth16.clv:9825)
   checks      remaining      none
               removed        overflow (range) 792, bounds (range) 396
   schedule    reordered      5 regions (54 items), validated
-function crypto::Bls12Fp12.sgn0  (lib/crypto/groth16.clv:9764)
+function crypto::Bls12Fp12.sgn0  (lib/crypto/groth16.clv:9837)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-function crypto::Bls12Fp12.toBytes  (lib/crypto/groth16.clv:9767)
+function crypto::Bls12Fp12.toBytes  (lib/crypto/groth16.clv:9840)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12Fp12.fromBytes  (lib/crypto/groth16.clv:9777)
+function crypto::Bls12Fp12.fromBytes  (lib/crypto/groth16.clv:9850)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12Fp12.cpow  (lib/crypto/groth16.clv:9805)
+function crypto::Bls12Fp12.cpow  (lib/crypto/groth16.clv:9878)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function crypto::Bls12Fp12.joinSecret  (lib/crypto/groth16.clv:9833)
+function crypto::Bls12Fp12.joinSecret  (lib/crypto/groth16.clv:9906)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12Fp12.mulBetaSecret  (lib/crypto/groth16.clv:9842)
+function crypto::Bls12Fp12.mulBetaSecret  (lib/crypto/groth16.clv:9915)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (5 items), validated
-function crypto::Bls12Fp12.addSecret  (lib/crypto/groth16.clv:9847)
+function crypto::Bls12Fp12.addSecret  (lib/crypto/groth16.clv:9920)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      3 regions (26 items), validated
-function crypto::Bls12Fp12.subSecret  (lib/crypto/groth16.clv:9850)
+function crypto::Bls12Fp12.subSecret  (lib/crypto/groth16.clv:9923)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      3 regions (26 items), validated
-function crypto::Bls12Fp12.negSecret  (lib/crypto/groth16.clv:9853)
+function crypto::Bls12Fp12.negSecret  (lib/crypto/groth16.clv:9926)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      3 regions (20 items), validated
-function crypto::Bls12Fp12.dblSecret  (lib/crypto/groth16.clv:9855)
+function crypto::Bls12Fp12.dblSecret  (lib/crypto/groth16.clv:9928)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      3 regions (26 items), validated
-function crypto::Bls12Fp12.conjSecret  (lib/crypto/groth16.clv:9856)
+function crypto::Bls12Fp12.conjSecret  (lib/crypto/groth16.clv:9929)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      2 regions (13 items), validated
-function crypto::Bls12Fp12.mulByGenSecret  (lib/crypto/groth16.clv:9858)
+function crypto::Bls12Fp12.mulByGenSecret  (lib/crypto/groth16.clv:9931)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      2 regions (11 items), validated
-function crypto::Bls12Fp12.mulByOnePlusGenSecret  (lib/crypto/groth16.clv:9860)
+function crypto::Bls12Fp12.mulByOnePlusGenSecret  (lib/crypto/groth16.clv:9933)
   checks      remaining      none
               removed        overflow (range) 360, bounds (range) 180
   schedule    reordered      2 regions (16 items), validated
-function crypto::Bls12Fp12.mulSecret  (lib/crypto/groth16.clv:9864)
+function crypto::Bls12Fp12.mulSecret  (lib/crypto/groth16.clv:9937)
   checks      remaining      none
               removed        overflow (range) 792, bounds (range) 396
   schedule    reordered      2 regions (16 items), validated
-function crypto::Bls12Fp12.sqSecret  (lib/crypto/groth16.clv:9876)
+function crypto::Bls12Fp12.sqSecret  (lib/crypto/groth16.clv:9949)
   checks      remaining      none
               removed        overflow (range) 864, bounds (range) 432
   schedule    reordered      2 regions (15 items), validated
-function crypto::Bls12Fp12.invSecret  (lib/crypto/groth16.clv:9888)
+function crypto::Bls12Fp12.invSecret  (lib/crypto/groth16.clv:9961)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12Fp12.isZeroSecret  (lib/crypto/groth16.clv:9895)
+function crypto::Bls12Fp12.isZeroSecret  (lib/crypto/groth16.clv:9968)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
   schedule    reordered      2 regions (18 items), validated
-function crypto::Bls12Fp12.eqSecret  (lib/crypto/groth16.clv:9897)
+function crypto::Bls12Fp12.eqSecret  (lib/crypto/groth16.clv:9970)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      2 regions (24 items), validated
-function crypto::Bls12Fp12.fromMontSecret  (lib/crypto/groth16.clv:9906)
+function crypto::Bls12Fp12.fromMontSecret  (lib/crypto/groth16.clv:9979)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12Fp12.toMontSecret  (lib/crypto/groth16.clv:9908)
+function crypto::Bls12Fp12.toMontSecret  (lib/crypto/groth16.clv:9981)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::Bls12Fp12.toBytesSecret  (lib/crypto/groth16.clv:9910)
+function crypto::Bls12Fp12.toBytesSecret  (lib/crypto/groth16.clv:9983)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::blsMul01W  (lib/crypto/groth16.clv:889)
+function crypto::blsMul01W  (lib/crypto/groth16.clv:877)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      1 regions (9 items), validated
-function crypto::blsMul1W  (lib/crypto/groth16.clv:902)
+function crypto::blsMul1W  (lib/crypto/groth16.clv:890)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
   schedule    reordered      2 regions (16 items), validated
-function crypto::blsMul014  (lib/crypto/groth16.clv:909)
+function crypto::blsMul014  (lib/crypto/groth16.clv:897)
   checks      remaining      none
               removed        overflow (range) 198, bounds (range) 99
   schedule    reordered      14 regions (106 items), validated
-function crypto::blsEll  (lib/crypto/groth16.clv:921)
+function crypto::blsEll  (lib/crypto/groth16.clv:912)
   checks      remaining      none
   schedule    reordered      1 regions (6 items), validated
-function crypto::blsMillerLoop  (lib/crypto/groth16.clv:933)
+function crypto::blsMillerLoop  (lib/crypto/groth16.clv:926)
   checks      remaining      none
               removed        overflow (range) 72, bounds (range) 36
-  schedule    reordered      5 regions (46 items), validated
-function crypto::blsFp4Sq  (lib/crypto/groth16.clv:962)
+  schedule    reordered      4 regions (46 items), validated
+function crypto::blsCompress  (lib/crypto/groth16.clv:979)
   checks      remaining      none
-  schedule    reordered      1 regions (59 items), validated
-function crypto::blsHalf  (lib/crypto/groth16.clv:975)
-  checks      remaining      overflow 1, bounds 1
-              removed        overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 11, bounds (linear (2 facts, certificate checked)) 11
-  schedule    reordered      1 regions (54 items), validated
-function crypto::blsCycSq  (lib/crypto/groth16.clv:996)
+              removed        overflow (range) 96, bounds (range) 48
+function crypto::blsDecompress  (lib/crypto/groth16.clv:997)
   checks      remaining      none
-              removed        overflow (range) 288, bounds (range) 144
-function crypto::blsPowX  (lib/crypto/groth16.clv:1024)
+  schedule    reordered      1 regions (23 items), validated
+function crypto::blsDecompress3  (lib/crypto/groth16.clv:1012)
   checks      remaining      none
-              removed        overflow (range) 72, bounds (range) 36
-  schedule    reordered      2 regions (17 items), validated
-function crypto::blsFinalExp  (lib/crypto/groth16.clv:1043)
+  schedule    reordered      4 regions (262 items), validated
+function crypto::blsCycSq  (lib/crypto/groth16.clv:1047)
+  checks      remaining      none
+              removed        overflow (range) 144, bounds (range) 72
+  schedule    reordered      1 regions (25 items), validated
+function crypto::blsPowX  (lib/crypto/groth16.clv:1063)
+  checks      remaining      none
+              removed        overflow (range) 312, bounds (range) 156
+  schedule    reordered      6 regions (41 items), validated
+function crypto::blsFrob2  (lib/crypto/groth16.clv:1092)
+  checks      remaining      none
+              removed        overflow (range) 144, bounds (range) 72
+function crypto::blsFinalExp  (lib/crypto/groth16.clv:1111)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
   schedule    reordered      4 regions (40 items), validated
-function crypto::gcdSteps  (lib/crypto/groth16.clv:7421)
+function crypto::gcdSteps  (lib/crypto/groth16.clv:7494)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::gcdStepsSecret  (lib/crypto/groth16.clv:7480)
+function crypto::gcdStepsSecret  (lib/crypto/groth16.clv:7553)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::boothSignMagSecret  (lib/crypto/groth16.clv:11833)
+function crypto::boothSignMagSecret  (lib/crypto/groth16.clv:11906)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
 function hwSha256Maj  (lib/crypto/groth16.clv:23)

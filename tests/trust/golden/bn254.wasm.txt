@@ -1,4 +1,4 @@
-build      program                  sha256:5d2a47c8530afdcef799f8b6385afbae89678536760e8fa639ac1c734bd50c2c  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:eb8103e093485d506fc8ab3d887c20d6c1dcf78cd59f482c7034985dc082ea9b  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
            limits                   heap 64 MiB (SPEC-v3 §2.5)
 proven     removed checks           23555 (bounds 7643, shift 12, overflow 15886, div 14)
@@ -16,369 +16,369 @@ trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity 
            wasm engine              the host engine runs the module as the wasm specification says
            CPU                      executes the instructions as documented
 
-function BnFp.sqrt  (lib/crypto/bn254.clv:6112)
+function BnFp.sqrt  (lib/crypto/bn254.clv:6185)
   checks      remaining      overflow 2
-function BnFp.toSigned62Secret  (lib/crypto/bn254.clv:6368)
+function BnFp.toSigned62Secret  (lib/crypto/bn254.clv:6441)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
-function BnFp.negInvWord  (lib/crypto/bn254.clv:6530)
+function BnFp.negInvWord  (lib/crypto/bn254.clv:6603)
   checks      remaining      precondition 1
-function BnFp.shr  (lib/crypto/bn254.clv:6600)
+function BnFp.shr  (lib/crypto/bn254.clv:6673)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-function BnFp.cmulMont  (lib/crypto/bn254.clv:6615)
+function BnFp.cmulMont  (lib/crypto/bn254.clv:6688)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
-function BnFp.charDiv  (lib/crypto/bn254.clv:6688)
+function BnFp.charDiv  (lib/crypto/bn254.clv:6761)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
-function BnFp.twoAdicity  (lib/crypto/bn254.clv:6741)
+function BnFp.twoAdicity  (lib/crypto/bn254.clv:6814)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function BnFp.nonResidue  (lib/crypto/bn254.clv:6762)
+function BnFp.nonResidue  (lib/crypto/bn254.clv:6835)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function BnFp.divstepBatches  (lib/crypto/bn254.clv:6783)
+function BnFp.divstepBatches  (lib/crypto/bn254.clv:6856)
   checks      remaining      overflow 2
-function BnFp.toSigned62  (lib/crypto/bn254.clv:6787)
+function BnFp.toSigned62  (lib/crypto/bn254.clv:6860)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
-function BnFr.toSigned62Secret  (lib/crypto/bn254.clv:6368)
+function BnFr.toSigned62Secret  (lib/crypto/bn254.clv:6441)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
-function BnFr.negInvWord  (lib/crypto/bn254.clv:6530)
+function BnFr.negInvWord  (lib/crypto/bn254.clv:6603)
   checks      remaining      precondition 1
-function BnFr.shr  (lib/crypto/bn254.clv:6600)
+function BnFr.shr  (lib/crypto/bn254.clv:6673)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
-function BnFr.cmulMont  (lib/crypto/bn254.clv:6615)
+function BnFr.cmulMont  (lib/crypto/bn254.clv:6688)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
-function BnFr.charDiv  (lib/crypto/bn254.clv:6688)
+function BnFr.charDiv  (lib/crypto/bn254.clv:6761)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
-function BnFr.twoAdicity  (lib/crypto/bn254.clv:6741)
+function BnFr.twoAdicity  (lib/crypto/bn254.clv:6814)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function BnFr.nonResidue  (lib/crypto/bn254.clv:6762)
+function BnFr.nonResidue  (lib/crypto/bn254.clv:6835)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function BnFr.divstepBatches  (lib/crypto/bn254.clv:6783)
+function BnFr.divstepBatches  (lib/crypto/bn254.clv:6856)
   checks      remaining      overflow 2
-function BnFr.toSigned62  (lib/crypto/bn254.clv:6787)
+function BnFr.toSigned62  (lib/crypto/bn254.clv:6860)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
-function BnG1.bitAt  (lib/crypto/bn254.clv:12117)
+function BnG1.bitAt  (lib/crypto/bn254.clv:12190)
   checks      remaining      none
               removed        bounds (range) 1
-function BnG1.window  (lib/crypto/bn254.clv:12120)
+function BnG1.window  (lib/crypto/bn254.clv:12193)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
-function BnG1.lookup  (lib/crypto/bn254.clv:12130)
+function BnG1.lookup  (lib/crypto/bn254.clv:12203)
   checks      remaining      overflow 1
-function BnG1.mulPlain  (lib/crypto/bn254.clv:12227)
+function BnG1.mulPlain  (lib/crypto/bn254.clv:12300)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
-function BnG1.mulJac  (lib/crypto/bn254.clv:12275)
+function BnG1.mulJac  (lib/crypto/bn254.clv:12348)
   checks      remaining      overflow 3
               removed        overflow (range) 75, bounds (range) 13, overflow (linear (1 facts, certificate checked)) 12
-function BnG1.mul2  (lib/crypto/bn254.clv:12293)
+function BnG1.mul2  (lib/crypto/bn254.clv:12366)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
-function BnG1.mulGlv  (lib/crypto/bn254.clv:12356)
+function BnG1.mulGlv  (lib/crypto/bn254.clv:12429)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
-function BnG1.bitAtSecret  (lib/crypto/bn254.clv:12728)
+function BnG1.bitAtSecret  (lib/crypto/bn254.clv:12801)
   checks      remaining      none
               removed        bounds (range) 1
-function BnG1.windowSecret  (lib/crypto/bn254.clv:12731)
+function BnG1.windowSecret  (lib/crypto/bn254.clv:12804)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
-function BnG1.mulSecret  (lib/crypto/bn254.clv:12747)
+function BnG1.mulSecret  (lib/crypto/bn254.clv:12820)
   checks      remaining      none
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
-function BnFp6.part  (lib/crypto/bn254.clv:9935)
+function BnFp6.part  (lib/crypto/bn254.clv:10008)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 8, overflow (linear (2 facts, certificate checked)) 7, bounds (linear (2 facts, certificate checked)) 7
-function BnFp6.cpart  (lib/crypto/bn254.clv:9940)
+function BnFp6.cpart  (lib/crypto/bn254.clv:10013)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 8, overflow (linear (2 facts, certificate checked)) 7, bounds (linear (2 facts, certificate checked)) 7
-function BnFp6.add  (lib/crypto/bn254.clv:9958)
+function BnFp6.add  (lib/crypto/bn254.clv:10031)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.sub  (lib/crypto/bn254.clv:9964)
+function BnFp6.sub  (lib/crypto/bn254.clv:10037)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.neg  (lib/crypto/bn254.clv:9970)
+function BnFp6.neg  (lib/crypto/bn254.clv:10043)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.dbl  (lib/crypto/bn254.clv:9972)
+function BnFp6.dbl  (lib/crypto/bn254.clv:10045)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.half  (lib/crypto/bn254.clv:9973)
+function BnFp6.half  (lib/crypto/bn254.clv:10046)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.addLazy  (lib/crypto/bn254.clv:9975)
+function BnFp6.addLazy  (lib/crypto/bn254.clv:10048)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.partW  (lib/crypto/bn254.clv:9984)
+function BnFp6.partW  (lib/crypto/bn254.clv:10057)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 16, overflow (linear (2 facts, certificate checked)) 15, bounds (linear (2 facts, certificate checked)) 15
-function BnFp6.mulW  (lib/crypto/bn254.clv:10002)
+function BnFp6.mulW  (lib/crypto/bn254.clv:10075)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.addW  (lib/crypto/bn254.clv:10018)
+function BnFp6.addW  (lib/crypto/bn254.clv:10091)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp6.subW  (lib/crypto/bn254.clv:10021)
+function BnFp6.subW  (lib/crypto/bn254.clv:10094)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp6.subWK  (lib/crypto/bn254.clv:10024)
+function BnFp6.subWK  (lib/crypto/bn254.clv:10097)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp6.mulByGenW  (lib/crypto/bn254.clv:10026)
+function BnFp6.mulByGenW  (lib/crypto/bn254.clv:10099)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.redc  (lib/crypto/bn254.clv:10028)
+function BnFp6.redc  (lib/crypto/bn254.clv:10101)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.mul  (lib/crypto/bn254.clv:10034)
+function BnFp6.mul  (lib/crypto/bn254.clv:10107)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.sq  (lib/crypto/bn254.clv:10053)
+function BnFp6.sq  (lib/crypto/bn254.clv:10126)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.mulBase  (lib/crypto/bn254.clv:10067)
+function BnFp6.mulBase  (lib/crypto/bn254.clv:10140)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.mulByGen  (lib/crypto/bn254.clv:10071)
+function BnFp6.mulByGen  (lib/crypto/bn254.clv:10144)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.mulByOnePlusGen  (lib/crypto/bn254.clv:10073)
+function BnFp6.mulByOnePlusGen  (lib/crypto/bn254.clv:10146)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function BnFp6.inv  (lib/crypto/bn254.clv:10077)
+function BnFp6.inv  (lib/crypto/bn254.clv:10150)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.frob  (lib/crypto/bn254.clv:10089)
+function BnFp6.frob  (lib/crypto/bn254.clv:10162)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.fromMont  (lib/crypto/bn254.clv:10096)
+function BnFp6.fromMont  (lib/crypto/bn254.clv:10169)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.toMont  (lib/crypto/bn254.clv:10098)
+function BnFp6.toMont  (lib/crypto/bn254.clv:10171)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.isZero  (lib/crypto/bn254.clv:10101)
+function BnFp6.isZero  (lib/crypto/bn254.clv:10174)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.eq  (lib/crypto/bn254.clv:10103)
+function BnFp6.eq  (lib/crypto/bn254.clv:10176)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.sgn0  (lib/crypto/bn254.clv:10113)
+function BnFp6.sgn0  (lib/crypto/bn254.clv:10186)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.toBytes  (lib/crypto/bn254.clv:10116)
+function BnFp6.toBytes  (lib/crypto/bn254.clv:10189)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.partSecret  (lib/crypto/bn254.clv:10182)
+function BnFp6.partSecret  (lib/crypto/bn254.clv:10255)
   checks      remaining      overflow 1, bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 8, overflow (linear (2 facts, certificate checked)) 7, bounds (linear (2 facts, certificate checked)) 7
-function BnFp6.addSecret  (lib/crypto/bn254.clv:10199)
+function BnFp6.addSecret  (lib/crypto/bn254.clv:10272)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.subSecret  (lib/crypto/bn254.clv:10206)
+function BnFp6.subSecret  (lib/crypto/bn254.clv:10279)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.negSecret  (lib/crypto/bn254.clv:10213)
+function BnFp6.negSecret  (lib/crypto/bn254.clv:10286)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.dblSecret  (lib/crypto/bn254.clv:10216)
+function BnFp6.dblSecret  (lib/crypto/bn254.clv:10289)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.mulByGenSecret  (lib/crypto/bn254.clv:10217)
+function BnFp6.mulByGenSecret  (lib/crypto/bn254.clv:10290)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.mulByOnePlusGenSecret  (lib/crypto/bn254.clv:10219)
+function BnFp6.mulByOnePlusGenSecret  (lib/crypto/bn254.clv:10292)
   checks      remaining      none
               removed        overflow (range) 144, bounds (range) 72
-function BnFp6.mulSecret  (lib/crypto/bn254.clv:10222)
+function BnFp6.mulSecret  (lib/crypto/bn254.clv:10295)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.sqSecret  (lib/crypto/bn254.clv:10239)
+function BnFp6.sqSecret  (lib/crypto/bn254.clv:10312)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.invSecret  (lib/crypto/bn254.clv:10252)
+function BnFp6.invSecret  (lib/crypto/bn254.clv:10325)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.isZeroSecret  (lib/crypto/bn254.clv:10265)
+function BnFp6.isZeroSecret  (lib/crypto/bn254.clv:10338)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.eqSecret  (lib/crypto/bn254.clv:10268)
+function BnFp6.eqSecret  (lib/crypto/bn254.clv:10341)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp6.fromMontSecret  (lib/crypto/bn254.clv:10279)
+function BnFp6.fromMontSecret  (lib/crypto/bn254.clv:10352)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.toMontSecret  (lib/crypto/bn254.clv:10282)
+function BnFp6.toMontSecret  (lib/crypto/bn254.clv:10355)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp6.toBytesSecret  (lib/crypto/bn254.clv:10285)
+function BnFp6.toBytesSecret  (lib/crypto/bn254.clv:10358)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnG2.bitAt  (lib/crypto/bn254.clv:12117)
+function BnG2.bitAt  (lib/crypto/bn254.clv:12190)
   checks      remaining      none
               removed        bounds (range) 1
-function BnG2.window  (lib/crypto/bn254.clv:12120)
+function BnG2.window  (lib/crypto/bn254.clv:12193)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
-function BnG2.lookup  (lib/crypto/bn254.clv:12130)
+function BnG2.lookup  (lib/crypto/bn254.clv:12203)
   checks      remaining      overflow 1
-function BnG2.mulPlain  (lib/crypto/bn254.clv:12227)
+function BnG2.mulPlain  (lib/crypto/bn254.clv:12300)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
-function BnG2.orderWords  (lib/crypto/bn254.clv:12240)
+function BnG2.orderWords  (lib/crypto/bn254.clv:12313)
   checks      remaining      none
               removed        bounds (range) 4
-function BnG2.mulJac  (lib/crypto/bn254.clv:12275)
+function BnG2.mulJac  (lib/crypto/bn254.clv:12348)
   checks      remaining      overflow 3
               removed        overflow (range) 75, bounds (range) 13, overflow (linear (1 facts, certificate checked)) 12
-function BnG2.mul2  (lib/crypto/bn254.clv:12293)
+function BnG2.mul2  (lib/crypto/bn254.clv:12366)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
-function BnG2.mulGlv  (lib/crypto/bn254.clv:12356)
+function BnG2.mulGlv  (lib/crypto/bn254.clv:12429)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
-function BnG2.reduceToScalar  (lib/crypto/bn254.clv:12434)
+function BnG2.reduceToScalar  (lib/crypto/bn254.clv:12507)
   checks      remaining      none
               removed        bounds (range) 4
-function BnG2.bitAtSecret  (lib/crypto/bn254.clv:12728)
+function BnG2.bitAtSecret  (lib/crypto/bn254.clv:12801)
   checks      remaining      none
               removed        bounds (range) 1
-function BnG2.windowSecret  (lib/crypto/bn254.clv:12731)
+function BnG2.windowSecret  (lib/crypto/bn254.clv:12804)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
-function BnG2.mulSecret  (lib/crypto/bn254.clv:12747)
+function BnG2.mulSecret  (lib/crypto/bn254.clv:12820)
   checks      remaining      none
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
-function BnFp12.mulBeta  (lib/crypto/bn254.clv:9588)
+function BnFp12.mulBeta  (lib/crypto/bn254.clv:9661)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp12.add  (lib/crypto/bn254.clv:9591)
+function BnFp12.add  (lib/crypto/bn254.clv:9664)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.sub  (lib/crypto/bn254.clv:9593)
+function BnFp12.sub  (lib/crypto/bn254.clv:9666)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.neg  (lib/crypto/bn254.clv:9595)
+function BnFp12.neg  (lib/crypto/bn254.clv:9668)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp12.dbl  (lib/crypto/bn254.clv:9596)
+function BnFp12.dbl  (lib/crypto/bn254.clv:9669)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.half  (lib/crypto/bn254.clv:9597)
+function BnFp12.half  (lib/crypto/bn254.clv:9670)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp12.addLazy  (lib/crypto/bn254.clv:9598)
+function BnFp12.addLazy  (lib/crypto/bn254.clv:9671)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.conj  (lib/crypto/bn254.clv:9600)
+function BnFp12.conj  (lib/crypto/bn254.clv:9673)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp12.mul  (lib/crypto/bn254.clv:9605)
+function BnFp12.mul  (lib/crypto/bn254.clv:9678)
   checks      remaining      none
               removed        overflow (range) 528, bounds (range) 264
-function BnFp12.sq  (lib/crypto/bn254.clv:9620)
+function BnFp12.sq  (lib/crypto/bn254.clv:9693)
   checks      remaining      none
               removed        overflow (range) 576, bounds (range) 288
-function BnFp12.mulWI  (lib/crypto/bn254.clv:9664)
+function BnFp12.mulWI  (lib/crypto/bn254.clv:9737)
   checks      remaining      none
               removed        overflow (range) 864, bounds (range) 432
-function BnFp12.mulW  (lib/crypto/bn254.clv:9675)
+function BnFp12.mulW  (lib/crypto/bn254.clv:9748)
   checks      remaining      none
               removed        overflow (range) 864, bounds (range) 432
-function BnFp12.sqWI  (lib/crypto/bn254.clv:9678)
+function BnFp12.sqWI  (lib/crypto/bn254.clv:9751)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
-function BnFp12.sqW  (lib/crypto/bn254.clv:9683)
+function BnFp12.sqW  (lib/crypto/bn254.clv:9756)
   checks      remaining      none
               removed        overflow (range) 288, bounds (range) 144
-function BnFp12.addW  (lib/crypto/bn254.clv:9684)
+function BnFp12.addW  (lib/crypto/bn254.clv:9757)
   checks      remaining      none
               removed        overflow (range) 384, bounds (range) 192
-function BnFp12.subW  (lib/crypto/bn254.clv:9686)
+function BnFp12.subW  (lib/crypto/bn254.clv:9759)
   checks      remaining      none
               removed        overflow (range) 384, bounds (range) 192
-function BnFp12.subWK  (lib/crypto/bn254.clv:9688)
+function BnFp12.subWK  (lib/crypto/bn254.clv:9761)
   checks      remaining      none
               removed        overflow (range) 384, bounds (range) 192
-function BnFp12.mulByOnePlusGenW  (lib/crypto/bn254.clv:9690)
+function BnFp12.mulByOnePlusGenW  (lib/crypto/bn254.clv:9763)
   checks      remaining      none
               removed        overflow (range) 480, bounds (range) 240
-function BnFp12.redcI  (lib/crypto/bn254.clv:9694)
+function BnFp12.redcI  (lib/crypto/bn254.clv:9767)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.redc  (lib/crypto/bn254.clv:9695)
+function BnFp12.redc  (lib/crypto/bn254.clv:9768)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.mulByGen  (lib/crypto/bn254.clv:9702)
+function BnFp12.mulByGen  (lib/crypto/bn254.clv:9775)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp12.mulByOnePlusGen  (lib/crypto/bn254.clv:9704)
+function BnFp12.mulByOnePlusGen  (lib/crypto/bn254.clv:9777)
   checks      remaining      none
               removed        overflow (range) 240, bounds (range) 120
-function BnFp12.inv  (lib/crypto/bn254.clv:9708)
+function BnFp12.inv  (lib/crypto/bn254.clv:9781)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.isZero  (lib/crypto/bn254.clv:9725)
+function BnFp12.isZero  (lib/crypto/bn254.clv:9798)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp12.eq  (lib/crypto/bn254.clv:9726)
+function BnFp12.eq  (lib/crypto/bn254.clv:9799)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.sqrt  (lib/crypto/bn254.clv:9752)
+function BnFp12.sqrt  (lib/crypto/bn254.clv:9825)
   checks      remaining      none
               removed        overflow (range) 528, bounds (range) 264
-function BnFp12.sgn0  (lib/crypto/bn254.clv:9764)
+function BnFp12.sgn0  (lib/crypto/bn254.clv:9837)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp12.mulBetaSecret  (lib/crypto/bn254.clv:9842)
+function BnFp12.mulBetaSecret  (lib/crypto/bn254.clv:9915)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp12.addSecret  (lib/crypto/bn254.clv:9847)
+function BnFp12.addSecret  (lib/crypto/bn254.clv:9920)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.subSecret  (lib/crypto/bn254.clv:9850)
+function BnFp12.subSecret  (lib/crypto/bn254.clv:9923)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.negSecret  (lib/crypto/bn254.clv:9853)
+function BnFp12.negSecret  (lib/crypto/bn254.clv:9926)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp12.dblSecret  (lib/crypto/bn254.clv:9855)
+function BnFp12.dblSecret  (lib/crypto/bn254.clv:9928)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.conjSecret  (lib/crypto/bn254.clv:9856)
+function BnFp12.conjSecret  (lib/crypto/bn254.clv:9929)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp12.mulByGenSecret  (lib/crypto/bn254.clv:9858)
+function BnFp12.mulByGenSecret  (lib/crypto/bn254.clv:9931)
   checks      remaining      none
               removed        overflow (range) 48, bounds (range) 24
-function BnFp12.mulByOnePlusGenSecret  (lib/crypto/bn254.clv:9860)
+function BnFp12.mulByOnePlusGenSecret  (lib/crypto/bn254.clv:9933)
   checks      remaining      none
               removed        overflow (range) 240, bounds (range) 120
-function BnFp12.mulSecret  (lib/crypto/bn254.clv:9864)
+function BnFp12.mulSecret  (lib/crypto/bn254.clv:9937)
   checks      remaining      none
               removed        overflow (range) 528, bounds (range) 264
-function BnFp12.sqSecret  (lib/crypto/bn254.clv:9876)
+function BnFp12.sqSecret  (lib/crypto/bn254.clv:9949)
   checks      remaining      none
               removed        overflow (range) 576, bounds (range) 288
-function BnFp12.invSecret  (lib/crypto/bn254.clv:9888)
+function BnFp12.invSecret  (lib/crypto/bn254.clv:9961)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
-function BnFp12.isZeroSecret  (lib/crypto/bn254.clv:9895)
+function BnFp12.isZeroSecret  (lib/crypto/bn254.clv:9968)
   checks      remaining      none
               removed        overflow (range) 96, bounds (range) 48
-function BnFp12.eqSecret  (lib/crypto/bn254.clv:9897)
+function BnFp12.eqSecret  (lib/crypto/bn254.clv:9970)
   checks      remaining      none
               removed        overflow (range) 192, bounds (range) 96
 function bnReadBe  (lib/crypto/bn254.clv:78)

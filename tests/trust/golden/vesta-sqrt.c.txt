@@ -24,120 +24,120 @@ function vestaSqrtPublic  (lib/crypto/vesta-sqrt.clv:63)
   checks      remaining      bounds 4
               removed        bounds (branch) 3
   schedule    reordered      3 regions (81 items), validated
-function crypto::Fq.row  (lib/crypto/vesta-sqrt.clv:7040)
+function crypto::Fq.row  (lib/crypto/vesta-sqrt.clv:7113)
   checks      remaining      bounds 5
               removed        overflow (linear (1 facts, certificate checked)) 21, bounds (linear (2 facts, certificate checked)) 10
   schedule    reordered      1 regions (71 items), validated
-function crypto::Fq.round  (lib/crypto/vesta-sqrt.clv:7061)
+function crypto::Fq.round  (lib/crypto/vesta-sqrt.clv:7134)
   checks      remaining      none
   schedule    reordered      1 regions (26 items), validated
-function crypto::Fq.canon  (lib/crypto/vesta-sqrt.clv:7080)
+function crypto::Fq.canon  (lib/crypto/vesta-sqrt.clv:7153)
   checks      remaining      none
   schedule    reordered      1 regions (20 items), validated
-function crypto::Fq.reduce  (lib/crypto/vesta-sqrt.clv:7091)
+function crypto::Fq.reduce  (lib/crypto/vesta-sqrt.clv:7164)
   checks      remaining      none
   schedule    reordered      6 regions (140 items), validated
-function crypto::Fq.mul  (lib/crypto/vesta-sqrt.clv:7105)
+function crypto::Fq.mul  (lib/crypto/vesta-sqrt.clv:7178)
   checks      remaining      none
   schedule    reordered      2 regions (153 items), validated
-function crypto::Fq.sq  (lib/crypto/vesta-sqrt.clv:7146)
+function crypto::Fq.sq  (lib/crypto/vesta-sqrt.clv:7219)
   checks      remaining      none
   schedule    reordered      7 regions (255 items), validated
-function crypto::Fq.addProduct  (lib/crypto/vesta-sqrt.clv:7180)
+function crypto::Fq.addProduct  (lib/crypto/vesta-sqrt.clv:7253)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function crypto::Fq.sqChainStep  (lib/crypto/vesta-sqrt.clv:7188)
+function crypto::Fq.sqChainStep  (lib/crypto/vesta-sqrt.clv:7261)
   checks      remaining      none
   schedule    reordered      15 regions (298 items), validated
-function crypto::Fq.sqPublicChain  (lib/crypto/vesta-sqrt.clv:7219)
+function crypto::Fq.sqPublicChain  (lib/crypto/vesta-sqrt.clv:7292)
   checks      remaining      precondition 1
   preconds    discharged     by range 1
   schedule    reordered      17 regions (339 items), validated
-function crypto::Fq.add  (lib/crypto/vesta-sqrt.clv:7231)
+function crypto::Fq.add  (lib/crypto/vesta-sqrt.clv:7304)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function crypto::Fq.sub  (lib/crypto/vesta-sqrt.clv:7240)
+function crypto::Fq.sub  (lib/crypto/vesta-sqrt.clv:7313)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function crypto::Fq.toMont  (lib/crypto/vesta-sqrt.clv:7254)
+function crypto::Fq.toMont  (lib/crypto/vesta-sqrt.clv:7327)
   checks      remaining      none
   schedule    reordered      2 regions (153 items), validated
-function crypto::Fq.fromMont  (lib/crypto/vesta-sqrt.clv:7255)
+function crypto::Fq.fromMont  (lib/crypto/vesta-sqrt.clv:7328)
   checks      remaining      none
   schedule    reordered      2 regions (121 items), validated
-function crypto::Fq.isZero  (lib/crypto/vesta-sqrt.clv:7257)
+function crypto::Fq.isZero  (lib/crypto/vesta-sqrt.clv:7330)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function crypto::Fq.eq  (lib/crypto/vesta-sqrt.clv:7258)
+function crypto::Fq.eq  (lib/crypto/vesta-sqrt.clv:7331)
   checks      remaining      none
   schedule    reordered      1 regions (16 items), validated
-function crypto::Fq.neg  (lib/crypto/vesta-sqrt.clv:7260)
+function crypto::Fq.neg  (lib/crypto/vesta-sqrt.clv:7333)
   checks      remaining      none
   schedule    reordered      1 regions (21 items), validated
-function crypto::Fq.dbl  (lib/crypto/vesta-sqrt.clv:7261)
+function crypto::Fq.dbl  (lib/crypto/vesta-sqrt.clv:7334)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function crypto::Fq.rowSecret  (lib/crypto/vesta-sqrt.clv:7265)
+function crypto::Fq.rowSecret  (lib/crypto/vesta-sqrt.clv:7338)
   checks      remaining      bounds 5
               removed        overflow (linear (1 facts, certificate checked)) 21, bounds (linear (2 facts, certificate checked)) 10
   schedule    reordered      1 regions (71 items), validated
-function crypto::Fq.roundSecret  (lib/crypto/vesta-sqrt.clv:7284)
+function crypto::Fq.roundSecret  (lib/crypto/vesta-sqrt.clv:7357)
   checks      remaining      none
   schedule    reordered      1 regions (27 items), validated
-function crypto::Fq.canonSecret  (lib/crypto/vesta-sqrt.clv:7301)
+function crypto::Fq.canonSecret  (lib/crypto/vesta-sqrt.clv:7374)
   checks      remaining      none
   schedule    reordered      1 regions (21 items), validated
-function crypto::Fq.reduceSecret  (lib/crypto/vesta-sqrt.clv:7309)
+function crypto::Fq.reduceSecret  (lib/crypto/vesta-sqrt.clv:7382)
   checks      remaining      none
   schedule    reordered      6 regions (145 items), validated
-function crypto::Fq.mulSecret  (lib/crypto/vesta-sqrt.clv:7319)
+function crypto::Fq.mulSecret  (lib/crypto/vesta-sqrt.clv:7392)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
   schedule    reordered      11 regions (318 items), validated
-function crypto::Fq.addSecret  (lib/crypto/vesta-sqrt.clv:7327)
+function crypto::Fq.addSecret  (lib/crypto/vesta-sqrt.clv:7400)
   checks      remaining      none
   schedule    reordered      2 regions (26 items), validated
-function crypto::Fq.subSecret  (lib/crypto/vesta-sqrt.clv:7335)
+function crypto::Fq.subSecret  (lib/crypto/vesta-sqrt.clv:7408)
   checks      remaining      none
   schedule    reordered      1 regions (26 items), validated
-function crypto::Fq.isZeroSecret  (lib/crypto/vesta-sqrt.clv:7350)
+function crypto::Fq.isZeroSecret  (lib/crypto/vesta-sqrt.clv:7423)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function crypto::Fq.eqSecret  (lib/crypto/vesta-sqrt.clv:7351)
+function crypto::Fq.eqSecret  (lib/crypto/vesta-sqrt.clv:7424)
   checks      remaining      none
   schedule    reordered      1 regions (16 items), validated
-function crypto::Fq.negSecret  (lib/crypto/vesta-sqrt.clv:7353)
+function crypto::Fq.negSecret  (lib/crypto/vesta-sqrt.clv:7426)
   checks      remaining      none
   schedule    reordered      1 regions (22 items), validated
-function crypto::Fq.dblSecret  (lib/crypto/vesta-sqrt.clv:7354)
+function crypto::Fq.dblSecret  (lib/crypto/vesta-sqrt.clv:7427)
   checks      remaining      none
   schedule    reordered      2 regions (26 items), validated
-function crypto::Fq.chooseSecret  (lib/crypto/vesta-sqrt.clv:7355)
+function crypto::Fq.chooseSecret  (lib/crypto/vesta-sqrt.clv:7428)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function crypto::Fq.addPlain  (lib/crypto/vesta-sqrt.clv:7367)
+function crypto::Fq.addPlain  (lib/crypto/vesta-sqrt.clv:7440)
   checks      remaining      none
   schedule    reordered      3 regions (28 items), validated
-function crypto::Fq.subPlain  (lib/crypto/vesta-sqrt.clv:7372)
+function crypto::Fq.subPlain  (lib/crypto/vesta-sqrt.clv:7445)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function crypto::Fq.mulChain  (lib/crypto/vesta-sqrt.clv:7380)
+function crypto::Fq.mulChain  (lib/crypto/vesta-sqrt.clv:7453)
   checks      remaining      none
   schedule    reordered      3 regions (158 items), validated
-function crypto::Fq.sqChain  (lib/crypto/vesta-sqrt.clv:7386)
+function crypto::Fq.sqChain  (lib/crypto/vesta-sqrt.clv:7459)
   checks      remaining      none
   schedule    reordered      9 regions (263 items), validated
-function crypto::Fq.mulTput  (lib/crypto/vesta-sqrt.clv:7391)
+function crypto::Fq.mulTput  (lib/crypto/vesta-sqrt.clv:7464)
   checks      remaining      none
               removed        bounds (range) 4
   schedule    reordered      3 regions (36 items), validated
-function crypto::pastaShape  (lib/crypto/vesta-sqrt.clv:7409)
+function crypto::pastaShape  (lib/crypto/vesta-sqrt.clv:7482)
   checks      remaining      precondition 3
   schedule    reordered      1 regions (11 items), validated
-function crypto::pow2Mod  (lib/crypto/vesta-sqrt.clv:7423)
+function crypto::pow2Mod  (lib/crypto/vesta-sqrt.clv:7496)
   checks      remaining      none
   schedule    reordered      2 regions (36 items), validated
-function crypto::ld  (lib/crypto/vesta-sqrt.clv:7446)
+function crypto::ld  (lib/crypto/vesta-sqrt.clv:7519)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
 function hwSha256Maj  (lib/crypto/vesta-sqrt.clv:23)
