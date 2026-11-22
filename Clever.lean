@@ -38,6 +38,9 @@ import Clever.Flow.LegalizeLimb
 import Clever.Flow.GpuKernel
 import Clever.Flow.Legalize
 import Clever.Flow.LegalizeProofs
+import Clever.Flow.CallSem
+import Clever.Flow.LowerSound
+import Clever.Flow.LegalizeSound
 import Clever.Flow.Facts
 import Clever.Flow.ValidateRules
 import Clever.Flow.Validate
