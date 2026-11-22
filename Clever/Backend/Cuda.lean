@@ -71,7 +71,7 @@ def PTy.str (p : PTy) : String :=
   if p.isConst then s!"const {elemTy p.elem}*" else s!"{elemTy p.elem}*"
 
 def PTy.restrictStr (p : PTy) : String :=
-  if p.isConst then s!"const {elemTy p.elem}* __restrict__" else s!"{elemTy p.elem}* __restrict__"
+  if p.isConst then s!"const {elemTy p.elem}* CLV_RESTRICT" else s!"{elemTy p.elem}* CLV_RESTRICT"
 
 def PTy.paramStr (p : PTy) : String :=
   if p.noAlias then p.restrictStr else p.str
@@ -1888,7 +1888,7 @@ def printInstance (pfx : String) (pos : Pos) (what : String) (m : Module)
     | .ptr => ps := ps ++ [s!"{(← ptyOf fc (.local id)).paramStr} l{id}"]
     | .bv w => ps := ps ++ [s!"{← liftM (m := Except String) (bvTy fname w)} l{id}"]
     | .vec .. => fail s!"`{fname}`: vector parameter"
-  if canTrap then ps := ps ++ ["clv_u32* __restrict__ clv_tf"]
+  if canTrap then ps := ps ++ ["clv_u32* CLV_RESTRICT clv_tf"]
   let sig := s!"__device__ __forceinline__ static {ret} {instName pfx fname idx}({", ".intercalate ps})"
   modify fun s => { s with protos := s.protos.push (sig ++ ";") }
   emit (sig ++ " {")
@@ -1930,7 +1930,27 @@ def dataWords (bytes : Array UInt8) (e : Nat) : List Nat :=
 partial def dataRefs (is : List Inst) : List String :=
   (flat is).filterMap fun | .dataAddr _ s => some s | _ => none
 
+/-- The first statements of every kernel. With `CLV_PDL` (programmatic dependent launch, sm_90+,
+runtime/clever_cuda.c): once every block of this launch has started, the next launch in the
+stream may begin; and before any memory access, wait until the launches before this one have
+finished and their writes are visible. So memory effects keep plain stream order. -/
+def pdlEntry : List String := [
+  "#ifdef CLV_PDL",
+  "  asm volatile(\"griddepcontrol.launch_dependents;\" ::: \"memory\");",
+  "  asm volatile(\"griddepcontrol.wait;\" ::: \"memory\");",
+  "#endif"]
+
 def typePrelude : List String := [
+  -- `CLV_PDL`: the runtime launches this kernel with programmatic dependent launch
+  -- (runtime/clever_cuda.c), so the kernel waits at `griddepcontrol.wait` for the kernels before
+  -- it. A load through a `const __restrict__` pointer may become `ld.global.nc`, which the PTX
+  -- memory model does not order after that wait (llama.cpp #24030): such pointers then lose the
+  -- qualifier.
+  "#ifdef CLV_PDL",
+  "#define CLV_RESTRICT",
+  "#else",
+  "#define CLV_RESTRICT __restrict__",
+  "#endif",
   "typedef unsigned char      clv_u8;",
   "typedef unsigned short     clv_u16;",
   "typedef unsigned int       clv_u32;",
@@ -2032,13 +2052,14 @@ private def emitGpuKernelUnit (pfx : String) (k : Kernel) (m : Module) :
     params := params ++ [s!"clv_u64 clv_c{i}"]
     args := args ++ [s!"({t})clv_c{i}"]
   params := params ++ [
-    "clv_u32* __restrict__ clv_trap",
+    "clv_u32* CLV_RESTRICT clv_trap",
     "clv_u64 clv_base",
     "clv_u64 clv_n"]
   if canTrap then args := args ++ ["&clv_tfv"]
   let kernel := [
     s!"// Clever kernel {k.name}: the body of the par(gpu) for at {k.pos} in `{k.host}`.",
     s!"extern \"C\" __global__ void {k.name}({", ".intercalate params}) \{",
+    ] ++ pdlEntry ++ [
     "  clv_u64 clv_gid = ((clv_u64)blockIdx.x * (clv_u64)blockDim.x + (clv_u64)threadIdx.x)" ++
       (if k.lanes > 1 then s!" / {k.lanes}ull;" else ";"),
     "  if (clv_gid >= clv_n) return;",
@@ -2213,9 +2234,9 @@ private def emitKernelFunUnit (pfx : String) (core : Core.Program) (cf : Core.Fu
   let hasRetBuf := !entry.results.isEmpty
   if hasRetBuf then
     let retTy ← retTyName cf.name entry.results
-    kParams := kParams ++ [s!"{retTy}* __restrict__ clv_ret"]
+    kParams := kParams ++ [s!"{retTy}* CLV_RESTRICT clv_ret"]
   if canTrap then
-    kParams := kParams ++ ["clv_u32* __restrict__ clv_trap"]
+    kParams := kParams ++ ["clv_u32* CLV_RESTRICT clv_trap"]
     callArgs := callArgs ++ ["&clv_tfv"]
   kParams := kParams ++ ["clv_u64 clv_n"]
   let callExpr := s!"{instName pfx cf.name 0}({", ".intercalate callArgs})"
@@ -2224,7 +2245,8 @@ private def emitKernelFunUnit (pfx : String) (core : Core.Program) (cf : Core.Fu
     else [s!"  {callExpr};"]
   let kernel := [
     s!"// Clever CUDA kernel `{sanitize cf.name}` (kernel fun {cf.name} at {cf.pos}).",
-    s!"extern \"C\" __global__ void {sanitize cf.name}({", ".intercalate kParams}) \{",
+    s!"extern \"C\" __global__ void {sanitize cf.name}({", ".intercalate kParams}) \{"] ++
+    pdlEntry ++ [
     "  clv_u64 clv_gid = (clv_u64)blockIdx.x * (clv_u64)blockDim.x + (clv_u64)threadIdx.x;",
     "  if (clv_gid >= clv_n) return;"] ++
     (if canTrap then ["  clv_u32 clv_tfv = 0u;"] else []) ++
