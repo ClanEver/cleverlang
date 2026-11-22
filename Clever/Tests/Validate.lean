@@ -112,6 +112,18 @@ def ghostLinear (sites : List Nat) (acc : Bool) : Case :=
        .bin 2 .ugt .w64 (lv 0) (i64 100), grd 2 7 .overflow, .ret [lv 0]]
     g := fn [0] [b64] ls [.ret [lv 0]] }
 
+/-- Two guards the linear engine removed pin `x` to 5, so `x - 5` is 0 after them: the output,
+which has no guards, folds the same term with their facts (both sides learn them before the
+output runs on; the output once built its terms first, without them, and met the input's
+folded ones). -/
+def linearFacts (off : Nat) (acc : Bool) : Case :=
+  let ls := [loc 0 b64, loc 1 b1, loc 2 b1, loc 3 b64]
+  { name := s!"facts of removed guards (x - {off})", accept := acc, hints := { linSites := [7, 8] }
+    f := fn [0] [b64] ls
+      [.bin 1 .ult .w64 (lv 0) (i64 5), grd 1 7 .overflow, .bin 2 .ugt .w64 (lv 0) (i64 5),
+       grd 2 8 .overflow, .bin 3 .sub .w64 (lv 0) (i64 5), .ret [lv 3]]
+    g := fn [0] [b64] ls [.bin 3 .sub .w64 (lv 0) (i64 off), .ret [lv 3]] }
+
 /-- A slot the loop never changes keeps its entry value after the loop (the second walk). -/
 def invariantSlot : Case :=
   -- hi = 0; for (i in 0 until 4) { if (i < 4) {} else { hi = 1 } }; return hi == 0
@@ -472,7 +484,7 @@ def cases : List Case := [
   inlined (lv 0) 1 true, inlined (i64 0) 1 false, inlined (lv 0) 2 false,
   foldPrune, rangeGuard true 4 true, rangeGuard true 3 false, rangeGuard false 4 true,
   promoteLoop 8 true, promoteLoop 0 false, zeroFill false, zeroFill true,
-  ghostLinear [7] true, ghostLinear [] false, invariantSlot, ghostObserved false, ghostObserved true, loopTemp,
+  ghostLinear [7] true, ghostLinear [] false, linearFacts 5 true, linearFacts 4 false, invariantSlot, ghostObserved false, ghostObserved true, loopTemp,
   loopUnboundJoint, paramReassignedToAlloca, joinCellWidthOverwrite, storeW8LoadW1, oobRegionLoad,
   inlinedBaseCollision, inlinedUnusedLocalCollision,
   wrongConst, offByOne, storeOrder true false, storeOrder false true, cachedAcrossCall,
@@ -515,7 +527,11 @@ export fun rolled(n: U32): U64 {
   var a = [0u64; 4]
   for (i in 0u32 until n) { a[1] = a[1] +% i.toU64() }
   a[1]
-}")]
+}"),
+  ("a requires that calls (no ghost code for it)", "
+fun small(x: U64): Bool = x < 100
+fun half(x: U64): U64 requires small(x) && x != 7 = x / 2
+export fun viaCall(x: U64): U64 = if (x < 100 && x != 7) { half(x) } else { 0 }")]
 
 def main : IO Unit := do
   for c in cases do runCase c

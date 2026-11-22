@@ -23,14 +23,6 @@ partial def cost (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i with
   | .ite _ t e => 1 + cost t + cost e
   | _ => 1) 0
 
-partial def writes (xs : List Inst) : List LocalId := xs.flatMap fun i => match i with
-  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .select d .. | .mov d ..
-  | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. | .halloc d .. | .hrealloc d .. => [d]
-  | .call _ ds .. | .prim ds .. => ds
-  | .block _ b | .loop _ b => writes b
-  | .ite _ t e => writes t ++ writes e
-  | _ => []
-
 def mapAddr (op : Operand → Operand) (a : Addr) : Addr :=
   { a with base := op a.base, index := a.index.map op }
 
@@ -275,7 +267,7 @@ partial def retCount (xs : List Inst) : Nat := xs.foldl (fun n i => n + match i 
 
 /-- Does `xs` contain a ghost block (`ghost$`, emitted for `requires`/`invariant`)? -/
 partial def hasGhost (xs : List Inst) : Bool := xs.any fun i => match i with
-  | .block l b => (l.splitOn "ghost$").length > 1 || hasGhost b
+  | .block l b => isGhost l || hasGhost b
   | .loop _ b => hasGhost b
   | .ite _ t e => hasGhost t || hasGhost e
   | _ => false
@@ -712,31 +704,6 @@ partial def foldBody (f : LocalIx) (xs : List Inst) : StateM Facts (List Inst) :
 def mentions (id : LocalId) (o : Operand) : Bool := o == .local id
 def addrMentions (id : LocalId) (a : Addr) : Bool :=
   mentions id a.base || a.index.any (mentions id)
-
-def addrReads (a : Addr) : List Operand := a.base :: a.index.toList
-
-partial def reads (xs : List Inst) : List LocalId := xs.flatMap fun i =>
-  let os := match i with
-    | .bin _ _ _ a b => [a, b]
-    | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a | .mov _ a => [a]
-    | .select _ _ c a b => [c, a, b]
-    | .addr _ a | .load _ _ a | .memset a .. | .vload _ _ _ a => addrReads a
-    | .store _ a v | .vstore _ _ a v => v :: addrReads a
-    | .memcpy a b _ => addrReads a ++ addrReads b
-    | .copyBytes a b n => n :: addrReads a ++ addrReads b
-    | .fillBytes a b n => b :: n :: addrReads a
-    | .halloc _ n _ => [n]
-    | .hfree p => [p]
-    | .hrealloc _ p n => n :: p.toList
-    | .call _ _ _ vs | .ret vs | .prim _ _ vs => vs
-    | .par _ c n => [c, n]
-    | .ite c .. | .brIf c _ | .assume c _ => [c]
-    | _ => []
-  let here := os.filterMap fun | .local id => some id | _ => none
-  here ++ match i with
-    | .block _ b | .loop _ b => reads b
-    | .ite _ t e => reads t ++ reads e
-    | _ => []
 
 /-- The number of instructions, nested ones included. -/
 partial def instCount (xs : List Inst) : Nat := xs.foldl (fun n i => n + 1 + match i with
@@ -1306,7 +1273,7 @@ partial def shadowWalk (cx : ShadowCx) (all : SlotSet) (xs : List Inst) (st : Sl
     | .block l b =>
       -- ghost code (SPEC-v2 §1.3) is deleted after the fact engines have read it, so no
       -- reload may live in it: whatever it reads is reloaded before it. It writes nothing.
-      let ghost := (l.splitOn "ghost$").length > 1
+      let ghost := isGhost l
       let cur ← if ghost then do
           let reads : SlotSet := (allInsts b #[]).foldl (fun s j => match (shEff cx j).read with
             | some (_, c) => s.insert c.slot
@@ -1658,16 +1625,6 @@ def ifConvert (f : Func) : Func :=
   let ((body, _), st) := (ifConvertBody (mentionCounts f.body) da f.body).run
     ⟨f.locals.toArray, f.nextLocalId⟩
   { f with body, locals := st.locals.toList }
-
-/-- Is `l` the label of a ghost block (a `requires` clause lowered for the fact engine)? -/
-def isGhost (l : String) : Bool := (l.splitOn "ghost$").length > 1
-
-/-- Delete the ghost blocks (SPEC-v2 §1.3): they exist only for the fact engine. -/
-partial def stripGhost (xs : List Inst) : List Inst := xs.filterMap fun i => match i with
-  | .block l b => if isGhost l then none else some (.block l (stripGhost b))
-  | .loop l b => some (.loop l (stripGhost b))
-  | .ite c t e => some (.ite c (stripGhost t) (stripGhost e))
-  | i => some i
 
 /-! ## Redundant zero fills
 

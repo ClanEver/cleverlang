@@ -3778,7 +3778,10 @@ arguments and the same memory. (An input that is an interpreter error, such as a
   only; otherwise both sides branch on the same condition term, each arm with the condition
   as a path fact. A guard the linear engine removed (by a certificate its proven checker
   accepted, SPEC-v2 §1.6; the optimizer passes the removed sites) adds its negation as a fact
-  to both sides at that point. Ghost blocks (SPEC-v2 §1.3) are skipped on the input side.
+  to both sides at that point, before the output side runs on past it: the terms either side
+  builds after the guard are built with that fact (a term the fact folds on the input side
+  would otherwise meet the same term built without it on the output side). Ghost blocks
+  (SPEC-v2 §1.3) are skipped on the input side.
 - Inlining: each inliner reports, for every call it inlined, the call's index in the order
   it visits direct calls, the base its callee's locals were renamed by (`base + id`) and the
   first trap site of the copy. The checker expands exactly those calls in the input itself,
@@ -5419,11 +5422,15 @@ scheduler are heap allocations):
   Core keeps the scheduler operations as calls of externs (`clv$scopeBegin`,
   `clv$scopeEnd`, `clv$await$T`, `f$taskK$spawn`, `clv$start$A`, `clv$send$A$m`,
   `clv$channel$new`, `clv$chsend$T`, `clv$chrecv$T`), and every suspend function becomes
-  `f$new` (allocates the frame: a header, its `alloca`s, one save slot per local) and
-  `f$step(frame, s) -> {0 done, 1 progressed, 2 blocked}`. A step restores every local,
-  dispatches into the structured code by point ranges (each list that holds points jumps
-  over its prefix; an `ite` takes the branch holding the point), and saves every local
-  before a pending return. The scheduler is not `lib/std/sched.clv` but generated Flow
+  `f$new` (allocates the frame: a header, its `alloca`s, one save slot per local a step may
+  read before writing it) and `f$step(frame, s) -> {0 done, 1 progressed, 2 blocked}`. A
+  step restores those locals, dispatches into the structured code by point ranges (each
+  list that holds points jumps over its prefix; an `ite` takes the branch holding the
+  point), and saves them before a pending return. A local written once, at the top of an
+  instruction list, and read only after that in the list needs no slot: no suspension point
+  and no resumed entry lies between the write and the reads. The ghost code of a suspend
+  function (SPEC-v2 §1.3) is dropped: a resumed step skips the ghost blocks before its point,
+  and saving their locals would make ghost code observable. The scheduler is not `lib/std/sched.clv` but generated Flow
   (`Clever/Flow/Executor.lean`): a task table, `splitmix64` over the runnable tasks in id
   order, blocked tasks woken whenever any task makes progress, and the new trap
   `deadlock` when none is runnable (§0.3 rule 7). Since it is ordinary Flow, the

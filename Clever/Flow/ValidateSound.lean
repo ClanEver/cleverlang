@@ -1579,6 +1579,38 @@ def OutMatch : FlowSem.Out → FlowSem.Out → Prop
   | .next _, .next _ => True
   | _, _ => False
 
+/-- The test `walk` makes after the input's side stopped: a guard the linear engine removed?
+It changes nothing. -/
+theorem removedGuard_spec {ia : Option Inst} {cfg : Cfg} {st st' : St} {r : Option (Nat × Operand)}
+    (h : Ok (removedGuard? ia) cfg st r st') :
+    st' = st ∧
+      (∀ k c, r = some (k, c) →
+        ∃ rs, ia = some (.ite c [.trap rs k] []) ∧ cfg.linSites.contains k = true) ∧
+      (r = none → ∀ i k, ia = some i → guardSite? i = some k →
+        cfg.linSites.contains k = false) := by
+  unfold removedGuard? at h
+  split at h
+  · next c rs k =>
+    ok_step h as cf st1 h1
+    rw [ok_read] at h1; obtain ⟨rfl, rfl⟩ := h1
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    refine ⟨rfl, fun k' c' hr => ?_, fun hr i k' hi hk => ?_⟩
+    · split at hr
+      · next hl => cases hr; exact ⟨rs, rfl, hl⟩
+      · cases hr
+    · cases hi; simp only [guardSite?, Option.some.injEq] at hk; subst hk
+      split at hr
+      · cases hr
+      · next hl => simpa using hl
+  · next hn =>
+    rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+    refine ⟨rfl, fun _ _ h => (by cases h), fun _ i k hi hk => ?_⟩
+    subst hi
+    unfold guardSite? at hk
+    split at hk
+    · next c rs k' => exact absurd rfl (hn c rs k')
+    · cases hk
+
 /-- `walk` on two straight-line lists: whenever the input's run ends (not in an error), the
 output's run ends the same way. -/
 theorem walk_spec {E : Env} {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : List VTy}
@@ -1601,6 +1633,15 @@ theorem walk_spec {E : Env} {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {res
   obtain ⟨ia, xs', a'⟩ := pa
   obtain ⟨σ1', k1, hex1, hs1, hstop1⟩ := advance_spec (side := 0) hfx htx hinv hpa hra hta h1
   simp only at h
+  ok_step h as g st1' hg
+  obtain ⟨hst, hgs, -⟩ := removedGuard_spec hg
+  rw [hst] at h
+  -- straight-line code has no guard to stop at
+  obtain rfl : g = none := by
+    cases g with
+    | none => rfl
+    | some kc => obtain ⟨rs, rfl, -⟩ := hgs kc.1 kc.2 rfl; simp [Stop] at hstop1
+  simp only at h
   ok_step h as pb st2 h2
   obtain ⟨ib, ys', b'⟩ := pb
   obtain ⟨σ2', k2, hex2, hs2, hstop2⟩ := advance_spec (side := 1) hfy hty
@@ -1620,7 +1661,7 @@ theorem walk_spec {E : Env} {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {res
     rcases hstop2 with ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ <;> simp only at h <;>
       (ok_step h as d st3 h3; exact absurd h not_ok_throw_bind)
   · simp only [Stop] at hstop1 hstop2; subst hstop2
-    rcases hstop1 with ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ <;> simp only [guardSite?] at h <;>
+    rcases hstop1 with ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ <;> simp only at h <;>
       (ok_step h as d st3 h3; exact absurd h not_ok_throw_bind)
   · simp only [Stop] at hstop1 hstop2
     -- the output's run from where its side stopped
@@ -1632,7 +1673,7 @@ theorem walk_spec {E : Env} {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {res
       | zero => simp [FlowSem.exec] at hM; exact absurd hM.symm ho
       | succ M => exact ⟨M, rfl⟩
     rcases hstop1 with ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ <;> rcases hstop2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ <;>
-      simp only [guardSite?] at h
+      simp only at h
     · -- both return: the same terms, so the same values
       simp only [pushBack, FlowSem.exec] at hM
       cases hv : vs.mapM (FlowSem.opnd σ1') with
@@ -4016,6 +4057,15 @@ theorem walk_ip {E : Env} {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {resul
     obtain ⟨ia, xs', a1⟩ := pa
     obtain ⟨g1, ta1, ra1, wa1, hst1, hbx1, htx1, fra1, wra1⟩ := advance_ip hlin hbx htx hinv ha.1 h1
     simp only at h
+    ok_step h as g st1' hg
+    obtain ⟨hst, hgs, -⟩ := removedGuard_spec hg
+    rw [hst] at h
+    -- no site was removed
+    obtain rfl : g = none := by
+      cases g with
+      | none => rfl
+      | some kc => obtain ⟨-, -, hk⟩ := hgs kc.1 kc.2 rfl; rw [hlin] at hk; cases hk
+    simp only at h
     ok_step h as pb st2 h2
     obtain ⟨ib, ys', b1⟩ := pb
     obtain ⟨g2, tb1, rb1, wb1, hst2, hby1, hty1, frb1, wrb1⟩ := advance_ip hlin hby hty g1.inv
@@ -4086,16 +4136,14 @@ theorem walk_ip {E : Env} {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {resul
           exact absurd h thrown
     | some i =>
       rcases hst1 with ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ | ⟨c, t, e, rfl⟩
-      · simp only [guardSite?] at h
-        cases ib with
+      · cases ib with
         | none => (try simp only at h); exact absurd h thrown
         | some j =>
           rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ <;> (try simp only at h)
           · exact rets vs vs' xs' ys' htx1 hty1 h
           · exact absurd h thrown2
           · exact absurd h thrown2
-      · simp only [guardSite?] at h
-        cases ib with
+      · cases ib with
         | none => (try simp only at h); exact absurd h thrown
         | some j =>
           rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ <;> (try simp only at h)
@@ -4107,205 +4155,102 @@ theorem walk_ip {E : Env} {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {resul
               · exact absurd h not_ok_throw_bind
             · exact absurd h not_ok_throw_bind
           · exact absurd h thrown2
-      · simp only at h
-        split at h
-        · next k hk =>
-          ok_step h as cf st3' h3'
-          rw [ok_read] at h3'; obtain ⟨hcf, hs3'⟩ := h3'
-          rw [hcf, hs3', hlin k] at h
-          simp only [Bool.false_eq_true, ↓reduceIte] at h
-          cases ib with
-          | none => (try simp only at h); exact absurd h thrown
-          | some j =>
-            rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ <;> (try simp only at h)
+      · cases ib with
+        | none => (try simp only at h); exact absurd h thrown
+        | some j =>
+          rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ <;> (try simp only at h)
+          · exact absurd h thrown2
+          · exact absurd h thrown2
+          · try simp only at h
+            unfold FlowSem.AllTy at htx1 hty1
+            obtain ⟨⟨vw, htc⟩, htx', htt, hte⟩ := htx1
+            obtain ⟨⟨vw', htc'⟩, hty', htt', hte'⟩ := hty1
+            obtain ⟨⟨hbt, hbe⟩, hbx'⟩ := hbx1
+            obtain ⟨⟨hbt', hbe'⟩, hby'⟩ := hby1
+            ok_step h as ca st3 h3
+            obtain ⟨g3, l3, -⟩ := use_ip g12.inv sa1.1 htc h3
+            ok_step h as cb st4 h4
+            obtain ⟨g4, l4, -⟩ := use_ip g3.inv (sb1.1.prefix g3.pre) htc' h4
+            have g34 := g3.trans g4
+            have l3' : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le l3 g4.pre.1
+            have hfr4 := g34.fresh hfr2
+            split at h
+            · ok_step h as aT st5 h5
+              obtain ⟨hs5, hv5, hr5, hw5, -⟩ := assumeCond_spec g4.inv l3' h5
+              rw [hs5] at h
+              ok_step h as bt st6 h6
+              obtain ⟨hs6, hv6, hr6, hw6, -⟩ := assumeCond_spec g4.inv l3' h6
+              rw [hs6] at h
+              have sat : SideOk E tm0 st4.store w aT := ⟨fun x t' hx => by rw [hv5] at hx; exact (sa1.1.prefix g34.pre) x t' hx,
+                by rw [hr5]; exact sa1.2.1, by rw [hw5]; exact sa1.2.2⟩
+              have sbt : SideOk E tm1 st4.store w bt := ⟨fun x t' hx => by rw [hv6] at hx; exact (sb1.1.prefix g34.pre) x t' hx,
+                by rw [hr6]; exact sb1.2.1, by rw [hw6]; exact sb1.2.2⟩
+              ok_step h as pt st7 h7
+              obtain ⟨g7, hfr7, hpt⟩ := ih hbt hbt' htt htt' g4.inv hfr4 sat sbt h7
+              ok_step h as ae st8 h8
+              obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec g7.inv (Nat.lt_of_lt_of_le l3' g7.pre.1) h8
+              rw [hs8] at h
+              ok_step h as be st9 h9
+              obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec g7.inv (Nat.lt_of_lt_of_le l3' g7.pre.1) h9
+              rw [hs9] at h
+              have sae : SideOk E tm0 st7.store w ae := ⟨fun x t' hx => by rw [hv8] at hx; exact (sa1.1.prefix (g34.trans g7).pre) x t' hx,
+                by rw [hr8]; exact sa1.2.1, by rw [hw8]; exact sa1.2.2⟩
+              have sbe : SideOk E tm1 st7.store w be := ⟨fun x t' hx => by rw [hv9] at hx; exact (sb1.1.prefix (g34.trans g7).pre) x t' hx,
+                by rw [hr9]; exact sb1.2.1, by rw [hw9]; exact sb1.2.2⟩
+              ok_step h as pe st10 h10
+              obtain ⟨g10, hfr10, hpe⟩ := ih hbe hbe' hte hte' g7.inv hfr7 sae sbe h10
+              ok_step h as kIn st11 h11
+              rw [RO.mutWrites 0 _ cfg st10 kIn st11 h11] at h
+              ok_step h as kOut st12 h12
+              rw [RO.mutWrites 1 _ cfg st10 kOut st12 h12] at h
+              ok_step h as jr st13 h13
+              -- the paths that fall through, each from the branch's state
+              have hpaths : ∀ p ∈ [pt, pe].filterMap id, (SideOk E tm0 st10.store w p.1 ∧ SideOk E tm1 st10.store w p.2) ∧
+                  (∀ x, x ∉ writesOf (t ++ e) → p.1.vals[x]? = a1.vals[x]?) ∧
+                  (∀ x, x ∉ writesOf (t' ++ e') → p.2.vals[x]? = b1.vals[x]?) := by
+                intro p hp
+                simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hp
+                obtain ⟨q, hq, hqp⟩ := hp
+                rcases hq with rfl | rfl
+                · obtain ⟨sa, sb, fa, fb⟩ := hpt p.1 p.2 hqp
+                  refine ⟨⟨sa.prefix g10.pre, sb.prefix g10.pre⟩, fun x hx => ?_, fun x hx => ?_⟩
+                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
+                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
+                · obtain ⟨sa, sb, fa, fb⟩ := hpe p.1 p.2 hqp
+                  refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
+                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
+                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
+              obtain ⟨g13, hfr13, hjr⟩ := joinPaths_ip htm0 htm1 g10.inv hfr10
+                (fun p hp => (hpaths p hp).1)
+                (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
+                (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx]) h13
+              have gall : Grown E st st13 := (((g12.trans g34).trans g7).trans g10).trans g13
+              rcases jr with _ | ⟨a2, b2⟩
+              · simp only at h
+                rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+                exact ⟨gall, hfr13, fun _ _ h => by cases h⟩
+              · simp only at h
+                obtain ⟨sa2, sb2, fa2, fb2⟩ := hjr a2 b2 rfl
+                obtain ⟨g', hfr', hres⟩ := ih hbx' hby' htx' hty' g13.inv hfr13 sa2 sb2 h
+                refine ⟨gall.trans g', hfr', fun a' b' hab => ?_⟩
+                obtain ⟨sa', sb', fa', fb'⟩ := hres a' b' hab
+                -- some path fell through
+                obtain ⟨p, hp⟩ : ∃ p, p ∈ [pt, pe].filterMap id := by
+                  cases hq : [pt, pe].filterMap id with
+                  | nil =>
+                    unfold joinPaths at h13; rw [hq] at h13; simp only at h13
+                    rw [ok_pure] at h13; cases h13.1
+                  | cons p ps => exact ⟨p, by simp⟩
+                refine ⟨sa', sb', fun x hx => ?_, fun x hx => ?_⟩
+                · have hx' : x ∉ writesOf (Inst.ite c t e :: xs') := fun hm => hx (wra1 x hm)
+                  simp only [writesOf, writesOfI, List.mem_append, not_or] at hx'
+                  have hte : x ∉ writesOf (t ++ e) := by rw [writesOf_append, List.mem_append]; exact fun hh => hh.elim hx'.1.1 hx'.1.2
+                  rw [fa' x hx'.2, fa2 x hte p hp, (hpaths p hp).2.1 x hte, fra1 x hx]
+                · have hx' : x ∉ writesOf (Inst.ite c' t' e' :: ys') := fun hm => hx (wrb1 x hm)
+                  simp only [writesOf, writesOfI, List.mem_append, not_or] at hx'
+                  have hte : x ∉ writesOf (t' ++ e') := by rw [writesOf_append, List.mem_append]; exact fun hh => hh.elim hx'.1.1 hx'.1.2
+                  rw [fb' x hx'.2, fb2 x hte p hp, (hpaths p hp).2.2 x hte, frb1 x hx]
             · exact absurd h thrown2
-            · exact absurd h thrown2
-            · try simp only at h
-              unfold FlowSem.AllTy at htx1 hty1
-              obtain ⟨⟨vw, htc⟩, htx', htt, hte⟩ := htx1
-              obtain ⟨⟨vw', htc'⟩, hty', htt', hte'⟩ := hty1
-              obtain ⟨⟨hbt, hbe⟩, hbx'⟩ := hbx1
-              obtain ⟨⟨hbt', hbe'⟩, hby'⟩ := hby1
-              ok_step h as ca st3 h3
-              obtain ⟨g3, l3, -⟩ := use_ip g12.inv sa1.1 htc h3
-              ok_step h as cb st4 h4
-              obtain ⟨g4, l4, -⟩ := use_ip g3.inv (sb1.1.prefix g3.pre) htc' h4
-              have g34 := g3.trans g4
-              have l3' : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le l3 g4.pre.1
-              have hfr4 := g34.fresh hfr2
-              split at h
-              · ok_step h as aT st5 h5
-                obtain ⟨hs5, hv5, hr5, hw5, -⟩ := assumeCond_spec g4.inv l3' h5
-                rw [hs5] at h
-                ok_step h as bt st6 h6
-                obtain ⟨hs6, hv6, hr6, hw6, -⟩ := assumeCond_spec g4.inv l3' h6
-                rw [hs6] at h
-                have sat : SideOk E tm0 st4.store w aT := ⟨fun x t' hx => by rw [hv5] at hx; exact (sa1.1.prefix g34.pre) x t' hx,
-                  by rw [hr5]; exact sa1.2.1, by rw [hw5]; exact sa1.2.2⟩
-                have sbt : SideOk E tm1 st4.store w bt := ⟨fun x t' hx => by rw [hv6] at hx; exact (sb1.1.prefix g34.pre) x t' hx,
-                  by rw [hr6]; exact sb1.2.1, by rw [hw6]; exact sb1.2.2⟩
-                ok_step h as pt st7 h7
-                obtain ⟨g7, hfr7, hpt⟩ := ih hbt hbt' htt htt' g4.inv hfr4 sat sbt h7
-                ok_step h as ae st8 h8
-                obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec g7.inv (Nat.lt_of_lt_of_le l3' g7.pre.1) h8
-                rw [hs8] at h
-                ok_step h as be st9 h9
-                obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec g7.inv (Nat.lt_of_lt_of_le l3' g7.pre.1) h9
-                rw [hs9] at h
-                have sae : SideOk E tm0 st7.store w ae := ⟨fun x t' hx => by rw [hv8] at hx; exact (sa1.1.prefix (g34.trans g7).pre) x t' hx,
-                  by rw [hr8]; exact sa1.2.1, by rw [hw8]; exact sa1.2.2⟩
-                have sbe : SideOk E tm1 st7.store w be := ⟨fun x t' hx => by rw [hv9] at hx; exact (sb1.1.prefix (g34.trans g7).pre) x t' hx,
-                  by rw [hr9]; exact sb1.2.1, by rw [hw9]; exact sb1.2.2⟩
-                ok_step h as pe st10 h10
-                obtain ⟨g10, hfr10, hpe⟩ := ih hbe hbe' hte hte' g7.inv hfr7 sae sbe h10
-                ok_step h as kIn st11 h11
-                rw [RO.mutWrites 0 _ cfg st10 kIn st11 h11] at h
-                ok_step h as kOut st12 h12
-                rw [RO.mutWrites 1 _ cfg st10 kOut st12 h12] at h
-                ok_step h as jr st13 h13
-                -- the paths that fall through, each from the branch's state
-                have hpaths : ∀ p ∈ [pt, pe].filterMap id, (SideOk E tm0 st10.store w p.1 ∧ SideOk E tm1 st10.store w p.2) ∧
-                    (∀ x, x ∉ writesOf (t ++ e) → p.1.vals[x]? = a1.vals[x]?) ∧
-                    (∀ x, x ∉ writesOf (t' ++ e') → p.2.vals[x]? = b1.vals[x]?) := by
-                  intro p hp
-                  simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hp
-                  obtain ⟨q, hq, hqp⟩ := hp
-                  rcases hq with rfl | rfl
-                  · obtain ⟨sa, sb, fa, fb⟩ := hpt p.1 p.2 hqp
-                    refine ⟨⟨sa.prefix g10.pre, sb.prefix g10.pre⟩, fun x hx => ?_, fun x hx => ?_⟩
-                    · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
-                    · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
-                  · obtain ⟨sa, sb, fa, fb⟩ := hpe p.1 p.2 hqp
-                    refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
-                    · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
-                    · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
-                obtain ⟨g13, hfr13, hjr⟩ := joinPaths_ip htm0 htm1 g10.inv hfr10
-                  (fun p hp => (hpaths p hp).1)
-                  (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
-                  (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx]) h13
-                have gall : Grown E st st13 := (((g12.trans g34).trans g7).trans g10).trans g13
-                rcases jr with _ | ⟨a2, b2⟩
-                · simp only at h
-                  rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
-                  exact ⟨gall, hfr13, fun _ _ h => by cases h⟩
-                · simp only at h
-                  obtain ⟨sa2, sb2, fa2, fb2⟩ := hjr a2 b2 rfl
-                  obtain ⟨g', hfr', hres⟩ := ih hbx' hby' htx' hty' g13.inv hfr13 sa2 sb2 h
-                  refine ⟨gall.trans g', hfr', fun a' b' hab => ?_⟩
-                  obtain ⟨sa', sb', fa', fb'⟩ := hres a' b' hab
-                  -- some path fell through
-                  obtain ⟨p, hp⟩ : ∃ p, p ∈ [pt, pe].filterMap id := by
-                    cases hq : [pt, pe].filterMap id with
-                    | nil =>
-                      unfold joinPaths at h13; rw [hq] at h13; simp only at h13
-                      rw [ok_pure] at h13; cases h13.1
-                    | cons p ps => exact ⟨p, by simp⟩
-                  refine ⟨sa', sb', fun x hx => ?_, fun x hx => ?_⟩
-                  · have hx' : x ∉ writesOf (Inst.ite c t e :: xs') := fun hm => hx (wra1 x hm)
-                    simp only [writesOf, writesOfI, List.mem_append, not_or] at hx'
-                    have hte : x ∉ writesOf (t ++ e) := by rw [writesOf_append, List.mem_append]; exact fun hh => hh.elim hx'.1.1 hx'.1.2
-                    rw [fa' x hx'.2, fa2 x hte p hp, (hpaths p hp).2.1 x hte, fra1 x hx]
-                  · have hx' : x ∉ writesOf (Inst.ite c' t' e' :: ys') := fun hm => hx (wrb1 x hm)
-                    simp only [writesOf, writesOfI, List.mem_append, not_or] at hx'
-                    have hte : x ∉ writesOf (t' ++ e') := by rw [writesOf_append, List.mem_append]; exact fun hh => hh.elim hx'.1.1 hx'.1.2
-                    rw [fb' x hx'.2, fb2 x hte p hp, (hpaths p hp).2.2 x hte, frb1 x hx]
-              · exact absurd h thrown2
-        · cases ib with
-          | none => (try simp only at h); exact absurd h thrown
-          | some j =>
-            rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ <;> (try simp only at h)
-            · exact absurd h thrown2
-            · exact absurd h thrown2
-            · try simp only at h
-              unfold FlowSem.AllTy at htx1 hty1
-              obtain ⟨⟨vw, htc⟩, htx', htt, hte⟩ := htx1
-              obtain ⟨⟨vw', htc'⟩, hty', htt', hte'⟩ := hty1
-              obtain ⟨⟨hbt, hbe⟩, hbx'⟩ := hbx1
-              obtain ⟨⟨hbt', hbe'⟩, hby'⟩ := hby1
-              ok_step h as ca st3 h3
-              obtain ⟨g3, l3, -⟩ := use_ip g12.inv sa1.1 htc h3
-              ok_step h as cb st4 h4
-              obtain ⟨g4, l4, -⟩ := use_ip g3.inv (sb1.1.prefix g3.pre) htc' h4
-              have g34 := g3.trans g4
-              have l3' : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le l3 g4.pre.1
-              have hfr4 := g34.fresh hfr2
-              split at h
-              · ok_step h as aT st5 h5
-                obtain ⟨hs5, hv5, hr5, hw5, -⟩ := assumeCond_spec g4.inv l3' h5
-                rw [hs5] at h
-                ok_step h as bt st6 h6
-                obtain ⟨hs6, hv6, hr6, hw6, -⟩ := assumeCond_spec g4.inv l3' h6
-                rw [hs6] at h
-                have sat : SideOk E tm0 st4.store w aT := ⟨fun x t' hx => by rw [hv5] at hx; exact (sa1.1.prefix g34.pre) x t' hx,
-                  by rw [hr5]; exact sa1.2.1, by rw [hw5]; exact sa1.2.2⟩
-                have sbt : SideOk E tm1 st4.store w bt := ⟨fun x t' hx => by rw [hv6] at hx; exact (sb1.1.prefix g34.pre) x t' hx,
-                  by rw [hr6]; exact sb1.2.1, by rw [hw6]; exact sb1.2.2⟩
-                ok_step h as pt st7 h7
-                obtain ⟨g7, hfr7, hpt⟩ := ih hbt hbt' htt htt' g4.inv hfr4 sat sbt h7
-                ok_step h as ae st8 h8
-                obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec g7.inv (Nat.lt_of_lt_of_le l3' g7.pre.1) h8
-                rw [hs8] at h
-                ok_step h as be st9 h9
-                obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec g7.inv (Nat.lt_of_lt_of_le l3' g7.pre.1) h9
-                rw [hs9] at h
-                have sae : SideOk E tm0 st7.store w ae := ⟨fun x t' hx => by rw [hv8] at hx; exact (sa1.1.prefix (g34.trans g7).pre) x t' hx,
-                  by rw [hr8]; exact sa1.2.1, by rw [hw8]; exact sa1.2.2⟩
-                have sbe : SideOk E tm1 st7.store w be := ⟨fun x t' hx => by rw [hv9] at hx; exact (sb1.1.prefix (g34.trans g7).pre) x t' hx,
-                  by rw [hr9]; exact sb1.2.1, by rw [hw9]; exact sb1.2.2⟩
-                ok_step h as pe st10 h10
-                obtain ⟨g10, hfr10, hpe⟩ := ih hbe hbe' hte hte' g7.inv hfr7 sae sbe h10
-                ok_step h as kIn st11 h11
-                rw [RO.mutWrites 0 _ cfg st10 kIn st11 h11] at h
-                ok_step h as kOut st12 h12
-                rw [RO.mutWrites 1 _ cfg st10 kOut st12 h12] at h
-                ok_step h as jr st13 h13
-                -- the paths that fall through, each from the branch's state
-                have hpaths : ∀ p ∈ [pt, pe].filterMap id, (SideOk E tm0 st10.store w p.1 ∧ SideOk E tm1 st10.store w p.2) ∧
-                    (∀ x, x ∉ writesOf (t ++ e) → p.1.vals[x]? = a1.vals[x]?) ∧
-                    (∀ x, x ∉ writesOf (t' ++ e') → p.2.vals[x]? = b1.vals[x]?) := by
-                  intro p hp
-                  simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hp
-                  obtain ⟨q, hq, hqp⟩ := hp
-                  rcases hq with rfl | rfl
-                  · obtain ⟨sa, sb, fa, fb⟩ := hpt p.1 p.2 hqp
-                    refine ⟨⟨sa.prefix g10.pre, sb.prefix g10.pre⟩, fun x hx => ?_, fun x hx => ?_⟩
-                    · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
-                    · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
-                  · obtain ⟨sa, sb, fa, fb⟩ := hpe p.1 p.2 hqp
-                    refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
-                    · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
-                    · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
-                obtain ⟨g13, hfr13, hjr⟩ := joinPaths_ip htm0 htm1 g10.inv hfr10
-                  (fun p hp => (hpaths p hp).1)
-                  (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
-                  (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx]) h13
-                have gall : Grown E st st13 := (((g12.trans g34).trans g7).trans g10).trans g13
-                rcases jr with _ | ⟨a2, b2⟩
-                · simp only at h
-                  rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
-                  exact ⟨gall, hfr13, fun _ _ h => by cases h⟩
-                · simp only at h
-                  obtain ⟨sa2, sb2, fa2, fb2⟩ := hjr a2 b2 rfl
-                  obtain ⟨g', hfr', hres⟩ := ih hbx' hby' htx' hty' g13.inv hfr13 sa2 sb2 h
-                  refine ⟨gall.trans g', hfr', fun a' b' hab => ?_⟩
-                  obtain ⟨sa', sb', fa', fb'⟩ := hres a' b' hab
-                  -- some path fell through
-                  obtain ⟨p, hp⟩ : ∃ p, p ∈ [pt, pe].filterMap id := by
-                    cases hq : [pt, pe].filterMap id with
-                    | nil =>
-                      unfold joinPaths at h13; rw [hq] at h13; simp only at h13
-                      rw [ok_pure] at h13; cases h13.1
-                    | cons p ps => exact ⟨p, by simp⟩
-                  refine ⟨sa', sb', fun x hx => ?_, fun x hx => ?_⟩
-                  · have hx' : x ∉ writesOf (Inst.ite c t e :: xs') := fun hm => hx (wra1 x hm)
-                    simp only [writesOf, writesOfI, List.mem_append, not_or] at hx'
-                    have hte : x ∉ writesOf (t ++ e) := by rw [writesOf_append, List.mem_append]; exact fun hh => hh.elim hx'.1.1 hx'.1.2
-                    rw [fa' x hx'.2, fa2 x hte p hp, (hpaths p hp).2.1 x hte, fra1 x hx]
-                  · have hx' : x ∉ writesOf (Inst.ite c' t' e' :: ys') := fun hm => hx (wrb1 x hm)
-                    simp only [writesOf, writesOfI, List.mem_append, not_or] at hx'
-                    have hte : x ∉ writesOf (t' ++ e') := by rw [writesOf_append, List.mem_append]; exact fun hh => hh.elim hx'.1.1 hx'.1.2
-                    rw [fb' x hx'.2, fb2 x hte p hp, (hpaths p hp).2.2 x hte, frb1 x hx]
-              · exact absurd h thrown2
 
 theorem TySide.congr {E E' : Env} {tm : Std.HashMap LocalId VTy} {S : Store} {s : Side}
     (h : TySide E tm S s) (he : ∀ i, val E' S.nodes i = val E S.nodes i) : TySide E' tm S s :=
@@ -4536,6 +4481,15 @@ theorem walk_br {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : List 
     obtain ⟨ia, xs', a1⟩ := pa
     obtain ⟨σ1', hre1, hs1, hra1, hwa1, hst1, hbx1, htx1⟩ := advance_br hlin hbx htx hinv hab.pa hab.ra hab.ta h1
     simp only at h
+    ok_step h as g st1' hg
+    obtain ⟨hst, hgs, -⟩ := removedGuard_spec hg
+    rw [hst] at h
+    -- no site was removed
+    obtain rfl : g = none := by
+      cases g with
+      | none => rfl
+      | some kc => obtain ⟨-, -, hk⟩ := hgs kc.1 kc.2 rfl; rw [hlin] at hk; cases hk
+    simp only at h
     ok_step h as pb st2 h2
     obtain ⟨ib, ys', b1⟩ := pb
     obtain ⟨σ2', hre2, hs2, hrb1, hwb1, hst2, hby1, hty1⟩ := advance_br hlin hby hty hs1.inv
@@ -4575,8 +4529,7 @@ theorem walk_br {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : List 
           exact absurd h thrown
     | some i =>
       rcases hst1 with ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ | ⟨c, t, e, rfl⟩
-      · simp only [guardSite?] at h
-        cases ib with
+      · cases ib with
         | none => (try simp only at h); exact absurd h thrown
         | some j =>
           rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ <;> (try simp only at h)
@@ -4608,8 +4561,7 @@ theorem walk_br {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : List 
             · exact absurd h7 not_ok_throw
           · exact absurd h thrown2
           · exact absurd h thrown2
-      · simp only [guardSite?] at h
-        cases ib with
+      · cases ib with
         | none => (try simp only at h); exact absurd h thrown
         | some j =>
           rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ <;> (try simp only at h)
@@ -4624,443 +4576,221 @@ theorem walk_br {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : List 
               cases he
             · exact absurd h not_ok_throw_bind
           · exact absurd h thrown2
-      · simp only at h
-        split at h
-        · next k hk =>
-          ok_step h as cf st3' h3'
-          rw [ok_read] at h3'; obtain ⟨hcf, hs3'⟩ := h3'
-          rw [hcf, hs3', hlin k] at h
-          simp only [Bool.false_eq_true, ↓reduceIte] at h
-          cases ib with
-          | none => (try simp only at h); exact absurd h thrown
-          | some j =>
-            rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ <;> (try simp only at h)
-            · exact absurd h thrown2
-            · exact absurd h thrown2
-            · try simp only at h
-              unfold FlowSem.AllTy at htx1 hty1
-              obtain ⟨⟨vw, htc⟩, htx', htt, hte⟩ := htx1
-              obtain ⟨⟨vw', htc'⟩, hty', htt', hte'⟩ := hty1
-              obtain ⟨⟨hbt, hbe⟩, hbx'⟩ := hbx1
-              obtain ⟨⟨hbt', hbe'⟩, hby'⟩ := hby1
-              ok_step h as ca st3 h3
-              obtain ⟨vc, hvc, mc⟩ := use_spec hs2.inv (hs1.rel.prefix hs2.pre) h3
-              ok_step h as cb st4 h4
-              obtain ⟨vc', hvc', mcb⟩ := use_spec mc.inv (hs2.rel.prefix mc.pre) h4
-              have p24 : Prefix st2.store.nodes st4.store.nodes := mc.pre.trans mcb.pre
-              have p14 : Prefix st1.store.nodes st4.store.nodes := hs2.pre.trans p24
-              have p04 : Prefix st.store.nodes st4.store.nodes := hs1.pre.trans p14
-              have l3 : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le mc.lt mcb.pre.1
-              have vca : val E st4.store.nodes ca = vc := mc.prefix_val mcb.pre
-              have hvb : vc ≤ 2 ^ 128 := by
-                have := opTy_lt hs1.ty htc hvc
-                have : vw.modulus ≤ 2 ^ 128 := Nat.pow_le_pow_right (by decide) (by cases vw <;> decide)
-                omega
-              have inv4 : Inv E st4.store := mcb.inv
-              have hfr4 : Fresh st4.store st4.next := by
-                have g1 := (advance_ip hlin hbx htx hinv (TySide.of_rel hab.ra hab.ta) h1).1
-                have g2 := (advance_ip hlin hby hty g1.inv ((TySide.of_rel hab.rb hab.tb).prefix g1.pre) h2).1
-                have g3 := (use_ip g2.inv ((TySide.of_rel hs1.rel hs1.ty).prefix g2.pre) htc h3).1
-                have g4 := (use_ip g3.inv ((TySide.of_rel hs2.rel hs2.ty).prefix g3.pre) htc' h4).1
-                exact (((g1.trans g2).trans g3).trans g4).fresh hfr
-              -- the sides at the branch
-              have pa4 : PathOK E st4.store a1 := hs1.path.prefix p14
-              have pb4 : PathOK E st4.store b1 := hs2.path.prefix p24
-              have ra4 : SideRel E st4.store a1 σ1' false := hs1.rel.prefix p14
-              have rb4 : SideRel E st4.store b1 σ2' false := hs2.rel.prefix p24
-              have sa4 : SideOk E tm0 st4.store w a1 := ⟨TySide.of_rel ra4 hs1.ty, by rw [hra1]; exact hab.ga, by rw [hwa1]; exact hab.wa⟩
-              have sb4 : SideOk E tm1 st4.store w b1 := ⟨TySide.of_rel rb4 hs2.ty, by rw [hrb1]; exact hab.gb, by rw [hwb1]; exact hab.wb⟩
-              -- the arm the condition picks runs on both sides (the conditions are one term)
-              split at h
-              · next hcc =>
-                have hceq : ca = cb := by simpa using hcc
-                have hvv : vc' = vc := by rw [← mcb.eqv, ← hceq, vca]
-                ok_step h as aT st5 h5
-                obtain ⟨hs5, hv5, hr5, hw5, hp5⟩ := assumeCond_spec inv4 l3 h5
-                rw [hs5] at h
-                ok_step h as bT st6 h6
-                obtain ⟨hs6, hv6, hr6, hw6, hp6⟩ := assumeCond_spec inv4 l3 h6
-                rw [hs6] at h
-                ok_step h as pt st7 h7
-                ok_step h as aE st8 h8
-                ok_step h as bE st9 h9
-                ok_step h as pe st10 h10
-                ok_step h as kIn st11 h11
-                rw [RO.mutWrites 0 _ cfg st10 kIn st11 h11] at h
-                ok_step h as kOut st12 h12
-                rw [RO.mutWrites 1 _ cfg st10 kOut st12 h12] at h
-                ok_step h as jr st13 h13
-                have saT : SideOk E tm0 st4.store w aT :=
-                  ⟨sa4.1.of_vals hv5, by rw [hr5]; exact sa4.2.1, by rw [hw5]; exact sa4.2.2⟩
-                have sbT : SideOk E tm1 st4.store w bT :=
-                  ⟨sb4.1.of_vals hv6, by rw [hr6]; exact sb4.2.1, by rw [hw6]; exact sb4.2.2⟩
-                obtain ⟨r, hr, hcase⟩ := reach_ite_split hvc ho1
-                have post : ∀ r', FlowSem.Reach (if vc ≠ 0 then t' else e') σ2' r' → ∀ o',
-                    ((∃ σ', r' = .next σ' ∧ FlowSem.Reach ys' σ' o') ∨ (FlowSem.Stops r' ∧ r' = o')) →
-                    FlowSem.Reach ys σ2 o' := by
-                  intro r' hr' o' hc'
-                  exact (hre2 o').mpr (reach_ite_join hvc' r' (by rw [hvv]; exact hr') hc')
-                have jr_some : ∀ (p : Side × Side) (q : Option (Side × Side)),
-                    p ∈ [pt, pe].filterMap id → jr ≠ none := by
-                  intro p q hp hjr
-                  subst hjr
-                  unfold joinPaths at h13
-                  split at h13
-                  · next he => rw [he] at hp; simp at hp
-                  · rw [ok_pure] at h13; cases h13.1
-                  · ok_step h13 as j st14 h14
-                    ok_step h13 as a2 st15 h15
-                    ok_step h13 as b2 st16 h16
-                    rw [ok_pure] at h13; cases h13.1
-                by_cases hv0 : vc ≠ 0
-                · -- the then arm runs; the else arm does not
-                  simp only [hv0, ne_eq, not_false_eq_true, ↓reduceIte] at hr post
-                  have aftT : After E tm0 tm1 st4.store w aT bT σ1' σ2' false :=
-                    ⟨hp5 pa4 (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
-                     hp6 pb4 (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
-                     ra4.of_vals hv5, rb4.of_vals hv6, hs1.ty, hs2.ty, saT.2.1, sbT.2.1, saT.2.2, sbT.2.2⟩
-                  obtain ⟨r', hr', hm, hnext⟩ := ih hbt hbt' htt htt' inv4 hfr4 aftT h7 r hr
-                  rcases hcase with ⟨σ'', rfl, hrest⟩ | ⟨hstop, rfl⟩
-                  · obtain ⟨σ2'', aT', bT', E1, rfl, hpt, hag1, aft1⟩ := hnext σ'' rfl
-                    subst hpt
-                    have inv14 : Inv E1 st4.store := inv4.congr hag1
-                    obtain ⟨g7, hfr7, hpt7⟩ := walk_ip (E := E1) (w := w) hlin htm0 htm1 fuel hbt hbt' htt htt'
-                      inv14 hfr4 ⟨saT.1.congr hag1, saT.2⟩ ⟨sbT.1.congr hag1, sbT.2⟩ h7
-                    obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec g7.inv (Nat.lt_of_lt_of_le l3 g7.pre.1) h8
-                    rw [hs8] at h9
-                    obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec g7.inv (Nat.lt_of_lt_of_le l3 g7.pre.1) h9
-                    rw [hs9] at h10
-                    obtain ⟨g10, hfr10, hpe10⟩ := walk_ip (E := E1) (w := w) hlin htm0 htm1 fuel hbe hbe' hte hte'
-                      g7.inv hfr7
-                      ⟨((sa4.1.congr hag1).prefix g7.pre).of_vals hv8, by rw [hr8]; exact sa4.2.1, by rw [hw8]; exact sa4.2.2⟩
-                      ⟨((sb4.1.congr hag1).prefix g7.pre).of_vals hv9, by rw [hr9]; exact sb4.2.1, by rw [hw9]; exact sb4.2.2⟩ h10
-                    have hpaths : ∀ p ∈ [some (aT', bT'), pe].filterMap id,
-                        (SideOk E1 tm0 st10.store w p.1 ∧ SideOk E1 tm1 st10.store w p.2) ∧
-                        (∀ x, x ∉ writesOf (t ++ e) → p.1.vals[x]? = a1.vals[x]?) ∧
-                        (∀ x, x ∉ writesOf (t' ++ e') → p.2.vals[x]? = b1.vals[x]?) := by
-                      intro p hp
-                      simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hp
-                      obtain ⟨q, hq, hqp⟩ := hp
-                      rcases hq with rfl | rfl
-                      · cases hqp
-                        obtain ⟨sa, sb, fa, fb⟩ := hpt7 aT' bT' rfl
-                        refine ⟨⟨sa.prefix g10.pre, sb.prefix g10.pre⟩, fun x hx => ?_, fun x hx => ?_⟩
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
-                      · obtain ⟨sa, sb, fa, fb⟩ := hpe10 p.1 p.2 hqp
-                        refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
-                    obtain ⟨g13, -, -⟩ := joinPaths_ip htm0 htm1 g10.inv hfr10 (fun p hp => (hpaths p hp).1)
-                      (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
-                      (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx]) h13
-                    rcases jr with _ | ⟨a2, b2⟩
-                    · exact absurd rfl (jr_some (aT', bT') none (by simp))
-                    · simp only at h
-                      obtain ⟨E2, hag2, inv13, hfr13, aft2, -⟩ := join_live (k := 0) htm0 htm1 g10.inv hfr10
-                        (by simp) (fun p hp => (hpaths p hp).1)
-                        (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
-                        (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx])
-                        (aft1.ra.prefix g10.pre) (aft1.rb.prefix g10.pre) aft1.ta aft1.tb
-                        (aft1.pa.prefix g10.pre) (aft1.pb.prefix g10.pre)
-                        ((pa4.congr hag1).prefix (g7.pre.trans g10.pre))
-                        ((pb4.congr hag1).prefix (g7.pre.trans g10.pre)) h13
-                      obtain ⟨o'', hro'', hm'', hn''⟩ := ih hbx' hby' htx' hty' inv13 hfr13 aft2 h o hrest
-                      refine ⟨o'', post _ hr' o'' (Or.inl ⟨σ2'', rfl, hro''⟩), hm'', fun σf he => ?_⟩
-                      obtain ⟨σ2f, a', b', E', h1', h2', hagE', aftE'⟩ := hn'' σf he
-                      have p0_10 : Prefix st.store.nodes st10.store.nodes := p04.trans (g7.pre.trans g10.pre)
-                      exact ⟨σ2f, a', b', E', h1', h2',
-                        ((hag1.prefix p04).trans (hag2.prefix p0_10)).trans (hagE'.prefix (p0_10.trans g13.pre)),
-                        aftE'⟩
-                  · refine ⟨r', post r' hr' r' (Or.inr ⟨outMatch_stops hm hstop, rfl⟩), hm, fun σf he => ?_⟩
-                    subst he; exact absurd hstop (by simp [FlowSem.Stops])
-                · -- the else arm runs; the then arm does not
-                  have hv0' : vc = 0 := by simpa using hv0
-                  simp only [hv0, ↓reduceIte] at hr post
-                  obtain ⟨g7, hfr7, hpt7⟩ := walk_ip (E := E) (w := w) hlin htm0 htm1 fuel hbt hbt' htt htt'
-                    inv4 hfr4 saT sbT h7
-                  have l7 : ca < st7.store.nodes.size := Nat.lt_of_lt_of_le l3 g7.pre.1
-                  have vca7 : val E st7.store.nodes ca = vc := by rw [val_prefix E g7.pre ca l3, vca]
-                  obtain ⟨hs8, hv8, hr8, hw8, hp8⟩ := assumeCond_spec g7.inv l7 h8
+      · cases ib with
+        | none => (try simp only at h); exact absurd h thrown
+        | some j =>
+          rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ <;> (try simp only at h)
+          · exact absurd h thrown2
+          · exact absurd h thrown2
+          · try simp only at h
+            unfold FlowSem.AllTy at htx1 hty1
+            obtain ⟨⟨vw, htc⟩, htx', htt, hte⟩ := htx1
+            obtain ⟨⟨vw', htc'⟩, hty', htt', hte'⟩ := hty1
+            obtain ⟨⟨hbt, hbe⟩, hbx'⟩ := hbx1
+            obtain ⟨⟨hbt', hbe'⟩, hby'⟩ := hby1
+            ok_step h as ca st3 h3
+            obtain ⟨vc, hvc, mc⟩ := use_spec hs2.inv (hs1.rel.prefix hs2.pre) h3
+            ok_step h as cb st4 h4
+            obtain ⟨vc', hvc', mcb⟩ := use_spec mc.inv (hs2.rel.prefix mc.pre) h4
+            have p24 : Prefix st2.store.nodes st4.store.nodes := mc.pre.trans mcb.pre
+            have p14 : Prefix st1.store.nodes st4.store.nodes := hs2.pre.trans p24
+            have p04 : Prefix st.store.nodes st4.store.nodes := hs1.pre.trans p14
+            have l3 : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le mc.lt mcb.pre.1
+            have vca : val E st4.store.nodes ca = vc := mc.prefix_val mcb.pre
+            have hvb : vc ≤ 2 ^ 128 := by
+              have := opTy_lt hs1.ty htc hvc
+              have : vw.modulus ≤ 2 ^ 128 := Nat.pow_le_pow_right (by decide) (by cases vw <;> decide)
+              omega
+            have inv4 : Inv E st4.store := mcb.inv
+            have hfr4 : Fresh st4.store st4.next := by
+              have g1 := (advance_ip hlin hbx htx hinv (TySide.of_rel hab.ra hab.ta) h1).1
+              have g2 := (advance_ip hlin hby hty g1.inv ((TySide.of_rel hab.rb hab.tb).prefix g1.pre) h2).1
+              have g3 := (use_ip g2.inv ((TySide.of_rel hs1.rel hs1.ty).prefix g2.pre) htc h3).1
+              have g4 := (use_ip g3.inv ((TySide.of_rel hs2.rel hs2.ty).prefix g3.pre) htc' h4).1
+              exact (((g1.trans g2).trans g3).trans g4).fresh hfr
+            -- the sides at the branch
+            have pa4 : PathOK E st4.store a1 := hs1.path.prefix p14
+            have pb4 : PathOK E st4.store b1 := hs2.path.prefix p24
+            have ra4 : SideRel E st4.store a1 σ1' false := hs1.rel.prefix p14
+            have rb4 : SideRel E st4.store b1 σ2' false := hs2.rel.prefix p24
+            have sa4 : SideOk E tm0 st4.store w a1 := ⟨TySide.of_rel ra4 hs1.ty, by rw [hra1]; exact hab.ga, by rw [hwa1]; exact hab.wa⟩
+            have sb4 : SideOk E tm1 st4.store w b1 := ⟨TySide.of_rel rb4 hs2.ty, by rw [hrb1]; exact hab.gb, by rw [hwb1]; exact hab.wb⟩
+            -- the arm the condition picks runs on both sides (the conditions are one term)
+            split at h
+            · next hcc =>
+              have hceq : ca = cb := by simpa using hcc
+              have hvv : vc' = vc := by rw [← mcb.eqv, ← hceq, vca]
+              ok_step h as aT st5 h5
+              obtain ⟨hs5, hv5, hr5, hw5, hp5⟩ := assumeCond_spec inv4 l3 h5
+              rw [hs5] at h
+              ok_step h as bT st6 h6
+              obtain ⟨hs6, hv6, hr6, hw6, hp6⟩ := assumeCond_spec inv4 l3 h6
+              rw [hs6] at h
+              ok_step h as pt st7 h7
+              ok_step h as aE st8 h8
+              ok_step h as bE st9 h9
+              ok_step h as pe st10 h10
+              ok_step h as kIn st11 h11
+              rw [RO.mutWrites 0 _ cfg st10 kIn st11 h11] at h
+              ok_step h as kOut st12 h12
+              rw [RO.mutWrites 1 _ cfg st10 kOut st12 h12] at h
+              ok_step h as jr st13 h13
+              have saT : SideOk E tm0 st4.store w aT :=
+                ⟨sa4.1.of_vals hv5, by rw [hr5]; exact sa4.2.1, by rw [hw5]; exact sa4.2.2⟩
+              have sbT : SideOk E tm1 st4.store w bT :=
+                ⟨sb4.1.of_vals hv6, by rw [hr6]; exact sb4.2.1, by rw [hw6]; exact sb4.2.2⟩
+              obtain ⟨r, hr, hcase⟩ := reach_ite_split hvc ho1
+              have post : ∀ r', FlowSem.Reach (if vc ≠ 0 then t' else e') σ2' r' → ∀ o',
+                  ((∃ σ', r' = .next σ' ∧ FlowSem.Reach ys' σ' o') ∨ (FlowSem.Stops r' ∧ r' = o')) →
+                  FlowSem.Reach ys σ2 o' := by
+                intro r' hr' o' hc'
+                exact (hre2 o').mpr (reach_ite_join hvc' r' (by rw [hvv]; exact hr') hc')
+              have jr_some : ∀ (p : Side × Side) (q : Option (Side × Side)),
+                  p ∈ [pt, pe].filterMap id → jr ≠ none := by
+                intro p q hp hjr
+                subst hjr
+                unfold joinPaths at h13
+                split at h13
+                · next he => rw [he] at hp; simp at hp
+                · rw [ok_pure] at h13; cases h13.1
+                · ok_step h13 as j st14 h14
+                  ok_step h13 as a2 st15 h15
+                  ok_step h13 as b2 st16 h16
+                  rw [ok_pure] at h13; cases h13.1
+              by_cases hv0 : vc ≠ 0
+              · -- the then arm runs; the else arm does not
+                simp only [hv0, ne_eq, not_false_eq_true, ↓reduceIte] at hr post
+                have aftT : After E tm0 tm1 st4.store w aT bT σ1' σ2' false :=
+                  ⟨hp5 pa4 (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
+                   hp6 pb4 (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
+                   ra4.of_vals hv5, rb4.of_vals hv6, hs1.ty, hs2.ty, saT.2.1, sbT.2.1, saT.2.2, sbT.2.2⟩
+                obtain ⟨r', hr', hm, hnext⟩ := ih hbt hbt' htt htt' inv4 hfr4 aftT h7 r hr
+                rcases hcase with ⟨σ'', rfl, hrest⟩ | ⟨hstop, rfl⟩
+                · obtain ⟨σ2'', aT', bT', E1, rfl, hpt, hag1, aft1⟩ := hnext σ'' rfl
+                  subst hpt
+                  have inv14 : Inv E1 st4.store := inv4.congr hag1
+                  obtain ⟨g7, hfr7, hpt7⟩ := walk_ip (E := E1) (w := w) hlin htm0 htm1 fuel hbt hbt' htt htt'
+                    inv14 hfr4 ⟨saT.1.congr hag1, saT.2⟩ ⟨sbT.1.congr hag1, sbT.2⟩ h7
+                  obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec g7.inv (Nat.lt_of_lt_of_le l3 g7.pre.1) h8
                   rw [hs8] at h9
-                  obtain ⟨hs9, hv9, hr9, hw9, hp9⟩ := assumeCond_spec g7.inv l7 h9
+                  obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec g7.inv (Nat.lt_of_lt_of_le l3 g7.pre.1) h9
                   rw [hs9] at h10
-                  have aftE : After E tm0 tm1 st7.store w aE bE σ1' σ2' false :=
-                    ⟨hp8 (pa4.prefix g7.pre) (by rw [vca7, hv0']; decide) (by rw [vca7]; exact hvb),
-                     hp9 (pb4.prefix g7.pre) (by rw [vca7, hv0']; decide) (by rw [vca7]; exact hvb),
-                     (ra4.prefix g7.pre).of_vals hv8, (rb4.prefix g7.pre).of_vals hv9, hs1.ty, hs2.ty,
-                     by rw [hr8]; exact sa4.2.1, by rw [hr9]; exact sb4.2.1, by rw [hw8]; exact sa4.2.2,
-                     by rw [hw9]; exact sb4.2.2⟩
-                  obtain ⟨r', hr', hm, hnext⟩ := ih hbe hbe' hte hte' g7.inv hfr7 aftE h10 r hr
-                  rcases hcase with ⟨σ'', rfl, hrest⟩ | ⟨hstop, rfl⟩
-                  · obtain ⟨σ2'', aE', bE', E1, rfl, hpe, hag1, aft1⟩ := hnext σ'' rfl
-                    subst hpe
-                    have inv17 : Inv E1 st7.store := g7.inv.congr hag1
-                    obtain ⟨g10, hfr10, hpe10⟩ := walk_ip (E := E1) (w := w) hlin htm0 htm1 fuel hbe hbe' hte hte'
-                      inv17 hfr7
-                      ⟨(((sa4.1).prefix g7.pre).congr hag1).of_vals hv8, by rw [hr8]; exact sa4.2.1, by rw [hw8]; exact sa4.2.2⟩
-                      ⟨(((sb4.1).prefix g7.pre).congr hag1).of_vals hv9, by rw [hr9]; exact sb4.2.1, by rw [hw9]; exact sb4.2.2⟩ h10
-                    have hpaths : ∀ p ∈ [pt, some (aE', bE')].filterMap id,
-                        (SideOk E1 tm0 st10.store w p.1 ∧ SideOk E1 tm1 st10.store w p.2) ∧
-                        (∀ x, x ∉ writesOf (t ++ e) → p.1.vals[x]? = a1.vals[x]?) ∧
-                        (∀ x, x ∉ writesOf (t' ++ e') → p.2.vals[x]? = b1.vals[x]?) := by
-                      intro p hp
-                      simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hp
-                      obtain ⟨q, hq, hqp⟩ := hp
-                      rcases hq with rfl | rfl
-                      · obtain ⟨sa, sb, fa, fb⟩ := hpt7 p.1 p.2 hqp
-                        refine ⟨⟨⟨(sa.1.congr (hag1)).prefix g10.pre, sa.2⟩, ⟨(sb.1.congr hag1).prefix g10.pre, sb.2⟩⟩,
-                          fun x hx => ?_, fun x hx => ?_⟩
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
-                      · cases hqp
-                        obtain ⟨sa, sb, fa, fb⟩ := hpe10 aE' bE' rfl
-                        refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
-                    obtain ⟨g13, -, -⟩ := joinPaths_ip htm0 htm1 g10.inv hfr10 (fun p hp => (hpaths p hp).1)
+                  obtain ⟨g10, hfr10, hpe10⟩ := walk_ip (E := E1) (w := w) hlin htm0 htm1 fuel hbe hbe' hte hte'
+                    g7.inv hfr7
+                    ⟨((sa4.1.congr hag1).prefix g7.pre).of_vals hv8, by rw [hr8]; exact sa4.2.1, by rw [hw8]; exact sa4.2.2⟩
+                    ⟨((sb4.1.congr hag1).prefix g7.pre).of_vals hv9, by rw [hr9]; exact sb4.2.1, by rw [hw9]; exact sb4.2.2⟩ h10
+                  have hpaths : ∀ p ∈ [some (aT', bT'), pe].filterMap id,
+                      (SideOk E1 tm0 st10.store w p.1 ∧ SideOk E1 tm1 st10.store w p.2) ∧
+                      (∀ x, x ∉ writesOf (t ++ e) → p.1.vals[x]? = a1.vals[x]?) ∧
+                      (∀ x, x ∉ writesOf (t' ++ e') → p.2.vals[x]? = b1.vals[x]?) := by
+                    intro p hp
+                    simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hp
+                    obtain ⟨q, hq, hqp⟩ := hp
+                    rcases hq with rfl | rfl
+                    · cases hqp
+                      obtain ⟨sa, sb, fa, fb⟩ := hpt7 aT' bT' rfl
+                      refine ⟨⟨sa.prefix g10.pre, sb.prefix g10.pre⟩, fun x hx => ?_, fun x hx => ?_⟩
+                      · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
+                      · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
+                    · obtain ⟨sa, sb, fa, fb⟩ := hpe10 p.1 p.2 hqp
+                      refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
+                      · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
+                      · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
+                  obtain ⟨g13, -, -⟩ := joinPaths_ip htm0 htm1 g10.inv hfr10 (fun p hp => (hpaths p hp).1)
+                    (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
+                    (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx]) h13
+                  rcases jr with _ | ⟨a2, b2⟩
+                  · exact absurd rfl (jr_some (aT', bT') none (by simp))
+                  · simp only at h
+                    obtain ⟨E2, hag2, inv13, hfr13, aft2, -⟩ := join_live (k := 0) htm0 htm1 g10.inv hfr10
+                      (by simp) (fun p hp => (hpaths p hp).1)
                       (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
-                      (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx]) h13
-                    obtain ⟨k, hk⟩ : ∃ k, ([pt, some (aE', bE')].filterMap id)[k]? = some (aE', bE') := by
-                      cases pt with
-                      | none => exact ⟨0, rfl⟩
-                      | some p => exact ⟨1, rfl⟩
-                    rcases jr with _ | ⟨a2, b2⟩
-                    · exact absurd rfl (jr_some (aE', bE') none (by simp))
-                    · simp only at h
-                      obtain ⟨E2, hag2, inv13, hfr13, aft2, -⟩ := join_live (k := k) htm0 htm1 g10.inv hfr10
-                        hk (fun p hp => (hpaths p hp).1)
-                        (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
-                        (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx])
-                        aft1.ra aft1.rb aft1.ta aft1.tb aft1.pa aft1.pb
-                        (((pa4.prefix g7.pre).congr hag1).prefix g10.pre)
-                        (((pb4.prefix g7.pre).congr hag1).prefix g10.pre) h13
-                      obtain ⟨o'', hro'', hm'', hn''⟩ := ih hbx' hby' htx' hty' inv13 hfr13 aft2 h o hrest
-                      refine ⟨o'', post _ hr' o'' (Or.inl ⟨σ2'', rfl, hro''⟩), hm'', fun σf he => ?_⟩
-                      obtain ⟨σ2f, a', b', E', h1', h2', hagE', aftE'⟩ := hn'' σf he
-                      have p07 : Prefix st.store.nodes st7.store.nodes := p04.trans g7.pre
-                      have p0_10 : Prefix st.store.nodes st10.store.nodes := p07.trans g10.pre
-                      exact ⟨σ2f, a', b', E', h1', h2',
-                        ((hag1.prefix p07).trans (hag2.prefix p0_10)).trans (hagE'.prefix (p0_10.trans g13.pre)),
-                        aftE'⟩
-                  · refine ⟨r', post r' hr' r' (Or.inr ⟨outMatch_stops hm hstop, rfl⟩), hm, fun σf he => ?_⟩
-                    subst he; exact absurd hstop (by simp [FlowSem.Stops])
-              · exact absurd h thrown2
-        · cases ib with
-          | none => (try simp only at h); exact absurd h thrown
-          | some j =>
-            rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ <;> (try simp only at h)
+                      (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx])
+                      (aft1.ra.prefix g10.pre) (aft1.rb.prefix g10.pre) aft1.ta aft1.tb
+                      (aft1.pa.prefix g10.pre) (aft1.pb.prefix g10.pre)
+                      ((pa4.congr hag1).prefix (g7.pre.trans g10.pre))
+                      ((pb4.congr hag1).prefix (g7.pre.trans g10.pre)) h13
+                    obtain ⟨o'', hro'', hm'', hn''⟩ := ih hbx' hby' htx' hty' inv13 hfr13 aft2 h o hrest
+                    refine ⟨o'', post _ hr' o'' (Or.inl ⟨σ2'', rfl, hro''⟩), hm'', fun σf he => ?_⟩
+                    obtain ⟨σ2f, a', b', E', h1', h2', hagE', aftE'⟩ := hn'' σf he
+                    have p0_10 : Prefix st.store.nodes st10.store.nodes := p04.trans (g7.pre.trans g10.pre)
+                    exact ⟨σ2f, a', b', E', h1', h2',
+                      ((hag1.prefix p04).trans (hag2.prefix p0_10)).trans (hagE'.prefix (p0_10.trans g13.pre)),
+                      aftE'⟩
+                · refine ⟨r', post r' hr' r' (Or.inr ⟨outMatch_stops hm hstop, rfl⟩), hm, fun σf he => ?_⟩
+                  subst he; exact absurd hstop (by simp [FlowSem.Stops])
+              · -- the else arm runs; the then arm does not
+                have hv0' : vc = 0 := by simpa using hv0
+                simp only [hv0, ↓reduceIte] at hr post
+                obtain ⟨g7, hfr7, hpt7⟩ := walk_ip (E := E) (w := w) hlin htm0 htm1 fuel hbt hbt' htt htt'
+                  inv4 hfr4 saT sbT h7
+                have l7 : ca < st7.store.nodes.size := Nat.lt_of_lt_of_le l3 g7.pre.1
+                have vca7 : val E st7.store.nodes ca = vc := by rw [val_prefix E g7.pre ca l3, vca]
+                obtain ⟨hs8, hv8, hr8, hw8, hp8⟩ := assumeCond_spec g7.inv l7 h8
+                rw [hs8] at h9
+                obtain ⟨hs9, hv9, hr9, hw9, hp9⟩ := assumeCond_spec g7.inv l7 h9
+                rw [hs9] at h10
+                have aftE : After E tm0 tm1 st7.store w aE bE σ1' σ2' false :=
+                  ⟨hp8 (pa4.prefix g7.pre) (by rw [vca7, hv0']; decide) (by rw [vca7]; exact hvb),
+                   hp9 (pb4.prefix g7.pre) (by rw [vca7, hv0']; decide) (by rw [vca7]; exact hvb),
+                   (ra4.prefix g7.pre).of_vals hv8, (rb4.prefix g7.pre).of_vals hv9, hs1.ty, hs2.ty,
+                   by rw [hr8]; exact sa4.2.1, by rw [hr9]; exact sb4.2.1, by rw [hw8]; exact sa4.2.2,
+                   by rw [hw9]; exact sb4.2.2⟩
+                obtain ⟨r', hr', hm, hnext⟩ := ih hbe hbe' hte hte' g7.inv hfr7 aftE h10 r hr
+                rcases hcase with ⟨σ'', rfl, hrest⟩ | ⟨hstop, rfl⟩
+                · obtain ⟨σ2'', aE', bE', E1, rfl, hpe, hag1, aft1⟩ := hnext σ'' rfl
+                  subst hpe
+                  have inv17 : Inv E1 st7.store := g7.inv.congr hag1
+                  obtain ⟨g10, hfr10, hpe10⟩ := walk_ip (E := E1) (w := w) hlin htm0 htm1 fuel hbe hbe' hte hte'
+                    inv17 hfr7
+                    ⟨(((sa4.1).prefix g7.pre).congr hag1).of_vals hv8, by rw [hr8]; exact sa4.2.1, by rw [hw8]; exact sa4.2.2⟩
+                    ⟨(((sb4.1).prefix g7.pre).congr hag1).of_vals hv9, by rw [hr9]; exact sb4.2.1, by rw [hw9]; exact sb4.2.2⟩ h10
+                  have hpaths : ∀ p ∈ [pt, some (aE', bE')].filterMap id,
+                      (SideOk E1 tm0 st10.store w p.1 ∧ SideOk E1 tm1 st10.store w p.2) ∧
+                      (∀ x, x ∉ writesOf (t ++ e) → p.1.vals[x]? = a1.vals[x]?) ∧
+                      (∀ x, x ∉ writesOf (t' ++ e') → p.2.vals[x]? = b1.vals[x]?) := by
+                    intro p hp
+                    simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hp
+                    obtain ⟨q, hq, hqp⟩ := hp
+                    rcases hq with rfl | rfl
+                    · obtain ⟨sa, sb, fa, fb⟩ := hpt7 p.1 p.2 hqp
+                      refine ⟨⟨⟨(sa.1.congr (hag1)).prefix g10.pre, sa.2⟩, ⟨(sb.1.congr hag1).prefix g10.pre, sb.2⟩⟩,
+                        fun x hx => ?_, fun x hx => ?_⟩
+                      · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
+                      · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
+                    · cases hqp
+                      obtain ⟨sa, sb, fa, fb⟩ := hpe10 aE' bE' rfl
+                      refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
+                      · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
+                      · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
+                  obtain ⟨g13, -, -⟩ := joinPaths_ip htm0 htm1 g10.inv hfr10 (fun p hp => (hpaths p hp).1)
+                    (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
+                    (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx]) h13
+                  obtain ⟨k, hk⟩ : ∃ k, ([pt, some (aE', bE')].filterMap id)[k]? = some (aE', bE') := by
+                    cases pt with
+                    | none => exact ⟨0, rfl⟩
+                    | some p => exact ⟨1, rfl⟩
+                  rcases jr with _ | ⟨a2, b2⟩
+                  · exact absurd rfl (jr_some (aE', bE') none (by simp))
+                  · simp only at h
+                    obtain ⟨E2, hag2, inv13, hfr13, aft2, -⟩ := join_live (k := k) htm0 htm1 g10.inv hfr10
+                      hk (fun p hp => (hpaths p hp).1)
+                      (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
+                      (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx])
+                      aft1.ra aft1.rb aft1.ta aft1.tb aft1.pa aft1.pb
+                      (((pa4.prefix g7.pre).congr hag1).prefix g10.pre)
+                      (((pb4.prefix g7.pre).congr hag1).prefix g10.pre) h13
+                    obtain ⟨o'', hro'', hm'', hn''⟩ := ih hbx' hby' htx' hty' inv13 hfr13 aft2 h o hrest
+                    refine ⟨o'', post _ hr' o'' (Or.inl ⟨σ2'', rfl, hro''⟩), hm'', fun σf he => ?_⟩
+                    obtain ⟨σ2f, a', b', E', h1', h2', hagE', aftE'⟩ := hn'' σf he
+                    have p07 : Prefix st.store.nodes st7.store.nodes := p04.trans g7.pre
+                    have p0_10 : Prefix st.store.nodes st10.store.nodes := p07.trans g10.pre
+                    exact ⟨σ2f, a', b', E', h1', h2',
+                      ((hag1.prefix p07).trans (hag2.prefix p0_10)).trans (hagE'.prefix (p0_10.trans g13.pre)),
+                      aftE'⟩
+                · refine ⟨r', post r' hr' r' (Or.inr ⟨outMatch_stops hm hstop, rfl⟩), hm, fun σf he => ?_⟩
+                  subst he; exact absurd hstop (by simp [FlowSem.Stops])
             · exact absurd h thrown2
-            · exact absurd h thrown2
-            · try simp only at h
-              unfold FlowSem.AllTy at htx1 hty1
-              obtain ⟨⟨vw, htc⟩, htx', htt, hte⟩ := htx1
-              obtain ⟨⟨vw', htc'⟩, hty', htt', hte'⟩ := hty1
-              obtain ⟨⟨hbt, hbe⟩, hbx'⟩ := hbx1
-              obtain ⟨⟨hbt', hbe'⟩, hby'⟩ := hby1
-              ok_step h as ca st3 h3
-              obtain ⟨vc, hvc, mc⟩ := use_spec hs2.inv (hs1.rel.prefix hs2.pre) h3
-              ok_step h as cb st4 h4
-              obtain ⟨vc', hvc', mcb⟩ := use_spec mc.inv (hs2.rel.prefix mc.pre) h4
-              have p24 : Prefix st2.store.nodes st4.store.nodes := mc.pre.trans mcb.pre
-              have p14 : Prefix st1.store.nodes st4.store.nodes := hs2.pre.trans p24
-              have p04 : Prefix st.store.nodes st4.store.nodes := hs1.pre.trans p14
-              have l3 : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le mc.lt mcb.pre.1
-              have vca : val E st4.store.nodes ca = vc := mc.prefix_val mcb.pre
-              have hvb : vc ≤ 2 ^ 128 := by
-                have := opTy_lt hs1.ty htc hvc
-                have : vw.modulus ≤ 2 ^ 128 := Nat.pow_le_pow_right (by decide) (by cases vw <;> decide)
-                omega
-              have inv4 : Inv E st4.store := mcb.inv
-              have hfr4 : Fresh st4.store st4.next := by
-                have g1 := (advance_ip hlin hbx htx hinv (TySide.of_rel hab.ra hab.ta) h1).1
-                have g2 := (advance_ip hlin hby hty g1.inv ((TySide.of_rel hab.rb hab.tb).prefix g1.pre) h2).1
-                have g3 := (use_ip g2.inv ((TySide.of_rel hs1.rel hs1.ty).prefix g2.pre) htc h3).1
-                have g4 := (use_ip g3.inv ((TySide.of_rel hs2.rel hs2.ty).prefix g3.pre) htc' h4).1
-                exact (((g1.trans g2).trans g3).trans g4).fresh hfr
-              -- the sides at the branch
-              have pa4 : PathOK E st4.store a1 := hs1.path.prefix p14
-              have pb4 : PathOK E st4.store b1 := hs2.path.prefix p24
-              have ra4 : SideRel E st4.store a1 σ1' false := hs1.rel.prefix p14
-              have rb4 : SideRel E st4.store b1 σ2' false := hs2.rel.prefix p24
-              have sa4 : SideOk E tm0 st4.store w a1 := ⟨TySide.of_rel ra4 hs1.ty, by rw [hra1]; exact hab.ga, by rw [hwa1]; exact hab.wa⟩
-              have sb4 : SideOk E tm1 st4.store w b1 := ⟨TySide.of_rel rb4 hs2.ty, by rw [hrb1]; exact hab.gb, by rw [hwb1]; exact hab.wb⟩
-              -- the arm the condition picks runs on both sides (the conditions are one term)
-              split at h
-              · next hcc =>
-                have hceq : ca = cb := by simpa using hcc
-                have hvv : vc' = vc := by rw [← mcb.eqv, ← hceq, vca]
-                ok_step h as aT st5 h5
-                obtain ⟨hs5, hv5, hr5, hw5, hp5⟩ := assumeCond_spec inv4 l3 h5
-                rw [hs5] at h
-                ok_step h as bT st6 h6
-                obtain ⟨hs6, hv6, hr6, hw6, hp6⟩ := assumeCond_spec inv4 l3 h6
-                rw [hs6] at h
-                ok_step h as pt st7 h7
-                ok_step h as aE st8 h8
-                ok_step h as bE st9 h9
-                ok_step h as pe st10 h10
-                ok_step h as kIn st11 h11
-                rw [RO.mutWrites 0 _ cfg st10 kIn st11 h11] at h
-                ok_step h as kOut st12 h12
-                rw [RO.mutWrites 1 _ cfg st10 kOut st12 h12] at h
-                ok_step h as jr st13 h13
-                have saT : SideOk E tm0 st4.store w aT :=
-                  ⟨sa4.1.of_vals hv5, by rw [hr5]; exact sa4.2.1, by rw [hw5]; exact sa4.2.2⟩
-                have sbT : SideOk E tm1 st4.store w bT :=
-                  ⟨sb4.1.of_vals hv6, by rw [hr6]; exact sb4.2.1, by rw [hw6]; exact sb4.2.2⟩
-                obtain ⟨r, hr, hcase⟩ := reach_ite_split hvc ho1
-                have post : ∀ r', FlowSem.Reach (if vc ≠ 0 then t' else e') σ2' r' → ∀ o',
-                    ((∃ σ', r' = .next σ' ∧ FlowSem.Reach ys' σ' o') ∨ (FlowSem.Stops r' ∧ r' = o')) →
-                    FlowSem.Reach ys σ2 o' := by
-                  intro r' hr' o' hc'
-                  exact (hre2 o').mpr (reach_ite_join hvc' r' (by rw [hvv]; exact hr') hc')
-                have jr_some : ∀ (p : Side × Side) (q : Option (Side × Side)),
-                    p ∈ [pt, pe].filterMap id → jr ≠ none := by
-                  intro p q hp hjr
-                  subst hjr
-                  unfold joinPaths at h13
-                  split at h13
-                  · next he => rw [he] at hp; simp at hp
-                  · rw [ok_pure] at h13; cases h13.1
-                  · ok_step h13 as j st14 h14
-                    ok_step h13 as a2 st15 h15
-                    ok_step h13 as b2 st16 h16
-                    rw [ok_pure] at h13; cases h13.1
-                by_cases hv0 : vc ≠ 0
-                · -- the then arm runs; the else arm does not
-                  simp only [hv0, ne_eq, not_false_eq_true, ↓reduceIte] at hr post
-                  have aftT : After E tm0 tm1 st4.store w aT bT σ1' σ2' false :=
-                    ⟨hp5 pa4 (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
-                     hp6 pb4 (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
-                     ra4.of_vals hv5, rb4.of_vals hv6, hs1.ty, hs2.ty, saT.2.1, sbT.2.1, saT.2.2, sbT.2.2⟩
-                  obtain ⟨r', hr', hm, hnext⟩ := ih hbt hbt' htt htt' inv4 hfr4 aftT h7 r hr
-                  rcases hcase with ⟨σ'', rfl, hrest⟩ | ⟨hstop, rfl⟩
-                  · obtain ⟨σ2'', aT', bT', E1, rfl, hpt, hag1, aft1⟩ := hnext σ'' rfl
-                    subst hpt
-                    have inv14 : Inv E1 st4.store := inv4.congr hag1
-                    obtain ⟨g7, hfr7, hpt7⟩ := walk_ip (E := E1) (w := w) hlin htm0 htm1 fuel hbt hbt' htt htt'
-                      inv14 hfr4 ⟨saT.1.congr hag1, saT.2⟩ ⟨sbT.1.congr hag1, sbT.2⟩ h7
-                    obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec g7.inv (Nat.lt_of_lt_of_le l3 g7.pre.1) h8
-                    rw [hs8] at h9
-                    obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec g7.inv (Nat.lt_of_lt_of_le l3 g7.pre.1) h9
-                    rw [hs9] at h10
-                    obtain ⟨g10, hfr10, hpe10⟩ := walk_ip (E := E1) (w := w) hlin htm0 htm1 fuel hbe hbe' hte hte'
-                      g7.inv hfr7
-                      ⟨((sa4.1.congr hag1).prefix g7.pre).of_vals hv8, by rw [hr8]; exact sa4.2.1, by rw [hw8]; exact sa4.2.2⟩
-                      ⟨((sb4.1.congr hag1).prefix g7.pre).of_vals hv9, by rw [hr9]; exact sb4.2.1, by rw [hw9]; exact sb4.2.2⟩ h10
-                    have hpaths : ∀ p ∈ [some (aT', bT'), pe].filterMap id,
-                        (SideOk E1 tm0 st10.store w p.1 ∧ SideOk E1 tm1 st10.store w p.2) ∧
-                        (∀ x, x ∉ writesOf (t ++ e) → p.1.vals[x]? = a1.vals[x]?) ∧
-                        (∀ x, x ∉ writesOf (t' ++ e') → p.2.vals[x]? = b1.vals[x]?) := by
-                      intro p hp
-                      simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hp
-                      obtain ⟨q, hq, hqp⟩ := hp
-                      rcases hq with rfl | rfl
-                      · cases hqp
-                        obtain ⟨sa, sb, fa, fb⟩ := hpt7 aT' bT' rfl
-                        refine ⟨⟨sa.prefix g10.pre, sb.prefix g10.pre⟩, fun x hx => ?_, fun x hx => ?_⟩
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
-                      · obtain ⟨sa, sb, fa, fb⟩ := hpe10 p.1 p.2 hqp
-                        refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
-                    obtain ⟨g13, -, -⟩ := joinPaths_ip htm0 htm1 g10.inv hfr10 (fun p hp => (hpaths p hp).1)
-                      (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
-                      (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx]) h13
-                    rcases jr with _ | ⟨a2, b2⟩
-                    · exact absurd rfl (jr_some (aT', bT') none (by simp))
-                    · simp only at h
-                      obtain ⟨E2, hag2, inv13, hfr13, aft2, -⟩ := join_live (k := 0) htm0 htm1 g10.inv hfr10
-                        (by simp) (fun p hp => (hpaths p hp).1)
-                        (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
-                        (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx])
-                        (aft1.ra.prefix g10.pre) (aft1.rb.prefix g10.pre) aft1.ta aft1.tb
-                        (aft1.pa.prefix g10.pre) (aft1.pb.prefix g10.pre)
-                        ((pa4.congr hag1).prefix (g7.pre.trans g10.pre))
-                        ((pb4.congr hag1).prefix (g7.pre.trans g10.pre)) h13
-                      obtain ⟨o'', hro'', hm'', hn''⟩ := ih hbx' hby' htx' hty' inv13 hfr13 aft2 h o hrest
-                      refine ⟨o'', post _ hr' o'' (Or.inl ⟨σ2'', rfl, hro''⟩), hm'', fun σf he => ?_⟩
-                      obtain ⟨σ2f, a', b', E', h1', h2', hagE', aftE'⟩ := hn'' σf he
-                      have p0_10 : Prefix st.store.nodes st10.store.nodes := p04.trans (g7.pre.trans g10.pre)
-                      exact ⟨σ2f, a', b', E', h1', h2',
-                        ((hag1.prefix p04).trans (hag2.prefix p0_10)).trans (hagE'.prefix (p0_10.trans g13.pre)),
-                        aftE'⟩
-                  · refine ⟨r', post r' hr' r' (Or.inr ⟨outMatch_stops hm hstop, rfl⟩), hm, fun σf he => ?_⟩
-                    subst he; exact absurd hstop (by simp [FlowSem.Stops])
-                · -- the else arm runs; the then arm does not
-                  have hv0' : vc = 0 := by simpa using hv0
-                  simp only [hv0, ↓reduceIte] at hr post
-                  obtain ⟨g7, hfr7, hpt7⟩ := walk_ip (E := E) (w := w) hlin htm0 htm1 fuel hbt hbt' htt htt'
-                    inv4 hfr4 saT sbT h7
-                  have l7 : ca < st7.store.nodes.size := Nat.lt_of_lt_of_le l3 g7.pre.1
-                  have vca7 : val E st7.store.nodes ca = vc := by rw [val_prefix E g7.pre ca l3, vca]
-                  obtain ⟨hs8, hv8, hr8, hw8, hp8⟩ := assumeCond_spec g7.inv l7 h8
-                  rw [hs8] at h9
-                  obtain ⟨hs9, hv9, hr9, hw9, hp9⟩ := assumeCond_spec g7.inv l7 h9
-                  rw [hs9] at h10
-                  have aftE : After E tm0 tm1 st7.store w aE bE σ1' σ2' false :=
-                    ⟨hp8 (pa4.prefix g7.pre) (by rw [vca7, hv0']; decide) (by rw [vca7]; exact hvb),
-                     hp9 (pb4.prefix g7.pre) (by rw [vca7, hv0']; decide) (by rw [vca7]; exact hvb),
-                     (ra4.prefix g7.pre).of_vals hv8, (rb4.prefix g7.pre).of_vals hv9, hs1.ty, hs2.ty,
-                     by rw [hr8]; exact sa4.2.1, by rw [hr9]; exact sb4.2.1, by rw [hw8]; exact sa4.2.2,
-                     by rw [hw9]; exact sb4.2.2⟩
-                  obtain ⟨r', hr', hm, hnext⟩ := ih hbe hbe' hte hte' g7.inv hfr7 aftE h10 r hr
-                  rcases hcase with ⟨σ'', rfl, hrest⟩ | ⟨hstop, rfl⟩
-                  · obtain ⟨σ2'', aE', bE', E1, rfl, hpe, hag1, aft1⟩ := hnext σ'' rfl
-                    subst hpe
-                    have inv17 : Inv E1 st7.store := g7.inv.congr hag1
-                    obtain ⟨g10, hfr10, hpe10⟩ := walk_ip (E := E1) (w := w) hlin htm0 htm1 fuel hbe hbe' hte hte'
-                      inv17 hfr7
-                      ⟨(((sa4.1).prefix g7.pre).congr hag1).of_vals hv8, by rw [hr8]; exact sa4.2.1, by rw [hw8]; exact sa4.2.2⟩
-                      ⟨(((sb4.1).prefix g7.pre).congr hag1).of_vals hv9, by rw [hr9]; exact sb4.2.1, by rw [hw9]; exact sb4.2.2⟩ h10
-                    have hpaths : ∀ p ∈ [pt, some (aE', bE')].filterMap id,
-                        (SideOk E1 tm0 st10.store w p.1 ∧ SideOk E1 tm1 st10.store w p.2) ∧
-                        (∀ x, x ∉ writesOf (t ++ e) → p.1.vals[x]? = a1.vals[x]?) ∧
-                        (∀ x, x ∉ writesOf (t' ++ e') → p.2.vals[x]? = b1.vals[x]?) := by
-                      intro p hp
-                      simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hp
-                      obtain ⟨q, hq, hqp⟩ := hp
-                      rcases hq with rfl | rfl
-                      · obtain ⟨sa, sb, fa, fb⟩ := hpt7 p.1 p.2 hqp
-                        refine ⟨⟨⟨(sa.1.congr (hag1)).prefix g10.pre, sa.2⟩, ⟨(sb.1.congr hag1).prefix g10.pre, sb.2⟩⟩,
-                          fun x hx => ?_, fun x hx => ?_⟩
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
-                      · cases hqp
-                        obtain ⟨sa, sb, fa, fb⟩ := hpe10 aE' bE' rfl
-                        refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
-                        · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
-                    obtain ⟨g13, -, -⟩ := joinPaths_ip htm0 htm1 g10.inv hfr10 (fun p hp => (hpaths p hp).1)
-                      (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
-                      (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx]) h13
-                    obtain ⟨k, hk⟩ : ∃ k, ([pt, some (aE', bE')].filterMap id)[k]? = some (aE', bE') := by
-                      cases pt with
-                      | none => exact ⟨0, rfl⟩
-                      | some p => exact ⟨1, rfl⟩
-                    rcases jr with _ | ⟨a2, b2⟩
-                    · exact absurd rfl (jr_some (aE', bE') none (by simp))
-                    · simp only at h
-                      obtain ⟨E2, hag2, inv13, hfr13, aft2, -⟩ := join_live (k := k) htm0 htm1 g10.inv hfr10
-                        hk (fun p hp => (hpaths p hp).1)
-                        (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
-                        (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx])
-                        aft1.ra aft1.rb aft1.ta aft1.tb aft1.pa aft1.pb
-                        (((pa4.prefix g7.pre).congr hag1).prefix g10.pre)
-                        (((pb4.prefix g7.pre).congr hag1).prefix g10.pre) h13
-                      obtain ⟨o'', hro'', hm'', hn''⟩ := ih hbx' hby' htx' hty' inv13 hfr13 aft2 h o hrest
-                      refine ⟨o'', post _ hr' o'' (Or.inl ⟨σ2'', rfl, hro''⟩), hm'', fun σf he => ?_⟩
-                      obtain ⟨σ2f, a', b', E', h1', h2', hagE', aftE'⟩ := hn'' σf he
-                      have p07 : Prefix st.store.nodes st7.store.nodes := p04.trans g7.pre
-                      have p0_10 : Prefix st.store.nodes st10.store.nodes := p07.trans g10.pre
-                      exact ⟨σ2f, a', b', E', h1', h2',
-                        ((hag1.prefix p07).trans (hag2.prefix p0_10)).trans (hagE'.prefix (p0_10.trans g13.pre)),
-                        aftE'⟩
-                  · refine ⟨r', post r' hr' r' (Or.inr ⟨outMatch_stops hm hstop, rfl⟩), hm, fun σf he => ?_⟩
-                    subst he; exact absurd hstop (by simp [FlowSem.Stops])
-              · exact absurd h thrown2
 
 
 /-! ## The whole function, with branches and joins -/
@@ -7023,25 +6753,6 @@ theorem loopBoth_cfip {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results :
       apply Classical.byContradiction; intro hnm; apply hntOut
       exact List.mem_filter.mpr ⟨hwb, by simp [Bool.eq_false_iff.mpr hnm]⟩
 
-/-- The test `walk` makes first: is the input's stop a guard the linear engine removed? -/
-theorem ok_guard {α : Type} {g : Option Nat} {LIN : Nat → M α} {GEN : M α} {cfg : Cfg} {st st' : St} {r : α}
-    (h : Ok (match g with
-      | some k => do
-        let cf ← read
-        if cf.linSites.contains k = true then LIN k else GEN
-      | _ => GEN) cfg st r st') :
-    (∃ k, g = some k ∧ cfg.linSites.contains k = true ∧ Ok (LIN k) cfg st r st') ∨
-      ((∀ k, g = some k → cfg.linSites.contains k = false) ∧ Ok GEN cfg st r st') := by
-  cases g with
-  | none => exact Or.inr ⟨fun _ h => (by cases h), h⟩
-  | some k =>
-    simp only at h
-    ok_step h as cf st1 h1
-    rw [ok_read] at h1; obtain ⟨rfl, rfl⟩ := h1
-    split at h
-    · exact Or.inl ⟨k, rfl, by assumption, h⟩
-    · next hc => exact Or.inr ⟨fun k' hk => by cases hk; simpa using hc, h⟩
-
 /-- `walk`'s step at a guard the linear engine removed (as it elaborates). -/
 theorem ok_linstep {n : Nat} {c : Operand} {a1 b1 : Side} {xs1 ys1 : List Inst} {msg : String → String}
     {cfg : Cfg} {st st' : St} {r : Option (Side × Side)}
@@ -7153,6 +6864,38 @@ theorem walk_cfip_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results 
   have hx1 := (XK.advance _ _ _).run _ _ _ _ h1
   obtain ⟨g1, ta1, ra1, wa1, hst1, hbx1, htx1, fra1, wra1⟩ := advance_cfip hbx htx hinv ha.1 h1
   simp only at h
+  ok_step h as g st1' hg
+  obtain ⟨hst, hgs, -⟩ := removedGuard_spec hg
+  rw [hst] at h
+  cases g with
+  | some kc =>
+    -- a guard the linear engine removed: both sides know its condition is false, and the
+    -- output goes on from where it was
+    obtain ⟨k, c⟩ := kc
+    obtain ⟨rs, rfl, -⟩ := hgs k c rfl
+    simp only at h
+    obtain ⟨ca, st3, a2, st4, b2, st5, st6, h3, h4, h5, hs6, hn6, hx6, hw⟩ := ok_linstep h
+    simp only [pushBack] at htx1 hbx1
+    unfold FlowSem.AllTy at htx1
+    obtain ⟨⟨vw, htc⟩, htx', -, -⟩ := htx1
+    unfold CfL CfI at hbx1
+    obtain ⟨-, hbx'⟩ := hbx1
+    have sa1 : SideOk E tm0 st1.store w a1 := ⟨ta1, by rw [ra1]; exact ha.2.1, by rw [wa1]; exact ha.2.2⟩
+    obtain ⟨g3, l3, -⟩ := use_ip g1.inv sa1.1 htc h3
+    have x3 := (XK.use _ _ _).run _ _ _ _ h3
+    obtain ⟨hs4, hv4, hr4, hw4, -⟩ := assumeCond_spec g3.inv l3 h4
+    subst st4
+    obtain ⟨hs5, hv5, hr5, hw5, -⟩ := assumeCond_spec g3.inv l3 h5
+    subst st5
+    have g6 : Grown E st1 st6 := g3.trans (Grown.same g3.inv hs6 hn6)
+    exact IPres.cont (g1.trans g6) (ExitsOK.same (by rw [hx6, x3, hx1]))
+      (Frame.trans fra1 (Frame.of_vals hv4) wra1) (Frame.of_vals hv5)
+      (fun x hx => wra1 x (writes_tail hx)) (fun _ h => h)
+      (ihw E hbx' hby htx' hty g6.inv (g6.fresh (g1.fresh hfr)) hlv
+        ((sa1.prefix g6.pre).of_fields hv4 hr4 hw4)
+        ((hb.prefix (g1.pre.trans g6.pre)).of_fields hv5 hr5 hw5) hw)
+  | none =>
+  simp only at h
   ok_step h as pb st2 h2
   obtain ⟨ib, ys', b1⟩ := pb
   have hx2 := (XK.advance _ _ _).run _ _ _ _ h2
@@ -7255,7 +6998,6 @@ theorem walk_cfip_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results 
     rcases hst1 with ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ | ⟨c, t, e, rfl⟩ | ⟨l, bb, rfl⟩ | ⟨l, bb, rfl⟩ |
       ⟨l, rfl⟩ | ⟨c, l, rfl⟩ | ⟨c, org, rfl⟩
     · -- a return
-      simp only [guardSite?] at h
       cases ib with
       | none => simp only at h; exact absurd h thrown
       | some j =>
@@ -7285,7 +7027,6 @@ theorem walk_cfip_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results 
         iterate 6 (· simp only at h; exact absurd h thrown2)
         · simp only at h; exact oassume' c' org' rfl h
     · -- a trap
-      simp only [guardSite?] at h
       cases ib with
       | none => simp only at h; exact absurd h thrown
       | some j =>
@@ -7301,8 +7042,7 @@ theorem walk_cfip_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results 
           · exact absurd h not_ok_throw_bind
         iterate 5 (· simp only at h; exact absurd h thrown2)
         · simp only at h; exact oassume' c' org' rfl h
-    · -- a branch: a guard the linear engine removed, or both sides branch
-      simp only at h
+    · -- a branch: both sides branch
       simp only [pushBack] at htx1 hbx1
       have htx0 := htx1
       have hbx0 := hbx1
@@ -7310,133 +7050,119 @@ theorem walk_cfip_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results 
       obtain ⟨⟨vw, htc⟩, htx', htt, hte⟩ := htx1
       unfold CfL CfI at hbx1
       obtain ⟨⟨hbt, hbe⟩, hbx'⟩ := hbx1
-      rcases ok_guard h with ⟨k, hk, hlk, h⟩ | ⟨hng, h⟩
-      · -- removed: both sides know the condition is false
-        obtain ⟨ca, st3, a2, st4, b2, st5, st6, h3, h4, h5, hs6, hn6, hx6, hw⟩ := ok_linstep h
-        obtain ⟨g3, l3, -⟩ := use_ip g12.inv sa1.1 htc h3
-        have x3 := (XK.use _ _ _).run _ _ _ _ h3
-        obtain ⟨hs4, hv4, hr4, hw4, -⟩ := assumeCond_spec g3.inv l3 h4
-        subst st4
-        obtain ⟨hs5, hv5, hr5, hw5, -⟩ := assumeCond_spec g3.inv l3 h5
-        subst st5
-        have g6 : Grown E st2 st6 := g3.trans (Grown.same g3.inv hs6 hn6)
-        exact go g6 (ExitsOK.same (by rw [hx6, x3])) (Frame.of_vals hv4) (Frame.of_vals hv5)
-          (fun x hx => writes_tail hx) (fun _ h => h) hbx' hby1 htx' hty1
-          ((sa1.prefix g6.pre).of_fields hv4 hr4 hw4) ((sb1.prefix g6.pre).of_fields hv5 hr5 hw5) hw
-      · cases ib with
-        | none => simp only at h; exact absurd h thrown
-        | some j =>
-          rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', bb', rfl⟩ |
-            ⟨l', rfl⟩ | ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
-          iterate 2 (· simp only at h; exact absurd h thrown2)
-          · -- both branch: one condition, both arms walked, then the join
-            simp only at h
-            simp only [pushBack] at hty1 hby1
-            unfold FlowSem.AllTy at hty1
-            obtain ⟨⟨vw', htc'⟩, hty', htt', hte'⟩ := hty1
-            unfold CfL CfI at hby1
-            obtain ⟨⟨hbt', hbe'⟩, hby'⟩ := hby1
-            ok_step h as ca st3 h3
-            obtain ⟨g3, l3, -⟩ := use_ip g12.inv sa1.1 htc h3
-            ok_step h as cb st4 h4
-            obtain ⟨g4, l4, -⟩ := use_ip g3.inv (sb1.1.prefix g3.pre) htc' h4
-            have x4 : st4.exits = st2.exits := by
-              rw [(XK.use _ _ _).run _ _ _ _ h4, (XK.use _ _ _).run _ _ _ _ h3]
-            have g34 := g3.trans g4
-            have l3' : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le l3 g4.pre.1
-            have hfr4 := g34.fresh hfr2
-            split at h
-            · ok_step h as aT st5 h5
-              obtain ⟨hs5, hv5, hr5, hw5, -⟩ := assumeCond_spec g4.inv l3' h5
-              subst st5
-              ok_step h as bT st6 h6
-              obtain ⟨hs6, hv6, hr6, hw6, -⟩ := assumeCond_spec g4.inv l3' h6
-              subst st6
-              ok_step h as pt st7 h7
-              have r7 := ihw E hbt hbt' htt htt' g4.inv hfr4 hlv
-                ((sa1.prefix g34.pre).of_fields hv5 hr5 hw5) ((sb1.prefix g34.pre).of_fields hv6 hr6 hw6) h7
-              have l7 : ca < st7.store.nodes.size := Nat.lt_of_lt_of_le l3' r7.grown.pre.1
-              ok_step h as aE st8 h8
-              obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec r7.grown.inv l7 h8
-              subst st8
-              ok_step h as bE st9 h9
-              obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec r7.grown.inv l7 h9
-              subst st9
-              ok_step h as pe st10 h10
-              have g47 := g34.trans r7.grown
-              have r10 := ihw E hbe hbe' hte hte' r7.grown.inv r7.fresh hlv
-                ((sa1.prefix g47.pre).of_fields hv8 hr8 hw8) ((sb1.prefix g47.pre).of_fields hv9 hr9 hw9) h10
-              ok_step h as kIn st11 h11
-              rw [RO.mutWrites 0 _ cfg st10 kIn st11 h11] at h
-              ok_step h as kOut st12 h12
-              rw [RO.mutWrites 1 _ cfg st10 kOut st12 h12] at h
-              ok_step h as jr st13 h13
-              -- the paths that fall through, each from the branch's state
-              have hpaths : ∀ p ∈ [pt, pe].filterMap id,
-                  (SideOk E tm0 st10.store w p.1 ∧ SideOk E tm1 st10.store w p.2) ∧
-                  (∀ x, x ∉ writesOf (t ++ e) → p.1.vals[x]? = a1.vals[x]?) ∧
-                  (∀ x, x ∉ writesOf (t' ++ e') → p.2.vals[x]? = b1.vals[x]?) := by
-                intro p hp
-                simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hp
-                obtain ⟨q, hq, hqp⟩ := hp
-                rcases hq with rfl | rfl
-                · obtain ⟨sa, sb, fa, fb⟩ := r7.fall p.1 p.2 hqp
-                  refine ⟨⟨sa.prefix r10.grown.pre, sb.prefix r10.grown.pre⟩, fun x hx => ?_, fun x hx => ?_⟩
-                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
-                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
-                · obtain ⟨sa, sb, fa, fb⟩ := r10.fall p.1 p.2 hqp
-                  refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
-                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
-                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
-              obtain ⟨g13, hfr13, hjr⟩ := joinPaths_ip htm0 htm1 r10.grown.inv r10.fresh
-                (fun p hp => (hpaths p hp).1)
-                (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
-                (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx]) h13
-              have x13 := (XK.joinPaths _ _ _ _ _ _).run _ _ _ _ h13
-              -- the exits of both arms, from the branch's state
-              have ex13 : ExitsOK E tm0 tm1 w (Inst.ite c t e :: xs') (Inst.ite c' t' e' :: ys') a1 b1 st2 st13 := by
-                have e1 : ExitsOK E tm0 tm1 w (Inst.ite c t e :: xs') (Inst.ite c' t' e' :: ys') a1 b1 st2 st4 :=
-                  ExitsOK.same x4
-                have e2 := r7.exits.mono (xs := Inst.ite c t e :: xs') (ys := Inst.ite c' t' e' :: ys')
-                  (a := a1) (b := b1) (Frame.of_vals hv5) (Frame.of_vals hv6)
-                  (fun x hx => writes_ite_t hx) (fun x hx => writes_ite_t hx)
-                have e3 := r10.exits.mono (xs := Inst.ite c t e :: xs') (ys := Inst.ite c' t' e' :: ys')
-                  (a := a1) (b := b1) (Frame.of_vals hv8) (Frame.of_vals hv9)
-                  (fun x hx => writes_ite_e hx) (fun x hx => writes_ite_e hx)
-                have e4 : ExitsOK E tm0 tm1 w (Inst.ite c t e :: xs') (Inst.ite c' t' e' :: ys') a1 b1 st10 st13 :=
-                  ExitsOK.same x13
-                exact ((e1.trans r7.grown.pre e2 (Frame.refl _ _) (Frame.refl _ _) (fun _ h => h) (fun _ h => h)).trans
-                  r10.grown.pre e3 (Frame.refl _ _) (Frame.refl _ _) (fun _ h => h) (fun _ h => h)).trans
-                  g13.pre e4 (Frame.refl _ _) (Frame.refl _ _) (fun _ h => h) (fun _ h => h)
-              have gall : Grown E st2 st13 := ((g34.trans r7.grown).trans r10.grown).trans g13
-              rcases jr with _ | ⟨a2, b2⟩
-              · simp only at h
-                rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
-                exact fin gall hfr13 ex13 rfl rfl
-              · simp only at h
-                obtain ⟨sa2, sb2, fa2, fb2⟩ := hjr a2 b2 rfl
-                -- some path fell through
-                obtain ⟨p, hp⟩ : ∃ p, p ∈ [pt, pe].filterMap id := by
-                  cases hq : [pt, pe].filterMap id with
-                  | nil =>
-                    unfold joinPaths at h13; rw [hq] at h13; simp only at h13
-                    rw [ok_pure] at h13; cases h13.1
-                  | cons p ps => exact ⟨p, by simp⟩
-                refine go gall ex13 (fun x hx => ?_) (fun x hx => ?_) (fun x hx => writes_tail hx)
-                  (fun x hx => writes_tail hx) hbx' hby' htx' hty' sa2 sb2 h
-                · have hte : x ∉ writesOf (t ++ e) := by
-                    rw [writesOf_append, List.mem_append]
-                    exact fun hh => hh.elim (fun hm => hx (writes_ite_t hm)) (fun hm => hx (writes_ite_e hm))
-                  rw [fa2 x hte p hp, (hpaths p hp).2.1 x hte]
-                · have hte : x ∉ writesOf (t' ++ e') := by
-                    rw [writesOf_append, List.mem_append]
-                    exact fun hh => hh.elim (fun hm => hx (writes_ite_t hm)) (fun hm => hx (writes_ite_e hm))
-                  rw [fb2 x hte p hp, (hpaths p hp).2.2 x hte]
-            · exact absurd h thrown2
-          iterate 4 (· simp only at h; exact absurd h thrown2)
-          · simp only at h; exact oassume' c' org' rfl h
+      cases ib with
+      | none => simp only at h; exact absurd h thrown
+      | some j =>
+        rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', bb', rfl⟩ |
+          ⟨l', rfl⟩ | ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+        iterate 2 (· simp only at h; exact absurd h thrown2)
+        · -- both branch: one condition, both arms walked, then the join
+          simp only at h
+          simp only [pushBack] at hty1 hby1
+          unfold FlowSem.AllTy at hty1
+          obtain ⟨⟨vw', htc'⟩, hty', htt', hte'⟩ := hty1
+          unfold CfL CfI at hby1
+          obtain ⟨⟨hbt', hbe'⟩, hby'⟩ := hby1
+          ok_step h as ca st3 h3
+          obtain ⟨g3, l3, -⟩ := use_ip g12.inv sa1.1 htc h3
+          ok_step h as cb st4 h4
+          obtain ⟨g4, l4, -⟩ := use_ip g3.inv (sb1.1.prefix g3.pre) htc' h4
+          have x4 : st4.exits = st2.exits := by
+            rw [(XK.use _ _ _).run _ _ _ _ h4, (XK.use _ _ _).run _ _ _ _ h3]
+          have g34 := g3.trans g4
+          have l3' : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le l3 g4.pre.1
+          have hfr4 := g34.fresh hfr2
+          split at h
+          · ok_step h as aT st5 h5
+            obtain ⟨hs5, hv5, hr5, hw5, -⟩ := assumeCond_spec g4.inv l3' h5
+            subst st5
+            ok_step h as bT st6 h6
+            obtain ⟨hs6, hv6, hr6, hw6, -⟩ := assumeCond_spec g4.inv l3' h6
+            subst st6
+            ok_step h as pt st7 h7
+            have r7 := ihw E hbt hbt' htt htt' g4.inv hfr4 hlv
+              ((sa1.prefix g34.pre).of_fields hv5 hr5 hw5) ((sb1.prefix g34.pre).of_fields hv6 hr6 hw6) h7
+            have l7 : ca < st7.store.nodes.size := Nat.lt_of_lt_of_le l3' r7.grown.pre.1
+            ok_step h as aE st8 h8
+            obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec r7.grown.inv l7 h8
+            subst st8
+            ok_step h as bE st9 h9
+            obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec r7.grown.inv l7 h9
+            subst st9
+            ok_step h as pe st10 h10
+            have g47 := g34.trans r7.grown
+            have r10 := ihw E hbe hbe' hte hte' r7.grown.inv r7.fresh hlv
+              ((sa1.prefix g47.pre).of_fields hv8 hr8 hw8) ((sb1.prefix g47.pre).of_fields hv9 hr9 hw9) h10
+            ok_step h as kIn st11 h11
+            rw [RO.mutWrites 0 _ cfg st10 kIn st11 h11] at h
+            ok_step h as kOut st12 h12
+            rw [RO.mutWrites 1 _ cfg st10 kOut st12 h12] at h
+            ok_step h as jr st13 h13
+            -- the paths that fall through, each from the branch's state
+            have hpaths : ∀ p ∈ [pt, pe].filterMap id,
+                (SideOk E tm0 st10.store w p.1 ∧ SideOk E tm1 st10.store w p.2) ∧
+                (∀ x, x ∉ writesOf (t ++ e) → p.1.vals[x]? = a1.vals[x]?) ∧
+                (∀ x, x ∉ writesOf (t' ++ e') → p.2.vals[x]? = b1.vals[x]?) := by
+              intro p hp
+              simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hp
+              obtain ⟨q, hq, hqp⟩ := hp
+              rcases hq with rfl | rfl
+              · obtain ⟨sa, sb, fa, fb⟩ := r7.fall p.1 p.2 hqp
+                refine ⟨⟨sa.prefix r10.grown.pre, sb.prefix r10.grown.pre⟩, fun x hx => ?_, fun x hx => ?_⟩
+                · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
+                · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
+              · obtain ⟨sa, sb, fa, fb⟩ := r10.fall p.1 p.2 hqp
+                refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
+                · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
+                · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
+            obtain ⟨g13, hfr13, hjr⟩ := joinPaths_ip htm0 htm1 r10.grown.inv r10.fresh
+              (fun p hp => (hpaths p hp).1)
+              (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
+              (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx]) h13
+            have x13 := (XK.joinPaths _ _ _ _ _ _).run _ _ _ _ h13
+            -- the exits of both arms, from the branch's state
+            have ex13 : ExitsOK E tm0 tm1 w (Inst.ite c t e :: xs') (Inst.ite c' t' e' :: ys') a1 b1 st2 st13 := by
+              have e1 : ExitsOK E tm0 tm1 w (Inst.ite c t e :: xs') (Inst.ite c' t' e' :: ys') a1 b1 st2 st4 :=
+                ExitsOK.same x4
+              have e2 := r7.exits.mono (xs := Inst.ite c t e :: xs') (ys := Inst.ite c' t' e' :: ys')
+                (a := a1) (b := b1) (Frame.of_vals hv5) (Frame.of_vals hv6)
+                (fun x hx => writes_ite_t hx) (fun x hx => writes_ite_t hx)
+              have e3 := r10.exits.mono (xs := Inst.ite c t e :: xs') (ys := Inst.ite c' t' e' :: ys')
+                (a := a1) (b := b1) (Frame.of_vals hv8) (Frame.of_vals hv9)
+                (fun x hx => writes_ite_e hx) (fun x hx => writes_ite_e hx)
+              have e4 : ExitsOK E tm0 tm1 w (Inst.ite c t e :: xs') (Inst.ite c' t' e' :: ys') a1 b1 st10 st13 :=
+                ExitsOK.same x13
+              exact ((e1.trans r7.grown.pre e2 (Frame.refl _ _) (Frame.refl _ _) (fun _ h => h) (fun _ h => h)).trans
+                r10.grown.pre e3 (Frame.refl _ _) (Frame.refl _ _) (fun _ h => h) (fun _ h => h)).trans
+                g13.pre e4 (Frame.refl _ _) (Frame.refl _ _) (fun _ h => h) (fun _ h => h)
+            have gall : Grown E st2 st13 := ((g34.trans r7.grown).trans r10.grown).trans g13
+            rcases jr with _ | ⟨a2, b2⟩
+            · simp only at h
+              rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+              exact fin gall hfr13 ex13 rfl rfl
+            · simp only at h
+              obtain ⟨sa2, sb2, fa2, fb2⟩ := hjr a2 b2 rfl
+              -- some path fell through
+              obtain ⟨p, hp⟩ : ∃ p, p ∈ [pt, pe].filterMap id := by
+                cases hq : [pt, pe].filterMap id with
+                | nil =>
+                  unfold joinPaths at h13; rw [hq] at h13; simp only at h13
+                  rw [ok_pure] at h13; cases h13.1
+                | cons p ps => exact ⟨p, by simp⟩
+              refine go gall ex13 (fun x hx => ?_) (fun x hx => ?_) (fun x hx => writes_tail hx)
+                (fun x hx => writes_tail hx) hbx' hby' htx' hty' sa2 sb2 h
+              · have hte : x ∉ writesOf (t ++ e) := by
+                  rw [writesOf_append, List.mem_append]
+                  exact fun hh => hh.elim (fun hm => hx (writes_ite_t hm)) (fun hm => hx (writes_ite_e hm))
+                rw [fa2 x hte p hp, (hpaths p hp).2.1 x hte]
+              · have hte : x ∉ writesOf (t' ++ e') := by
+                  rw [writesOf_append, List.mem_append]
+                  exact fun hh => hh.elim (fun hm => hx (writes_ite_t hm)) (fun hm => hx (writes_ite_e hm))
+                rw [fb2 x hte p hp, (hpaths p hp).2.2 x hte]
+          · exact absurd h thrown2
+        iterate 4 (· simp only at h; exact absurd h thrown2)
+        · simp only at h; exact oassume' c' org' rfl h
     · -- a block: both sides, or ghost code of the input
-      simp only [guardSite?] at h
       simp only [pushBack] at htx1 hbx1
       unfold FlowSem.AllTy at htx1
       obtain ⟨-, htx', htb⟩ := htx1
@@ -7496,7 +7222,6 @@ theorem walk_cfip_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results 
         iterate 3 (· simp only at h; exact ghost' h)
         · simp only at h; exact oassume' c' org' rfl h
     · -- a loop
-      simp only [guardSite?] at h
       cases ib with
       | none => simp only at h; exact absurd h thrown
       | some j =>
@@ -7530,7 +7255,6 @@ theorem walk_cfip_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results 
         iterate 2 (· simp only at h; exact absurd h thrown2)
         · simp only at h; exact oassume' c' org' rfl h
     · -- a branch out
-      simp only [guardSite?] at h
       cases ib with
       | none => simp only at h; exact absurd h thrown
       | some j =>
@@ -7548,7 +7272,6 @@ theorem walk_cfip_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results 
         iterate 1 (· simp only at h; exact absurd h thrown2)
         · simp only at h; exact oassume' c' org' rfl h
     · -- a conditional branch out
-      simp only [guardSite?] at h
       cases ib with
       | none => simp only at h; exact absurd h thrown
       | some j =>
@@ -7597,7 +7320,7 @@ theorem walk_cfip_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results 
           · exact absurd h not_ok_throw_bind
         · simp only at h; exact oassume' c' org' rfl h
     · -- an assumption of the input: both sides rely on it from here
-      simp only [guardSite?] at h
+      simp only at h
       simp only [pushBack] at htx1 hbx1
       unfold FlowSem.AllTy at htx1
       obtain ⟨⟨vw, htc⟩, htx', -⟩ := htx1
@@ -8889,6 +8612,21 @@ theorem walk_cf_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : 
   have ipw : IPw cfg tm0 tm1 results w n := (walk_cfip htm0 htm1 n).1
   have ipb : IPb cfg tm0 tm1 results w n := (walk_cfip htm0 htm1 n).2.1
   have ipl : IPl cfg tm0 tm1 results w n := (walk_cfip htm0 htm1 n).2.2.1
+  -- going on with `walk` from a later point, with the runs from there
+  have rgo : ∀ {E2 : Env} {st3 : St} {xs1 ys1 : List Inst} {a2 b2 : Side} {σa σb : FlowSem.State},
+      Agrees E E2 st.store → Inv E2 st3.store → Fresh st3.store st3.next → TyLval tm0 tm1 E2 →
+      Prefix st.store.nodes st3.store.nodes → After E2 tm0 tm1 st3.store w a2 b2 σa σb false →
+      CfL xs1 → CfL ys1 → FlowSem.AllTy tm0 results xs1 → FlowSem.AllTy tm1 results ys1 →
+      FlowSem.Reach (FlowSem.dropG (ksOf cfg 0) xs1) σa o →
+      (∀ o', FlowSem.Reach ys1 σb o' → FlowSem.Reach ys σ2 o') →
+      Ok (walk n xs1 ys1 a2 b2) cfg st3 res st' → RNres E tm0 tm1 w st st' res ys σ2 o := by
+    intro E2 st3 xs1 ys1 a2 b2 σa σb hag inv3 fr3 lv3 p3 aft c1 c2 t1 t2 hra hout hw
+    obtain ⟨o', hr', heq, hn, hb⟩ := ihr E2 c1 c2 t1 t2 inv3 fr3 lv3 aft hw o hra
+    refine ⟨o', hout o' hr', heq, fun σ1'' he => ?_, fun l σ1'' he => ?_⟩
+    · obtain ⟨σ2'', a', b', E', h1, h2, hag', hlv', aft'⟩ := hn σ1'' he
+      exact ⟨σ2'', a', b', E', h1, h2, hag.trans (hag'.prefix p3), hlv', aft'⟩
+    · obtain ⟨σ2'', E', k, q, h1, h2, hag', hlv', aft'⟩ := hb l σ1'' he
+      exact ⟨σ2'', E', k, q, h1, h2, hag.trans (hag'.prefix p3), hlv', aft'⟩
   rw [walk.eq_def] at h
   simp only at h
   ok_step h as pa st1 h1
@@ -8897,6 +8635,54 @@ theorem walk_cf_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : 
     advance_cf hbx htx hinv hab.pa hab.ra hab.ta h1
   have ip1 := advance_cfip hbx htx hinv (TySide.of_rel hab.ra hab.ta) h1
   have hx1 := (XK.advance _ _ _).run _ _ _ _ h1
+  simp only at h
+  ok_step h as g st1' hg
+  obtain ⟨hst, hgs, hgn⟩ := removedGuard_spec hg
+  rw [hst] at h
+  cases g with
+  | some kc =>
+    -- a guard the linear engine removed: the run goes on only where it does not fire, and the
+    -- output goes on from where it was
+    obtain ⟨k, c⟩ := kc
+    obtain ⟨rs, rfl, hlk⟩ := hgs k c rfl
+    simp only at h
+    obtain ⟨ca, st3, a2, st4, b2, st5, st6, h3, h4, h5, hs6, hn6, hx6, hw⟩ := ok_linstep h
+    simp only [pushBack] at htx1 hbx1
+    unfold FlowSem.AllTy at htx1
+    obtain ⟨⟨vw, htc⟩, htx', -, -⟩ := htx1
+    unfold CfL CfI at hbx1
+    obtain ⟨-, hbx'⟩ := hbx1
+    have hab1 : After E tm0 tm1 st1.store w a1 b σ1' σ2 false :=
+      ⟨hs1.path, hab.pb.prefix hs1.pre, hs1.rel, hab.rb.prefix hs1.pre, hs1.ty, hab.tb,
+        by rw [hra1]; exact hab.ga, hab.gb, by rw [hwa1]; exact hab.wa, hab.wb⟩
+    obtain ⟨vc, hvc, mc⟩ := use_spec hs1.inv hab1.ra h3
+    have hK : ksOf cfg 0 k = true := by simp [ksOf, hlk]
+    have hg : FlowSem.guardOf [.trap rs k] [] = some k := by rw [← guardSite_ite c]; rfl
+    have ho2 : FlowSem.Reach (FlowSem.deadGuard c :: FlowSem.dropG (ksOf cfg 0) xs') σ1' o := by
+      have := (hre1 o).mp ho; simp only [pushBack, dropG_cons, dropGI_dead hg hK] at this; exact this
+    obtain ⟨hv0, ho3⟩ := (FlowSem.reach_deadGuard hvc).mp ho2
+    have hvb : vc ≤ 2 ^ 128 := by
+      have := opTy_lt hab1.ta htc hvc
+      have : vw.modulus ≤ 2 ^ 128 := Nat.pow_le_pow_right (by decide) (by cases vw <;> decide)
+      omega
+    obtain ⟨hs4, hv4, hr4, hw4, hp4⟩ := assumeCond_spec mc.inv mc.lt h4
+    subst st4
+    obtain ⟨hs5, hv5, hr5, hw5, hp5⟩ := assumeCond_spec mc.inv mc.lt h5
+    subst st5
+    obtain ⟨sa1, -⟩ := hab1.sideOk
+    obtain ⟨g3, -, -⟩ := use_ip hs1.inv sa1.1 htc h3
+    have hs6' : st6.store = st3.store := hs6
+    refine rgo (Agrees.refl _ _) (by rw [hs6']; exact mc.inv)
+      (by rw [hs6', hn6]; exact g3.fresh (ip1.1.fresh hfr)) hlv (by rw [hs6']; exact hs1.pre.trans mc.pre)
+      ?_ hbx' hby htx' hty ho3 (fun _ h => h) hw
+    rw [hs6']
+    exact ⟨hp4 (hab1.pa.prefix mc.pre) (by rw [mc.eqv, hv0]; decide) (by rw [mc.eqv]; exact hvb),
+      hp5 (hab1.pb.prefix mc.pre) (by rw [mc.eqv, hv0]; decide) (by rw [mc.eqv]; exact hvb),
+      (hab1.ra.prefix mc.pre).of_vals hv4, (hab1.rb.prefix mc.pre).of_vals hv5, hab1.ta, hab1.tb,
+      by rw [hr4]; exact hab1.ga, by rw [hr5]; exact hab1.gb, by rw [hw4]; exact hab1.wa,
+      by rw [hw5]; exact hab1.wb⟩
+  | none =>
+  have hng := hgn rfl
   simp only at h
   ok_step h as pb st2 h2
   obtain ⟨ib, ys', b1⟩ := pb
@@ -8917,21 +8703,6 @@ theorem walk_cf_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : 
   have ho1 := (hre1 o).mp ho
   have out2 : ∀ o', FlowSem.Reach (pushBack ib ys') σ2' o' → FlowSem.Reach ys σ2 o' := fun o' h => (hre2 o').mpr h
   obtain ⟨sa2, sb2⟩ := hab2.sideOk
-  -- going on with `walk` from a later point, with the runs from there
-  have rgo : ∀ {E2 : Env} {st3 : St} {xs1 ys1 : List Inst} {a2 b2 : Side} {σa σb : FlowSem.State},
-      Agrees E E2 st.store → Inv E2 st3.store → Fresh st3.store st3.next → TyLval tm0 tm1 E2 →
-      Prefix st.store.nodes st3.store.nodes → After E2 tm0 tm1 st3.store w a2 b2 σa σb false →
-      CfL xs1 → CfL ys1 → FlowSem.AllTy tm0 results xs1 → FlowSem.AllTy tm1 results ys1 →
-      FlowSem.Reach (FlowSem.dropG (ksOf cfg 0) xs1) σa o →
-      (∀ o', FlowSem.Reach ys1 σb o' → FlowSem.Reach ys σ2 o') →
-      Ok (walk n xs1 ys1 a2 b2) cfg st3 res st' → RNres E tm0 tm1 w st st' res ys σ2 o := by
-    intro E2 st3 xs1 ys1 a2 b2 σa σb hag inv3 fr3 lv3 p3 aft c1 c2 t1 t2 hra hout hw
-    obtain ⟨o', hr', heq, hn, hb⟩ := ihr E2 c1 c2 t1 t2 inv3 fr3 lv3 aft hw o hra
-    refine ⟨o', hout o' hr', heq, fun σ1'' he => ?_, fun l σ1'' he => ?_⟩
-    · obtain ⟨σ2'', a', b', E', h1, h2, hag', hlv', aft'⟩ := hn σ1'' he
-      exact ⟨σ2'', a', b', E', h1, h2, hag.trans (hag'.prefix p3), hlv', aft'⟩
-    · obtain ⟨σ2'', E', k, q, h1, h2, hag', hlv', aft'⟩ := hb l σ1'' he
-      exact ⟨σ2'', E', k, q, h1, h2, hag.trans (hag'.prefix p3), hlv', aft'⟩
   -- the runs end here (a return or a trap on both sides)
   have rend : ∀ o', FlowSem.Reach ys σ2 o' → OutEq o o' → (∀ σ, o ≠ .next σ) → (∀ l σ, o ≠ .br l σ) →
       RNres E tm0 tm1 w st st' res ys σ2 o :=
@@ -9015,7 +8786,6 @@ theorem walk_cf_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : 
     rcases hst1 with ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ | ⟨c, t, e, rfl⟩ | ⟨l, bb, rfl⟩ | ⟨l, bb, rfl⟩ |
       ⟨l, rfl⟩ | ⟨c, l, rfl⟩ | ⟨c, org, rfl⟩
     · -- a return
-      simp only [guardSite?] at h
       cases ib with
       | none => simp only at h; exact absurd h thrown
       | some j =>
@@ -9049,7 +8819,6 @@ theorem walk_cf_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : 
         iterate 6 (· simp only at h; exact absurd h thrown2)
         · simp only at h; exact roassume c' org' rfl h
     · -- a trap
-      simp only [guardSite?] at h
       cases ib with
       | none => simp only at h; exact absurd h thrown
       | some j =>
@@ -9068,8 +8837,7 @@ theorem walk_cf_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : 
           · exact absurd h not_ok_throw_bind
         iterate 5 (· simp only at h; exact absurd h thrown2)
         · simp only at h; exact roassume c' org' rfl h
-    · -- a branch: a guard the linear engine removed, or both sides branch
-      simp only at h
+    · -- a branch: both sides branch
       simp only [pushBack] at htx1 hbx1
       have htx0 := htx1
       unfold FlowSem.AllTy at htx1
@@ -9077,254 +8845,226 @@ theorem walk_cf_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : 
       have hbx0 := hbx1
       unfold CfL CfI at hbx1
       obtain ⟨⟨hbt, hbe⟩, hbx'⟩ := hbx1
-      rcases ok_guard h with ⟨k, hk, hlk, h⟩ | ⟨hng, h⟩
-      · -- removed: the run goes on only where it does not fire
-        obtain ⟨ca, st3, a2, st4, b2, st5, st6, h3, h4, h5, hs6, hn6, hx6, hw⟩ := ok_linstep h
-        obtain ⟨vc, hvc, mc⟩ := use_spec hinv2 hab2.ra h3
-        have hK : ksOf cfg 0 k = true := by simp [ksOf, hlk]
-        have hg : FlowSem.guardOf t e = some k := by rw [← guardSite_ite c]; exact hk
-        have ho2 : FlowSem.Reach (FlowSem.deadGuard c :: FlowSem.dropG (ksOf cfg 0) xs') σ1' o := by
-          have := ho1; simp only [pushBack, dropG_cons, dropGI_dead hg hK] at this; exact this
-        obtain ⟨hv0, ho3⟩ := (FlowSem.reach_deadGuard hvc).mp ho2
-        have hvb : vc ≤ 2 ^ 128 := by
-          have := opTy_lt hab2.ta htc hvc
-          have : vw.modulus ≤ 2 ^ 128 := Nat.pow_le_pow_right (by decide) (by cases vw <;> decide)
-          omega
-        obtain ⟨hs4, hv4, hr4, hw4, hp4⟩ := assumeCond_spec mc.inv mc.lt h4
-        subst st4
-        obtain ⟨hs5, hv5, hr5, hw5, hp5⟩ := assumeCond_spec mc.inv mc.lt h5
-        subst st5
-        obtain ⟨g3, -, -⟩ := use_ip hinv2 sa2.1 htc h3
-        have hs6' : st6.store = st3.store := hs6
-        refine rgo (Agrees.refl _ _) (by rw [hs6']; exact mc.inv) (by rw [hs6', hn6]; exact g3.fresh hfr2) hlv
-          (by rw [hs6']; exact p02.trans mc.pre) ?_ hbx' hby1 htx' hty1 ho3 out2 hw
-        rw [hs6']
-        exact ⟨hp4 (hab2.pa.prefix mc.pre) (by rw [mc.eqv, hv0]; decide) (by rw [mc.eqv]; exact hvb),
-          hp5 (hab2.pb.prefix mc.pre) (by rw [mc.eqv, hv0]; decide) (by rw [mc.eqv]; exact hvb),
-          (hab2.ra.prefix mc.pre).of_vals hv4, (hab2.rb.prefix mc.pre).of_vals hv5, hab2.ta, hab2.tb,
-          by rw [hr4]; exact hab2.ga, by rw [hr5]; exact hab2.gb, by rw [hw4]; exact hab2.wa,
-          by rw [hw5]; exact hab2.wb⟩
-      · cases ib with
-        | none => simp only at h; exact absurd h thrown
-        | some j =>
-          rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', bb', rfl⟩ |
-            ⟨l', rfl⟩ | ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
-          iterate 2 (· simp only at h; exact absurd h thrown2)
-          · -- both branch on one condition: the arm the run takes, the other without a run, the join
-            simp only at h
-            simp only [pushBack] at hty1 hby1
-            unfold FlowSem.AllTy at hty1
-            obtain ⟨⟨vw', htc'⟩, hty', htt', hte'⟩ := hty1
-            unfold CfL CfI at hby1
-            obtain ⟨⟨hbt', hbe'⟩, hby'⟩ := hby1
-            have hng' : ∀ k, FlowSem.guardOf t e = some k → ksOf cfg 0 k = false := fun k hk => by
-              have := hng k (by rw [guardSite_ite]; exact hk); simp [ksOf, this]
-            have ho2 : FlowSem.Reach (Inst.ite c (FlowSem.dropG (ksOf cfg 0) t) (FlowSem.dropG (ksOf cfg 0) e) ::
-                FlowSem.dropG (ksOf cfg 0) xs') σ1' o := by
-              have := ho1; simp only [pushBack, dropG_cons, dropGI_keep hng'] at this; exact this
-            ok_step h as ca st3 h3
-            obtain ⟨vc, hvc, mc⟩ := use_spec hinv2 hab2.ra h3
-            obtain ⟨g3, -, -⟩ := use_ip hinv2 sa2.1 htc h3
-            ok_step h as cb st4 h4
-            obtain ⟨vc', hvc', mcb⟩ := use_spec mc.inv (hab2.rb.prefix mc.pre) h4
-            obtain ⟨g4, -, -⟩ := use_ip g3.inv (sb2.1.prefix g3.pre) htc' h4
-            have x4 : st4.exits = st2.exits := by
-              rw [(XK.use _ _ _).run _ _ _ _ h4, (XK.use _ _ _).run _ _ _ _ h3]
-            have p24 : Prefix st2.store.nodes st4.store.nodes := mc.pre.trans mcb.pre
-            have l3 : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le mc.lt mcb.pre.1
-            have vca : val E st4.store.nodes ca = vc := mc.prefix_val mcb.pre
-            have hvb : vc ≤ 2 ^ 128 := by
-              have := opTy_lt hab2.ta htc hvc
-              have : vw.modulus ≤ 2 ^ 128 := Nat.pow_le_pow_right (by decide) (by cases vw <;> decide)
-              omega
-            have hfr4 := (g3.trans g4).fresh hfr2
-            have inv4 : Inv E st4.store := mcb.inv
-            split at h
-            · next hcc =>
-              have hceq : ca = cb := by simpa using hcc
-              have hvv : vc' = vc := by rw [← mcb.eqv, ← hceq, vca]
-              ok_step h as aT st5 h5
-              obtain ⟨hs5, hv5, hr5, hw5, hp5⟩ := assumeCond_spec inv4 l3 h5
-              subst st5
-              ok_step h as bT st6 h6
-              obtain ⟨hs6, hv6, hr6, hw6, hp6⟩ := assumeCond_spec inv4 l3 h6
-              subst st6
-              ok_step h as pt st7 h7
-              ok_step h as aE st8 h8
-              ok_step h as bE st9 h9
-              ok_step h as pe st10 h10
-              ok_step h as kIn st11 h11
-              rw [RO.mutWrites 0 _ cfg st10 kIn st11 h11] at h
-              ok_step h as kOut st12 h12
-              rw [RO.mutWrites 1 _ cfg st10 kOut st12 h12] at h
-              ok_step h as jr st13 h13
-              have x13 := (XK.joinPaths _ _ _ _ _ _).run _ _ _ _ h13
-              -- the sides at the arms, under any environment agreeing on the branch's graph
-              have saT : ∀ E1 : Env, Agrees E E1 st4.store → SideOk E1 tm0 st4.store w aT ∧ SideOk E1 tm1 st4.store w bT :=
-                fun E1 hag => ⟨⟨((sa2.prefix p24).1.congr hag).of_vals hv5, by rw [hr5]; exact sa2.2.1, by rw [hw5]; exact sa2.2.2⟩,
-                  ⟨((sb2.prefix p24).1.congr hag).of_vals hv6, by rw [hr6]; exact sb2.2.1, by rw [hw6]; exact sb2.2.2⟩⟩
-              -- the arms and the join without a run, under `E1`
-              have arms : ∀ E1 : Env, Agrees E E1 st4.store → TyLval tm0 tm1 E1 →
-                  ∃ r7 : IPres E1 tm0 tm1 w t t' aT bT st4 st7 pt, ∃ r10 : IPres E1 tm0 tm1 w e e' aE bE st7 st10 pe,
-                    (∀ q ∈ [pt, pe].filterMap id, (SideOk E1 tm0 st10.store w q.1 ∧ SideOk E1 tm1 st10.store w q.2) ∧
-                      (∀ x, x ∉ writesOf (t ++ e) → q.1.vals[x]? = a1.vals[x]?) ∧
-                      (∀ x, x ∉ writesOf (t' ++ e') → q.2.vals[x]? = b1.vals[x]?)) ∧
-                    (val E1 st7.store.nodes ca = vc) ∧ True := by
-                intro E1 hag lv1
-                have r7 := ipw E1 hbt hbt' htt htt' (inv4.congr hag) hfr4 lv1 (saT E1 hag).1 (saT E1 hag).2 h7
-                have l7 : ca < st7.store.nodes.size := Nat.lt_of_lt_of_le l3 r7.grown.pre.1
-                obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec r7.grown.inv l7 h8
-                subst st8
-                obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec r7.grown.inv l7 h9
-                subst st9
-                have p47 := r7.grown.pre
-                have r10 := ipw E1 hbe hbe' hte hte' r7.grown.inv r7.fresh lv1
-                  ⟨(((sa2.prefix p24).1.congr hag).prefix p47).of_vals hv8, by rw [hr8]; exact sa2.2.1, by rw [hw8]; exact sa2.2.2⟩
-                  ⟨(((sb2.prefix p24).1.congr hag).prefix p47).of_vals hv9, by rw [hr9]; exact sb2.2.1, by rw [hw9]; exact sb2.2.2⟩ h10
-                refine ⟨r7, r10, fun q hq => ?_, by rw [val_prefix E1 p47 ca l3, hag ca, vca], trivial⟩
-                simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hq
-                obtain ⟨q', hq', hqq⟩ := hq
-                rcases hq' with rfl | rfl
-                · obtain ⟨sa, sb, fa, fb⟩ := r7.fall q.1 q.2 hqq
-                  refine ⟨⟨sa.prefix r10.grown.pre, sb.prefix r10.grown.pre⟩, fun x hx => ?_, fun x hx => ?_⟩
-                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
-                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
-                · obtain ⟨sa, sb, fa, fb⟩ := r10.fall q.1 q.2 hqq
-                  refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
-                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
-                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
-              -- after the arms: the join and the rest keep the exits recorded until `st10`
-              have restx : ∀ E1 : Env, Agrees E E1 st4.store → TyLval tm0 tm1 E1 →
-                  Prefix st10.store.nodes st'.store.nodes ∧ ∀ l, ∃ new, ex st' l = ex st10 l ++ new := by
-                intro E1 hag lv1
-                obtain ⟨r7, r10, hp, -, -⟩ := arms E1 hag lv1
-                obtain ⟨g13, hfr13, hjr⟩ := joinPaths_ip htm0 htm1 r10.grown.inv r10.fresh
-                  (fun q hq => (hp q hq).1)
+      cases ib with
+      | none => simp only at h; exact absurd h thrown
+      | some j =>
+        rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', bb', rfl⟩ |
+          ⟨l', rfl⟩ | ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+        iterate 2 (· simp only at h; exact absurd h thrown2)
+        · -- both branch on one condition: the arm the run takes, the other without a run, the join
+          simp only at h
+          simp only [pushBack] at hty1 hby1
+          unfold FlowSem.AllTy at hty1
+          obtain ⟨⟨vw', htc'⟩, hty', htt', hte'⟩ := hty1
+          unfold CfL CfI at hby1
+          obtain ⟨⟨hbt', hbe'⟩, hby'⟩ := hby1
+          have hng' : ∀ k, FlowSem.guardOf t e = some k → ksOf cfg 0 k = false := fun k hk => by
+            have := hng _ k rfl (by rw [guardSite_ite]; exact hk); simp [ksOf, this]
+          have ho2 : FlowSem.Reach (Inst.ite c (FlowSem.dropG (ksOf cfg 0) t) (FlowSem.dropG (ksOf cfg 0) e) ::
+              FlowSem.dropG (ksOf cfg 0) xs') σ1' o := by
+            have := ho1; simp only [pushBack, dropG_cons, dropGI_keep hng'] at this; exact this
+          ok_step h as ca st3 h3
+          obtain ⟨vc, hvc, mc⟩ := use_spec hinv2 hab2.ra h3
+          obtain ⟨g3, -, -⟩ := use_ip hinv2 sa2.1 htc h3
+          ok_step h as cb st4 h4
+          obtain ⟨vc', hvc', mcb⟩ := use_spec mc.inv (hab2.rb.prefix mc.pre) h4
+          obtain ⟨g4, -, -⟩ := use_ip g3.inv (sb2.1.prefix g3.pre) htc' h4
+          have x4 : st4.exits = st2.exits := by
+            rw [(XK.use _ _ _).run _ _ _ _ h4, (XK.use _ _ _).run _ _ _ _ h3]
+          have p24 : Prefix st2.store.nodes st4.store.nodes := mc.pre.trans mcb.pre
+          have l3 : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le mc.lt mcb.pre.1
+          have vca : val E st4.store.nodes ca = vc := mc.prefix_val mcb.pre
+          have hvb : vc ≤ 2 ^ 128 := by
+            have := opTy_lt hab2.ta htc hvc
+            have : vw.modulus ≤ 2 ^ 128 := Nat.pow_le_pow_right (by decide) (by cases vw <;> decide)
+            omega
+          have hfr4 := (g3.trans g4).fresh hfr2
+          have inv4 : Inv E st4.store := mcb.inv
+          split at h
+          · next hcc =>
+            have hceq : ca = cb := by simpa using hcc
+            have hvv : vc' = vc := by rw [← mcb.eqv, ← hceq, vca]
+            ok_step h as aT st5 h5
+            obtain ⟨hs5, hv5, hr5, hw5, hp5⟩ := assumeCond_spec inv4 l3 h5
+            subst st5
+            ok_step h as bT st6 h6
+            obtain ⟨hs6, hv6, hr6, hw6, hp6⟩ := assumeCond_spec inv4 l3 h6
+            subst st6
+            ok_step h as pt st7 h7
+            ok_step h as aE st8 h8
+            ok_step h as bE st9 h9
+            ok_step h as pe st10 h10
+            ok_step h as kIn st11 h11
+            rw [RO.mutWrites 0 _ cfg st10 kIn st11 h11] at h
+            ok_step h as kOut st12 h12
+            rw [RO.mutWrites 1 _ cfg st10 kOut st12 h12] at h
+            ok_step h as jr st13 h13
+            have x13 := (XK.joinPaths _ _ _ _ _ _).run _ _ _ _ h13
+            -- the sides at the arms, under any environment agreeing on the branch's graph
+            have saT : ∀ E1 : Env, Agrees E E1 st4.store → SideOk E1 tm0 st4.store w aT ∧ SideOk E1 tm1 st4.store w bT :=
+              fun E1 hag => ⟨⟨((sa2.prefix p24).1.congr hag).of_vals hv5, by rw [hr5]; exact sa2.2.1, by rw [hw5]; exact sa2.2.2⟩,
+                ⟨((sb2.prefix p24).1.congr hag).of_vals hv6, by rw [hr6]; exact sb2.2.1, by rw [hw6]; exact sb2.2.2⟩⟩
+            -- the arms and the join without a run, under `E1`
+            have arms : ∀ E1 : Env, Agrees E E1 st4.store → TyLval tm0 tm1 E1 →
+                ∃ r7 : IPres E1 tm0 tm1 w t t' aT bT st4 st7 pt, ∃ r10 : IPres E1 tm0 tm1 w e e' aE bE st7 st10 pe,
+                  (∀ q ∈ [pt, pe].filterMap id, (SideOk E1 tm0 st10.store w q.1 ∧ SideOk E1 tm1 st10.store w q.2) ∧
+                    (∀ x, x ∉ writesOf (t ++ e) → q.1.vals[x]? = a1.vals[x]?) ∧
+                    (∀ x, x ∉ writesOf (t' ++ e') → q.2.vals[x]? = b1.vals[x]?)) ∧
+                  (val E1 st7.store.nodes ca = vc) ∧ True := by
+              intro E1 hag lv1
+              have r7 := ipw E1 hbt hbt' htt htt' (inv4.congr hag) hfr4 lv1 (saT E1 hag).1 (saT E1 hag).2 h7
+              have l7 : ca < st7.store.nodes.size := Nat.lt_of_lt_of_le l3 r7.grown.pre.1
+              obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec r7.grown.inv l7 h8
+              subst st8
+              obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec r7.grown.inv l7 h9
+              subst st9
+              have p47 := r7.grown.pre
+              have r10 := ipw E1 hbe hbe' hte hte' r7.grown.inv r7.fresh lv1
+                ⟨(((sa2.prefix p24).1.congr hag).prefix p47).of_vals hv8, by rw [hr8]; exact sa2.2.1, by rw [hw8]; exact sa2.2.2⟩
+                ⟨(((sb2.prefix p24).1.congr hag).prefix p47).of_vals hv9, by rw [hr9]; exact sb2.2.1, by rw [hw9]; exact sb2.2.2⟩ h10
+              refine ⟨r7, r10, fun q hq => ?_, by rw [val_prefix E1 p47 ca l3, hag ca, vca], trivial⟩
+              simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hq
+              obtain ⟨q', hq', hqq⟩ := hq
+              rcases hq' with rfl | rfl
+              · obtain ⟨sa, sb, fa, fb⟩ := r7.fall q.1 q.2 hqq
+                refine ⟨⟨sa.prefix r10.grown.pre, sb.prefix r10.grown.pre⟩, fun x hx => ?_, fun x hx => ?_⟩
+                · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
+                · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
+              · obtain ⟨sa, sb, fa, fb⟩ := r10.fall q.1 q.2 hqq
+                refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
+                · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
+                · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
+            -- after the arms: the join and the rest keep the exits recorded until `st10`
+            have restx : ∀ E1 : Env, Agrees E E1 st4.store → TyLval tm0 tm1 E1 →
+                Prefix st10.store.nodes st'.store.nodes ∧ ∀ l, ∃ new, ex st' l = ex st10 l ++ new := by
+              intro E1 hag lv1
+              obtain ⟨r7, r10, hp, -, -⟩ := arms E1 hag lv1
+              obtain ⟨g13, hfr13, hjr⟩ := joinPaths_ip htm0 htm1 r10.grown.inv r10.fresh
+                (fun q hq => (hp q hq).1)
+                (fun x hx q hq q' hq' => by rw [(hp q hq).2.1 x hx, (hp q' hq').2.1 x hx])
+                (fun x hx q hq q' hq' => by rw [(hp q hq).2.2 x hx, (hp q' hq').2.2 x hx]) h13
+              rcases jr with _ | ⟨a2, b2⟩
+              · simp only at h
+                rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+                exact ⟨g13.pre, fun l => ⟨#[], by rw [ex_of_exits x13]; simp⟩⟩
+              · simp only at h
+                obtain ⟨sa', sb', -, -⟩ := hjr a2 b2 rfl
+                have r14 := ipw E1 hbx' hby' htx' hty' g13.inv hfr13 lv1 sa' sb' h
+                refine ⟨g13.pre.trans r14.grown.pre, fun l => ?_⟩
+                obtain ⟨nw, e, -⟩ := r14.exits l
+                exact ⟨nw, by rw [e, ex_of_exits x13]⟩
+            -- the join on the path the run took, then the rest
+            have joined : ∀ (E1 : Env) (k : Nat) (aL bL : Side) (σa σb : FlowSem.State), Agrees E E1 st4.store →
+                TyLval tm0 tm1 E1 →
+                ([pt, pe].filterMap id)[k]? = some (aL, bL) →
+                After E1 tm0 tm1 st10.store w aL bL σa σb false →
+                FlowSem.Reach (FlowSem.dropG (ksOf cfg 0) xs') σa o →
+                (∀ o', FlowSem.Reach ys' σb o' → FlowSem.Reach ys σ2 o') →
+                RNres E tm0 tm1 w st st' res ys σ2 o := by
+              intro E1 k aL bL σa σb hag lv1 hk aft hrest hout
+              obtain ⟨r7, r10, hp, -, -⟩ := arms E1 hag lv1
+              obtain ⟨a2, b2, rfl⟩ := joinPaths_some (by intro he; rw [he] at hk; simp at hk) h13
+              have p4_10 : Prefix st4.store.nodes st10.store.nodes := r7.grown.pre.trans r10.grown.pre
+              obtain ⟨E2, hag2, inv13, hfr13, aft2, hlval⟩ := join_live (k := k) htm0 htm1 r10.grown.inv r10.fresh
+                hk (fun q hq => (hp q hq).1)
+                (fun x hx q hq q' hq' => by rw [(hp q hq).2.1 x hx, (hp q' hq').2.1 x hx])
+                (fun x hx q hq q' hq' => by rw [(hp q hq).2.2 x hx, (hp q' hq').2.2 x hx])
+                aft.ra aft.rb aft.ta aft.tb aft.pa aft.pb
+                (((hab2.pa.prefix p24).congr hag).prefix p4_10) (((hab2.pb.prefix p24).congr hag).prefix p4_10) h13
+              simp only at h
+              have p0_10 : Prefix st.store.nodes st10.store.nodes := (p02.trans p24).trans p4_10
+              exact rgo ((hag.prefix (p02.trans p24)).trans (hag2.prefix p0_10)) inv13 hfr13 (lv1.of_lval hlval)
+                (p0_10.trans (joinPaths_ip htm0 htm1 r10.grown.inv r10.fresh (fun q hq => (hp q hq).1)
                   (fun x hx q hq q' hq' => by rw [(hp q hq).2.1 x hx, (hp q' hq').2.1 x hx])
-                  (fun x hx q hq q' hq' => by rw [(hp q hq).2.2 x hx, (hp q' hq').2.2 x hx]) h13
-                rcases jr with _ | ⟨a2, b2⟩
-                · simp only at h
-                  rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
-                  exact ⟨g13.pre, fun l => ⟨#[], by rw [ex_of_exits x13]; simp⟩⟩
-                · simp only at h
-                  obtain ⟨sa', sb', -, -⟩ := hjr a2 b2 rfl
-                  have r14 := ipw E1 hbx' hby' htx' hty' g13.inv hfr13 lv1 sa' sb' h
-                  refine ⟨g13.pre.trans r14.grown.pre, fun l => ?_⟩
-                  obtain ⟨nw, e, -⟩ := r14.exits l
-                  exact ⟨nw, by rw [e, ex_of_exits x13]⟩
-              -- the join on the path the run took, then the rest
-              have joined : ∀ (E1 : Env) (k : Nat) (aL bL : Side) (σa σb : FlowSem.State), Agrees E E1 st4.store →
-                  TyLval tm0 tm1 E1 →
-                  ([pt, pe].filterMap id)[k]? = some (aL, bL) →
-                  After E1 tm0 tm1 st10.store w aL bL σa σb false →
-                  FlowSem.Reach (FlowSem.dropG (ksOf cfg 0) xs') σa o →
-                  (∀ o', FlowSem.Reach ys' σb o' → FlowSem.Reach ys σ2 o') →
-                  RNres E tm0 tm1 w st st' res ys σ2 o := by
-                intro E1 k aL bL σa σb hag lv1 hk aft hrest hout
-                obtain ⟨r7, r10, hp, -, -⟩ := arms E1 hag lv1
-                obtain ⟨a2, b2, rfl⟩ := joinPaths_some (by intro he; rw [he] at hk; simp at hk) h13
-                have p4_10 : Prefix st4.store.nodes st10.store.nodes := r7.grown.pre.trans r10.grown.pre
-                obtain ⟨E2, hag2, inv13, hfr13, aft2, hlval⟩ := join_live (k := k) htm0 htm1 r10.grown.inv r10.fresh
-                  hk (fun q hq => (hp q hq).1)
-                  (fun x hx q hq q' hq' => by rw [(hp q hq).2.1 x hx, (hp q' hq').2.1 x hx])
-                  (fun x hx q hq q' hq' => by rw [(hp q hq).2.2 x hx, (hp q' hq').2.2 x hx])
-                  aft.ra aft.rb aft.ta aft.tb aft.pa aft.pb
-                  (((hab2.pa.prefix p24).congr hag).prefix p4_10) (((hab2.pb.prefix p24).congr hag).prefix p4_10) h13
-                simp only at h
-                have p0_10 : Prefix st.store.nodes st10.store.nodes := (p02.trans p24).trans p4_10
-                exact rgo ((hag.prefix (p02.trans p24)).trans (hag2.prefix p0_10)) inv13 hfr13 (lv1.of_lval hlval)
-                  (p0_10.trans (joinPaths_ip htm0 htm1 r10.grown.inv r10.fresh (fun q hq => (hp q hq).1)
-                    (fun x hx q hq q' hq' => by rw [(hp q hq).2.1 x hx, (hp q' hq').2.1 x hx])
-                    (fun x hx q hq q' hq' => by rw [(hp q hq).2.2 x hx, (hp q' hq').2.2 x hx]) h13).1.pre)
-                  aft2 hbx' hby' htx' hty' hrest hout h
-              obtain ⟨r, hr, hcase⟩ := reach_ite_split hvc ho2
-              by_cases hv0 : vc ≠ 0
-              · -- the then arm runs; the else arm does not
-                simp only [hv0, ne_eq, not_false_eq_true, ↓reduceIte] at hr
-                have aftT : After E tm0 tm1 st4.store w aT bT σ1' σ2' false :=
-                  ⟨hp5 (hab2.pa.prefix p24) (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
-                   hp6 (hab2.pb.prefix p24) (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
-                   (hab2.ra.prefix p24).of_vals hv5, (hab2.rb.prefix p24).of_vals hv6, hab2.ta, hab2.tb,
-                   by rw [hr5]; exact hab2.ga, by rw [hr6]; exact hab2.gb, by rw [hw5]; exact hab2.wa,
-                   by rw [hw6]; exact hab2.wb⟩
-                obtain ⟨r', hr', heq, hn, hb⟩ := ihr E hbt hbt' htt htt' inv4 hfr4 hlv aftT h7 r hr
-                have hout : ∀ o', (∃ σ', r' = .next σ' ∧ FlowSem.Reach ys' σ' o') ∨ (FlowSem.Stops r' ∧ r' = o') →
-                    FlowSem.Reach ys σ2 o' := fun o' hc =>
-                  out2 o' (reach_ite_join hvc' r' (by rw [hvv]; simpa [hv0] using hr') hc)
-                rcases hcase with ⟨σ'', rfl, hrest⟩ | ⟨hstop, rfl⟩
-                · obtain ⟨σ2'', aT', bT', E1, rfl, rfl, hag1, lv1, aft1⟩ := hn σ'' rfl
+                  (fun x hx q hq q' hq' => by rw [(hp q hq).2.2 x hx, (hp q' hq').2.2 x hx]) h13).1.pre)
+                aft2 hbx' hby' htx' hty' hrest hout h
+            obtain ⟨r, hr, hcase⟩ := reach_ite_split hvc ho2
+            by_cases hv0 : vc ≠ 0
+            · -- the then arm runs; the else arm does not
+              simp only [hv0, ne_eq, not_false_eq_true, ↓reduceIte] at hr
+              have aftT : After E tm0 tm1 st4.store w aT bT σ1' σ2' false :=
+                ⟨hp5 (hab2.pa.prefix p24) (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
+                 hp6 (hab2.pb.prefix p24) (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
+                 (hab2.ra.prefix p24).of_vals hv5, (hab2.rb.prefix p24).of_vals hv6, hab2.ta, hab2.tb,
+                 by rw [hr5]; exact hab2.ga, by rw [hr6]; exact hab2.gb, by rw [hw5]; exact hab2.wa,
+                 by rw [hw6]; exact hab2.wb⟩
+              obtain ⟨r', hr', heq, hn, hb⟩ := ihr E hbt hbt' htt htt' inv4 hfr4 hlv aftT h7 r hr
+              have hout : ∀ o', (∃ σ', r' = .next σ' ∧ FlowSem.Reach ys' σ' o') ∨ (FlowSem.Stops r' ∧ r' = o') →
+                  FlowSem.Reach ys σ2 o' := fun o' hc =>
+                out2 o' (reach_ite_join hvc' r' (by rw [hvv]; simpa [hv0] using hr') hc)
+              rcases hcase with ⟨σ'', rfl, hrest⟩ | ⟨hstop, rfl⟩
+              · obtain ⟨σ2'', aT', bT', E1, rfl, rfl, hag1, lv1, aft1⟩ := hn σ'' rfl
+                obtain ⟨r7, r10, -, -, -⟩ := arms E1 hag1 lv1
+                exact joined E1 0 aT' bT' σ'' σ2'' hag1 lv1 (by simp) (aft1.prefix r10.grown.pre) hrest
+                  (fun o' hro => hout o' (Or.inl ⟨σ2'', rfl, hro⟩))
+              · cases r with
+                | br l2 σ'' =>
+                  obtain ⟨σ2'', E1, k, q, rfl, hk, hag1, lv1, aft1⟩ := hb l2 σ'' rfl
                   obtain ⟨r7, r10, -, -, -⟩ := arms E1 hag1 lv1
-                  exact joined E1 0 aT' bT' σ'' σ2'' hag1 lv1 (by simp) (aft1.prefix r10.grown.pre) hrest
-                    (fun o' hro => hout o' (Or.inl ⟨σ2'', rfl, hro⟩))
-                · cases r with
-                  | br l2 σ'' =>
-                    obtain ⟨σ2'', E1, k, q, rfl, hk, hag1, lv1, aft1⟩ := hb l2 σ'' rfl
-                    obtain ⟨r7, r10, -, -, -⟩ := arms E1 hag1 lv1
-                    obtain ⟨p10, hx10⟩ := restx E1 hag1 lv1
-                    obtain ⟨n10, e10, -⟩ := r10.exits l2
-                    obtain ⟨n', e'⟩ := hx10 l2
-                    exact rexit (hag1.prefix (p02.trans p24)) lv1 hk aft1 (r10.grown.pre.trans p10)
-                      ⟨n10 ++ n', by rw [e', e10, Array.append_assoc]⟩ rfl
-                      (hout _ (Or.inr ⟨trivial, rfl⟩))
-                  | ret vs σ'' =>
-                    exact rend r' (hout r' (Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops], rfl⟩)) heq
-                      (fun _ h => by cases h) (fun _ _ h => by cases h)
-                  | trap rr σ'' =>
-                    exact rend r' (hout r' (Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops], rfl⟩)) heq
-                      (fun _ h => by cases h) (fun _ _ h => by cases h)
-                  | next σ'' => exact absurd hstop id
-                  | err => exact absurd hstop id
-              · -- the else arm runs; the then arm does not
-                have hv0' : vc = 0 := by simpa using hv0
-                simp only [hv0, ↓reduceIte] at hr
-                have r7 := ipw E hbt hbt' htt htt' inv4 hfr4 hlv (saT E (Agrees.refl _ _)).1 (saT E (Agrees.refl _ _)).2 h7
-                have l7 : ca < st7.store.nodes.size := Nat.lt_of_lt_of_le l3 r7.grown.pre.1
-                have vca7 : val E st7.store.nodes ca = vc := by rw [val_prefix E r7.grown.pre ca l3, vca]
-                obtain ⟨hs8, hv8, hr8, hw8, hp8⟩ := assumeCond_spec r7.grown.inv l7 h8
-                subst st8
-                obtain ⟨hs9, hv9, hr9, hw9, hp9⟩ := assumeCond_spec r7.grown.inv l7 h9
-                subst st9
-                have p27 : Prefix st2.store.nodes st7.store.nodes := p24.trans r7.grown.pre
-                have aftE : After E tm0 tm1 st7.store w aE bE σ1' σ2' false :=
-                  ⟨hp8 (hab2.pa.prefix p27) (by rw [vca7, hv0']; decide) (by rw [vca7]; exact hvb),
-                   hp9 (hab2.pb.prefix p27) (by rw [vca7, hv0']; decide) (by rw [vca7]; exact hvb),
-                   (hab2.ra.prefix p27).of_vals hv8, (hab2.rb.prefix p27).of_vals hv9, hab2.ta, hab2.tb,
-                   by rw [hr8]; exact hab2.ga, by rw [hr9]; exact hab2.gb, by rw [hw8]; exact hab2.wa,
-                   by rw [hw9]; exact hab2.wb⟩
-                obtain ⟨r', hr', heq, hn, hb⟩ := ihr E hbe hbe' hte hte' r7.grown.inv r7.fresh hlv aftE h10 r hr
-                have hout : ∀ o', (∃ σ', r' = .next σ' ∧ FlowSem.Reach ys' σ' o') ∨ (FlowSem.Stops r' ∧ r' = o') →
-                    FlowSem.Reach ys σ2 o' := fun o' hc =>
-                  out2 o' (reach_ite_join hvc' r' (by rw [hvv]; simpa [hv0'] using hr') hc)
-                rcases hcase with ⟨σ'', rfl, hrest⟩ | ⟨hstop, rfl⟩
-                · obtain ⟨σ2'', aE', bE', E1, rfl, rfl, hag1, lv1, aft1⟩ := hn σ'' rfl
+                  obtain ⟨p10, hx10⟩ := restx E1 hag1 lv1
+                  obtain ⟨n10, e10, -⟩ := r10.exits l2
+                  obtain ⟨n', e'⟩ := hx10 l2
+                  exact rexit (hag1.prefix (p02.trans p24)) lv1 hk aft1 (r10.grown.pre.trans p10)
+                    ⟨n10 ++ n', by rw [e', e10, Array.append_assoc]⟩ rfl
+                    (hout _ (Or.inr ⟨trivial, rfl⟩))
+                | ret vs σ'' =>
+                  exact rend r' (hout r' (Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops], rfl⟩)) heq
+                    (fun _ h => by cases h) (fun _ _ h => by cases h)
+                | trap rr σ'' =>
+                  exact rend r' (hout r' (Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops], rfl⟩)) heq
+                    (fun _ h => by cases h) (fun _ _ h => by cases h)
+                | next σ'' => exact absurd hstop id
+                | err => exact absurd hstop id
+            · -- the else arm runs; the then arm does not
+              have hv0' : vc = 0 := by simpa using hv0
+              simp only [hv0, ↓reduceIte] at hr
+              have r7 := ipw E hbt hbt' htt htt' inv4 hfr4 hlv (saT E (Agrees.refl _ _)).1 (saT E (Agrees.refl _ _)).2 h7
+              have l7 : ca < st7.store.nodes.size := Nat.lt_of_lt_of_le l3 r7.grown.pre.1
+              have vca7 : val E st7.store.nodes ca = vc := by rw [val_prefix E r7.grown.pre ca l3, vca]
+              obtain ⟨hs8, hv8, hr8, hw8, hp8⟩ := assumeCond_spec r7.grown.inv l7 h8
+              subst st8
+              obtain ⟨hs9, hv9, hr9, hw9, hp9⟩ := assumeCond_spec r7.grown.inv l7 h9
+              subst st9
+              have p27 : Prefix st2.store.nodes st7.store.nodes := p24.trans r7.grown.pre
+              have aftE : After E tm0 tm1 st7.store w aE bE σ1' σ2' false :=
+                ⟨hp8 (hab2.pa.prefix p27) (by rw [vca7, hv0']; decide) (by rw [vca7]; exact hvb),
+                 hp9 (hab2.pb.prefix p27) (by rw [vca7, hv0']; decide) (by rw [vca7]; exact hvb),
+                 (hab2.ra.prefix p27).of_vals hv8, (hab2.rb.prefix p27).of_vals hv9, hab2.ta, hab2.tb,
+                 by rw [hr8]; exact hab2.ga, by rw [hr9]; exact hab2.gb, by rw [hw8]; exact hab2.wa,
+                 by rw [hw9]; exact hab2.wb⟩
+              obtain ⟨r', hr', heq, hn, hb⟩ := ihr E hbe hbe' hte hte' r7.grown.inv r7.fresh hlv aftE h10 r hr
+              have hout : ∀ o', (∃ σ', r' = .next σ' ∧ FlowSem.Reach ys' σ' o') ∨ (FlowSem.Stops r' ∧ r' = o') →
+                  FlowSem.Reach ys σ2 o' := fun o' hc =>
+                out2 o' (reach_ite_join hvc' r' (by rw [hvv]; simpa [hv0'] using hr') hc)
+              rcases hcase with ⟨σ'', rfl, hrest⟩ | ⟨hstop, rfl⟩
+              · obtain ⟨σ2'', aE', bE', E1, rfl, rfl, hag1, lv1, aft1⟩ := hn σ'' rfl
+                have hag1' : Agrees E E1 st4.store := hag1.prefix r7.grown.pre
+                obtain ⟨k, hk⟩ : ∃ k, ([pt, some (aE', bE')].filterMap id)[k]? = some (aE', bE') := by
+                  cases pt with
+                  | none => exact ⟨0, rfl⟩
+                  | some p => exact ⟨1, rfl⟩
+                exact joined E1 k aE' bE' σ'' σ2'' hag1' lv1 hk aft1 hrest
+                  (fun o' hro => hout o' (Or.inl ⟨σ2'', rfl, hro⟩))
+              · cases r with
+                | br l2 σ'' =>
+                  obtain ⟨σ2'', E1, k, q, rfl, hk, hag1, lv1, aft1⟩ := hb l2 σ'' rfl
                   have hag1' : Agrees E E1 st4.store := hag1.prefix r7.grown.pre
-                  obtain ⟨k, hk⟩ : ∃ k, ([pt, some (aE', bE')].filterMap id)[k]? = some (aE', bE') := by
-                    cases pt with
-                    | none => exact ⟨0, rfl⟩
-                    | some p => exact ⟨1, rfl⟩
-                  exact joined E1 k aE' bE' σ'' σ2'' hag1' lv1 hk aft1 hrest
-                    (fun o' hro => hout o' (Or.inl ⟨σ2'', rfl, hro⟩))
-                · cases r with
-                  | br l2 σ'' =>
-                    obtain ⟨σ2'', E1, k, q, rfl, hk, hag1, lv1, aft1⟩ := hb l2 σ'' rfl
-                    have hag1' : Agrees E E1 st4.store := hag1.prefix r7.grown.pre
-                    obtain ⟨p10, hx10⟩ := restx E1 hag1' lv1
-                    obtain ⟨n', e'⟩ := hx10 l2
-                    exact rexit (hag1'.prefix (p02.trans p24)) lv1 hk aft1 p10 ⟨n', e'⟩ rfl
-                      (hout _ (Or.inr ⟨trivial, rfl⟩))
-                  | ret vs σ'' =>
-                    exact rend r' (hout r' (Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops], rfl⟩)) heq
-                      (fun _ h => by cases h) (fun _ _ h => by cases h)
-                  | trap rr σ'' =>
-                    exact rend r' (hout r' (Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops], rfl⟩)) heq
-                      (fun _ h => by cases h) (fun _ _ h => by cases h)
-                  | next σ'' => exact absurd hstop id
-                  | err => exact absurd hstop id
-            · exact absurd h thrown2
-          iterate 4 (· simp only at h; exact absurd h thrown2)
-          · simp only at h; exact roassume c' org' rfl h
+                  obtain ⟨p10, hx10⟩ := restx E1 hag1' lv1
+                  obtain ⟨n', e'⟩ := hx10 l2
+                  exact rexit (hag1'.prefix (p02.trans p24)) lv1 hk aft1 p10 ⟨n', e'⟩ rfl
+                    (hout _ (Or.inr ⟨trivial, rfl⟩))
+                | ret vs σ'' =>
+                  exact rend r' (hout r' (Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops], rfl⟩)) heq
+                    (fun _ h => by cases h) (fun _ _ h => by cases h)
+                | trap rr σ'' =>
+                  exact rend r' (hout r' (Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops], rfl⟩)) heq
+                    (fun _ h => by cases h) (fun _ _ h => by cases h)
+                | next σ'' => exact absurd hstop id
+                | err => exact absurd hstop id
+          · exact absurd h thrown2
+        iterate 4 (· simp only at h; exact absurd h thrown2)
+        · simp only at h; exact roassume c' org' rfl h
     · -- a block: both sides, or ghost code of the input
-      simp only [guardSite?] at h
       simp only [pushBack] at htx1 hbx1
       unfold FlowSem.AllTy at htx1
       obtain ⟨-, htx', htb⟩ := htx1
@@ -9432,7 +9172,6 @@ theorem walk_cf_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : 
         iterate 3 (· simp only at h; exact ghost' h)
         · simp only at h; exact roassume c' org' rfl h
     · -- a loop: both sides run their iterations
-      simp only [guardSite?] at h
       simp only [pushBack] at htx1 hbx1
       unfold FlowSem.AllTy at htx1
       obtain ⟨-, htx', htb⟩ := htx1
@@ -9496,7 +9235,6 @@ theorem walk_cf_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : 
         iterate 2 (· simp only at h; exact absurd h thrown2)
         · simp only at h; exact roassume c' org' rfl h
     · -- a branch out
-      simp only [guardSite?] at h
       cases ib with
       | none => simp only at h; exact absurd h thrown
       | some j =>
@@ -9520,7 +9258,6 @@ theorem walk_cf_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : 
         · simp only at h; exact absurd h thrown2
         · simp only at h; exact roassume c' org' rfl h
     · -- a conditional branch out
-      simp only [guardSite?] at h
       cases ib with
       | none => simp only at h; exact absurd h thrown
       | some j =>
@@ -9606,7 +9343,7 @@ theorem walk_cf_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : 
           · exact absurd h not_ok_throw_bind
         · simp only at h; exact roassume c' org' rfl h
     · -- an assumption of the input: the run goes on only where it holds
-      simp only [guardSite?] at h
+      simp only at h
       simp only [pushBack] at htx1 hbx1
       unfold FlowSem.AllTy at htx1
       obtain ⟨⟨vw, htc⟩, htx', -⟩ := htx1
