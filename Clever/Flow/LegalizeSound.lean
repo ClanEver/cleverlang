@@ -13,6 +13,7 @@ namespace Clever.Flow.LegalizeSound
 open Clever.Flow Clever.Flow.Legalize Clever.Flow.CallSem
 open Clever.Flow.FlowSem (State Out opnd Res truncNat argsOk tyMap TyVal OpTy InstTy)
 open Clever.Flow.Interp (binNat)
+open Clever.Flow.Legalize.Proofs (Narrow)
 
 variable {α β γ : Type}
 
@@ -4602,5 +4603,537 @@ theorem pbok_xor (hA : Agrees c nb o) (hP : PairOK c nb o) (hc : CfgOK c) :
 end Insts
 
 end Bin
+
+/-- A narrow `shl`: the 32-bit shift, masked, for every amount. -/
+theorem narrow_shl (w : W) (hw : Narrow w) (a b : Nat) (ha : a < w.modulus) :
+    binNat .and .w32 (binNat .shl .w32 a b) w.mask = binNat .shl w a b := by
+  have hk := hw.bits_le
+  by_cases hb : b < w.bits
+  · have hbm : b < w.modulus := Nat.lt_of_lt_of_le hb (by
+      rw [w_mod]; exact Nat.le_of_lt Nat.lt_two_pow_self)
+    exact Clever.Flow.Legalize.Proofs.narrow_masked .shl w hw (by simp) a b ha hbm (fun _ => hb)
+  · have h2 : b ≥ w.bits := by omega
+    have hr : binNat .shl w a b = 0 := by simp only [binNat, if_pos h2]
+    rw [hr]
+    simp only [binNat, Clever.Flow.Legalize.Proofs.and_mask]
+    split
+    · simp
+    · rw [Clever.Flow.Legalize.Proofs.Narrow.mod_mod hw, w_mod, Nat.shiftLeft_eq]
+      exact Nat.mod_eq_zero_of_dvd (Nat.dvd_trans (Nat.pow_dvd_pow 2 h2) (Nat.dvd_mul_left _ _))
+
+section BinParts
+variable {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep} {N K : Nat}
+  {call : Oracle}
+
+/-- Code over fresh temps, then one instruction that writes `dst := R`. -/
+theorem sim_then_one {α : Type} (hRO : RepsOK c tm reps N K) {σ σ' : State}
+    (hR : LegalizeSound.Rel c tm reps σ σ') {s s1 : LSt} (hK : K ≤ s.next) {dst d' : LocalId}
+    {w' : W} {t : VTy} {R : Nat} (hr : reps[dst]? = some (.one d' w'))
+    (hdt : tm.get? dst = some t) (hv : TyVal (some t) R) {k : LM α} {post : α → Ins}
+    {old : Ins} {b0 : Nat} (hsim : Sim c b0 s.next old [] k post) (hold : Holds σ' old)
+    (hbel : BelowAll s.next old) {mk : α → Inst}
+    (hrun : (k >>= fun a => emitL (mk a)) c s = .ok ((), s1)) {cs : List Inst}
+    (hext : Ext s s1 cs)
+    (hx : ∀ a σ1, Holds σ1 (post a) → exec call 2 [mk a] σ1 = .next (σ1.set dst R)) :
+    ∃ σ2, Reach call cs σ' (.next σ2) ∧ LegalizeSound.Rel c tm reps (σ.set dst R) σ2 := by
+  have e := (rep_lo hRO hr).2.1 d' w' rfl; subst d'
+  obtain ⟨a, s2, hk, he⟩ := bind_ok.1 hrun
+  obtain ⟨csk, ek, -, -, x⟩ := hsim s a s2 (Nat.le_refl _) hbel (fun _ h => by cases h)
+    (fun _ h => by cases h) hk
+  have := ext_code_eq hext (ek.trans (emit_ext he)); subst this
+  obtain ⟨σ1, r1, a1, h1⟩ := x call σ' hold (fun _ h => by cases h)
+  have hR1 := Rel.agree hRO hR a1 hK
+  refine ⟨σ1.set dst R, reach_seq r1 ⟨2, hx a σ1 h1, by simp⟩,
+    Rel.set hRO hR1 hdt hv hr (get_set_self _ _ _) ?_⟩
+  intro y _ hy; simp [repIds] at hy; exact get_set_ne _ _ (Ne.symm hy)
+
+/-- The narrow widths are those `catV` calls narrow. -/
+theorem narrow_of (hc : CfgOK c) {w : W} (hk : catV c w = some .narrow) : Narrow w :=
+  catV_narrow hc hk
+
+theorem narrow_w32_mask {w : W} (hw : Narrow w) : w.mask < W.w32.modulus := by
+  rcases hw with rfl | rfl | rfl <;> decide
+
+theorem narrow_bits_lt {w : W} (hw : Narrow w) : w.bits < W.w32.modulus := by
+  rcases hw with rfl | rfl | rfl <;> decide
+
+/-- A narrow binary operation (not a rotate), done at 32 bits: the operation itself or the
+operation followed by a mask. -/
+theorem bin_narrow (hc : CfgOK c) (hRO : RepsOK c tm reps N K) {σ σ' : State}
+    (hR : LegalizeSound.Rel c tm reps σ σ') {s s1 : LSt} {cs : List Inst} (hK : K ≤ s.next)
+    {dst : LocalId} {op : BinOp} {w w' : W} {x y : Operand} {X Y : Nat}
+    (hk : catV c w = some .narrow) (hr : reps[dst]? = some (.one dst w'))
+    (hdt : tm.get? dst = some (.bv w))
+    (hx : opnd σ' x = some X) (hy : opnd σ' y = some Y) (hX : X < w.modulus) (hY : Y < w.modulus)
+    (hxb : OpBelow K x) (hyb : OpBelow K y) (hdz : op = .udiv → Y ≠ 0)
+    (hrot : op ≠ .rotl ∧ op ≠ .rotr)
+    (hrun : narrowBin dst op w x y c s = .ok ((), s1)) (hext : Ext s s1 cs) :
+    ∃ σ1, Reach call cs σ' (.next σ1) ∧
+      LegalizeSound.Rel c tm reps (σ.set dst (binNat op w X Y)) σ1 := by
+  have hw := narrow_of hc hk
+  have hv : TyVal (some (.bv w)) (binNat op w X Y) := Clever.Flow.Validate.binNat_lt op w X Y hX hY
+  have hbel : BelowAll s.next [(x, X), (y, Y)] := by
+    intro p hp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl
+    · exact OpBelow.mono hxb hK
+    · exact OpBelow.mono hyb hK
+  have hold : Holds σ' [(x, X), (y, Y)] := by
+    intro p hp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl
+    · exact hx
+    · exact hy
+  have hX32 : X < W.w32.modulus := Nat.lt_of_lt_of_le hX (by
+    rcases hw with rfl | rfl | rfl <;> decide)
+  unfold narrowBin at hrun
+  -- the masked group: `t := op_32 x y; dst := t & mask`
+  have masked : ∀ (op' : BinOp), binNat .and .w32 (binNat op' .w32 X Y) w.mask = binNat op w X Y →
+      (bn op' .w32 x y >>= fun t => emitL (.bin dst .and .w32 t (imm .w32 w.mask))) c s =
+        .ok ((), s1) →
+      ∃ σ1, Reach call cs σ' (.next σ1) ∧
+        LegalizeSound.Rel c tm reps (σ.set dst (binNat op w X Y)) σ1 := by
+    intro op' hval h
+    exact sim_then_one hRO hR hK hr hdt hv (b0 := 0)
+      (sim_bn (op := op') (w := .w32) (Gets.right (Or.inl (List.mem_cons_self ..)))
+        (Gets.right (Or.inl (List.mem_cons_of_mem _ (List.mem_cons_self ..))))) hold hbel h hext
+      (fun t σ1 h1 => by
+        have ht := h1 _ (List.mem_cons_self ..)
+        simp only at ht
+        simp only [exec, ht, imm, opnd_imm, Nat.mod_eq_of_lt (narrow_w32_mask hw), hval])
+  cases op
+  case add => exact masked .add (Clever.Flow.Legalize.Proofs.narrow_masked .add w hw (by simp)
+    X Y hX hY (by simp)) hrun
+  case sub => exact masked .sub (Clever.Flow.Legalize.Proofs.narrow_masked .sub w hw (by simp)
+    X Y hX hY (by simp)) hrun
+  case mul => exact masked .mul (Clever.Flow.Legalize.Proofs.narrow_masked .mul w hw (by simp)
+    X Y hX hY (by simp)) hrun
+  case shl => exact masked .shl (narrow_shl w hw X Y hX) hrun
+  case mulhiU =>
+    simp only at hrun
+    exact sim_then_one hRO hR hK hr hdt hv (b0 := 0)
+      (sim_bn (op := .mul) (w := .w32) (Gets.right (Or.inl (List.mem_cons_self ..)))
+        (Gets.right (Or.inl (List.mem_cons_of_mem _ (List.mem_cons_self ..))))) hold hbel hrun hext
+      (fun t σ1 h1 => by
+        have ht := h1 _ (List.mem_cons_self ..)
+        simp only at ht
+        simp only [exec, ht, imm, opnd_imm, Nat.mod_eq_of_lt (narrow_bits_lt hw)]
+        rw [Clever.Flow.Legalize.Proofs.narrow_mulhi w hw X Y hX hY])
+  case rotl => exact absurd rfl hrot.1
+  case rotr => exact absurd rfl hrot.2
+  all_goals first
+    | (simp only at hrun
+       exact step_one hRO hR hr hdt hv (ext_code_eq hext (emit_ext hrun)) (by
+         simp only [exec, hx, hy]
+         rw [Clever.Flow.Legalize.Proofs.narrow_unmasked _ w hw (by simp) X Y hX
+           (fun h => hdz h)]))
+    | (simp only at hrun; exact absurd hrun lfail_ok)
+
+theorem mulhi1 (X Y : Nat) (hX : X < W.w1.modulus) (hY : Y < W.w1.modulus) :
+    binNat .mulhiU .w1 X Y = 0 := by
+  simp only [binNat]
+  have h1 : X ≤ 1 := by simp [W.modulus, W.bits] at hX; omega
+  have h2 : Y ≤ 1 := by simp [W.modulus, W.bits] at hY; omega
+  have : X * Y ≤ 1 := by
+    have := Nat.mul_le_mul h1 h2; simpa using this
+  simp only [W.modulus, W.bits, Nat.reducePow]
+  omega
+
+/-- A binary operation at a width the target has: the same instruction, except `mulhiU`. -/
+theorem bin_native {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} (hA : Agrees c nb o)
+    (hc : CfgOK c) (hRO : RepsOK c tm reps N K) {σ σ' : State}
+    (hR : LegalizeSound.Rel c tm reps σ σ') {s s1 : LSt} {cs : List Inst} (hK : K ≤ s.next)
+    {dst : LocalId} {op : BinOp} {w w' : W} {x y : Operand} {X Y : Nat}
+    (hk : catV c w = some .native) (hr : reps[dst]? = some (.one dst w'))
+    (hdt : tm.get? dst = some (.bv w))
+    (hx : opnd σ' x = some X) (hy : opnd σ' y = some Y) (hX : X < w.modulus) (hY : Y < w.modulus)
+    (hxb : OpBelow K x) (hyb : OpBelow K y)
+    (hrun : nativeBin dst op w x y c s = .ok ((), s1)) (hext : Ext s s1 cs) :
+    ∃ σ1, Reach call cs σ' (.next σ1) ∧
+      LegalizeSound.Rel c tm reps (σ.set dst (binNat op w X Y)) σ1 := by
+  have hv : TyVal (some (.bv w)) (binNat op w X Y) := Clever.Flow.Validate.binNat_lt op w X Y hX hY
+  have hbel : BelowAll s.next [(x, X), (y, Y)] := by
+    intro p hp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl
+    · exact OpBelow.mono hxb hK
+    · exact OpBelow.mono hyb hK
+  have hold : Holds σ' [(x, X), (y, Y)] := by
+    intro p hp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl
+    · exact hx
+    · exact hy
+  unfold nativeBin at hrun
+  obtain ⟨c', s2, hc', hrun1⟩ := bind_ok.1 hrun
+  obtain ⟨e1, e2⟩ := read_ok.1 hc'; subst c' s2
+  by_cases hm : (op == .mulhiU) = true
+  · have := BinOp.eq_of_beq' hm; subst this
+    simp only [hm, ↓reduceIte] at hrun1
+    by_cases hl : (w == c.limb) = true
+    · have hwl := W.eq_of_beq' hl
+      simp only [hl, ↓reduceIte] at hrun1
+      have hnb : nb = c.limb.bits := hA.width
+      have hXl : X < 2 ^ nb := by rw [hnb, ← w_mod, ← hwl]; exact hX
+      have hYl : Y < 2 ^ nb := by rw [hnb, ← w_mod, ← hwl]; exact hY
+      have ex : (BitVec.ofNat nb X).toNat = X := by simp [Nat.mod_eq_of_lt hXl]
+      have ey : (BitVec.ofNat nb Y).toNat = Y := by simp [Nat.mod_eq_of_lt hYl]
+      refine sim_then_one hRO hR hK hr hdt hv (b0 := 0) (k := mulhiLimb x y)
+        (post := fun d => [(d, binNat .mulhiU c.limb X Y)])
+        ?_ hold hbel (mk := fun r => .mov dst r) hrun1 hext (fun r σ1 h1 => by
+          have := h1 _ (List.mem_cons_self ..)
+          simp only [exec, this, hwl])
+      have := lsim_mulhiLimb (c := c) (b0 := 0) (n0 := s.next) (old := [(x, X), (y, Y)]) (new := [])
+        hA (x := BitVec.ofNat nb X) (y := BitVec.ofNat nb Y) (a := x) (a' := y)
+        (by rw [ex]; exact Gets.right (Or.inl (List.mem_cons_self ..)))
+        (by rw [ey]; exact Gets.right (Or.inl (List.mem_cons_of_mem _ (List.mem_cons_self ..))))
+      rw [ex, ey] at this
+      exact this
+    · simp only [hl, Bool.false_eq_true, ↓reduceIte] at hrun1
+      by_cases h32 : (w == .w32) = true
+      · have := W.eq_of_beq' h32; subst this
+        simp only [h32, ↓reduceIte] at hrun1
+        have hY64 : Y < W.w64.modulus := Nat.lt_of_lt_of_le hY (by decide)
+        have hX64 : X < W.w64.modulus := Nat.lt_of_lt_of_le hX (by decide)
+        refine sim_then_one hRO hR hK hr hdt hv (b0 := 0)
+          (k := do
+            let zx ← zextL .w32 .w64 x
+            let zy ← zextL .w32 .w64 y
+            let p ← bn .mul .w64 zx zy
+            bn .lshr .w64 p (imm .w64 32))
+          (post := fun h => [(h, binNat .lshr .w64 (binNat .mul .w64 X Y) 32)])
+          ?_ hold hbel (mk := fun h => .trunc dst .w64 .w32 h) (by
+            simp only [bind_assoc] at hrun1 ⊢; exact hrun1) hext (fun h σ1 h1 => by
+            have := h1 _ (List.mem_cons_self ..)
+            simp only [exec, this, truncNat]
+            rw [Clever.Flow.Legalize.Proofs.mulhi32_correct X Y hX hY])
+        refine Sim.bind (sim_zextL (Gets.right (Or.inl (List.mem_cons_self ..)))
+          (fun h => absurd h (by decide))) fun zx => ?_
+        refine Sim.bind (sim_zextL (Gets.right (Or.inl (List.mem_cons_of_mem _ (List.mem_cons_self ..))))
+          (fun h => absurd h (by decide))) fun zy => ?_
+        refine Sim.bind (sim_bn (Gets.tail Gets.head) Gets.head) fun p => ?_
+        refine Sim.weaken (sim_bn (op := .lshr) (w := .w64) (x := binNat .mul .w64 X Y) (y := 32)
+          Gets.head (by
+            have : (imm .w64 32 : Operand) = .imm .w64 32 := rfl
+            rw [this]; exact Gets.imm')) (fun d p hp => ?_) (fun d σ _ h1 => ?_)
+        · simp only [List.mem_cons, List.not_mem_nil, or_false] at hp; subst hp
+          exact Or.inl ⟨_, List.mem_cons_self .., rfl⟩
+        · intro q hq; simp only [List.mem_cons, List.not_mem_nil, or_false] at hq; subst hq
+          exact h1 _ (List.mem_cons_self ..)
+      · simp only [h32, Bool.false_eq_true, ↓reduceIte] at hrun1
+        by_cases h1 : (w == .w1) = true
+        · have := W.eq_of_beq' h1; subst this
+          simp only [h1, ↓reduceIte] at hrun1
+          exact step_one hRO hR hr hdt hv (ext_code_eq hext (emit_ext hrun1)) (by
+            simp only [exec, imm, opnd_imm, mulhi1 X Y hX hY]; rfl)
+        · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hrun1
+          exact absurd hrun1 lfail_ok
+  · simp only [hm, Bool.false_eq_true, ↓reduceIte] at hrun1
+    exact step_one hRO hR hr hdt hv (ext_code_eq hext (emit_ext hrun1)) (by
+      simp only [exec, hx, hy])
+
+theorem catV_narrow_contains {w : W} (h : catV c w = some .narrow) : c.narrow.contains w = true := by
+  unfold catV at h
+  split at h
+  · assumption
+  · split at h
+    · cases h
+    · split at h <;> cases h
+
+theorem cmp_toBinOp {op : BinOp} {k : Cmp} (h : Cmp.ofBinOp? op = some k) :
+    Legalize.Proofs.Cmp.toBinOp k = op := by
+  cases op <;> simp [Cmp.ofBinOp?] at h <;> subst h <;> rfl
+
+/-- An unsigned comparison does not depend on the width. -/
+theorem cmp_width {op : BinOp} (hc : op.isComparison = true) (hs : op.isSigned = false)
+    (p w : W) (X Y : Nat) : binNat op p X Y = binNat op w X Y := by
+  cases op <;> simp [BinOp.isComparison, BinOp.isSigned] at hc hs <;> rfl
+
+theorem cmp_le_one {op : BinOp} (hc : op.isComparison = true) (w : W) (X Y : Nat) :
+    binNat op w X Y ≤ 1 := by
+  cases op <;> simp [BinOp.isComparison] at hc <;> simp only [binNat] <;>
+    exact Bool.toNat_le _
+
+/-- A comparison: the comparison code (fresh temps), then `writeBool`. -/
+theorem bin_cmp {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} (hA : Agrees c nb o)
+    (hP : PairOK c nb o) (hc : CfgOK c) (hRO : RepsOK c tm reps N K) {σ σ' : State}
+    (hR : LegalizeSound.Rel c tm reps σ σ') {s s1 : LSt} {cs : List Inst} (hs : s.reps = reps)
+    (hK : K ≤ s.next) {dst : LocalId} {op : BinOp} {w v : W} {A B : LV} {X Y : Nat}
+    (hcmp : op.isComparison = true) (hsg : op.isSigned = true → ¬ c.narrow.contains w)
+    (hdt : tm.get? dst = some (.bv v))
+    (hAh : LVHolds c.limb σ' A X) (hAf : LVFor c (.bv w) A) (hAb : LVBelow K A)
+    (hBh : LVHolds c.limb σ' B Y) (hBf : LVFor c (.bv w) B) (hBb : LVBelow K B)
+    (hX : X < w.modulus) (hY : Y < w.modulus)
+    (hrun : (cmpLV op w A B >>= fun r => writeBool dst r) c s = .ok ((), s1))
+    (hext : Ext s s1 cs) :
+    ∃ σ1, Reach call cs σ' (.next σ1) ∧
+      LegalizeSound.Rel c tm reps (σ.set dst (binNat op w X Y)) σ1 := by
+  obtain ⟨r, s2, h2, h3⟩ := bind_ok.1 hrun
+  -- the comparison's code and its value
+  have hcode : ∃ cc, Ext s s2 cc ∧ ∃ σ1, Reach call cc σ' (.next σ1) ∧ Agree s.next s2.next σ' σ1 ∧
+      opnd σ1 r = some (binNat op w X Y) := by
+    unfold cmpLV at h2
+    obtain ⟨c', s3, hc', h4⟩ := bind_ok.1 h2
+    obtain ⟨e1, e2⟩ := read_ok.1 hc'; subst c' s3
+    cases A with
+    | two a0 a1 =>
+      cases B with
+      | two b0 b1 =>
+        simp only at h4
+        simp only [LVHolds] at hAh hBh
+        have hw : w = c.wide := by
+          simp only [LVFor] at hAf
+          cases hk : catV c w with
+          | none => rw [hk] at hAf; exact hAf.elim
+          | some k =>
+            rw [hk] at hAf
+            cases k <;> first | exact catV_pair hk | (obtain ⟨_, h⟩ := hAf; cases h)
+        subst hw
+        unfold pairCmp at h4
+        cases hk : Cmp.ofBinOp? op with
+        | none => rw [hk] at h4; exact absurd h4 lfail_ok
+        | some k =>
+          rw [hk] at h4
+          simp only at h4
+          have h5 : Limb.pairCmp (opsOf c) k (a0, a1) (b0, b1) c s = .ok (r, s2) := by
+            rw [run_bind, limbOps_run] at h4; exact h4
+          have hnb := hA.width
+          have hm : c.limb.modulus = 2 ^ nb := by rw [w_mod, hnb]
+          have hmm : c.wide.modulus = 2 ^ nb * 2 ^ nb := by rw [hc.wide_mod, hm]
+          obtain ⟨xa1, xa2, xj⟩ := limbsOf_spec (nb := nb) (X := X) (hmm ▸ hX)
+          obtain ⟨ya1, ya2, yj⟩ := limbsOf_spec (nb := nb) (X := Y) (hmm ▸ hY)
+          let old : Ins := [(a0, X % c.limb.modulus), (a1, X / c.limb.modulus),
+            (b0, Y % c.limb.modulus), (b1, Y / c.limb.modulus)]
+          have hsim := lsim_pairCmp (c := c) (b := 0) (n := s.next) (old := old) (new := []) hA k
+            (p := (a0, a1)) (q := (b0, b1)) (x := limbsOf nb X) (y := limbsOf nb Y)
+            (by rw [xa1, ← hm]; exact Gets.right (Or.inl (List.mem_cons_self ..)))
+            (by rw [xa2, ← hm]; exact Gets.right (Or.inl (by simp [old])))
+            (by rw [ya1, ← hm]; exact Gets.right (Or.inl (by simp [old])))
+            (by rw [ya2, ← hm]; exact Gets.right (Or.inl (by simp [old])))
+          have hbel : BelowAll s.next old := by
+            intro p hp; simp only [old, List.mem_cons, List.not_mem_nil, or_false] at hp
+            rcases hp with rfl | rfl | rfl | rfl
+            · exact hAb.1.mono hK
+            · exact hAb.2.mono hK
+            · exact hBb.1.mono hK
+            · exact hBb.2.mono hK
+          have hold : Holds σ' old := by
+            intro p hp; simp only [old, List.mem_cons, List.not_mem_nil, or_false] at hp
+            rcases hp with rfl | rfl | rfl | rfl
+            · exact hAh.1
+            · exact hAh.2
+            · exact hBh.1
+            · exact hBh.2
+          obtain ⟨cc, ec, -, -, x⟩ := hsim s r s2 (Nat.le_refl _) hbel (fun _ h => by cases h)
+            (fun _ h => by cases h) h5
+          obtain ⟨σ1, r1, a1, h1⟩ := x call σ' hold (fun _ h => by cases h)
+          refine ⟨cc, ec, σ1, r1, a1, ?_⟩
+          have := h1 _ (List.mem_cons_self ..)
+          rw [this, hP.cmp, xj, yj, cmp_toBinOp hk]
+      | _ => simp only at h4; exact absurd h4 lfail_ok
+    | one x p =>
+      cases B with
+      | one y q =>
+        simp only at h4
+        simp only [LVHolds] at hAh hBh
+        rw [bn_run] at h4; cases h4
+        refine ⟨[.bin s.next op p x y], Ext.push1 _ _ _, σ'.set s.next (binNat op p X Y),
+          ⟨2, by simp [exec, hAh, hBh], by simp⟩, Agree.set _ (Nat.le_refl _) (by simp [push1]),
+          ?_⟩
+        rw [opnd_set_local]
+        congr 1
+        cases hsgn : op.isSigned
+        · exact cmp_width hcmp hsgn p w X Y
+        · -- signed: a native width, the same instruction
+          have hn := hsg hsgn
+          simp only [LVFor] at hAf
+          cases hk : catV c w with
+          | none => rw [hk] at hAf; exact hAf.elim
+          | some k =>
+            rw [hk] at hAf
+            cases k with
+            | narrow => exact absurd (catV_narrow_contains hk) hn
+            | native => obtain ⟨_, h⟩ := hAf; cases h; rfl
+            | pair => obtain ⟨_, _, h⟩ := hAf; cases h
+      | _ => simp only at h4; exact absurd h4 lfail_ok
+    | _ => cases B <;> (simp only at h4; exact absurd h4 lfail_ok)
+  obtain ⟨cc, ec, σ1, r1, a1, hrv⟩ := hcode
+  have hR1 := Rel.agree hRO hR a1 hK
+  obtain ⟨cw, ew, hw⟩ := writeBool_spec hc hRO hR1 hdt (cmp_le_one hcmp w X Y) hrv
+    (ec.reps.trans hs) (Nat.le_trans hK ec.le) h3
+  have := ext_code_eq hext (ec.trans ew); subst this
+  obtain ⟨σ2, r2, hR2⟩ := hw call
+  exact ⟨σ2, reach_seq r1 r2, hR2⟩
+
+theorem OpAbove.anti {n m : Nat} {x : Operand} (h : OpAbove n x) (hm : m ≤ n) : OpAbove m x := by
+  cases x with
+  | imm _ _ => trivial
+  | «local» i => exact Nat.le_trans hm h
+
+/-- The narrow rotates (`rotSingle` at 32 bits) compute the rotation at the narrow width. -/
+def RotOK (c : Cfg) : Prop :=
+  ∀ (left : Bool) (w : W), Narrow w → ∀ (x k : Operand) (X Kv : Nat) (old : Ins) (b n : Nat),
+    X < w.modulus → Kv < W.w32.modulus → Gets old x X → Gets old k Kv →
+    (∀ p ∈ old, OpBelow b p.1) →
+    Sim c b n old [] (rotSingle left w .w32 x k)
+      (fun r => [(r, binNat (if left then .rotl else .rotr) w X Kv)])
+
+theorem bin_narrow_rot (hc : CfgOK c) (hRO : RepsOK c tm reps N K) (hrot : RotOK c)
+    {σ σ' : State} (hR : LegalizeSound.Rel c tm reps σ σ') {s s1 : LSt} {cs : List Inst}
+    (hK : K ≤ s.next) {dst : LocalId} {op : BinOp} {w w' : W} {x y : Operand} {X Y : Nat}
+    (hk : catV c w = some .narrow) (hr : reps[dst]? = some (.one dst w'))
+    (hdt : tm.get? dst = some (.bv w))
+    (hx : opnd σ' x = some X) (hy : opnd σ' y = some Y) (hX : X < w.modulus) (hY : Y < w.modulus)
+    (hxb : OpBelow K x) (hyb : OpBelow K y) (hop : op = .rotl ∨ op = .rotr)
+    (hrun : narrowBin dst op w x y c s = .ok ((), s1)) (hext : Ext s s1 cs) :
+    ∃ σ1, Reach call cs σ' (.next σ1) ∧
+      LegalizeSound.Rel c tm reps (σ.set dst (binNat op w X Y)) σ1 := by
+  have hw := narrow_of hc hk
+  have hv : TyVal (some (.bv w)) (binNat op w X Y) := Clever.Flow.Validate.binNat_lt op w X Y hX hY
+  have hY32 : Y < W.w32.modulus := Nat.lt_of_lt_of_le hY (by rcases hw with rfl | rfl | rfl <;> decide)
+  have hold : Holds σ' [(x, X), (y, Y)] := by
+    intro p hp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl
+    · exact hx
+    · exact hy
+  have hbelK : ∀ p ∈ [(x, X), (y, Y)], OpBelow K p.1 := by
+    intro p hp; simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl
+    · exact hxb
+    · exact hyb
+  have hbel : BelowAll s.next [(x, X), (y, Y)] := fun p hp => (hbelK p hp).mono hK
+  unfold narrowBin at hrun
+  rcases hop with rfl | rfl <;> simp only at hrun <;>
+  exact sim_then_one hRO hR hK hr hdt hv (b0 := K)
+    (hrot _ w hw x y X Y [(x, X), (y, Y)] K s.next hX hY32 (Or.inl (List.mem_cons_self ..))
+      (Or.inl (List.mem_cons_of_mem _ (List.mem_cons_self ..))) hbelK)
+    hold hbel hrun hext (fun r σ1 h1 => by
+      have := h1 _ (List.mem_cons_self ..)
+      simp only [exec, this]; rfl)
+
+theorem stepOK_bin {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} {results : List VTy}
+    (hA : Agrees c nb o) (hP : PairOK c nb o) (hc : CfgOK c) (hRO : RepsOK c tm reps N K)
+    (hpb : ∀ op, PairBinOK c call op) (hrot : RotOK c) (dst : LocalId) (op : BinOp) (w : W)
+    (a b : Operand) : StepOK c tm reps K results call (.bin dst op w a b) := by
+  intro s s1 cs σ σ' d v hs hK hrun hext hR hty hp hsv
+  simp only [stepVal] at hsv
+  cases hxa : opnd σ a with
+  | none => rw [hxa] at hsv; cases hsv
+  | some X =>
+  cases hyb : opnd σ b with
+  | none => rw [hxa, hyb] at hsv; cases hsv
+  | some Y =>
+  rw [hxa, hyb] at hsv; simp only [Option.some.injEq, Prod.mk.injEq] at hsv
+  obtain ⟨rfl, rfl⟩ := hsv
+  obtain ⟨hat, hbt, hdt'⟩ := hty
+  have hX : X < w.modulus := opnd_ty hR hxa hat
+  have hY : Y < w.modulus := opnd_ty hR hyb hbt
+  obtain ⟨hsh, hdz, hsg⟩ := preB_bin hp hyb
+  unfold legInst at hrun
+  obtain ⟨c', s2, hc', hrun1⟩ := bind_ok.1 hrun
+  obtain ⟨e1, e2⟩ := read_ok.1 hc'; subst c' s2
+  simp only at hrun1
+  split at hrun1
+  case isFalse =>
+    first
+      | exact absurd hrun1 lfail_ok
+      | (obtain ⟨_, _, h, _⟩ := bind_ok.1 hrun1; exact absurd h lfail_ok)
+  obtain ⟨A, s4, hA0, hrun3⟩ := bind_ok.1 hrun1
+  obtain ⟨e4, hAh, hAf, hAb⟩ := rd_spec hc hR hRO hxa hat hs hA0
+  subst s4
+  obtain ⟨B, s5, hB0, hrun4⟩ := bind_ok.1 hrun3
+  obtain ⟨e5, hBh, hBf, hBb⟩ := rd_spec hc hR hRO hyb hbt hs hB0
+  subst s5
+  split at hrun4
+  · next hcmp =>
+    rw [if_pos hcmp] at hdt'
+    obtain ⟨vw, hdt⟩ := hdt'
+    exact bin_cmp hA hP hc hRO hR hs hK hcmp hsg hdt hAh hAf hAb hBh hBf hBb hX hY hrun4 hext
+  · next hcmp =>
+    rw [if_neg hcmp] at hdt'
+    have hcmp' : op.isComparison = false := by simpa using hcmp
+    obtain ⟨k, s6, hk0, hrun5⟩ := bind_ok.1 hrun4
+    obtain ⟨hk, e6⟩ := catOf_ok.1 hk0
+    subst s6
+    cases k with
+    | pair =>
+      cases A with
+      | two a0 a1 =>
+        cases B with
+        | two b0 b1 =>
+          simp only at hrun5
+          simp only [LVHolds] at hAh hBh
+          have hw := catV_pair hk
+          subst hw
+          obtain ⟨pp, s7, hp0, hw0⟩ := bind_ok.1 hrun5
+          let old : Ins := [(a0, X % c.limb.modulus), (a1, X / c.limb.modulus),
+            (b0, Y % c.limb.modulus), (b1, Y / c.limb.modulus)]
+          have hbel : BelowAll s.next old := by
+            intro p hp; simp only [old, List.mem_cons, List.not_mem_nil, or_false] at hp
+            rcases hp with rfl | rfl | rfl | rfl
+            · exact hAb.1.mono hK
+            · exact hAb.2.mono hK
+            · exact hBb.1.mono hK
+            · exact hBb.2.mono hK
+          have hold : Holds σ' old := by
+            intro p hp; simp only [old, List.mem_cons, List.not_mem_nil, or_false] at hp
+            rcases hp with rfl | rfl | rfl | rfl
+            · exact hAh.1
+            · exact hAh.2
+            · exact hBh.1
+            · exact hBh.2
+          obtain ⟨cp, ep, f1, f2, xp⟩ := hpb op s (a0, a1) (b0, b1) pp s7 X Y old hX hY
+            (fun h => hsh h rfl) (Or.inl (List.mem_cons_self ..)) (Or.inl (by simp [old]))
+            (Or.inl (by simp [old])) (Or.inl (by simp [old])) hbel hp0
+          obtain ⟨σ1, r1, a1', h1, h2⟩ := xp σ' hold
+          have hR1 := Rel.agree hRO hR a1' hK
+          obtain ⟨cw, ew, hwr⟩ := writeTwo_spec hRO hR1 hdt'
+            (Clever.Flow.Validate.binNat_lt op c.wide X Y hX hY) h1 h2 (OpAbove.anti f2 hK)
+            (ep.reps.trans hs) hw0
+          have := ext_code_eq hext (ep.trans ew); subst this
+          obtain ⟨σ2, r2, hR2⟩ := hwr call
+          exact ⟨σ2, reach_seq r1 r2, hR2⟩
+        | _ => simp only at hrun5; exact absurd hrun5 lfail_ok
+      | _ => cases B <;> (simp only at hrun5; exact absurd hrun5 lfail_ok)
+    | narrow =>
+      cases A with
+      | one x p =>
+        cases B with
+        | one y q =>
+          simp only at hrun5
+          simp only [LVHolds] at hAh hBh
+          obtain ⟨r, s7, hr0, hrun6⟩ := bind_ok.1 hrun5
+          obtain ⟨hr, e7⟩ := repOf_ok.1 hr0
+          subst s7
+          rw [hs] at hr
+          cases r with
+          | one d w' =>
+            have e := (rep_lo hRO hr).2.1 d w' rfl; subst d
+            simp only at hrun6
+            by_cases hrt : op = .rotl ∨ op = .rotr
+            · exact bin_narrow_rot hc hRO hrot hR hK hk hr hdt' hAh hBh hX hY hAb hBb hrt hrun6 hext
+            · exact bin_narrow hc hRO hR hK hk hr hdt' hAh hBh hX hY hAb hBb
+                (fun h => hdz h (catV_narrow_contains hk))
+                ⟨fun h => hrt (Or.inl h), fun h => hrt (Or.inr h)⟩ hrun6 hext
+          | _ => simp only at hrun6; exact absurd hrun6 lfail_ok
+        | _ => simp only at hrun5; exact absurd hrun5 lfail_ok
+      | _ => cases B <;> (simp only at hrun5; exact absurd hrun5 lfail_ok)
+    | native =>
+      cases A with
+      | one x p =>
+        cases B with
+        | one y q =>
+          simp only at hrun5
+          simp only [LVHolds] at hAh hBh
+          obtain ⟨r, s7, hr0, hrun6⟩ := bind_ok.1 hrun5
+          obtain ⟨hr, e7⟩ := repOf_ok.1 hr0
+          subst s7
+          rw [hs] at hr
+          cases r with
+          | one d w' =>
+            have e := (rep_lo hRO hr).2.1 d w' rfl; subst d
+            simp only at hrun6
+            exact bin_native hA hc hRO hR hK hk hr hdt' hAh hBh hX hY hAb hBb hrun6 hext
+          | _ => simp only at hrun6; exact absurd hrun6 lfail_ok
+        | _ => simp only at hrun5; exact absurd hrun5 lfail_ok
+      | _ => cases B <;> (simp only at hrun5; exact absurd hrun5 lfail_ok)
+
+end BinParts
 
 end Clever.Flow.LegalizeSound
