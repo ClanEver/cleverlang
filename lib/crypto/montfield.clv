@@ -448,29 +448,25 @@ module MontField(N: U32, M: Array<U64, N>) {
   // (m + 1) >> 64 = 2^32 + (2^64 - 2^32 + 1) 2^128, so k ((m + 1) >> 64) is the four words
   // k << 32, k >> 32, k - (k << 32) and k - (k >> 32) - borrow (the reduction of
   // OpenSSL's ecp_nistz256, Gueron and Krasnov 2014), added to t >> 64 in one carry chain.
+  // The top word of k (2^64 - 2^32 + 1) is at most 2^64 - 2^32, so adding the chain's
+  // carry to it cannot carry out: t stays four words (the `hi` of `redcFriendly` is zero).
   const P256SHAPE: Bool = N == 4u32 && M[0] == 0xFFFFFFFFFFFFFFFF && M[1] == 0x00000000FFFFFFFF &&
     M[2] == 0u64 && M[N - 1] == 0xFFFFFFFF00000001
   inline fun redcP256(w: &Array<U64, NN>): Array<U64, N> {
     var t: Array<U64, N> = [0; N]
     for (j in 0u32 until N) { t[j] = w[j] }
-    var hi = false
     for (i in 0u32 until N) {
       val k = t[0]
-      val lo = k << 32
-      val up = k >> 32
       // k (2^64 - 2^32 + 1) as one 128-bit difference (a subtract-with-borrow pair)
       val v = ((k.toU128() << 64) | k.toU128()) -% (k.toU128() << 32)
-      val w2 = v.truncU64()
-      val w3 = (v >> 64).truncU64()
-      val (s0, c0) = addCarry(t[1], lo, false)
-      val (s1, c1) = addCarry(t[2], up, c0)
-      val (s2, c2) = addCarry(t[N - 1], w2, c1)
-      val (s3, c3) = addCarry(select(hi, 1u64, 0u64), w3, c2)
+      val (s0, c0) = addCarry(t[1], k << 32, false)
+      val (s1, c1) = addCarry(t[2], k >> 32, c0)
+      val (s2, c2) = addCarry(t[N - 1], v.truncU64(), c1)
+      val (s3, _) = addCarry((v >> 64).truncU64(), 0, c2)
       t[0] = s0
       t[1] = s1
       t[2] = s2
       t[N - 1] = s3
-      hi = c3
     }
     var c = false
     for (j in 0u32 until N) {
@@ -478,7 +474,7 @@ module MontField(N: U32, M: Array<U64, N>) {
       t[j] = s
       c = co
     }
-    condSub(t, c || hi)
+    condSub(t, c)
     t
   }
   fun sqCall(a: &Array<U64, N>): Array<U64, N> = foldPm(wideSq(a))
@@ -562,14 +558,14 @@ module MontField(N: U32, M: Array<U64, N>) {
   // w / R mod m for a wide w below m R: N reduction rounds on the low half, each
   // t <- (t + k m) / 2^64 with k = -t / m mod 2^64, leave (lo + K m) / R <= m; plus the
   // high half (below m): below 2 m, one conditional subtraction. The rounds do not touch
-  // the high half, so they overlap with whatever computes it. (A round's carry out of its
-  // low word is t[0] != 0: the word becomes zero.) For a modulus with 4 m < R.
+  // the high half, so they overlap with whatever computes it. For a modulus with 4 m < R.
   inline fun redc(w: &Array<U64, NN>): Array<U64, N> {
     var t: Array<U64, N> = [0; N]
     for (j in 0u32 until N) { t[j] = w[j] }
     for (i in 0u32 until N) {
       val k = t[0] *% PINV
-      var e = t[0] != 0u64
+      val (_, e0) = addCarry(t[0], k *% M[0], false)   // the low word becomes 0: t[0] != 0
+      var e = e0
       for (j in 1u32 until N) {
         val (s, co) = addCarry(t[j], k *% M[j], e)
         t[j - 1] = s
@@ -839,6 +835,7 @@ module MontField(N: U32, M: Array<U64, N>) {
 
   // r <- r - m if (carry, r) >= m, else r (secret-typed, branch-free).
   inline fun condSubSecret(r: &mut Array<Secret<U64>, N>, carry: Secret<Bool>) {
+    if (P256SHAPE) { return condSubP256Secret(r, carry) }
     var d: Array<Secret<U64>, N> = [0u64; N]
     var b: Secret<Bool> = false
     for (j in 0u32 until N) {
@@ -985,10 +982,107 @@ module MontField(N: U32, M: Array<U64, N>) {
     t
   }
 
-  fun mulSecret(a: &Array<Secret<U64>, N>, b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> =
+  // a * b / R mod m and a^2 / R mod m on secret limbs: for P-256's prime inlined at every
+  // use, the full product or square and then the shift reduction, as `mul` and `sq` do;
+  // for every other modulus one function per instance.
+  inline fun mulSecret(a: &Array<Secret<U64>, N>,
+    b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> =
+    if (P256SHAPE) { redcP256Secret(wideSecret(a, b)) } else { mulSecretCall(a, b) }
+  fun mulSecretCall(a: &Array<Secret<U64>, N>,
+    b: &Array<Secret<U64>, N>): Array<Secret<U64>, N> =
     if (PM) { foldPmSecret(wideSecret(a, b)) } else { mulCarrySecret(a, b) }
+  inline fun sqSecret(a: &Array<Secret<U64>, N>): Array<Secret<U64>, N> =
+    if (P256SHAPE) { redcP256Secret(wideSqSecret(a)) } else { mulSecretCall(a, a) }
 
-  inline fun sqSecret(a: &Array<Secret<U64>, N>): Array<Secret<U64>, N> = mulSecret(a, a)
+  // ---- P-256 on secret limbs: the twins of `wideSq` and `redcP256` ---------------------
+  //
+  // ECDH multiplies secret points, so the products of P-256's Jacobian doubling and
+  // addition (lib/crypto/weierstrass.clv) run here; functions are not polymorphic in
+  // secrecy (SPEC-v1 §9.2), so these repeat the public ones line for line.
+
+  // The 2N-word square (`wideSq`).
+  inline fun wideSqSecret(a: &Array<Secret<U64>, N>): Array<Secret<U64>, NN> {
+    var t: Array<Secret<U64>, NN> = [0u64; NN]
+    for (i in 0u32 until N - 1) {
+      val ai = a[i]
+      var c: Secret<Bool> = false
+      for (j in i + 1 until N) {
+        val (s, co) = addCarry(t[i + j], a[j] *% ai, c)
+        t[i + j] = s
+        c = co
+      }
+      var d: Secret<Bool> = false
+      for (j in i + 1 until N - 1) {
+        val (s, co) = addCarry(t[i + j + 1], mulHi(a[j], ai), d)
+        t[i + j + 1] = s
+        d = co
+      }
+      val (h, _) = addCarry(mulHi(a[N - 1], ai), select(c, 1u64, 0u64), d)
+      t[i + N] = h
+    }
+    var top: Secret<U64> = 0u64
+    for (k in 0u32 until NN) {
+      val v = t[k]
+      t[k] = (v << 1) | top
+      top = v >> 63
+    }
+    var e: Secret<Bool> = false
+    for (i in 0u32 until N) {
+      val (s0, c0) = addCarry(t[2 * i], a[i] *% a[i], e)
+      val (s1, c1) = addCarry(t[2 * i + 1], mulHi(a[i], a[i]), c0)
+      t[2 * i] = s0
+      t[2 * i + 1] = s1
+      e = c1
+    }
+    t
+  }
+
+  // w / R mod m for P-256's prime and a 2N-word w below m R (`redcP256`).
+  inline fun redcP256Secret(w: &Array<Secret<U64>, NN>): Array<Secret<U64>, N> {
+    var t: Array<Secret<U64>, N> = [0u64; N]
+    for (j in 0u32 until N) { t[j] = w[j] }
+    for (i in 0u32 until N) {
+      val k = t[0]
+      val v = ((k.toU128() << 64) | k.toU128()) -% (k.toU128() << 32)
+      val (s0, c0) = addCarry(t[1], k << 32, false)
+      val (s1, c1) = addCarry(t[2], k >> 32, c0)
+      val (s2, c2) = addCarry(t[N - 1], v.truncU64(), c1)
+      val (s3, _) = addCarry((v >> 64).truncU64(), 0u64, c2)
+      t[0] = s0
+      t[1] = s1
+      t[2] = s2
+      t[N - 1] = s3
+    }
+    var c: Secret<Bool> = false
+    for (j in 0u32 until N) {
+      val (s, co) = addCarry(t[j], w[N + j], c)
+      t[j] = s
+      c = co
+    }
+    condSubSecret(t, c)
+    t
+  }
+
+  // r <- r - m if (carry, r) >= m (`condSubSecret`) for P-256's prime: r - m, then m added
+  // back under a mask if (carry, r) < m, that is if r - m borrowed and carry is 0. One
+  // select's barrier and an `adcs` chain instead of a select per limb, whose ctSelect masks
+  // clang keeps as three operations a limb (public code gets one csel): in the products and
+  // additions of an ECDH, 38k fewer instructions and 6% fewer cycles.
+  inline fun condSubP256Secret(r: &mut Array<Secret<U64>, N>, carry: Secret<Bool>) {
+    var b: Secret<Bool> = false
+    for (j in 0u32 until N) {
+      val (x, bo) = subBorrow(r[j], M[j], b)
+      r[j] = x
+      b = bo
+    }
+    val mask = 0u64 -% select(b & !carry, 1u64, 0u64)
+    var c: Secret<Bool> = false
+    for (j in 0u32 until N) {
+      val (x, co) = addCarry(r[j], M[j] & mask, c)
+      r[j] = x
+      c = co
+    }
+  }
 
   inline fun isZeroSecret(a: &Array<Secret<U64>, N>): Secret<Bool> {
     var acc: Secret<U64> = 0u64
@@ -1554,3 +1648,10 @@ law sub_borrow_mask_spec(bo: Bool, m: U64):
   proof by
     cases bo
     simp
+
+// MontField.redcP256's round: the top word of k (2^64 - 2^32 + 1), computed as there, is at
+// most 2^64 - 2^32, so adding the carry of the chain below it cannot carry out.
+law redc_p256_top_word(k: U64):
+  ((((k.toU128() << 64) | k.toU128()) -% (k.toU128() << 32)) >> 64).truncU64() <=
+    0xFFFFFFFF00000000u64
+  proof by bv

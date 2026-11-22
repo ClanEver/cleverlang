@@ -11,8 +11,6 @@ and why the linear engine kept it.
 
 namespace Clever.Flow.Checks
 
-open Clever.Flow.Optimize (reads)
-
 /-- One surviving trap site. -/
 structure Row where
   func   : String

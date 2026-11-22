@@ -203,7 +203,7 @@ def required : List Name := [
   `Clever.Flow.Validate.ExitsOK.trans, `Clever.Flow.Validate.IPres.cont,
   `Clever.Flow.Validate.IPres.stop, `Clever.Flow.Validate.advance_cfip,
   `Clever.Flow.Validate.advance_cf, `Clever.Flow.Validate.blockBoth_cfip,
-  `Clever.Flow.Validate.ok_guard, `Clever.Flow.Validate.ok_linstep,
+  `Clever.Flow.Validate.removedGuard_spec, `Clever.Flow.Validate.ok_linstep,
   `Clever.Flow.Validate.ok_oassume, `Clever.Flow.Validate.ExitsOK.mono,
   `Clever.Flow.Validate.Frame.of_vals, `Clever.Flow.Validate.eraseVals_get,
   `Clever.Flow.Validate.eraseVals_fields, `Clever.Flow.Validate.SideOk.of_fields,

@@ -3778,7 +3778,10 @@ arguments and the same memory. (An input that is an interpreter error, such as a
   only; otherwise both sides branch on the same condition term, each arm with the condition
   as a path fact. A guard the linear engine removed (by a certificate its proven checker
   accepted, SPEC-v2 §1.6; the optimizer passes the removed sites) adds its negation as a fact
-  to both sides at that point. Ghost blocks (SPEC-v2 §1.3) are skipped on the input side.
+  to both sides at that point, before the output side runs on past it: the terms either side
+  builds after the guard are built with that fact (a term the fact folds on the input side
+  would otherwise meet the same term built without it on the output side). Ghost blocks
+  (SPEC-v2 §1.3) are skipped on the input side.
 - Inlining: each inliner reports, for every call it inlined, the call's index in the order
   it visits direct calls, the base its callee's locals were renamed by (`base + id`) and the
   first trap site of the copy. The checker expands exactly those calls in the input itself,
@@ -5419,11 +5422,15 @@ scheduler are heap allocations):
   Core keeps the scheduler operations as calls of externs (`clv$scopeBegin`,
   `clv$scopeEnd`, `clv$await$T`, `f$taskK$spawn`, `clv$start$A`, `clv$send$A$m`,
   `clv$channel$new`, `clv$chsend$T`, `clv$chrecv$T`), and every suspend function becomes
-  `f$new` (allocates the frame: a header, its `alloca`s, one save slot per local) and
-  `f$step(frame, s) -> {0 done, 1 progressed, 2 blocked}`. A step restores every local,
-  dispatches into the structured code by point ranges (each list that holds points jumps
-  over its prefix; an `ite` takes the branch holding the point), and saves every local
-  before a pending return. The scheduler is not `lib/std/sched.clv` but generated Flow
+  `f$new` (allocates the frame: a header, its `alloca`s, one save slot per local a step may
+  read before writing it) and `f$step(frame, s) -> {0 done, 1 progressed, 2 blocked}`. A
+  step restores those locals, dispatches into the structured code by point ranges (each
+  list that holds points jumps over its prefix; an `ite` takes the branch holding the
+  point), and saves them before a pending return. A local written once, at the top of an
+  instruction list, and read only after that in the list needs no slot: no suspension point
+  and no resumed entry lies between the write and the reads. The ghost code of a suspend
+  function (SPEC-v2 §1.3) is dropped: a resumed step skips the ghost blocks before its point,
+  and saving their locals would make ghost code observable. The scheduler is not `lib/std/sched.clv` but generated Flow
   (`Clever/Flow/Executor.lean`): a task table, `splitmix64` over the runnable tasks in id
   order, blocked tasks woken whenever any task makes progress, and the new trap
   `deadlock` when none is runnable (§0.3 rule 7). Since it is ordinary Flow, the
@@ -6739,6 +6746,12 @@ in the commit.
   returns as a verified Wasm 2.0 emitter (`Clever/Backend/WasmDirect.lean`, proofs in
   `Clever/Backend/WasmSound.lean`, `proofs/wasm_audit.lean`); the default route and the
   consensus decision are unchanged.
+- 2026-11-22 (`feat/v01-sweep`): §16.2 P-256's reduction without its fifth word
+  (`redc_p256_top_word`) and the secret twins (`redcP256Secret`, `wideSqSecret`,
+  `condSubP256Secret`); §16.3 the Jacobian windows and the endomorphism on secret scalars
+  (`mulJacSecret`, `mulGlvSecret`), the public ones removed; §16.4 projective Miller steps,
+  compressed squarings, the one-pass p^2-power map; §16.7 the numbers: the BLS12-381 pairing
+  0.90 of blst (a win), P-256 ECDH 2.84 to 1.15 of AWS-LC, secp256k1 1.97 to 1.20 of k256.
 
 ## 16. curvekit: fields and curves
 
@@ -6801,10 +6814,19 @@ curve over the field with a subgroup of prime order n has cofactor 1, by Hasse's
   word (P-256: two products per round instead of eight). For P-256's prime itself the
   round has no product at all (`redcP256`): k ((m + 1) >> 64) is the words k << 32,
   k >> 32, k - (k << 32) and k - (k >> 32) - borrow, added in one carry chain (the
-  reduction of OpenSSL's ecp_nistz256, Gueron and Krasnov 2014). Other moduli square by the
+  reduction of OpenSSL's ecp_nistz256, Gueron and Krasnov 2014); the top word of
+  k (2^64 - 2^32 + 1) is at most 2^64 - 2^32, so the chain never carries out of it (law
+  `redc_p256_top_word`, proven by bv). Other moduli square by the
   product (a dedicated squaring was not faster on Pasta). The final conditional
   subtraction selects by a mask (no `&&`: clang compiled that into a branch on the
   secret comparison).
+- Secret limbs (`Array<Secret<U64>, N>`, SPEC-v1 §9): `mulSecret`, `sqSecret` and the rest
+  repeat the public functions over secret words, since functions are not polymorphic in
+  secrecy. For P-256's prime they inline the full product or square (`wideSqSecret`) and
+  the shift reduction (`redcP256Secret`) at every use, and the conditional subtraction
+  subtracts m and adds it back under one mask (`condSubP256Secret`: on secret values a
+  select per limb is three instructions, where public code gets one `csel`); every other
+  modulus calls one function per instance (`mulSecretCall`).
 - The wide domain (lazy reduction; Aranha, Karabina, Longa, Gebotys and Lopez, EUROCRYPT
   2011, as in blst's `fp12_tower.c`), offered when 4 m < R (`HASW`; BLS12-381's p): a
   wide value is 2N words, an integer below m R that stands for itself modulo m. `mulW`
@@ -6845,17 +6867,20 @@ arranged as 4M + 4S with ten small operations in the order of OpenSSL's ecp_nist
 doubling has no exceptional case in a group of odd order, and the identity, which has
 Z = 0 there, is mapped back explicitly). Scalar multiplication by signed 5-bit windows (Booth
 recoding, digits in [-16, 16], a 16-entry table of [1] P .. [16] P read by a full scan and
-a conditional negation; constant time), Shamir's trick for [k1] P + [k2] Q, SEC 1 point
+a conditional negation; constant time; on secret points every entry is ANDed with a mask
+that is all ones for the digit's entry only and ORed in), Shamir's trick for [k1] P + [k2] Q, SEC 1 point
 encodings (uncompressed and compressed), ECDSA verification (SEC 1 §4.1.4) and ECDH
 (SEC 1 §3.3.1).
 
-Two forms of the windows. With the endomorphism, for [k1] P + [k2] Q, and on a curve with a
-cofactor (BLS12-381's G1 and G2), the accumulator is projective between windows, the
+Two forms of the windows. ECDH and [k] G multiply by a secret scalar (`mulSecret`, on
+secret coordinates); the public `mul` and [k1] P + [k2] Q keep the projective form. With
+the endomorphism, for [k1] P + [k2] Q, on a curve with a cofactor (BLS12-381's G1 and
+G2) and for every public `mul`, the accumulator is projective between windows, the
 doublings are entered and left once per window, and the table additions are the complete
 formulas. On a curve of cofactor 1 with a = 0 or a = -3 and n >= 2^(64 S.W - 1) (`JAC`,
-decided at compile time by `F.fullOrder`: P-256 and P-384), [k] P stays in Jacobian
-coordinates (`mulJac`): the scalar is reduced modulo n by one conditional subtraction, the
-table is Jacobian, and a window is five doublings and the 12M + 4S addition
+decided at compile time by `F.fullOrder`: P-256 and P-384), [k] P for a secret k stays in
+Jacobian coordinates (`mulJacSecret`): the scalar is reduced modulo n by one conditional
+subtraction, the table is Jacobian, and a window is five doublings and the 12M + 4S addition
 add-1998-cmo-2, which is not complete. It is enough: with A_i = floor(k / 32^i) +
 b(5 i - 1) the accumulator's scalar after window i, window i adds [d_i] P to
 [32 A_(i+1)] P, and for a point of prime order n the two are equal or opposite only if
@@ -6863,17 +6888,23 @@ b(5 i - 1) the accumulator's scalar after window i, window i adds [d_i] P to
 selected without a branch), and modulo n it needs 32 A_(i+1) >= n - 16, impossible for
 i >= 1 since 32 A_(i+1) <= k / 32^i + 32. Only the last window can meet it (k = n + 2 d_0
 on curves with n mod 32 in 1 .. 16), so the last addition is the complete one. The
-argument is in the source at `mulJac`; it rests on the curve's parameters (n prime, the
+argument is in the source at `mulJacSecret`; it rests on the curve's parameters (n prime, the
 order of the group) like everything else in the kit, and on nothing checked or assumed
-at run time. The generated arm64 code of `mulJac`, `addJ` and `dbl5JJ` has no conditional
-branch other than loop counters.
+at run time. Its a = -3 doublings (`dblsJSecret`) run on (X, 2 Y, Z): each returns
+2 Y3 = 2 alpha (4 X Y^2 - X3) - 16 Y^4 directly, nine small operations instead of ten and
+no halving (which the extension fields do not offer on secret values), and the chain ends
+by doubling every coordinate, since (X, 2 Y, Z) is the point (4 X, 4 (2 Y), 2 Z). The
+generated arm64 code of `mulJacSecret`, `addJSecret` and `dblsJSecret` has no conditional
+branch other than loop counters and the stack check.
 
 The GLV endomorphism (Gallant, Lambert and Vanstone 2001): BETA, a cube root of unity in
 F, with LAMBDA in S such that (x, y) -> (beta x, y) is [lambda], and libsecp256k1's split
 basis (MB1 = -b1, MB2 = -b2, G1, G2: c_i = round(k g_i / 2^(64 (S.W + 2))), k2 = c1 MB1 +
-c2 MB2, k1 = k - k2 lambda). All zero means no endomorphism. With one, [k] P splits k in
-constant time into halves of magnitude below 2^(32 S.W) (conditionally negated with
-their tables) and runs both through one chain of 32 S.W doublings. secp256k1 has it;
+c2 MB2, k1 = k - k2 lambda). All zero means no endomorphism. With one, [k] P for a secret
+k (`mulGlvSecret`) splits k in constant time into halves of magnitude below 2^(32 S.W)
+(conditionally negated with their tables) and runs both through one chain of 32 S.W
+doublings (each window's five in Jacobian coordinates, entered and left once, the table
+additions complete). secp256k1 has it;
 `tests/models/crypto/ecdsa_ref.py` checks the split's bound on its scalars and 20,000 random
 ones, and calls the curve at the split's extremes.
 
@@ -6911,18 +6942,27 @@ constants computed at compile time. `QuadExt.sqrt` is Adj and Rodriguez-Henrique
 Fp2 = Fp[u] / (u^2 + 1), Fp6 = Fp2[v] / (v^3 - (1 + u)), Fp12 = Fp6[w] / (w^2 - v), G1
 and G2 (the M-type sextic twist over Fp2) as `ShortWeierstrass` instances over Fp and
 Fp2, and the optimal ate pairing: the Miller loop over |x| = 0xd201000000010000 with T
-in Jacobian coordinates on the twist (the doubling and addition steps of Costello, Lange
-and Naehrig, ePrint 2010/354 Algorithms 26 and 27, as zkcrypto/bls12_381: no inversion)
-and each line multiplied in as a 014-sparse element (13 Fp2 products instead of 18, kept
+in homogeneous projective coordinates on the twist (the steps of Costello, Lange and
+Naehrig, PKC 2010, as Aranha, Barreto, Longa and Ricardini arrange them, ePrint 2013/722
+§4.3: a doubling is 3 Fp2 products and 6 squares, the Jacobian one 3 and 8; no inversion),
+the first doubling's line taken as f, and each line multiplied in as a 014-sparse element
+(13 Fp2 products instead of 18, kept
 unreduced until the two Fp6 coefficients are complete: 12 reductions of Fp),
 conjugated for x < 0, then the final exponentiation: the easy part by a conjugation, an inversion and
 the Frobenius map, the hard part as (x - 1)^2 (x + p) (x^2 + p^2 - 1) + 3 (Hayashida,
-Hayasaka and Teruya, ePrint 2020/875), which raises to 3 (p^4 - p^2 + 1) / r, with its
-315 squarings in the cyclotomic subgroup done by Granger and Scott's formulas (PKC 2010:
-three Fp4 squarings instead of a full Fp12 squaring, about 1.9 times faster pairing,
-measured under load; each Fp4 squaring is three unreduced Fp2 squares and four
-reductions). The Frobenius map of Fp12 multiplies by its constant in Fp2 (three Fp2
-products, `mulFrobGen`) instead of as an Fp6 element. `bls_pair`, which pairs two decoded
+Hayasaka and Teruya, ePrint 2020/875), which raises to 3 (p^4 - p^2 + 1) / r. Its
+exponentiations by x square in the cyclotomic subgroup compressed (Karabina, Math. Comp.
+2013: an element is determined by four of its six Fp2 coefficients, and a compressed
+squaring is two Fp4 squarings): one chain of 57 compressed squarings gives t^(2^16),
+t^(2^48) and s = t^(2^57), decompressed together with one Fp2 inversion (Aranha, Karabina,
+Longa, Gebotys and Lopez, EUROCRYPT 2011 §5, Montgomery's trick), and s^105 is
+s^((8 - 1)(16 - 1)), conjugation being the inverse there (law `bls_x_bits`: |x| =
+105 2^57 + 2^48 + 2^16). The other cyclotomic squarings (those of s, and t^2) are Granger
+and Scott's (PKC 2010: three Fp4 squarings instead of a full Fp12 squaring; each Fp4
+squaring is three unreduced Fp2 squares and four reductions). The Frobenius map of Fp12
+multiplies by its constant in Fp2 (three Fp2 products, `mulFrobGen`) instead of as an Fp6
+element, and the p^2-power map is one pass (`blsFrob2`: the coefficient of v^i w^j times
+w6^(2 i + j), w6 a sixth root of unity in Fp computed at compile time). `bls_pair`, which pairs two decoded
 points, takes their affine coordinates as decoded (`blsPairing` would invert Z = 1 twice). So the
 result is the cube of the reduced pairing, as in zkcrypto/bls12_381 and blst (cubing is
 a bijection on GT), and e(G1, G2) equals zkcrypto's published `Gt::generator`.
@@ -7118,6 +7158,81 @@ differential run on interp, C, wasm and JS of `ecdsa`, `bls12381`, `montfield`, 
 windows (k = n - 2 j, k below 32, zero low digits, the top window's digit 2). The Lean
 model target and `tests/run.sh` were not run in this stream (left to the batch run).
 `x25519.clv` compiles to the same C as before.
+
+**Secret Jacobian windows, compressed squarings** (`feat/v01-sweep`, 2026-11-22). Since the
+`Secret<..>` migration ECDH had run on the complete projective formulas over secret
+coordinates, with none of the work above (the public `mulJac` and `mulGlv` had no caller
+left): P-256 2.84x and secp256k1 1.97x their competitor. The Jacobian windows, P-256's
+shift reduction and secp256k1's endomorphism now run on secret values (§16.2, §16.3), and
+the pairing has projective Miller steps, compressed squarings and the one-pass p^2-power
+map (§16.4). `bench/scoreboard.py --rows bls12381-pairing,p256-ecdh,k256-ecdh --competitors
+--checkout before=<f2cd19cb>`, 15 rounds in one locked session, load 3.5 to 3.9:
+
+| Row | now | before | Competitor | now / it |
+|---|---|---|---|---|
+| BLS12-381 pairing | 262.41 us | 296.95 us (0.884x, 15/15) | blst 0.3.16 with assembly: 290.80 us | 0.902 (win, 15/15) |
+| P-256 ECDH | 22.53 us | 55.89 us (0.404x, 15/15) | AWS-LC (s2n-bignum's `p256_montjscalarmul_alt`): 19.67 us | 1.153 (loss, 0/15) |
+| P-256 ECDH | | | RustCrypto p256: 64.68 us | 0.349 (win) |
+| secp256k1 ECDH | 23.12 us | 38.23 us (0.609x, 15/15) | RustCrypto k256: 19.38 us | 1.195 (loss, 0/15) |
+
+Per call (`/usr/bin/time -l`, the fewest cycles of alternating runs under the lock): the
+pairing 1.131M cycles and 6.290M instructions against blst's 1.255M and 6.963M (0.902 and
+0.903), P-256 ECDH 97.7k and 478.6k against AWS-LC's 84.7k and 426.7k (1.153 and 1.122),
+secp256k1 ECDH 99.9k and 437.9k against k256's 83.2k and 435.6k. The pairing, one step at
+a time (21 runs per step, blst in the same run):
+
+| BLS12-381 pairing | Cycles | Instructions | Cycles / blst |
+|---|---:|---:|---:|
+| f2cd19cb | 1.277M | 7.136M | 1.021 |
+| compressed squarings in the exponentiation by x (all six powers, one inversion) | 1.198M | 6.655M | 0.958 |
+| Miller steps in homogeneous projective coordinates (3M + 6S doubling) | 1.179M | 6.539M | 0.937 |
+| the first line taken as f | 1.176M | 6.516M | 0.935 |
+| the p^2-power map in one pass | 1.168M | 6.481M | 0.929 |
+| the compressed chain to 2^57, three decompressions | 1.162M | 6.415M | 0.926 |
+| t^2 by the cyclotomic squaring; the Fp4 squaring returns a tuple | 1.155M | 6.377M | 0.920 |
+| s^105 as s^(7 · 15) | 1.142M | 6.310M | 0.910 |
+| the wide `redc` round's low carry as the carry of t[0] + k M[0] (`neg`, `cmn` for `cmp`, `cset`, `cmp`) | 1.130M | 6.292M | 0.899 |
+
+The Miller loop is 504k cycles against blst's 515k, the final exponentiation 610k against
+725k, a doubling step 1,803 cycles (2,214 in Jacobian coordinates), a compressed squaring
+1,144. P-256 ECDH, each step in its own run: the secret Jacobian windows with
+`redcP256Secret` and `wideSqSecret` inlined 241.9k to 105.6k cycles (1,216k to 547k
+instructions); no fifth word in the reduction round 107.5k to 105.8k; the add-back
+conditional subtraction 105.8k to 100.9k; the masked OR table scan 100.9k to 99.4k (499k to
+486k instructions). secp256k1's endomorphism on secret scalars: 142.5k to 100.4k (166.1k at
+f2cd19cb). The doubling on (X, 2 Y, Z) costs 105.6k against 105.2k for the halving form, which
+the extension fields cannot offer on secret values (the plain no-halving formula: 108.2k).
+The pieces against AWS-LC: five doublings 1,171 cycles (`point_double` five times: 1,191),
+an addition 458 (`point_add`: 417), the inversion 4,964 (`bignum_montinv_p256`: 3,172),
+[k] P 92.4k (`EC_POINT_mul`: 80.8k).
+
+Tried and not kept: the Fp2 squaring as two Montgomery products for N > 4 (no gain, 97k
+more instructions); six decompressions in the exponentiation by x (the chain to 2^57 saves
+6.0k cycles); an explicit subtract-with-borrow pair in P-256's reduction round (103.2k
+against 98.0k); carry folding in `wideSqSecret` (the same cycles, 5k fewer instructions, so
+it stays the twin of `wideSq`) and in `wideSecret` (5k more instructions); doubling orders
+with a shorter critical path (97.7k, 101.8k and 106.3k against 98.0k: the doubling is bound
+by instructions, not latency); the add-back conditional subtraction for every modulus
+(secp256k1 the same cycles, 36k fewer instructions; not kept in the generic path). Not
+built: blst's (-2 x P, 2 y P) line folding (`groth16.clv` relies on the line convention),
+lazy Fp2 sums as Karatsuba operands (needs 8 m < R), a variable-time inversion (not
+constant time).
+
+What is left. For P-256 against s2n-bignum's `p256_montjscalarmul_alt` (4-bit windows and a
+3M + 5S doubling that folds several additions into one reduction, which the field interface
+cannot express for every instance): the inversion (1.8k cycles, about 2%; `safegcd.clv` is
+shared) and the addition (458 against 417). For secp256k1 the product of a secret element
+is a call per use (`mulSecretCall`), where P-256's is inlined. For the pairing, six Fp
+inversions at about 10.1k cycles (about 5%: montfield's safegcd against blst's assembly)
+and the towers' Fp12 product (4.17k against 3.91k cycles) and squaring (2.95k against
+2.81k). Constant time: `Bls12Fp2.isZero`'s `&&` compiled to a branch on secret data, so
+the decompression's zero test ORs the words; the pairing, `mulJacSecret`, `addJSecret`,
+`dblsJSecret` and `mulGlvSecret` branch only on loop counters, public constants and the
+stack check in the generated arm64 code, and `clever secrets lib/crypto/ecdsa.clv` lists
+the same 12 declassify sites as before. Tests: the strict differential run on every
+target (4,238 ECDSA and ECDH calls on C), the trust goldens, the laws (`redc_p256_top_word`
+and `bls_x_bits` proven by bv). The z2 = 0 branch of the decompression is not reached by a
+test; its identity was checked numerically on random points of the subgroup.
 
 ### 16.8 What the language made awkward (findings of the curve kit)
 
@@ -9027,6 +9142,15 @@ and rejected variants are in `docs/perf/HASHMAP.md`. `tests/cases/std_hashmap_sh
 covers growth, removal, heap value replacement, clear and tombstone reuse
 across snapshots.
 
+**Branch-free erase** (2026-11-22, `feat/v01-sweep`). `eraseAt` moves both counters, the
+growth budget by `e` and the tombstones by `1 - e` (`e`: the slot's group still has an
+empty byte), instead of branching on the table's contents. Paired against f2cd19cb, 11
+rounds: removal at 10^5 0.712× of before (11/11), from 1.458× to 1.038× the faster
+hashbrown (FxHash); every other row runs the same code (insertion 0.94 / 0.92× hashbrown
+at 10^5 / 10^6, iteration 0.75 / 0.90×, lookup 1.01 / 1.07×, removal at 10^6 1.14×,
+reserved insertion 1.22 / 1.07×, byte keys 1.30 / 1.59×). The table, what was tried and
+what is left are in `docs/perf/HASHMAP.md`.
+
 **Change log.**
 - 2026-11-15: §17.11 added (stream `std-hash`): `hash.clv`, `hashmap.clv`, the four
   compiler changes above, `bench/hashmap`.
@@ -9042,6 +9166,7 @@ across snapshots.
   covers the 10^6-key tables); the instruction-bound remark corrected; the quiet rerun
   above; `Buf` growth policy (§2.4) fixes the in-process regression of plain `realloc`.
 - 2026-11-18 (stream `perf/hashmap-hot`): scalar counters, byte control stores, first-group probing and shared-table coverage.
+- 2026-11-22 (`feat/v01-sweep`): branch-free counters in `eraseAt`; the benchmark above.
 
 ### 17.12 System I/O: `lib/std/io.clv`, `path.clv`, `log.clv`
 

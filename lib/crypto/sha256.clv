@@ -580,7 +580,7 @@ private law compressHw_spec(
     -- `sha256Rounds4`, then four `sha256Sched4` while i < 3) does what sixteen rounds of
     -- `specCompress` do (`foldNat_sim`), the vectors w0..w3 holding W[16i .. 16i+15]. One
     -- `sha256Rounds4` is four rounds (`hR4`: `hwSha256Round` is `specT1`/`specT2` by the kernel
-    -- laws for Σ0/Σ1); a `sha256Sched4` lane is `specSchedule` of the window (σ0/σ1 laws); the
+    -- laws for Σ0/Σ1 and Ch/Maj bit by bit); a `sha256Sched4` lane is `specSchedule` of the window (σ0/σ1 laws); the
     -- block's bytes load as `loadBe32` (`hlane`), and the two vector stores are the eight
     -- additions to the chaining value (`hfin`).
     have key : ∀ st blk, sha256CompressHw st blk = specCompress st blk := by
@@ -597,12 +597,33 @@ private law compressHw_spec(
         have := smallSigma0_spec; unfold smallSigma0_spec.stmt at this; exact beq_iff_eq.mp (this x)
       have hs1 : ∀ x, hwSha256SmallSigma1 x = specSmallSigma1 x := fun x => by
         have := smallSigma1_spec; unfold smallSigma1_spec.stmt at this; exact beq_iff_eq.mp (this x)
+      have hCh : ∀ x y z, hwSha256Ch x y z = specCh x y z := by
+        intro x y z
+        unfold hwSha256Ch specCh
+        apply UInt32.eq_of_toBitVec_eq
+        apply BitVec.eq_of_getLsbD_eq
+        intro i hi
+        simp [hi]
+        generalize x.toBitVec[i] = p
+        generalize y.toBitVec[i] = q
+        generalize z.toBitVec[i] = r
+        cases p <;> cases q <;> cases r <;> rfl
+      have hMaj : ∀ x y z, hwSha256Maj x y z = specMaj x y z := by
+        intro x y z
+        unfold hwSha256Maj specMaj
+        apply UInt32.eq_of_toBitVec_eq
+        apply BitVec.eq_of_getLsbD_eq
+        intro i hi
+        simp [hi]
+        generalize x.toBitVec[i] = p
+        generalize y.toBitVec[i] = q
+        generalize z.toBitVec[i] = r
+        cases p <;> cases q <;> cases r <;> rfl
       have hhw : ∀ a b c d e f g h w k, hwSha256Round a b c d e f g h (w + k) =
           (d + specT1 e f g h (k + w), specT1 e f g h (k + w) + specT2 a b c) := by
         intro a b c d e f g h w k
         unfold hwSha256Round specT1 specT2
-        rw [hS0, hS1, UInt32.add_comm w k]
-        rfl
+        rw [hS0, hS1, hCh, hMaj, UInt32.add_comm w k]
       have hsched : ∀ w0 w1 w2 w3 : Vector UInt32 4, sha256Sched4 w0 w1 w2 w3 =
           #v[specSchedule (idxU w3 2) (idxU w2 1) (idxU w0 1) (idxU w0 0),
              specSchedule (idxU w3 3) (idxU w2 2) (idxU w0 2) (idxU w0 1),

@@ -8,7 +8,7 @@ package crypto
 //
 // The pairing (Vercauteren's optimal ate pairing for BLS12 curves) is f_{|x|,Q}(P),
 // conjugated because x < 0, raised to 3 (p^12 - 1) / r:
-//   * Miller loop over the bits of |x| = 0xd201000000010000 with T in affine coordinates
+//   * Miller loop over the bits of |x| = 0xd201000000010000 with T in projective coordinates
 //     on the twist E'(Fp2): y^2 = x^3 + 4 (1 + u). Untwisting is psi(x', y') =
 //     (x' / w^2, y' / w^3), so a line of slope lambda' on E' through T = (x', y'),
 //     evaluated at P = (xP, yP) and scaled by w^3 (which the final exponentiation
@@ -54,61 +54,49 @@ const BLS_X: U64 = 0xD201000000010000
 
 // ---- the pairing ---------------------------------------------------------------------------
 
-// T on the twist in Jacobian coordinates (x = X / Z^2, y = Y / Z^3) after a Miller step,
-// with the step's line as three coefficients (c0, c1, c2): the line at P = (px, py) is
+// T on the twist in homogeneous projective coordinates (x = X / Z, y = Y / Z) after a Miller
+// step, with the step's line as three coefficients (c0, c1, c2): the line at P = (px, py) is
 // the sparse element (c2, c1 px, 0) + (0, c0 py, 0) w of Fp12 (up to a factor in Fp2,
 // which the final exponentiation removes).
 data BlsStep(val x: Array<U64, 12>, val y: Array<U64, 12>, val z: Array<U64, 12>,
   val c0: Array<U64, 12>, val c1: Array<U64, 12>, val c2: Array<U64, 12>)
 
-// Doubling step: Costello, Lange and Naehrig, "Faster pairing computations on curves
-// with high-degree twists" (PKC 2010; ePrint 2010/354 Algorithm 26), in the arrangement
-// of zkcrypto/bls12_381 (`doubling_step`).
+// Doubling step on y^2 = x^3 + b', b' = 4 (1 + u): Costello, Lange and Naehrig, "Faster
+// pairing computations on curves with high-degree twists" (PKC 2010), in homogeneous
+// coordinates as Aranha, Barreto, Longa and Ricardini, "The realm of the pairings" (SAC 2013;
+// ePrint 2013/722 §4.3): 3 products and 6 squares of Fp2 (the Jacobian step takes 3 and 8).
+// With B = Y^2, E = 3 b' Z^2, F = 3 E and H = -2 Y Z, and T3 scaled by -4 against the paper
+// (no halving, no negation): X3 = 2 X Y (F - B), Y3 = 12 E^2 - (B + F)^2, Z3 = 4 B H; the
+// line is (E - B) + 3 X^2 px v + H py v w.
 fun blsDblStep(rx: &Array<U64, 12>, ry: &Array<U64, 12>, rz: &Array<U64, 12>): BlsStep {
-  val t0 = Bls12Fp2.sq(rx)
-  val t1 = Bls12Fp2.sq(ry)
-  val t2 = Bls12Fp2.sq(t1)
-  var t3 = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(Bls12Fp2.add(t1, rx)), t0), t2)
-  t3 = Bls12Fp2.dbl(t3)
-  val t4 = Bls12Fp2.add(Bls12Fp2.dbl(t0), t0)
-  val t6 = Bls12Fp2.add(rx, t4)
-  val t5 = Bls12Fp2.sq(t4)
-  val zz = Bls12Fp2.sq(rz)
-  val x = Bls12Fp2.sub(Bls12Fp2.sub(t5, t3), t3)
-  val z = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(Bls12Fp2.add(rz, ry)), t1), zz)
-  val t2x8 = Bls12Fp2.dbl(Bls12Fp2.dbl(Bls12Fp2.dbl(t2)))
-  val y = Bls12Fp2.sub(Bls12Fp2.mul(Bls12Fp2.sub(t3, x), t4), t2x8)
-  val c1 = Bls12Fp2.neg(Bls12Fp2.dbl(Bls12Fp2.mul(t4, zz)))
-  val c2 = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(t6), t0), t5),
-    Bls12Fp2.dbl(Bls12Fp2.dbl(t1)))
-  val c0 = Bls12Fp2.dbl(Bls12Fp2.mul(z, zz))
-  BlsStep(x, y, z, c0, c1, c2)
+  val b = Bls12Fp2.sq(ry)
+  val c = Bls12Fp2.sq(rz)
+  val e = Bls12Fp2.dbl(Bls12Fp2.dbl(Bls12Fp2.mulByOnePlusGen(Bls12Fp2.add(Bls12Fp2.dbl(c), c))))
+  val f = Bls12Fp2.add(Bls12Fp2.dbl(e), e)
+  val h = Bls12Fp2.sub(Bls12Fp2.add(b, c), Bls12Fp2.sq(Bls12Fp2.add(ry, rz)))
+  val j = Bls12Fp2.sq(rx)
+  val ee = Bls12Fp2.sq(e)
+  val x = Bls12Fp2.dbl(Bls12Fp2.mul(Bls12Fp2.mul(rx, ry), Bls12Fp2.sub(f, b)))
+  val y = Bls12Fp2.sub(Bls12Fp2.dbl(Bls12Fp2.dbl(Bls12Fp2.add(Bls12Fp2.dbl(ee), ee))),
+    Bls12Fp2.sq(Bls12Fp2.add(b, f)))
+  val z = Bls12Fp2.dbl(Bls12Fp2.dbl(Bls12Fp2.mul(b, h)))
+  BlsStep(x, y, z, h, Bls12Fp2.add(Bls12Fp2.dbl(j), j), Bls12Fp2.sub(e, b))
 }
 
-// Addition step of affine Q = (qx, qy): ePrint 2010/354 Algorithm 27, as zkcrypto's
-// `addition_step`.
+// Mixed addition step T + Q for affine Q = (qx, qy), in homogeneous coordinates (ePrint
+// 2013/722 §4.3): with O = Y - qy Z, L = X - qx Z, E = L^3, G = X L^2 and H = E + Z O^2 - 2 G,
+// X3 = L H, Y3 = O (G - H) - Y E, Z3 = Z E; the line is (qx O - qy L) - O px v + L py v w.
 fun blsAddStep(rx: &Array<U64, 12>, ry: &Array<U64, 12>, rz: &Array<U64, 12>, qx: &Array<U64, 12>,
   qy: &Array<U64, 12>): BlsStep {
-  val zz = Bls12Fp2.sq(rz)
-  val yy = Bls12Fp2.sq(qy)
-  val t0 = Bls12Fp2.mul(zz, qx)
-  val t1 = Bls12Fp2.mul(Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(Bls12Fp2.add(qy, rz)), yy), zz), zz)
-  val t2 = Bls12Fp2.sub(t0, rx)
-  val t3 = Bls12Fp2.sq(t2)
-  val t4 = Bls12Fp2.dbl(Bls12Fp2.dbl(t3))
-  val t5 = Bls12Fp2.mul(t4, t2)
-  val t6 = Bls12Fp2.sub(Bls12Fp2.sub(t1, ry), ry)
-  val t9 = Bls12Fp2.mul(t6, qx)
-  val t7 = Bls12Fp2.mul(t4, rx)
-  val x = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(t6), t5), t7), t7)
-  val z = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(Bls12Fp2.add(rz, t2)), zz), t3)
-  val t8 = Bls12Fp2.mul(Bls12Fp2.sub(t7, x), t6)
-  val y = Bls12Fp2.sub(t8, Bls12Fp2.dbl(Bls12Fp2.mul(ry, t5)))
-  val t10 = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(Bls12Fp2.add(qy, z)), yy), Bls12Fp2.sq(z))
-  val c2 = Bls12Fp2.sub(Bls12Fp2.dbl(t9), t10)
-  val c0 = Bls12Fp2.dbl(z)
-  val c1 = Bls12Fp2.dbl(Bls12Fp2.neg(t6))
-  BlsStep(x, y, z, c0, c1, c2)
+  val o = Bls12Fp2.sub(ry, Bls12Fp2.mul(qy, rz))
+  val l = Bls12Fp2.sub(rx, Bls12Fp2.mul(qx, rz))
+  val d = Bls12Fp2.sq(l)
+  val e = Bls12Fp2.mul(l, d)
+  val g = Bls12Fp2.mul(rx, d)
+  val h = Bls12Fp2.sub(Bls12Fp2.add(e, Bls12Fp2.mul(rz, Bls12Fp2.sq(o))), Bls12Fp2.dbl(g))
+  val y = Bls12Fp2.sub(Bls12Fp2.mul(o, Bls12Fp2.sub(g, h)), Bls12Fp2.mul(ry, e))
+  BlsStep(Bls12Fp2.mul(l, h), y, Bls12Fp2.mul(rz, e), l, Bls12Fp2.neg(o),
+    Bls12Fp2.sub(Bls12Fp2.mul(qx, o), Bls12Fp2.mul(qy, l)))
 }
 
 // a (b0 + b1 v) in Fp6, unreduced (a wide Fp6 value, lib/crypto/towers.clv): 5 Fp2 products
@@ -144,7 +132,10 @@ fun blsMul014(f: &Array<U64, 72>, d0: &Array<U64, 12>, d1: &Array<U64, 12>,
   Bls12Fp12.join(Bls12Fp6.redc(Bls12Fp6.addW(Bls12Fp6.mulByGenW(bb), aa)), c1)
 }
 
-// f times the line of a Miller step at P
+// The line of a Miller step at P, and f times it
+inline fun blsLine(s: BlsStep, px: &Array<U64, 6>, py: &Array<U64, 6>): Array<U64, 72> =
+  Bls12Fp12.join(Bls12Fp6.join3(s.c2, Bls12Fp2.mulBase(px, s.c1), Bls12Fp2.ZERO),
+    Bls12Fp6.join3(Bls12Fp2.ZERO, Bls12Fp2.mulBase(py, s.c0), Bls12Fp2.ZERO))
 inline fun blsEll(
   f: &Array<U64, 72>,
   s: BlsStep,
@@ -154,22 +145,20 @@ inline fun blsEll(
   blsMul014(f, s.c2, Bls12Fp2.mulBase(px, s.c1), Bls12Fp2.mulBase(py, s.c0))
 
 // f_{x,Q}(P) up to factors the final exponentiation removes, for affine P in G1 and Q in
-// G2 (Montgomery form), neither the identity: T in Jacobian coordinates on the twist (no
-// inversion), the lines multiplied in sparsely; the bits of |x| >> 1 below its top, then
-// a last doubling step (x is even), as zkcrypto's `miller_loop`.
+// G2 (Montgomery form), neither the identity: T in projective coordinates on the twist (no
+// inversion), the lines multiplied in sparsely; zkcrypto's `miller_loop` (for each bit of
+// |x| >> 1 below its top: a doubling step, an addition step for a set bit, a squaring; then
+// a last doubling step, x being even) with its first doubling's line taken as f (f is 1
+// there) and the rest in the order addition, squaring, doubling.
 fun blsMillerLoop(px: &Array<U64, 6>, py: &Array<U64, 6>, qx: &Array<U64, 12>,
   qy: &Array<U64, 12>): Array<U64, 72> {
-  var f = Bls12Fp12.ONE
-  var rx = qx
-  var ry = qy
-  var rz = Bls12Fp2.ONE
+  val d0 = blsDblStep(qx, qy, Bls12Fp2.ONE)
+  var f = blsLine(d0, px, py)
+  var rx = d0.x
+  var ry = d0.y
+  var rz = d0.z
   for (k in 0u32 until 62) {
     val i = 61 - k                                 // bits 61 .. 0 of |x| >> 1 (bit 62 is the top)
-    val d = blsDblStep(rx, ry, rz)
-    f = blsEll(f, d, px, py)
-    rx = d.x
-    ry = d.y
-    rz = d.z
     if ((((BLS_X >> 1) >> i.toU64()) & 1) == 1u64) {
       val a = blsAddStep(rx, ry, rz, qx, qy)
       f = blsEll(f, a, px, py)
@@ -178,31 +167,22 @@ fun blsMillerLoop(px: &Array<U64, 6>, py: &Array<U64, 6>, qx: &Array<U64, 12>,
       rz = a.z
     }
     f = Bls12Fp12.sq(f)
+    val d = blsDblStep(rx, ry, rz)
+    f = blsEll(f, d, px, py)
+    rx = d.x
+    ry = d.y
+    rz = d.z
   }
-  f = blsEll(f, blsDblStep(rx, ry, rz), px, py)
   Bls12Fp12.conj(f)                                // x < 0
 }
 
-// (a + b s)^2 in Fp4 = Fp2[s] / (s^2 - (1 + u)): a^2 + (1 + u) b^2 in words 0 .. 11 and
-// (a + b)^2 - a^2 - b^2 in words 12 .. 23 (a pair of arrays, since tuples hold scalars only).
+// (a + b s)^2 in Fp4 = Fp2[s] / (s^2 - (1 + u)): a^2 + (1 + u) b^2 and (a + b)^2 - a^2 - b^2.
 // The three squares stay unreduced: four reductions of Fp instead of six (blst's `sqr_fp4`)
-fun blsFp4Sq(a: &Array<U64, 12>, b: &Array<U64, 12>): Array<U64, 24> {
+fun blsFp4Sq(a: &Array<U64, 12>, b: &Array<U64, 12>): (Array<U64, 12>, Array<U64, 12>) {
   val t0 = Bls12Fp2.sqW(a)
   val t1 = Bls12Fp2.sqW(b)
-  val c0 = Bls12Fp2.redc(Bls12Fp2.addW(Bls12Fp2.mulByOnePlusGenW(t1), t0))
-  val c1 = Bls12Fp2.redc(
-    Bls12Fp2.subW(Bls12Fp2.subW(Bls12Fp2.sqW(Bls12Fp2.add(a, b)), t0), t1))
-  var r: Array<U64, 24> = [0; 24]
-  for (i in 0u32 until 12) {
-    r[i] = c0[i]
-    r[12 + i] = c1[i]
-  }
-  r
-}
-inline fun blsHalf(r: &Array<U64, 24>, h: U32): Array<U64, 12> {
-  var x: Array<U64, 12> = [0; 12]
-  for (i in 0u32 until 12) { x[i] = r[12 * h + i] }
-  x
+  (Bls12Fp2.redc(Bls12Fp2.addW(Bls12Fp2.mulByOnePlusGenW(t1), t0)),
+    Bls12Fp2.redc(Bls12Fp2.subW(Bls12Fp2.subW(Bls12Fp2.sqW(Bls12Fp2.add(a, b)), t0), t1)))
 }
 
 // 3 t - 2 z and 3 t + 2 z, the two shapes of Granger and Scott's formulas
@@ -215,47 +195,135 @@ inline fun blsCycPlus(t: &Array<U64, 12>, z: &Array<U64, 12>): Array<U64, 12> {
   Bls12Fp2.add(Bls12Fp2.dbl(d), t)
 }
 
-// f^2 for f in the cyclotomic subgroup of Fp12 (f^(p^4 - p^2 + 1) = 1, true after the
-// easy part of the final exponentiation): Granger and Scott, "Faster squaring in the
-// cyclotomic subgroup of sixth degree extensions" (PKC 2010), three squarings in Fp4
-// (9 Fp2 squarings) instead of a full Fp12 squaring; the coefficient order is
+// An element f = (z0 + z4 v + z3 v^2) + (z2 + z1 v + z5 v^2) w of the cyclotomic subgroup
+// of Fp12 (f^(p^4 - p^2 + 1) = 1, true after the easy part of the final exponentiation) is
+// determined by z2, z3, z4 and z5, and so is f^2 (Karabina, "Squaring in cyclotomic
+// subgroups", Math. Comp. 82, 2013): its compressed form. The coefficient order is
 // zkcrypto/bls12_381's `cyclotomic_square` (the same tower).
-fun blsCycSq(f: &Array<U64, 72>): Array<U64, 72> {
+data BlsComp(val z2: Array<U64, 12>, val z3: Array<U64, 12>, val z4: Array<U64, 12>,
+  val z5: Array<U64, 12>)
+
+inline fun blsCompress(f: &Array<U64, 72>): BlsComp {
   val f0 = Bls12Fp12.c0(f)
   val f1 = Bls12Fp12.c1(f)
-  val z0 = Bls12Fp6.part(f0, 0)
-  val z4 = Bls12Fp6.part(f0, 1)
-  val z3 = Bls12Fp6.part(f0, 2)
-  val z2 = Bls12Fp6.part(f1, 0)
-  val z1 = Bls12Fp6.part(f1, 1)
-  val z5 = Bls12Fp6.part(f1, 2)
-  val a = blsFp4Sq(z0, z1)
-  val b = blsFp4Sq(z2, z3)
-  val c = blsFp4Sq(z4, z5)
-  val a0 = blsHalf(a, 0)
-  val a1 = blsHalf(a, 1)
-  val b0 = blsHalf(b, 0)
-  val b1 = blsHalf(b, 1)
-  val c0 = blsHalf(c, 0)
-  val c1 = blsHalf(c, 1)
-  Bls12Fp12.join(
-    Bls12Fp6.join3(blsCycMinus(a0, z0), blsCycMinus(b0, z4), blsCycMinus(c0, z3)),
-    Bls12Fp6.join3(blsCycPlus(Bls12Fp2.mulByOnePlusGen(c1), z2), blsCycPlus(a1, z1),
-      blsCycPlus(b1, z5))
-  )
+  BlsComp(Bls12Fp6.part(f1, 0), Bls12Fp6.part(f0, 2), Bls12Fp6.part(f0, 1), Bls12Fp6.part(f1, 2))
 }
 
-// t^x for t in the cyclotomic subgroup of Fp12 (after the easy part), x = -|x|: square and
-// multiply over the bits of |x| (63 squarings, 5 multiplications), then the conjugate,
-// which is the inverse there.
-fun blsPowX(t: &Array<U64, 72>): Array<U64, 72> {
-  var r = t
-  for (k in 0u32 until 63) {
-    val i = 62 - k
-    r = blsCycSq(r)
-    if (((BLS_X >> i.toU64()) & 1) == 1u64) { r = Bls12Fp12.mul(r, t) }
+// The compressed form of f^2: the four coefficients of Granger and Scott's squaring
+// ("Faster squaring in the cyclotomic subgroup of sixth degree extensions", PKC 2010) that
+// read neither z0 nor z1, two squarings in Fp4 (6 Fp2 squarings) instead of three
+fun blsCompSq(c: &BlsComp): BlsComp {
+  val (b0, b1) = blsFp4Sq(c.z2, c.z3)
+  val (d0, d1) = blsFp4Sq(c.z4, c.z5)
+  BlsComp(blsCycPlus(Bls12Fp2.mulByOnePlusGen(d1), c.z2), blsCycMinus(d0, c.z3),
+    blsCycMinus(b0, c.z4), blsCycPlus(b1, c.z5))
+}
+
+// f from its compressed form and z1: z0 = (1 + u)(2 z1^2 + z2 z5 - 3 z3 z4) + 1, the products
+// unreduced
+inline fun blsDecompress(c: &BlsComp, z1: &Array<U64, 12>): Array<U64, 72> {
+  val s = Bls12Fp2.sqW(z1)
+  val t = Bls12Fp2.mulW(c.z3, c.z4)
+  val w = Bls12Fp2.subW(Bls12Fp2.addW(Bls12Fp2.addW(s, s), Bls12Fp2.mulW(c.z2, c.z5)),
+    Bls12Fp2.addW(Bls12Fp2.addW(t, t), t))
+  val z0 = Bls12Fp2.add(Bls12Fp2.mulByOnePlusGen(Bls12Fp2.redc(w)), Bls12Fp2.ONE)
+  Bls12Fp12.join(Bls12Fp6.join3(z0, c.z4, c.z3), Bls12Fp6.join3(c.z2, z1, c.z5))
+}
+
+// The elements whose compressed forms are c, decompressed together (Aranha, Karabina, Longa,
+// Gebotys and Lopez, "Faster explicit formulas for computing pairings over ordinary curves",
+// EUROCRYPT 2011, §5): z1 = ((1 + u) z5^2 + 3 z4^2 - 2 z3) / (4 z2), or 2 z4 z5 / z3 when
+// z2 = 0 (chosen without a branch), the divisions by one inversion (Montgomery's trick).
+// z2 = z3 = 0 only for f = 1, and the elements here are powers of one element (`blsPowX`):
+// all are 1, every denominator is 0, so every z1 is 0 (1 / 0 = 0 in `inv`) and every z0 is 1.
+fun blsDecompress3(c: &Array<BlsComp, 3>): Array<Array<U64, 72>, 3> {
+  var num: Array<Array<U64, 12>, 3> = [Bls12Fp2.ZERO; 3]
+  var den: Array<Array<U64, 12>, 3> = [Bls12Fp2.ZERO; 3]
+  for (i in 0u32 until 3) {
+    val z2 = c[i].z2
+    val z3 = c[i].z3
+    val z4 = c[i].z4
+    val z5 = c[i].z5
+    val s4 = Bls12Fp2.sqW(z4)
+    val s5 = Bls12Fp2.sqW(z5)
+    val n = Bls12Fp2.sub(Bls12Fp2.redc(Bls12Fp2.addW(Bls12Fp2.mulByOnePlusGenW(s5),
+      Bls12Fp2.addW(Bls12Fp2.addW(s4, s4), s4))), Bls12Fp2.dbl(z3))
+    val m = Bls12Fp2.redc(Bls12Fp2.subW(Bls12Fp2.subW(Bls12Fp2.sqW(Bls12Fp2.add(z4, z5)), s4), s5))
+    // z2 = 0, without a branch (Bls12Fp2.isZero's && is one)
+    var bits = 0u64
+    for (j in 0u32 until 12) { bits = bits | z2[j] }
+    val zero = bits == 0u64
+    num[i] = Bls12Fp2.choose(zero, m, n)
+    den[i] = Bls12Fp2.choose(zero, z3, Bls12Fp2.dbl(Bls12Fp2.dbl(z2)))
   }
-  Bls12Fp12.conj(r)
+  var pre = den                                      // pre[i] = den[0] ... den[i]
+  for (i in 1u32 until 3) { pre[i] = Bls12Fp2.mul(pre[i - 1], den[i]) }
+  var inv = Bls12Fp2.inv(pre[2])                     // 1 / pre[i], from i = 2 down
+  var r: Array<Array<U64, 72>, 3> = [Bls12Fp12.ZERO; 3]
+  for (k in 0u32 until 2) {
+    val i = 2 - k
+    r[i] = blsDecompress(c[i], Bls12Fp2.mul(num[i], Bls12Fp2.mul(inv, pre[i - 1])))
+    inv = Bls12Fp2.mul(inv, den[i])
+  }
+  r[0] = blsDecompress(c[0], Bls12Fp2.mul(num[0], inv))
+  r
+}
+
+// f^2 for f in the cyclotomic subgroup: Granger and Scott's squaring, the compressed one
+// and the Fp4 squaring of (z0, z1)
+fun blsCycSq(f: &Array<U64, 72>): Array<U64, 72> {
+  val c = blsCompSq(blsCompress(f))
+  val z0 = Bls12Fp6.part(Bls12Fp12.c0(f), 0)
+  val z1 = Bls12Fp6.part(Bls12Fp12.c1(f), 1)
+  val (a0, a1) = blsFp4Sq(z0, z1)
+  Bls12Fp12.join(Bls12Fp6.join3(blsCycMinus(a0, z0), c.z4, c.z3),
+    Bls12Fp6.join3(c.z2, blsCycPlus(a1, z1), c.z5))
+}
+
+// |x| = 105 2^57 + 2^48 + 2^16 (law bls_x_bits): the squarings to 2^16, 2^48 and 2^57
+const BLS_X_RUNS: Array<U32, 3> = [16, 32, 9]
+
+// t^x for t in the cyclotomic subgroup, x = -|x|: t^(2^16), t^(2^48) and s = t^(2^57) from
+// one chain of 57 compressed squarings, decompressed together; s^105 = s^((8 - 1)(16 - 1))
+// by 7 squarings and 2 multiplications (the conjugate is the inverse there) instead of
+// square and multiply's 6 and 3; then the product of the three, conjugated.
+fun blsPowX(t: &Array<U64, 72>): Array<U64, 72> {
+  var c = blsCompress(t)
+  var chain: Array<BlsComp, 3> = [c; 3]
+  for (j in 0u32 until 3) {
+    for (i in 0u32 until BLS_X_RUNS[j]) { c = blsCompSq(c) }
+    chain[j] = c
+  }
+  val d = blsDecompress3(chain)
+  var u = d[2]
+  for (i in 0u32 until 3) { u = blsCycSq(u) }
+  u = Bls12Fp12.mul(u, Bls12Fp12.conj(d[2]))                      // s^7
+  var r = u
+  for (i in 0u32 until 4) { r = blsCycSq(r) }
+  r = Bls12Fp12.mul(r, Bls12Fp12.conj(u))                         // s^105
+  Bls12Fp12.conj(Bls12Fp12.mul(Bls12Fp12.mul(r, d[1]), d[0]))
+}
+
+// (v^i w^j)^(p^2 - 1) = w6^(2 i + j) for w6 = w^(p^2 - 1) = (1 + u)^((p^2 - 1) / 6), the
+// norm of (1 + u)^((p - 1) / 6) (Bls12Fp6.GPH): a primitive sixth root of unity in Fp, so
+// w6^3 = -1
+const BLS_W6: Array<U64, 6> = Bls12Fp.cadd(
+  Bls12Fp.cmul(Bls12Fp2.part0(Bls12Fp6.GPH), Bls12Fp2.part0(Bls12Fp6.GPH)),
+  Bls12Fp.cmul(Bls12Fp2.part1(Bls12Fp6.GPH), Bls12Fp2.part1(Bls12Fp6.GPH)))
+const BLS_W6_2: Array<U64, 6> = Bls12Fp.cmul(BLS_W6, BLS_W6)
+const BLS_W6_4: Array<U64, 6> = Bls12Fp.cneg(BLS_W6)
+const BLS_W6_5: Array<U64, 6> = Bls12Fp.cneg(BLS_W6_2)
+
+// f^(p^2): the p^2-power map fixes Fp2 and multiplies the coefficient of v^i w^j by
+// w6^(2 i + j), two products of Fp per coefficient instead of the p-power map twice
+fun blsFrob2(f: &Array<U64, 72>): Array<U64, 72> {
+  val f0 = Bls12Fp12.c0(f)
+  val f1 = Bls12Fp12.c1(f)
+  Bls12Fp12.join(
+    Bls12Fp6.join3(Bls12Fp6.part(f0, 0), Bls12Fp2.mulBase(BLS_W6_2, Bls12Fp6.part(f0, 1)),
+      Bls12Fp2.mulBase(BLS_W6_4, Bls12Fp6.part(f0, 2))),
+    Bls12Fp6.join3(Bls12Fp2.mulBase(BLS_W6, Bls12Fp6.part(f1, 0)),
+      Bls12Fp2.neg(Bls12Fp6.part(f1, 1)), Bls12Fp2.mulBase(BLS_W6_5, Bls12Fp6.part(f1, 2))))
 }
 
 // The final exponentiation, to the power 3 (p^12 - 1) / r:
@@ -269,13 +337,13 @@ fun blsPowX(t: &Array<U64, 72>): Array<U64, 72> {
 // and e(G1, G2) is zkcrypto's published `Gt::generator` (tests/models/crypto/bls12381_ref.py).
 fun blsFinalExp(f: &Array<U64, 72>): Array<U64, 72> {
   var t = Bls12Fp12.mul(Bls12Fp12.conj(f), Bls12Fp12.inv(f))          // f^(p^6 - 1)
-  t = Bls12Fp12.mul(Bls12Fp12.frob(Bls12Fp12.frob(t)), t)             // ^(p^2 + 1)
+  t = Bls12Fp12.mul(blsFrob2(t), t)                                   // ^(p^2 + 1)
   var a = Bls12Fp12.mul(blsPowX(t), Bls12Fp12.conj(t))                // t^(x - 1)
   a = Bls12Fp12.mul(blsPowX(a), Bls12Fp12.conj(a))                    // t^((x - 1)^2)
   val b = Bls12Fp12.mul(blsPowX(a), Bls12Fp12.frob(a))                // ^(x + p)
-  val c = Bls12Fp12.mul(Bls12Fp12.mul(blsPowX(blsPowX(b)), Bls12Fp12.frob(Bls12Fp12.frob(b))),
+  val c = Bls12Fp12.mul(Bls12Fp12.mul(blsPowX(blsPowX(b)), blsFrob2(b)),
     Bls12Fp12.conj(b))                                                // ^(x^2 + p^2 - 1)
-  Bls12Fp12.mul(c, Bls12Fp12.mul(Bls12Fp12.sq(t), t))                  // times t^3
+  Bls12Fp12.mul(c, Bls12Fp12.mul(blsCycSq(t), t))                     // times t^3
 }
 
 // e(P, Q) for P in G1 and Q in G2 (projective, Montgomery form); 1 if either is the
@@ -355,4 +423,9 @@ law bls_x_param_shape(k: U32):
   (BLS_X & 1u64) == 0u64 && ((BLS_X >> 63u64) == 1u64) &&
     (((BLS_X >> 1u64) >> 62u64) == 1u64) &&
     (k >= 62u32 || (61u32 - k) < 62u32)
+  proof by bv
+
+// The decomposition of |x| that blsPowX follows
+law bls_x_bits():
+  BLS_X == ((8u64 - 1u64) * (16u64 - 1u64) << 57u64) + (1u64 << 48u64) + (1u64 << 16u64)
   proof by bv

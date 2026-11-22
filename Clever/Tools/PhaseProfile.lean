@@ -78,7 +78,7 @@ def profileFunc (m : Module) (opts : Optimize.Options) (sites : Array Site) (f :
   let (f, t) ← timed fun _ => if opts.linear && open_ "linear" then
       (Linear.runFunc f opts.checkElisions).func else f
   steps := steps.push ("linear", t)
-  let (f, t) ← timed fun _ => Optimize.prune (foldFunc facts { f with body := Optimize.stripGhost f.body })
+  let (f, t) ← timed fun _ => Optimize.prune (foldFunc facts { f with body := stripGhost f.body })
   steps := steps.push ("fold3", t)
   pure (f, sites, { name := f.name, before, after := Optimize.cost f.body, steps })
 

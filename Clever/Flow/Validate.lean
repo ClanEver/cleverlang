@@ -34,7 +34,8 @@ whatever locals hold them (value numbering). Constants fold with the interpreter
   side (a constant, or settled by intervals and the path facts) is followed on that side
   only; otherwise both sides must branch on the same condition term, and each arm is
   checked with the condition as a path fact. A guard the linear engine removed (by a
-  certificate its proven checker accepted, SPEC-v2 §1.6) is skipped on the input side.
+  certificate its proven checker accepted, SPEC-v2 §1.6) is skipped on the input side, and
+  both sides learn that it does not fire before the output side runs on past it.
 * Joins (after an `ite`, at the end of a `block`) give each mutable local and memory state
   that differs between paths a `phi` node of the join and of the incoming terms, so the two
   sides agree exactly when they agree on every path.
@@ -683,12 +684,17 @@ def showTerm : Nat → Nat → M String
 
 /-! ## One side: the instructions between synchronisation points -/
 
-def isGhost (l : String) : Bool := (l.splitOn "ghost$").length > 1
-
 /-- A guard `ite c [trap _ k] []`, with its site. -/
 def guardSite? : Inst → Option Nat
   | .ite _ [.trap _ k] [] => some k
   | _ => none
+
+/-- The site and condition of the guard the input stopped at, if the linear engine removed
+it. -/
+def removedGuard? : Option Inst → M (Option (Nat × Operand))
+  | some (.ite c [.trap _ k] []) => do
+    return if (← read).linSites.contains k then some (k, c) else none
+  | _ => return none
 
 /-- The instructions `exec1` runs: everything but control flow and events. -/
 def isLocal : Inst → Bool
@@ -1124,19 +1130,18 @@ def walk : Nat → List Inst → List Inst → Side → Side → M (Option (Side
   let mut a := a
   let mut b := b
   let (ia, xs', a') ← advance 0 xs a
-  let (ib, ys', b') ← advance 1 ys b
   a := a'
+  -- a guard the linear engine removed: both sides learn that it does not fire before the
+  -- output runs on, so that both build the terms after it with that fact (folded by it,
+  -- an input term would otherwise meet an output term the output built without it)
+  if let some (k, c) ← removedGuard? ia then
+    let ca ← use 0 a c
+    a ← assumeCond a ca false
+    b ← assumeCond b ca false
+    note s!"guard #{k} removed by the linear engine: {← showTerm 3 ca} is false"
+    return ← walk fuel xs' ys a b
+  let (ib, ys', b') ← advance 1 ys b
   b := b'
-  if let some i := ia then
-    if let some k := guardSite? i then
-      if (← read).linSites.contains k then
-        let .ite c _ _ := i | throw "not a guard"
-        let ca ← use 0 a c
-        a ← assumeCond a ca false
-        b ← assumeCond b ca false
-        note s!"guard #{k} removed by the linear engine: {← showTerm 3 ca} is false"
-        xs := xs'; ys := pushBack ib ys'
-        return ← walk fuel xs ys a b
   match ia, ib with
   | none, none => return some (a, b)
   | some (.assume c _), _ =>

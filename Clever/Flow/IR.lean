@@ -451,6 +451,53 @@ partial def siteIds (xs : List Inst) : List Nat := xs.flatMap fun i => match i w
   | .ite _ t e => siteIds t ++ siteIds e
   | _ => []
 
+/-- Is `l` the label of a ghost block (SPEC-v2 §1.3: code `Lower` emits only for the
+optimizer's fact engines)? -/
+def isGhost (l : String) : Bool := (l.splitOn "ghost$").length > 1
+
+/-- Delete the ghost blocks: they exist only for the fact engines. -/
+partial def stripGhost (xs : List Inst) : List Inst := xs.filterMap fun i => match i with
+  | .block l b => if isGhost l then none else some (.block l (stripGhost b))
+  | .loop l b => some (.loop l (stripGhost b))
+  | .ite c t e => some (.ite c (stripGhost t) (stripGhost e))
+  | i => some i
+
+/-- The locals `xs` writes, at any depth, once per write. -/
+partial def writes (xs : List Inst) : List LocalId := xs.flatMap fun i => match i with
+  | .bin d .. | .not d .. | .zext d .. | .trunc d .. | .sext d .. | .select d .. | .mov d ..
+  | .alloca d .. | .dataAddr d .. | .addr d .. | .load d .. | .vload d .. | .halloc d .. | .hrealloc d .. => [d]
+  | .call _ ds .. | .prim ds .. => ds
+  | .block _ b | .loop _ b => writes b
+  | .ite _ t e => writes t ++ writes e
+  | _ => []
+
+/-- The operands an address reads. -/
+def addrReads (a : Addr) : List Operand := a.base :: a.index.toList
+
+/-- The locals `xs` reads, at any depth, once per read. -/
+partial def reads (xs : List Inst) : List LocalId := xs.flatMap fun i =>
+  let os := match i with
+    | .bin _ _ _ a b => [a, b]
+    | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a | .mov _ a => [a]
+    | .select _ _ c a b => [c, a, b]
+    | .addr _ a | .load _ _ a | .memset a .. | .vload _ _ _ a => addrReads a
+    | .store _ a v | .vstore _ _ a v => v :: addrReads a
+    | .memcpy a b _ => addrReads a ++ addrReads b
+    | .copyBytes a b n => n :: addrReads a ++ addrReads b
+    | .fillBytes a b n => b :: n :: addrReads a
+    | .halloc _ n _ => [n]
+    | .hfree p => [p]
+    | .hrealloc _ p n => n :: p.toList
+    | .call _ _ _ vs | .ret vs | .prim _ _ vs => vs
+    | .par _ c n => [c, n]
+    | .ite c .. | .brIf c _ | .assume c _ => [c]
+    | _ => []
+  let here := os.filterMap fun | .local id => some id | _ => none
+  here ++ match i with
+    | .block _ b | .loop _ b => reads b
+    | .ite _ t e => reads t ++ reads e
+    | _ => []
+
 /-- The callees named in `xs`, in order. -/
 partial def callees (xs : List Inst) : List String := xs.flatMap fun i => match i with
   | .call _ _ c _ => [c]

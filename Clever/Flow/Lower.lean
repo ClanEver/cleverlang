@@ -3063,6 +3063,23 @@ partial def stableBounds (s : Core.Stmt) : M (List (String × Operand)) := do
     bounds := bounds ++ [(n, len)]
   return bounds
 
+/-- The conjunct `c`, known to hold here, as ghost code (SPEC-v2 §1.3): a block labelled
+`pfx…` that the fact engines read and the optimizer deletes, in which `c`'s own checks are
+assumptions and its value is assumed (`note`). A conjunct with a call is skipped (`false`):
+the call's result would be an opaque atom, and the translation validator (SPEC-v3 §6.12)
+lets the optimizer delete only ghost code that cannot be observed, which a call can be. -/
+partial def assumeGhost (pfx : String) (c : Core.Expr) (note : String) : M Bool := do
+  if hasCall c then return false
+  let lbl ← newLabel pfx
+  let wasGhost := (← get).ghost
+  let (_, code) ← collect do
+    modify fun s => { s with ghost := true }
+    let v ← scalar c
+    modify fun s => { s with ghost := wasGhost }
+    if let some v := v then emit (.assume v note)
+  emit (.block lbl code)
+  return true
+
 /-- At the start of a pass of the loop at `pos` (the optimized pipeline): the conjuncts of
 its proven invariant (`Ctx.loopInvsHere`) as ghost code, each in a `ghost$inv` block the
 fact engine reads and the optimizer deletes. The kernel proved that the invariant evaluates
@@ -3075,16 +3092,9 @@ partial def assumeInvariant (pos : Clever.Pos) : M Unit := do
   unless ctx.assumes do return
   let some (_, claim, origin) := ctx.loopInvsHere.find? (·.1 == pos) | return
   for c in conjuncts claim do
-    if hasCall c || mentionsOld c then continue
-    let lbl ← newLabel "ghost$inv"
-    let wasGhost := (← get).ghost
-    let (_, code) ← collect do
-      modify fun s => { s with ghost := true }
-      let v ← scalar c
-      modify fun s => { s with ghost := wasGhost }
-      if let some v := v then emit (.assume v s!"ghost {origin}: {exprText 3 c}")
-    emit (.block lbl code)
-    modify fun s => { s with assumed := s.assumed.push origin }
+    if mentionsOld c then continue
+    if ← assumeGhost "ghost$inv" c s!"ghost {origin}: {exprText 3 c}" then
+      modify fun s => { s with assumed := s.assumed.push origin }
 
 partial def stmtLower (s : Core.Stmt) : M Unit := do
   match s with
@@ -3472,25 +3482,13 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
             bindVar fp.name (.val (some v))
             for r in nf.requires do
               for c in conjuncts r.clause do
-                let lbl ← newLabel "ghost$"
-                let (_, code) ← collect do
-                  modify fun s => { s with ghost := true }
-                  let g ← scalar c
-                  modify fun s => { s with ghost := false }
-                  if let some g := g then emit (.assume g s!"ghost invariant {rn}: {r.text}")
-                emit (.block lbl code)
+                let _ ← assumeGhost "ghost$" c s!"ghost invariant {rn}: {r.text}"
             modify fun s => { s with vars := saved, vcFields := savedVc.insert q.name v }
-          -- SPEC-v2 §1.3: every conjunct, lowered as the wrapper lowers it, as ghost code in
-          -- a `ghost$` block that the optimizer reads and then deletes (no code is emitted)
+          -- SPEC-v2 §1.3: every conjunct without a call, lowered as the wrapper lowers it, as
+          -- ghost code that the optimizer reads and then deletes (no code is emitted)
           for r in f.requires do
             for c in conjuncts r.clause do
-              let lbl ← newLabel "ghost$"
-              let (_, code) ← collect do
-                modify fun s => { s with ghost := true }
-                let v ← scalar c
-                modify fun s => { s with ghost := false }
-                if let some v := v then emit (.assume v s!"ghost requires {r.text}")
-              emit (.block lbl code)
+              let _ ← assumeGhost "ghost$" c s!"ghost requires {r.text}"
         if f.recGroup.isEmpty then cowUnit b (retE b)
         else
           -- SPEC-v3 §3.7: the caller's measure, compared at every call into the group

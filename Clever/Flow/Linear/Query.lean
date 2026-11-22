@@ -938,7 +938,7 @@ partial def step (i : Inst) (s : S) : WM (List Inst × S) := do
       modify fun e => { e with exits := e.exits.erase l }
       return ([.block l b'], s)
     modify fun e => { e with exits := e.exits.erase l }
-    let g := (l.splitOn "ghost$").length > 1
+    let g := isGhost l
     let (b', se) ← withReader (fun c => { c with ghost := c.ghost || g }) (walk b s)
     let ex := ((← get).exits.get? l).getD []
     modify fun e => { e with exits := e.exits.erase l }

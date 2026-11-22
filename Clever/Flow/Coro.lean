@@ -27,9 +27,11 @@ dispatch: `brIf (state in range of item j) Bj`, where block `Bj` ends right befo
 `j`, so a resumed step skips straight to the item holding its point; an `ite` holding a
 point takes the branch that holds it; a loop is re-entered at its start and its body
 dispatches again. Reaching the point clears the state, so later iterations run normally.
-All locals are restored from the frame at entry and saved before every pending return
-(they are all mutable here). A point first starts its operation (creates the child frame)
-only when it is not resuming, then polls it.
+The locals a step may read before writing them (all but `stepLocals`) are restored from the
+frame at entry and saved before every pending return (they are all mutable here). Ghost
+code (SPEC-v2 §1.3) is dropped first: a resumed step skips the ghost blocks before its
+point, and saving their locals in the frame would make ghost code observable. A point first
+starts its operation (creates the child frame) only when it is not resuming, then polls it.
 
 **Spawn** (`X$spawn(scope, captures..)`) becomes `X$new(captures..)` and
 `Executor.add(s, frame, fn(X), scope)`; `clv$scopeBegin` becomes `Executor.scopeBegin`.
@@ -439,6 +441,28 @@ partial def replaceSave (save : List Inst) (xs : List Inst) : List Inst := xs.fl
   | .ite c t e => [.ite c (replaceSave save t) (replaceSave save e)]
   | i => [i]
 
+/-- The locals a step of the transformed body `xs` always writes before it reads them: written
+once, at the top level of an instruction list, and read only in the instructions after that
+write in the list. `trList` starts every segment of a list at its suspension point and a
+resumed step enters a list only at a segment's start, so no suspension and no resumed entry
+comes between such a write and its reads: they need no frame slot. -/
+partial def stepLocals (xs : List Inst) : Std.HashSet LocalId :=
+  go (count (writes xs)) (count (reads xs)) xs {}
+where
+  count (ids : List LocalId) (m : Std.HashMap LocalId Nat := {}) : Std.HashMap LocalId Nat :=
+    ids.foldl (fun m x => m.insert x (m.getD x 0 + 1)) m
+  /-- `acc` and the step locals written in `ys` (`nw`, `nr`: the writes and reads of each
+  local in the whole body; `after`: its reads after the instruction looked at). -/
+  go (nw nr : Std.HashMap LocalId Nat) (ys : List Inst) (acc : Std.HashSet LocalId) :
+      Std.HashSet LocalId :=
+    (ys.foldr (fun i (acc, after) =>
+      let acc := match i with
+        | .block _ b | .loop _ b => go nw nr b acc
+        | .ite _ t e => go nw nr e (go nw nr t acc)
+        | _ => (writes [i]).foldl (fun acc x =>
+            if nw.getD x 0 == 1 && after.getD x 0 == nr.getD x 0 then acc.insert x else acc) acc
+      (acc, count (reads [i]) after)) (acc, {})).1
+
 /-- `f` as `(f$new, f$step)`. -/
 def transform (c : Ctx) (f : Func) : Except String (Func × Func) := do
   if f.results.length > 1 then throw s!"Coro: `{f.name}` has several results"
@@ -464,11 +488,12 @@ def transform (c : Ctx) (f : Func) : Except String (Func × Func) := do
     modify fun t => { t with fr, s, rs, moved := mv }
   let act : TM (List Inst) := do
     setup
-    let (b, _) ← trList f.body
+    let (b, _) ← trList (stripGhost f.body)
     pure b
   let (body, st) ← (act.run c).run st0
-  -- saves: every local of `f` and the child frames
-  let savedIds := f.locals.map (·.id) ++ st.saved.toList
+  -- saves: the locals of `f` a step may read before writing them, and the child frames
+  let unsaved := stepLocals body
+  let savedIds := (f.locals.map (·.id)).filter (!unsaved.contains ·) ++ st.saved.toList
   let mut slots : List (LocalId × VTy × Nat) := []
   for id in savedIds do
     let ty := ((st.locals.find? (·.id == id)).map (·.ty)).getD .ptr
