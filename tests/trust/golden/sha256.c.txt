@@ -1,4 +1,4 @@
-build      program                  sha256:391d774c1cd9b54306f4d9297ca52c9a15ea86fe507f78a7acce27252c68f0d7  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:04d0d4485c82837da00a5aec8c7de03f48538d4a444515c9e6305e436e61b229  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           34 (bounds 29, overflow 5)
 checked    trap sites               5 (overflow 5)
@@ -84,36 +84,36 @@ function sha256_final  (lib/crypto/sha256.clv:379)
 function compressHwWord  (lib/crypto/sha256.clv:565)
   checks      remaining      none
   schedule    reordered      1 regions (83 items), validated
-function hwSha256Ch  (lib/crypto/sha256.clv:17)
+function hwSha256Maj  (lib/crypto/sha256.clv:23)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha256Round  (lib/crypto/sha256.clv:26)
+function hwSha256Round  (lib/crypto/sha256.clv:31)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha256Rounds4  (lib/crypto/sha256.clv:44)
+function sha256Rounds4  (lib/crypto/sha256.clv:49)
   checks      remaining      none
   schedule    reordered      8 regions (68 items), validated
-function sha256Sched4  (lib/crypto/sha256.clv:67)
+function sha256Sched4  (lib/crypto/sha256.clv:72)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function hwSha512Ch  (lib/crypto/sha256.clv:80)
+function hwSha512Maj  (lib/crypto/sha256.clv:86)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha512Round  (lib/crypto/sha256.clv:88)
+function hwSha512Round  (lib/crypto/sha256.clv:93)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha512Rounds2  (lib/crypto/sha256.clv:107)
+function sha512Rounds2  (lib/crypto/sha256.clv:112)
   checks      remaining      none
   schedule    reordered      4 regions (34 items), validated
-function sha512Sched2  (lib/crypto/sha256.clv:130)
+function sha512Sched2  (lib/crypto/sha256.clv:135)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function hwKeccakF1600  (lib/crypto/sha256.clv:164)
+function hwKeccakF1600  (lib/crypto/sha256.clv:169)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600  (lib/crypto/sha256.clv:243)
+function keccakP1600  (lib/crypto/sha256.clv:248)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600x2  (lib/crypto/sha256.clv:247)
+function keccakP1600x2  (lib/crypto/sha256.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated

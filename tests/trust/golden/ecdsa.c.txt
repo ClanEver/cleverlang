@@ -1,4 +1,4 @@
-build      program                  sha256:fc8a6c939656174d86862af1adffa90ca3ae9cecf3c3ef9cc974b35a39919a99  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:16b6cbea904bd23c1097a69d81d03dfb484dade27e34c48d00b7e05c05e6adc4  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           1963 (bounds 314, shift 44, overflow 1555, div 50)
 checked    trap sites               342 (overflow 324, precondition 12, div 6)
@@ -1956,36 +1956,36 @@ function crypto::gcdStepsSecret  (lib/crypto/ecdsa.clv:7443)
 function crypto::boothSignMagSecret  (lib/crypto/ecdsa.clv:11754)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function hwSha256Ch  (lib/crypto/ecdsa.clv:17)
+function hwSha256Maj  (lib/crypto/ecdsa.clv:23)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha256Round  (lib/crypto/ecdsa.clv:26)
+function hwSha256Round  (lib/crypto/ecdsa.clv:31)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha256Rounds4  (lib/crypto/ecdsa.clv:44)
+function sha256Rounds4  (lib/crypto/ecdsa.clv:49)
   checks      remaining      none
   schedule    reordered      8 regions (68 items), validated
-function sha256Sched4  (lib/crypto/ecdsa.clv:67)
+function sha256Sched4  (lib/crypto/ecdsa.clv:72)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function hwSha512Ch  (lib/crypto/ecdsa.clv:80)
+function hwSha512Maj  (lib/crypto/ecdsa.clv:86)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha512Round  (lib/crypto/ecdsa.clv:88)
+function hwSha512Round  (lib/crypto/ecdsa.clv:93)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha512Rounds2  (lib/crypto/ecdsa.clv:107)
+function sha512Rounds2  (lib/crypto/ecdsa.clv:112)
   checks      remaining      none
   schedule    reordered      4 regions (34 items), validated
-function sha512Sched2  (lib/crypto/ecdsa.clv:130)
+function sha512Sched2  (lib/crypto/ecdsa.clv:135)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function hwKeccakF1600  (lib/crypto/ecdsa.clv:164)
+function hwKeccakF1600  (lib/crypto/ecdsa.clv:169)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600  (lib/crypto/ecdsa.clv:243)
+function keccakP1600  (lib/crypto/ecdsa.clv:248)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600x2  (lib/crypto/ecdsa.clv:247)
+function keccakP1600x2  (lib/crypto/ecdsa.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated

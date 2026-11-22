@@ -1,4 +1,4 @@
-build      program                  sha256:8519856361cc38a4bbacff232c8231e9a7790f0f20452bbff62baf006fd839ce  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:0c16c5f03b027dde9fd6c09af30c79c04b5afa4ca8711fcfd4b319bc2618a0d7  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           4390 (overflow 2562, bounds 1828)
            preconditions            2 discharged at the call site
@@ -148,36 +148,36 @@ function crypto::pow2Mod  (lib/crypto/vesta-sqrt.clv:7386)
 function crypto::ld  (lib/crypto/vesta-sqrt.clv:7409)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function hwSha256Ch  (lib/crypto/vesta-sqrt.clv:17)
+function hwSha256Maj  (lib/crypto/vesta-sqrt.clv:23)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha256Round  (lib/crypto/vesta-sqrt.clv:26)
+function hwSha256Round  (lib/crypto/vesta-sqrt.clv:31)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha256Rounds4  (lib/crypto/vesta-sqrt.clv:44)
+function sha256Rounds4  (lib/crypto/vesta-sqrt.clv:49)
   checks      remaining      none
   schedule    reordered      8 regions (68 items), validated
-function sha256Sched4  (lib/crypto/vesta-sqrt.clv:67)
+function sha256Sched4  (lib/crypto/vesta-sqrt.clv:72)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function hwSha512Ch  (lib/crypto/vesta-sqrt.clv:80)
+function hwSha512Maj  (lib/crypto/vesta-sqrt.clv:86)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha512Round  (lib/crypto/vesta-sqrt.clv:88)
+function hwSha512Round  (lib/crypto/vesta-sqrt.clv:93)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha512Rounds2  (lib/crypto/vesta-sqrt.clv:107)
+function sha512Rounds2  (lib/crypto/vesta-sqrt.clv:112)
   checks      remaining      none
   schedule    reordered      4 regions (34 items), validated
-function sha512Sched2  (lib/crypto/vesta-sqrt.clv:130)
+function sha512Sched2  (lib/crypto/vesta-sqrt.clv:135)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function hwKeccakF1600  (lib/crypto/vesta-sqrt.clv:164)
+function hwKeccakF1600  (lib/crypto/vesta-sqrt.clv:169)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600  (lib/crypto/vesta-sqrt.clv:243)
+function keccakP1600  (lib/crypto/vesta-sqrt.clv:248)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600x2  (lib/crypto/vesta-sqrt.clv:247)
+function keccakP1600x2  (lib/crypto/vesta-sqrt.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated

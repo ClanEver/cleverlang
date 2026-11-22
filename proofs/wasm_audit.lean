@@ -7,6 +7,7 @@ Axiom audit of the direct Wasm emitter's proofs (`clever wasm --direct`):
   programs, congruence through structured control, `modCall_ref` (whole modules);
 * `Clever/Backend/WasmProofs/Stackify.lean`: stackification (`stackify_fref`);
 * `Clever/Backend/WasmProofs/Coalesce.lean`: local coalescing (`coalesce_fref`);
+* `Clever/Backend/WasmProofs/Peephole.lean`: the peephole rewrites (`peephole_fref`);
 * `Clever/Backend/WasmProofs/Arith.lean`, `Isel.lean`: instruction selection on the fragment,
   offset folding (`addrBase_run`, `load_sim`, `store_sim`, `addr_sim`), the four-multiply
   `mulhiU 64` (`mulhi_halves`, `mulhi64_run`, `mulhi_sim`), up to `sel_inst` / `sel_list`;
@@ -27,11 +28,14 @@ open Lean
 def modules : List Name := [
   `Clever.Backend.WasmProofs.Base, `Clever.Backend.WasmProofs.Arith,
   `Clever.Backend.WasmProofs.Isel, `Clever.Backend.WasmProofs.Stackify,
-  `Clever.Backend.WasmProofs.Coalesce, `Clever.Backend.WasmSound]
+  `Clever.Backend.WasmProofs.Coalesce, `Clever.Backend.WasmProofs.Peephole,
+  `Clever.Backend.WasmSound]
 
 def required : List Name := [
   `Clever.Backend.Wasm.execL_ref, `Clever.Backend.Wasm.modCall_ref,
   `Clever.Backend.Wasm.stackify_fref, `Clever.Backend.Wasm.coalesce_fref,
+  `Clever.Backend.Wasm.peephole_fref, `Clever.Backend.Wasm.const0_eq_sref,
+  `Clever.Backend.Wasm.exitBlock_trimBr,
   `Clever.Backend.Wasm.Arith.mulhi_halves, `Clever.Backend.Wasm.Arith.ibin_eq,
   `Clever.Backend.Wasm.Arith.irel_eq,
   `Clever.Backend.WasmDirect.Proof.addrBase_run, `Clever.Backend.WasmDirect.Proof.load_sim,

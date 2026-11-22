@@ -63,10 +63,24 @@ theorem ownOf_some_mem : ∀ (o : Own) (s y : Nat), ownOf o s = some y → ∃ y
 /-- `t ⊑ o`: every owner of `t` is an owner in `o`. -/
 def OwnLe (t o : Own) : Prop := ∀ s y, ownOf t s = some y → ownOf o s = some y
 
+/-- `ownMap` looks up what `ownOf` does. -/
+theorem ownMap_get (o : Own) (s : Nat) : (ownMap o)[s]? = ownOf o s := by
+  induction o with
+  | nil => simp [ownMap, ownOf]
+  | cons e o ih =>
+    obtain ⟨s', y⟩ := e
+    simp only [ownMap, List.foldr_cons] at ih ⊢
+    rw [Std.TreeMap.getElem?_insert, ih]
+    simp only [ownOf]
+    by_cases h : s' = s
+    · subst h; simp
+    · have hc : compare s' s ≠ .eq := by rw [Ne, Nat.compare_eq_eq]; exact h
+      simp [hc, h]
+
 theorem subOwn_le {t cur : Own} (h : subOwn t cur = true) : OwnLe t cur := by
   intro s y hs
   obtain ⟨y', hm⟩ := ownOf_some_mem t s y hs
-  simp only [subOwn, List.all_eq_true] at h
+  simp only [subOwn, List.all_eq_true, ownMap_get] at h
   have := h _ hm
   simp only [beq_iff_eq] at this
   rw [this, hs]
@@ -78,11 +92,13 @@ theorem ownOf_keepKeys_le (p : Nat → Bool) (o : Own) : OwnLe (keepKeys p o) o 
   · simpa [hp] using h
   · simp [hp] at h
 
-theorem meetOwn_le_left (a b : Own) : OwnLe (meetOwn a b) a := ownOf_keepKeys_le _ a
+theorem meetOwn_le_left (a b : Own) : OwnLe (meetOwn a b) a := by
+  unfold meetOwn
+  exact ownOf_keepKeys_le _ a
 
 theorem meetOwn_le_right (a b : Own) : OwnLe (meetOwn a b) b := by
   intro s y h
-  simp only [meetOwn] at h
+  simp only [meetOwn, ownMap_get] at h
   rw [ownOf_keepKeys] at h
   by_cases hp : ((ownOf a s).isSome && ownOf a s == ownOf b s) = true
   · simp only [hp, ite_true] at h

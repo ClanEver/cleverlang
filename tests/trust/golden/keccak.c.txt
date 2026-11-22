@@ -1,4 +1,4 @@
-build      program                  sha256:23b7dfddd8ce6ca14a431561bd4cf1b7972a78f9dd0c4330a924e63a0aa37f03  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:d1e7a5e901796800abdd3f13031ae28c0fc0d11d356e7127bbdc3020b0197938  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           384 (bounds 286, overflow 84, div 14)
 checked    trap sites               68 (bounds 52, div 4, overflow 12)
@@ -100,36 +100,36 @@ function shake256Secret  (lib/crypto/keccak.clv:309)
   checks      remaining      none
               removed        div (range) 2, bounds (range) 20, overflow (range) 6, overflow (linear (5 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 4, overflow (linear (2 facts, certificate checked)) 2, bounds (linear (2 facts, certificate checked)) 5, bounds (linear (1 facts, certificate checked)) 2
   schedule    reordered      3 regions (20 items), validated
-function hwSha256Ch  (lib/crypto/keccak.clv:17)
+function hwSha256Maj  (lib/crypto/keccak.clv:23)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha256Round  (lib/crypto/keccak.clv:26)
+function hwSha256Round  (lib/crypto/keccak.clv:31)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha256Rounds4  (lib/crypto/keccak.clv:44)
+function sha256Rounds4  (lib/crypto/keccak.clv:49)
   checks      remaining      none
   schedule    reordered      8 regions (68 items), validated
-function sha256Sched4  (lib/crypto/keccak.clv:67)
+function sha256Sched4  (lib/crypto/keccak.clv:72)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function hwSha512Ch  (lib/crypto/keccak.clv:80)
+function hwSha512Maj  (lib/crypto/keccak.clv:86)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha512Round  (lib/crypto/keccak.clv:88)
+function hwSha512Round  (lib/crypto/keccak.clv:93)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha512Rounds2  (lib/crypto/keccak.clv:107)
+function sha512Rounds2  (lib/crypto/keccak.clv:112)
   checks      remaining      none
   schedule    reordered      4 regions (34 items), validated
-function sha512Sched2  (lib/crypto/keccak.clv:130)
+function sha512Sched2  (lib/crypto/keccak.clv:135)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function hwKeccakF1600  (lib/crypto/keccak.clv:164)
+function hwKeccakF1600  (lib/crypto/keccak.clv:169)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600  (lib/crypto/keccak.clv:243)
+function keccakP1600  (lib/crypto/keccak.clv:248)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600x2  (lib/crypto/keccak.clv:247)
+function keccakP1600x2  (lib/crypto/keccak.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated

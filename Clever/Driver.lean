@@ -14,6 +14,8 @@ import Clever.Flow.Lower
 import Clever.Flow.Legalize
 import Clever.Flow.Optimize
 import Clever.Flow.TailRec
+import Clever.Flow.CopySplit
+import Clever.Flow.DataFold
 import Clever.Flow.Sched
 import Clever.Flow.Interp
 import Clever.Flow.InterpFast
@@ -789,14 +791,24 @@ def toFlowWasmDirect (core : Core.Program) (optimize : Bool := true)
     let core := { core with concSeed := opts.seed }
     let (m, _) ← Flow.Lower.lowerProgramWith core (optimize && opts.on "expand") false optimize
       (if optimize then proven else [])
+    let intrinsics := m.funcs.filterMap fun f => if f.hw.isSome then some f.name else none
     let m := if optimize then
         { m with funcs := m.funcs.map fun f =>
             if f.hw.isSome then { f with hw := none, inline_ := true } else f }
       else m
+    -- loads from data segments at fixed offsets as constants (`Flow.DataFold`), before the
+    -- optimizer, so the indices they feed fold and the arrays they index can be promoted
+    let m := if optimize then Flow.DataFold.run m else m
+    -- the intrinsics are `inline fun`s now: the heuristic inliner must not copy a caller of
+    -- one (its copy would keep the calls, `Options.inlineKeep`)
+    let opts := { opts with inlineKeep := intrinsics }
     let m ← if optimize then
         if flow == "hybrid" then do pure (← Flow.Optimize.optimizeFull m true opts).1
         else Flow.Optimize.optimize m false opts
       else pure m
+    -- small copies of stack buffers as field moves, then `promote` again (`Flow.CopySplit`,
+    -- what LLVM's SROA does on the other route)
+    let m := if optimize then Flow.CopySplit.run m else m
     let m ← (legal m).mapError direct
     let m ← if optimize then Flow.Optimize.cleanup m else pure m
     pure (Flow.TailRec.tailRec m)
@@ -805,7 +817,8 @@ def toFlowWasmDirect (core : Core.Program) (optimize : Bool := true)
     pure (Flow.TailRec.tailRec b.module)
 
 /-- `clever wasm --direct`: Clever's own Wasm 2.0 emitter (`Backend.WasmDirect`), no clang.
-`passes = false` (`CLEVER_WASM_DIRECT_PASSES=0`) skips stackification and coalescing. -/
+`passes = false` (`CLEVER_WASM_DIRECT_PASSES=0`) skips stackification, coalescing and the
+peephole rewrites. -/
 def compileWasmDirect (src : String) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
     (passes : Bool := true) (flow : String := "hybrid") (simd : Bool := true) :

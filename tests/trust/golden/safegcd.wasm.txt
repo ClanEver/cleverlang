@@ -1,4 +1,4 @@
-build      program                  sha256:0ef396f38b749d1982bfdaa8c2392068090a3d6d327c845454b9938edb993a46  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:9358c4b1d2e23405cdd3230adfdd9b9e97d21583a0b520191f5c3329ccfb8e6f  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
 proven     legalization             3 rewrites with a lemma: narrow unmasked op, pair add, pair mul (the algorithm; its emission as Flow is tested)
 checked    trap sites               0

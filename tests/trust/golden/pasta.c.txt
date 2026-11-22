@@ -1,4 +1,4 @@
-build      program                  sha256:fa555e05fe7ccc9b2915f5d504c46909531b2f44ce03e38e69b68a8ba9c997e6  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:41765871c92fec4f2b568ad8f7d8afbf9446cdc6d837d3f38e3576f4f09c1cd0  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           4748 (overflow 2772, bounds 1976)
            preconditions            2 discharged at the call site
@@ -295,36 +295,36 @@ function fp_consts  (lib/crypto/pasta.clv:438)
 function fq_consts  (lib/crypto/pasta.clv:439)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function hwSha256Ch  (lib/crypto/pasta.clv:17)
+function hwSha256Maj  (lib/crypto/pasta.clv:23)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha256Round  (lib/crypto/pasta.clv:26)
+function hwSha256Round  (lib/crypto/pasta.clv:31)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha256Rounds4  (lib/crypto/pasta.clv:44)
+function sha256Rounds4  (lib/crypto/pasta.clv:49)
   checks      remaining      none
   schedule    reordered      8 regions (68 items), validated
-function sha256Sched4  (lib/crypto/pasta.clv:67)
+function sha256Sched4  (lib/crypto/pasta.clv:72)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function hwSha512Ch  (lib/crypto/pasta.clv:80)
+function hwSha512Maj  (lib/crypto/pasta.clv:86)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha512Round  (lib/crypto/pasta.clv:88)
+function hwSha512Round  (lib/crypto/pasta.clv:93)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha512Rounds2  (lib/crypto/pasta.clv:107)
+function sha512Rounds2  (lib/crypto/pasta.clv:112)
   checks      remaining      none
   schedule    reordered      4 regions (34 items), validated
-function sha512Sched2  (lib/crypto/pasta.clv:130)
+function sha512Sched2  (lib/crypto/pasta.clv:135)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function hwKeccakF1600  (lib/crypto/pasta.clv:164)
+function hwKeccakF1600  (lib/crypto/pasta.clv:169)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600  (lib/crypto/pasta.clv:243)
+function keccakP1600  (lib/crypto/pasta.clv:248)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600x2  (lib/crypto/pasta.clv:247)
+function keccakP1600x2  (lib/crypto/pasta.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated

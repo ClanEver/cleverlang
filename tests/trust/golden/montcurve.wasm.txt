@@ -1,4 +1,4 @@
-build      program                  sha256:577a074fd82bdf26f0b5270d49f1202d411a000cd7af312bc5bba2d40d734668  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:c6e404f1df48d862aedc51ad0587f99416e391575776bb458f984c1f259cad3c  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
 checked    trap sites               2 (shift 2)
            optimizer                25 of 25 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 25 of 25; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
