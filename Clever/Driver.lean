@@ -13,6 +13,7 @@ import Clever.Core.ParOutline
 import Clever.Flow.Lower
 import Clever.Flow.Legalize
 import Clever.Flow.Optimize
+import Clever.Flow.TailRec
 import Clever.Flow.Sched
 import Clever.Flow.Interp
 import Clever.Flow.InterpFast
@@ -765,7 +766,8 @@ def compileWasmC (src : String) (optimize : Bool := true)
 for `Target.wasm` (innermost literal loops expanded, small scalar helpers flattened, if-
 conversion: the wasm-only steps of docs/guides/OPTIMIZER.md, tuned for V8), then legalized by
 `Legalize.legalizeWasmDirect`, which keeps `mulhiU 64` and, when the emitter can map them to
-`simd128` (`Backend.WasmDirect.vecOk`), the 128-bit vectors. -/
+`simd128` (`Backend.WasmDirect.vecOk`), the 128-bit vectors. Last, self tail calls become
+loops (`Flow.TailRec`, as LLVM's tail-recursion elimination on the other route). -/
 def toFlowWasmDirect (core : Core.Program) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
     (flow : String := "hybrid") (simd : Bool := true) : Except String Flow.Module := do
@@ -796,10 +798,11 @@ def toFlowWasmDirect (core : Core.Program) (optimize : Bool := true)
         else Flow.Optimize.optimize m false opts
       else pure m
     let m ← (legal m).mapError direct
-    if optimize then Flow.Optimize.cleanup m else pure m
+    let m ← if optimize then Flow.Optimize.cleanup m else pure m
+    pure (Flow.TailRec.tailRec m)
   else
     let b ← (buildFlow core .wasm optimize proven opts (some legal)).mapError direct
-    pure b.module
+    pure (Flow.TailRec.tailRec b.module)
 
 /-- `clever wasm --direct`: Clever's own Wasm 2.0 emitter (`Backend.WasmDirect`), no clang.
 `passes = false` (`CLEVER_WASM_DIRECT_PASSES=0`) skips stackification and coalescing. -/

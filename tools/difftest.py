@@ -23,7 +23,7 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
       - wasm-direct (not by default; `--targets ...,wasm-direct`): `clever wasm --direct`
                 (Clever's own Wasm 2.0 emitter, no clang) + Node, the same harness; checked
                 with `wasm-validate` for Wasm 2.0; a program it rejects as "not supported by
-                the direct wasm emitter" (the heap, floats) is a skip;
+                the direct wasm emitter" (the float primitives) is a skip;
       - js:     `clever js` (SPEC-v3 §11.2, the module legalized for w32) + Node, the same
                 harness (tools/wasm_run.mjs with the w32 ABI); traps must give the
                 interpreter's reason exactly;
