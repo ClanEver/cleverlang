@@ -84,8 +84,11 @@ Clever faster), with the rounds Clever won. Within 5% of 1 is a tie.
 | Fixed-base MSM 2,048 | 4,170 us | Zakura prepared | 4,619 us | 0.904 | 13 | **win** |
 | Fixed-base MSM 16,384 | 21,858 us | none | | | | |
 | secp256k1 ECDH | 19.79 us | RustCrypto `k256` / AWS-LC | 22.75 / 87.08 us | 0.869 / 0.225 | 15 / 15 | **win** / **win** |
+| secp256k1 ECDH (2026-11-22, f2cd19cb → `feat/v01-sweep`) | 38.23 → 23.12 us | RustCrypto `k256` / AWS-LC | 19.38 / 74.89 us | 1.195 / 0.310 | 0 / 15 | loss / **win** |
 | P-256 ECDH | 37.49 us | RustCrypto `p256` / AWS-LC (P-256 asm) | 76.01 / 23.25 us | 0.490 / 1.616 | 15 / 0 | **win** / **loss** |
+| P-256 ECDH (2026-11-22, f2cd19cb → `feat/v01-sweep`) | 55.89 → 22.53 us | RustCrypto `p256` / AWS-LC (P-256 asm) | 64.68 / 19.67 us | 0.349 / 1.153 | 15 / 0 | **win** / loss |
 | BLS12-381 pairing | 394.7 us | `blst` 0.3.16 asm | 314.2 us | 1.276 | 0 | **loss** |
+| BLS12-381 pairing (2026-11-22, f2cd19cb → `feat/v01-sweep`) | 296.95 → 262.41 us | `blst` 0.3.16 asm | 290.80 us | 0.902 | 15 | **win** |
 
 What changed against the provisional table: SHA3-256 (was 1.23-1.29, a loss) and ML-KEM-768
 (was 1.52-1.60, a loss) are now a win or tie, after the work that landed since 2026-11-11
@@ -93,7 +96,11 @@ What changed against the provisional table: SHA3-256 (was 1.23-1.29, a loss) and
 a quiet host; X25519 is 12.56 us as there. The losses that remain: SHA-256 at 64 B and
 SHA-512 at 1 MiB against Rust's hardware `sha2` (5.8-6.3%), X25519 against AWS-LC's
 assembly (6.7%), canonical Poseidon2 (3.5x; the lazy form wins), P-256 against AWS-LC's
-P-256 assembly (1.62x) and the BLS12-381 pairing against `blst`'s assembly (1.28x).
+P-256 assembly (1.62x) and the BLS12-381 pairing against `blst`'s assembly (1.28x). The
+2026-11-22 rows (one locked session, load 3.5 to 3.9, below this run's) supersede the curve
+rows: the pairing beats `blst` (0.90x); P-256 still loses to AWS-LC (1.15x); and secp256k1,
+a win here, loses to RustCrypto `k256` (1.20x) since the `Secret<..>` migration moved ECDH
+onto secret coordinates (1.97x at f2cd19cb; "Curves, 2026-11-22" below).
 
 ### Fork-join against rayon (`bench/forkjoin/run.sh 7`)
 
@@ -270,3 +277,33 @@ and 444k, AWS-LC 87.4k and 434k (1.104, 1.023), before 139.1k and 542k; the pair
 and 7.16M, blst 1.264M and 7.00M (1.022, 1.023), before 1.596M and 9.76M; secp256k1 ECDH
 72.3k, before 73.1k. What changed step by step, what was tried and rejected, and what is
 left: SPEC-v3 §16.7.
+
+## Curves, 2026-11-22 (`feat/v01-sweep`)
+
+`python3 bench/scoreboard.py --rows bls12381-pairing,p256-ecdh,k256-ecdh --competitors
+--rounds 15 --checkout before=<f2cd19cb>` in one `tools/heavy.sh` session after the HashMap
+pairs, both trees through the same compiler (no compiler or runtime change since
+f2cd19cb), load 3.5 at the start and 3.9 at the end. Of every scoreboard source only
+`bls12381.clv` and `ecdsa.clv` generate different C from before, so no other row can move.
+
+| Workload | now | before | Competitor | Its time | Ratio | Rounds won | Verdict |
+|---|---:|---:|---|---:|---:|---:|---|
+| BLS12-381 pairing | 262.41 us | 296.95 us (0.884, 15/15) | `blst` 0.3.16 asm | 290.80 us | 0.902 | 15 | **win** (was 1.276 on 2026-11-13, 1.016 on 2026-11-18) |
+| P-256 ECDH | 22.53 us | 55.89 us (0.404, 15/15) | RustCrypto `p256` / AWS-LC (P-256 asm) | 64.68 / 19.67 us | 0.349 / 1.153 | 15 / 0 | **win** / loss (2.84 at f2cd19cb) |
+| secp256k1 ECDH | 23.12 us | 38.23 us (0.609, 15/15) | RustCrypto `k256` / AWS-LC | 19.38 / 74.89 us | 1.195 / 0.310 | 0 / 15 | loss / **win** (1.97 at f2cd19cb) |
+
+Where f2cd19cb stood: since the `Secret<..>` migration, ECDH and [k] G run through
+`mulSecret` on secret coordinates, which used only the complete projective formulas and the
+generic CIOS product called once per use; the Jacobian windows, P-256's shift reduction
+and secp256k1's endomorphism of 2026-11-18 were on the public path, which nothing called
+any more. The branch moves them to secret values (SPEC-v3 §16.2, §16.3) and adds the
+pairing work of §16.4.
+
+Per call (`/usr/bin/time -l` on the curve driver, the fewest cycles of many alternating runs
+under the lock, measured on the task branches, whose C for these rows is the merged C):
+the pairing 1.131M cycles and 6.290M instructions against `blst`'s 1.255M and 6.963M (0.902
+and 0.903; before 1.280M and 7.136M; 21 runs, load 8 to 9), its Miller loop 504k against
+515k cycles and its final exponentiation 610k against 725k; P-256 ECDH 97.7k cycles and
+478.6k instructions against AWS-LC's 84.7k and 426.7k (1.153 and 1.122; before 241.9k and
+1,216k); secp256k1 ECDH 99.9k and 437.9k against `k256`'s 83.2k and 435.6k (before 166.1k;
+9 to 15 runs, load 3 to 16). The steps and what is left are in SPEC-v3 §16.7.
