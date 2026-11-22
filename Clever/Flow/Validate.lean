@@ -63,6 +63,13 @@ machine is a `partial def`, so a theorem cannot mention it):
   invariant (`walk_ip`). A join's `phi` takes the value of the path the run took
   (`Env.pick`; joins are numbered by `fresh`, so choosing a join's path changes no earlier
   term, `Fresh.setPick`). `checkFunc_sound_straight` is the same theorem without `ite`;
+* `checkFunc_sound_cf`: the same with `block`, `br`, `brIf` and `assume` (of either side or
+  both), ghost blocks of the input that the output dropped, and the guards the linear engine
+  removed: acceptance means the output refines the input with those guards ruled out
+  (`FlowSem.dropGuards`: an error where such a guard would fire), so that, with the linear
+  engine's claim that they never fire, the output refines the input (`checkFunc_sound_lin`;
+  `checkFunc_sound_blocks` when none were removed). A branch out is a path recorded in
+  `St.exits` and joined by its block (`walk_cf`, `blockBoth_cf`);
 * on the way, for every function: the term graph's meaning (`val`), its invariant
   (`Inv`) and hash-consing (`mk_spec`); the term builder (`binT_spec`, `unT_spec`: folding,
   intervals, `x op x`, commutation, `x + 0`, constants re-associated, `zext(c) * y`,
@@ -71,15 +78,16 @@ machine is a `partial def`, so a theorem cannot mention it):
   (`exec1_spec`), a run of them (`advanceF_spec`, `advanceF_br` with decided branches), and
   a join (`joinSide_spec`).
 
-Checks exist for these proofs: the output may not read a local the walker has not bound
+Checks exist for these proofs: an input ghost block is skipped only if it cannot be observed
+(`ghostPure`: no trap, store, call, loop or branch out of it), and the locals it writes are
+forgotten; the output may not read a local the walker has not bound
 (`use`: an interpreter error the input need not have), the parameters have the same types
 on both sides (the arguments are checked against them), and a join keeps a local only if
 every path binds it to the same term or the local is joined with a `phi` (a temp written on
 one path only is unbound after the join, `joinSide`).
 
-Not proven yet: `block`, `br`, `brIf`, loops, memory (regions and the world), calls and
-the other events, `assume`, the guards the linear engine removed, ghost
-blocks and the replay of inlining. For those the walker relies, as before, on each
+Not proven yet: loops, memory (regions and the world), calls and the other events, and the
+replay of inlining. For those the walker relies, as before, on each
 construct's symbolic meaning matching `Interp`, on the region discipline (a non-escaping
 `alloca` can only be reached through the pointers it tracks; distinct regions never
 overlap), and on the loop and join constructions above. Like the scheduler's validator
@@ -143,8 +151,8 @@ structure Store where
 /-- A stack buffer that does not escape. -/
 structure Reg where
   state : Nat
-  /-- Fixed-offset cells: offset ↦ (bytes, value). -/
-  cells : Std.TreeMap Nat (Nat × Nat) := {}
+  /-- Fixed-offset cells: offset ↦ (width, value). -/
+  cells : Std.TreeMap Nat (W × Nat) := {}
   /-- Every byte outside `cells` is zero. -/
   clean : Bool := true
   size  : Nat
@@ -486,16 +494,24 @@ def kAlloca := 4
 def kCopyN := 5
 def kFillN := 6
 
+/-- Can a cell stored at width `stored` be forwarded directly to a load of width `loaded`?
+A `w1` store writes byte 0 or 1, which is also a valid `w8` value; a `w8` store may write
+any byte `0..255`, which is not safe to forward to a `w1` load (the interpreter rejects bytes
+above 1). -/
+def widthCompat (stored loaded : W) : Bool :=
+  stored == loaded || (stored == .w1 && loaded == .w8)
+
 /-- What a region state made by a write says about it: the state before it and, when the
-write covers a fixed range, that range (offset, bytes), with the value of a scalar store and
-whether the range was filled with zeros. -/
-def writeOf (nd : Node) : M (Option (Nat × Option (Nat × Nat) × Option Nat × Bool)) := do
+write covers a fixed range, that range (offset, bytes), with the bit-width and value of a
+scalar store and whether the range was filled with zeros. -/
+def writeOf (nd : Node) : M (Option (Nat × Option (Nat × Nat) × Option (Nat × Nat) × Bool)) := do
   match nd with
   | .mem k (prev :: off :: rest) nums =>
     let some o ← immOf? off | return some (prev, none, none, false)
     if k == kStore then
       match rest, nums with
-      | [v], [n] => return some (prev, some (o, n), some v, false)
+      | [v], [n, bits] => return some (prev, some (o, n), some (bits, v), false)
+      | [v], [n] => return some (prev, some (o, n), some (n * 8, v), false)
       | _, _ => return some (prev, none, none, false)
     else if k == kFill then
       match nums with
@@ -546,10 +562,15 @@ def loadGo : Nat → Nat → Nat → W → Array Nat → M Nat
       match ← writeOf nd with
       | some (prev, some (o', n), val, zeroFill) =>
         if o' + n ≤ o || o + w.bytes ≤ o' then loadGo fuel prev o w (passed.push st)
-        else if val.isSome && o' == o && n == w.bytes then loadFound st o w passed val
-        else if zeroFill && o' ≤ o && o + w.bytes ≤ o' + n then
-          loadFound st o w passed (some (← mkImm 0))
-        else loadFound st o w passed none
+        else match val with
+          | some (bits, v) =>
+            if o' == o && n == w.bytes && (bits == w.bits || (bits == 1 && w == .w8)) then
+              loadFound st o w passed (some v)
+            else loadFound st o w passed none
+          | none =>
+            if zeroFill && o' ≤ o && o + w.bytes ≤ o' + n then
+              loadFound st o w passed (some (← mkImm 0))
+            else loadFound st o w passed none
       | _ => loadFound st o w passed none
 
 def loadState (st0 : Nat) (o : Nat) (w : W) : M Nat := loadGo (1 <<< 20) st0 o w #[]
@@ -557,9 +578,9 @@ def loadState (st0 : Nat) (o : Nat) (w : W) : M Nat := loadGo (1 <<< 20) st0 o w
 /-- Load `bytes` at offset `off` of region `r`. -/
 def loadReg (r : Reg) (off : Nat) (w : W) : M Nat := do
   if let some o ← immOf? off then
-    if let some (n, v) := r.cells.get? o then
-      if n == w.bytes then return v
-    let overl := r.cells.foldl (fun acc o' (n', _) => acc || (o' < o + w.bytes && o < o' + n')) false
+    if let some (wc, v) := r.cells.get? o then
+      if widthCompat wc w then return v
+    let overl := r.cells.foldl (fun acc o' (wc', _) => acc || (o' < o + w.bytes && o < o' + wc'.bytes)) false
     if !overl && r.clean then return ← mkImm 0
     return ← loadState r.state o w
   mk (.load r.state off w.bits 0) (Rng.full w)
@@ -570,7 +591,8 @@ fill); otherwise the range's bytes are unknown and the region is no longer clean
 def dropCells (r : Reg) (o : Option Nat) (n : Option Nat) (covered : Bool) : Reg := Id.run do
   let mut cells := r.cells
   let mut clean := r.clean
-  for (o', (n', _)) in r.cells.toList do
+  for (o', (wc', _)) in r.cells.toList do
+    let n' := wc'.bytes
     let hit := match o, n with
       | some o, some n => o' < o + n && o < o' + n'
       | _, _ => true
@@ -717,11 +739,10 @@ def exec1 (side : Nat) (i : Inst) (s : Side) : M Side := do
     match rg_root with
     | some g =>
       let r := (s.regs.get? g).get!
-      let v ← loadReg r off w
       if let some o ← immOf? off then
-        -- the shadow of a cell (`Cfg.cert`) is reloaded from inside its buffer
-        if side == 1 && (← read).cert.contains d && o + w.bytes > r.size then
-          throw s!"the shadow {d} of buffer {g} is loaded from outside it"
+        if side == 1 && o + w.bytes > r.size then
+          throw s!"load from buffer {g} at {o} ({w.bytes}B) is outside it (size {r.size})"
+      let v ← loadReg r off w
       s ← bindR s d v rt
     | none =>
       let st ← match ← node root with
@@ -733,6 +754,9 @@ def exec1 (side : Nat) (i : Inst) (s : Side) : M Side := do
     match rg_root with
     | some g =>
       let r := (s.regs.get? g).get!
+      if let some o ← immOf? off then
+        if side == 1 && o + lane.bytes * n > r.size then
+          throw s!"vload from buffer {g} at {o} is outside it (size {r.size})"
       s := bind s d (← mk (.load r.state off lane.bits n) anyRng)
     | none =>
       let st ← match ← node root with
@@ -758,20 +782,27 @@ def exec1 (side : Nat) (i : Inst) (s : Side) : M Side := do
     | some g =>
       let r := (s.regs.get? g).get!
       let o ← immOf? off
+      if let some ov := o then
+        if side == 1 && ov + w.bytes > r.size then
+          throw s!"store to buffer {g} at {ov} ({w.bytes}B) is outside it (size {r.size})"
       let r := dropCells r o (some w.bytes) o.isSome
       let r := match o with
-        | some o => { r with cells := r.cells.insert o (w.bytes, v) }
+        | some o => { r with cells := r.cells.insert o (w, v) }
         | none => r
-      s := setReg s g { r with state := ← memK kStore [r.state, off, v] [w.bytes] }
+      s := setReg s g { r with state := ← memK kStore [r.state, off, v] [w.bytes, w.bits] }
     | none =>
-      s := { s with world := ← memK kStore [s.world, ← mkPtr root off, v] [w.bytes] }
+      s := { s with world := ← memK kStore [s.world, ← mkPtr root off, v] [w.bytes, w.bits] }
   | .vstore lane n a v =>
     let (root, off, rg_root) ← addrR side s a
     let v ← use side s v
     match rg_root with
     | some g =>
       let r := (s.regs.get? g).get!
-      let r := dropCells r (← immOf? off) (some (lane.bytes * n)) false
+      let o ← immOf? off
+      if let some ov := o then
+        if side == 1 && ov + lane.bytes * n > r.size then
+          throw s!"vstore to buffer {g} at {ov} is outside it (size {r.size})"
+      let r := dropCells r o (some (lane.bytes * n)) false
       s := setReg s g { r with state := ← memK kVStore [r.state, off, v] [lane.bytes, n] }
     | none =>
       s := { s with world := ← memK kVStore [s.world, ← mkPtr root off, v] [lane.bytes, n] }
@@ -781,6 +812,9 @@ def exec1 (side : Nat) (i : Inst) (s : Side) : M Side := do
     | some g =>
       let r := (s.regs.get? g).get!
       let o ← immOf? off
+      if let some ov := o then
+        if side == 1 && n > 0 && ov + n > r.size then
+          throw s!"memset of buffer {g} at {ov} ({n}B) is outside it (size {r.size})"
       if o == some 0 && n == r.size && byte == 0 then
         s := setReg s g { r with state := ← mk (.zero g) anyRng, cells := {}, clean := true }
       else
@@ -892,40 +926,45 @@ def writesOf : List Inst → List LocalId
   | i :: rest => writesOfI i ++ writesOf rest
 end
 
+mutual
+/-- The buffers (regions of `side`) that instruction `i` may write, and whether it may write
+the world (a store through anything else, a call, a heap operation, `par`). -/
+def memWritesI (roots : Std.HashMap LocalId LocalId) (written : Std.HashMap String Nat) :
+    Inst → Array LocalId × Bool → Array LocalId × Bool
+  | .store _ a _, (gs, w) | .vstore _ _ a _, (gs, w) | .memset a .., (gs, w)
+  | .fillBytes a .., (gs, w) | .memcpy a .., (gs, w) | .copyBytes a .., (gs, w) =>
+    match a.base with
+    | .local x => match roots.get? x with
+      | some g => (gs.push g, w)
+      | none => (gs, true)
+    | _ => (gs, true)
+  | .call _ _ callee args, (gs, _) =>
+    let wm := written.get? callee
+    (args.zipIdx.foldl (fun gs (v, k) => match v with
+      | .local x => match roots.get? x with
+        | some g => if (wm.map fun m => m &&& (1 <<< k) != 0).getD true then gs.push g else gs
+        | none => gs
+      | _ => gs) gs, true)
+  | .halloc .., (gs, _) | .hfree .., (gs, _) | .hrealloc .., (gs, _) | .par .., (gs, _) => (gs, true)
+  | .alloca d .., (gs, w) => match roots.get? d with
+    | some g => (gs.push g, w)
+    | none => (gs, w)
+  | .block _ b, acc | .loop _ b, acc => memWritesL roots written b acc
+  | .ite _ t e, acc => memWritesL roots written e (memWritesL roots written t acc)
+  | _, acc => acc
+
+def memWritesL (roots : Std.HashMap LocalId LocalId) (written : Std.HashMap String Nat) :
+    List Inst → Array LocalId × Bool → Array LocalId × Bool
+  | [], acc => acc
+  | i :: rest, acc => memWritesL roots written rest (memWritesI roots written i acc)
+end
+
 /-- The buffers (regions of `side`) that `xs` may write, and whether it may write the world
 (a store through anything else, a call, a heap operation, `par`). -/
-partial def memWrites (roots : Std.HashMap LocalId LocalId) (xs : List Inst)
+def memWrites (roots : Std.HashMap LocalId LocalId) (xs : List Inst)
     (written : Std.HashMap String Nat := {}) : List LocalId × Bool :=
-  let (gs, w) := go xs (#[], false)
+  let (gs, w) := memWritesL roots written xs (#[], false)
   (gs.toList, w)
-where
-  go (xs : List Inst) (acc : Array LocalId × Bool) : Array LocalId × Bool :=
-    xs.foldl (fun (gs, w) i =>
-      let base (a : Addr) : Array LocalId × Bool := match a.base with
-        | .local x => match roots.get? x with
-          | some g => (gs.push g, w)
-          | none => (gs, true)
-        | _ => (gs, true)
-      match i with
-      | .store _ a _ | .vstore _ _ a _ | .memset a .. | .fillBytes a .. | .memcpy a .. | .copyBytes a .. =>
-        base a
-      -- a call may write the buffers it is given at a parameter its callee may write
-      -- through (and the world)
-      | .call _ _ callee args =>
-        let wm := written.get? callee
-        (args.zipIdx.foldl (fun gs (v, k) => match v with
-          | .local x => match roots.get? x with
-            | some g => if (wm.map fun m => m &&& (1 <<< k) != 0).getD true then gs.push g else gs
-            | none => gs
-          | _ => gs) gs, true)
-      | .halloc .. | .hfree .. | .hrealloc .. | .par .. => (gs, true)
-      -- an `alloca` inside the walk (an inlined callee's) makes its buffer zero again
-      | .alloca d .. => match roots.get? d with
-        | some g => (gs.push g, w)
-        | none => (gs, w)
-      | .block _ b | .loop _ b => go b (gs, w)
-      | .ite _ t e => go e (go t (gs, w))
-      | _ => (gs, w)) acc
 
 /-- `xs` without repetitions, first occurrences in order (linear, unlike `eraseDups`). -/
 def dedup (xs : List Nat) : List Nat :=
@@ -965,24 +1004,21 @@ def joinSide (side : Nat) (j : Nat) (base : Side) (paths : List Side) (keys writ
     let rs := paths.map fun p => (p.regs.get? g).getD r0
     if rs.all (·.state == r0.state) then continue
     let state ← mk (.phi j (rs.map (·.state))) anyRng
-    -- the cells every path can still read
-    let mut cells : Std.TreeMap Nat (Nat × Nat) := {}
-    let offs := (rs.flatMap fun r => r.cells.toList.map fun (o, (n, _)) => (o, n)).eraseDups
-    for (o, n) in offs do
-      let w? : Option W := [W.w8, .w16, .w32, .w64, .w128].find? (·.bytes == n)
-      let some w := w? | continue
-      let off ← mkImm o
-      let vs ← rs.mapM fun r => loadReg r off w
-      -- a value that did not resolve is a load node: fine as a phi input
-      let v ← if vs.all (· == vs.head!) then pure vs.head! else mk (.phi j vs) (Rng.full w)
-      cells := cells.insert o (n, v)
+    -- the cells every path can still read; overlapping cells from different paths
+    -- (including different widths at the same offset) cannot stay nor keep the region clean
+    let mut cells : Std.TreeMap Nat (W × Nat) := {}
+    let offs := (rs.flatMap fun r => r.cells.toList.map fun (o, (wc, _)) => (o, wc)).eraseDups
+    let bad := offs.any fun (o, wc) => offs.any fun (o', wc') =>
+      (o != o' || wc != wc') && o < o' + wc'.bytes && o' < o + wc.bytes
+    if !bad then
+      for (o, w) in offs do
+        let off ← mkImm o
+        let vs ← rs.mapM fun r => loadReg r off w
+        -- a value that did not resolve is a load node: fine as a phi input
+        let v ← if vs.all (· == vs.head!) then pure vs.head! else mk (.phi j vs) (Rng.full w)
+        cells := cells.insert o (w, v)
     let clean := rs.all (·.clean)
-    -- overlapping cells from different paths cannot both stay
-    let cl := cells.toList
-    let bad := cl.any fun (o, (n, _)) => cl.any fun (o', (n', _)) =>
-      o != o' && o < o' + n' && o' < o + n
-    let cells' := if bad then {} else cells
-    regs := regs.insert g { r0 with state, cells := cells', clean := clean && !bad }
+    regs := regs.insert g { r0 with state, cells, clean := clean && !bad }
   return { s with regs }
 
 /-- Join the incoming paths (input side, output side) of a program point. -/
@@ -1004,14 +1040,24 @@ def pushBack (i : Option Inst) (xs : List Inst) : List Inst := match i with
   | some i => i :: xs
   | none => xs
 
-/-- A ghost block the output dropped is skippable if it can do nothing observable. -/
-partial def ghostPure (bound : List String) (xs : List Inst) : Bool := xs.all fun i => match i with
+mutual
+/-- Can instruction `i` of a ghost block do nothing observable? `bound`: the labels of the
+blocks around it inside the ghost block (a branch may only go to one of them). -/
+def ghostPureI (bound : List String) : Inst → Bool
   | .bin .. | .not .. | .zext .. | .trunc .. | .sext .. | .select .. | .mov .. | .addr ..
   | .dataAddr .. | .load .. | .vload .. | .prim .. | .assume .. => true
   | .br l | .brIf _ l => bound.contains l
   | .block l b => ghostPure (l :: bound) b
   | .ite _ t e => ghostPure bound t && ghostPure bound e
   | _ => false
+
+/-- A ghost block the output dropped is skippable if it can do nothing observable: it only
+writes locals (which the walker forgets), reads memory, assumes, and branches inside
+itself; no store, call, heap operation, `par`, loop, trap or return. -/
+def ghostPure (bound : List String) : List Inst → Bool
+  | [] => true
+  | i :: rest => ghostPureI bound i && ghostPure bound rest
+end
 
 def instName : Inst → String
   | .call _ _ n _ => s!"call {n}" | .ite .. => "ite" | .loop l _ => s!"loop {l}"
@@ -1049,13 +1095,13 @@ structure LoopKeys where
 
 def checkLoopRel (k : LoopKeys) (a b : Side) (where_ : String) : M Unit := do
   for x in k.joint do
-    let ta ← opnd 0 a (.local x)
-    let tb ← opnd 1 b (.local x)
+    let some ta := a.vals.get? x | throw s!"local {x} unbound on input {where_}"
+    let some tb := b.vals.get? x | throw s!"local {x} unbound on output {where_}"
     unless ta == tb do
       throw s!"local {x} differs {where_}: {← showTerm 4 ta} against {← showTerm 4 tb}"
   for (s, g, o, w) in k.certd do
     let some r := a.regs.get? g | throw s!"buffer {g} missing {where_}"
-    let vo ← opnd 1 b (.local s)
+    let some vo := b.vals.get? s | throw s!"scalar {s} unbound {where_}"
     let vi ← loadReg r (← mkImm o) w
     unless vo == vi do
       throw s!"scalar {s} (buffer {g} at {o}) differs {where_}: {← showTerm 4 vi} against {← showTerm 4 vo}"
@@ -1121,8 +1167,13 @@ def walk : Nat → List Inst → List Inst → Side → Side → M (Option (Side
         | none => return none
     | _ => pure ()
     -- ghost code (SPEC-v2 §1.3) is not code: Lower emits it only for the optimizer's
-    -- analyses (the reference path has none) and the optimizer deletes it
+    -- analyses (the reference path has none) and the optimizer deletes it. It still runs
+    -- on the input side, so it may be skipped only if it cannot be observed (`ghostPure`:
+    -- no trap, store, call or branch out), and the locals it writes are forgotten (a
+    -- ghost block that rewrote a live local would otherwise leave a stale term)
     unless isGhost l do throw s!"block {l}: the sides differ"
+    unless ghostPure [l] body do throw s!"ghost block {l} may be observed"
+    a := (writesOf body).foldl (fun s x => { s with vals := s.vals.erase x }) a
     xs := xs'; ys := pushBack ib ys'
   | some i, some j =>
     match i, j with
@@ -1318,8 +1369,11 @@ def loopRound : Nat → String → List Inst → List Inst → Side → Side →
   -- a buffer an inlined callee allocates inside the loop does not exist at its head on
   -- the input side: the scalars standing for it are rewritten before they are read
   let certd := (certd ++ certIdle).filter fun (_, g, _, _) => a.regs.contains g
+  let tempIn := setOf ((writesOf body).filter (!cfg.mut_[0]!.contains ·))
+  let tempOut := setOf ((writesOf body').filter (!cfg.mut_[1]!.contains ·))
   let joint := (dedup (wIn ++ wOut)).filter fun x =>
-    cfg.outReads.contains x && !cfg.cert.contains x && cfg.ty[0]!.contains x
+    cfg.outReads.contains x && !cfg.cert.contains x && cfg.ty[0]!.contains x &&
+    a.vals.contains x && b.vals.contains x && !tempIn.contains x && !tempOut.contains x
   let jointS := setOf joint
   let regsBoth := (dedup (gIn ++ gOut)).filter fun g => a.regs.contains g && b.regs.contains g
   let keys : LoopKeys := { joint, certd, regs := regsBoth }
@@ -1333,8 +1387,10 @@ def loopRound : Nat → String → List Inst → List Inst → Side → Side →
       a' := bind a' x t
       b' := bind b' x t
     else
-      if wInS.contains x then a' := bind a' x (← mk (.lphi j x 0) (rngOfTy (← tyOf 0 x)))
-      if wOutS.contains x then b' := bind b' x (← mk (.lphi j x 1) (rngOfTy (← tyOf 1 x)))
+      if wInS.contains x && a.vals.contains x then
+        a' := bind a' x (← mk (.lphi j x 0) (rngOfTy (← tyOf 0 x)))
+      if wOutS.contains x && b.vals.contains x then
+        b' := bind b' x (← mk (.lphi j x 1) (rngOfTy (← tyOf 1 x)))
   for g in dedup (gIn ++ gOut) do
     let shared := regsBoth.contains g
     if let some r := a'.regs.get? g then
@@ -1349,11 +1405,19 @@ def loopRound : Nat → String → List Inst → List Inst → Side → Side →
     let w ← mk (.lphi j (2 ^ 41) 2) anyRng
     a' := { a' with world := w }
     b' := { b' with world := w }
+  -- a local the body writes that is not a slot (a temp) has, at the head of a later
+  -- iteration, the value the body wrote, not its value before the loop: it is unbound at the
+  -- head (a well-formed temp has one defining instruction, so it is not bound there anyway;
+  -- one written before the loop and in it would otherwise keep a stale term)
+  a' := ((writesOf body).filter (!cfg.mut_[0]!.contains ·)).foldl
+    (fun s x => { s with vals := s.vals.erase x }) a'
+  b' := ((writesOf body').filter (!cfg.mut_[1]!.contains ·)).foldl
+    (fun s x => { s with vals := s.vals.erase x }) b'
   for (g, o, w) in keep do
     if let (some r0, some r) := (a.regs.get? g, a'.regs.get? g) then
-      a' := setReg a' g { r with cells := r.cells.insert o (w.bytes, ← loadReg r0 (← mkImm o) w) }
+      a' := setReg a' g { r with cells := r.cells.insert o (w, ← loadReg r0 (← mkImm o) w) }
     if let (some r0, some r) := (b.regs.get? g, b'.regs.get? g) then
-      b' := setReg b' g { r with cells := r.cells.insert o (w.bytes, ← loadReg r0 (← mkImm o) w) }
+      b' := setReg b' g { r with cells := r.cells.insert o (w, ← loadReg r0 (← mkImm o) w) }
   for (x, g, o, w) in certd do
     let some r := a'.regs.get? g | throw s!"buffer {g} missing at loop {l}"
     b' := bind b' x (← loadReg r (← mkImm o) w)
@@ -1365,13 +1429,14 @@ def loopRound : Nat → String → List Inst → List Inst → Side → Side →
   -- what no back edge changed keeps its value from the entry: walk again without the
   -- symbols for it (an `if` that never writes in this loop, a counter of a loop that
   -- runs once), so that what follows the loop knows it
-  let same (side : Nat) (x : LocalId) : M Bool := do
-    let h ← opnd side (if side == 0 then a' else b') (.local x)
-    backs.allM fun (ba, bb) => return (← opnd side (if side == 0 then ba else bb) (.local x)) == h
-  let fixIn ← wIn.filterM fun x => do
-    if jointS.contains x then return (← same 0 x) && (← same 1 x) else same 0 x
-  let fixOut ← wOut.filterM fun x => do
-    if jointS.contains x then return (← same 0 x) && (← same 1 x) else same 1 x
+  let same (side : Nat) (x : LocalId) : Bool :=
+    match (if side == 0 then a' else b').vals.get? x with
+    | some h => backs.all fun (ba, bb) => (if side == 0 then ba else bb).vals.get? x == some h
+    | none => false
+  let fixIn := wIn.filter fun x =>
+    if jointS.contains x then same 0 x && same 1 x else same 0 x
+  let fixOut := wOut.filter fun x =>
+    if jointS.contains x then same 0 x && same 1 x else same 1 x
   let regSame (side : Nat) (g : LocalId) : Bool :=
     let h := ((if side == 0 then a' else b').regs.get? g).map (·.state)
     backs.all fun (ba, bb) => ((if side == 0 then ba else bb).regs.get? g).map (·.state) == h
@@ -1405,7 +1470,8 @@ def loopRound : Nat → String → List Inst → List Inst → Side → Side →
     keep := keep ++ more
     modify fun st => { st with exits := before }
     return ← loopRound fuel l body body' a b wIn wOut gIn gOut world round keep
-  if round < 4 && !(fixIn.isEmpty && fixOut.isEmpty && fixGIn.isEmpty && fixGOut.isEmpty && !fixWorld) then
+  let asym := joint.any fun x => !wInS.contains x || !wOutS.contains x
+  if (round < 4 || asym) && !(fixIn.isEmpty && fixOut.isEmpty && fixGIn.isEmpty && fixGOut.isEmpty && !fixWorld) then
     let fi := setOf fixIn
     let fo := setOf fixOut
     wIn := wIn.filter (!fi.contains ·)
@@ -1423,28 +1489,51 @@ end
 
 /-! ## Functions -/
 
-partial def readsOf (xs : List Inst) : List LocalId := xs.flatMap fun i =>
-  let ad (a : Addr) : List Operand := a.base :: a.index.toList
-  let os : List Operand := match i with
-    | .bin _ _ _ a b => [a, b]
-    | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a | .mov _ a => [a]
-    | .select _ _ c a b => [c, a, b]
-    | .addr _ a | .load _ _ a | .memset a .. | .vload _ _ _ a => ad a
-    | .store _ a v | .vstore _ _ a v => v :: ad a
-    | .memcpy a b _ => ad a ++ ad b
-    | .copyBytes a b n => n :: ad a ++ ad b
-    | .fillBytes a b n => b :: n :: ad a
-    | .halloc _ n _ => [n]
-    | .hfree p => [p]
-    | .hrealloc _ p n => n :: p.toList
-    | .call _ _ _ vs | .ret vs | .prim _ _ vs => vs
-    | .par _ c n => [c, n]
-    | .ite c .. | .brIf c _ | .assume c _ => [c]
-    | _ => []
-  (os.filterMap fun | .local x => some x | _ => none) ++ match i with
-    | .block _ b | .loop _ b => readsOf b
-    | .ite _ t e => readsOf t ++ readsOf e
-    | _ => []
+mutual
+def readsOfI : Inst → List LocalId
+  | .bin _ _ _ a b => [a, b].filterMap fun | .local x => some x | _ => none
+  | .not _ _ a | .zext _ _ _ a | .trunc _ _ _ a | .sext _ _ _ a | .mov _ a =>
+    [a].filterMap fun | .local x => some x | _ => none
+  | .select _ _ c a b => [c, a, b].filterMap fun | .local x => some x | _ => none
+  | .addr _ a | .load _ _ a | .memset a .. | .vload _ _ _ a =>
+    (a.base :: a.index.toList).filterMap fun | .local x => some x | _ => none
+  | .store _ a v | .vstore _ _ a v =>
+    (v :: a.base :: a.index.toList).filterMap fun | .local x => some x | _ => none
+  | .memcpy a b _ =>
+    (a.base :: a.index.toList ++ b.base :: b.index.toList).filterMap fun | .local x => some x | _ => none
+  | .copyBytes a b n =>
+    (n :: a.base :: a.index.toList ++ b.base :: b.index.toList).filterMap fun | .local x => some x | _ => none
+  | .fillBytes a b n =>
+    (b :: n :: a.base :: a.index.toList).filterMap fun | .local x => some x | _ => none
+  | .halloc _ n _ => [n].filterMap fun | .local x => some x | _ => none
+  | .hfree p => [p].filterMap fun | .local x => some x | _ => none
+  | .hrealloc _ p n => (n :: p.toList).filterMap fun | .local x => some x | _ => none
+  | .call _ _ _ vs | .ret vs | .prim _ _ vs =>
+    vs.filterMap fun | .local x => some x | _ => none
+  | .par _ c n => [c, n].filterMap fun | .local x => some x | _ => none
+  | .ite c t e =>
+    ([c].filterMap fun | .local x => some x | _ => none) ++ readsOf t ++ readsOf e
+  | .brIf c _ | .assume c _ => [c].filterMap fun | .local x => some x | _ => none
+  | .block _ b | .loop _ b => readsOf b
+  | _ => []
+
+def readsOf : List Inst → List LocalId
+  | [] => []
+  | i :: rest => readsOfI i ++ readsOf rest
+end
+
+mutual
+/-- Every `block` / `loop` label declared in `i`. -/
+def labelsOfI : Inst → List String
+  | .block l b | .loop l b => l :: labelsOf b
+  | .ite _ t e => labelsOf t ++ labelsOf e
+  | _ => []
+
+/-- Every `block` / `loop` label declared in `xs`. -/
+def labelsOf : List Inst → List String
+  | [] => []
+  | i :: rest => labelsOfI i ++ labelsOf rest
+end
 
 /-- The constant an operand has from constant temps (`known`). -/
 def constOf (known : Std.HashMap LocalId Nat) : Operand → Option Nat
@@ -1641,8 +1730,11 @@ partial def regionScan (f : Func) (kept : Std.HashMap String Nat := {}) :
   -- of branches on constants: the validator's own folding never enters them (inlining
   -- leaves `if 0:` arms that pass a buffer to a call, which would make it escape)
   let insts := (liveInsts mutable {} f.body #[]).2
-  -- every write of each local: `some y` for a copy of (or address into) local `y`
+  -- every write of each local: `some y` for a copy of (or address into) local `y`.
+  -- parameters come from the caller, so a mutable parameter overwritten with a stack buffer
+  -- address must not be mistaken for always pointing into that buffer.
   let mut srcs : Std.HashMap LocalId (List (Option LocalId)) := {}
+  for p in f.params do srcs := srcs.insert p [none]
   for i in insts do
     let add (d : LocalId) (src : Option LocalId) (m : Std.HashMap LocalId (List (Option LocalId))) :=
       m.insert d (src :: m.getD d [])
@@ -1734,101 +1826,237 @@ structure Replay where
   slots  : List LocalId := []
   /-- The copies' stack buffers, moved to the prologue. -/
   hoisted : Array Inst := #[]
+  /-- Local ids already in use by the caller or earlier inlined copies. -/
+  usedLocals : Std.HashSet LocalId := {}
+  /-- Block/loop labels already in use by the caller or earlier inlined copies. -/
+  usedLabels : Std.HashSet String := {}
 
-partial def renameCopy (base : Nat) (pfx : String) (exit : String) (ds : List LocalId)
-    (xs : List Inst) : List Inst := xs.flatMap fun i =>
-  let id := (base + ·)
-  let lb := fun (l : String) => s!"{pfx}_{base}_{l}"
-  let op : Operand → Operand := fun | .local n => .local (id n) | o => o
-  let ad : Addr → Addr := fun a => { a with base := op a.base, index := a.index.map op }
-  let r := renameCopy base pfx exit ds
-  match i with
-  | .bin d k w a b => [.bin (id d) k w (op a) (op b)]
-  | .not d w a => [.not (id d) w (op a)]
-  | .zext d a b x => [.zext (id d) a b (op x)]
-  | .trunc d a b x => [.trunc (id d) a b (op x)]
-  | .sext d a b x => [.sext (id d) a b (op x)]
-  | .select d ty c a b => [.select (id d) ty (op c) (op a) (op b)]
-  | .mov d x => [.mov (id d) (op x)]
-  | .alloca d n a => [.alloca (id d) n a]
-  | .dataAddr d g => [.dataAddr (id d) g]
-  | .addr d a => [.addr (id d) (ad a)]
-  | .load d w a => [.load (id d) w (ad a)]
-  | .store w a x => [.store w (ad a) (op x)]
-  | .memcpy a b n => [.memcpy (ad a) (ad b) n]
-  | .memset a b n => [.memset (ad a) b n]
-  | .prim ds' p vs => [.prim (ds'.map id) p (vs.map op)]
-  | .vload d l n a => [.vload (id d) l n (ad a)]
-  | .vstore l n a x => [.vstore l n (ad a) (op x)]
-  | .assume c o => [.assume (op c) o]
-  | .par g c n => [.par g (op c) (op n)]
-  | .copyBytes a b n => [.copyBytes (ad a) (ad b) (op n)]
-  | .fillBytes a b n => [.fillBytes (ad a) (op b) (op n)]
-  | .halloc d n a => [.halloc (id d) (op n) a]
-  | .hfree p => [.hfree (op p)]
-  | .hrealloc d p n => [.hrealloc (id d) (p.map op) (op n)]
-  | .call k ds' g vs => [.call k (ds'.map id) g (vs.map op)]
-  | .block l b => [.block (lb l) (r b)]
-  | .loop l b => [.loop (lb l) (r b)]
-  | .ite c t e => [.ite (op c) (r t) (r e)]
-  | .br l => [.br (lb l)]
-  | .brIf c l => [.brIf (op c) (lb l)]
-  | .ret vs => (ds.zip vs).map (fun (d, x) => Inst.mov d (op x)) ++ [.br exit]
+mutual
+def renameCopyI (base : Nat) (pfx : String) (exit : String) (ds : List LocalId) : Inst → List Inst
+  | .bin d k w a b =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.bin (base + d) k w (op a) (op b)]
+  | .not d w a =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.not (base + d) w (op a)]
+  | .zext d a b x =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.zext (base + d) a b (op x)]
+  | .trunc d a b x =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.trunc (base + d) a b (op x)]
+  | .sext d a b x =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.sext (base + d) a b (op x)]
+  | .select d ty c a b =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.select (base + d) ty (op c) (op a) (op b)]
+  | .mov d x =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.mov (base + d) (op x)]
+  | .alloca d n a => [.alloca (base + d) n a]
+  | .dataAddr d g => [.dataAddr (base + d) g]
+  | .addr d a =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    let ad : Addr → Addr := fun a => { a with base := op a.base, index := a.index.map op }
+    [.addr (base + d) (ad a)]
+  | .load d w a =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    let ad : Addr → Addr := fun a => { a with base := op a.base, index := a.index.map op }
+    [.load (base + d) w (ad a)]
+  | .store w a x =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    let ad : Addr → Addr := fun a => { a with base := op a.base, index := a.index.map op }
+    [.store w (ad a) (op x)]
+  | .memcpy a b n =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    let ad : Addr → Addr := fun a => { a with base := op a.base, index := a.index.map op }
+    [.memcpy (ad a) (ad b) n]
+  | .memset a b n =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    let ad : Addr → Addr := fun a => { a with base := op a.base, index := a.index.map op }
+    [.memset (ad a) b n]
+  | .prim ds' p vs =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.prim (ds'.map (base + ·)) p (vs.map op)]
+  | .vload d l n a =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    let ad : Addr → Addr := fun a => { a with base := op a.base, index := a.index.map op }
+    [.vload (base + d) l n (ad a)]
+  | .vstore l n a x =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    let ad : Addr → Addr := fun a => { a with base := op a.base, index := a.index.map op }
+    [.vstore l n (ad a) (op x)]
+  | .assume c o =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.assume (op c) o]
+  | .par g c n =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.par g (op c) (op n)]
+  | .copyBytes a b n =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    let ad : Addr → Addr := fun a => { a with base := op a.base, index := a.index.map op }
+    [.copyBytes (ad a) (ad b) (op n)]
+  | .fillBytes a b n =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    let ad : Addr → Addr := fun a => { a with base := op a.base, index := a.index.map op }
+    [.fillBytes (ad a) (op b) (op n)]
+  | .halloc d n a =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.halloc (base + d) (op n) a]
+  | .hfree p =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.hfree (op p)]
+  | .hrealloc d p n =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.hrealloc (base + d) (p.map op) (op n)]
+  | .call k ds' g vs =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.call k (ds'.map (base + ·)) g (vs.map op)]
+  | .block l b => [.block s!"{pfx}_{base}_{l}" (renameCopy base pfx exit ds b)]
+  | .loop l b => [.loop s!"{pfx}_{base}_{l}" (renameCopy base pfx exit ds b)]
+  | .ite c t e =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.ite (op c) (renameCopy base pfx exit ds t) (renameCopy base pfx exit ds e)]
+  | .br l => [.br s!"{pfx}_{base}_{l}"]
+  | .brIf c l =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    [.brIf (op c) s!"{pfx}_{base}_{l}"]
+  | .ret vs =>
+    let op : Operand → Operand := fun | .local n => .local (base + n) | o => o
+    (ds.zip vs).map (fun (d, x) => Inst.mov d (op x)) ++ [.br exit]
   | .trap k n => [.trap k n]
 
+def renameCopy (base : Nat) (pfx : String) (exit : String) (ds : List LocalId) :
+    List Inst → List Inst
+  | [] => []
+  | i :: rest => renameCopyI base pfx exit ds i ++ renameCopy base pfx exit ds rest
+end
+
+mutual
 /-- Replace each `alloca` of a copy by a zero fill of the same bytes, the `alloca` itself
 moving to the caller's prologue. -/
-partial def hoist (xs : List Inst) : StateT Replay (Except String) (List Inst) := do
-  let mut out : Array Inst := #[]
-  for i in xs do
-    match i with
-    | .alloca d n a =>
-      modify fun s => { s with hoisted := s.hoisted.push (.alloca d n a) }
-      if n > 0 then out := out.push (.memset { base := .local d } 0 n)
-    | .block l b => out := out.push (.block l (← hoist b))
-    | .loop l b => out := out.push (.loop l (← hoist b))
-    | .ite c t e =>
-      let t ← hoist t
-      out := out.push (.ite c t (← hoist e))
-    | _ => out := out.push i
-  return out.toList
+def hoistI : Inst → StateT Replay (Except String) (List Inst)
+  | .alloca d n a => do
+    modify fun s => { s with hoisted := s.hoisted.push (.alloca d n a) }
+    return if n > 0 then [.memset { base := .local d } 0 n] else []
+  | .block l b => return [.block l (← hoist b)]
+  | .loop l b => return [.loop l (← hoist b)]
+  | .ite c t e => do
+    let t ← hoist t
+    let e ← hoist e
+    return [.ite c t e]
+  | i => return [i]
+
+def hoist : List Inst → StateT Replay (Except String) (List Inst)
+  | [] => return []
+  | i :: rest => do
+    let h ← hoistI i
+    let t ← hoist rest
+    return h ++ t
+end
+
+/-- All local ids of function `f` (declared locals, parameters, reads and writes in its body). -/
+def funcLocalIds (f : Func) : List LocalId :=
+  dedup (f.locals.map (·.id) ++ f.params ++ writesOf f.body ++ readsOf f.body)
+
+mutual
+/-- Total trap-site id collector for `replayI`. -/
+def siteIdsVI : Inst → List Nat
+  | .trap _ k => [k]
+  | .block _ b | .loop _ b => siteIdsV b
+  | .ite _ t e => siteIdsV t ++ siteIdsV e
+  | _ => []
+
+def siteIdsV : List Inst → List Nat
+  | [] => []
+  | i :: rest => siteIdsVI i ++ siteIdsV rest
+end
+
+mutual
+/-- Total trap-site renumberer for `replayI`. -/
+def mapSitesVI (f : Nat → Nat) : Inst → Inst
+  | .trap r k => .trap r (f k)
+  | .block l b => .block l (mapSitesV f b)
+  | .loop l b => .loop l (mapSitesV f b)
+  | .ite c t e => .ite c (mapSitesV f t) (mapSitesV f e)
+  | i => i
+
+def mapSitesV (f : Nat → Nat) : List Inst → List Inst
+  | [] => []
+  | i :: rest => mapSitesVI f i :: mapSitesV f rest
+end
+
+mutual
+/-- Expand the calls the log names, visiting calls in the inliner's order.
+`fuel` bounds the nesting depth of inlined calls. -/
+def replayI (fuel : Nat) (m : Module) (pfx : String) : Inst → StateT Replay (Except String) (List Inst)
+  | .call .direct ds name args => do
+    let st ← get
+    let visit := st.visits
+    set { st with visits := visit + 1 }
+    match st.todo with
+    | (v, base, siteBase) :: rest =>
+      if v == visit then
+        let some f := m.findFunc? name | throw s!"the inliner names a call of {name}, not in the module"
+        unless f.params.length == args.length do throw s!"inlined call of {name}: arity"
+        unless f.results.length == ds.length do throw s!"inlined call of {name}: result arity"
+        unless dedup f.params == f.params do throw s!"inlined call of {name}: duplicate parameter"
+        let exit := s!"{pfx}_{base}_exit"
+        let calleeIds := funcLocalIds f
+        let mut ul := st.usedLocals
+        for id in calleeIds do
+          let nid := base + id
+          if ul.contains nid then throw s!"inlined call of {name}: local {nid} collides"
+          ul := ul.insert nid
+        let calleeLabs := labelsOf f.body
+        let mut ub := st.usedLabels
+        if ub.contains exit then throw s!"inlined call of {name}: label {exit} collides"
+        ub := ub.insert exit
+        for lb in calleeLabs do
+          let nlb := s!"{pfx}_{base}_{lb}"
+          if nlb == exit || ub.contains nlb then throw s!"inlined call of {name}: label {nlb} collides"
+          ub := ub.insert nlb
+        let body := renameCopy base pfx exit ds f.body
+        let ids := (siteIdsV body).eraseDups
+        let tbl : Std.HashMap Nat Nat := ids.zipIdx.foldl (fun t (k, j) => t.insert k (siteBase + j)) {}
+        let body := mapSitesV (fun k => tbl.getD k k) body
+        let fresh := (f.locals.map fun l => Local.mk (base + l.id) l.name l.ty l.mutable).toArray
+        modify fun s => { s with todo := rest, slots := s.slots ++ ds, locals := s.locals ++ fresh,
+                                 usedLocals := ul, usedLabels := ub }
+        let init := (f.params.zip args).map fun (p, a) => Inst.mov (base + p) a
+        -- `inline fun` copies: each stack buffer becomes one buffer of the caller, zeroed
+        -- where the callee allocated it
+        let body ← if pfx == "inl" then hoist body else pure body
+        let body ← match fuel with
+          | 0 => throw s!"inlined call of {name}: replay depth exhausted"
+          | fuel' + 1 => replayL fuel' m pfx body
+        return init ++ [.block exit body]
+      else return [.call .direct ds name args]
+    | [] => return [.call .direct ds name args]
+  | .block l b => return [.block l (← replayL fuel m pfx b)]
+  | .loop l b => return [.loop l (← replayL fuel m pfx b)]
+  | .ite c t e => do
+    let t ← replayL fuel m pfx t
+    let e ← replayL fuel m pfx e
+    return [.ite c t e]
+  | i => return [i]
+termination_by i => (fuel, sizeOf i)
+
+def replayL (fuel : Nat) (m : Module) (pfx : String) : List Inst → StateT Replay (Except String) (List Inst)
+  | [] => return []
+  | i :: rest => do
+    let h ← replayI fuel m pfx i
+    let t ← replayL fuel m pfx rest
+    return h ++ t
+termination_by xs => (fuel, sizeOf xs)
+end
 
 /-- Expand the calls the log names, visiting calls in the inliner's order. -/
-partial def replay (m : Module) (pfx : String) (xs : List Inst) :
+def replay (m : Module) (pfx : String) (xs : List Inst) :
     StateT Replay (Except String) (List Inst) := do
-  let mut out : Array Inst := #[]
-  for i in xs do
-    match i with
-    | .call .direct ds name args =>
-      let st ← get
-      let visit := st.visits
-      set { st with visits := visit + 1 }
-      if let (v, base, siteBase) :: rest := st.todo then
-        if v == visit then
-          let some f := m.findFunc? name | throw s!"the inliner names a call of {name}, not in the module"
-          unless f.params.length == args.length do throw s!"inlined call of {name}: arity"
-          let exit := s!"{pfx}_{base}_exit"
-          let body := renameCopy base pfx exit ds f.body
-          let ids := (siteIds body).eraseDups
-          let tbl : Std.HashMap Nat Nat := ids.zipIdx.foldl (fun t (k, j) => t.insert k (siteBase + j)) {}
-          let body := mapSites (fun k => tbl.getD k k) body
-          let fresh := (f.locals.map fun l => Local.mk (base + l.id) l.name l.ty l.mutable).toArray
-          modify fun s => { s with todo := rest, slots := s.slots ++ ds, locals := s.locals ++ fresh }
-          let init := (f.params.zip args).map fun (p, a) => Inst.mov (base + p) a
-          -- `inline fun` copies: each stack buffer becomes one buffer of the caller, zeroed
-          -- where the callee allocated it
-          let body ← if pfx == "inl" then hoist body else pure body
-          let body ← replay m pfx body
-          out := out ++ init.toArray.push (.block exit body)
-          continue
-      out := out.push i
-    | .block l b => out := out.push (.block l (← replay m pfx b))
-    | .loop l b => out := out.push (.loop l (← replay m pfx b))
-    | .ite c t e =>
-      let t ← replay m pfx t
-      out := out.push (.ite c t (← replay m pfx e))
-    | _ => out := out.push i
-  return out.toList
+  let st ← get
+  replayL st.todo.length m pfx xs
 
 /-- The input with the inlined calls expanded: first those of `inlineAlways` (`inl_`), then
 those of `inlineBody` (`opt_inline_`) over the result. -/
@@ -1836,7 +2064,9 @@ def expandInlined (m : Module) (f : Func) (always body : List InlinedCall) : Exc
   let mut f := f
   for (pfx, log) in [("inl", always), ("opt_inline", body)] do
     if log.isEmpty then continue
-    let (b, st) ← (replay m pfx f.body).run { todo := log }
+    let ul := (funcLocalIds f).foldl (fun s x => s.insert x) {}
+    let ub := (labelsOf f.body).foldl (fun s l => s.insert l) {}
+    let (b, st) ← (replay m pfx f.body).run { todo := log, usedLocals := ul, usedLabels := ub }
     unless st.todo.isEmpty do throw s!"the inliner names {st.todo.length} calls the input does not have"
     let locals := (f.locals ++ st.locals.toList).map fun l =>
       if st.slots.contains l.id then { l with mutable := true } else l

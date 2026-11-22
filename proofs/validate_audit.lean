@@ -1,6 +1,7 @@
 import Lean
 import Clever.Flow.ValidateProofs
 import Clever.Flow.ValidateSound
+import Clever.Flow.ValidateMemSem
 import Clever.Prim.BoundsProofs
 /-!
 Axiom audit of the translation validator's proofs (SPEC-v3 §6.12):
@@ -8,8 +9,13 @@ Axiom audit of the translation validator's proofs (SPEC-v3 §6.12):
 * the value rules (`Clever/Flow/ValidateProofs.lean`) and the path-fact rules;
 * the soundness of the walker against `FlowSem` (`Clever/Flow/ValidateSem.lean`,
   `Clever/Flow/ValidateSound.lean`), up to the end-to-end theorems `checkFunc_sound`
-  (branches and joins) and `checkFunc_sound_straight`; every theorem of those two files is
-  listed.
+  (branches and joins), `checkFunc_sound_straight`, and `checkFunc_sound_cf` /
+  `checkFunc_sound_lin` / `checkFunc_sound_blocks` (blocks, loops, `br`, `brIf`, `assume`,
+  ghost code and the guards the linear engine removed);
+* memory/region semantics, cell cache soundness (`Validate.Reg`/`dropCells`/`hoist`),
+  direct-call/module semantics, and end-to-end inlining replay soundness
+  (`Clever/Flow/ValidateMemSem.lean`, up to `expandInlined_refinesMod`);
+  every theorem of those files is listed.
 
 Checked twice: when the file is elaborated (`lake env lean proofs/validate_audit.lean`
 fails if a theorem is missing or depends on an axiom other than `propext`,
@@ -152,6 +158,131 @@ def required : List Name := [
   `Clever.Flow.Validate.RO.eqTerms, `Clever.Flow.Validate.RO.worldDiff,
   `Clever.Flow.Validate.SideOk.prefix, `Clever.Flow.Validate.SideRel.of_vals,
   `Clever.Flow.Validate.TySide.of_vals,
+  -- blocks, branches out, assumptions, removed guards: the semantics
+  `Clever.Flow.FlowSem.exec_succ_block, `Clever.Flow.FlowSem.reach_block,
+  `Clever.Flow.FlowSem.reach_br, `Clever.Flow.FlowSem.reach_brIf,
+  `Clever.Flow.FlowSem.reach_assume, `Clever.Flow.FlowSem.dropG_append,
+  `Clever.Flow.FlowSem.dropGI_none, `Clever.Flow.FlowSem.dropG_none,
+  `Clever.Flow.FlowSem.dropGuards_nil, `Clever.Flow.FlowSem.reach_deadGuard,
+  `Clever.Flow.FlowSem.Refines.trans,
+  -- blocks, branches out, assumptions, removed guards: the walker (exits kept, the fragment,
+  -- `advance`, the recorded exits, the run-free and the run invariants, ghost code, the whole
+  -- function)
+  `Clever.Flow.Validate.XK.of_ro, `Clever.Flow.Validate.XK.bind,
+  `Clever.Flow.Validate.XK.pure, `Clever.Flow.Validate.XK.throw, `Clever.Flow.Validate.XK.get,
+  `Clever.Flow.Validate.XK.read, `Clever.Flow.Validate.XK.modify,
+  `Clever.Flow.Validate.XK.modifyGet, `Clever.Flow.Validate.XK.ite,
+  `Clever.Flow.Validate.XK.forIn, `Clever.Flow.Validate.XK.mapM, `Clever.Flow.Validate.XK.mkN,
+  `Clever.Flow.Validate.XK.fresh, `Clever.Flow.Validate.XK.step,
+  `Clever.Flow.Validate.XK.noteRng, `Clever.Flow.Validate.XK.note,
+  `Clever.Flow.Validate.XK.mkImm, `Clever.Flow.Validate.XK.opnd, `Clever.Flow.Validate.XK.use,
+  `Clever.Flow.Validate.XK.binNode, `Clever.Flow.Validate.XK.binMul,
+  `Clever.Flow.Validate.XK.binAdd, `Clever.Flow.Validate.XK.binTF,
+  `Clever.Flow.Validate.XK.binT, `Clever.Flow.Validate.XK.unT, `Clever.Flow.Validate.XK.bindR,
+  `Clever.Flow.Validate.XK.tyOf, `Clever.Flow.Validate.XK.add64,
+  `Clever.Flow.Validate.XK.addrT, `Clever.Flow.Validate.XK.mkPtr,
+  `Clever.Flow.Validate.XK.addrR, `Clever.Flow.Validate.XK.memK,
+  `Clever.Flow.Validate.XK.writeOf, `Clever.Flow.Validate.XK.loadFound,
+  `Clever.Flow.Validate.XK.loadGo, `Clever.Flow.Validate.XK.loadState,
+  `Clever.Flow.Validate.XK.loadReg, `Clever.Flow.Validate.XK.copyOp,
+  `Clever.Flow.Validate.XK.exec1, `Clever.Flow.Validate.XK.assumeCond,
+  `Clever.Flow.Validate.XK.advanceF, `Clever.Flow.Validate.XK.advance,
+  `Clever.Flow.Validate.XK.joinSide, `Clever.Flow.Validate.XK.joinPaths,
+  `Clever.Flow.Validate.XK.checkLoopRel, `Clever.Flow.Validate.XK.callRegions,
+  `Clever.Flow.Validate.CfL.append, `Clever.Flow.Validate.cfI_cases,
+  `Clever.Flow.Validate.guardSite_ite, `Clever.Flow.Validate.writes_brIf,
+  `Clever.Flow.Validate.AdvIP.stop, `Clever.Flow.Validate.AdvIP.pre,
+  `Clever.Flow.Validate.iteDecide_ip, `Clever.Flow.Validate.advanceF_cfip,
+  `Clever.Flow.Validate.dropGI_keep, `Clever.Flow.Validate.dropG_cons,
+  `Clever.Flow.Validate.dropG_ite_arm, `Clever.Flow.Validate.AdvRun.stop,
+  `Clever.Flow.Validate.AdvRun.pre, `Clever.Flow.Validate.iteDecide_run,
+  `Clever.Flow.Validate.advanceF_cf, `Clever.Flow.Validate.ex_of_exits,
+  `Clever.Flow.Validate.addExit_spec, `Clever.Flow.Validate.takeExits_spec,
+  `Clever.Flow.Validate.restore_spec, `Clever.Flow.Validate.Frame.refl,
+  `Clever.Flow.Validate.Frame.trans, `Clever.Flow.Validate.ExitsOK.same,
+  `Clever.Flow.Validate.ExitsOK.trans, `Clever.Flow.Validate.IPres.cont,
+  `Clever.Flow.Validate.IPres.stop, `Clever.Flow.Validate.advance_cfip,
+  `Clever.Flow.Validate.advance_cf, `Clever.Flow.Validate.blockBoth_cfip,
+  `Clever.Flow.Validate.ok_guard, `Clever.Flow.Validate.ok_linstep,
+  `Clever.Flow.Validate.ok_oassume, `Clever.Flow.Validate.ExitsOK.mono,
+  `Clever.Flow.Validate.Frame.of_vals, `Clever.Flow.Validate.eraseVals_get,
+  `Clever.Flow.Validate.eraseVals_fields, `Clever.Flow.Validate.SideOk.of_fields,
+  `Clever.Flow.Validate.writes_tail, `Clever.Flow.Validate.writes_ite_t,
+  `Clever.Flow.Validate.writes_ite_e, `Clever.Flow.Validate.writes_block,
+  `Clever.Flow.Validate.ExitsOK.addExit, `Clever.Flow.Validate.eraseVals_ok,
+  `Clever.Flow.Validate.eraseVals_frame, `Clever.Flow.Validate.walk_cfip_step,
+  `Clever.Flow.Validate.walk_cfip, `Clever.Flow.Validate.dropGI_ghost,
+  `Clever.Flow.Validate.dropG_ghost, `Clever.Flow.Validate.state_set_get,
+  `Clever.Flow.Validate.ghost_exec, `Clever.Flow.Validate.After.prefix,
+  `Clever.Flow.Validate.After.congr, `Clever.Flow.Validate.After.sideOk,
+  `Clever.Flow.Validate.joinPaths_some, `Clever.Flow.Validate.outEq_br,
+  `Clever.Flow.Validate.outEq_next, `Clever.Flow.Validate.blockBoth_cf,
+  `Clever.Flow.Validate.ksOf_one, `Clever.Flow.Validate.dropG_one,
+  `Clever.Flow.Validate.dropGI_dead, `Clever.Flow.Validate.reach_err,
+  `Clever.Flow.Validate.walk_cf_step, `Clever.Flow.Validate.walk_cf,
+  `Clever.Flow.Validate.hashSet_foldl_contains, `Clever.Flow.Validate.ksOf_zero_eq,
+  `Clever.Flow.Validate.reach_ks, `Clever.Flow.Validate.checkFunc_sound_cf,
+  `Clever.Flow.Validate.checkFunc_sound_lin, `Clever.Flow.Validate.checkFunc_sound_blocks,
+  -- loops: the semantics of iterations, and runs change only what they write
+  `Clever.Flow.FlowSem.exec_succ_loop, `Clever.Flow.FlowSem.LoopRuns.ne_err,
+  `Clever.Flow.FlowSem.reach_loop, `Clever.Flow.Validate.exec_frame,
+  -- loops: multi-round narrowing and `Inst.loop` refinement wired into `walk_cfip`/`walk_cf`
+  `Clever.Flow.Validate.val_setLval, `Clever.Flow.Validate.Fresh.setLval,
+  `Clever.Flow.Validate.rngOfTy_zero, `Clever.Flow.Validate.tyLval_default,
+  `Clever.Flow.Validate.TyLval.of_lval, `Clever.Flow.Validate.TyLval.setLval,
+  `Clever.Flow.Validate.Agrees.setLval, `Clever.Flow.Validate.ok_forIn_mem_inv,
+  `Clever.Flow.Validate.writes_loop, `Clever.Flow.Validate.writesOfI_dropGI,
+  `Clever.Flow.Validate.writesOf_dropG, `Clever.Flow.Validate.memWritesI_cfI,
+  `Clever.Flow.Validate.memWritesL_cfL, `Clever.Flow.Validate.memWrites_cfL,
+  `Clever.Flow.Validate.mem_dedup_aux, `Clever.Flow.Validate.mem_dedup,
+  `Clever.Flow.Validate.mem_setOf, `Clever.Flow.Validate.mutWrites_spec,
+  `Clever.Flow.Validate.filter_false_nil, `Clever.Flow.Validate.treeMap_contains_empty,
+  `Clever.Flow.Validate.checkLoopRel_empty_spec, `Clever.Flow.Validate.for_backs_checkLoopRel_spec,
+  `Clever.Flow.Validate.loopHead_spec, `Clever.Flow.Validate.ok_if_unit,
+  `Clever.Flow.Validate.ok_if_split, `Clever.Flow.Validate.loopRound_cfip,
+  `Clever.Flow.Validate.loopBoth_cfip, `Clever.Flow.Validate.exec_dom_mono,
+  `Clever.Flow.Validate.loopRuns_ne_br, `Clever.Flow.Validate.loopRound_cf,
+  `Clever.Flow.Validate.loopBoth_cf,
+  -- memory, regions, cell cache, direct calls, and inlining replay (`ValidateMemSem.lean`)
+  `Clever.Flow.MemSem.pow_256_eq_modulus, `Clever.Flow.MemSem.readLE_lt,
+  `Clever.Flow.MemSem.loadW_lt, `Clever.Flow.MemSem.readLE_zero,
+  `Clever.Flow.MemSem.loadW_zeroBytes, `Clever.Flow.MemSem.readLE_congr,
+  `Clever.Flow.MemSem.loadW_congr, `Clever.Flow.MemSem.writeLE_outside,
+  `Clever.Flow.MemSem.uint8_toNat_ofNat_mod, `Clever.Flow.MemSem.readLE_writeLE_same,
+  `Clever.Flow.MemSem.loadW_storeW_same, `Clever.Flow.MemSem.loadW_storeW_w1_w8,
+  `Clever.Flow.MemSem.loadW_storeW_compat, `Clever.Flow.MemSem.storeW_outside,
+  `Clever.Flow.MemSem.loadW_storeW_disj, `Clever.Flow.MemSem.loadW_fillBytes_disj,
+  `Clever.Flow.MemSem.loadW_fillBytes_zero, `Clever.Flow.MemSem.loadW_copyBytes_disj,
+  `Clever.Flow.MemSem.fillBytes_zero_eq, `Clever.Flow.MemSem.storeW_zero_above,
+  `Clever.Flow.MemSem.fillBytes_zero_above, `Clever.Flow.MemSem.copyBytes_zero_above,
+  `Clever.Flow.MemSem.regAddr_ge, `Clever.Flow.MemSem.regAddr_lt,
+  `Clever.Flow.MemSem.regLoc_regAddr, `Clever.Flow.MemSem.RegMem.wf_zero,
+  `Clever.Flow.MemSem.exec_mono, `Clever.Flow.MemSem.exec_det,
+  `Clever.Flow.MemSem.Reach.det, `Clever.Flow.MemSem.then_succ,
+  `Clever.Flow.MemSem.exec_append_le, `Clever.Flow.MemSem.exec_append_ge,
+  `Clever.Flow.MemSem.reach_ite, `Clever.Flow.MemSem.reach_append,
+  `Clever.Flow.MemSem.reach_block, `Clever.Flow.MemSem.reach_br,
+  `Clever.Flow.MemSem.reach_brIf, `Clever.Flow.MemSem.reach_assume,
+  `Clever.Flow.MemSem.reach_deadGuard, `Clever.Flow.MemSem.Refines.trans,
+  `Clever.Flow.MemSem.execMod_mono, `Clever.Flow.MemSem.RefinesMod.trans,
+  `Clever.Flow.MemSem.treeMap_getElem?_insert_nat, `Clever.Flow.MemSem.treeMap_getElem?_erase_nat,
+  `Clever.Flow.MemSem.memLoad_reg_eq, `Clever.Flow.MemSem.memStore_reg_eq,
+  `Clever.Flow.MemSem.memSet_reg_eq, `Clever.Flow.MemSem.memLoad_data_eq,
+  `Clever.Flow.MemSem.hoist_memset_equiv, `Clever.Flow.MemSem.regCacheOK_zero,
+  `Clever.Flow.MemSem.regCacheOK_load_cell, `Clever.Flow.MemSem.regCacheOK_load_clean,
+  `Clever.Flow.MemSem.dropCells_spec, `Clever.Flow.MemSem.regCacheOK_store,
+  `Clever.Flow.MemSem.regCacheOK_memset_zero, `Clever.Flow.MemSem.regCacheOK_write_uncovered,
+  `Clever.Flow.MemSem.hashSet_foldl_contains, `Clever.Flow.MemSem.mem_dedup,
+  `Clever.Flow.MemSem.string_append_left_inj, `Clever.Flow.MemSem.prefix_label_inj,
+  `Clever.Flow.MemSem.execMod_append_ge, `Clever.Flow.MemSem.mapSitesV_execMod,
+  `Clever.Flow.MemSem.SameOutside.refl, `Clever.Flow.MemSem.SameOutside.trans,
+  `Clever.Flow.MemSem.renameCopy_execMod, `Clever.Flow.MemSem.thenKMod_succ,
+  `Clever.Flow.MemSem.execMod_append_le, `Clever.Flow.MemSem.AgreeOn.refl,
+  `Clever.Flow.MemSem.AgreeOn.symm, `Clever.Flow.MemSem.AgreeOn.trans,
+  `Clever.Flow.MemSem.AgreeOn.mono, `Clever.Flow.MemSem.ModOutRel.mono,
+  `Clever.Flow.MemSem.execMod_agreeOn, `Clever.Flow.MemSem.execMod_init,
+  `Clever.Flow.MemSem.replayI_sim, `Clever.Flow.MemSem.replayL_sim,
+  `Clever.Flow.MemSem.expandInlined_refinesMod,
   -- the bounds of primitive results the validator, the optimizer and the linear engine use
   `Clever.Prim.Bounds.resultMax_sound, `Clever.Prim.Bounds.ctz_le,
   `Clever.Prim.Bounds.clz_le, `Clever.Prim.Bounds.compress_count_le,
@@ -191,7 +322,8 @@ run_cmd do
 unsafe def main : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `Clever.Flow.ValidateProofs },
-    { module := `Clever.Flow.ValidateSound }, { module := `Clever.Prim.BoundsProofs }] {}
+    { module := `Clever.Flow.ValidateSound }, { module := `Clever.Flow.ValidateMemSem },
+    { module := `Clever.Prim.BoundsProofs }] {}
     (trustLevel := 0)
   let (lines, ok) ← audit env
   for l in lines do IO.println l
