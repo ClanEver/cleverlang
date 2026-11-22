@@ -280,14 +280,13 @@ fun blsCycSq(f: &Array<U64, 72>): Array<U64, 72> {
     Bls12Fp6.join3(c.z2, blsCycPlus(a1, z1), c.z5))
 }
 
-// The squarings to the bits 16, 48 and 57 of |x| = 2^16 + 2^48 + 2^57 + 2^60 + 2^62 + 2^63
-// (law bls_x_bits)
+// |x| = 105 2^57 + 2^48 + 2^16 (law bls_x_bits): the squarings to 2^16, 2^48 and 2^57
 const BLS_X_RUNS: Array<U32, 3> = [16, 32, 9]
 
 // t^x for t in the cyclotomic subgroup, x = -|x|: t^(2^16), t^(2^48) and s = t^(2^57) from
-// one chain of 57 compressed squarings, decompressed together; s^(|x| >> 57) by square and
-// multiply (6 squarings, 3 multiplications) times the other two, then the conjugate, which
-// is the inverse there.
+// one chain of 57 compressed squarings, decompressed together; s^105 = s^((8 - 1)(16 - 1))
+// by 7 squarings and 2 multiplications (the conjugate is the inverse there) instead of
+// square and multiply's 6 and 3; then the product of the three, conjugated.
 fun blsPowX(t: &Array<U64, 72>): Array<U64, 72> {
   var c = blsCompress(t)
   var chain: Array<BlsComp, 3> = [c; 3]
@@ -296,11 +295,12 @@ fun blsPowX(t: &Array<U64, 72>): Array<U64, 72> {
     chain[j] = c
   }
   val d = blsDecompress3(chain)
-  var r = d[2]
-  for (k in 0u32 until 6) {
-    r = blsCycSq(r)
-    if (((BLS_X >> (62 - k).toU64()) & 1) == 1u64) { r = Bls12Fp12.mul(r, d[2]) }
-  }
+  var u = d[2]
+  for (i in 0u32 until 3) { u = blsCycSq(u) }
+  u = Bls12Fp12.mul(u, Bls12Fp12.conj(d[2]))                      // s^7
+  var r = u
+  for (i in 0u32 until 4) { r = blsCycSq(r) }
+  r = Bls12Fp12.mul(r, Bls12Fp12.conj(u))                         // s^105
   Bls12Fp12.conj(Bls12Fp12.mul(Bls12Fp12.mul(r, d[1]), d[0]))
 }
 
@@ -425,8 +425,7 @@ law bls_x_param_shape(k: U32):
     (k >= 62u32 || (61u32 - k) < 62u32)
   proof by bv
 
-// The bits of |x| that blsPowX follows
+// The decomposition of |x| that blsPowX follows
 law bls_x_bits():
-  BLS_X == (1u64 << 16u64) + (1u64 << 48u64) + (1u64 << 57u64) + (1u64 << 60u64) +
-    (1u64 << 62u64) + (1u64 << 63u64)
+  BLS_X == ((8u64 - 1u64) * (16u64 - 1u64) << 57u64) + (1u64 << 48u64) + (1u64 << 16u64)
   proof by bv
