@@ -48,9 +48,9 @@ A consolidated, unvarnished record of every benchmark currently measured across 
 | Vesta MSM 2,048 (1 thread) | 3,792 µs | Zakura generic | 4,569 µs | 0.833 | 15/15 | **Win** |
 | Vesta MSM 16,384 (1 thread) | 24,319 µs | Zakura generic | 28,016 µs | 0.874 | 15/15 | **Win** |
 | Fixed-base MSM 256 / 2,048 / 16,384 | 621 / 4,170 / 21,858 µs | Zakura prepared (256 / 2,048) | 717 / 4,619 µs / — | 0.857 / 0.904 / — | 15 / 13 / — | **Win** |
-| secp256k1 ECDH | 19.79 µs | RustCrypto `k256` / AWS-LC | 22.75 / 87.08 µs | 0.869 / 0.225 | 15/15 / 15/15 | **Win** / **Win** |
-| P-256 ECDH | 37.49 µs | RustCrypto `p256` / AWS-LC asm | 76.01 / 23.25 µs | 0.490 / 1.616 | 15/15 / 0/15 | **Win** / **Loss** |
-| BLS12-381 pairing | 394.7 µs | `blst` 0.3.16 asm | 314.2 µs | 1.276 | 0/15 | **Loss** |
+| secp256k1 ECDH (2026-11-22, `Secret<..>`, `936db3a7`) | 23.12 µs | RustCrypto `k256` / AWS-LC | 19.38 / 74.89 µs | 1.195 / **0.310** | 0/15 / 15/15 | **Loss** *(was 0.869 pre-`Secret`)* / **Win** |
+| P-256 ECDH (2026-11-22, `Secret<..>`, `936db3a7`) | 22.53 µs | RustCrypto `p256` / AWS-LC asm | 64.68 / 19.67 µs | **0.349** / 1.153 | 15/15 / 0/15 | **Win** / **Loss** *(cut from 2.84× post-`Secret`)* |
+| BLS12-381 pairing (2026-11-22, `936db3a7`) | **262.41 µs** | `blst` 0.3.16 asm | 290.80 µs | **0.902** | **15/15** | **Win** *(was 1.276× loss)* |
 
 ---
 
@@ -115,17 +115,17 @@ Sources: [`docs/perf/MAP.md`](docs/perf/MAP.md) (2026-11-17 macOS vs faster of s
 | `Map<String, Buf<U64>>` lookup (after inline prefix, Linux vs Rust sys) | **0.42×** | **0.51×** | **0.51×** | **0.65×** | 2.03–2.15× speedup over pre-prefix Clever |
 | Long-key `Map<String, U64>` (18–22 B keys, Linux vs Rust sys) | — | **0.59×** ins / **0.60×** lkp | **0.67×** ins / **0.61×** lkp | — | Blob-backed keys (`>8 B`) |
 
-### `HashMap<U64, U64>` vs Rust `hashbrown` / `std`
-Source: [`docs/perf/HASHMAP.md`](docs/perf/HASHMAP.md) (2026-11-17 macOS, loaded host; ratios are paired same-session alternating).
+### `HashMap<U64, U64>` vs Rust `hashbrown` 0.16 / `std`
+Source: [`docs/perf/HASHMAP.md`](docs/perf/HASHMAP.md) (`2026-11-22`, `936db3a7`, macOS, locked host load 5.1–5.3, 11 alternating rounds vs faster of `hashbrown` + `FxHash`/`foldhash`; `SipHash` rows from `2026-11-17` + `0.80×` remove `10^5`).
 
-| Workload | Clever `FoldHasher` / Fastest Rust (`foldhash`/`FxHash`/`hashbrown`) | Clever `SipHash` / Rust `std` (`SipHash`) | Verdict |
+| Workload | Clever `FoldHasher` / Fastest `hashbrown 0.16` (`10^5` / `10^6`) | Clever `SipHash` / Rust `std` (`10^5` / `10^6`) | Verdict vs fastest `hashbrown` |
 |---|---:|---:|---|
-| insert (`10^3` / `10^4` / `10^5` / `10^6`) | 1.31× / 1.20× / 1.20× / 1.07× | **0.87×** / **0.93×** / **0.69×** / **0.79×** | **Loss** vs fast Rust / **Win** vs `std` SipHash |
-| lookup (`10^3` / `10^4` / `10^5` / `10^6`) | 1.14× / 1.21× / 1.43× / 1.46× | 0.98× / **0.87×** / **0.66×** / *(spike)* | **Loss** vs fast Rust |
-| remove (`10^3` / `10^4` / `10^5` / `10^6`) | 1.38× / 1.66× / 1.55× / 1.56× | 0.97× / **0.83×** / **0.92×** / **0.84×** | **Loss** vs fast Rust / **Win** vs `std` SipHash |
-| iterate (`10^3` / `10^4` / `10^5` / `10^6`) | 1.38× / **0.73×** / **0.76×** / 1.01× | **0.78×** / **0.74×** / **0.59×** / 0.97× | **Win** at `10^4–10^5`, **Loss** at `10^3` |
-| `HashMap<Bytes, U64>` (`10^3` / `10^4` / `10^5` / `10^6`) | **0.82×** / 1.08× / 1.56× / 1.76× | **0.73×** / **0.77×** / 1.02× / 1.93× | **Loss** at `≥10^5` |
-| pre-reserved insert (`10^3`–`10^6`) | 1.28–1.79× | **0.57–0.67×** (`≥10^4`) | **Loss** vs fast Rust |
+| insert (`10^5` / `10^6`) | **0.938×** (10/11) / **0.916×** (11/11) | **0.69×** / **0.79×** | **Win** / **Win** |
+| lookup (`10^5` / `10^6`) | 1.009× (5/11) / 1.067× (0/11) | **0.66×** / — | Tie / **Loss** |
+| remove (`10^5` / `10^6`) | 1.038× *(was 1.458×)* / 1.142× | **0.80×** / **0.84×** | Tie / **Loss** |
+| iterate (`10^5` / `10^6`) | **0.752×** (11/11) / **0.896×** (11/11) | **0.59×** / 0.97× | **Win** / **Win** |
+| pre-reserved insert (`10^5` / `10^6`) | 1.221× / 1.070× | **0.57–0.67×** | **Loss** / **Loss** |
+| `HashMap<Bytes, U64>` (`10^5` / `10^6`) | 1.296× / 1.587× | 1.02× / 1.93× | **Loss** / **Loss** |
 
 ### `Buf<T>` Growth vs Rust `Vec<T>` (after 2026-11-21 small-alloc slab fix)
 Source: [`docs/perf/HASHMAP.md`](docs/perf/HASHMAP.md#L516-L596) (aarch64 Linux VM, fresh process, best of 15).
