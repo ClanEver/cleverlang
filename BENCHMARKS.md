@@ -187,32 +187,32 @@ Source: [`docs/perf/HASHMAP.md`](docs/perf/HASHMAP.md#L516-L596) (aarch64 Linux 
 
 ## 6. Verified Direct WebAssembly (`clever wasm --direct`) vs Clang/LLVM Wasm & Rust
 
-**Host:** Apple Silicon, Node v24.14.1 / V8 13.6, 15 alternating rounds, medians (`bench/wasm_direct/run.sh`). Ratio < 1.00× means `clever wasm --direct` (zero Clang/LLVM, 792 Lean soundness theorems in `proofs/wasm_audit.lean`) is faster. Source: [`docs/perf/WASM-DIRECT.md`](docs/perf/WASM-DIRECT.md) (2026-11-22, commit `e1b833c0`).
+**Host:** Apple Silicon, Node v24.14.1 / V8 13.6, 15 alternating rounds, medians (`bench/wasm_direct/run.sh`). Ratio < 1.00× means `clever wasm --direct` (zero Clang/LLVM, **813 Lean soundness theorems** in `proofs/wasm_audit.lean`, including proved `Peephole`) is faster. Source: [`docs/perf/WASM-DIRECT.md`](docs/perf/WASM-DIRECT.md) (2026-11-22, commit `20bb0c4f`).
 
-| Workload | `wasm --direct` | LLVM Wasm | Rust (default) | Rust (`+simd128`) | Direct / LLVM (wins) | Direct / Best Rust |
-|---|---:|---:|---:|---:|---:|---:|
-| Poseidon2 perm (lazy) | **1,441 ns** | 1,558 ns | 1,281 ns | 2,190 ns | **0.924× (15/15)** | 1.125× |
-| SHA-256 1 MiB (hw-intrinsic export) | 383 MiB/s | 538 MiB/s | 573 MiB/s | 566 MiB/s | **1.408× (0/15, Loss)** | 1.498× |
-| SHA-256 1 KiB / 64 B | 355 / 176 MiB/s | 500 / 249 MiB/s | 531 / 251 MiB/s | 521 / 247 MiB/s | **1.408× / 1.420× (Loss)** | 1.496× / 1.427× |
-| SHA-256 portable 1 MiB | **527 MiB/s** | 485 MiB/s | — | — | **0.920× (15/15)** | — |
-| SHA-512 1 MiB (hw-intrinsic export) | 746 MiB/s | 908 MiB/s | 904 MiB/s | 848 MiB/s | **1.216× (0/15, Loss)** | 1.211× |
-| SHA-512 1 KiB / 64 B | 653 / 296 MiB/s | 786 / 371 MiB/s | 784 / 346 MiB/s | 735 / 332 MiB/s | **1.206× / 1.255× (Loss)** | 1.201× / 1.172× |
-| SHA-512 portable 1 MiB | **813 MiB/s** | 719 MiB/s | — | — | **0.884× (15/15)** | — |
-| BLAKE2b-512 1 MiB / 1 KiB | 1,281 / 1,211 MiB/s | 1,530 / 1,473 MiB/s | 1,558 / 1,514 MiB/s | 1,556 / 1,514 MiB/s | 1.195× / 1.216× (**Loss**) | 1.216× / 1.249× |
-| SHA3-256 1 KiB | 784 MiB/s | 796 MiB/s | 819 MiB/s | 817 MiB/s | 1.015× (Tie) | 1.044× (Tie) |
-| Keccak-f[1600] | 164 ns | 158 ns | — | — | 1.036× (Tie) | — |
-| X25519 scalar mult | 57.6 µs | 51.6 µs | 37.5 µs | 37.9 µs | 1.115× (**Loss**) | 1.538× (**Loss**) |
-| Ed25519 verify (64 B) | 83.4 µs | 62.3 µs | 37.3 µs | 37.7 µs | 1.338× (**Loss**) | 2.230× (**Loss**) |
-| ML-KEM-768 keygen | 18.9 µs | 17.3 µs | 16.9 µs | 12.3 µs | 1.090× (**Loss**) | 1.537× (**Loss**) |
-| ML-KEM-768 encaps | 21.9 µs | 19.6 µs | 20.2 µs | 15.5 µs | 1.121× (**Loss**) | 1.415× (**Loss**) |
-| ML-KEM-768 decaps | 28.0 µs | 24.4 µs | 25.5 µs | 18.3 µs | 1.152× (**Loss**) | 1.531× (**Loss**) |
-| `HashMap` insert / lookup (`10^5`) | 2.44 / 3.69 ms | 2.19 / 3.11 ms | — | — | 1.119× / 1.185× (**Loss**) | — |
-| `Map` (B+tree) insert (`10^5`) | **6.93 ms** | 10.82 ms | — | — | **0.638× (15/15, Win)** | — |
-| `Buf<Rec>` `sortBy` (`10^5`) | 4.08 ms | 2.39 ms | — | — | 1.712× (**Loss**) | — |
-| `Buf<String>` `sort` (`10^5`) | 22.05 ms | 13.45 ms | — | — | 1.639× (**Loss**) | — |
-| `Map<String, Buf>` insert (`10^5`) | 11.55 ms | 9.89 ms | — | — | 1.170× (**Loss**) | — |
+| Workload | `wasm --direct` | LLVM Wasm | Best Rust (`wasm32`) | Direct / LLVM (wins) | Direct / Best Rust |
+|---|---:|---:|---:|---:|---:|
+| Poseidon2 perm (lazy) | **1,338 ns** | 1,491 ns | 1,204 ns | **0.901× (15/15, Win)** | 1.114× |
+| SHA-256 1 MiB (hw-intrinsic export) | 535 MiB/s | 554 MiB/s | 598 MiB/s | 1.035× (Tie) | 1.118× |
+| SHA-256 1 KiB / 64 B | 500 / 243 MiB/s | 516 / 259 MiB/s | 553 / 261 MiB/s | 1.035× (Tie) / 1.067× (**Loss**) | 1.108× / 1.073× |
+| SHA-256 portable 1 MiB | **535 MiB/s** | 499 MiB/s | — | **0.930× (15/15, Win)** | — |
+| SHA-512 1 MiB (hw-intrinsic export) | 845 MiB/s | 904 MiB/s | 937 MiB/s | 1.069× (**Loss**) | 1.107× |
+| SHA-512 1 KiB / 64 B | 736 / 337 MiB/s | 783 / 373 MiB/s | 807 / 354 MiB/s | 1.063× / 1.105× (**Loss**) | 1.098× / 1.049× |
+| SHA-512 portable 1 MiB | **878 MiB/s** | 738 MiB/s | — | **0.841× (15/15, Win)** | — |
+| BLAKE2b-512 1 MiB / 1 KiB | 1,459 / 1,380 MiB/s | 1,574 / 1,514 MiB/s | 1,604 / 1,559 MiB/s | 1.080× / 1.098× (**Loss**) | 1.100× / 1.130× |
+| SHA3-256 1 KiB | 777 MiB/s | 787 MiB/s | 813 MiB/s | 1.016× (Tie) | 1.047× (Tie) |
+| Keccak-f[1600] | 165 ns | 159 ns | — | 1.036× (Tie) | — |
+| X25519 scalar mult | **51.2 µs** | 52.6 µs | 38.1 µs | **0.975× (14/15, Win)** | 1.358× (**Loss**) |
+| Ed25519 verify (64 B) | 71.0 µs | 62.6 µs | 37.4 µs | 1.133× (**Loss**) | 1.895× (**Loss**) |
+| ML-KEM-768 keygen | 18.9 µs | 17.4 µs | 12.3 µs (`+simd128`) | 1.088× (**Loss**) | 1.539× (**Loss**) |
+| ML-KEM-768 encaps | 21.9 µs | 19.6 µs | 15.5 µs (`+simd128`) | 1.116× (**Loss**) | 1.404× (**Loss**) |
+| ML-KEM-768 decaps | 28.1 µs | 24.5 µs | 18.4 µs (`+simd128`) | 1.150× (**Loss**) | 1.533× (**Loss**) |
+| `HashMap` insert / lookup (`10^5`) | 2.41 / 3.61 ms | 2.14 / 3.05 ms | — | 1.129× / 1.178× (**Loss**) | — |
+| `Map` (B+tree) insert (`10^5`) | **6.88 ms** | 10.82 ms | — | **0.636× (15/15, Win)** | — |
+| `Buf<Rec>` `sortBy` (`10^5`) | 3.29 ms | 2.40 ms | — | 1.368× (**Loss**) | — |
+| `Buf<String>` `sort` (`10^5`) | 24.56 ms | 16.06 ms | — | 1.556× (**Loss**) | — |
+| `Map<String, Buf>` insert (`10^5`) | 11.95 ms | 10.52 ms | — | 1.171× (**Loss**) | — |
 
-**Code size caveat:** `wasm --direct` modules are currently **1.3–4.4×** the LLVM route's byte size. Float primitives are not yet emitted on `--direct`.
+**Code size caveat:** `wasm --direct` modules are still larger than LLVM's (Binaryen `wasm-opt -O3` shrinks them 2–4× for at most 2–6.5% speed). Float primitives are not yet emitted on `--direct`.
 
 ---
 
@@ -296,18 +296,18 @@ Source: [`docs/perf/SCOREBOARD.md`](docs/perf/SCOREBOARD.md#L168-L183) (2026-11-
 | Sum of per-file best (20 files) | 30.71 s | 36.38 s | **+18.5%** |
 
 ### `clever wasm --direct` vs `clever wasm` (LLVM) Compile Time (slowest `lib/crypto` modules)
-Source: [`docs/perf/WASM-DIRECT.md`](docs/perf/WASM-DIRECT.md#L137-L140) (2026-11-22).
+Source: [`docs/perf/WASM-DIRECT.md`](docs/perf/WASM-DIRECT.md#L170-L176) (2026-11-22, `20bb0c4f`).
 
 | Module | `wasm --direct` | LLVM Wasm | Winner |
 |---|---:|---:|---|
-| `x448.clv` | **2.2 s** | 2.8 s | Direct |
-| `ed448.clv` | **3.6 s** | 4.7 s | Direct |
-| `vesta.clv` | **6.0 s** | 12.4 s | Direct (2.1× faster) |
-| `montfield.clv` | **11.1 s** | 16.4 s | Direct (1.5× faster) |
-| `bn254.clv` | 30.3 s | **11.3 s** | LLVM |
-| `bls12381.clv` | 32.3 s | **21.3 s** | LLVM |
-| `groth16.clv` | 33.0 s | **20.2 s** | LLVM |
-| `ecdsa.clv` | 37.1 s | **32.9 s** | LLVM |
+| `x448.clv` | **2.1 s** | 2.7 s | Direct |
+| `ed448.clv` | **3.5 s** | 4.5 s | Direct |
+| `vesta.clv` | **5.6 s** | 11.4 s | Direct (2.0× faster) |
+| `montfield.clv` | **10.6 s** | 16.4 s | Direct (1.5× faster) |
+| `ecdsa.clv` | **30.7 s** | 31.7 s | Direct |
+| `bn254.clv` | 24.3 s | **11.2 s** | LLVM |
+| `groth16.clv` | 29.7 s | **19.2 s** | LLVM |
+| `bls12381.clv` | 29.9 s | **19.2 s** | LLVM |
 
 ---
 
@@ -318,6 +318,6 @@ Every clear loss currently open across the codebase:
 1. **Native crypto vs hand-written assembly:** Canonical Poseidon2 (`3.31×` Plonky3; lazy wins at `0.85×`), P-256 ECDH vs AWS-LC asm (`1.62×`; beats RustCrypto `p256` at `0.49×`), BLS12-381 pairing vs `blst` asm (`1.28×`), X25519 vs AWS-LC asm (`1.07×`), SHA-256 64 B / SHA-512 1 MiB vs Rust hw `sha2` (`1.06×`).
 2. **Native stdlib & data structures:** `HashMap` vs `hashbrown` + `foldhash`/`FxHash` (`1.07–1.79×` slower), `JsonValue` parse vs `sonic-rs` (`1.11–1.57×`), SCALE encode (`1.22×`), `Buf` push at small sizes (`1.15–1.83×`), `Map<U64,U64>` 1k iterate (`1.14×`), dense `String.find` (`1.25×`), `apps/kv` RSS memory (`117` vs `85 B/key` for Valkey).
 3. **Parallelism / Async edge cases:** `par for` merge sort vs `rayon::par_sort_unstable` (`3.81×`, different algorithm), `fib` cut 22 (`1.16×`), tiny `crawl` (`1.17×`).
-4. **Verified Direct Wasm (`--direct`):** `Buf` sort (`1.64–1.71×` LLVM), `sha256`/`sha512` intrinsic exports (`1.41×`/`1.22×` LLVM — slower than our own portable SHA-2!), Ed25519 (`1.34×` LLVM / `2.23×` Rust), BLAKE2b (`1.20×` LLVM), ML-KEM vs Rust `+simd128` (`1.42–1.53×`), module size (`1.3–4.4×` LLVM), no float primitives yet.
+4. **Verified Direct Wasm (`--direct`):** `Buf<String>` sort (`1.56×` LLVM), `Buf<Rec>` sort (`1.37×` LLVM), `HashMap` (`1.13–1.18×` LLVM), Ed25519 (`1.13×` LLVM / `1.90×` Rust), ML-KEM (`1.09–1.15×` LLVM / `1.40–1.54×` Rust `+simd128`), BLAKE2b (`1.08×` LLVM), SHA-512 intrinsic (`1.07×` LLVM), module size larger than LLVM, no float primitives yet.
 5. **JavaScript target:** Elliptic curves X25519 (`1.74×`) and Ed25519 (`5.14×`) vs `@noble` (32-bit limbs vs `bigint`).
 6. **GPU:** Metal `par reduce` loses to 18-core CPU on a quiet host. On CUDA vs 3rd-party SOTA ([`docs/perf/CUDA-BLACKWELL.md`](docs/perf/CUDA-BLACKWELL.md)): 256-bit Pasta `Fq` reaches **68% (A100) / 84% (L4)** of `sppark`'s 8×32-bit PTX CIOS (`440` vs `240` SASS insns); N-body FastF32 is **51–55%** of NVIDIA `cuda-samples` SOTA due to missing `rsqrtf` (`1.25–1.47×`) and `__shared__` tiling (`1.15–1.26×`); Poseidon2 `permuteLazy` reaches **55–65%** of `sppark` `gl64_t` (80 vs 42 regs), and canonical `permuteFast` hits a **255-reg / 112 B stack spill cliff** on `sm_80`/`sm_89`.
