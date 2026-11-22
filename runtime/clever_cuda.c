@@ -12,6 +12,7 @@
  *                           launch too small to give every SM a block gets smaller blocks
  *   CLEVER_CUDA_DEVICE=N    CUDA device ordinal (default 0)
  *   CLEVER_CUDA_DISABLE=1   disable CUDA (for testing the no-device abort path)
+ *   CLEVER_CUDA_PDL=0       launch without programmatic dependent launch (see launch_kernel)
  */
 #define _POSIX_C_SOURCE 200809L
 #include <cuda.h>
@@ -33,6 +34,7 @@
 typedef struct {
   CUmodule mod;
   CUfunction fn;
+  int pdl;         /* compiled with CLV_PDL: launched with programmatic dependent launch */
   int max_tpb;
   const char *name;
   uint64_t launches;   /* CLEVER_CUDA_PROFILE */
@@ -63,6 +65,7 @@ static int g_profile = 0;
 static CUevent g_ev_start = NULL, g_ev_end = NULL;   /* CLEVER_CUDA_PROFILE */
 static int g_tpb = 256;
 static int g_sms = 0;   /* streaming multiprocessors */
+static int g_pdl = 0;   /* launches carry the programmatic stream serialization attribute */
 static clv_cuda_stats g_stats;
 
 /* Device buffers, sorted by address, and whether launches are queued since the last wait. */
@@ -74,6 +77,7 @@ static int g_pending = 0;
  * a Clever kernel is 8 bytes: buffer pointers, captured scalars, the trap flag, base, count. */
 typedef struct {
   CUfunction fn;
+  int pdl;
   unsigned int grid, block;
   uint32_t nparams;
   uint64_t *params;
@@ -89,6 +93,36 @@ struct clv_cuda_graph {
 static int g_recording = 0;
 static clv_launch_rec *g_recs = NULL;
 static size_t g_nrecs = 0, g_caprecs = 0;
+
+/* Launch fn on stream st; with `pdl` (a kernel compiled with CLV_PDL, on sm_90 and later,
+ * unless CLEVER_CUDA_PDL=0) with programmatic dependent launch: the launch may begin while the
+ * previous kernel in the stream finishes. Memory effects keep stream order because such a
+ * kernel starts with `griddepcontrol.launch_dependents` (the next launch may begin once all of
+ * its blocks have started) and `griddepcontrol.wait` (no memory access before the kernels ahead
+ * of it have finished and their writes are visible), and has no `__restrict__` pointers, whose
+ * non-coherent loads could be moved above the wait (Clever/Backend/Cuda.lean, `pdlEntry`). It
+ * only overlaps a launch's start with the tail of the one before. Recorded in a graph, the
+ * dependency becomes a programmatic edge. */
+static CUresult launch_kernel(CUfunction fn, int pdl, unsigned int grid, unsigned int block,
+                              CUstream st, void **kparams) {
+  if (!pdl) return cuLaunchKernel(fn, grid, 1, 1, block, 1, 1, 0, st, kparams, NULL);
+  CUlaunchAttribute attr;
+  memset(&attr, 0, sizeof attr);
+  attr.id = CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION;
+  attr.value.programmaticStreamSerializationAllowed = 1;
+  CUlaunchConfig cfg;
+  memset(&cfg, 0, sizeof cfg);
+  cfg.gridDimX = grid;
+  cfg.gridDimY = 1;
+  cfg.gridDimZ = 1;
+  cfg.blockDimX = block;
+  cfg.blockDimY = 1;
+  cfg.blockDimZ = 1;
+  cfg.hStream = st;
+  cfg.attrs = &attr;
+  cfg.numAttrs = 1;
+  return cuLaunchKernelEx(&cfg, fn, kparams, NULL);
+}
 
 /* Reusable device buffer pool (avoids cuMemAlloc/cuMemFree churn on repeated launches). */
 static clv_dev_slot g_pool[CLV_BUF_POOL_MAX];
@@ -191,6 +225,8 @@ static int init_locked(void) {
   cuDeviceGetAttribute(&g_cc_minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, g_dev);
   cuDeviceGetAttribute(&g_sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, g_dev);
   cuDeviceGetName(g_dev_name, (int)sizeof g_dev_name, g_dev);
+  const char *pdl = getenv("CLEVER_CUDA_PDL");
+  g_pdl = g_cc_major >= 9 && !(pdl && strcmp(pdl, "0") == 0);
 
   if (cuMemAlloc(&g_trap_dev, 16) != CUDA_SUCCESS) return 0;
   if (g_profile && (cuEventCreate(&g_ev_start, CU_EVENT_DEFAULT) != CUDA_SUCCESS ||
@@ -382,8 +418,8 @@ void clv_cuda_device_write(void *dst, const void *src, size_t bytes) {
 
 /* Record a launch: its function, grid and the values of its np 8-byte parameters. Called with
  * g_lock held. */
-static void record_locked(CUfunction fn, unsigned int grid, unsigned int block, void **kparams,
-                          uint32_t np) {
+static void record_locked(CUfunction fn, int pdl, unsigned int grid, unsigned int block,
+                          void **kparams, uint32_t np) {
   if (g_nrecs == g_caprecs) {
     size_t cap = g_caprecs ? 2 * g_caprecs : 512;
     clv_launch_rec *r = realloc(g_recs, cap * sizeof *r);
@@ -394,7 +430,7 @@ static void record_locked(CUfunction fn, unsigned int grid, unsigned int block, 
   uint64_t *ps = malloc((size_t)np * sizeof *ps + 1);
   if (!ps) die("clv_cuda_graph: out of memory");
   for (uint32_t j = 0; j < np; j++) memcpy(&ps[j], kparams[j], sizeof *ps);
-  g_recs[g_nrecs++] = (clv_launch_rec){ fn, grid, block, np, ps };
+  g_recs[g_nrecs++] = (clv_launch_rec){ fn, pdl, grid, block, np, ps };
 }
 
 void clv_cuda_graph_begin(void) {
@@ -434,8 +470,7 @@ clv_cuda_graph *clv_cuda_graph_end(void) {
   for (size_t i = 0; i < g->n; i++) {
     const clv_launch_rec *r = &g->recs[i];
     for (uint32_t j = 0; j < r->nparams; j++) kp[j] = (void *)&r->params[j];
-    CU_CHECK(cuLaunchKernel(r->fn, r->grid, 1, 1, r->block, 1, 1, 0, cs, kp, NULL),
-             "cuLaunchKernel (capture)");
+    CU_CHECK(launch_kernel(r->fn, r->pdl, r->grid, r->block, cs, kp), "cuLaunchKernel (capture)");
   }
   CU_CHECK(cuStreamEndCapture(cs, &g->graph), "cuStreamEndCapture");
   CU_CHECK(cuGraphInstantiate(&g->exec, g->graph, 0), "cuGraphInstantiate");
@@ -565,8 +600,10 @@ static clv_cuda_compiled *compile_locked(clv_cuda_kernel *k) {
         "--ftz=false",
         "--prec-div=true",
         "--prec-sqrt=true",
+        "-DCLV_PDL",   /* the last option: left out without programmatic dependent launch */
       };
-      nr = nvrtcCompileProgram(prog, (int)(sizeof opts / sizeof opts[0]), opts);
+      int nopts = (int)(sizeof opts / sizeof opts[0]) - (g_pdl ? 0 : 1);
+      nr = nvrtcCompileProgram(prog, nopts, opts);
       if (nr != NVRTC_SUCCESS) {
         size_t log_sz = 0;
         nvrtcGetProgramLogSize(prog, &log_sz);
@@ -634,6 +671,7 @@ static clv_cuda_compiled *compile_locked(clv_cuda_kernel *k) {
   if (!c) die("kernel %s: out of host memory", k->name);
   c->mod = mod;
   c->fn = fn;
+  c->pdl = g_pdl && !(k->ptx && k->ptx_len > 0);
   c->max_tpb = max_tpb;
   c->name = k->name;
   c->launches = 0;
@@ -762,18 +800,17 @@ void clv_cuda_launch(clv_cuda_kernel *k, uint64_t count,
     if (full_blocks > 0) {
       batch_n = full_blocks * per_block;
       base = lo;
-      CU_CHECK(cuLaunchKernel(c->fn, (unsigned int)full_blocks, 1, 1,
-                              (unsigned int)tpb, 1, 1, 0, g_stream, kparams, NULL),
-               "cuLaunchKernel");
-      if (g_recording) record_locked(c->fn, (unsigned int)full_blocks, (unsigned int)tpb, kparams, np);
+      CU_CHECK(launch_kernel(c->fn, c->pdl, (unsigned int)full_blocks, (unsigned int)tpb, g_stream,
+                             kparams), "cuLaunchKernel");
+      if (g_recording)
+        record_locked(c->fn, c->pdl, (unsigned int)full_blocks, (unsigned int)tpb, kparams, np);
     }
     if (tail > 0) {
       batch_n = tail;
       base = lo + full_blocks * per_block;
-      CU_CHECK(cuLaunchKernel(c->fn, 1u, 1, 1,
-                              (unsigned int)(tail * lanes), 1, 1, 0, g_stream, kparams, NULL),
+      CU_CHECK(launch_kernel(c->fn, c->pdl, 1u, (unsigned int)(tail * lanes), g_stream, kparams),
                "cuLaunchKernel");
-      if (g_recording) record_locked(c->fn, 1u, (unsigned int)(tail * lanes), kparams, np);
+      if (g_recording) record_locked(c->fn, c->pdl, 1u, (unsigned int)(tail * lanes), kparams, np);
     }
   }
   g_pending = 1;

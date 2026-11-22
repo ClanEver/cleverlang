@@ -3378,6 +3378,16 @@ semantics, and CUDA computes it faster.
   device memory written with `clv_cuda_device_write`. Recording a launch that copies host
   buffers aborts. (Recording while running, not stream capture alone: the fences of a
   recorded call wait, which a capturing stream may not.)
+- **Programmatic dependent launch** (sm_90 and later; `CLEVER_CUDA_PDL=0` turns it off). The
+  runtime compiles kernels with `CLV_PDL` and launches them with the programmatic stream
+  serialization attribute, so a launch may begin while the kernel before it finishes; in a
+  graph the dependency is a programmatic edge. Every kernel then starts with
+  `griddepcontrol.launch_dependents` (the next launch may begin once all of this one's blocks
+  have started) and `griddepcontrol.wait` (no memory access before the kernels ahead of it
+  have finished and their writes are visible), and its pointers are not `__restrict__`: a
+  non-coherent load (`ld.global.nc`) is outside the PTX memory model and could be moved above
+  the wait. So the memory effects of a stream of launches are those of plain stream order; only
+  a launch's start overlaps the tail of the one before.
 - **Fences** (`Clever/Flow/GpuFence.lean`). `clever cuda` inserts a call of `clv_cuda_sync`
   (wait for every queued launch; trap if one trapped) into host code wherever a launch may
   be queued and the next instruction could observe it: a memory access, a call of a function

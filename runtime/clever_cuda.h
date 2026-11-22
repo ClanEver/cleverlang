@@ -49,6 +49,10 @@ typedef struct {
  * clv_cuda_sync waits for it. Otherwise the other buffers are copied to the device and
  * the writable ones back, and this waits for the launch (and everything queued before).
  *
+ * On sm_90 and later (unless CLEVER_CUDA_PDL=0) launches use programmatic dependent launch:
+ * one may begin while the kernel before it finishes, and each kernel waits on the device for
+ * the kernels ahead of it before touching memory, so stream order is kept (SPEC-v3 §5.12).
+ *
  * Does not return if: there is no CUDA device, the kernel does not compile, or CUDA
  * reports an error (a message on stderr, then abort()); or, when it waits, a thread of
  * this or a queued launch trapped (__builtin_trap(), like any Clever trap; buffer contents
