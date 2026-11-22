@@ -1188,29 +1188,40 @@ def cowSummaries (funcs : Std.HashMap String Core.Func) : Std.HashMap String Cow
   (funcs.fold (fun st n _ => cowVisit funcs n st) ({}, [])).1
 
 mutual
-/-- Can evaluating `e` write a local slot? (`false` is conservative: calls and blocks.) -/
-partial def pureE : Core.Expr → Bool
+/-- Can evaluating `e` write a local slot? (`false` is conservative: calls and blocks.)
+Total (structural), so `Clever/Flow/LowerSound.lean` can use what it says. -/
+def pureE : Core.Expr → Bool
   | .lit .. | .boolLit .. | .unit _ | .var .. | .const .. | .unreachable _ => true
   | .unary _ _ a | .cast _ _ a | .field _ a _ _ _ => pureE a
   | .binary _ _ _ a b => pureE a && pureE b
-  | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as => as.all pureE
+  | .intrinsic _ _ as | .record _ _ as | .arrayLit _ as => pureEs as
   | .arrayRepeat _ e _ => pureE e
   | .index _ _ a i _ => pureE a && pureE i
   | .ite _ c a b => pureE c && pureE a && pureE b
-  | .prim _ _ as | .tuple _ as => as.all pureE
+  | .prim _ _ as | .tuple _ as => pureEs as
   | .ofPlace _ p => placePure p
-  | .sliceOp _ _ op ps as _ => !op.writes && !op.isAtomic && ps.all placePure && as.all pureE
-  | .construct _ _ as => as.all pureE
+  | .sliceOp _ _ op ps as _ => !op.writes && !op.isAtomic && placePures ps && pureEs as
+  | .construct _ _ as => pureEs as
   | .variantField _ x _ _ => pureE x
   | .unwrapFail .. => true
   | .call .. | .block .. | .cases .. => false
 
-partial def placePure : Core.Place → Bool
+/-- `es.all pureE`. -/
+def pureEs : List Core.Expr → Bool
+  | [] => true
+  | e :: es => pureE e && pureEs es
+
+def placePure : Core.Place → Bool
   | .var .. | .const .. => true
   | .index _ _ b i _ => placePure b && pureE i
   | .field _ b _ _ _ | .variantField _ b _ _ => placePure b
   | .sub _ _ b o n _ => placePure b && pureE o && pureE n
   | .records _ _ b o n _ => placePure b && pureE o && pureE n
+
+/-- `ps.all placePure`. -/
+def placePures : List Core.Place → Bool
+  | [] => true
+  | p :: ps => placePure p && placePures ps
 end
 
 def argPure : Core.CallArg → Bool
@@ -1444,6 +1455,248 @@ def cowAfterCall (g : String) (args : List Core.CallArg) : M Unit := do
     for k in sum.est do
       if k.head? == some q.name then cowAdd (some (c ++ k.drop 1))
 
+/-! ### Emission schemes of the scalar fragment
+
+The code each construct of the scalar fragment emits, once its operands are lowered: the
+recursive functions below (`scalar`, `binary`, `stmtLower`) call these, with the lowering
+of the subexpressions passed in where a scheme needs it (`shortCircuit`, `iteScheme`,
+`forScheme`). They are total, so `Clever/Flow/LowerSound.lean` proves them against
+`Clever/Kernel/CoreSem.lean`. -/
+
+/-- `lv op_w rv` for every non-short-circuit operator, with its checks (module doc,
+*Checks*). -/
+def binScheme (op : Core.BinOp) (w : W) (lv rv : Operand) : M Operand := do
+  match op with
+  | .addChecked =>
+    let s ← bin .add w lv rv
+    let c ← bin .ult w s lv "ovf"
+    trapIf c .overflow
+    pure s
+  | .subChecked =>
+    let c ← bin .ult w lv rv "ovf"
+    trapIf c .overflow
+    bin .sub w lv rv
+  | .mulChecked =>
+    if w == .w128 then
+      let p ← bin .mul w lv rv
+      let nz ← bin .ne w lv (.imm w 0)
+      let (_, chk) ← collect do
+        let q ← bin .udiv w p lv
+        let c ← bin .ne w q rv "ovf"
+        trapIf c .overflow
+      emit (.ite nz chk [])
+      pure p
+    else
+      let h ← bin .mulhiU w lv rv
+      let c ← bin .ne w h (.imm w 0) "ovf"
+      trapIf c .overflow
+      bin .mul w lv rv
+  | .addWrap => bin .add w lv rv
+  | .subWrap => bin .sub w lv rv
+  | .mulWrap => bin .mul w lv rv
+  | .udivChecked | .uremChecked =>
+    let c ← bin .eq w rv (.imm w 0) "dz"
+    trapIf c .divByZero
+    bin (if op == .udivChecked then .udiv else .urem) w lv rv
+  | .udivNZ => bin .udiv w lv rv
+  | .uremNZ => bin .urem w lv rv
+  | .band => bin .and w lv rv
+  | .bor => bin .or w lv rv
+  | .bxor => bin .xor w lv rv
+  | .shlChecked | .lshrChecked =>
+    let c ← bin .uge w rv (.imm w w.bits) "bs"
+    trapIf c .badShift
+    bin (if op == .shlChecked then .shl else .lshr) w lv rv
+  | .shlInRange => bin .shl w lv rv
+  | .lshrInRange => bin .lshr w lv rv
+  | .eq => bin .eq w lv rv
+  | .ne => bin .ne w lv rv
+  | .ult => bin .ult w lv rv
+  | .ule => bin .ule w lv rv
+  | .ugt => bin .ugt w lv rv
+  | .uge => bin .uge w lv rv
+  -- signed (SPEC-v2 §2.3): the trap first, then the result
+  | .saddChecked =>
+    let s ← bin .add w lv rv
+    let x ← bin .xor w lv s
+    let y ← bin .xor w rv s
+    let a ← bin .and w x y
+    let c ← bin .slt w a (.imm w 0) "ovf"
+    trapIf c .overflow
+    pure s
+  | .ssubChecked =>
+    let s ← bin .sub w lv rv
+    let x ← bin .xor w lv rv
+    let y ← bin .xor w lv s
+    let a ← bin .and w x y
+    let c ← bin .slt w a (.imm w 0) "ovf"
+    trapIf c .overflow
+    pure s
+  | .smulChecked =>
+    if w.bits ≤ 32 then
+      let sa ← fresh (.bv .w64); emit (.sext sa w .w64 lv)
+      let sb ← fresh (.bv .w64); emit (.sext sb w .w64 rv)
+      let p ← bin .mul .w64 (.local sa) (.local sb)
+      let t ← fresh (.bv w); emit (.trunc t .w64 w p)
+      let st ← fresh (.bv .w64); emit (.sext st w .w64 (.local t))
+      let c ← bin .ne .w64 p (.local st) "ovf"
+      trapIf c .overflow
+      pure (.local t)
+    else if w == .w64 then
+      let r ← bin .mul w lv rv
+      let h ← bin .mulhiS w lv rv
+      let s ← bin .ashr w r (.imm w 63)
+      let c ← bin .ne w h s "ovf"
+      trapIf c .overflow
+      pure r
+    else
+      -- 128 bits: the checked unsigned product of the magnitudes, then the signed bound
+      let mag (x : Operand) : M Operand := do
+        let n ← bin .slt w x (.imm w 0) "neg"
+        let m ← bin .sub w (.imm w 0) x
+        let d ← fresh (.bv w)
+        emit (.select d (.bv w) n m x)
+        pure (.local d)
+      let ua ← mag lv
+      let ub ← mag rv
+      let p ← bin .mul w ua ub
+      let nz ← bin .ne w ua (.imm w 0)
+      let (_, chk) ← collect do
+        let q ← bin .udiv w p ua
+        let c ← bin .ne w q ub "ovf"
+        trapIf c .overflow
+      emit (.ite nz chk [])
+      let na ← bin .slt w lv (.imm w 0)
+      let nb ← bin .slt w rv (.imm w 0)
+      let ng ← bin .xor .w1 na nb
+      let ngw ← fresh (.bv w); emit (.zext ngw .w1 w ng)
+      let lim ← bin .add w (.imm w (w.minBits - 1)) (.local ngw)
+      let c ← bin .ugt w p lim "ovf"
+      trapIf c .overflow
+      bin .mul w lv rv
+  | .sdivChecked | .sremChecked =>
+    let c ← bin .eq w rv (.imm w 0) "dz"
+    trapIf c .divByZero
+    let m ← bin .eq w lv (.imm w w.minBits)
+    let n1 ← bin .eq w rv (.imm w w.mask)
+    let c2 ← bin .and .w1 m n1 "ovf"
+    trapIf c2 .overflow
+    bin (if op == .sdivChecked then .sdiv else .srem) w lv rv
+  | .ashrChecked =>
+    let c ← bin .uge w rv (.imm w w.bits) "bs"
+    trapIf c .badShift
+    bin .ashr w lv rv
+  | .ashrInRange => bin .ashr w lv rv
+  | .slt => bin .slt w lv rv
+  | .sle => bin .sle w lv rv
+  | .sgt => bin .sgt w lv rv
+  | .sge => bin .sge w lv rv
+  | .and | .or => fail "unreachable: short-circuit op"
+
+/-- `lv && rhs` / `lv || rhs`: `rhs` (the lowering of the right operand) runs only in the arm
+that needs it. -/
+def shortCircuit (op : Core.BinOp) (lv : Operand) (rhs : M Operand) : M Operand := do
+  let s ← fresh (.bv .w1) (if op == .and then "and" else "or") true
+  let (_, rb) ← collect (do emit (.mov s (← rhs)))
+  if op == .and then emit (.ite lv rb [.mov s .false_])
+  else emit (.ite lv [.mov s .true_] rb)
+  pure (.local s)
+
+/-- `~v` (`bnot`, at the width of `t`) or `!v` (`not`, a `bv 1`). -/
+def unaryScheme (t : Ty) (op : Core.UnOp) (v : Operand) : M (Option Operand) := do
+  let w ← match op with
+    | .bnot => wOfTy t
+    | .not => pure .w1
+  let d ← fresh (.bv w)
+  emit (.not d w v)
+  pure (some (.local d))
+
+/-- A conversion of `v : bv fw` (source type `aty`) to `t : bv tw` (not from a float). -/
+def castScheme (t aty : Ty) (k : Core.CastKind) (fw tw : W) (v : Operand) :
+    M (Option Operand) := do
+  if k == .checked then
+    -- `x.checkedT()` (SPEC-v2 §2.3): overflow iff the number is outside `T`, decided at
+    -- the source width, then the bits are converted
+    let ss := aty.isSInt
+    let ts := t.isSInt
+    let cs : List Operand ← if ss then do
+        let neg ← bin .slt fw v (.imm fw 0) "ovf"
+        if ts then
+          if tw.bits < fw.bits then
+            let lo ← bin .slt fw v (.imm fw (fw.ofInt (-(tw.minBits : Int)))) "ovf"
+            let hi ← bin .sgt fw v (.imm fw (tw.minBits - 1)) "ovf"
+            pure [lo, hi]
+          else pure []
+        else
+          if tw.bits < fw.bits then
+            pure [neg, ← bin .ugt fw v (.imm fw tw.mask) "ovf"]
+          else pure [neg]
+      else
+        -- an unsigned source: one upper bound, if the target's maximum is below the source's
+        let mx := if ts then tw.minBits - 1 else tw.mask
+        if mx < fw.mask then pure [← bin .ugt fw v (.imm fw mx) "ovf"] else pure []
+    for c in cs do trapIf c .overflow
+    if fw == tw then return some v
+    let d ← fresh (.bv tw)
+    if tw.bits < fw.bits then emit (.trunc d fw tw v)
+    else if ss then emit (.sext d fw tw v)
+    else emit (.zext d fw tw v)
+    return some (.local d)
+  if fw == tw then pure (some v)
+  else
+    let d ← fresh (.bv tw)
+    match k with
+    | .zext | .boolToUInt => emit (.zext d fw tw v)
+    | .trunc => emit (.trunc d fw tw v)
+    | .sext => emit (.sext d fw tw v)
+    | .checked => pure ()
+    pure (some (.local d))
+
+/-- `if (cv) th else el` with the lowered arms `th`, `el`: a unit `ite`, or both arms move
+their value into one mutable slot. -/
+def iteScheme (t : Ty) (cv : Operand) (th el : M (Option Operand)) : M (Option Operand) := do
+  if t.isUnit then
+    let (_, tb) ← collect (do let _ ← th)
+    let (_, eb) ← collect (do let _ ← el)
+    emit (.ite cv tb eb)
+    pure none
+  else
+    let s ← fresh (← vtyOf t) "ite" true
+    let (_, tb) ← collect (do emit (.mov s (← need (← th))))
+    let (_, eb) ← collect (do emit (.mov s (← need (← el))))
+    emit (.ite cv tb eb)
+    pure (some (.local s))
+
+/-- `val name = v` / `var name = v` of a scalar: a `var` gets a slot, a `val` the value
+(copied out of a slot, `stabilize`). -/
+def letScheme (name : String) (ty : Ty) (mutable : Bool) (v : Operand) : M Unit := do
+  if mutable then
+    let vt ← vtyOf ty
+    let sl ← fresh vt name true
+    emit (.mov sl v)
+    modify fun s => { s with varSlots := s.varSlots.insert sl }
+    bindVar name (.slot sl (match vt with | .bv w => w | _ => .w1))
+  else
+    bindVar name (.val (some (← stabilize v)))
+
+/-- `for (var in lv until hv) body` once the bounds are lowered: a counter slot, the exit
+test at the top of each pass, the body (`inner`, given the exit label `break` goes to),
+the increment (it cannot wrap: `i < hv ≤ 2^w - 1`). -/
+def forScheme (fw : W) (var : String) (lv hv : Operand) (inner : String → M Unit) : M Unit := do
+  let i ← fresh (.bv fw) var true
+  emit (.mov i lv)
+  let exit ← newLabel "for_end"
+  let lp ← newLabel "for"
+  let (_, b) ← collect do
+    let c ← bin .uge fw (.local i) hv
+    emit (.brIf c exit)
+    bindVar var (.val (some (.local i)))
+    inner exit
+    -- cannot wrap: i < hi ≤ 2^w - 1
+    emit (.bin i .add fw (.local i) (.imm fw 1))
+    emit (.br lp)
+  emit (.block exit [.loop lp b])
+
 mutual
 
 /-- Evaluate a scalar (or `Unit`) expression. -/
@@ -1467,12 +1720,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
   | .const _ n => constOperand n
   | .unary t op a =>
     let v ← need (← scalar a)
-    let w ← match op with
-      | .bnot => wOfTy t
-      | .not => pure .w1
-    let d ← fresh (.bv w)
-    emit (.not d w v)
-    pure (some (.local d))
+    unaryScheme t op v
   | .binary _ pos op l r => atSite pos (exprText 4 e) (binary op l r)
   | .cast t k a =>
     let v ← need (← scalar a)
@@ -1490,43 +1738,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
       let d ← fresh (.bv tw)
       emit (.prim [d] (.float (.toInt sg fw tw)) [v])
       return some (.local d)
-    if k == .checked then
-      -- `x.checkedT()` (SPEC-v2 §2.3): overflow iff the number is outside `T`, decided at
-      -- the source width, then the bits are converted
-      let ss := a.ty.isSInt
-      let ts := t.isSInt
-      let cs : List Operand ← if ss then do
-          let neg ← bin .slt fw v (.imm fw 0) "ovf"
-          if ts then
-            if tw.bits < fw.bits then
-              let lo ← bin .slt fw v (.imm fw (fw.ofInt (-(tw.minBits : Int)))) "ovf"
-              let hi ← bin .sgt fw v (.imm fw (tw.minBits - 1)) "ovf"
-              pure [lo, hi]
-            else pure []
-          else
-            if tw.bits < fw.bits then
-              pure [neg, ← bin .ugt fw v (.imm fw tw.mask) "ovf"]
-            else pure [neg]
-        else
-          -- an unsigned source: one upper bound, if the target's maximum is below the source's
-          let mx := if ts then tw.minBits - 1 else tw.mask
-          if mx < fw.mask then pure [← bin .ugt fw v (.imm fw mx) "ovf"] else pure []
-      for c in cs do trapIf c .overflow
-      if fw == tw then return some v
-      let d ← fresh (.bv tw)
-      if tw.bits < fw.bits then emit (.trunc d fw tw v)
-      else if ss then emit (.sext d fw tw v)
-      else emit (.zext d fw tw v)
-      return some (.local d)
-    if fw == tw then pure (some v)
-    else
-      let d ← fresh (.bv tw)
-      match k with
-      | .zext | .boolToUInt => emit (.zext d fw tw v)
-      | .trunc => emit (.trunc d fw tw v)
-      | .sext => emit (.sext d fw tw v)
-      | .checked => pure ()
-      pure (some (.local d))
+    castScheme t a.ty k fw tw v
   | .intrinsic t op args =>
     let vs ← (← scalars args).mapM need
     let tw ← wOfTy t
@@ -1569,17 +1781,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
   | .ite _ (.boolLit _ b) th el => scalar (if b then th else el)
   | .ite t c th el =>
     let cv ← need (← scalar c)
-    if t.isUnit then
-      let (_, tb) ← collect (do let _ ← scalar th)
-      let (_, eb) ← collect (do let _ ← scalar el)
-      emit (.ite cv tb eb)
-      pure none
-    else
-      let s ← fresh (← vtyOf t) "ite" true
-      let (_, tb) ← collect (do emit (.mov s (← need (← scalar th))))
-      let (_, eb) ← collect (do emit (.mov s (← need (← scalar el))))
-      emit (.ite cv tb eb)
-      pure (some (.local s))
+    iteScheme t cv (scalar th) (scalar el)
   | .block _ ss r => cowBlock ss r scalar
   | .unreachable t =>
     trapNow .unreachable
@@ -2235,142 +2437,13 @@ partial def binary (op : Core.BinOp) (l r : Core.Expr) : M (Option Operand) := d
   match op with
   | .and | .or =>
     let lv ← need (← scalar l)
-    let s ← fresh (.bv .w1) (if op == .and then "and" else "or") true
-    let (_, rb) ← collect (do emit (.mov s (← need (← scalar r))))
-    if op == .and then emit (.ite lv rb [.mov s .false_])
-    else emit (.ite lv [.mov s .true_] rb)
-    pure (some (.local s))
+    some <$> shortCircuit op lv (do need (← scalar r))
   | _ =>
     let lv ← need (← scalar l)
     let lv ← if pureE r then pure lv else stabilize lv
     let rv ← need (← scalar r)
     let w ← wOfTy l.ty
-    let res ← match op with
-      | .addChecked =>
-        let s ← bin .add w lv rv
-        let c ← bin .ult w s lv "ovf"
-        trapIf c .overflow
-        pure s
-      | .subChecked =>
-        let c ← bin .ult w lv rv "ovf"
-        trapIf c .overflow
-        bin .sub w lv rv
-      | .mulChecked =>
-        if w == .w128 then
-          let p ← bin .mul w lv rv
-          let nz ← bin .ne w lv (.imm w 0)
-          let (_, chk) ← collect do
-            let q ← bin .udiv w p lv
-            let c ← bin .ne w q rv "ovf"
-            trapIf c .overflow
-          emit (.ite nz chk [])
-          pure p
-        else
-          let h ← bin .mulhiU w lv rv
-          let c ← bin .ne w h (.imm w 0) "ovf"
-          trapIf c .overflow
-          bin .mul w lv rv
-      | .addWrap => bin .add w lv rv
-      | .subWrap => bin .sub w lv rv
-      | .mulWrap => bin .mul w lv rv
-      | .udivChecked | .uremChecked =>
-        let c ← bin .eq w rv (.imm w 0) "dz"
-        trapIf c .divByZero
-        bin (if op == .udivChecked then .udiv else .urem) w lv rv
-      | .udivNZ => bin .udiv w lv rv
-      | .uremNZ => bin .urem w lv rv
-      | .band => bin .and w lv rv
-      | .bor => bin .or w lv rv
-      | .bxor => bin .xor w lv rv
-      | .shlChecked | .lshrChecked =>
-        let c ← bin .uge w rv (.imm w w.bits) "bs"
-        trapIf c .badShift
-        bin (if op == .shlChecked then .shl else .lshr) w lv rv
-      | .shlInRange => bin .shl w lv rv
-      | .lshrInRange => bin .lshr w lv rv
-      | .eq => bin .eq w lv rv
-      | .ne => bin .ne w lv rv
-      | .ult => bin .ult w lv rv
-      | .ule => bin .ule w lv rv
-      | .ugt => bin .ugt w lv rv
-      | .uge => bin .uge w lv rv
-      -- signed (SPEC-v2 §2.3): the trap first, then the result
-      | .saddChecked =>
-        let s ← bin .add w lv rv
-        let x ← bin .xor w lv s
-        let y ← bin .xor w rv s
-        let a ← bin .and w x y
-        let c ← bin .slt w a (.imm w 0) "ovf"
-        trapIf c .overflow
-        pure s
-      | .ssubChecked =>
-        let s ← bin .sub w lv rv
-        let x ← bin .xor w lv rv
-        let y ← bin .xor w lv s
-        let a ← bin .and w x y
-        let c ← bin .slt w a (.imm w 0) "ovf"
-        trapIf c .overflow
-        pure s
-      | .smulChecked =>
-        if w.bits ≤ 32 then
-          let sa ← fresh (.bv .w64); emit (.sext sa w .w64 lv)
-          let sb ← fresh (.bv .w64); emit (.sext sb w .w64 rv)
-          let p ← bin .mul .w64 (.local sa) (.local sb)
-          let t ← fresh (.bv w); emit (.trunc t .w64 w p)
-          let st ← fresh (.bv .w64); emit (.sext st w .w64 (.local t))
-          let c ← bin .ne .w64 p (.local st) "ovf"
-          trapIf c .overflow
-          pure (.local t)
-        else if w == .w64 then
-          let r ← bin .mul w lv rv
-          let h ← bin .mulhiS w lv rv
-          let s ← bin .ashr w r (.imm w 63)
-          let c ← bin .ne w h s "ovf"
-          trapIf c .overflow
-          pure r
-        else
-          -- 128 bits: the checked unsigned product of the magnitudes, then the signed bound
-          let mag (x : Operand) : M Operand := do
-            let n ← bin .slt w x (.imm w 0) "neg"
-            let m ← bin .sub w (.imm w 0) x
-            let d ← fresh (.bv w)
-            emit (.select d (.bv w) n m x)
-            pure (.local d)
-          let ua ← mag lv
-          let ub ← mag rv
-          let p ← bin .mul w ua ub
-          let nz ← bin .ne w ua (.imm w 0)
-          let (_, chk) ← collect do
-            let q ← bin .udiv w p ua
-            let c ← bin .ne w q ub "ovf"
-            trapIf c .overflow
-          emit (.ite nz chk [])
-          let na ← bin .slt w lv (.imm w 0)
-          let nb ← bin .slt w rv (.imm w 0)
-          let ng ← bin .xor .w1 na nb
-          let ngw ← fresh (.bv w); emit (.zext ngw .w1 w ng)
-          let lim ← bin .add w (.imm w (w.minBits - 1)) (.local ngw)
-          let c ← bin .ugt w p lim "ovf"
-          trapIf c .overflow
-          bin .mul w lv rv
-      | .sdivChecked | .sremChecked =>
-        let c ← bin .eq w rv (.imm w 0) "dz"
-        trapIf c .divByZero
-        let m ← bin .eq w lv (.imm w w.minBits)
-        let n1 ← bin .eq w rv (.imm w w.mask)
-        let c2 ← bin .and .w1 m n1 "ovf"
-        trapIf c2 .overflow
-        bin (if op == .sdivChecked then .sdiv else .srem) w lv rv
-      | .ashrChecked =>
-        let c ← bin .uge w rv (.imm w w.bits) "bs"
-        trapIf c .badShift
-        bin .ashr w lv rv
-      | .ashrInRange => bin .ashr w lv rv
-      | .slt => bin .slt w lv rv
-      | .sle => bin .sle w lv rv
-      | .sgt => bin .sgt w lv rv
-      | .sge => bin .sge w lv rv
-      | .and | .or => fail "unreachable: short-circuit op"
+    let res ← binScheme op w lv rv
     pure (some res)
 
 /-- Address of `arr[idx]` (with its bounds check). -/
@@ -3029,14 +3102,7 @@ partial def stmtLower (s : Core.Stmt) : M Unit := do
       bindVar name (.mem p)
     else
       let v ← need (← scalar init)
-      if mutable then
-        let vt ← vtyOf ty
-        let sl ← fresh vt name true
-        emit (.mov sl v)
-        modify fun s => { s with varSlots := s.varSlots.insert sl }
-        bindVar name (.slot sl (match vt with | .bv w => w | _ => .w1))
-      else
-        bindVar name (.val (some (← stabilize v)))
+      letScheme name ty mutable v
   | .letTuple _ names init =>
     let vs ← multi init
     for ((n?, _), v) in names.zip vs do
@@ -3135,21 +3201,10 @@ partial def stmtLower (s : Core.Stmt) : M Unit := do
             else withReader ({ · with brk := none }) copies
             modify fun s => { s with unrollLeft := after }
             return
-    let i ← fresh (.bv fw) var true
-    emit (.mov i lv)
-    let exit ← newLabel "for_end"
-    let lp ← newLabel "for"
-    let (_, b) ← collect do
-      let c ← bin .uge fw (.local i) hv
-      emit (.brIf c exit)
-      bindVar var (.val (some (.local i)))
+    forScheme fw var lv hv fun exit => do
       assumeInvariant pos
       let n ← pure (← get).heapScopes.length
       withReader ({ · with brk := some exit, brkScopes := n }) (withHeapScope (body.forM stmt))
-      -- cannot wrap: i < hi ≤ 2^w - 1
-      emit (.bin i .add fw (.local i) (.imm fw 1))
-      emit (.br lp)
-    emit (.block exit [.loop lp b])
   | .ret _ v => retE v
   | .expr _ e => effect e
   | .brk _ =>
