@@ -1229,4 +1229,414 @@ theorem lsim_pairShift (hA : Agrees c nb o) (left : Bool) {p : Operand × Operan
 
 end LimbAlg
 
+/-! ## Every rewrite only appends code
+
+`Grows c k`: run with configuration `c`, `k` only appends code, allocates locals and keeps
+the representation map. Proved for every helper of the rewrite and, by structural
+induction, for `legInst` and `legInsts` (whatever instruction they meet). -/
+
+/-- `k`, run with configuration `c`, only appends code and allocates locals. -/
+def Grows {α : Type} (c : Cfg) (k : LM α) : Prop :=
+  ∀ s a s', k c s = .ok (a, s') → ∃ cs, Ext s s' cs
+
+namespace Grows
+variable {α β : Type} {c : Cfg}
+
+theorem bind {k : LM α} {f : α → LM β} (h1 : Grows c k) (h2 : ∀ a, Grows c (f a)) :
+    Grows c (k >>= f) := by
+  intro s b s2 hrun
+  obtain ⟨a, s1, hk, hf⟩ := bind_ok.1 hrun
+  obtain ⟨cs1, e1⟩ := h1 s a s1 hk
+  obtain ⟨cs2, e2⟩ := h2 a s1 b s2 hf
+  exact ⟨_, e1.trans e2⟩
+
+theorem read_bind {f : Cfg → LM β} (h : Grows c (f c)) : Grows c (read >>= f) := by
+  intro s b s' hrun
+  exact h s b s' (by rw [run_bind] at hrun; exact hrun)
+
+theorem limbOps_bind {f : LimbOps LM Operand Operand → LM β} (h : Grows c (f (opsOf c))) :
+    Grows c (limbOps >>= f) := by
+  intro s b s' hrun
+  exact h s b s' (by rw [run_bind, limbOps_run] at hrun; exact hrun)
+
+theorem pure' (a : α) : Grows c (pure a : LM α) := by
+  intro s b s' h
+  obtain ⟨rfl, rfl⟩ := pure_ok.1 h
+  exact ⟨[], Ext.refl _⟩
+
+theorem map' {k : LM α} (f : α → β) (h : Grows c k) : Grows c (f <$> k) := by
+  intro s b s' hrun
+  have : (f <$> k) c s = (k >>= fun a => pure (f a)) c s := by
+    show (do let (a, s1) ← k c s; pure (f a, s1) : Except String _) = _
+    rw [run_bind]; cases k c s <;> rfl
+  rw [this] at hrun
+  exact bind h (fun a => pure' (f a)) s b s' hrun
+
+theorem get' : Grows c (get : LM LSt) := by
+  intro s b s' h
+  obtain ⟨rfl, rfl⟩ := get_ok.1 h
+  exact ⟨[], Ext.refl _⟩
+
+theorem throw' (e : String) : Grows c (throw e : LM α) := by
+  intro s b s' h; exact absurd h throw_ok
+
+theorem lfail' (m : String) : Grows c (lfail m : LM α) := by
+  intro s b s' h; exact absurd h lfail_ok
+
+theorem emitL' (i : Inst) : Grows c (emitL i) := by
+  intro s b s' h
+  rw [emitL_run] at h; cases h
+  exact ⟨[i], ⟨rfl, Nat.le_refl _, by simp, ⟨[], by simp⟩, id⟩⟩
+
+theorem freshL' (ty : VTy) (nm : String) (mt : Bool) : Grows c (freshL ty nm mt) := by
+  intro s b s' h
+  cases h
+  exact ⟨[], ⟨rfl, Nat.le_succ _, by simp,
+    ⟨[{ id := s.next, name := nm, ty := ty, mutable := mt }], by simp⟩, id⟩⟩
+
+theorem needDiv' : Grows c (modify fun s : LSt => { s with needDiv := true } : LM PUnit) := by
+  intro s b s' h
+  rw [modify_ok] at h; subst h
+  exact ⟨[], ⟨rfl, Nat.le_refl _, by simp, ⟨[], by simp⟩, fun _ => rfl⟩⟩
+
+theorem collectL' {k : LM α} (h : Grows c k) : Grows c (collectL k) := by
+  intro s b s' hrun
+  obtain ⟨r, body⟩ := b
+  obtain ⟨s1, h1, rfl, rfl⟩ := collectL_ok.1 hrun
+  obtain ⟨cs, e⟩ := h _ r s1 h1
+  exact ⟨[], ⟨e.reps, e.le, by simp, e.locals, e.needDiv⟩⟩
+
+theorem mapM' {f : α → LM β} (h : ∀ a, Grows c (f a)) : ∀ l : List α, Grows c (l.mapM f)
+  | [] => by simpa using pure' []
+  | a :: l => by
+    rw [List.mapM_cons]
+    exact bind (h a) fun b => bind (mapM' h l) fun bs => pure' _
+
+end Grows
+
+/-- Close a `Grows` goal by the structure of the computation, using the `Grows` lemmas
+`ls` for the helpers it calls. -/
+local macro "grows" "[" ls:ident,* "]" : tactic => do
+  let alts ← ls.getElems.mapM fun l =>
+    `(tacticSeq| with_reducible apply $l:ident)
+  `(tactic| (repeat (first
+    | with_reducible exact Grows.pure' _
+    | with_reducible exact Grows.get'
+    | with_reducible exact Grows.throw' _
+    | with_reducible exact Grows.lfail' _
+    | with_reducible exact Grows.emitL' _
+    | with_reducible exact Grows.freshL' _ _ _
+    | with_reducible exact Grows.needDiv'
+    | with_reducible assumption
+    | with_reducible apply Grows.read_bind
+    | with_reducible apply Grows.limbOps_bind
+    | with_reducible apply Grows.bind
+    | with_reducible apply Grows.collectL'
+    | with_reducible apply Grows.mapM'
+    | with_reducible apply Grows.map'
+    | (first | fail $[| $alts]*)
+    | contradiction
+    | dsimp only
+    | split
+    | with_reducible intro _)))
+
+section
+variable {c : Cfg}
+
+theorem Grows.congr {k k' : LM α} (h : ∀ s, k c s = k' c s) (h' : Grows c k') : Grows c k := by
+  intro s a s' hr; rw [h] at hr; exact h' s a s' hr
+
+theorem Grows.bn (op : BinOp) (w : W) (a b : Operand) : Grows c (bn op w a b) := by
+  unfold Legalize.bn; grows []
+theorem Grows.notL (w : W) (a : Operand) : Grows c (notL w a) := by
+  unfold Legalize.notL; grows []
+theorem Grows.zextL (f t : W) (a : Operand) : Grows c (zextL f t a) := by
+  unfold Legalize.zextL; grows []
+theorem Grows.truncL (f t : W) (a : Operand) : Grows c (truncL f t a) := by
+  unfold Legalize.truncL; grows []
+theorem Grows.selL (ty : VTy) (x a b : Operand) : Grows c (selL ty x a b) := by
+  unfold Legalize.selL; grows []
+theorem Grows.slotL (nm : String) : Grows c (slotL nm) := by
+  unfold Legalize.slotL; grows []
+theorem Grows.repOf (x : LocalId) : Grows c (repOf x) := by unfold Legalize.repOf; grows []
+theorem Grows.catOf (w : W) : Grows c (catOf w) := by unfold Legalize.catOf; grows []
+theorem Grows.physOf (w : W) : Grows c (physOf w) := by
+  unfold Legalize.physOf; grows [Grows.catOf]
+theorem Grows.rd (o : Operand) : Grows c (rd o) := by
+  unfold Legalize.rd; grows [Grows.catOf, Grows.repOf]
+theorem Grows.rdOne (o : Operand) : Grows c (rdOne o) := by
+  unfold Legalize.rdOne; grows [Grows.rd]
+theorem Grows.boolToLimb (b : Operand) : Grows c (boolToLimb b) := by
+  unfold Legalize.boolToLimb; grows [Grows.zextL]
+theorem Grows.band (a b : Operand) : Grows c (band a b) := by
+  unfold Legalize.band; grows [Grows.bn]
+theorem Grows.bor (a b : Operand) : Grows c (bor a b) := by
+  unfold Legalize.bor; grows [Grows.bn]
+theorem Grows.cond (o : Operand) : Grows c (cond o) := by
+  unfold Legalize.cond; grows [Grows.rd, Grows.bn]
+theorem Grows.flatTy (t : VTy) : Grows c (flatTy t) := by
+  unfold Legalize.flatTy; grows [Grows.catOf]
+theorem Grows.ite2L (x : Operand) {t e : LM (Operand × Operand)} (ht : Grows c t)
+    (he : Grows c e) : Grows c (ite2L x t e) := by
+  unfold Legalize.ite2L; try dsimp only
+  grows [Grows.slotL]
+
+/-- The operations of a limb record only append code. -/
+def Grows.Ops (c : Cfg) (o : LimbOps LM Operand Operand) : Prop :=
+    (∀ a b, Grows c (o.add a b)) ∧ (∀ a b, Grows c (o.sub a b)) ∧
+    (∀ a b, Grows c (o.mul a b)) ∧ (∀ a b, Grows c (o.and a b)) ∧
+    (∀ a b, Grows c (o.or a b)) ∧ (∀ a b, Grows c (o.shl a b)) ∧
+    (∀ a b, Grows c (o.lshr a b)) ∧ (∀ a b, Grows c (o.eq a b)) ∧
+    (∀ a b, Grows c (o.ne a b)) ∧ (∀ a b, Grows c (o.ult a b)) ∧
+    (∀ a b, Grows c (o.ule a b)) ∧ (∀ a b, Grows c (o.band a b)) ∧
+    (∀ a b, Grows c (o.bor a b)) ∧ (∀ a, Grows c (o.ofBool a)) ∧
+    (∀ x t e, Grows c t → Grows c e → Grows c (o.ite2 x t e))
+
+/-- `opsOf c`'s operations. -/
+theorem Grows.ops : Grows.Ops c (opsOf c) :=
+  ⟨fun _ _ => Grows.bn _ _ _ _, fun _ _ => Grows.bn _ _ _ _, fun _ _ => Grows.bn _ _ _ _,
+   fun _ _ => Grows.bn _ _ _ _, fun _ _ => Grows.bn _ _ _ _, fun _ _ => Grows.bn _ _ _ _,
+   fun _ _ => Grows.bn _ _ _ _, fun _ _ => Grows.bn _ _ _ _, fun _ _ => Grows.bn _ _ _ _,
+   fun _ _ => Grows.bn _ _ _ _, fun _ _ => Grows.bn _ _ _ _, fun _ _ => Grows.band _ _, fun _ _ => Grows.bor _ _,
+   fun _ => Grows.boolToLimb _, fun x _ _ ht he => Grows.ite2L x ht he⟩
+
+
+section
+variable {o : LimbOps LM Operand Operand}
+
+
+theorem Grows.mulhiShort' (h : Grows.Ops c o) (a b : Operand) : Grows c (Limb.mulhiShort o a b) := by
+  obtain ⟨hadd, hsub, hmul, hand, hor, hshl, hlshr, heq, hne, hult, hule, hband, hbor, hob, hite⟩ := h
+  unfold Limb.mulhiShort; try dsimp only
+  grows [hadd, hmul, hand, hlshr]
+theorem Grows.mulhiSum' (h : Grows.Ops c o) (a b : Operand) : Grows c (Limb.mulhiSum o a b) := by
+  obtain ⟨hadd, hsub, hmul, hand, hor, hshl, hlshr, heq, hne, hult, hule, hband, hbor, hob, hite⟩ := h
+  unfold Limb.mulhiSum; try dsimp only
+  grows [hadd, hmul, hand, hlshr]
+theorem Grows.pairAdd' (h : Grows.Ops c o) (a b : Operand × Operand) :
+    Grows c (Limb.pairAdd o a b) := by
+  obtain ⟨hadd, hsub, hmul, hand, hor, hshl, hlshr, heq, hne, hult, hule, hband, hbor, hob, hite⟩ := h
+  unfold Limb.pairAdd; try dsimp only
+  grows [hadd, hult, hob]
+theorem Grows.pairSub' (h : Grows.Ops c o) (a b : Operand × Operand) :
+    Grows c (Limb.pairSub o a b) := by
+  obtain ⟨hadd, hsub, hmul, hand, hor, hshl, hlshr, heq, hne, hult, hule, hband, hbor, hob, hite⟩ := h
+  unfold Limb.pairSub; try dsimp only
+  grows [hsub, hult, hob]
+theorem Grows.pairMul' (h : Grows.Ops c o) {mh : Operand → Operand → LM Operand}
+    (hmh : ∀ a b, Grows c (mh a b)) (a b : Operand × Operand) :
+    Grows c (Limb.pairMul o mh a b) := by
+  obtain ⟨hadd, hsub, hmul, hand, hor, hshl, hlshr, heq, hne, hult, hule, hband, hbor, hob, hite⟩ := h
+  unfold Limb.pairMul; try dsimp only
+  grows [hadd, hmul, hmh]
+theorem Grows.pairLess' (h : Grows.Ops c o) (e : Bool) (a b : Operand × Operand) :
+    Grows c (Limb.pairLess o e a b) := by
+  obtain ⟨hadd, hsub, hmul, hand, hor, hshl, hlshr, heq, hne, hult, hule, hband, hbor, hob, hite⟩ := h
+  unfold Limb.pairLess; try dsimp only
+  grows [hult, heq, hule, hband, hbor]
+theorem Grows.pairCmp' (h : Grows.Ops c o) (k : Cmp) (a b : Operand × Operand) :
+    Grows c (Limb.pairCmp o k a b) := by
+  have hl := Grows.pairLess' h
+  obtain ⟨hadd, hsub, hmul, hand, hor, hshl, hlshr, heq, hne, hult, hule, hband, hbor, hob, hite⟩ := h
+  unfold Limb.pairCmp; try dsimp only
+  grows [heq, hne, hband, hbor, hl]
+theorem Grows.pairShift' (h : Grows.Ops c o) (left : Bool) (a : Operand × Operand) (n : Operand) :
+    Grows c (Limb.pairShift o left a n) := by
+  obtain ⟨hadd, hsub, hmul, hand, hor, hshl, hlshr, heq, hne, hult, hule, hband, hbor, hob, hite⟩ := h
+  unfold Limb.pairShift; try dsimp only
+  grows [heq, hult, hsub, hshl, hlshr, hor, hite]
+end
+
+theorem Grows.mulhiLimb (a b : Operand) : Grows c (mulhiLimb a b) := by
+  have h1 := Grows.mulhiShort' (Grows.ops (c := c))
+  have h2 := Grows.mulhiSum' (Grows.ops (c := c))
+  unfold Legalize.mulhiLimb; grows [Grows.bn, h1, h2]
+theorem Grows.pairAdd (a b : Pair) : Grows c (pairAdd a b) := by
+  have := Grows.pairAdd' (Grows.ops (c := c)); unfold Legalize.pairAdd; grows [this]
+theorem Grows.pairSub (a b : Pair) : Grows c (pairSub a b) := by
+  have := Grows.pairSub' (Grows.ops (c := c)); unfold Legalize.pairSub; grows [this]
+theorem Grows.pairMul (a b : Pair) : Grows c (pairMul a b) := by
+  have := Grows.pairMul' (Grows.ops (c := c)) Grows.mulhiLimb; unfold Legalize.pairMul
+  grows [this]
+theorem Grows.pairMulHi (a b : Pair) : Grows c (pairMulHi a b) := by
+  unfold Legalize.pairMulHi; grows [Grows.mulhiLimb, Grows.bn, Grows.boolToLimb]
+theorem Grows.pairCmp (op : BinOp) (a b : Pair) : Grows c (pairCmp op a b) := by
+  have := Grows.pairCmp' (Grows.ops (c := c)); unfold Legalize.pairCmp; grows [this]
+theorem Grows.pairShift (left : Bool) (a : Pair) (n : Operand) : Grows c (pairShift left a n) := by
+  have := Grows.pairShift' (Grows.ops (c := c)); unfold Legalize.pairShift; grows [this]
+theorem Grows.pairRotl (a : Pair) (k : Operand) : Grows c (pairRotl a k) := by
+  unfold Legalize.pairRotl; grows [Grows.bn, Grows.selL, Grows.slotL]
+theorem Grows.pairDivMod (a b : Pair) : Grows c (pairDivMod a b) := by
+  unfold Legalize.pairDivMod; grows []
+theorem Grows.rotSingle (left : Bool) (w p : W) (x k : Operand) :
+    Grows c (rotSingle left w p x k) := by
+  unfold Legalize.rotSingle; grows [Grows.bn]
+theorem Grows.writeOne (d : LocalId) (v : Operand) : Grows c (writeOne d v) := by
+  unfold Legalize.writeOne; grows [Grows.repOf]
+theorem Grows.writeTwo (d : LocalId) (p : Pair) : Grows c (writeTwo d p) := by
+  unfold Legalize.writeTwo; grows [Grows.repOf]
+theorem Grows.writeBool (d : LocalId) (b : Operand) : Grows c (writeBool d b) := by
+  unfold Legalize.writeBool; grows [Grows.repOf, Grows.boolToLimb]
+theorem Grows.legAddr (a : Addr) : Grows c (legAddr a) := by
+  unfold Legalize.legAddr; grows [Grows.rd, Grows.truncL]
+theorem Grows.countOf (n : Operand) : Grows c (countOf n) := by
+  unfold Legalize.countOf; grows [Grows.rd]
+theorem Grows.cmpLV (op : BinOp) (w : W) (A B : LV) : Grows c (cmpLV op w A B) := by
+  unfold Legalize.cmpLV; grows [Grows.pairCmp, Grows.bn]
+theorem Grows.nativeBin (d : LocalId) (op : BinOp) (w : W) (x y : Operand) :
+    Grows c (nativeBin d op w x y) := by
+  unfold Legalize.nativeBin; grows [Grows.mulhiLimb, Grows.zextL, Grows.bn]
+theorem Grows.narrowBin (d : LocalId) (op : BinOp) (w : W) (x y : Operand) :
+    Grows c (narrowBin d op w x y) := by
+  unfold Legalize.narrowBin; grows [Grows.bn, Grows.rotSingle]
+theorem Grows.pairBin (op : BinOp) (a b : Pair) : Grows c (pairBin op a b) := by
+  unfold Legalize.pairBin
+  grows [Grows.pairAdd, Grows.pairSub, Grows.pairMul, Grows.pairMulHi, Grows.pairDivMod,
+    Grows.bn, Grows.pairShift, Grows.pairRotl]
+end
+
+section
+variable {c : Cfg}
+mutual
+theorem Grows.legInst : (i : Inst) → Grows c (legInst i)
+  | .bin d op w a b => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .not d w a => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .zext d f t a => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .trunc d f t a => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .sext d f t a => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .select d ty x a b => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .mov d a => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .alloca d n al => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .dataAddr d g => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .addr d a => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .load d w a => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .store w a v => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .memcpy d x n => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .memset d x n => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .prim ds p as => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .vload d l n a => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .vstore l n a v => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .assume x o => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .par f x n => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .copyBytes d x n => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .fillBytes d x n => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .call k ds f as => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .trap r k => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .br l => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .brIf x l => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .ret vs => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .halloc d n al => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .hfree x => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .hrealloc d x n => by
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .block l body => by
+    have := Grows.legInsts body
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .loop l body => by
+    have := Grows.legInsts body
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+  | .ite x t e => by
+    have := Grows.legInsts t; have := Grows.legInsts e
+    unfold Legalize.legInst; dsimp only; grows [Grows.rd, Grows.rdOne, Grows.repOf, Grows.catOf, Grows.cond, Grows.cmpLV, Grows.writeBool,
+      Grows.writeOne, Grows.writeTwo, Grows.pairBin, Grows.narrowBin, Grows.nativeBin, Grows.zextL,
+      Grows.truncL, Grows.legAddr, Grows.countOf, Grows.bn, Grows.selL, Grows.boolToLimb]
+
+theorem Grows.legInsts : (is : List Inst) → Grows c (legInsts is)
+  | [] => by unfold Legalize.legInsts; grows []
+  | i :: is => by
+    have := Grows.legInst i; have := Grows.legInsts is
+    unfold Legalize.legInsts; grows []
+end
+end
+
 end Clever.Flow.LegalizeSound
