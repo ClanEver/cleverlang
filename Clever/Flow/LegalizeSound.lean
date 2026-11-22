@@ -11,7 +11,7 @@ Work in progress; see the end of the file for the main theorems.
 namespace Clever.Flow.LegalizeSound
 
 open Clever.Flow Clever.Flow.Legalize Clever.Flow.CallSem
-open Clever.Flow.FlowSem (State Out opnd Res truncNat argsOk tyMap TyVal)
+open Clever.Flow.FlowSem (State Out opnd Res truncNat argsOk tyMap TyVal OpTy)
 
 variable {α β γ : Type}
 
@@ -1638,5 +1638,324 @@ theorem Grows.legInsts : (is : List Inst) → Grows c (legInsts is)
     unfold Legalize.legInsts; grows []
 end
 end
+
+/-! ## Configurations -/
+
+/-- The two configurations of the limb rewrite: wasm (limb `bv 64`, `bv 128` split,
+`bv 1/8/16` widened) and the second `w32` pass (limb `bv 32`, `bv 64` split). -/
+structure CfgOK (c : Cfg) : Prop where
+  boolW : c.boolW = .w32
+  shape : (c.limb = .w64 ∧ c.wide = .w128 ∧ c.narrow = [.w1, .w8, .w16] ∧
+      c.native = [.w32, .w64]) ∨
+    (c.limb = .w32 ∧ c.wide = .w64 ∧ c.narrow = [] ∧ c.native = [.w32])
+
+theorem CfgOK.wide_mod {c : Cfg} (h : CfgOK c) :
+    c.wide.modulus = c.limb.modulus * c.limb.modulus := by
+  rcases h.shape with ⟨h1, h2, -⟩ | ⟨h1, h2, -⟩ <;> rw [h1, h2] <;> decide
+
+theorem CfgOK.limb_pos {c : Cfg} (h : CfgOK c) : 0 < c.limb.modulus := by
+  rcases h.shape with ⟨h1, -⟩ | ⟨h1, -⟩ <;> rw [h1] <;> decide
+
+theorem catOf_run (w : W) (c : Cfg) (s : LSt) :
+    catOf w c s = (if c.narrow.contains w then .ok (.narrow, s)
+      else if c.native.contains w then .ok (.native, s)
+      else if w == c.wide then .ok (.pair, s)
+      else lfail s!"{w} values are not supported on {c.target}" c s) := by
+  unfold catOf
+  rw [run_bind]
+  show (if c.narrow.contains w = true then pure Cat.narrow
+      else if c.native.contains w = true then pure Cat.native
+      else if (w == c.wide) = true then pure Cat.pair
+      else lfail _) c s = _
+  split
+  · rfl
+  split
+  · rfl
+  split
+  · rfl
+  · rfl
+
+/-- The category of a width (as `catOf` decides it). -/
+def catV (c : Cfg) (w : W) : Option Cat :=
+  if c.narrow.contains w then some .narrow
+  else if c.native.contains w then some .native
+  else if w == c.wide then some .pair else none
+
+theorem catOf_ok {w : W} {c : Cfg} {s s' : LSt} {k : Cat} :
+    catOf w c s = .ok (k, s') ↔ catV c w = some k ∧ s' = s := by
+  rw [catOf_run]; unfold catV
+  split
+  · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq]; constructor <;> rintro ⟨rfl, rfl⟩ <;> exact ⟨rfl, rfl⟩
+  split
+  · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq]; constructor <;> rintro ⟨rfl, rfl⟩ <;> exact ⟨rfl, rfl⟩
+  split
+  · simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq]; constructor <;> rintro ⟨rfl, rfl⟩ <;> exact ⟨rfl, rfl⟩
+  · constructor
+    · intro h; exact absurd h lfail_ok
+    · rintro ⟨h, -⟩; cases h
+
+/-! ## How the locals are represented -/
+
+/-- What the representation `r` of an original local holds when the local is `v`. -/
+def RepHolds (L : W) (σ' : State) : Rep → Nat → Prop
+  | .one i _, v => σ'.env[i]? = some v
+  | .ptr i, v => σ'.env[i]? = some v
+  | .two lo hi, v => σ'.env[lo]? = some (v % L.modulus) ∧ σ'.env[hi]? = some (v / L.modulus)
+  | .vec i _, v => σ'.env[i]? = some v
+
+/-- What a rewritten operand holds when the original operand is `v`. -/
+def LVHolds (L : W) (σ' : State) : LV → Nat → Prop
+  | .one x _, v => opnd σ' x = some v
+  | .ptr x, v => opnd σ' x = some v
+  | .two a b, v => opnd σ' a = some (v % L.modulus) ∧ opnd σ' b = some (v / L.modulus)
+  | .vec x _, v => opnd σ' x = some v
+
+/-- The representation `legFunc` gives local `x` of type `t`. -/
+def RepFor (c : Cfg) (x : LocalId) : VTy → Rep → Prop
+  | .ptr, r => r = .ptr x
+  | .bv w, r => match catV c w with
+    | some .narrow => r = .one x .w32
+    | some .native => r = .one x w
+    | some .pair => ∃ hi, r = .two x hi
+    | none => False
+  | .vec l n, r => r = .vec x (.vec l n)
+
+/-- The shape of a rewritten operand of type `t`. -/
+def LVFor (c : Cfg) : VTy → LV → Prop
+  | .ptr, A => ∃ x, A = .ptr x
+  | .bv w, A => match catV c w with
+    | some .narrow => ∃ x, A = .one x .w32
+    | some .native => ∃ x, A = .one x w
+    | some .pair => ∃ a b, A = .two a b
+    | none => False
+  | .vec l n, A => ∃ x, A = .vec x (.vec l n)
+
+/-- Every operand of a rewritten operand is an immediate or a local below `K`. -/
+def LVBelow (K : Nat) : LV → Prop
+  | .one x _ | .ptr x | .vec x _ => OpBelow K x
+  | .two a b => OpBelow K a ∧ OpBelow K b
+
+/-- The representation map `legFunc` builds: every local of the function (types `tm`) has
+its representation; originals are below `N`; high limbs are in `[N, K)` and belong to one
+local each. -/
+structure RepsOK (c : Cfg) (tm : Std.HashMap LocalId VTy) (reps : Std.HashMap LocalId Rep)
+    (N K : Nat) : Prop where
+  typed : ∀ (x : LocalId) t, tm.get? x = some t → ∃ r, reps[x]? = some r ∧ RepFor c x t r
+  keys : ∀ (x : LocalId) r, reps[x]? = some r → ∃ t, tm.get? x = some t
+  orig : ∀ (x : LocalId) t, tm.get? x = some t → x < N
+  hi : ∀ (x lo hi : LocalId), reps[x]? = some (Rep.two lo hi) → N ≤ hi ∧ hi < K
+  inj : ∀ (x y lo lo' hi : LocalId), reps[x]? = some (Rep.two lo hi) →
+    reps[y]? = some (Rep.two lo' hi) → x = y
+  NK : N ≤ K
+
+/-- The original machine state `σ` and the rewritten one `σ'`: every written original local
+holds a value of its type, and its representation holds that value. -/
+structure Rel (c : Cfg) (tm : Std.HashMap LocalId VTy) (reps : Std.HashMap LocalId Rep)
+    (σ σ' : State) : Prop where
+  ty : ∀ (x : LocalId) v, σ.env[x]? = some v → TyVal (tm.get? x) v
+  rep : ∀ (x : LocalId) v, σ.env[x]? = some v →
+    ∃ r, reps[x]? = some r ∧ RepHolds c.limb σ' r v
+
+theorem repOf_run (x : LocalId) (c : Cfg) (s : LSt) :
+    repOf x c s = (match s.reps[x]? with
+      | some r => .ok (r, s)
+      | none => lfail s!"unknown local {x}" c s) := by
+  unfold repOf
+  rw [run_bind]
+  show (match s.reps[x]? with
+      | some r => pure r
+      | none => lfail s!"unknown local {x}") c s = _
+  cases s.reps[x]? <;> rfl
+
+theorem repOf_ok {x : LocalId} {c : Cfg} {s s' : LSt} {r : Rep} :
+    repOf x c s = .ok (r, s') ↔ s.reps[x]? = some r ∧ s' = s := by
+  rw [repOf_run]
+  cases h : s.reps[x]? with
+  | none => simp only [reduceCtorEq, false_and, iff_false]; exact lfail_ok
+  | some r' =>
+    simp only [Except.ok.injEq, Prod.mk.injEq, Option.some.injEq]
+    constructor <;> rintro ⟨rfl, rfl⟩ <;> exact ⟨rfl, rfl⟩
+
+theorem imm_val (σ : State) (w : W) (n : Nat) : opnd σ (imm w n) = some (n % w.modulus) := rfl
+
+theorem catV_pair {c : Cfg} {w : W} (h : catV c w = some .pair) : w = c.wide := by
+  unfold catV at h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · exact W.eq_of_beq' (by assumption)
+  · cases h
+
+theorem rd_spec {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep}
+    {N K : Nat} {σ σ' : State} (hc : CfgOK c) (hR : Rel c tm reps σ σ')
+    (hRO : RepsOK c tm reps N K) {o : Operand} {t : VTy} {v : Nat} (ho : opnd σ o = some v)
+    (ht : OpTy tm o t) {s s' : LSt} {A : LV} (hs : s.reps = reps)
+    (hrun : rd o c s = .ok (A, s')) :
+    s' = s ∧ LVHolds c.limb σ' A v ∧ LVFor c t A ∧ LVBelow K A := by
+  cases o with
+  | imm w n =>
+    obtain ⟨rfl, hn⟩ := ht
+    simp only [opnd, Option.some.injEq] at ho; subst ho
+    unfold rd at hrun
+    obtain ⟨k, s1, hk, hrun1⟩ := bind_ok.1 hrun
+    obtain ⟨hcat, rfl⟩ := catOf_ok.1 hk
+    cases k with
+    | narrow =>
+      obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun1
+      exact ⟨rfl, rfl, by simp only [LVFor]; rw [hcat]; exact ⟨_, rfl⟩, trivial⟩
+    | native =>
+      obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun1
+      exact ⟨rfl, rfl, by simp only [LVFor]; rw [hcat]; exact ⟨_, rfl⟩, trivial⟩
+    | pair =>
+      obtain ⟨c', s2, hc', hrun2⟩ := bind_ok.1 hrun1
+      obtain ⟨rfl, rfl⟩ := read_ok.1 hc'
+      try dsimp only at hrun2
+      obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun2
+      have hw := catV_pair hcat
+      have hm := hc.wide_mod
+      refine ⟨rfl, ⟨imm_val _ _ _, ?_⟩, by simp only [LVFor]; rw [hcat]; exact ⟨_, _, rfl⟩,
+        trivial, trivial⟩
+      rw [imm_val, Nat.shiftRight_eq_div_pow]
+      show some (n / c'.limb.modulus % c'.limb.modulus) = _
+      congr 1
+      rw [hw, hm] at hn
+      exact Nat.mod_eq_of_lt (Nat.div_lt_of_lt_mul hn)
+  | «local» x =>
+    simp only [opnd] at ho
+    simp only [OpTy] at ht
+    obtain ⟨r, hr, hh⟩ := hR.rep x v ho
+    obtain ⟨r', hr', hf⟩ := hRO.typed x t ht
+    rw [hr] at hr'; cases hr'
+    have hx := hRO.orig x t ht
+    have hNK := hRO.NK
+    unfold rd at hrun
+    obtain ⟨r2, s1, h1, hrun1⟩ := bind_ok.1 hrun
+    obtain ⟨h1, rfl⟩ := repOf_ok.1 h1
+    rw [hs, hr] at h1; cases h1
+    cases t with
+    | bv w =>
+      simp only [RepFor] at hf
+      cases hk : catV c w with
+      | none => rw [hk] at hf; exact hf.elim
+      | some k =>
+        rw [hk] at hf
+        cases k with
+        | narrow =>
+          subst hf; obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun1
+          exact ⟨rfl, hh, by simp only [LVFor]; rw [hk]; exact ⟨_, rfl⟩,
+            (Nat.lt_of_lt_of_le hx hNK : x < K)⟩
+        | native =>
+          subst hf; obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun1
+          exact ⟨rfl, hh, by simp only [LVFor]; rw [hk]; exact ⟨_, rfl⟩,
+            (Nat.lt_of_lt_of_le hx hNK : x < K)⟩
+        | pair =>
+          obtain ⟨hi, rfl⟩ := hf
+          obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun1
+          have hhi := hRO.hi x x hi hr
+          exact ⟨rfl, hh, by simp only [LVFor]; rw [hk]; exact ⟨_, _, rfl⟩,
+            (Nat.lt_of_lt_of_le hx hNK : x < K), (hhi.2 : hi < K)⟩
+    | ptr =>
+      simp only [RepFor] at hf; subst hf
+      obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun1
+      exact ⟨rfl, hh, ⟨_, rfl⟩, (Nat.lt_of_lt_of_le hx hNK : x < K)⟩
+    | vec l n =>
+      simp only [RepFor] at hf; subst hf
+      obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun1
+      exact ⟨rfl, hh, ⟨_, rfl⟩, (Nat.lt_of_lt_of_le hx hNK : x < K)⟩
+
+/-! ## Writing a destination -/
+
+/-- The locals a representation occupies. -/
+def repIds : Rep → List LocalId
+  | .one i _ | .ptr i | .vec i _ => [i]
+  | .two lo hi => [lo, hi]
+
+section Write
+variable {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep} {N K : Nat}
+
+/-- The locals of a representation: the original id, and a high limb in `[N, K)`. -/
+theorem repIds_spec (hRO : RepsOK c tm reps N K) {x : LocalId} {r : Rep}
+    (hr : reps[x]? = some r) :
+    x < N ∧ ∀ y ∈ repIds r, y = x ∨ (N ≤ y ∧ y < K ∧ ∃ lo, r = .two lo y) := by
+  obtain ⟨t, ht⟩ := hRO.keys x r hr
+  obtain ⟨r', hr', hf⟩ := hRO.typed x t ht
+  rw [hr] at hr'; cases hr'
+  refine ⟨hRO.orig x t ht, ?_⟩
+  intro y hy
+  cases t with
+  | bv w =>
+    simp only [RepFor] at hf
+    cases hk : catV c w with
+    | none => rw [hk] at hf; exact hf.elim
+    | some k =>
+      rw [hk] at hf
+      cases k with
+      | narrow => subst hf; simp [repIds] at hy; exact Or.inl hy
+      | native => subst hf; simp [repIds] at hy; exact Or.inl hy
+      | pair =>
+        obtain ⟨hi, rfl⟩ := hf
+        have := hRO.hi x x hi hr
+        simp only [repIds, List.mem_cons, List.not_mem_nil, or_false] at hy
+        rcases hy with rfl | rfl
+        · exact Or.inl rfl
+        · exact Or.inr ⟨this.1, this.2, x, rfl⟩
+  | ptr => simp only [RepFor] at hf; subst hf; simp [repIds] at hy; exact Or.inl hy
+  | vec l n => simp only [RepFor] at hf; subst hf; simp [repIds] at hy; exact Or.inl hy
+
+/-- Distinct originals occupy disjoint locals, all below `K`. -/
+theorem repIds_disj (hRO : RepsOK c tm reps N K) {x d : LocalId} {rx r : Rep}
+    (hx : reps[x]? = some rx) (hd : reps[d]? = some r) (hne : x ≠ d) :
+    ∀ y ∈ repIds rx, y ∉ repIds r ∧ y < K := by
+  have NK := hRO.NK
+  obtain ⟨hxN, hsx⟩ := repIds_spec hRO hx
+  obtain ⟨hdN, hsd⟩ := repIds_spec hRO hd
+  intro y hy
+  refine ⟨fun hy' => ?_, ?_⟩
+  · rcases hsx y hy with e1 | ⟨h1, h2, lo, e1⟩ <;> rcases hsd y hy' with e2 | ⟨h1', h2', lo', e2⟩
+    · exact hne (e1.symm.trans e2)
+    · have : y < N := e1 ▸ hxN
+      exact absurd h1' (Nat.not_le.2 this)
+    · have : y < N := e2 ▸ hdN
+      exact absurd h1 (Nat.not_le.2 this)
+    · subst e1 e2; exact hne (hRO.inj x d lo lo' y hx hd)
+  · rcases hsx y hy with e1 | ⟨h1, h2, lo, e1⟩
+    · have : y < N := e1 ▸ hxN
+      exact Nat.lt_of_lt_of_le this NK
+    · exact h2
+
+theorem RepHolds.frame {L : W} {σ1 σ2 : State} {r : Rep} {v : Nat} (h : RepHolds L σ1 r v)
+    (hf : ∀ y ∈ repIds r, σ2.env[y]? = σ1.env[y]?) : RepHolds L σ2 r v := by
+  cases r <;> simp only [RepHolds, repIds, List.mem_cons, List.not_mem_nil, or_false,
+    forall_eq_or_imp, forall_eq] at h hf ⊢
+  · rw [hf]; exact h
+  · rw [hf]; exact h
+  · rw [hf.1, hf.2]; exact h
+  · rw [hf]; exact h
+
+/-- Writing `d := v` in the original and its representation in the rewritten state (and
+anything that is not a local below `K` of another original) keeps the relation. -/
+theorem Rel.set (hRO : RepsOK c tm reps N K) {σ σ' σ1 : State} (hR : Rel c tm reps σ σ')
+    {d : LocalId} {t : VTy} {v : Nat} {r : Rep} (hdt : tm.get? d = some t)
+    (hv : TyVal (some t) v) (hr : reps[d]? = some r) (hh : RepHolds c.limb σ1 r v)
+    (hfr : ∀ y, y < K → y ∉ repIds r → σ1.env[y]? = σ'.env[y]?) :
+    Rel c tm reps (σ.set d v) σ1 where
+  ty x u hx := by
+    rw [get_set] at hx
+    split at hx
+    · next he => subst he; cases hx; rw [hdt]; exact hv
+    · exact hR.ty x u hx
+  rep x u hx := by
+    rw [get_set] at hx
+    split at hx
+    · next he => subst he; cases hx; exact ⟨r, hr, hh⟩
+    · next hne =>
+      obtain ⟨rx, hrx, hh'⟩ := hR.rep x u hx
+      refine ⟨rx, hrx, hh'.frame fun y hy => ?_⟩
+      have := repIds_disj hRO hrx hr (fun e => hne e.symm) y hy
+      exact hfr y this.2 this.1
+
+end Write
 
 end Clever.Flow.LegalizeSound
