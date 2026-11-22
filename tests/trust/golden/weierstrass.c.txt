@@ -10,16 +10,16 @@ trusted    C compiler               the host's C compiler (identity left out: --
            C semantics              signed conversion and `>>` are two's complement (clang)
            CPU                      executes the instructions as documented
 
-function boothSignMagSecret  (lib/crypto/weierstrass.clv:27)
+function boothSignMagSecret  (lib/crypto/weierstrass.clv:28)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function boothSignMagMatches  (lib/crypto/weierstrass.clv:989)
+function boothSignMagMatches  (lib/crypto/weierstrass.clv:1075)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function crypto::gcdSteps  (lib/crypto/weierstrass.clv:8497)
+function crypto::gcdSteps  (lib/crypto/weierstrass.clv:8684)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::gcdStepsSecret  (lib/crypto/weierstrass.clv:8556)
+function crypto::gcdStepsSecret  (lib/crypto/weierstrass.clv:8743)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
 function hwSha256Maj  (lib/crypto/weierstrass.clv:23)
