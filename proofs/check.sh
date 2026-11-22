@@ -204,7 +204,7 @@ echo "== axiom audit (proofs/legalize_audit.lean)"
 if ! aout=$(lake env lean --run proofs/legalize_audit.lean 2>&1); then
   echo "$aout"; echo "FAIL: a legalization theorem is missing or depends on an unexpected axiom"; exit 1
 fi
-grep -E '_correct|theorems$' <<<"$aout"
+grep -E '_correct|theorems$' <<<"$aout" | awk '!seen[$0]++'  # once (elaboration and main both print)
 echo "ok"
 # ---- compiler proofs: Core -> Flow lowering against CoreSem (Clever/Flow/LowerSound.lean) ----
 echo "== lake build Clever.Flow.LowerSound"
