@@ -164,6 +164,10 @@ lake env lean Clever/Tests/Hw.lean
 python3 tests/hw/check.py
 python3 tests/hw/keccak.py
 
+@@ CUDA host fences: where the host waits for queued launches (SPEC-v3 §5.12)
+inputs: Clever/Tests/GpuFence.lean Clever/Flow/GpuFence.lean
+lake env lean Clever/Tests/GpuFence.lean
+
 @@ native alternatives: the pair's rules, which target calls which body (SPEC-v1 §8.5)
 inputs: Clever/Tests/Native.lean Clever/Core/Native.lean Clever/Prelude/text.clv
 .lake/build/bin/test-native | tail -n 1

@@ -5,6 +5,8 @@
  *
  * Environment variables:
  *   CLEVER_CUDA_VERBOSE=1   print one line per compile and launch on stderr
+ *   CLEVER_CUDA_PROFILE=1   wait for every launch and print each kernel's launches and time
+ *                           (launch + run, so queued launches lose their overlap) at exit
  *   CLEVER_CUDA_TPB=N       threads per block (default 256, clamped to kernel/device max)
  *   CLEVER_CUDA_DEVICE=N    CUDA device ordinal (default 0)
  *   CLEVER_CUDA_DISABLE=1   disable CUDA (for testing the no-device abort path)
@@ -30,6 +32,9 @@ typedef struct {
   CUmodule mod;
   CUfunction fn;
   int max_tpb;
+  const char *name;
+  uint64_t launches;   /* CLEVER_CUDA_PROFILE */
+  double seconds;
 } clv_cuda_compiled;
 
 typedef struct {
@@ -52,6 +57,7 @@ static int g_cc_major = 0;
 static int g_cc_minor = 0;
 static char g_dev_name[256] = "";
 static int g_verbose = 0;
+static int g_profile = 0;
 static int g_tpb = 256;
 static clv_cuda_stats g_stats;
 
@@ -66,6 +72,30 @@ static CUdeviceptr g_trap_dev = 0;
 
 /* Pinned host allocations created by clv_cuda_alloc. */
 static void *g_pinned[CLV_PINNED_MAX];
+
+/* Compiled kernels, for the CLEVER_CUDA_PROFILE report. */
+#define CLV_KERNELS_MAX 256
+static clv_cuda_compiled *g_kernels[CLV_KERNELS_MAX];
+static int g_nkernels = 0;
+
+static int by_seconds(const void *a, const void *b) {
+  double x = (*(clv_cuda_compiled *const *)a)->seconds, y = (*(clv_cuda_compiled *const *)b)->seconds;
+  return x < y ? 1 : x > y ? -1 : 0;
+}
+
+static void profile_report(void) {
+  double total = 0;
+  for (int i = 0; i < g_nkernels; i++) total += g_kernels[i]->seconds;
+  qsort(g_kernels, (size_t)g_nkernels, sizeof g_kernels[0], by_seconds);
+  fprintf(stderr, "clever cuda profile: %d kernels, %.3f ms in launches\n", g_nkernels, total * 1e3);
+  for (int i = 0; i < g_nkernels; i++) {
+    const clv_cuda_compiled *c = g_kernels[i];
+    if (c->launches == 0) continue;
+    fprintf(stderr, "  %6.2f%%  %10.3f ms  %8llu launches  %8.2f us/launch  %s\n",
+            total > 0 ? 100.0 * c->seconds / total : 0.0, c->seconds * 1e3,
+            (unsigned long long)c->launches, c->seconds * 1e6 / (double)c->launches, c->name);
+  }
+}
 
 static double now_s(void) {
   struct timespec ts;
@@ -106,6 +136,10 @@ static int init_locked(void) {
 
   const char *v = getenv("CLEVER_CUDA_VERBOSE");
   g_verbose = v && *v && strcmp(v, "0") != 0;
+
+  const char *pr = getenv("CLEVER_CUDA_PROFILE");
+  g_profile = pr && *pr && strcmp(pr, "0") != 0;
+  if (g_profile) atexit(profile_report);
 
   const char *tp = getenv("CLEVER_CUDA_TPB");
   if (tp && atoi(tp) > 0) g_tpb = atoi(tp);
@@ -456,6 +490,10 @@ static clv_cuda_compiled *compile_locked(clv_cuda_kernel *k) {
   c->mod = mod;
   c->fn = fn;
   c->max_tpb = max_tpb;
+  c->name = k->name;
+  c->launches = 0;
+  c->seconds = 0;
+  if (g_nkernels < CLV_KERNELS_MAX) g_kernels[g_nkernels++] = c;
   k->state = c;
 
   double dt = now_s() - t0;
@@ -576,6 +614,15 @@ void clv_cuda_launch(clv_cuda_kernel *k, uint64_t count,
   }
   g_pending = 1;
   g_stats.launches += 1;
+  if (g_profile) {
+    uint32_t trap0 = sync_locked();
+    c->launches += 1;
+    c->seconds += now_s() - t1;
+    if (trap0) {
+      pthread_mutex_unlock(&g_lock);
+      __builtin_trap();
+    }
+  }
   g_stats.h2d_bytes += h2d_bytes;
   g_stats.h2d_s += t1 - t0;
 

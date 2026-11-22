@@ -3366,10 +3366,12 @@ semantics, and CUDA computes it faster.
   so queued launches never share a capture buffer.
 - **Fences** (`Clever/Flow/GpuFence.lean`). `clever cuda` inserts a call of `clv_cuda_sync`
   (wait for every queued launch; trap if one trapped) into host code wherever a launch may
-  be queued and the next instruction could observe it: a memory access, a call other than a
-  launch, a `par` region, a trap or the function's end. Scalar code and control flow between
-  launches wait for nothing, so a loop of launches over device buffers is one queue and the
-  host waits once. No function returns with a launch queued. The analysis follows the
+  be queued and the next instruction could observe it: a memory access, a call of a function
+  that touches memory (calls of memory-free functions, transitively, do not wait), a `par`
+  region, a trap or the function's end. Scalar code and control flow between launches wait
+  for nothing, so a loop of launches over device buffers is one queue and the host waits
+  once (tests: `Clever/Tests/GpuFence.lean`). `CLEVER_CUDA_PROFILE=1` waits for every
+  launch instead and prints each kernel's launches and time at exit. No function returns with a launch queued. The analysis follows the
   structured control flow (a block's end joins its branches; a loop head assumes a queued
   launch when its body launches).
 - **Warp reductions** (`Clever/Prelude/gpu.clv`). `warpSumF32 { l -> e }`, `warpMaxF32` and
