@@ -1,0 +1,11 @@
+// Clever/Prelude/gpu.clv: a warp reduction's lane function may not assign a variable from
+// outside it (on the GPU each lane would update its own copy).
+export fun f(out: &mut Slice<F32>, a: &Slice<F32>) {
+  par(gpu) for (r, o in out.elements()) {
+    var seen = 0.0f32
+    o = warpSumF32 { l ->
+      seen = seen + 1.0f32
+      a[l.toU64()]
+    }
+  }
+}

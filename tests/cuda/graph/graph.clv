@@ -1,0 +1,8 @@
+// The launch-graph test's kernels (tests/cuda/graph/run.sh): a step of two launches that reads
+// which row of `x` to use from device memory, as a decoder reads its token.
+//   y[i] = x[sel[0] * n + i] * a,  then  z[i] = y[i] + y[(i + 1) % n]
+export fun step(y: &mut Slice<F32>, z: &mut Slice<F32>, x: &Slice<F32>, sel: &Slice<U64>, a: F32) {
+  val n = y.len
+  par(gpu) for (i, o in y.elements()) { o = x[sel[0] * n + i] * a }
+  par(gpu) for (i, o in z.elements()) { o = y[i] + y[(i + 1u64) % n] }
+}

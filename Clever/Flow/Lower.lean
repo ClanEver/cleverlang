@@ -1697,6 +1697,13 @@ def forScheme (fw : W) (var : String) (lv hv : Operand) (inner : String → M Un
     emit (.br lp)
   emit (.block exit [.loop lp b])
 
+/-- Does `is` call a function or loop (at any depth)? -/
+partial def callsOrLoops (is : List Inst) : Bool := is.any fun
+  | .call .. | .loop .. => true
+  | .block _ b => callsOrLoops b
+  | .ite _ t e => callsOrLoops t || callsOrLoops e
+  | _ => false
+
 mutual
 
 /-- Evaluate a scalar (or `Unit`) expression. -/
@@ -3077,6 +3084,7 @@ partial def assumeGhost (pfx : String) (c : Core.Expr) (note : String) : M Bool 
     let v ← scalar c
     modify fun s => { s with ghost := wasGhost }
     if let some v := v then emit (.assume v note)
+  if callsOrLoops code then return false
   emit (.block lbl code)
   return true
 
@@ -3484,8 +3492,8 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
               for c in conjuncts r.clause do
                 let _ ← assumeGhost "ghost$" c s!"ghost invariant {rn}: {r.text}"
             modify fun s => { s with vars := saved, vcFields := savedVc.insert q.name v }
-          -- SPEC-v2 §1.3: every conjunct without a call, lowered as the wrapper lowers it, as
-          -- ghost code that the optimizer reads and then deletes (no code is emitted)
+          -- SPEC-v2 §1.3: every conjunct without a call or loop, lowered as the wrapper lowers it,
+          -- as ghost code that the optimizer reads and then deletes (no code is emitted)
           for r in f.requires do
             for c in conjuncts r.clause do
               let _ ← assumeGhost "ghost$" c s!"ghost requires {r.text}"

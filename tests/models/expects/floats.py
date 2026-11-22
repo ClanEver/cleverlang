@@ -13,12 +13,15 @@ finite value, the smallest normal, the largest and smallest subnormals, a value 
 above a power of two) and seeded values of moderate exponent (so sums cancel and products
 round), plus seeded bit patterns.
 """
+import functools
+from fractions import Fraction
 import os
 import random
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import floatmodel as fm  # noqa: E402
+import mathref as mr  # noqa: E402
 
 SEED = 0xF10A7
 
@@ -474,6 +477,188 @@ def register(m):
             out += [fm.sqrt(32, p & 0x7FFFFFFF), fm.fma(32, p, q, one),
                     one if fm.cmp(32, "lt", p, q) else 0]
         return m.Out(None, ("out", fl(out)))
+    # ---- gpu_warp (Clever/Prelude/gpu.clv): the fixed tree over 32 lanes (SPEC-v3 §5.4)
+    def lanes(n, start, step_val):
+        """For each lane l, fold step_val(acc, i) over i = l, l + 32, ... below n."""
+        return [functools.reduce(step_val, range(l, n, 32), start) for l in range(32)]
+
+    def warp(vals, combine):
+        v = list(vals)
+        for q in range(5):
+            s = 1 << q
+            for j in range(0, 32, 2 * s):
+                v[j] = combine(v[j], v[j + s])
+        return v[0]
+
+    fadd = lambda x, y: fm.add(32, x, y)  # noqa: E731
+    rng = random.Random(SEED + 79)
+    shapes = [(1, 0), (3, 5), (9, 33), (17, 100)]
+    mats = {(r, k): [moderate(32, rng) for _ in range(r * k)] for r, k in shapes}
+    vecs = {k: [moderate(32, rng) for _ in range(k)] for _, k in shapes}
+    mats.update({(r, 40): [moderate(32, rng) for _ in range(r * 40)] for r in (1, 9, 17)})
+    mats2 = {(r, 40): [moderate(32, rng) for _ in range(r * 40)] for r in (1, 9, 17)}
+
+    def gemv(y, A, X):
+        A, X = lst(A), lst(X)
+        k = len(X)
+        rows = len(lst(y))
+        if len(A) < rows * k:
+            raise Trap(m.OOB)
+        ys = [warp(lanes(k, 0, lambda acc, j: fadd(acc, fm.mul(32, A[i * k + j], X[j]))), fadd)
+              for i in range(rows)]
+        return m.Out(None, ("y", fl(ys)))
+
+    def spread(o, A, n, scale):
+        A, sc = lst(A), fm.bits(32, scale)
+        out = []
+        for i in range(len(lst(o)) // 2):
+            row = A[i * n:(i + 1) * n]
+            mxv = warp(lanes(n, fm.inf(32, True), lambda v, j: mx(v, row[j])), mx)
+            s = warp(lanes(n, 0, lambda acc, j: fadd(acc, fm.sub(32, mxv, row[j]))), fadd)
+            out += [mxv, fm.mul(32, s, sc)]
+        return m.Out(None, ("out", fl(out)))
+
+    def key(x, i):
+        o = (~x & 0xFFFFFFFF) if x >> 31 else x | 0x80000000
+        return o << 32 | (0xFFFFFFFF - i)
+
+    def argmax(o, A, n):
+        A = lst(A)
+        out = []
+        for i in range(o.count(",") + 1 if o != "[]" else 0):
+            best = warp(lanes(n, 0, lambda kb, j: max(kb, key(A[i * n + j], j))), max)
+            out.append(0xFFFFFFFF - (best & 0xFFFFFFFF))
+        return m.Out(None, ("out", out))
+
+    def pairs(o, A, n):
+        A = lst(A)
+        return m.Out(None, ("out", fl([warp(lanes(n, 0, lambda acc, j: fadd(acc, A[i * n + j])), fadd)
+                                       for i in range(len(lst(o)))])))
+
+    def laneTrap(o, A):
+        A = lst(A)
+        if len(A) < 32 and lst(o):
+            raise Trap(m.OOB)
+        return m.Out(None, ("out", fl([warp(A[:32], fadd)] * len(lst(o)))))
+
+    def update(o, sums, A, scale):
+        olds, A, sc = lst(o), lst(A), fm.bits(32, scale)
+        new = [fm.add(32, fm.mul(32, v, sc), A[i]) for i, v in enumerate(olds)]
+        rows = len(new) // 40
+        res = []
+        for r in range(rows):
+            row = new[40 * r:40 * r + 40]
+            res.append(warp(lanes(40, 0, lambda acc, i: fadd(acc, row[39 - i])), fadd))
+        return m.Out(None, ("out", fl(new)), ("sums", fl(res)))
+
+    def updateSmall(o, k):
+        kk = fm.bits(32, k)
+        new = [fm.add(32, fm.mul(32, v, kk), fm.bits(32, f"{j % 3}.0")) for j, v in enumerate(lst(o))]
+        return m.Out(None, ("out", fl(new)))
+
+    def updateBits(o, k):
+        olds = [int(x) for x in o.strip("[]").split(",")] if o != "[]" else []
+        new = [v ^ ((k * ((j % 8) + 1) + j // 8) & 0xFFFFFFFF) for j, v in enumerate(olds)]
+        return m.Out(None, ("out", new))
+
+    ties = [0x3F800000, 0x40000000, 0x40000000, 0xFF800000, 0x7F800000, 0x7F800000, 0x80000000, 0]
+    mats[(1, 8)] = ties
+    U = lambda r: "[" + ",".join("0" for _ in range(r)) + "]"  # noqa: E731
+    CASE["gpu_warp"] = [
+        ("gemv", gemv, [[L([0] * r), L(mats[(r, k)]), L(vecs[k])] for r, k in shapes] +
+         [[L([0, 0]), L(vecs[5]), L(vecs[5])]]),
+        ("spread", spread, [[L([0] * 2 * r), L(mats[(r, k)]), k, "f32:0x3f000000"] for r, k in shapes]),
+        ("argmax", argmax, [[U(r), L(mats[(r, k)]), k] for r, k in shapes + [(1, 8)]]),
+        ("pairs", pairs, [[L([0] * (r - r % 2)), L(mats[(r, k)]), k] for r, k in shapes if r > 1]),
+        ("laneTrap", laneTrap, [[L([0] * 3), L(vecs[33])], [L([0]), L(vecs[5])]]),
+        ("update", update, [[L(mats[(r, 40)]), L([0] * r), L(mats2[(r, 40)]), "f32:0x3f400000"]
+                            for r in (1, 9, 17)]),
+        ("updateSmall", updateSmall, [[L(mats2[(r, 40)][:3 * r]), "f32:0xbfa00000"] for r in (1, 9, 17)]),
+        ("updateBits", updateBits, [["[" + ",".join(str((7919 * j + 13) & 0xFFFFFFFF) for j in range(8 * r)) + "]",
+                                     2654435761] for r in (1, 9, 17)]),
+    ]
+
+    # ---- gpu_half: binary16 / bfloat16 conversions; gpu_math: exp, ln, tanh in kernels
+    fm.FMT.setdefault("f16", (5, 10))
+    fm.FMT.setdefault("bf16", (8, 7))
+
+    def narrow(fmt, x):
+        """F32 bits to `fmt`, rounded to nearest even; a NaN to the quiet NaN of `fmt`."""
+        d = fm.decode(32, x)
+        if d[0] == "nan":
+            return fm.qnan(fmt)
+        if d[0] == "inf":
+            return fm.inf(fmt, d[1])
+        return fm.round_frac(fmt, -d[2] if d[1] else d[2], neg_zero=d[1])
+
+    def widen(fmt, h):
+        d = fm.decode(fmt, h)
+        if d[0] == "nan":
+            return fm.qnan(32)
+        if d[0] == "inf":
+            return fm.inf(32, d[1])
+        return fm.round_frac(32, -d[2] if d[1] else d[2], neg_zero=d[1])
+
+    def ref32(fn, x):
+        d = fm.decode(32, x)
+        if d[0] == "nan":
+            return fm.qnan(32)
+        neg = d[1]
+        if fn == "exp":
+            if d[0] == "inf":
+                return 0 if neg else fm.inf(32)
+            v = fm.value(32, x)
+            return fm.inf(32) if v > 89 else 0 if v < -104 else fm.round_frac(32, mr.ref_exp(v))
+        if fn == "ln":
+            if neg and not fm.is_zero(32, x):
+                return fm.qnan(32)
+            if d[0] == "inf":
+                return fm.inf(32)
+            if d[2] == 0:
+                return fm.inf(32, True)
+            return fm.round_frac(32, mr.ref_log(d[2]))
+        if d[0] == "inf" or d[2] > 20:
+            return fm.round_frac(32, Fraction(-1 if neg else 1))
+        if d[2] == 0:
+            return x
+        return fm.round_frac(32, mr.ref_tanh(fm.value(32, x)))
+
+    rng = random.Random(SEED + 80)
+    halves = [sg << 15 | e << 10 | f for sg in (0, 1) for e in range(32) for f in (0, 1, 0x155, 0x200, 0x3FF)]
+    near = []  # binary16 values, the ties between neighbours, one F32 ulp either side of each tie
+    for _ in range(60):
+        h = rng.randrange(0x7C00) | rng.getrandbits(1) << 15
+        v = fm.value("f16", h)
+        q = Fraction(2) ** -24 if h & 0x7C00 == 0 else Fraction(2) ** ((h >> 10 & 31) - 25)
+        tie = v + (q / 2 if v >= 0 else -q / 2)
+        t = fm.round_frac(32, tie)
+        near += [fm.round_frac(32, v), t, t + 1, t - 1 if t & 0x7FFFFFFF else t]
+    edges = ["65504", "65519.996", "65520", "1e10", "6.1035156e-05", "6.097555e-05", "5.9604645e-08",
+             "2.9802322e-08", "2.9802326e-08", "8.940697e-08", "1e-30", "-0", "inf", "-inf", "nan"]
+    tohalf = grid(32) + near + [fm.bits(32, t) for t in edges]
+    bfs = [rng.getrandbits(16) for _ in range(80)] + [0x7F80, 0xFF80, 0x7FC0, 0x7F81, 0x8000, 0x0001]
+    tobf = grid(32) + [moderate(32, rng) for _ in range(40)]
+    tobf += [rng.getrandbits(16) << 16 | 0x8000 for _ in range(20)]  # ties
+    tobf += [x + d for x in tobf[-20:] for d in (1, -1)] + [0x7F7FFFFF, 0x7F7F8000, 0xFF7FFFFF]
+    mathx = grid(32) + [moderate(32, rng) for _ in range(150)] + \
+        [fm.bits(32, t) for t in ("88.7", "88.73", "-87.4", "-103.9", "-104", "1e-6", "0.5", "-0.55",
+                                  "0.4", "1", "9", "19.9", "25", "1e-40", "3.4028235e38")]
+    U16 = lambda vs: "[" + ",".join(map(str, vs)) + "]"  # noqa: E731
+    CASE["gpu_half"] = [
+        ("fromHalf", lambda o, h: m.Out(None, ("out", fl([widen("f16", v) for v in halves]))),
+         [[L([0] * len(halves)), U16(halves)]]),
+        ("toHalf", lambda o, x: m.Out(None, ("out", [narrow("f16", v) for v in tohalf])),
+         [[U16([0] * len(tohalf)), L(tohalf)]]),
+        ("fromBF16", lambda o, h: m.Out(None, ("out", fl([widen("bf16", v) for v in bfs]))),
+         [[L([0] * len(bfs)), U16(bfs)]]),
+        ("toBF16", lambda o, x: m.Out(None, ("out", [narrow("bf16", v) for v in tobf])),
+         [[U16([0] * len(tobf)), L(tobf)]]),
+    ]
+    CASE["gpu_math"] = [(f"{fn}K", lambda o, x, fn=fn: m.Out(None, ("out", fl([ref32(fn, v) for v in mathx]))),
+                         [[L([0] * len(mathx)), L(mathx)]]) for fn in ("exp", "ln", "tanh")]
+    for fn, n in (("expK", 1), ("lnK", 1), ("tanhK", 2)):
+        m.ULP[("gpu_math", fn)] = n
+
     CASE["gpu_fast"] = [
         ("arithK", arithk, [[L([0] * 4 * len(gx)), L(gx), L(gy)]]),
         ("unaryK", unaryk, [[L([0] * 3 * len(gx)), L(gx), L(gy)]]),

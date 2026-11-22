@@ -5,7 +5,11 @@
  *
  * Environment variables:
  *   CLEVER_CUDA_VERBOSE=1   print one line per compile and launch on stderr
- *   CLEVER_CUDA_TPB=N       threads per block (default 256, clamped to kernel/device max)
+ *   CLEVER_CUDA_PROFILE=1   wait for every launch and print each kernel's launches and GPU
+ *                           time at exit (CUDA events around the launch: the kernel's run,
+ *                           not the host's launch cost; queued launches lose their overlap)
+ *   CLEVER_CUDA_TPB=N       threads per block (default 256, clamped to kernel/device max); a
+ *                           launch too small to give every SM a block gets smaller blocks
  *   CLEVER_CUDA_DEVICE=N    CUDA device ordinal (default 0)
  *   CLEVER_CUDA_DISABLE=1   disable CUDA (for testing the no-device abort path)
  */
@@ -24,17 +28,26 @@
 #define CLV_BATCH (UINT64_C(1) << 30)
 #define CLV_BUF_POOL_MAX 64
 #define CLV_PINNED_MAX 128
+#define CLV_CAPS_MAX 256
 
 typedef struct {
   CUmodule mod;
   CUfunction fn;
   int max_tpb;
+  const char *name;
+  uint64_t launches;   /* CLEVER_CUDA_PROFILE */
+  double seconds;
 } clv_cuda_compiled;
 
 typedef struct {
   CUdeviceptr ptr;
   size_t cap;
 } clv_dev_slot;
+
+/* A device buffer: [lo, hi) of managed memory. */
+typedef struct {
+  uintptr_t lo, hi;
+} clv_resident;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_init_tried = 0;
@@ -46,16 +59,67 @@ static int g_cc_major = 0;
 static int g_cc_minor = 0;
 static char g_dev_name[256] = "";
 static int g_verbose = 0;
+static int g_profile = 0;
+static CUevent g_ev_start = NULL, g_ev_end = NULL;   /* CLEVER_CUDA_PROFILE */
 static int g_tpb = 256;
+static int g_sms = 0;   /* streaming multiprocessors */
 static clv_cuda_stats g_stats;
+
+/* Device buffers, sorted by address, and whether launches are queued since the last wait. */
+static clv_resident *g_res = NULL;
+static size_t g_nres = 0, g_capres = 0;
+static int g_pending = 0;
+
+/* A launch recorded between clv_cuda_graph_begin and clv_cuda_graph_end. Every parameter of
+ * a Clever kernel is 8 bytes: buffer pointers, captured scalars, the trap flag, base, count. */
+typedef struct {
+  CUfunction fn;
+  unsigned int grid, block;
+  uint32_t nparams;
+  uint64_t *params;
+} clv_launch_rec;
+
+struct clv_cuda_graph {
+  CUgraph graph;
+  CUgraphExec exec;
+  clv_launch_rec *recs;
+  size_t n;
+};
+
+static int g_recording = 0;
+static clv_launch_rec *g_recs = NULL;
+static size_t g_nrecs = 0, g_caprecs = 0;
 
 /* Reusable device buffer pool (avoids cuMemAlloc/cuMemFree churn on repeated launches). */
 static clv_dev_slot g_pool[CLV_BUF_POOL_MAX];
-static clv_dev_slot g_caps_dev = {0, 0};
 static CUdeviceptr g_trap_dev = 0;
 
 /* Pinned host allocations created by clv_cuda_alloc. */
 static void *g_pinned[CLV_PINNED_MAX];
+
+/* Compiled kernels, for the CLEVER_CUDA_PROFILE report. */
+#define CLV_KERNELS_MAX 256
+static clv_cuda_compiled *g_kernels[CLV_KERNELS_MAX];
+static int g_nkernels = 0;
+
+static int by_seconds(const void *a, const void *b) {
+  double x = (*(clv_cuda_compiled *const *)a)->seconds, y = (*(clv_cuda_compiled *const *)b)->seconds;
+  return x < y ? 1 : x > y ? -1 : 0;
+}
+
+static void profile_report(void) {
+  double total = 0;
+  for (int i = 0; i < g_nkernels; i++) total += g_kernels[i]->seconds;
+  qsort(g_kernels, (size_t)g_nkernels, sizeof g_kernels[0], by_seconds);
+  fprintf(stderr, "clever cuda profile: %d kernels, %.3f ms on the GPU\n", g_nkernels, total * 1e3);
+  for (int i = 0; i < g_nkernels; i++) {
+    const clv_cuda_compiled *c = g_kernels[i];
+    if (c->launches == 0) continue;
+    fprintf(stderr, "  %6.2f%%  %10.3f ms  %8llu launches  %8.2f us/launch  %s\n",
+            total > 0 ? 100.0 * c->seconds / total : 0.0, c->seconds * 1e3,
+            (unsigned long long)c->launches, c->seconds * 1e6 / (double)c->launches, c->name);
+  }
+}
 
 static double now_s(void) {
   struct timespec ts;
@@ -97,6 +161,10 @@ static int init_locked(void) {
   const char *v = getenv("CLEVER_CUDA_VERBOSE");
   g_verbose = v && *v && strcmp(v, "0") != 0;
 
+  const char *pr = getenv("CLEVER_CUDA_PROFILE");
+  g_profile = pr && *pr && strcmp(pr, "0") != 0;
+  if (g_profile) atexit(profile_report);
+
   const char *tp = getenv("CLEVER_CUDA_TPB");
   if (tp && atoi(tp) > 0) g_tpb = atoi(tp);
 
@@ -121,9 +189,13 @@ static int init_locked(void) {
 
   cuDeviceGetAttribute(&g_cc_major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, g_dev);
   cuDeviceGetAttribute(&g_cc_minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, g_dev);
+  cuDeviceGetAttribute(&g_sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, g_dev);
   cuDeviceGetName(g_dev_name, (int)sizeof g_dev_name, g_dev);
 
   if (cuMemAlloc(&g_trap_dev, 16) != CUDA_SUCCESS) return 0;
+  if (g_profile && (cuEventCreate(&g_ev_start, CU_EVENT_DEFAULT) != CUDA_SUCCESS ||
+                    cuEventCreate(&g_ev_end, CU_EVENT_DEFAULT) != CUDA_SUCCESS))
+    die("CLEVER_CUDA_PROFILE: cuEventCreate failed");
 
   g_available = 1;
   if (g_verbose) {
@@ -180,6 +252,231 @@ void clv_cuda_free(void *p, size_t bytes) {
   }
   pthread_mutex_unlock(&g_lock);
   free(p);
+}
+
+/* Is [p, p + len) inside one device buffer? Called with g_lock held. */
+static int resident_locked(const void *p, uint64_t len) {
+  uintptr_t a = (uintptr_t)p;
+  size_t lo = 0, hi = g_nres;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (g_res[mid].lo <= a) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo > 0 && a < g_res[lo - 1].hi && len <= g_res[lo - 1].hi - a;
+}
+
+/* Wait for the queued launches; their trap flag (0 if none is queued). Called with g_lock
+ * held. */
+static uint32_t sync_locked(void) {
+  if (!g_pending) return 0;
+  double t0 = now_s();
+  CU_CHECK(cuStreamSynchronize(g_stream), "cuStreamSynchronize");
+  uint32_t trap = 0;
+  CU_CHECK(cuMemcpyDtoH(&trap, g_trap_dev, sizeof trap), "cuMemcpyDtoH(trap)");
+  g_pending = 0;
+  g_stats.gpu_s += now_s() - t0;
+  return trap;
+}
+
+void clv_cuda_sync(void) {
+  pthread_mutex_lock(&g_lock);
+  uint32_t trap = sync_locked();
+  pthread_mutex_unlock(&g_lock);
+  /* A Clever trap: the same signal as __builtin_trap() anywhere else. */
+  if (trap != 0) __builtin_trap();
+}
+
+/* Prefetch [d, d + n) to the device on the runtime's stream. Called with g_lock held. */
+static void prefetch_locked(CUdeviceptr d, size_t n) {
+#if CUDA_VERSION >= 12020
+  CUmemLocation loc = { CU_MEM_LOCATION_TYPE_DEVICE, (int)g_dev };
+  CU_CHECK(cuMemPrefetchAsync_v2(d, n, loc, 0, g_stream), "cuMemPrefetchAsync");
+#else
+  CU_CHECK(cuMemPrefetchAsync(d, n, g_dev, g_stream), "cuMemPrefetchAsync");
+#endif
+}
+
+void *clv_cuda_device_alloc(size_t bytes) {
+  size_t n = bytes ? bytes : 16;
+  pthread_mutex_lock(&g_lock);
+  if (!init_locked()) {
+    pthread_mutex_unlock(&g_lock);
+    die("no CUDA device on this machine (clv_cuda_device_alloc)");
+  }
+  CUdeviceptr d = 0;
+  CU_CHECK(cuMemAllocManaged(&d, n, CU_MEM_ATTACH_GLOBAL), "cuMemAllocManaged");
+#if CUDA_VERSION >= 12020
+  CUmemLocation loc = { CU_MEM_LOCATION_TYPE_DEVICE, (int)g_dev };
+  CU_CHECK(cuMemAdvise_v2(d, n, CU_MEM_ADVISE_SET_PREFERRED_LOCATION, loc), "cuMemAdvise");
+#else
+  CU_CHECK(cuMemAdvise(d, n, CU_MEM_ADVISE_SET_PREFERRED_LOCATION, g_dev), "cuMemAdvise");
+#endif
+  /* zeroed on the device, so the pages start there */
+  CU_CHECK(cuMemsetD8Async(d, 0, n, g_stream), "cuMemsetD8Async");
+  CU_CHECK(cuStreamSynchronize(g_stream), "cuStreamSynchronize(alloc)");
+  if (g_nres == g_capres) {
+    size_t cap = g_capres ? 2 * g_capres : 64;
+    clv_resident *r = realloc(g_res, cap * sizeof *r);
+    if (!r) die("out of host memory for the device buffer table");
+    g_res = r;
+    g_capres = cap;
+  }
+  size_t i = g_nres;
+  while (i > 0 && g_res[i - 1].lo > (uintptr_t)d) {
+    g_res[i] = g_res[i - 1];
+    i--;
+  }
+  g_res[i].lo = (uintptr_t)d;
+  g_res[i].hi = (uintptr_t)d + n;
+  g_nres++;
+  pthread_mutex_unlock(&g_lock);
+  return (void *)(uintptr_t)d;
+}
+
+void clv_cuda_device_prefetch(const void *p, size_t bytes) {
+  if (!p || bytes == 0) return;
+  pthread_mutex_lock(&g_lock);
+  if (!resident_locked(p, bytes)) {
+    pthread_mutex_unlock(&g_lock);
+    die("clv_cuda_device_prefetch: %zu bytes at %p are not inside one device buffer", bytes, p);
+  }
+  prefetch_locked((CUdeviceptr)(uintptr_t)p, bytes);
+  pthread_mutex_unlock(&g_lock);
+}
+
+void clv_cuda_device_free(void *p) {
+  if (!p) return;
+  pthread_mutex_lock(&g_lock);
+  uint32_t trap = sync_locked();
+  size_t i = 0;
+  while (i < g_nres && g_res[i].lo != (uintptr_t)p) i++;
+  if (i == g_nres) {
+    pthread_mutex_unlock(&g_lock);
+    die("clv_cuda_device_free: %p is not a device buffer", p);
+  }
+  for (; i + 1 < g_nres; i++) g_res[i] = g_res[i + 1];
+  g_nres--;
+  CU_CHECK(cuMemFree((CUdeviceptr)(uintptr_t)p), "cuMemFree");
+  pthread_mutex_unlock(&g_lock);
+  if (trap != 0) __builtin_trap();
+}
+
+void clv_cuda_device_write(void *dst, const void *src, size_t bytes) {
+  if (bytes == 0) return;
+  pthread_mutex_lock(&g_lock);
+  if (g_recording) {
+    pthread_mutex_unlock(&g_lock);
+    die("clv_cuda_device_write while recording a graph (the graph would not repeat it)");
+  }
+  if (!resident_locked(dst, bytes)) {
+    pthread_mutex_unlock(&g_lock);
+    die("clv_cuda_device_write: %zu bytes at %p are not inside one device buffer", bytes, dst);
+  }
+  CU_CHECK(cuMemcpyHtoDAsync((CUdeviceptr)(uintptr_t)dst, src, bytes, g_stream), "cuMemcpyHtoDAsync");
+  g_pending = 1;
+  pthread_mutex_unlock(&g_lock);
+}
+
+/* ---- launch graphs ------------------------------------------------------------------------ */
+
+/* Record a launch: its function, grid and the values of its np 8-byte parameters. Called with
+ * g_lock held. */
+static void record_locked(CUfunction fn, unsigned int grid, unsigned int block, void **kparams,
+                          uint32_t np) {
+  if (g_nrecs == g_caprecs) {
+    size_t cap = g_caprecs ? 2 * g_caprecs : 512;
+    clv_launch_rec *r = realloc(g_recs, cap * sizeof *r);
+    if (!r) die("clv_cuda_graph: out of memory");
+    g_recs = r;
+    g_caprecs = cap;
+  }
+  uint64_t *ps = malloc((size_t)np * sizeof *ps + 1);
+  if (!ps) die("clv_cuda_graph: out of memory");
+  for (uint32_t j = 0; j < np; j++) memcpy(&ps[j], kparams[j], sizeof *ps);
+  g_recs[g_nrecs++] = (clv_launch_rec){ fn, grid, block, np, ps };
+}
+
+void clv_cuda_graph_begin(void) {
+  pthread_mutex_lock(&g_lock);
+  if (!init_locked()) {
+    pthread_mutex_unlock(&g_lock);
+    die("clv_cuda_graph_begin: no CUDA device");
+  }
+  if (g_recording) {
+    pthread_mutex_unlock(&g_lock);
+    die("clv_cuda_graph_begin: already recording");
+  }
+  g_recording = 1;
+  g_recs = NULL;
+  g_nrecs = g_caprecs = 0;
+  pthread_mutex_unlock(&g_lock);
+}
+
+clv_cuda_graph *clv_cuda_graph_end(void) {
+  pthread_mutex_lock(&g_lock);
+  if (!g_recording) {
+    pthread_mutex_unlock(&g_lock);
+    die("clv_cuda_graph_end without clv_cuda_graph_begin");
+  }
+  g_recording = 0;
+  clv_cuda_graph *g = calloc(1, sizeof *g);
+  if (!g) die("clv_cuda_graph: out of memory");
+  g->recs = g_recs;
+  g->n = g_nrecs;
+  g_recs = NULL;
+  g_nrecs = g_caprecs = 0;
+  /* the recorded launches again, into a capturing stream: nothing runs, the graph records */
+  CUstream cs;
+  CU_CHECK(cuStreamCreate(&cs, CU_STREAM_NON_BLOCKING), "cuStreamCreate");
+  CU_CHECK(cuStreamBeginCapture(cs, CU_STREAM_CAPTURE_MODE_RELAXED), "cuStreamBeginCapture");
+  void *kp[CLV_BUF_POOL_MAX + CLV_CAPS_MAX + 3];
+  for (size_t i = 0; i < g->n; i++) {
+    const clv_launch_rec *r = &g->recs[i];
+    for (uint32_t j = 0; j < r->nparams; j++) kp[j] = (void *)&r->params[j];
+    CU_CHECK(cuLaunchKernel(r->fn, r->grid, 1, 1, r->block, 1, 1, 0, cs, kp, NULL),
+             "cuLaunchKernel (capture)");
+  }
+  CU_CHECK(cuStreamEndCapture(cs, &g->graph), "cuStreamEndCapture");
+  CU_CHECK(cuGraphInstantiate(&g->exec, g->graph, 0), "cuGraphInstantiate");
+  CU_CHECK(cuStreamDestroy(cs), "cuStreamDestroy");
+  pthread_mutex_unlock(&g_lock);
+  return g;
+}
+
+void clv_cuda_graph_launch(const clv_cuda_graph *g) {
+  pthread_mutex_lock(&g_lock);
+  if (g_recording) {
+    pthread_mutex_unlock(&g_lock);
+    die("clv_cuda_graph_launch while recording a graph");
+  }
+  CU_CHECK(cuGraphLaunch(g->exec, g_stream), "cuGraphLaunch");
+  g_pending = 1;
+  g_stats.launches += g->n;
+  pthread_mutex_unlock(&g_lock);
+}
+
+int clv_cuda_graph_same(const clv_cuda_graph *a, const clv_cuda_graph *b) {
+  if (a->n != b->n) return 0;
+  for (size_t i = 0; i < a->n; i++) {
+    const clv_launch_rec *x = &a->recs[i], *y = &b->recs[i];
+    if (x->fn != y->fn || x->grid != y->grid || x->block != y->block || x->nparams != y->nparams ||
+        memcmp(x->params, y->params, (size_t)x->nparams * sizeof *x->params) != 0)
+      return 0;
+  }
+  return 1;
+}
+
+uint64_t clv_cuda_graph_launches(const clv_cuda_graph *g) { return g->n; }
+
+void clv_cuda_graph_free(clv_cuda_graph *g) {
+  if (!g) return;
+  clv_cuda_sync();
+  cuGraphExecDestroy(g->exec);
+  cuGraphDestroy(g->graph);
+  for (size_t i = 0; i < g->n; i++) free(g->recs[i].params);
+  free(g->recs);
+  free(g);
 }
 
 void clv_cuda_get_stats(clv_cuda_stats *out) {
@@ -338,6 +635,10 @@ static clv_cuda_compiled *compile_locked(clv_cuda_kernel *k) {
   c->mod = mod;
   c->fn = fn;
   c->max_tpb = max_tpb;
+  c->name = k->name;
+  c->launches = 0;
+  c->seconds = 0;
+  if (g_nkernels < CLV_KERNELS_MAX) g_kernels[g_nkernels++] = c;
   k->state = c;
 
   double dt = now_s() - t0;
@@ -367,7 +668,7 @@ static CUdeviceptr ensure_slot_locked(clv_dev_slot *slot, size_t need, const cha
 
 void clv_cuda_launch(clv_cuda_kernel *k, uint64_t count,
                      const clv_cuda_buf *bufs, uint32_t nbufs,
-                     uint64_t *caps, uint32_t ncaps) {
+                     const uint64_t *caps, uint32_t ncaps) {
   if (count == 0) return;
 
   pthread_mutex_lock(&g_lock);
@@ -378,19 +679,20 @@ void clv_cuda_launch(clv_cuda_kernel *k, uint64_t count,
   }
   clv_cuda_compiled *c = compile_locked(k);
 
-  if (ncaps == 0 || !caps) {
+  if (nbufs > CLV_BUF_POOL_MAX || ncaps > CLV_CAPS_MAX) {
     pthread_mutex_unlock(&g_lock);
-    die("kernel %s: missing capture buffer", k->name);
-  }
-  if (nbufs > CLV_BUF_POOL_MAX) {
-    pthread_mutex_unlock(&g_lock);
-    die("kernel %s: too many buffers (%u > %u)", k->name, nbufs, CLV_BUF_POOL_MAX);
+    die("kernel %s: too many buffers or captures (%u, %u)", k->name, nbufs, ncaps);
   }
 
   double t0 = now_s();
   uint64_t h2d_bytes = 0, d2h_bytes = 0;
   uint64_t lens[CLV_BUF_POOL_MAX];
   CUdeviceptr dptrs[CLV_BUF_POOL_MAX];
+  int copied[CLV_BUF_POOL_MAX];
+  int copies = 0;
+
+  /* A launch reads the trap flag only after a wait: reset it when nothing is queued. */
+  if (!g_pending) CU_CHECK(cuMemsetD32Async(g_trap_dev, 0u, 1, g_stream), "cuMemsetD32Async(trap)");
 
   for (uint32_t j = 0; j < nbufs; j++) {
     uint64_t len = 0;
@@ -401,91 +703,120 @@ void clv_cuda_launch(clv_cuda_kernel *k, uint64_t count,
       die("kernel %s: buffer %u is larger than the address space", k->name, j);
     }
     lens[j] = len;
+    copied[j] = len > 0 && !resident_locked(bufs[j].ptr, len);
+    if (!copied[j] && len > 0) {
+      dptrs[j] = (CUdeviceptr)(uintptr_t)bufs[j].ptr;
+      continue;
+    }
+    /* a pool slot: queued launches never use one (they copy nothing), so it is free */
     dptrs[j] = ensure_slot_locked(&g_pool[j], (size_t)(len ? len : 16), k->name);
     if (len > 0) {
       CU_CHECK(cuMemcpyHtoDAsync(dptrs[j], bufs[j].ptr, (size_t)len, g_stream),
                "cuMemcpyHtoDAsync");
       h2d_bytes += len;
+      copies = 1;
+    }
+  }
+  double t1 = now_s();
+
+  uint32_t lanes = k->lanes ? k->lanes : 1;
+  int tpb = g_tpb;
+  if (tpb > c->max_tpb) tpb = c->max_tpb;
+  tpb -= tpb % (int)lanes;
+  if (tpb < 32 || tpb < (int)lanes) tpb = lanes > 32 ? (int)lanes : 32;
+  uint64_t per_block = (uint64_t)tpb / lanes;
+  /* A launch too small to give every SM a block gets smaller blocks (whole warps), so it
+   * spreads over more SMs. */
+  if (g_sms > 0 && count < per_block * (uint64_t)g_sms) {
+    uint64_t warp_iters = lanes >= 32 ? 1 : 32 / lanes;
+    uint64_t want = (count + (uint64_t)g_sms - 1) / (uint64_t)g_sms;
+    want = (want + warp_iters - 1) / warp_iters * warp_iters;
+    if (want < per_block) {
+      per_block = want;
+      tpb = (int)(per_block * lanes);
     }
   }
 
-  size_t caps_bytes = (size_t)ncaps * sizeof(uint64_t);
-  CUdeviceptr d_caps = ensure_slot_locked(&g_caps_dev, caps_bytes, k->name);
-  CU_CHECK(cuMemcpyHtoDAsync(d_caps, caps, caps_bytes, g_stream), "cuMemcpyHtoDAsync(caps)");
-  CU_CHECK(cuMemsetD32Async(g_trap_dev, 0u, 1, g_stream), "cuMemsetD32Async(trap)");
-  CU_CHECK(cuStreamSynchronize(g_stream), "cuStreamSynchronize(h2d)");
-
-  double t1 = now_s();
-
-  int tpb = g_tpb;
-  if (tpb > c->max_tpb) tpb = c->max_tpb;
-  if (tpb < 32) tpb = 32;
-
-  /* Kernel parameter list: dptrs[0..nbufs-1], d_caps, g_trap_dev, base, n */
-  void *kparams[CLV_BUF_POOL_MAX + 4];
-  for (uint32_t j = 0; j < nbufs; j++) kparams[j] = &dptrs[j];
-  kparams[nbufs] = &d_caps;
-  kparams[nbufs + 1] = &g_trap_dev;
+  /* Kernel parameters: the buffers, the captures by value, the trap flag, base, n. */
+  void *kparams[CLV_BUF_POOL_MAX + CLV_CAPS_MAX + 3];
+  uint32_t np = 0;
+  for (uint32_t j = 0; j < nbufs; j++) kparams[np++] = &dptrs[j];
+  for (uint32_t j = 0; j < ncaps; j++) kparams[np++] = (void *)&caps[j];
+  kparams[np++] = &g_trap_dev;
   uint64_t base = 0, batch_n = 0;
-  kparams[nbufs + 2] = &base;
-  kparams[nbufs + 3] = &batch_n;
+  kparams[np++] = &base;
+  kparams[np++] = &batch_n;
 
+  if (g_recording && copies) {
+    pthread_mutex_unlock(&g_lock);
+    die("kernel %s: a launch over host buffers cannot be recorded in a graph", k->name);
+  }
+
+  /* Full blocks, then one block of exactly the remaining indices, so every thread of a
+   * block is live (warps and __syncthreads need them all). */
+  if (g_profile) CU_CHECK(cuEventRecord(g_ev_start, g_stream), "cuEventRecord");
   for (uint64_t lo = 0; lo < count; lo += CLV_BATCH) {
     uint64_t chunk = (count - lo < CLV_BATCH) ? (count - lo) : CLV_BATCH;
-    uint64_t full_blocks = chunk / (uint64_t)tpb;
-    uint64_t tail = chunk % (uint64_t)tpb;
+    uint64_t full_blocks = chunk / per_block;
+    uint64_t tail = chunk % per_block;
     if (full_blocks > 0) {
-      batch_n = full_blocks * (uint64_t)tpb;
+      batch_n = full_blocks * per_block;
       base = lo;
       CU_CHECK(cuLaunchKernel(c->fn, (unsigned int)full_blocks, 1, 1,
                               (unsigned int)tpb, 1, 1, 0, g_stream, kparams, NULL),
                "cuLaunchKernel");
+      if (g_recording) record_locked(c->fn, (unsigned int)full_blocks, (unsigned int)tpb, kparams, np);
     }
     if (tail > 0) {
       batch_n = tail;
-      base = lo + full_blocks * (uint64_t)tpb;
+      base = lo + full_blocks * per_block;
       CU_CHECK(cuLaunchKernel(c->fn, 1u, 1, 1,
-                              (unsigned int)tail, 1, 1, 0, g_stream, kparams, NULL),
+                              (unsigned int)(tail * lanes), 1, 1, 0, g_stream, kparams, NULL),
                "cuLaunchKernel");
+      if (g_recording) record_locked(c->fn, 1u, (unsigned int)(tail * lanes), kparams, np);
     }
   }
-  CU_CHECK(cuStreamSynchronize(g_stream), "cuStreamSynchronize(kernel)");
-  double t2 = now_s();
+  g_pending = 1;
+  g_stats.launches += 1;
+  if (g_profile) {
+    CU_CHECK(cuEventRecord(g_ev_end, g_stream), "cuEventRecord");
+    uint32_t trap0 = sync_locked();
+    float ms = 0;
+    CU_CHECK(cuEventElapsedTime(&ms, g_ev_start, g_ev_end), "cuEventElapsedTime");
+    c->launches += 1;
+    c->seconds += (double)ms * 1e-3;
+    if (trap0) {
+      pthread_mutex_unlock(&g_lock);
+      __builtin_trap();
+    }
+  }
+  g_stats.h2d_bytes += h2d_bytes;
+  g_stats.h2d_s += t1 - t0;
 
-  uint32_t trap_val = 0;
-  CU_CHECK(cuMemcpyDtoHAsync(&trap_val, g_trap_dev, sizeof trap_val, g_stream),
-           "cuMemcpyDtoHAsync(trap)");
-  CU_CHECK(cuStreamSynchronize(g_stream), "cuStreamSynchronize(trap)");
-
-  if (trap_val == 0) {
-    for (uint32_t j = 0; j < nbufs; j++) {
-      if (bufs[j].writable && lens[j] > 0) {
-        CU_CHECK(cuMemcpyDtoHAsync(bufs[j].ptr, dptrs[j], (size_t)lens[j], g_stream),
-                 "cuMemcpyDtoHAsync");
-        d2h_bytes += lens[j];
+  /* Copied buffers: wait, then copy the writable ones back (unless a thread trapped). */
+  uint32_t trap = 0;
+  if (copies) {
+    trap = sync_locked();
+    double t2 = now_s();
+    if (trap == 0) {
+      for (uint32_t j = 0; j < nbufs; j++) {
+        if (copied[j] && bufs[j].writable) {
+          CU_CHECK(cuMemcpyDtoH(bufs[j].ptr, dptrs[j], (size_t)lens[j]), "cuMemcpyDtoH");
+          d2h_bytes += lens[j];
+        }
       }
     }
-    if (d2h_bytes > 0) CU_CHECK(cuStreamSynchronize(g_stream), "cuStreamSynchronize(d2h)");
+    g_stats.d2h_bytes += d2h_bytes;
+    g_stats.d2h_s += now_s() - t2;
   }
-  double t3 = now_s();
-
-  g_stats.launches += 1;
-  g_stats.h2d_bytes += h2d_bytes;
-  g_stats.d2h_bytes += d2h_bytes;
-  g_stats.h2d_s += t1 - t0;
-  g_stats.gpu_s += t2 - t1;
-  g_stats.d2h_s += t3 - t2;
 
   if (g_verbose)
-    fprintf(stderr, "clever cuda: %s count=%llu h2d=%lluB(%.3fms) gpu=%.3fms d2h=%lluB(%.3fms)%s\n",
-            k->name, (unsigned long long)count,
-            (unsigned long long)h2d_bytes, (t1 - t0) * 1e3,
-            (t2 - t1) * 1e3,
-            (unsigned long long)d2h_bytes, (t3 - t2) * 1e3,
-            trap_val ? " TRAP" : "");
+    fprintf(stderr, "clever cuda: %s count=%llu lanes=%u h2d=%lluB d2h=%lluB%s%s\n",
+            k->name, (unsigned long long)count, lanes, (unsigned long long)h2d_bytes,
+            (unsigned long long)d2h_bytes, copies ? "" : " queued", trap ? " TRAP" : "");
 
   pthread_mutex_unlock(&g_lock);
 
   /* A Clever trap: the same signal as __builtin_trap() anywhere else. */
-  if (trap_val != 0) __builtin_trap();
+  if (trap != 0) __builtin_trap();
 }

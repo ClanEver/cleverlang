@@ -6,9 +6,10 @@ package std
 // distribute this software is freely granted, provided that this notice is preserved"), with
 // its constants; the reduction of large trigonometric arguments is Payne and Hanek's on the
 // exact product with 1280 bits of 2/pi (bignum.clv; the table is written and checked by
-// tests/models/mathref.py). Measured errors are in SPEC-v3 §17.3. The F32 functions compute in
-// F64 and round once, so they are within 1 ulp (and usually correctly rounded); they are not
-// available in GPU kernels, which have no F64.
+// tests/models/mathref.py). Measured errors are in SPEC-v3 §17.3. F32 `exp`, `ln` and `tanh`
+// compute in F32 (with F32 fma), so GPU kernels, which have no F64, can use them; the other
+// F32 functions compute in F64 and round once, so they are within 1 ulp (and usually correctly
+// rounded) but CPU-only.
 
 // ---- words ---------------------------------------------------------------------------------
 
@@ -732,10 +733,99 @@ fun F64.atan2(this, x: F64): F64 {
   }
 }
 
+// ---- F32 in F32 arithmetic only: usable in GPU kernels ---------------------------------------
+
+private fun fb(bits: U32): F32 = F32.fromBits(bits)
+
+// 2^k for -126 <= k <= 127
+private fun pow2f(k: I32): F32 = F32.fromBits((k + 127i32).truncU32() << 23)
+
+// v * 2^k, rounded once, for v in [0.5, 2] and -151 <= k <= 129
+private fun scaleF(v: F32, k: I32): F32 =
+  if (k > 127i32) { v * pow2f(127i32) * pow2f(k - 127i32) }
+  else if (k < -126i32) { v * pow2f(k + 64i32) * pow2f(-64i32) }
+  else { v * pow2f(k) }
+
+// x with the sign of s
+private fun withSign(x: F32, s: F32): F32 =
+  F32.fromBits((x.toBits() & 0x7fffffffu32) | (s.toBits() & 0x80000000u32))
+
+// e^x: x = k ln2 + r + rlo (ln2 in three parts, the products of the first two exact, the
+// rounding error of r kept by TwoSum), e^(r + rlo) = 1 + r + (r^2 q(r) + rlo (1 + r)) with
+// q the Taylor polynomial of (e^r - 1 - r) / r^2 to r^5, summed in two parts, rounded once
+// and scaled by 2^k
+fun F32.exp(this): F32 {
+  val x = this
+  if (x != x) { return x + x }
+  if (x >= fb(0x42b17218u32)) { return fb(0x7f800000u32) }
+  if (x < fb(0xc2d00000u32)) { return 0.0f32 }
+  val m = fb(0x4b400000u32)
+  val kf = x * fb(0x3fb8aa3bu32) + m - m
+  val r1 = (-kf).fma(fb(0x3f317200u32), x)
+  val c = kf * fb(0x35bfbf00u32)
+  val r = r1 - c
+  val bb = r - r1
+  val e = (r1 - (r - bb)) + (-c - bb)
+  val rlo = (-kf).fma(fb(0xad630865u32), e)
+  val q = r.fma(r.fma(r.fma(r.fma(r.fma(fb(0x39500d01u32), fb(0x3ab60b61u32)),
+    fb(0x3c088889u32)), fb(0x3d2aaaabu32)), fb(0x3e2aaaabu32)), fb(0x3f000000u32))
+  val t = (r * r).fma(q, r.fma(rlo, rlo))
+  val hi = 1.0f32 + r
+  val lo = (1.0f32 - hi) + r
+  scaleF(hi + (lo + t), kf.truncI32())
+}
+
+// the natural logarithm: x = 2^k m with m in [sqrt(2)/2, sqrt(2)), f = m - 1, s = f / (2 + f),
+// ln(1 + f) = f - f^2/2 + s (f^2/2 + R(s^2)) (fdlibm e_logf.c, FreeBSD's coefficients)
+fun F32.ln(this): F32 {
+  val x = this
+  if (x != x) { return x + x }
+  if (x < 0.0f32) { return fb(0x7fc00000u32) }
+  if (x == 0.0f32) { return fb(0xff800000u32) }
+  if (x == fb(0x7f800000u32)) { return x }
+  var b = x.toBits()
+  var k = 0i32
+  if (b < 0x00800000u32) {
+    // subnormal: times 2^25, exactly
+    b = (x * fb(0x4c000000u32)).toBits()
+    k = -25i32
+  }
+  val i = b & 0x7fffffu32
+  val big = i >= 0x3504f3u32
+  k = k + (b >> 23).truncI32() - (if (big) { 126i32 } else { 127i32 })
+  val f = F32.fromBits(i | (if (big) { 0x3f000000u32 } else { 0x3f800000u32 })) - 1.0f32
+  val s = f / (2.0f32 + f)
+  val z = s * s
+  val w = z * z
+  val rr = z * w.fma(fb(0x3e91e9eeu32), fb(0x3f2aaaaau32)) + w * w.fma(fb(0x3e789e26u32), fb(0x3eccce13u32))
+  val hfsq = 0.5f32 * f * f
+  val dk = k.toF32()
+  dk * fb(0x3f317180u32) - ((hfsq - (s * (hfsq + rr) + dk * fb(0x3717f7d1u32))) - f)
+}
+
+// tanh: x itself below 2^-12; an odd Taylor polynomial (to x^15) below 0.4; (e - 1) / (e + 1)
+// with e = e^(2|x|) up to 20; 1 beyond; the sign of x
+fun F32.tanh(this): F32 {
+  val x = this
+  if (x != x) { return x + x }
+  val a = x.abs()
+  val y = if (a < fb(0x39800000u32)) { a }
+    else if (a < fb(0x3ecccccdu32)) {
+      val z = a * a
+      val p = z.fma(z.fma(z.fma(z.fma(z.fma(z.fma(fb(0xbabed1b2u32), fb(0x3b6b69e8u32)),
+        fb(0xbc11371bu32)), fb(0x3cb327a4u32)), fb(0xbd5d0dd1u32)), fb(0x3e088889u32)), fb(0xbeaaaaabu32))
+      (a * z).fma(p, a)
+    } else if (a < 1.0f32) {
+      val e = (a + a).exp()
+      (e - 1.0f32) / (e + 1.0f32)
+    } else if (a < 20.0f32) {
+      1.0f32 - 2.0f32 / ((a + a).exp() + 1.0f32)
+    } else { 1.0f32 }
+  withSign(y, x)
+}
+
 // ---- F32: computed in F64, rounded once ----------------------------------------------------
 
-fun F32.exp(this): F32 = this.toF64().exp().toF32()
-fun F32.ln(this): F32 = this.toF64().ln().toF32()
 fun F32.log2(this): F32 = this.toF64().log2().toF32()
 fun F32.log10(this): F32 = this.toF64().log10().toF32()
 fun F32.pow(this, y: F32): F32 = this.toF64().pow(y.toF64()).toF32()

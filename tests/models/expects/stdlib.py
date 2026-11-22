@@ -776,6 +776,16 @@ def m_unary(w, x, fn, name):
         if q == 0:
             return fm.round_frac(w, Fraction(1)) if name == "cos" else x
         return fm.round_frac(w, {"sin": mr.ref_sin, "cos": mr.ref_cos, "tan": mr.ref_tan}[name](q))
+    if name == "tanh":
+        if d[0] == "inf":
+            return fm.round_frac(w, Fraction(-1 if neg else 1))
+        q = fm.value(w, x)
+        if q == 0:
+            return x
+        # beyond 20 the result rounds to +-1 in every format of the case (F32)
+        if abs(q) > 20:
+            return fm.round_frac(w, Fraction(-1 if neg else 1))
+        return fm.round_frac(w, mr.ref_tanh(q))
     if name == "atan":
         if d[0] == "inf":
             return fm.round_frac(w, -mr.pi_dec(100) / 2 if neg else mr.pi_dec(100) / 2)
@@ -961,6 +971,8 @@ def register_math(m):
                                              ("1.7976931348623157e308", -1), ("1e-310", 60)]]),
         ("exp32", U32("exp"), _a32(["0", "1", "-1", "88.7", "88.73", "-103.9", "-104", "0.1", "inf", "nan"])),
         ("ln32", U32("ln"), _a32(["1", "2", "0.1", "1e-45", "3.4028235e38", "0", "-1", "inf"])),
+        ("tanh32", U32("tanh"), _a32(["0", "-0", "1e-5", "0.3", "-0.5", "0.9", "1", "-2.5", "8.4",
+                                      "19", "25", "-inf", "nan"])),
         ("pow32", lambda x, y: FV(32, m_pow(32, fm.bits(32, x), fm.bits(32, y))),
          [[f32(_bits32(a)), f32(_bits32(b))] for a, b in [("2", "0.5"), ("2", "128"), ("2", "-149"),
                                                           ("-2", "3"), ("-8", "0.5"), ("10", "-38"),
@@ -979,7 +991,7 @@ def register_math(m):
                                     ("-0.4999999999999999", "3"), ("4503599627370497", "-1e300")]]),
     ]
     for fn, n in (("exp64", 1), ("ln64", 1), ("log2_64", 2), ("log10_64", 2), ("pow64", 1), ("sin64", 1),
-                  ("cos64", 1), ("tan64", 1), ("atan64", 1), ("atan2_64", 2), ("exp32", 1), ("ln32", 1),
+                  ("cos64", 1), ("tan64", 1), ("atan64", 1), ("atan2_64", 2), ("exp32", 1), ("ln32", 1), ("tanh32", 2),
                   ("pow32", 1), ("sin32", 1), ("cos32", 1), ("tan32", 1), ("atan2_32", 1)):
         m.ULP[("std_math", fn)] = n
 

@@ -1,0 +1,1 @@
+par(gpu): a warp reduction or update cannot run inside the function given to `warpSumF32`

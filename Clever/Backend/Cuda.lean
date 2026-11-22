@@ -1,4 +1,6 @@
 import Clever.Flow.GpuKernel
+import Clever.Flow.GpuWarp
+import Clever.Flow.GpuFence
 import Clever.Flow.Legalize
 import Clever.Core.Core
 
@@ -41,6 +43,9 @@ and passed as `__restrict__` on `__global__` entry points; any mixed or unaligne
 A `trap` sets the thread's `*clv_tf = 1u` flag and returns immediately; callers of trapping
 functions check `*clv_tf != 0u` and return. The `__global__` entry records any trap with
 `atomicExch(clv_trap, 1u)`, and the host runtime executes `__builtin_trap()` after sync.
+
+The overflow check of an unsigned add (`s = a + b`, `s <u a`) prints as `b > ~a`
+(`addCarryCheck?`), a test that does not read the sum.
 -/
 
 namespace Clever.Backend.Cuda
@@ -295,6 +300,8 @@ structure FCtx where
   sharedAllocas : Std.HashSet LocalId := {}
   tileLoops     : Std.HashMap String TileLoopInfo := {}
   hasShared     : Bool := false
+  /-- Writable chunk buffers that lane 0 alone writes (a kernel with `lanes > 1`). -/
+  lanedChunks   : List Nat := []
 
 def FCtx.fname (fc : FCtx) : String := fc.f.name
 
@@ -368,6 +375,31 @@ def storeStmt (fc : FCtx) (w : W) (a : Addr) (v : String) : M String := do
     modify fun s => { s with usesBytes := true }
     pure s!"clv_st{w.bits}({(← addrExpr fc a).1}, {v});"
   else fail s!"`{fc.fname}`: internal error: store of {w} to elements of {p.elem} bytes"
+
+/-- Is `a` in a writable chunk of a kernel with a warp per iteration? Every lane computes
+the same values there, so lane 0 alone writes, between warp barriers that order the write
+after every lane's earlier reads and before their later ones (`Flow.GpuWarp`). -/
+def lanedChunk (fc : FCtx) (a : Addr) : Bool :=
+  match a.base with
+  | .local b => match fc.roots[b]? with
+    | some (.buf k) => fc.lanedChunks.contains k
+    | _ => false
+  | .imm .. => false
+
+def emitWrite (fc : FCtx) (ind : String) (a : Addr) (stmt : String) : M Unit :=
+  if lanedChunk fc a then
+    emit s!"{ind}__syncwarp(); if ((threadIdx.x & 31u) == 0u) \{ {stmt} } __syncwarp();"
+  else emit s!"{ind}{stmt}"
+
+/-- The CUDA expression of a `Flow.GpuWarp` builtin applied to `args`. -/
+def gpuBuiltin? (callee : String) (args : List String) : Option String :=
+  if callee == GpuWarp.laneName then some "(threadIdx.x & 31u)"
+  else if callee == GpuWarp.syncName then some "__syncwarp()"
+  else if [W.w32, W.w64].any (GpuWarp.shflDownName · == callee) then
+    some s!"__shfl_down_sync(0xffffffffu, {args[0]!}, {args[1]!})"
+  else if [W.w32, W.w64].any (GpuWarp.shflName · == callee) then
+    some s!"__shfl_sync(0xffffffffu, {args[0]!}, {args[1]!})"
+  else none
 
 def cmpOp : BinOp → String
   | .eq => "==" | .ne => "!=" | .ult | .slt => "<" | .ule | .sle => "<=" | .ugt | .sgt => ">"
@@ -1494,10 +1526,34 @@ private def emitGl64MulReduce (fc : FCtx) (ind : String) (mode : Nat) (dst : Loc
   | _ =>
     emit s!"{ind}asm(\"\{ .reg .u32 t0, t1, t2, t3, c, c0, c1; mov.b64 \{t0, t1}, %1; mov.b64 \{t2, t3}, %2; {redPtx} }\" : \"=l\"(l{dst}) : \"l\"((clv_u64){sx}), \"l\"((clv_u64){sy}));"
 
+/-- `s = add a b`, copies that overwrite none of `s`, `a`, `b`, then `c = ult s a` (or
+`ult s b`) at 32 or 64 bits: an unsigned overflow check as `Flow.Lower` writes it (`trap
+overflow if r <u a`). Returns the add and the copies, `c`, the other addend, the compared one
+and the rest. -/
+def addCarryCheck? : List Inst → Option (List Inst × LocalId × Operand × Operand × List Inst)
+  | add@(.bin s .add w a b) :: rest =>
+    let keep := s :: (opLocals a ++ opLocals b)
+    let movs := rest.takeWhile fun | .mov d _ => !keep.contains d | _ => false
+    match rest.drop movs.length with
+    | .bin c .ult w' (.local s') r :: tl =>
+      if s' == s && w == w' && (w == .w32 || w == .w64) && !(opLocals a ++ opLocals b).contains s then
+        if r == a then some (add :: movs, c, b, a, tl)
+        else if r == b then some (add :: movs, c, a, b, tl)
+        else none
+      else none
+    | _ => none
+  | _ => none
+
 mutual
 partial def insts (fc : FCtx) (frames : List Frame) (ind : String) : List Inst → M Unit
   | [] => pure ()
   | is@(i :: rest) => do
+    -- the carry of `s = a + b` as `b > ~a`, which does not read `s` (equal to `s < a`)
+    if let some (pre, c, x, y, tl) := addCarryCheck? is then
+      for p in pre do inst fc frames ind p
+      emit s!"{ind}l{c} = ({← opTy fc (.local c)})({opnd fc x} > ~{opnd fc y});"
+      insts fc frames ind tl
+      return
     match tryGl64MulReduce fc is with
     | some (mode, dst, x, y, z, tl) =>
       emitGl64MulReduce fc ind mode dst x y z
@@ -1571,10 +1627,8 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     else
       emit s!"{ind}l{d} = ({t}){← loadExpr fc w a};"
   | .store w a v => do
-    if fc.hasShared && fc.traps.contains fc.fname then
-      emit s!"{ind}if (*clv_tf == 0u) {← storeStmt fc w a (opnd fc v)}"
-    else
-      emit s!"{ind}{← storeStmt fc w a (opnd fc v)}"
+    let st ← storeStmt fc w a (opnd fc v)
+    emitWrite fc ind a (if fc.hasShared && fc.traps.contains fc.fname then s!"if (*clv_tf == 0u) {st}" else st)
   | .memcpy dst src size => do
     let (d, pd) ← addrExpr fc dst
     let (s, ps) ← addrExpr fc src
@@ -1586,9 +1640,9 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     else if n ≤ 32 then
       let rd := (List.range n).map fun i => s!"{t} clv_t{i} = {s}[{i}];"
       let wr := (List.range n).map fun i => s!"{d}[{i}] = clv_t{i};"
-      emit (ind ++ "{ " ++ " ".intercalate (rd ++ wr) ++ " }")
+      emitWrite fc ind dst ("{ " ++ " ".intercalate (rd ++ wr) ++ " }")
     else
-      emit (ind ++ "{ " ++ s!"{t} clv_t[{n}]; for (clv_u32 clv_i = 0u; clv_i < {n}u; clv_i++) clv_t[clv_i] = {s}[clv_i]; " ++
+      emitWrite fc ind dst ("{ " ++ s!"{t} clv_t[{n}]; for (clv_u32 clv_i = 0u; clv_i < {n}u; clv_i++) clv_t[clv_i] = {s}[clv_i]; " ++
         s!"for (clv_u32 clv_i = 0u; clv_i < {n}u; clv_i++) {d}[clv_i] = clv_t[clv_i];" ++ " }")
   | .memset dst byte size => do
     let (d, pd) ← addrExpr fc dst
@@ -1597,14 +1651,14 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
     let v := (List.range pd.elem).foldl (fun acc i => acc + byte * 256 ^ i) 0
     let n := size / pd.elem
     if n > 0 then
-      emit s!"{ind}for (clv_u32 clv_i = 0u; clv_i < {n}u; clv_i++) {d}[clv_i] = ({elemTy pd.elem}){v}ull;"
+      emitWrite fc ind dst s!"for (clv_u32 clv_i = 0u; clv_i < {n}u; clv_i++) {d}[clv_i] = ({elemTy pd.elem}){v}ull;"
   | .copyBytes dst src n => do
     let (d, _) ← addrExpr fc dst
     let (s, _) ← addrExpr fc src
-    emit s!"{ind}for (clv_u64 clv_i = 0ull; clv_i < (clv_u64){opnd fc n}; clv_i++) {d}[clv_i] = {s}[clv_i];"
+    emitWrite fc ind dst s!"for (clv_u64 clv_i = 0ull; clv_i < (clv_u64){opnd fc n}; clv_i++) {d}[clv_i] = {s}[clv_i];"
   | .fillBytes dst byte n => do
     let (d, _) ← addrExpr fc dst
-    emit s!"{ind}for (clv_u64 clv_i = 0ull; clv_i < (clv_u64){opnd fc n}; clv_i++) {d}[clv_i] = (clv_u8){opnd fc byte};"
+    emitWrite fc ind dst s!"for (clv_u64 clv_i = 0ull; clv_i < (clv_u64){opnd fc n}; clv_i++) {d}[clv_i] = (clv_u8){opnd fc byte};"
   | .prim [d] (.ct .ctBool) [a] => do
     emit s!"{ind}\{ clv_u64 clv_cb = ({opnd fc a} != 0u) ? 1ull : 0ull; asm volatile(\"\" : \"+l\"(clv_cb)); l{d} = clv_cb; }"
   | .prim [s, co] (.scalar (.addCarry w)) [a, b, cin] => do
@@ -1684,9 +1738,12 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
   | .halloc .. | .hfree .. | .hrealloc .. =>
     liftM (m := Except String) (profileErr fc.pos fc.what s!"heap allocation cannot happen inside a GPU kernel (in `{fc.fname}`)")
   | .assume .. => pure ()
-  | .call kind dsts callee args => do
-    if kind == .extern then
-      liftM (m := Except String) (profileErr fc.pos fc.what s!"the extern function `{callee}` cannot be called from the GPU")
+  | .call .extern dsts callee args => do
+    match gpuBuiltin? callee (args.map (opnd fc)), dsts with
+    | some e, [d] => emit s!"{ind}l{d} = {e};"
+    | some e, [] => emit s!"{ind}{e};"
+    | _, _ => liftM (m := Except String) (profileErr fc.pos fc.what s!"the extern function `{callee}` cannot be called from the GPU")
+  | .call _ dsts callee args => do
     let some g := fc.m.findFunc? callee | fail s!"`{fc.fname}`: call to unknown function {callee}"
     let ptrArgs := args.filter (isPtr fc.f)
     let rawPtys ← ptrArgs.mapM (ptyOf fc)
@@ -1707,7 +1764,12 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
       let t ← liftM (m := Except String) (retTyName callee g.results)
       let gets := ds.zipIdx.map fun (d, i) => s!"l{d} = clv_rv.r{i};"
       emit (ind ++ "{ " ++ s!"{t} clv_rv = {call}; " ++ " ".intercalate gets ++ " }")
-    if canTrap then emit s!"{ind}if (*clv_tf != 0u) {fc.retZero}"
+    if canTrap then
+      -- a warp reduction's lane function or an update's worker: a trap in any lane is every
+      -- lane's, before the shuffles or the barrier that need all 32 (`Flow.GpuWarp`)
+      if GpuWarp.isWarpOp fc.f then
+        emit s!"{ind}if (__any_sync(0xffffffffu, *clv_tf != 0u)) \{ *clv_tf = 1u; {fc.retZero} }"
+      else emit s!"{ind}if (*clv_tf != 0u) {fc.retZero}"
   | .trap .. =>
     if fc.hasShared then emit s!"{ind}*clv_tf = 1u;"
     else emit s!"{ind}\{ *clv_tf = 1u; {fc.retZero} }"
@@ -1796,7 +1858,7 @@ def ptrTypes (pos : Pos) (what : String) (elems : Std.HashMap Root Nat)
 def printInstance (pfx : String) (pos : Pos) (what : String) (m : Module)
     (elems : Std.HashMap Root Nat) (traps : Std.HashSet String)
     (idx : Nat) (fname : String) (ptys : List PTy) (roots : List Root)
-    (ncShared : Option Nat := none) : M Unit := do
+    (ncShared : Option Nat := none) (lanedChunks : List Nat := []) : M Unit := do
   let some f := m.findFunc? fname | fail s!"unknown function `{fname}`"
   let env ← liftM (m := Except String) (ptrTypes pos what elems f ptys)
   let renv ← liftM (m := Except String) (rootEnv pos what f roots)
@@ -1818,7 +1880,7 @@ def printInstance (pfx : String) (pos : Pos) (what : String) (m : Module)
     | rs => "{ " ++ ret ++ " clv_rz; " ++
         " ".intercalate (rs.zipIdx.map fun (_, i) => s!"clv_rz.r{i} = 0;") ++ " return clv_rz; }"
   let fc : FCtx := { pfx, pos, what, m, elems, f, locals, useCounts, ptys := env, roots := renv,
-                     labels, traps, retZero, sharedAllocas, tileLoops, hasShared }
+                     labels, traps, retZero, sharedAllocas, tileLoops, hasShared, lanedChunks }
   let canTrap := traps.contains fname
   let mut ps : List String := []
   for id in f.params do
@@ -1830,6 +1892,12 @@ def printInstance (pfx : String) (pos : Pos) (what : String) (m : Module)
   let sig := s!"__device__ __forceinline__ static {ret} {instName pfx fname idx}({", ".intercalate ps})"
   modify fun s => { s with protos := s.protos.push (sig ++ ";") }
   emit (sig ++ " {")
+  -- a scalar GPU intrinsic: its instruction instead of its reference body (Prim/GpuHw.lean)
+  if let some sc := f.hw.bind Prim.GpuHw.findScalar? then
+    for l in sc.cuda (f.params.map (s!"l{·}")) do emit l
+    emit "}"
+    emit ""
+    return
   let (reads, writes) := usesDefs f.body
   let used : Std.HashSet LocalId := (reads ++ writes).foldl (·.insert ·) {}
   for l in f.locals do
@@ -1915,6 +1983,7 @@ private def emitGpuKernelUnit (pfx : String) (k : Kernel) (m : Module) :
   let bufRoots : List Root := (List.range nb).map Root.buf
   unless entry.params.length == 1 + nb + k.caps.length do
     throw s!"CUDA backend: kernel `{k.entry}`: unexpected parameter list after legalization"
+  let lanedChunks := if k.lanes > 1 then (List.range nc).filter (k.writable.getD · false) else []
   let act : M Unit := do
     let _ ← instIndex k.entry bufTys bufRoots
     let mut done := 0
@@ -1923,7 +1992,9 @@ private def emitGpuKernelUnit (pfx : String) (k : Kernel) (m : Module) :
       if done ≥ all.size then break
       let (f, ptys, roots) := all[done]!
       let ncSh := if done == 0 then some nc else none
+      -- a warp update's worker writes its lane's own elements (`Flow.GpuWarp`)
       printInstance pfx k.pos k.what m elems traps done f ptys roots ncSh
+        (if k.laneWriters.contains f then [] else lanedChunks)
       done := done + 1
   let ((), st) ← act.run {}
   let mut structs : List String := []
@@ -1953,13 +2024,14 @@ private def emitGpuKernelUnit (pfx : String) (k : Kernel) (m : Module) :
       args := args ++ [s!"clv_b{i} + clv_i * {per}ull"]
     else
       args := args ++ [s!"clv_b{i}"]
+  -- captured scalars by value: a queued launch keeps its own (runtime/clever_cuda.c)
   for (id, i) in (entry.params.drop (1 + nb)).zipIdx do
     let t ← match ((entry.findLocal? id).map (·.ty) : Option VTy) with
       | some (.bv w) => bvTy k.entry w
       | _ => throw s!"CUDA backend: kernel `{k.entry}`: capture {i} is not a scalar"
-    args := args ++ [s!"({t})clv_caps[{i + 1}]"]
+    params := params ++ [s!"clv_u64 clv_c{i}"]
+    args := args ++ [s!"({t})clv_c{i}"]
   params := params ++ [
-    "const clv_u64* __restrict__ clv_caps",
     "clv_u32* __restrict__ clv_trap",
     "clv_u64 clv_base",
     "clv_u64 clv_n"]
@@ -1967,7 +2039,8 @@ private def emitGpuKernelUnit (pfx : String) (k : Kernel) (m : Module) :
   let kernel := [
     s!"// Clever kernel {k.name}: the body of the par(gpu) for at {k.pos} in `{k.host}`.",
     s!"extern \"C\" __global__ void {k.name}({", ".intercalate params}) \{",
-    "  clv_u64 clv_gid = (clv_u64)blockIdx.x * (clv_u64)blockDim.x + (clv_u64)threadIdx.x;",
+    "  clv_u64 clv_gid = ((clv_u64)blockIdx.x * (clv_u64)blockDim.x + (clv_u64)threadIdx.x)" ++
+      (if k.lanes > 1 then s!" / {k.lanes}ull;" else ";"),
     "  if (clv_gid >= clv_n) return;",
     "  clv_u64 clv_i = clv_base + clv_gid;"] ++
     (if canTrap then ["  clv_u32 clv_tfv = 0u;"] else []) ++
@@ -2220,18 +2293,21 @@ def emitStubs (ks : List (Kernel × String)) : String := Id.run do
     "", "/* ---- CUDA launch stubs (clever cuda) ----",
     "   Each stub replaces one `par(gpu) for`: it hands the chunk buffers and the captured",
     "   scalars to runtime/clever_cuda.c, which compiles the embedded CUDA C++ kernel via",
-    "   NVRTC, runs it with one GPU thread per chunk, and traps if any thread trapped. */",
+    "   NVRTC and runs it with one GPU thread (or warp) per chunk. A launch over device",
+    "   buffers is queued; the host waits in clv_cuda_sync (Flow/GpuFence.lean). */",
     "typedef struct { const char *name; const char *source; void *state;",
-    "                 const unsigned char *ptx; uint64_t ptx_len; } clv_cuda_kernel;",
+    "                 const unsigned char *ptx; uint64_t ptx_len; uint32_t lanes; } clv_cuda_kernel;",
     "typedef struct { void *ptr; uint64_t stride; int writable; uint64_t bytes; } clv_cuda_buf;",
     "extern void clv_cuda_launch(clv_cuda_kernel *k, uint64_t count,",
     "                            const clv_cuda_buf *bufs, uint32_t nbufs,",
-    "                            uint64_t *caps, uint32_t ncaps);", ""]
+    "                            const uint64_t *caps, uint32_t ncaps);",
+    "extern void clv_cuda_sync(void);",
+    s!"void {GpuFence.fenceName}(void) \{ clv_cuda_sync(); }", ""]
   for (k, cu) in ks do
     out := out ++ [s!"static const char {k.name}_src[] ="]
     out := out ++ ((cu.splitOn "\n").filter (· != "")).map fun l => "  " ++ cString (l ++ "\n")
     out := out ++ ["  ;"]
-    out := out ++ [s!"static clv_cuda_kernel {k.name}_k = \{ \"{k.name}\", {k.name}_src, 0, 0, 0 };"]
+    out := out ++ [s!"static clv_cuda_kernel {k.name}_k = \{ \"{k.name}\", {k.name}_src, 0, 0, 0, {k.lanes} };"]
     let nc := k.strides.length
     let nb := nc + k.capBufs.length
     let ps := ["uint64_t count"] ++ (List.range nc).map (fun i => s!"uint8_t *b{i}") ++
@@ -2242,8 +2318,8 @@ def emitStubs (ks : List (Kernel × String)) : String := Id.run do
       s!"\{ b{i}, UINT64_C({s}), {if w then 1 else 0}, 0 }") ++
       k.capBufs.zipIdx.map fun (sc, j) => s!"\{ g{j}, 0, 0, gn{j} * UINT64_C({sc}) }"
     out := out ++ [s!"  clv_cuda_buf bufs[{max 1 nb}] = \{ {", ".intercalate bufs} };"]
-    let caps := "0" :: k.caps.zipIdx.map fun (_, i) => s!"(uint64_t)c{i}"
-    out := out ++ [s!"  uint64_t caps[{caps.length}] = \{ {", ".intercalate caps} };",
+    let caps := k.caps.zipIdx.map fun (_, i) => s!"(uint64_t)c{i}"
+    out := out ++ [s!"  uint64_t caps[{max 1 caps.length}] = \{ {if caps.isEmpty then "0" else ", ".intercalate caps} };",
       s!"  clv_cuda_launch(&{k.name}_k, count, bufs, {nb}, caps, {caps.length});", "}", ""]
   return "\n".intercalate out
 

@@ -204,6 +204,11 @@ its own declaration, unless a prelude function it uses needs that name (an error
 /-- The text of `Clever/Prelude/hw.clv`. -/
 def hwPrelude : String := include_str "Prelude/hw.clv"
 
+/-- The text of `Clever/Prelude/gpu.clv`: the GPU intrinsics (warp reductions, half
+precision; `Prim/GpuHw.lean`), part of the same prelude. (`include_str` is not a tracked
+input: edit this comment with the file, rev 6.) -/
+def gpuPrelude : String := include_str "Prelude/gpu.clv"
+
 /-- Identifiers of a token stream. -/
 def identsOf (toks : Array Syntax.Token) : List String :=
   toks.toList.filterMap fun t => match t.tok with | .ident n => some n | _ => none
@@ -239,8 +244,10 @@ def withPrelude (prog : Syntax.Program) (src : String)
     | some t => pure t
     | none => Syntax.Lexer.tokenize src
   let hwToks ← Syntax.Lexer.tokenize hwPrelude
+  let gpuToks ← Syntax.Lexer.tokenize gpuPrelude
   let textToks ← Syntax.Lexer.tokenize textPrelude
   let hwPre ← (Syntax.Parser.parseTokens hwToks).mapError (s!"Clever/Prelude/hw.clv:" ++ ·)
+  let gpuPre ← (Syntax.Parser.parseTokens gpuToks).mapError (s!"Clever/Prelude/gpu.clv:" ++ ·)
   let textPre ← (Syntax.Parser.parseTokens textToks).mapError (s!"Clever/Prelude/text.clv:" ++ ·)
   -- the identifiers of each prelude declaration: its tokens up to the next declaration
   let declIdents (toks : Array Syntax.Token) (pre : Syntax.Program) : List (Syntax.Decl × List String) :=
@@ -254,7 +261,7 @@ def withPrelude (prog : Syntax.Program) (src : String)
         | .attr "native" (some g) => some g
         | _ => none
       (d, identsOf inside ++ natives)
-  let decls := declIdents hwToks hwPre ++ declIdents textToks textPre
+  let decls := declIdents hwToks hwPre ++ declIdents gpuToks gpuPre ++ declIdents textToks textPre
   let own := prog.decls.map (·.name)
   let mut want := ((identsOf userToks) ++ implicitPreludeNames userToks).eraseDups.filter fun n =>
     !own.contains n && decls.any (·.1.name == n)
@@ -573,7 +580,8 @@ def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.I
   Core.Ownership.checkProgram core
   Core.Moves.checkProgram core
   if Flow.GpuKernel.programHasGpu core then
-    let _ ← buildMetal core
+    let (_, ks) ← buildMetal core
+    for (k, _) in ks do Flow.GpuWarp.check k
   -- SPEC-v3 §5.2: a `kernel fun` satisfies the profile at its declaration
   if core.funcs.any (·.isKernel) then
     let (m, _) ← Flow.Lower.lowerProgramWith core false false false []
@@ -906,7 +914,9 @@ def buildCuda (core : Core.Program) (optimize : Bool := true)
   let host ← if optimize then Flow.Optimize.optimize r.host else pure r.host
   let host ← if optimize then pure (← Flow.Sched.run host).1 else pure host
   let host ← Flow.Legalize.legalize .c host optimize
+  let host := Flow.GpuFence.insert host (r.kernels.map (·.name))
   let ks ← r.kernels.mapM fun k => do
+    let k ← Flow.GpuWarp.rewrite k
     let km ← if optimize then Flow.Optimize.optimize k.module else pure k.module
     let km ← Flow.Legalize.legalizeCuda km
     let km ← if optimize then Flow.Optimize.cleanup km (allowIdx64 := true) else pure km
@@ -937,6 +947,7 @@ def compileCU (src : String) (optimize : Bool := true)
   let r ← Flow.GpuKernel.extract m notes.gpuLoops "clever_cuda"
   let mut ks : List (Flow.GpuKernel.Kernel × Flow.Module) := []
   for k in r.kernels do
+    let k ← Flow.GpuWarp.rewrite k
     ks := ks ++ [(k, ← legalizeKernel k.module)]
   let mut kfs : List (Core.Program × Core.Func × Flow.Module) := []
   for cf in core.funcs do

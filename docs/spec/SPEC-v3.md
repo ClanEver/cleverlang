@@ -3350,6 +3350,93 @@ functions, `Show` and `Codec` for floats, math functions beyond `sqrt`/`fma`/`ab
 lists none), and wasm-direct (frozen). `kernel fun` inside generic code is checked per
 instance only.
 
+### 5.12 CUDA: device buffers, queued launches, warp reductions, GPU intrinsics (stream `qwen-cuda`, 2026-11-22)
+
+Built on the CUDA backend (`clever cuda`, `Clever/Backend/Cuda.lean`, `runtime/clever_cuda.c`).
+Nothing here changes the meaning of a program: every target computes the reference
+semantics, and CUDA computes it faster.
+
+- **Device buffers.** `clv_cuda_device_alloc(bytes)` (runtime C API) returns zeroed CUDA
+  managed memory that prefers the device; host C fills it through the pointer,
+  `clv_cuda_device_prefetch` moves it to the device, `clv_cuda_device_free` releases it. A
+  launch uses a chunk source or captured buffer that lies inside a device buffer in place
+  (no copy either way). A launch whose buffers are all device buffers is **queued** on the
+  runtime's stream; any other launch copies, waits for itself and everything queued, and
+  traps if any of them trapped, as before. Captured scalars are kernel parameters (by value),
+  so queued launches never share a capture buffer. A launch too small to give every SM a
+  block of `CLEVER_CUDA_TPB` threads (default 256) gets smaller blocks of whole warps, so it
+  spreads over more SMs. `clv_cuda_device_write(dst, src, bytes)` copies host bytes into a
+  device buffer, queued like a launch (the host never touches the buffer's pages).
+- **Launch graphs** (runtime C API, `clv_cuda_graph_*`). Between `clv_cuda_graph_begin` and
+  `clv_cuda_graph_end` the runtime records every launch while running it as usual (fences
+  included); `clv_cuda_graph_end` captures the recorded launches into a CUDA graph
+  (`cuStreamBeginCapture` on a private stream, then `cuGraphInstantiate`), and
+  `clv_cuda_graph_launch` replays them with their recorded arguments, queued like one launch.
+  A replay equals running the recorded calls again when they would launch the same kernels
+  with the same pointers and scalars; buffer contents may differ. `clv_cuda_graph_same` tells
+  whether two recordings launched exactly that, e.g. two calls whose inputs differ only in
+  device memory written with `clv_cuda_device_write`. Recording a launch that copies host
+  buffers aborts. (Recording while running, not stream capture alone: the fences of a
+  recorded call wait, which a capturing stream may not.)
+- **Fences** (`Clever/Flow/GpuFence.lean`). `clever cuda` inserts a call of `clv_cuda_sync`
+  (wait for every queued launch; trap if one trapped) into host code wherever a launch may
+  be queued and the next instruction could observe it: a memory access, a call of a function
+  that touches memory (calls of memory-free functions, transitively, do not wait), a `par`
+  region, a trap or the function's end. Scalar code and control flow between launches wait
+  for nothing, so a loop of launches over device buffers is one queue and the host waits
+  once (tests: `Clever/Tests/GpuFence.lean`). `CLEVER_CUDA_PROFILE=1` waits for every
+  launch instead and prints each kernel's launches and GPU time (CUDA events around the
+  launch) at exit. No function returns with a launch queued. The analysis follows the
+  structured control flow (a block's end joins its branches; a loop head assumes a queued
+  launch when its body launches).
+- **Warp reductions** (`Clever/Prelude/gpu.clv`). `warpSumF32 { l -> e }`, `warpMaxF32` and
+  `warpMaxU64` mean `e(0) .. e(31)` combined by the fixed tree of §5.4 with grain 1 (`+` on
+  `F32`; for the maxima, the right operand when the left is smaller, else the left). They are
+  `@hw` templates: each call's copy is an intrinsic whose body is that loop and tree, which
+  every target but CUDA runs. Rules, checked on every target (`Flow.GpuWarp.check`): the
+  lane function may not assign a variable or memory from outside it, and may not run a warp
+  reduction. On CUDA (`Flow.GpuWarp.rewrite`, before `Optimize`), a kernel with a warp
+  reduction runs one warp per iteration: lane `l` evaluates the lane function at `l`,
+  `__shfl_down_sync` at offsets 1, 2, 4, 8, 16 combines exactly the tree's pairs in lane 0,
+  and `__shfl_sync` gives every lane lane 0's value; a trap in any lane is every lane's before
+  the shuffles. Outside the lane functions all 32 lanes compute the same values, so lane 0
+  alone writes the iteration's chunks, between `__syncwarp()`s that order the write after
+  every lane's earlier reads and before their later ones.
+- **Warp updates** (`Clever/Prelude/gpu.clv`). `warpUpdateF32(c) { i, v -> e }` and
+  `warpUpdateU32` set `c[i] = e(i, c[i])` for every `i < c.len`. The reference body runs, for
+  each lane `l`, the worker that updates `c[l]`, `c[l + 32]`, ...; the function may assign
+  nothing from outside it, and cannot see `c`'s memory (`c` is passed `&mut`, so §2.3 forbids
+  another borrow of it in the call), so the elements are independent and every order gives
+  the same `c`. On CUDA the kernel runs a warp per iteration and each lane runs its own
+  worker, then a `__syncwarp()`; the worker writes the chunk itself (`Kernel.laneWriters`),
+  not lane 0.
+- **GPU intrinsics** (`Clever/Prelude/gpu.clv`, `Clever/Prim/GpuHw.lean`): `f16ToF32` and
+  `f32ToF16` (IEEE binary16, rounded to nearest even, NaN to `0x7e00`; CUDA: one `cvt`),
+  `bf16ToF32` and `f32ToBF16` (integer code everywhere), `dp4a(a, b, c)` (`c` plus the dot
+  product of the four signed bytes of `a` and `b`, wrapping; CUDA: `__dp4a`). Like §8's
+  intrinsics, "the instruction computes the body" is tested (`gpu_half`, `gpu_dp4a` on the
+  device), not proven. `GpuKernel.checkProfile` accepts them; CPU intrinsics stay rejected.
+- **Math in kernels**: `F32.exp`, `F32.ln` and the new `F32.tanh` of `lib/std/math.clv`
+  compute in `F32` arithmetic only (§17.3), so kernels can call them and compute the CPU's
+  bits on every GPU.
+- **`clever runtime DIR`** writes the C runtime embedded in the compiler (`clever_cuda.c`,
+  `clever_rt.c`, ...) and package `std` (`DIR/std`) into `DIR` and prints `DIR`, so a project
+  outside this repository builds against exactly its compiler's runtime and library.
+
+Tests: `gpu_warp` (GEMV, two reductions and stores per iteration, argmax on packed keys,
+reductions in a loop of the body, lane traps, row counts that leave partial blocks, warp
+updates of rows of 40 and of 3 `F32` and of 8 `U32`, read back across lanes),
+`tests/cuda/graph` (a step recorded while running, replayed after device writes, compared
+with the host),
+`gpu_half`, `gpu_dp4a`, `gpu_math`, `err_gpu_warp_{assign,nested}`; `tools/cuda_test.py`
+runs every `gpu_*` case a second time with its arguments in device buffers (queued launches,
+fences), on interp, C, wasm, JS, Metal and CUDA. Measured on an RTX PRO 6000 Blackwell
+(sm_120, 2026-11-22): managed device buffers read at the same bandwidth as `cuMemAlloc`
+memory (1536 GB/s); an F32 GEMV over an 8192x8192 matrix with `warpSumF32` runs at 1355
+GB/s (30 registers, no spills). Not built: warp updates of other types or with a second
+input (the function's other inputs are indexed, with their checks), warp reductions over
+other types or widths, graphs over launches that copy host memory.
+
 ---
 
 ## 6. trust: reports, proven passes, identity, builds
@@ -7907,11 +7994,16 @@ bits. Rejected under `@consensus` like every float.
 | `x.scaleB(n)` | `x · 2^n` rounded once (two exact steps first when it would underflow) | exact | exact |
 
 `F32` has the same functions (`exp ln log2 log10 pow sin cos tan atan atan2 floor ceil trunc
-round roundEven`), each computed in `F64` and rounded once: bound 1 ulp; measured 0.500 (every
-sampled `F32` result was correctly rounded). Because they compute in `F64`, the `F32`
-functions are not available in GPU kernels (§5.7: no `F64` on Metal); `FastF32` has no math
-functions yet, so Metal's fast-math functions are still unmapped (a kernel-side `F32`
-implementation is the next step).
+round roundEven`) and `tanh`. `exp`, `ln` and `tanh` compute in `F32` arithmetic only, so GPU
+kernels (§5.7: no `F64` on Metal) can call them and every GPU computes the CPU's bits:
+`exp` reduces by `ln 2` in three parts (TwoSum keeps the reduced argument's rounding error)
+and sums `1 + r + r^2 q(r)` in two parts; `ln` is fdlibm's `e_logf.c`; `tanh` is an odd
+Taylor polynomial below 0.4, `(e - 1) / (e + 1)` with `e = exp(2|x|)` below 1, `1 - 2 / (e +
+1)` below 20, else ±1. Bounds 1, 1 and 2 ulps; measured over 330 million sampled inputs
+against double-precision references: 0.771 (99.94 % correctly rounded), 0.814 (99.69 %) and
+1.368 ulps. The others compute in `F64` and round once: bound 1 ulp; measured 0.500 (every
+sampled `F32` result was correctly rounded); they are CPU-only. `FastF32` has no math
+functions yet, so Metal's fast-math functions are still unmapped.
 
 The bound is the documented maximum error; the measurement is what `tests/models/mathref.py acc N`
 found against references computed with Python's `decimal` module at 80 digits (pi from

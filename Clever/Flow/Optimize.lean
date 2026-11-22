@@ -138,7 +138,7 @@ partial def inlinedCost (m : Module) (cap : Nat) (depth : Nat) (xs : List Inst) 
     | .ite _ t e => 1 + inlinedCost m cap depth t + inlinedCost m cap depth e
     | .call .direct _ name _ => match m.findFunc? name with
       | some f =>
-        if f.inline_ && f.hw.isNone && depth > 0 then
+        if f.inline_ && f.hw.isNone && !f.noinline && depth > 0 then
           let c := inlinedCost m cap (depth - 1) f.body
           if c > cap then 1 else c
         else 1
@@ -165,7 +165,7 @@ partial def inlineAlways (m : Module) (depth : Nat) (xs : List Inst) :
           | some cap => inlinedCost m cap depth f.body > cap &&
               !(f.paramTys.any isVec || f.results.any isVec)
           | none => false
-        if f.inline_ && f.hw.isNone && depth > 0 && !capped then
+        if f.inline_ && f.hw.isNone && !f.noinline && depth > 0 && !capped then
           let st : InlineState ← get
           let base := st.next
           let newLocals := f.locals.map fun l => { l with id := base + l.id }
@@ -225,7 +225,7 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
         -- would keep those calls (`inlineAlways` has run), where the callee's own body has
         -- them inlined
         let partial_ := !st.keep.isEmpty && callsAny st.keep f.body
-        if depth > 0 && f.hw.isNone && !lockName && !coldName && !partial_ && cost f.body ≤ 180 &&
+        if depth > 0 && f.hw.isNone && !f.noinline && !lockName && !coldName && !partial_ && cost f.body ≤ 180 &&
             cost f.body ≤ st.budget && f.paramTys.contains .ptr && !hasStackOrLoop f.body then
           let base := st.next
           let newLocals := f.locals.map fun l => { l with id := base + l.id }
