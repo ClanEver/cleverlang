@@ -3,9 +3,45 @@ import Clever.Kernel.Rec.FromCoreSound.Base
 /-!
 # Clever.Kernel.Rec.FromCoreSound.Calls — calls in the data kernel's translation
 
-Function calls, `requires`, `&` arguments and the direct translation of function bodies
-(`fnBody`, `tailStmts`, `share`), proven against `CoreSem.callFn`. See the module doc of
+The pieces of the proof for function calls (`CoreSem.callFn`), `requires`, `&` arguments and the
+direct translation of function bodies (`fnBody`, `tailStmts`, `share`). See the module doc of
 `FromCoreSound/Base.lean` for the invariants.
+
+Proven here:
+
+* `evalK_lift`: on code without `return`/`break`, `evalK` (`execK`, `execsK`) is `eval`
+  (`exec`, `execs`) one fuel later — so the control-aware semantics of a function body agrees
+  with the plain one the expression lemmas are proven against;
+* `place_ok`, `readPlace_ne_trap`: a place read (`&` argument, `x.share()`, `ofPlace`);
+* `args_ok`: a call's argument loop (`callRaw`'s `forIn`) against `evalArgs`;
+* `joinEnv_envRel`, `joinEnv_rel`: inside a join point or a continuation (`share`, `mkJoin`)
+  whose argument is the tuple of the visible locals and extra values, each projection means its
+  value — the locals mean what they meant outside;
+* `GQ.frame`: the global facts for the body of a frame (a function of the signature being made:
+  `fnIndex`, `share`, `mkJoin`), its own entry open, from those of the whole step;
+* `extendsSt_kf`: what the translation's check after a continuation-passing body
+  (`FromCore.extendsSt`) gives — the step only extended the state;
+* `Unf`, `cT_sig`: the final callee unfolds in the final signature.
+
+Not yet proven (the statements `PF1`, `PT1` are in `Base.lean`, to be fields of `All` again,
+with `all` by strong induction on the budget since `share` runs `tailStmts` two levels down):
+
+1. `share` (`GQ.frame` with the entry at `s.fns.size`; the call `.call i (tuple)` evaluates by
+   `Unf` + `Ext.same` to the body under `A' = tuple`, where `joinEnv_envRel` relates the locals
+   and the bound value is component `N - 1`), then `PT1` for `tailStmts` by cases: `[]`,
+   `[return v]`, a `val`/`var`/assignment (recorded and bound, or shared), an expression
+   statement; `next` (shared when the locals grew large). Against `tailK`, using `evalK_lift`.
+2. the `requires` loop against `checkReqs` (each clause's effects, then `assert c tt`).
+3. `PF1` for `fnIndex`: found (`userFns`); new — the direct path (`requires`, `fnBody`), whose
+   `Good` entry is `CallRel (m+1)` from `PT1` under `A' = args` with the parameters bound to
+   `proj` (`joinEnv`-like), certified; or the continuation-passing fallback, uncertified, whose
+   step facts come from `extendsSt_kf` (the inner entries are fresh, so not certified in `sf`
+   by `cert` restored and `GQ.cw`); then the loop-invariant `forIn` (no invariant in the
+   fragment: entries of `invs` are kept) and no measure.
+4. the call case of `expr` (`memo = []` by `GQ.mem`; `args_ok`, `PF1`, `CallOK` at the callee's
+   index, certified by `GQ.allc`; the callee's name is no helper's so the call may fail), and
+   `ofPlace`/`x.share()` (`place_ok`); then `fragE` gets back its `.call`, `.ofPlace` and
+   `.sliceOp .bufShare` cases.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -874,5 +910,143 @@ theorem joinEnv_envRel {K : List CTy} {A : Env} {ρ : VEnv} {env : List (String 
         rw [this]
       rw [e1, e2] at r
       exact r
+
+/-! ## A state that only extends another (`extendsSt`) -/
+
+theorem lookup_some_mem {β} : ∀ {l : List (String × β)} {g : String} {i : β}, l.lookup g = some i →
+    ∃ q ∈ l, q.1 = g
+  | [], _, _, h => by simp at h
+  | (y, b) :: l, g, i, h => by
+    simp only [List.lookup_cons] at h
+    by_cases hg : g = y
+    · exact ⟨(y, b), List.mem_cons_self, hg.symm⟩
+    · have : (g == y) = false := by simpa using hg
+      simp only [this] at h
+      obtain ⟨q, hq, hq1⟩ := lookup_some_mem h
+      exact ⟨q, List.mem_cons_of_mem _ hq, hq1⟩
+
+/-- What the check gives: the step facts. -/
+theorem extendsSt_kf {s s' : St} (h : extendsSt s s' = true) (hm : s'.memo = s.memo) : KF s s' := by
+  simp only [extendsSt, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_range] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hds, hdk⟩, hfs⟩, hfk⟩, hus⟩, hun⟩, hhe⟩, hce⟩, -⟩ := h
+  refine ⟨?_, ⟨hfs, fun i hi => sameEntry_eq (hfk i hi), fun g i hg => ?_, ?_, fun g i hg => ?_, fun j hj => ?_, hm,
+    fun g i hg => ?_⟩⟩
+  · -- keys: the prefix is the old keys
+    refine ⟨(keys s').drop s.datas.size, ?_⟩
+    have hlen : (keys s).length = s.datas.size := by simp [keys]
+    have htake : (keys s').take s.datas.size = keys s := by
+      apply List.ext_getElem
+      · simp [keys, hlen]; omega
+      · intro k h1 h2
+        have hk : k < s.datas.size := by rw [← hlen]; exact h2
+        have := hdk k hk
+        simp only [Array.getElem?_eq_getElem hk, Array.getElem?_eq_getElem (Nat.lt_of_lt_of_le hk hds)] at this
+        simp only [keys, List.getElem_take, List.getElem_map, Array.getElem_toList]
+        exact ((tyEq_iff _ _).1 this).symm
+    rw [← htake, List.take_append_drop]
+  · obtain ⟨q, hq, rfl⟩ := lookup_some_mem hg
+    have := hus q hq
+    simp only [beq_iff_eq] at this
+    rw [this]; exact hg
+  · refine ⟨s'.helpers.take (s'.helpers.length - s.helpers.length), ?_, ?_⟩
+    · have e := hhe.1
+      simp only [beq_iff_eq] at e
+      calc s'.helpers = s'.helpers.take (s'.helpers.length - s.helpers.length) ++
+            s'.helpers.drop (s'.helpers.length - s.helpers.length) := (List.take_append_drop _ _).symm
+        _ = _ := by rw [e]
+    · intro e he; exact hhe.2 e he
+  · obtain ⟨q, hq, hq1⟩ := lookup_some_mem hg
+    have := hun q hq
+    rw [hq1, hg] at this
+    simp only [Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true, decide_eq_true_eq] at this
+    rcases this with h1 | ⟨_, h2⟩
+    · exact .inl h1
+    · exact .inr h2
+  · have := hce j hj
+    simp only [Bool.or_eq_true, List.contains_iff_mem, Bool.and_eq_true, decide_eq_true_eq] at this
+    exact this
+  · obtain ⟨q, hq, hq1⟩ := lookup_some_mem hg
+    have := hun q hq
+    rw [hq1, hg] at this
+    simp only [Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true, decide_eq_true_eq] at this
+    rcases this with h1 | ⟨h2, _⟩
+    · exact .inl h1
+    · exact .inr h2
+
+/-! ## Frames: a function made while its body is translated -/
+
+/-- The callee of the final signature unfolds. -/
+theorem cT_sig (sf : St) (f : Nat) (x : Val) :
+    cT (sigOf sf) f x = match sf.fns[f]? with
+      | some (_, fn) => denWith (cT (sigOf sf)) (fun _ => x) fn.body
+      | none => .trap := by
+  rw [cT_unfold]
+  simp only [sigOf, List.getElem?_map, Array.getElem?_toList]
+  cases sf.fns[f]? <;> rfl
+
+/-- The callee unfolds in the final signature (`cT_sig`). -/
+class Unf (C : Nat → Val → Res) (sf : St) : Prop where
+  unf : ∀ f x, C f x = match sf.fns[f]? with
+    | some (_, fn) => denWith C (fun _ => x) fn.body
+    | none => .trap
+
+instance (sf : St) : Unf (cT (sigOf sf)) sf := ⟨cT_sig sf⟩
+
+/-- The step `s .. s'` of a frame: entry `i = s.fns.size` pushed (`sA` on), the body translated
+(`sA .. sB`), then entry `i` set (`s'`). Inside, `i` is open. -/
+theorem GQ.frame {T : Nat → Bool} {O : List Nat} {s sA sB s' : St} {K : List CTy} {X : String × Fn}
+    (h : GQ T sf O s s' K) (hA : KF s sA) (hi : s.fns.size < sA.fns.size) (hB : KF sA sB)
+    (hf : s'.fns = sB.fns.set! s.fns.size X) (hdat : s'.datas = sB.datas) (hu : s'.userFns = sB.userFns)
+    (hh : s'.helpers = sB.helpers) (hc : s'.cert = sB.cert)
+    (hX : (sB.fns[s.fns.size]?).map hd = some (hd X)) :
+    GQ T sf (s.fns.size :: O) sA sB K := by
+  have hiB : s.fns.size < sB.fns.size := Nat.lt_of_lt_of_le hi hB.fns.size
+  have hsz : s'.fns.size = sB.fns.size := by rw [hf]; simp
+  have hget : ∀ j, j ≠ s.fns.size → s'.fns[j]? = sB.fns[j]? := by
+    intro j hj; rw [hf]; simp [Array.getElem?_setIfInBounds, Ne.symm hj]
+  have hgeti : s'.fns[s.fns.size]? = some X := by
+    rw [hf]; simp [Array.getElem?_setIfInBounds, hiB]
+  have hext := h.ext
+  have hheads' : ∀ j : Nat, (s'.fns[j]?).map FromCoreSound.hd = (sB.fns[j]?).map FromCoreSound.hd := by
+    intro j
+    by_cases hj : j = s.fns.size
+    · subst hj; rw [hgeti, hX]; rfl
+    · rw [hget j hj]
+  have hheads : ∀ j : Nat, (s'.fns[j]?).map Prod.fst = (sB.fns[j]?).map Prod.fst := by
+    intro j
+    have := congrArg (Option.map Prod.fst) (hheads' j)
+    simp only [Option.map_map] at this
+    exact this
+  obtain ⟨lh, ehl, bhl⟩ := hext.helpers
+  refine ⟨fun j hj => ?_, ⟨by rw [← hsz]; exact hext.size, fun j hj hO => ?_, fun j hj => ?_,
+    fun g j hg => hext.users g j (by rw [hu]; exact hg), ⟨lh, by rw [ehl, hh], fun e he => by
+      rw [← hsz]; exact bhl e he⟩, fun j hj hcj => ?_⟩, ?_, fun f hfB => ?_,
+    fun g j hg => h.allc g j (by rw [hu]; exact hg), fun g j hg => ?_, fun j hj => ?_, ?_⟩
+  · simp only [List.mem_cons] at hj
+    rcases hj with rfl | hj
+    · exact hi
+    · exact Nat.lt_trans (h.open_lt j hj) hi
+  · simp only [List.mem_cons, not_or] at hO
+    rw [hext.same j (by rw [hsz]; exact hj) hO.2, hget j hO.1]
+  · rw [hext.head j (by rw [hsz]; exact hj), hheads' j]
+  · have := hext.cert j (by rw [hsz]; exact hj) hcj
+    rw [hc] at this; exact this
+  · obtain ⟨l, hl⟩ := h.kpre
+    refine ⟨l, ?_⟩
+    rw [hl]; simp only [keys, hdat]
+  · rw [← totalIn_eq (s := sB) (s' := s') hfB (hheads f) ⟨[], by rw [hh]; rfl, by simp⟩]
+    exact h.tp f (by rw [hsz]; exact hfB)
+  · rcases hA.fns.uname g j hg with h' | h'
+    · have := h.un g j h'
+      have hj : j < s.fns.size := by
+        cases hx : s.fns[j]? with
+        | none => rw [hx] at this; cases this
+        | some _ => exact (Array.getElem?_eq_some_iff.1 hx).1
+      rw [hA.fns.same j hj]; exact this
+    · exact h'
+  · rcases hA.fns.cert j hj with h' | ⟨_, hb⟩
+    · exact Nat.lt_of_lt_of_le (h.cw j h') hA.fns.size
+    · exact hb
+  · rw [hA.fns.memo]; exact h.mem
 
 end Clever.Kernel.Rec.FromCoreSound

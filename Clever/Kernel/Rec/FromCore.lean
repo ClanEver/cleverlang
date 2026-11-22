@@ -26,9 +26,16 @@ Like the word translation this is **tested** (§9.6): `clever kernel diff` runs 
 functions against the interpreter. Every signature it builds is also checked by the kernel's own
 type checker (`Sig.ok`) before any proof is accepted. On the data fragment (Booleans, words,
 `Unit`, tuples, records and enums: operators, conversions, `if`, `when`, blocks, constructors
-and fields, no calls or loops) it is also **proven** to preserve Core's meaning, traps included
+and fields, no calls or loops) it is also **proven** to preserve Core's meaning, traps included,
+in the signature a law is checked in under its least fixed point
 (`Clever/Kernel/Rec/FromCoreSound.lean`, against `Clever/Kernel/Rec/CoreSem.lean`); for that
 the translation is a structural recursion on a budget (`recFuel`), as the word translation is.
+What the proof of calls needs of the state is kept by construction: a call finds its callee
+among the Core functions translated (`St.userFns`), never by a name a join point or a helper
+could share; a call is taken for total only when its callee is a registered sequence helper
+(`totalFn`); a join point passes the locals as they are looked up (`visible`); the functions
+whose body was translated directly are certified (`St.cert`), and a body translated by the
+continuation-passing translation is checked to have only extended the state (`extendsSt`).
 
 Not translated yet (refused with `not in the kernel fragment: …`): `&mut` parameters, heap
 values (`Buf`, `Bytes`, `Map`), arrays, slices, `while`, `for` over bounds that are not
@@ -944,6 +951,39 @@ def mkJoin (name : String) (resTy : RTy) (withLocals : Bool) (extraTys : List RT
                    fns := inner.fns.set! i (nm, { arg, ret := resTy, body := b }) }
   pure (i, locals.map (·.1))
 
+/-- Two entries of the signature are the same; an entry left alone is the same object, so the
+comparison is a pointer test (`withPtrEq`) before the structural one. -/
+def sameEntry : Option (String × Fn) → Option (String × Fn) → Bool
+  | some a, some b => withPtrEq a b (fun _ => decide (a = b)) (fun h => by simp [h])
+  | none, none => true
+  | _, _ => false
+
+theorem sameEntry_eq {a b : Option (String × Fn)} (h : sameEntry a b = true) : a = b := by
+  cases a <;> cases b <;> simp_all [sameEntry, withPtrEq]
+
+/-- `s'` only extends `s`: datatypes are only added (their keys kept), the functions made so
+far are as they were, the Core functions registered stay registered and the new ones have new
+entries of their names, helpers are only registered at new entries, and only new entries are
+certified. Checked after a body translated by the continuation-passing translation, whose effect
+on the state `Clever/Kernel/Rec/FromCoreSound.lean` takes from this check rather than proving it
+(it always holds; a failure would be a bug in the translation, refused). -/
+def extendsSt (s s' : St) : Bool :=
+  decide (s.datas.size ≤ s'.datas.size) &&
+  (List.range s.datas.size).all (fun k => match s.datas[k]?, s'.datas[k]? with
+    | some (a, _), some (b, _) => tyEq a b
+    | _, _ => false) &&
+  decide (s.fns.size ≤ s'.fns.size) &&
+  (List.range s.fns.size).all (fun k => sameEntry (s'.fns[k]?) (s.fns[k]?)) &&
+  s.userFns.all (fun (g, _) => s'.userFns.lookup g == s.userFns.lookup g) &&
+  s'.userFns.all (fun (g, _) => match s'.userFns.lookup g with
+    | some i => s.userFns.lookup g == some i ||
+        (decide (s.fns.size ≤ i) && (s'.fns[i]?).map (·.1) == some g)
+    | none => true) &&
+  (let k := s'.helpers.length - s.helpers.length
+   s'.helpers.drop k == s.helpers && (s'.helpers.take k).all (fun e => decide (s.fns.size ≤ e.2))) &&
+  s'.cert.all (fun j => s.cert.contains j || (decide (s.fns.size ≤ j) && decide (j < s'.fns.size))) &&
+  s'.memo.isEmpty == s.memo.isEmpty
+
 /-- A new datatype `[Done(state), Ret(final)]`: what a loop with a `return` inside answers. -/
 def ctlData (state final : RTy) : M Nat := do
   let i := (← get).datas.size
@@ -1273,7 +1313,8 @@ def fnIndex (fuel : Nat) (cx : Ctx) (name : String) : M Nat := do
                                finalTy := ret }
     let cps (cx' : Ctx) : M (Tm × Bool) := do
       -- the continuation-passing translation (`exprK`): `return`, loops, `&mut` calls
-      let cert0 := (← get).cert
+      let pre ← get
+      let cert0 := pre.cert
       if !f.decreases.isEmpty then
         for (q, v) in penv do bindVar ("$entry." ++ q) v
       for r in f.requires do
@@ -1281,7 +1322,8 @@ def fnIndex (fuel : Nat) (cx : Ctx) (name : String) : M Nat := do
         pushEff (.assert .bool (← asBool c) .tt)
       let k : K := { resTy := ret, ret := some emit }
       let t ← exprK fu cx' k body fun v => do emit (← finalOf fu cx' v)
-      modify fun s => { s with cert := cert0 }
+      modify fun s => { s with cert := cert0, memo := pre.memo }
+      unless extendsSt pre (← get) do throw "kernel translation: internal: a body changed the state it extends"
       pure (t, false)
     -- (a body with a local bound to a call is translated with sharing: SPEC-v3 §9.7)
     let (bodyTm, direct) ← if !muts.isEmpty || bodyNeedsK p body || !f.loopInvs.isEmpty then cps { cx' with share := exprLetsCall body }

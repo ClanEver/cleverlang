@@ -103,7 +103,7 @@ structure Fn where
   arg : Ty
   ret : Ty
   body : Tm
-  deriving Repr, Inhabited
+  deriving Repr, Inhabited, DecidableEq
 
 /-- A signature: datatypes (each a list of constructor payload types) and functions. -/
 structure Sig where

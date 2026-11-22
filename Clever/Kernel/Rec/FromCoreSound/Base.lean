@@ -1972,8 +1972,9 @@ def PF1 (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (G : String →
 term with its effects means the body's result. -/
 def PT1 (C : Nat → Val → Res) (Tot : Nat → Bool) (sf : St) (G : String → Bool) (n : Nat) (cx : Ctx)
     (ss : List Stmt) (r : Expr) : Prop :=
+  FragG cx.prog G → (∀ f, cx.self = some f → f.decreases.isEmpty = true) →
   fragTail G ss = true → fragE G r = true → ∀ (s s' : St) (v : TT), tailStmts n cx ss r s = .ok (v, s') →
-    Step s s' ∧ (TP Tot s' → NC Tot s → NC Tot s') ∧ GS C Tot sf cx.prog s s' ∧
+    Step s s' ∧ GS C Tot sf cx.prog s s' ∧
     ∀ K A M ρ O, NC Tot s → GP C Tot sf cx.prog O s s' K M → EnvRel C K A ρ s.env →
       allOk C A s.eff.toList = true → ∀ m1 m2, m1 ≤ M → m2 ≤ M →
       Fin K (tailK m1 m2 cx.prog ρ ss r) (ev C A (seqs s'.eff.toList v.tm))

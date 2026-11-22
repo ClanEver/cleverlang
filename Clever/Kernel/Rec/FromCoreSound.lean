@@ -278,15 +278,6 @@ theorem law_core {p : Program} {l : Clever.Core.Law} {rl : RLaw} {s s' : St}
 
 /-! ### In the kernel's semantics -/
 
-/-- The callee of the final signature unfolds. -/
-theorem cT_sig (sf : St) (f : Nat) (x : Val) :
-    cT (sigOf sf) f x = match sf.fns[f]? with
-      | some (_, fn) => denWith (cT (sigOf sf)) (fun _ => x) fn.body
-      | none => .trap := by
-  rw [cT_unfold]
-  simp only [sigOf, List.getElem?_map, Array.getElem?_toList]
-  cases sf.fns[f]? <;> rfl
-
 theorem TP_of_ext {O : List Nat} {s : St} (h : Ext sf O s) : TP (totalIn sf) s := by
   intro f hf
   have e := h.head f hf
