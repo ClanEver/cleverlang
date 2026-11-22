@@ -303,6 +303,28 @@ fun blsPowX(t: &Array<U64, 72>): Array<U64, 72> {
   Bls12Fp12.conj(blsChainProduct(chain))
 }
 
+// (v^i w^j)^(p^2 - 1) = w6^(2 i + j) for w6 = w^(p^2 - 1) = (1 + u)^((p^2 - 1) / 6), the
+// norm of (1 + u)^((p - 1) / 6) (Bls12Fp6.GPH): a primitive sixth root of unity in Fp, so
+// w6^3 = -1
+const BLS_W6: Array<U64, 6> = Bls12Fp.cadd(
+  Bls12Fp.cmul(Bls12Fp2.part0(Bls12Fp6.GPH), Bls12Fp2.part0(Bls12Fp6.GPH)),
+  Bls12Fp.cmul(Bls12Fp2.part1(Bls12Fp6.GPH), Bls12Fp2.part1(Bls12Fp6.GPH)))
+const BLS_W6_2: Array<U64, 6> = Bls12Fp.cmul(BLS_W6, BLS_W6)
+const BLS_W6_4: Array<U64, 6> = Bls12Fp.cneg(BLS_W6)
+const BLS_W6_5: Array<U64, 6> = Bls12Fp.cneg(BLS_W6_2)
+
+// f^(p^2): the p^2-power map fixes Fp2 and multiplies the coefficient of v^i w^j by
+// w6^(2 i + j), two products of Fp per coefficient instead of the p-power map twice
+fun blsFrob2(f: &Array<U64, 72>): Array<U64, 72> {
+  val f0 = Bls12Fp12.c0(f)
+  val f1 = Bls12Fp12.c1(f)
+  Bls12Fp12.join(
+    Bls12Fp6.join3(Bls12Fp6.part(f0, 0), Bls12Fp2.mulBase(BLS_W6_2, Bls12Fp6.part(f0, 1)),
+      Bls12Fp2.mulBase(BLS_W6_4, Bls12Fp6.part(f0, 2))),
+    Bls12Fp6.join3(Bls12Fp2.mulBase(BLS_W6, Bls12Fp6.part(f1, 0)),
+      Bls12Fp2.neg(Bls12Fp6.part(f1, 1)), Bls12Fp2.mulBase(BLS_W6_5, Bls12Fp6.part(f1, 2))))
+}
+
 // The final exponentiation, to the power 3 (p^12 - 1) / r:
 //   * the easy part f^((p^6 - 1)(p^2 + 1)) by a conjugation, an inversion and the
 //     Frobenius map;
@@ -314,11 +336,11 @@ fun blsPowX(t: &Array<U64, 72>): Array<U64, 72> {
 // and e(G1, G2) is zkcrypto's published `Gt::generator` (tests/models/crypto/bls12381_ref.py).
 fun blsFinalExp(f: &Array<U64, 72>): Array<U64, 72> {
   var t = Bls12Fp12.mul(Bls12Fp12.conj(f), Bls12Fp12.inv(f))          // f^(p^6 - 1)
-  t = Bls12Fp12.mul(Bls12Fp12.frob(Bls12Fp12.frob(t)), t)             // ^(p^2 + 1)
+  t = Bls12Fp12.mul(blsFrob2(t), t)                                   // ^(p^2 + 1)
   var a = Bls12Fp12.mul(blsPowX(t), Bls12Fp12.conj(t))                // t^(x - 1)
   a = Bls12Fp12.mul(blsPowX(a), Bls12Fp12.conj(a))                    // t^((x - 1)^2)
   val b = Bls12Fp12.mul(blsPowX(a), Bls12Fp12.frob(a))                // ^(x + p)
-  val c = Bls12Fp12.mul(Bls12Fp12.mul(blsPowX(blsPowX(b)), Bls12Fp12.frob(Bls12Fp12.frob(b))),
+  val c = Bls12Fp12.mul(Bls12Fp12.mul(blsPowX(blsPowX(b)), blsFrob2(b)),
     Bls12Fp12.conj(b))                                                // ^(x^2 + p^2 - 1)
   Bls12Fp12.mul(c, Bls12Fp12.mul(Bls12Fp12.sq(t), t))                  // times t^3
 }
