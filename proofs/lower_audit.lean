@@ -41,7 +41,14 @@ def required : List Name := [
   -- the reference lowering of pure expressions, against CoreSem.eval
   `Clever.Flow.LowerSound.stabilize_spec, `Clever.Flow.LowerSound.arm_spec,
   `Clever.Flow.LowerSound.uarm_spec, `Clever.Flow.LowerSound.ite_value,
-  `Clever.Flow.LowerSound.ite_unit, `Clever.Flow.LowerSound.lowerE_pure]
+  `Clever.Flow.LowerSound.ite_unit, `Clever.Flow.LowerSound.lowerE_pure,
+  -- statements and blocks (the statement fragment)
+  `Clever.Flow.LowerSound.exprOk_of_pure, `Clever.Flow.LowerSound.stmt_expr,
+  `Clever.Flow.LowerSound.stmt_let, `Clever.Flow.LowerSound.stmt_assign,
+  `Clever.Flow.LowerSound.stmts_nil, `Clever.Flow.LowerSound.stmts_cons,
+  `Clever.Flow.LowerSound.expr_block, `Clever.Flow.LowerSound.expr_ite,
+  `Clever.Flow.LowerSound.Inv.cons, `Clever.Flow.LowerSound.Bound.cons,
+  `Clever.Flow.LowerSound.Inv.restore, `Clever.Flow.LowerSound.stabilize_notSlot]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 

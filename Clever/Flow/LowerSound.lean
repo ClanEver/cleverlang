@@ -2393,4 +2393,1076 @@ theorem lowerE_pure (p : Core.Program) (call : Oracle) :
              · exact ite_unit p call F ih n Γ t _ th el hfc hft hfe hcb htt het hu ctx s o s' hg h0)
     | _ => simp [Frag1] at hf
 
+
+/-! ## Statements, blocks, loops and calls
+
+The statement fragment (`FragE`, `FragS`): calls, blocks and `if`s whose arms are blocks
+appear where a statement consumes a value (`let`, an assignment, an expression statement, an
+arm of an `if`, the result of a block, a function body); operands of operators, conditions,
+loop bounds and call arguments are pure (`Frag1`), so `lowerE_pure` covers them. -/
+
+mutual
+def FragE : Core.Expr → Bool
+  | .block _ ss r => FragSs ss && FragE r
+  | .ite _ c th el => Frag1 c && FragE th && FragE el
+  | .call _ _ _ args => args.all fun a => match a with
+    | .val e => Frag1 e
+    | _ => false
+  | e => Frag1 e
+
+def FragSs : List Core.Stmt → Bool
+  | [] => true
+  | s :: ss => FragS s && FragSs ss
+
+def FragS : Core.Stmt → Bool
+  | .let _ _ _ _ init => FragE init
+  | .assign _ (.var ..) v => FragE v
+  | .expr _ e => FragE e
+  | .forRange _ _ _ lo hi body => Frag1 lo && Frag1 hi && FragSs body
+  | _ => false
+end
+
+/-- A value operand that is not a variable's slot (so an assignment cannot change it). -/
+def NotSlot (s : St) : Operand → Prop
+  | .local i => s.varSlots.contains i = false
+  | .imm .. => True
+
+/-- What the bindings of the variables in scope are, whatever their values: each is a value
+operand that is allocated and not a slot, or a slot of its own. -/
+structure Bound (Γ : Ref.TEnv) (s : St) : Prop where
+  bind : ∀ x t, Γ.lookup x = some t → ∃ b, s.vars[x]? = some b ∧
+    match b with
+    | .val (some o) => Below s.locals.size o ∧ NotSlot s o
+    | .slot id _ => id < s.locals.size ∧ s.varSlots.contains id = true
+    | _ => False
+  distinct : ∀ x y t u i j wi wj, Γ.lookup x = some t → Γ.lookup y = some u →
+    s.vars[x]? = some (.slot i wi) → s.vars[y]? = some (.slot j wj) → i = j → x = y
+  slotsLt : ∀ i, s.varSlots.contains i = true → i < s.locals.size
+
+/-- Code that writes only locals allocated after `s` or slots of `s`. -/
+def Frame (s : St) (σ σ' : State) : Prop :=
+  ∀ i, i < s.locals.size → s.varSlots.contains i = false → σ'.env[i]? = σ.env[i]?
+
+theorem Frame.of_same {s : St} {σ σ' : State} (h : Same s.locals.size σ σ') : Frame s σ σ' :=
+  fun i hi _ => h i hi
+
+theorem setVar_lookup (ρ : Kernel.CoreSem.VEnv) (x y : String) (v : Value) :
+    (Kernel.CoreSem.setVar ρ x v).lookup y = if y = x then some v else ρ.lookup y := by
+  unfold Kernel.CoreSem.setVar
+  by_cases h : y = x
+  · subst h; simp
+  · simp only [List.lookup_cons, h, ↓reduceIte]
+    have hb : (y == x) = false := by simp [h]
+    rw [hb]
+    simp only
+    induction ρ with
+    | nil => rfl
+    | cons p rest ih =>
+      obtain ⟨z, w⟩ := p
+      by_cases hz : z = x
+      · subst hz; simp [List.filter_cons, List.lookup_cons, ih, hb]
+      · simp only [List.filter_cons, bne_iff_ne, ne_eq, hz, not_false_eq_true, ↓reduceIte,
+          List.lookup_cons]
+        split <;> simp_all
+
+theorem vars_insert (m : Std.HashMap String Binding) (x y : String) (b : Binding) :
+    (m.insert x b)[y]? = if y = x then some b else m[y]? := by
+  rw [Std.HashMap.getElem?_insert]
+  by_cases h : y = x
+  · subst h; simp
+  · have : (x == y) = false := by simp [Ne.symm h]
+    simp [this, h]
+
+theorem slots_insert (m : Std.HashSet LocalId) (i j : LocalId) :
+    (m.insert i).contains j = (i == j || m.contains j) := Std.HashSet.contains_insert
+
+theorem reach_mono {N N' : Nat} (h : N ≤ N') (m : Module) {cs : List Inst} {σ : State} {o : Out}
+    (hr : Reach (runM N m) cs σ o) : Reach (runM N' m) cs σ o := by
+  obtain ⟨k, hk, ho⟩ := hr
+  exact ⟨k + 0, by rw [exec_mono (runM_mono' h m) k 0 cs σ (by rw [hk]; exact ho), hk], ho⟩
+
+/-- What lowering code in scope `Γ` did to the state: appended `cs`, allocated locals, kept
+the bindings of `Γ`, added slots only among the new locals, kept the ghost flag. -/
+structure Ext (Γ : Ref.TEnv) (s s' : St) (cs : List Inst) : Prop where
+  code : s'.code.toList = s.code.toList ++ cs
+  size : s.locals.size ≤ s'.locals.size
+  vars : ∀ x t, Γ.lookup x = some t → s'.vars[x]? = s.vars[x]?
+  slotsOld : ∀ i, s.varSlots.contains i = true → s'.varSlots.contains i = true
+  slotsNew : ∀ i, s'.varSlots.contains i = true →
+    s.varSlots.contains i = true ∨ (s.locals.size ≤ i ∧ i < s'.locals.size)
+  ghost : s'.ghost = s.ghost
+
+theorem Ext.of_grew {Γ : Ref.TEnv} {s s' : St} {cs : List Inst} (h : Grew s s' cs) :
+    Ext Γ s s' cs :=
+  ⟨h.code, h.size, fun x _ _ => by rw [h.vars], fun i hi => by rw [h.varSlots]; exact hi,
+    fun i hi => Or.inl (by rw [← h.varSlots]; exact hi), h.ghost⟩
+
+theorem Ext.refl (Γ : Ref.TEnv) (s : St) : Ext Γ s s [] :=
+  Ext.of_grew (Grew.refl s)
+
+theorem Ext.trans {Γ : Ref.TEnv} {s1 s2 s3 : St} {c1 c2 : List Inst} (h1 : Ext Γ s1 s2 c1)
+    (h2 : Ext Γ s2 s3 c2) : Ext Γ s1 s3 (c1 ++ c2) := by
+  refine ⟨by rw [h2.code, h1.code, List.append_assoc], Nat.le_trans h1.size h2.size,
+    fun x t hx => (h2.vars x t hx).trans (h1.vars x t hx),
+    fun i hi => h2.slotsOld i (h1.slotsOld i hi), fun i hi => ?_, h2.ghost.trans h1.ghost⟩
+  rcases h2.slotsNew i hi with h | ⟨h3, h4⟩
+  · rcases h1.slotsNew i h with h | ⟨h5, h6⟩
+    · exact Or.inl h
+    · exact Or.inr ⟨h5, Nat.lt_of_lt_of_le h6 h2.size⟩
+  · exact Or.inr ⟨Nat.le_trans h1.size h3, h4⟩
+
+theorem Ext.cs_eq {Γ Γ' : Ref.TEnv} {s s' : St} {c1 c2 : List Inst} (h1 : Ext Γ s s' c1)
+    (h2 : Ext Γ' s s' c2) : c1 = c2 :=
+  List.append_cancel_left (h1.code.symm.trans h2.code)
+
+/-- `Ext` for a smaller scope. -/
+theorem Ext.sub {Γ Γ' : Ref.TEnv} {s s' : St} {cs : List Inst} (h : Ext Γ' s s' cs)
+    (hΓ : ∀ x t, Γ.lookup x = some t → Γ'.lookup x = some t) : Ext Γ s s' cs :=
+  ⟨h.code, h.size, fun x t hx => h.vars x t (hΓ x t hx), h.slotsOld, h.slotsNew, h.ghost⟩
+
+theorem Bound.ext {Γ : Ref.TEnv} {s s' : St} {cs : List Inst} (hb : Bound Γ s)
+    (h : Ext Γ s s' cs) : Bound Γ s' := by
+  refine ⟨fun x t hx => ?_, fun x y t u i j wi wj hx hy hi hj hij => ?_, fun i hi => ?_⟩
+  · obtain ⟨b, hb1, hb2⟩ := hb.bind x t hx
+    refine ⟨b, by rw [h.vars x t hx]; exact hb1, ?_⟩
+    match b, hb2 with
+    | .val (some o), ⟨k1, k2⟩ =>
+      refine ⟨k1.mono h.size, ?_⟩
+      cases o with
+      | imm => trivial
+      | «local» i =>
+        simp only [NotSlot] at k2 ⊢
+        cases hc : s'.varSlots.contains i
+        · rfl
+        · rcases h.slotsNew i hc with h1 | ⟨h1, _⟩
+          · rw [k2] at h1; cases h1
+          · simp only [Below] at k1; omega
+    | .slot id _, ⟨k1, k2⟩ => exact ⟨Nat.lt_of_lt_of_le k1 h.size, h.slotsOld id k2⟩
+  · rw [h.vars x t hx] at hi; rw [h.vars y u hy] at hj
+    exact hb.distinct x y t u i j wi wj hx hy hi hj hij
+  · rcases h.slotsNew i hi with h1 | ⟨_, h2⟩
+    · exact Nat.lt_of_lt_of_le (hb.slotsLt i h1) h.size
+    · exact h2
+
+theorem Inv.ext {Γ : Ref.TEnv} {ρ : Kernel.CoreSem.VEnv} {s s' : St} {cs : List Inst}
+    {σ σ' : State} (hi : Inv Γ ρ s σ) (h : Ext Γ s s' cs) (hs : Same s.locals.size σ σ') :
+    Inv Γ ρ s' σ' := by
+  intro x t hx
+  obtain ⟨v, b, hv, hb, hok⟩ := hi x t hx
+  refine ⟨v, b, hv, by rw [h.vars x t hx]; exact hb, ?_⟩
+  match b, hok with
+  | .val (some o), ⟨k1, k2, k3⟩ => exact ⟨k1, k2.mono h.size, by rw [opnd_same k2 hs]; exact k3⟩
+  | .slot id _, ⟨k1, k2, k3⟩ => exact ⟨k1, Nat.lt_of_lt_of_le k2 h.size, by rw [hs id k2]; exact k3⟩
+
+theorem Frame.trans {s s' : St} {σ1 σ2 σ3 : State} {Γ : Ref.TEnv} {cs : List Inst}
+    (h1 : Frame s σ1 σ2) (hx : Ext Γ s s' cs) (h2 : Frame s' σ2 σ3) : Frame s σ1 σ3 := by
+  intro i hi hc
+  have hc' : s'.varSlots.contains i = false := by
+    cases h : s'.varSlots.contains i
+    · rfl
+    · rcases hx.slotsNew i h with h' | ⟨h', _⟩
+      · rw [hc] at h'; cases h'
+      · omega
+  rw [h2 i (Nat.lt_of_lt_of_le hi hx.size) hc', h1 i hi hc]
+
+/-- The statement for one expression of the statement fragment. -/
+def ExprOk (p : Core.Program) (m : Module) (n : Nat) (Γ : Ref.TEnv) (e : Core.Expr) (s : St)
+    (o : Option Operand) (s' : St) : Prop :=
+  ∃ cs, Ext Γ s s' cs ∧
+    ∀ (ρ : Kernel.CoreSem.VEnv) (σ : State), Bound Γ s → Inv Γ ρ s σ →
+      (∀ v ρ', Kernel.CoreSem.eval n p ρ e = .ok (v, ρ') →
+        ∃ N σ', Reach (runM N m) cs σ (.next σ') ∧ Inv Γ ρ' s' σ' ∧
+          ResOk e.ty o v σ' s'.locals.size ∧ Frame s σ σ') ∧
+      (Kernel.CoreSem.eval n p ρ e = .trap → ∃ N r σ', Reach (runM N m) cs σ (.trap r σ'))
+
+/-- A pure expression (`lowerE_pure`) in the statement fragment's terms. -/
+theorem exprOk_of_pure (p : Core.Program) (m : Module) (n : Nat) (Γ : Ref.TEnv) (e : Core.Expr)
+    (s : St) (o : Option Operand) (s' : St) (h : PureOk p (runM 0 m) n Γ e s o s') :
+    ExprOk p m n Γ e s o s' := by
+  obtain ⟨cs, g, k⟩ := h
+  refine ⟨cs, Ext.of_grew g, fun ρ σ _ hi => ⟨fun v ρ' he => ?_, fun he => ?_⟩⟩
+  · obtain ⟨henv, σ', hr, hres, hs⟩ := (k ρ σ hi).1 v ρ' he
+    exact ⟨0, σ', hr, (hi.env henv).ext (Ext.of_grew g) hs, hres, Frame.of_same hs⟩
+  · obtain ⟨r, σ', hr⟩ := (k ρ σ hi).2 he
+    exact ⟨0, r, σ', hr⟩
+
+/-- The statement for one statement: the scope after it, what lowering it did to the state,
+and what its code does when `CoreSem.exec` runs it to an environment or a trap. -/
+def StmtOk (p : Core.Program) (m : Module) (n : Nat) (Γ : Ref.TEnv) (st : Core.Stmt) (s : St)
+    (Γ' : Ref.TEnv) (s' : St) : Prop :=
+  (∀ x t, Γ.lookup x = some t → Γ'.lookup x = some t) ∧
+  ∃ cs, Ext Γ s s' cs ∧
+    ∀ (ρ : Kernel.CoreSem.VEnv) (σ : State), Bound Γ s → Inv Γ ρ s σ →
+      (∀ ρ', Kernel.CoreSem.exec n p ρ st = .ok ρ' →
+        ∃ N σ', Reach (runM N m) cs σ (.next σ') ∧ Bound Γ' s' ∧ Inv Γ' ρ' s' σ' ∧
+          Frame s σ σ') ∧
+      (Kernel.CoreSem.exec n p ρ st = .trap → ∃ N r σ', Reach (runM N m) cs σ (.trap r σ'))
+
+/-- The same for a list of statements (`CoreSem.execs`). -/
+def StmtsOk (p : Core.Program) (m : Module) (n : Nat) (Γ : Ref.TEnv) (ss : List Core.Stmt)
+    (s : St) (Γ' : Ref.TEnv) (s' : St) : Prop :=
+  (∀ x t, Γ.lookup x = some t → Γ'.lookup x = some t) ∧
+  ∃ cs, Ext Γ s s' cs ∧
+    ∀ (ρ : Kernel.CoreSem.VEnv) (σ : State), Bound Γ s → Inv Γ ρ s σ →
+      (∀ ρ', Kernel.CoreSem.execs n p ρ ss = .ok ρ' →
+        ∃ N σ', Reach (runM N m) cs σ (.next σ') ∧ Bound Γ' s' ∧ Inv Γ' ρ' s' σ' ∧
+          Frame s σ σ') ∧
+      (Kernel.CoreSem.execs n p ρ ss = .trap → ∃ N r σ', Reach (runM N m) cs σ (.trap r σ'))
+
+theorem bindVar_run (x : String) (b : Binding) (ctx : Ctx) (s : St) :
+    ((bindVar x b).run ctx).run s =
+      .ok ((), { s with vars := s.vars.insert x b, vcFields := s.vcFields.erase x }) := rfl
+
+theorem exec_zero {p : Core.Program} {ρ : Kernel.CoreSem.VEnv} {st : Core.Stmt} :
+    Kernel.CoreSem.exec 0 p ρ st = .err := by simp [Kernel.CoreSem.exec]
+
+theorem execs_zero {p : Core.Program} {ρ : Kernel.CoreSem.VEnv} {ss : List Core.Stmt} :
+    Kernel.CoreSem.execs 0 p ρ ss = .err := by simp [Kernel.CoreSem.execs]
+
+/-- Two runs of `Reach` with different oracle fuels, at the larger. -/
+theorem reach_seqN {m : Module} {N1 N2 : Nat} {c1 c2 : List Inst} {σ σ1 : State} {o : Out}
+    (h1 : Reach (runM N1 m) c1 σ (.next σ1)) (h2 : Reach (runM N2 m) c2 σ1 o) :
+    Reach (runM (max N1 N2) m) (c1 ++ c2) σ o :=
+  reach_seq (reach_mono (Nat.le_max_left _ _) m h1) (reach_mono (Nat.le_max_right _ _) m h2)
+
+theorem reach_stopN {m : Module} {N1 : Nat} {c1 c2 : List Inst} {σ : State} {o : Out}
+    (h1 : Reach (runM N1 m) c1 σ o) (hs : Stops o) : Reach (runM N1 m) (c1 ++ c2) σ o :=
+  reach_stop h1 hs
+
+/-- An expression statement. -/
+theorem stmt_expr (p : Core.Program) (m : Module) (N : Nat) (Γ : Ref.TEnv) (pos : Pos)
+    (e : Core.Expr) (s : St) (o : Option Operand) (s1 : St)
+    (hS : ExprOk p m 0 Γ e s o s1) (hT : ∀ n, N = n + 1 → ExprOk p m n Γ e s o s1) :
+    StmtOk p m N Γ (.expr pos e) s Γ s1 := by
+  obtain ⟨cs, ge, -⟩ := hS
+  refine ⟨fun x t h => h, cs, ge, fun ρ σ hb hi => ?_⟩
+  cases N with
+  | zero => exact ⟨fun ρ' he => by simp [exec_zero] at he, fun he => by simp [exec_zero] at he⟩
+  | succ n =>
+  obtain ⟨cs', ge', ke⟩ := hT n rfl
+  rw [Ext.cs_eq ge' ge] at ke
+  refine ⟨fun ρ' he => ?_, fun he => ?_⟩
+  · simp only [Kernel.CoreSem.exec] at he
+    obtain ⟨⟨v, ρ1⟩, hev, hm⟩ := R_bind_ok he
+    simp only [Kernel.CoreSem.pure_ok] at hm
+    injection hm with hm; subst hm
+    obtain ⟨N', σ', hr, hi', -, hf⟩ := (ke ρ σ hb hi).1 v ρ1 hev
+    exact ⟨N', σ', hr, hb.ext ge, hi', hf⟩
+  · simp only [Kernel.CoreSem.exec] at he
+    rcases R_bind_trap he with hev | ⟨⟨v, ρ1⟩, hev, hm⟩
+    · exact (ke ρ σ hb hi).2 hev
+    · simp only [Kernel.CoreSem.pure_ok] at hm; cases hm
+
+/-- No statements. -/
+theorem stmts_nil (p : Core.Program) (m : Module) (N : Nat) (Γ : Ref.TEnv) (s : St) :
+    StmtsOk p m N Γ [] s Γ s := by
+  refine ⟨fun x t h => h, [], Ext.refl Γ s, fun ρ σ hb hi => ?_⟩
+  cases N with
+  | zero => exact ⟨fun ρ' he => by simp [execs_zero] at he, fun he => by simp [execs_zero] at he⟩
+  | succ n =>
+    refine ⟨fun ρ' he => ?_, fun he => ?_⟩
+    · simp only [Kernel.CoreSem.execs] at he; cases he
+      exact ⟨0, σ, reach_nil, hb, hi, fun _ _ _ => rfl⟩
+    · simp only [Kernel.CoreSem.execs] at he; cases he
+
+/-- A statement, then the rest. -/
+theorem stmts_cons (p : Core.Program) (m : Module) (N : Nat) (Γ Γ1 Γ' : Ref.TEnv)
+    (st : Core.Stmt) (ss : List Core.Stmt) (s s1 s2 : St)
+    (hS1 : StmtOk p m 0 Γ st s Γ1 s1) (hS2 : StmtsOk p m 0 Γ1 ss s1 Γ' s2)
+    (hT1 : ∀ n, N = n + 1 → StmtOk p m n Γ st s Γ1 s1)
+    (hT2 : ∀ n, N = n + 1 → StmtsOk p m n Γ1 ss s1 Γ' s2) :
+    StmtsOk p m N Γ (st :: ss) s Γ' s2 := by
+  obtain ⟨hΓ1, c1, g1, -⟩ := hS1
+  obtain ⟨hΓ2, c2, g2, -⟩ := hS2
+  refine ⟨fun x t h => hΓ2 x t (hΓ1 x t h), c1 ++ c2, g1.trans (g2.sub hΓ1),
+    fun ρ σ hb hi => ?_⟩
+  cases N with
+  | zero => exact ⟨fun ρ' he => by simp [execs_zero] at he, fun he => by simp [execs_zero] at he⟩
+  | succ n =>
+  obtain ⟨-, c1', g1', k1⟩ := hT1 n rfl
+  rw [Ext.cs_eq g1' g1] at k1
+  obtain ⟨-, c2', g2', k2⟩ := hT2 n rfl
+  rw [Ext.cs_eq g2' g2] at k2
+  refine ⟨fun ρ' he => ?_, fun he => ?_⟩
+  · simp only [Kernel.CoreSem.execs] at he
+    obtain ⟨ρ1, he1, he2⟩ := R_bind_ok he
+    obtain ⟨N1, σ1, hr1, hb1, hi1, hf1⟩ := (k1 ρ σ hb hi).1 ρ1 he1
+    obtain ⟨N2, σ2, hr2, hb2, hi2, hf2⟩ := (k2 ρ1 σ1 hb1 hi1).1 ρ' he2
+    exact ⟨max N1 N2, σ2, reach_seqN hr1 hr2, hb2, hi2, hf1.trans g1 hf2⟩
+  · simp only [Kernel.CoreSem.execs] at he
+    rcases R_bind_trap he with he1 | ⟨ρ1, he1, he2⟩
+    · obtain ⟨N1, r, σ1, hr1⟩ := (k1 ρ σ hb hi).2 he1
+      exact ⟨N1, r, σ1, reach_stop hr1 trivial⟩
+    · obtain ⟨N1, σ1, hr1, hb1, hi1, hf1⟩ := (k1 ρ σ hb hi).1 ρ1 he1
+      obtain ⟨N2, r, σ2, hr2⟩ := (k2 ρ1 σ1 hb1 hi1).2 he2
+      exact ⟨max N1 N2, r, σ2, reach_seqN hr1 hr2⟩
+
+/-- Leaving a scope keeps the outer variables (`CoreSem.restore`). -/
+theorem Inv.restore {Γ Γ' : Ref.TEnv} {ρ ρ2 : Kernel.CoreSem.VEnv} {s : St} {σ : State}
+    (hΓ : ∀ x t, Γ.lookup x = some t → Γ'.lookup x = some t)
+    (hdom : ∀ x t, Γ.lookup x = some t → (ρ.lookup x).isSome)
+    (h : Inv Γ' ρ2 s σ) : Inv Γ (Kernel.CoreSem.restore ρ ρ2) s σ := by
+  intro x t hx
+  obtain ⟨v, b, hv, hb, hok⟩ := h x t (hΓ x t hx)
+  refine ⟨v, b, ?_, hb, hok⟩
+  rw [restore_lookup, hv]
+  have := hdom x t hx
+  cases hρ : ρ.lookup x with
+  | none => rw [hρ] at this; cases this
+  | some v0 => rfl
+
+theorem Inv.dom {Γ : Ref.TEnv} {ρ : Kernel.CoreSem.VEnv} {s : St} {σ : State} (h : Inv Γ ρ s σ) :
+    ∀ x t, Γ.lookup x = some t → (ρ.lookup x).isSome := by
+  intro x t hx
+  obtain ⟨v, b, hv, -⟩ := h x t hx
+  rw [hv]; rfl
+
+/-- A block: its statements, then its result; its bindings end with it. -/
+theorem expr_block (p : Core.Program) (m : Module) (N : Nat) (Γ Γ' : Ref.TEnv) (t : Ty)
+    (ss : List Core.Stmt) (r : Core.Expr) (s s1 s2 : St) (o : Option Operand) (hrt : r.ty = t)
+    (hS1 : StmtsOk p m 0 Γ ss s Γ' s1) (hS2 : ExprOk p m 0 Γ' r s1 o s2)
+    (hT1 : ∀ n, N = n + 1 → StmtsOk p m n Γ ss s Γ' s1)
+    (hT2 : ∀ n, N = n + 1 → ExprOk p m n Γ' r s1 o s2) :
+    ExprOk p m N Γ (.block t ss r) s o s2 := by
+  obtain ⟨hΓ, c1, g1, -⟩ := hS1
+  obtain ⟨c2, g2, -⟩ := hS2
+  refine ⟨c1 ++ c2, g1.trans (g2.sub hΓ), fun ρ σ hb hi => ?_⟩
+  cases N with
+  | zero => exact ⟨fun v ρ' he => by simp [eval_zero] at he, fun he => by simp [eval_zero] at he⟩
+  | succ n =>
+  obtain ⟨-, c1', g1', k1⟩ := hT1 n rfl
+  rw [Ext.cs_eq g1' g1] at k1
+  obtain ⟨c2', g2', k2⟩ := hT2 n rfl
+  rw [Ext.cs_eq g2' g2] at k2
+  refine ⟨fun v ρ' he => ?_, fun he => ?_⟩
+  · simp only [Kernel.CoreSem.eval] at he
+    obtain ⟨ρ1, he1, he2⟩ := R_bind_ok he
+    obtain ⟨⟨v2, ρ2⟩, he3, he4⟩ := R_bind_ok he2
+    simp only [Kernel.CoreSem.pure_ok] at he4
+    injection he4 with he4; injection he4 with e1 e2; subst e1 e2
+    obtain ⟨N1, σ1, hr1, hb1, hi1, hf1⟩ := (k1 ρ σ hb hi).1 ρ1 he1
+    obtain ⟨N2, σ2, hr2, hi2, hres, hf2⟩ := (k2 ρ1 σ1 hb1 hi1).1 v2 ρ2 he3
+    refine ⟨max N1 N2, σ2, reach_seqN hr1 hr2, Inv.restore hΓ hi.dom hi2, ?_, hf1.trans g1 hf2⟩
+    show ResOk t o v2 σ2 s2.locals.size
+    rw [← hrt]; exact hres
+  · simp only [Kernel.CoreSem.eval] at he
+    rcases R_bind_trap he with he1 | ⟨ρ1, he1, he2⟩
+    · obtain ⟨N1, rr, σ1, hr1⟩ := (k1 ρ σ hb hi).2 he1
+      exact ⟨N1, rr, σ1, reach_stop hr1 trivial⟩
+    obtain ⟨N1, σ1, hr1, hb1, hi1, hf1⟩ := (k1 ρ σ hb hi).1 ρ1 he1
+    rcases R_bind_trap he2 with he3 | ⟨⟨v2, ρ2⟩, he3, he4⟩
+    · obtain ⟨N2, rr, σ2, hr2⟩ := (k2 ρ1 σ1 hb1 hi1).2 he3
+      exact ⟨max N1 N2, rr, σ2, reach_seqN hr1 hr2⟩
+    · simp only [Kernel.CoreSem.pure_ok] at he4; cases he4
+
+/-- A new variable `x` (not in scope) bound to `b`, holding `v`. -/
+theorem Inv.cons {Γ : Ref.TEnv} {x : String} {ty : Ty} {ρ : Kernel.CoreSem.VEnv} {s s' : St}
+    {σ σ' : State} {v : Value} {b : Binding} (h : Inv Γ ρ s σ) (hx : Γ.lookup x = none)
+    (hvars : s'.vars = s.vars.insert x b) (hsz : s.locals.size ≤ s'.locals.size)
+    (hs : Same s.locals.size σ σ') (hb : BindOk σ' s' ty v b) :
+    Inv ((x, ty) :: Γ) (Kernel.CoreSem.setVar ρ x v) s' σ' := by
+  intro y t hy
+  by_cases hyx : y = x
+  · subst hyx
+    simp only [List.lookup_cons, beq_self_eq_true, Option.some.injEq] at hy
+    subst hy
+    exact ⟨v, b, by rw [setVar_lookup]; simp, by rw [hvars, vars_insert]; simp, hb⟩
+  · have hy' : Γ.lookup y = some t := by
+      simp only [List.lookup_cons] at hy
+      have : (y == x) = false := by simp [hyx]
+      rw [this] at hy; exact hy
+    obtain ⟨w, b', hw, hb', hok⟩ := h y t hy'
+    refine ⟨w, b', by rw [setVar_lookup, if_neg hyx]; exact hw,
+      by rw [hvars, vars_insert, if_neg hyx]; exact hb', ?_⟩
+    match b', hok with
+    | .val (some o), ⟨k1, k2, k3⟩ => exact ⟨k1, k2.mono hsz, by rw [opnd_same k2 hs]; exact k3⟩
+    | .slot id _, ⟨k1, k2, k3⟩ => exact ⟨k1, Nat.lt_of_lt_of_le k2 hsz, by rw [hs id k2]; exact k3⟩
+
+/-- A binding made in `s'` after `s`: a value operand, or a new slot. -/
+def NewBind (s s' : St) : Binding → Prop
+  | .val (some o) => Below s'.locals.size o ∧ NotSlot s' o
+  | .slot id _ => id < s'.locals.size ∧ s'.varSlots.contains id = true ∧ s.locals.size ≤ id
+  | _ => False
+
+/-- The same for the bindings. -/
+theorem Bound.cons {Γ : Ref.TEnv} {x : String} {ty : Ty} {s s' : St} {b : Binding}
+    (h : Bound Γ s) (hx : Γ.lookup x = none)
+    (hvars : s'.vars = s.vars.insert x b) (hsz : s.locals.size ≤ s'.locals.size)
+    (hold : ∀ i, s.varSlots.contains i = true → s'.varSlots.contains i = true)
+    (hnew : ∀ i, s'.varSlots.contains i = true →
+      s.varSlots.contains i = true ∨ (s.locals.size ≤ i ∧ i < s'.locals.size))
+    (hbx : NewBind s s' b) :
+    Bound ((x, ty) :: Γ) s' := by
+  have look : ∀ y t, ((x, ty) :: Γ).lookup y = some t → (y = x ∧ t = ty) ∨ (y ≠ x ∧ Γ.lookup y = some t) := by
+    intro y t hy
+    by_cases hyx : y = x
+    · subst hyx; simp at hy; exact Or.inl ⟨rfl, hy.symm⟩
+    · have : (y == x) = false := by simp [hyx]
+      simp only [List.lookup_cons, this] at hy
+      exact Or.inr ⟨hyx, hy⟩
+  have notslot : ∀ i, i < s.locals.size → s.varSlots.contains i = false →
+      s'.varSlots.contains i = false := by
+    intro i hi hc
+    cases h' : s'.varSlots.contains i
+    · rfl
+    · rcases hnew i h' with h1 | ⟨h1, _⟩
+      · rw [hc] at h1; cases h1
+      · omega
+  refine ⟨fun y t hy => ?_, fun y z t u i j wi wj hy hz hi hj hij => ?_, fun i hi => ?_⟩
+  · rcases look y t hy with ⟨rfl, rfl⟩ | ⟨hyx, hy'⟩
+    · refine ⟨b, by rw [hvars, vars_insert]; simp, ?_⟩
+      cases b with
+      | val o =>
+        cases o with
+        | none => exact hbx.elim
+        | some o => exact hbx
+      | slot id w => exact ⟨hbx.1, hbx.2.1⟩
+      | mem _ => exact hbx.elim
+      | slice _ _ => exact hbx.elim
+    · obtain ⟨b', hb', hk⟩ := h.bind y t hy'
+      refine ⟨b', by rw [hvars, vars_insert, if_neg hyx]; exact hb', ?_⟩
+      match b', hk with
+      | .val (some o), ⟨k1, k2⟩ =>
+        refine ⟨k1.mono hsz, ?_⟩
+        cases o with
+        | imm => trivial
+        | «local» i => exact notslot i k1 k2
+      | .slot id _, ⟨k1, k2⟩ => exact ⟨Nat.lt_of_lt_of_le k1 hsz, hold id k2⟩
+  · rcases look y t hy with ⟨rfl, rfl⟩ | ⟨hyx, hy'⟩ <;>
+      rcases look z u hz with ⟨rfl, rfl⟩ | ⟨hzx, hz'⟩
+    · rfl
+    · -- `y` is the new variable, `z` an old one
+      rw [hvars, vars_insert] at hi hj
+      simp only [↓reduceIte] at hi
+      rw [if_neg hzx] at hj
+      injection hi with hi
+      subst hi
+      obtain ⟨b', hb', hk⟩ := h.bind z u hz'
+      rw [hj] at hb'; cases hb'
+      obtain ⟨k1, -⟩ := hk
+      obtain ⟨-, -, k3⟩ := hbx
+      subst hij; exact absurd (Nat.lt_of_lt_of_le k1 k3) (Nat.lt_irrefl _)
+    · rw [hvars, vars_insert] at hi hj
+      simp only [↓reduceIte] at hj
+      rw [if_neg hyx] at hi
+      injection hj with hj
+      subst hj
+      obtain ⟨b', hb', hk⟩ := h.bind y t hy'
+      rw [hi] at hb'; cases hb'
+      obtain ⟨k1, -⟩ := hk
+      obtain ⟨-, -, k3⟩ := hbx
+      subst hij; exact absurd (Nat.lt_of_lt_of_le k1 k3) (Nat.lt_irrefl _)
+    · rw [hvars, vars_insert, if_neg hyx] at hi
+      rw [hvars, vars_insert, if_neg hzx] at hj
+      exact h.distinct y z t u i j wi wj hy' hz' hi hj hij
+  · rcases hnew i hi with h1 | ⟨_, h2⟩
+    · exact Nat.lt_of_lt_of_le (h.slotsLt i h1) hsz
+    · exact h2
+
+/-- `stabilize` gives an operand that is not a slot. -/
+theorem stabilize_notSlot {o o' : Operand} {ctx : Ctx} {s s' : St}
+    (h : ((stabilize o).run ctx).run s = .ok (o', s'))
+    (hlt : ∀ i, s.varSlots.contains i = true → i < s.locals.size) : NotSlot s' o' := by
+  cases o with
+  | imm w n =>
+    have : ((stabilize (.imm w n)).run ctx).run s = .ok (.imm w n, s) := rfl
+    obtain ⟨rfl, rfl⟩ := run_det h this
+    trivial
+  | «local» id =>
+    unfold stabilize at h
+    rw [run_get_bind] at h
+    by_cases hc : s.varSlots.contains id
+    · simp only [hc, ↓reduceIte] at h
+      obtain ⟨ty, s2, h3, h4⟩ := run_bind_inv h
+      rw [localTy_inv h3, run_bind, fresh_run] at h4
+      simp only at h4
+      rw [run_bind, emit_run] at h4
+      simp only at h4
+      rw [run_pure] at h4
+      injection h4 with h4; injection h4 with h4 h4'; subst h4 h4'
+      simp only [NotSlot]
+      cases h' : s.varSlots.contains s.locals.size
+      · rfl
+      · exact absurd (hlt _ h') (Nat.lt_irrefl _)
+    · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h
+      have : ((pure (Operand.local id) : M Operand).run ctx).run s = .ok (.local id, s) := rfl
+      obtain ⟨h1, h2⟩ := run_det h this
+      rw [h1, h2]
+      simp only [NotSlot]
+      cases h' : s.varSlots.contains id
+      · rfl
+      · exact absurd h' hc
+
+theorem modify_run (f : St → St) (ctx : Ctx) (s : St) :
+    ((modify f : M Unit).run ctx).run s = .ok ((), f s) := rfl
+
+theorem exec_let (n : Nat) (p : Core.Program) (ρ : Kernel.CoreSem.VEnv) (pos : Pos) (x : String)
+    (ty : Ty) (mu : Bool) (init : Core.Expr) :
+    Kernel.CoreSem.exec (n + 1) p ρ (.let pos x ty mu init) =
+      (Kernel.CoreSem.eval n p ρ init >>= fun (v, ρ1) => pure (Kernel.CoreSem.setVar ρ1 x v)) := by
+  simp only [Kernel.CoreSem.exec]
+
+/-- `val x = init` / `var x = init`. -/
+theorem stmt_let (p : Core.Program) (m : Module) (N : Nat) (Γ : Ref.TEnv) (pos : Pos)
+    (x : String) (ty : Ty) (mu : Bool) (init : Core.Expr) (ctx : Ctx) (s s1 s2 : St) (v : Operand)
+    (hx : Γ.lookup x = none) (hty : init.ty = ty)
+    (hS : ExprOk p m 0 Γ init s (some v) s1) (hT : ∀ n, N = n + 1 → ExprOk p m n Γ init s (some v) s1)
+    (hL : ((letScheme x ty mu v).run ctx).run s1 = .ok ((), s2)) :
+    StmtOk p m N Γ (.let pos x ty mu init) s ((x, ty) :: Γ) s2 := by
+  have hΓ : ∀ y t, Γ.lookup y = some t → ((x, ty) :: Γ).lookup y = some t := by
+    intro y t hy
+    have hyx : y ≠ x := by intro h; subst h; rw [hx] at hy; cases hy
+    have : (y == x) = false := by simp [hyx]
+    simp only [List.lookup_cons, this]; exact hy
+  have hnx : ∀ y t, Γ.lookup y = some t → y ≠ x := by
+    intro y t hy h; subst h; rw [hx] at hy; cases hy
+  obtain ⟨ce, ge, -⟩ := hS
+  -- what the scheme does: a slot (`var`), or the value, copied out of a slot (`val`)
+  have scheme : ∃ cl, Ext Γ s1 s2 cl ∧ s2.vars = s1.vars.insert x (s2.vars[x]?.getD default) ∧
+      (∀ (σ : State) (vv : Value), Bound Γ s1 → VRel ty vv → Below s1.locals.size v →
+        opnd σ v = some (fv vv) →
+        ∃ σ', Reach (runM 0 m) cl σ (.next σ') ∧ Same s1.locals.size σ σ' ∧
+          BindOk σ' s2 ty vv (s2.vars[x]?.getD default) ∧
+          NewBind s1 s2 (s2.vars[x]?.getD default)) := by
+    cases mu with
+    | true =>
+      simp only [letScheme, ↓reduceIte] at hL
+      obtain ⟨vt, s3, h1, h2⟩ := run_bind_inv hL
+      obtain ⟨hvt, rfl⟩ := vtyOf_inv h1
+      rw [run_bind, fresh_run] at h2; simp only at h2
+      rw [run_bind, emit_run] at h2; simp only at h2
+      rw [run_bind, modify_run] at h2; simp only at h2
+      rw [bindVar_run] at h2
+      injection h2 with h2; injection h2 with _h2a h2; subst h2
+      refine ⟨[.mov s1.locals.size v], ⟨by simp, by simp, fun y t hy => ?_, fun i hi => ?_,
+        fun i hi => ?_, rfl⟩, by simp [vars_insert], ?_⟩
+      · simp only [vars_insert, hnx y t hy, ↓reduceIte]
+      · simp only [slots_insert, hi, Bool.or_true]
+      · simp only [slots_insert, Bool.or_eq_true, beq_iff_eq] at hi
+        rcases hi with rfl | hi
+        · exact Or.inr ⟨Nat.le_refl _, by simp⟩
+        · exact Or.inl hi
+      · intro σ vv _ hvv _ hv
+        refine ⟨_, reach_mov hv reach_nil, Same.set (Nat.le_refl _), ?_, ?_⟩
+        · simp only [vars_insert, ↓reduceIte, Option.getD_some]
+          exact ⟨hvv, by simp, by simp [State.set]⟩
+        · simp only [vars_insert, ↓reduceIte, Option.getD_some]
+          exact ⟨by simp, by simp [slots_insert], Nat.le_refl _⟩
+    | false =>
+      simp only [letScheme, Bool.false_eq_true, ↓reduceIte] at hL
+      obtain ⟨v', s3, h1, h2⟩ := run_bind_inv hL
+      rw [bindVar_run] at h2
+      injection h2 with h2; injection h2 with _h2a h2; subst h2
+      obtain ⟨cst, gst, kst⟩ := stabilize_spec h1
+      refine ⟨cst, ⟨gst.code, gst.size, fun y t hy => ?_, fun i hi => by rw [gst.varSlots]; exact hi,
+        fun i hi => Or.inl (by rw [← gst.varSlots]; exact hi), gst.ghost⟩,
+        by simp [vars_insert, gst.vars], ?_⟩
+      · simp only [vars_insert, hnx y t hy, ↓reduceIte, gst.vars]
+      · intro σ vv hb hvv hbv hv
+        obtain ⟨hb', k⟩ := kst hbv
+        obtain ⟨σ', hr, hv', hs⟩ := k (runM 0 m) σ (fv vv) hv
+        have hns : NotSlot s3 v' := stabilize_notSlot h1 hb.slotsLt
+        refine ⟨σ', hr, hs, ?_, ?_⟩
+        · simp only [vars_insert, ↓reduceIte, Option.getD_some]
+          exact ⟨hvv, hb', hv'⟩
+        · simp only [vars_insert, ↓reduceIte, Option.getD_some]
+          exact ⟨hb', hns⟩
+  obtain ⟨cl, gl, hvars, kl⟩ := scheme
+  refine ⟨hΓ, ce ++ cl, ge.trans gl, fun ρ σ hb hi => ?_⟩
+  cases N with
+  | zero => exact ⟨fun ρ' he => by simp [exec_zero] at he, fun he => by simp [exec_zero] at he⟩
+  | succ n =>
+  obtain ⟨ce', ge', ke⟩ := hT n rfl
+  rw [Ext.cs_eq ge' ge] at ke
+  refine ⟨fun ρ' he => ?_, fun he => ?_⟩
+  · rw [exec_let] at he
+    obtain ⟨⟨vv, ρ1⟩, hev, hm⟩ := R_bind_ok he
+    simp only [Kernel.CoreSem.pure_ok] at hm
+    injection hm with hm; subst hm
+    obtain ⟨N1, σ1, hr1, hi1, ⟨hvv, hbv, hv⟩, hf1⟩ := (ke ρ σ hb hi).1 vv ρ1 hev
+    rw [hty] at hvv
+    have hb1 := hb.ext ge
+    obtain ⟨σ2, hr2, hs2, hok, hbx⟩ := kl σ1 vv hb1 hvv hbv hv
+    refine ⟨max N1 0, σ2, reach_seqN hr1 hr2, ?_, Inv.cons hi1 hx hvars gl.size hs2 hok, ?_⟩
+    · exact Bound.cons hb1 hx hvars gl.size gl.slotsOld gl.slotsNew hbx
+    · exact hf1.trans ge (Frame.of_same hs2)
+  · rw [exec_let] at he
+    rcases R_bind_trap he with hev | ⟨⟨vv, ρ1⟩, hev, hm⟩
+    · obtain ⟨N1, r, σ1, hr1⟩ := (ke ρ σ hb hi).2 hev
+      exact ⟨N1, r, σ1, reach_stop hr1 trivial⟩
+    · simp only [Kernel.CoreSem.pure_ok] at hm; cases hm
+
+theorem exec_assign (n : Nat) (p : Core.Program) (ρ : Kernel.CoreSem.VEnv) (pos : Pos) (t : Ty)
+    (x : String) (md : Core.BorrowMode) (e : Core.Expr) :
+    Kernel.CoreSem.exec (n + 1) p ρ (.assign pos (.var t x md) e) =
+      (Kernel.CoreSem.eval n p ρ e >>= fun (v, ρ1) => pure (Kernel.CoreSem.setVar ρ1 x v)) := by
+  simp only [Kernel.CoreSem.exec]
+
+/-- `x = e` for a `var` `x`: its slot gets the value. -/
+theorem stmt_assign (p : Core.Program) (m : Module) (N : Nat) (Γ : Ref.TEnv) (pos : Pos) (t : Ty)
+    (x : String) (md : Core.BorrowMode) (e : Core.Expr) (u : Ty) (id : LocalId) (w : W)
+    (s s1 : St) (v : Operand) (hx : Γ.lookup x = some u) (hut : e.ty = u)
+    (hslot : s.vars[x]? = some (.slot id w))
+    (hS : ExprOk p m 0 Γ e s (some v) s1) (hT : ∀ n, N = n + 1 → ExprOk p m n Γ e s (some v) s1) :
+    StmtOk p m N Γ (.assign pos (.var t x md) e) s Γ { s1 with code := s1.code.push (.mov id v) } := by
+  obtain ⟨ce, ge, -⟩ := hS
+  have gm : Ext Γ s1 { s1 with code := s1.code.push (.mov id v) } [.mov id v] :=
+    ⟨by simp, Nat.le_refl _, fun _ _ _ => rfl, fun _ h => h, fun _ h => Or.inl h, rfl⟩
+  refine ⟨fun y t h => h, ce ++ [.mov id v], ge.trans gm, fun ρ σ hb hi => ?_⟩
+  cases N with
+  | zero => exact ⟨fun ρ' he => by simp [exec_zero] at he, fun he => by simp [exec_zero] at he⟩
+  | succ n =>
+  obtain ⟨ce', ge', ke⟩ := hT n rfl
+  rw [Ext.cs_eq ge' ge] at ke
+  -- the slot is a slot of `s` (an assignment target), distinct from every other binding
+  obtain ⟨b0, hb0, hk0⟩ := hb.bind x u hx
+  rw [hslot] at hb0; cases hb0
+  obtain ⟨hid, hidc⟩ := hk0
+  refine ⟨fun ρ' he => ?_, fun he => ?_⟩
+  · rw [exec_assign] at he
+    obtain ⟨⟨vv, ρ1⟩, hev, hm⟩ := R_bind_ok he
+    simp only [Kernel.CoreSem.pure_ok] at hm
+    injection hm with hm; subst hm
+    obtain ⟨N1, σ1, hr1, hi1, ⟨hvv, hbv, hv⟩, hf1⟩ := (ke ρ σ hb hi).1 vv ρ1 hev
+    rw [hut] at hvv
+    have hb1 := hb.ext ge
+    refine ⟨N1, σ1.set id (fv vv), reach_seq hr1 (reach_mov hv reach_nil), hb1.ext gm, ?_, ?_⟩
+    · intro y ty hy
+      obtain ⟨w', b, hw, hb', hok⟩ := hi1 y ty hy
+      by_cases hyx : y = x
+      · subst hyx
+        rw [hx] at hy; cases hy
+        rw [ge.vars y u hx, hslot] at hb'; cases hb'
+        refine ⟨vv, .slot id w, by rw [setVar_lookup]; simp, by rw [ge.vars y u hx, hslot], ?_⟩
+        exact ⟨hvv, Nat.lt_of_lt_of_le hid ge.size, by simp [State.set]⟩
+      · refine ⟨w', b, by rw [setVar_lookup, if_neg hyx]; exact hw, hb', ?_⟩
+        match b, hok with
+        | .val (some o), ⟨k1, k2, k3⟩ =>
+          refine ⟨k1, k2, ?_⟩
+          cases o with
+          | imm => exact k3
+          | «local» j =>
+            have hj : j ≠ id := by
+              intro hji; subst hji
+              obtain ⟨b2, hb2, hk2⟩ := hb1.bind y ty hy
+              rw [hb'] at hb2; cases hb2
+              obtain ⟨-, hns⟩ := hk2
+              simp only [NotSlot] at hns
+              rw [ge.slotsOld _ hidc] at hns; cases hns
+            simp only [opnd, State.set, Std.TreeMap.getElem?_insert, Nat.compare_eq_eq]
+            rw [if_neg (Ne.symm hj)]; exact k3
+        | .slot j _, ⟨k1, k2, k3⟩ =>
+          refine ⟨k1, k2, ?_⟩
+          have hj : j ≠ id := by
+            intro hji; subst hji
+            exact hyx (hb1.distinct y x ty u _ _ _ _ hy hx hb' (by rw [ge.vars x u hx]; exact hslot) rfl)
+          simp only [State.set, Std.TreeMap.getElem?_insert, Nat.compare_eq_eq]
+          rw [if_neg (Ne.symm hj)]; exact k3
+    · intro i hi hc
+      have hne : i ≠ id := by intro h; subst h; rw [hidc] at hc; cases hc
+      have := hf1 i hi hc
+      simp only [State.set, Std.TreeMap.getElem?_insert, Nat.compare_eq_eq]
+      rw [if_neg (Ne.symm hne)]; exact this
+  · rw [exec_assign] at he
+    rcases R_bind_trap he with hev | ⟨⟨vv, ρ1⟩, hev, hm⟩
+    · obtain ⟨N1, r, σ1, hr1⟩ := (ke ρ σ hb hi).2 hev
+      exact ⟨N1, r, σ1, reach_stop hr1 trivial⟩
+    · simp only [Kernel.CoreSem.pure_ok] at hm; cases hm
+
+theorem Bound.mono {Γ : Ref.TEnv} {s s' : St} (h : Bound Γ s) (hv : s'.vars = s.vars)
+    (hsl : s'.varSlots = s.varSlots) (hn : s.locals.size ≤ s'.locals.size) : Bound Γ s' := by
+  refine ⟨fun x t hx => ?_, fun x y t u i j wi wj hx hy hi hj hij => ?_, fun i hi => ?_⟩
+  · obtain ⟨b, hb, hk⟩ := h.bind x t hx
+    refine ⟨b, by rw [hv]; exact hb, ?_⟩
+    match b, hk with
+    | .val (some o), ⟨k1, k2⟩ =>
+      refine ⟨k1.mono hn, ?_⟩
+      cases o with
+      | imm => trivial
+      | «local» i => simp only [NotSlot] at k2 ⊢; rw [hsl]; exact k2
+    | .slot id _, ⟨k1, k2⟩ => exact ⟨Nat.lt_of_lt_of_le k1 hn, by rw [hsl]; exact k2⟩
+  · rw [hv] at hi hj; exact h.distinct x y t u i j wi wj hx hy hi hj hij
+  · rw [hsl] at hi; exact Nat.lt_of_lt_of_le (h.slotsLt i hi) hn
+
+theorem Frame.mono {s s' : St} {σ σ' : State} (h : Frame s' σ σ') (hsl : s'.varSlots = s.varSlots)
+    (hn : s.locals.size ≤ s'.locals.size) : Frame s σ σ' :=
+  fun i hi hc => h i (Nat.lt_of_lt_of_le hi hn) (by rw [hsl]; exact hc)
+
+/-- Setting a local allocated after the bindings of `Γ` (in `s0`) keeps them. -/
+theorem Inv.set_out {Γ : Ref.TEnv} {ρ : Kernel.CoreSem.VEnv} {s s0 : St} {σ : State} {d x0 : Nat}
+    (h : Inv Γ ρ s σ) (hb : Bound Γ s0) (hv : ∀ x t, Γ.lookup x = some t → s.vars[x]? = s0.vars[x]?)
+    (hd : s0.locals.size ≤ d) : Inv Γ ρ s (σ.set d x0) := by
+  intro x t hx
+  obtain ⟨v, b, hvx, hbx, hok⟩ := h x t hx
+  refine ⟨v, b, hvx, hbx, ?_⟩
+  obtain ⟨b0, hb0, hk0⟩ := hb.bind x t hx
+  rw [← hv x t hx, hbx] at hb0; cases hb0
+  match b, hok, hk0 with
+  | .val (some o), ⟨k1, k2, k3⟩, ⟨k4, _⟩ =>
+    exact ⟨k1, k2, by rw [opnd_set_below (k4.mono hd)]; exact k3⟩
+  | .slot id _, ⟨k1, k2, k3⟩, ⟨k4, _⟩ =>
+    refine ⟨k1, k2, ?_⟩
+    have hne : ¬ d = id := Nat.ne_of_gt (Nat.lt_of_lt_of_le k4 hd)
+    simp only [State.set, Std.TreeMap.getElem?_insert, Nat.compare_eq_eq, hne, ↓reduceIte]
+    exact k3
+
+/-- `Ext` without the code: what lowering into a separate buffer (`collect`) keeps. -/
+structure ExtNC (Γ : Ref.TEnv) (s s' : St) : Prop where
+  size : s.locals.size ≤ s'.locals.size
+  vars : ∀ x t, Γ.lookup x = some t → s'.vars[x]? = s.vars[x]?
+  slotsOld : ∀ i, s.varSlots.contains i = true → s'.varSlots.contains i = true
+  slotsNew : ∀ i, s'.varSlots.contains i = true →
+    s.varSlots.contains i = true ∨ (s.locals.size ≤ i ∧ i < s'.locals.size)
+  ghost : s'.ghost = s.ghost
+
+theorem Ext.nc {Γ : Ref.TEnv} {s s' : St} {cs : List Inst} (h : Ext Γ s s' cs) : ExtNC Γ s s' :=
+  ⟨h.size, h.vars, h.slotsOld, h.slotsNew, h.ghost⟩
+
+theorem ExtNC.trans {Γ : Ref.TEnv} {s1 s2 s3 : St} (h1 : ExtNC Γ s1 s2) (h2 : ExtNC Γ s2 s3) :
+    ExtNC Γ s1 s3 := by
+  refine ⟨Nat.le_trans h1.size h2.size, fun x t hx => (h2.vars x t hx).trans (h1.vars x t hx),
+    fun i hi => h2.slotsOld i (h1.slotsOld i hi), fun i hi => ?_, h2.ghost.trans h1.ghost⟩
+  rcases h2.slotsNew i hi with h | ⟨h3, h4⟩
+  · rcases h1.slotsNew i h with h | ⟨h5, h6⟩
+    · exact Or.inl h
+    · exact Or.inr ⟨h5, Nat.lt_of_lt_of_le h6 h2.size⟩
+  · exact Or.inr ⟨Nat.le_trans h1.size h3, h4⟩
+
+/-- Two states that agree on everything `ExtNC` reads. -/
+theorem ExtNC.same {Γ : Ref.TEnv} {s s' : St} (hl : s.locals.size ≤ s'.locals.size)
+    (hv : s'.vars = s.vars) (hs : s'.varSlots = s.varSlots) (hg : s'.ghost = s.ghost) :
+    ExtNC Γ s s' :=
+  ⟨hl, fun _ _ _ => by rw [hv], fun i h => by rw [hs]; exact h,
+    fun i h => Or.inl (by rw [← hs]; exact h), hg⟩
+
+theorem ExtNC.ext {Γ : Ref.TEnv} {s s' : St} {cs : List Inst} (h : ExtNC Γ s s')
+    (hc : s'.code.toList = s.code.toList ++ cs) : Ext Γ s s' cs :=
+  ⟨hc, h.size, h.vars, h.slotsOld, h.slotsNew, h.ghost⟩
+
+theorem Bound.extNC {Γ : Ref.TEnv} {s s' : St} (hb : Bound Γ s) (h : ExtNC Γ s s') :
+    Bound Γ s' := by
+  have e : Ext Γ s { s' with code := s.code } [] :=
+    ⟨by simp, h.size, h.vars, h.slotsOld, h.slotsNew, h.ghost⟩
+  have := hb.ext e
+  exact ⟨this.bind, this.distinct, this.slotsLt⟩
+
+theorem Inv.extNC {Γ : Ref.TEnv} {ρ : Kernel.CoreSem.VEnv} {s s' : St} {σ σ' : State}
+    (hi : Inv Γ ρ s σ) (h : ExtNC Γ s s') (hs : Same s.locals.size σ σ') : Inv Γ ρ s' σ' := by
+  have e : Ext Γ s { s' with code := s.code } [] :=
+    ⟨by simp, h.size, h.vars, h.slotsOld, h.slotsNew, h.ghost⟩
+  have := hi.ext e hs
+  intro x t hx
+  exact this x t hx
+
+theorem Frame.extNC {Γ : Ref.TEnv} {s s' : St} {σ σ' : State} (hf : Frame s' σ σ')
+    (h : ExtNC Γ s s') : Frame s σ σ' := by
+  intro i hi hc
+  apply hf i (Nat.lt_of_lt_of_le hi h.size)
+  cases hc' : s'.varSlots.contains i
+  · rfl
+  · rcases h.slotsNew i hc' with h1 | ⟨h1, _⟩
+    · rw [hc] at h1; cases h1
+    · omega
+
+theorem Frame.comp {s : St} {σ1 σ2 σ3 : State} (h1 : Frame s σ1 σ2) (h2 : Frame s σ2 σ3) :
+    Frame s σ1 σ3 := fun i hi hc => (h2 i hi hc).trans (h1 i hi hc)
+
+/-- `Inv` over a state whose bindings of `Γ` are those of `s`. -/
+theorem Inv.vars {Γ : Ref.TEnv} {ρ : Kernel.CoreSem.VEnv} {s s' : St} {σ : State}
+    (hi : Inv Γ ρ s σ) (hv : ∀ x t, Γ.lookup x = some t → s'.vars[x]? = s.vars[x]?)
+    (hn : s.locals.size ≤ s'.locals.size) : Inv Γ ρ s' σ := by
+  intro x t hx
+  obtain ⟨v, b, h1, h2, h3⟩ := hi x t hx
+  refine ⟨v, b, h1, by rw [hv x t hx]; exact h2, ?_⟩
+  match b, h3 with
+  | .val (some o), ⟨k1, k2, k3⟩ => exact ⟨k1, k2.mono hn, k3⟩
+  | .slot id _, ⟨k1, k2, k3⟩ => exact ⟨k1, Nat.lt_of_lt_of_le k2 hn, k3⟩
+
+/-- What the induction gives for the lowering of one subexpression from any state. -/
+def SubOk (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (e : Core.Expr) (ctx : Ctx) :
+    Prop :=
+  ∀ S o S', ((Ref.lowerE p F Γ e).run ctx).run S = .ok (o, S') → S.ghost = false →
+    ExprOk p m 0 Γ e S o S' ∧ ∀ n, N = n + 1 → ExprOk p m n Γ e S o S'
+
+
+theorem nc_push (Γ : Ref.TEnv) (s : St) (l : Local) :
+    ExtNC Γ s { { s with locals := s.locals.push l } with code := #[] } :=
+  ExtNC.same (by simp) rfl rfl rfl
+
+theorem push_size (s : St) (l : Local) :
+    ({ { s with locals := s.locals.push l } with code := #[] } : St).locals.size =
+      s.locals.size + 1 := by simp
+
+theorem nc_code (Γ : Ref.TEnv) (s : St) (c : Array Inst) (f : List CowKey) :
+    ExtNC Γ s { s with code := c, cowFacts := f } := ExtNC.same (Nat.le_refl _) rfl rfl rfl
+
+theorem nc_code' (Γ : Ref.TEnv) (s : St) (c : Array Inst) :
+    ExtNC Γ s { s with code := c } := ExtNC.same (Nat.le_refl _) rfl rfl rfl
+
+/-- A value arm of an `if`, lowered into an empty buffer from `A`: the arm, then its value
+moved into the result slot `d`. -/
+theorem armV (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (e : Core.Expr)
+    (ctx : Ctx) (he : SubOk p m F N Γ e ctx) (d : LocalId) (A A' : St) (u : Unit)
+    (h : ((do emit (.mov d (← need (← Ref.lowerE p F Γ e)))).run ctx).run A = .ok (u, A'))
+    (hA : A.code = #[]) (hgA : A.ghost = false) :
+    ∃ ce ve Ae, ((Ref.lowerE p F Γ e).run ctx).run A = .ok (some ve, Ae) ∧ Ext Γ A Ae ce ∧
+      A'.code.toList = ce ++ [.mov d ve] ∧ ExtNC Γ Ae A' := by
+  obtain ⟨oe, Ae, h5, h6⟩ := run_bind_inv h
+  obtain ⟨ve, Ae2, h7, h8⟩ := run_bind_inv h6
+  obtain ⟨rfl, rfl⟩ := need_inv h7
+  have h9 := emit_inv h8
+  obtain ⟨⟨ce, ge, -⟩, -⟩ := he A (some ve) Ae h5 hgA
+  subst h9
+  exact ⟨ce, ve, Ae, h5, ge, by simp [ge.code, hA], nc_code' Γ _ _⟩
+
+/-- A `Unit` arm. -/
+theorem armU (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (e : Core.Expr)
+    (ctx : Ctx) (he : SubOk p m F N Γ e ctx) (A A' : St) (u : Unit)
+    (h : ((do let _ ← Ref.lowerE p F Γ e).run ctx).run A = .ok (u, A'))
+    (hA : A.code = #[]) (hgA : A.ghost = false) :
+    ∃ ce oe, ((Ref.lowerE p F Γ e).run ctx).run A = .ok (oe, A') ∧ Ext Γ A A' ce ∧
+      A'.code.toList = ce := by
+  obtain ⟨oe, Ae, h5, h6⟩ := run_bind_inv h
+  obtain ⟨rfl, rfl⟩ := pure_inv h6
+  obtain ⟨⟨ce, ge, -⟩, -⟩ := he A oe Ae h5 hgA
+  exact ⟨ce, oe, h5, ge, by rw [ge.code, hA]; simp⟩
+
+/-- An arm run from the state after the condition. -/
+theorem armRun (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (e : Core.Expr) (t : Ty)
+    (ctx : Ctx) (he : SubOk p m F N Γ e ctx) (hty : e.ty = t) (s1 A : St) (oe : Option Operand)
+    (Ae : St) (ce : List Inst) (hr : ((Ref.lowerE p F Γ e).run ctx).run A = .ok (oe, Ae))
+    (ge : Ext Γ A Ae ce) (hgA : A.ghost = false) (hA : ExtNC Γ s1 A) (n : Nat) (hn : N = n + 1)
+    (ρ1 : Kernel.CoreSem.VEnv) (σ1 : State) (hb1 : Bound Γ s1) (hi1 : Inv Γ ρ1 s1 σ1) :
+    (∀ r ρ2, Kernel.CoreSem.eval n p ρ1 e = .ok (r, ρ2) →
+      ∃ N2 σ2, Reach (runM N2 m) ce σ1 (.next σ2) ∧ Inv Γ ρ2 Ae σ2 ∧
+        ResOk t oe r σ2 Ae.locals.size ∧ Frame s1 σ1 σ2) ∧
+    (Kernel.CoreSem.eval n p ρ1 e = .trap → ∃ N2 rr σ2, Reach (runM N2 m) ce σ1 (.trap rr σ2)) := by
+  obtain ⟨-, Te⟩ := he A oe Ae hr hgA
+  obtain ⟨ce', ge', ke⟩ := Te n hn
+  rw [Ext.cs_eq ge' ge] at ke
+  have k := ke ρ1 σ1 (hb1.extNC hA) (hi1.extNC hA (Same.refl _ _))
+  refine ⟨fun r ρ2 her => ?_, k.2⟩
+  obtain ⟨N2, σ2, hr2, hi2, hres, hf2⟩ := k.1 r ρ2 her
+  exact ⟨N2, σ2, hr2, hi2, by rw [← hty]; exact hres, hf2.extNC hA⟩
+
+/-- An `if` of the statement fragment: arms are any expressions of it. -/
+theorem expr_ite (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (t : Ty)
+    (c th el : Core.Expr) (ctx : Ctx) (s : St) (o : Option Operand) (s' : St)
+    (hcb : c.ty = .bool) (htt : th.ty = t) (het : el.ty = t) (hg : s.ghost = false)
+    (hc : SubOk p m F N Γ c ctx) (hth : SubOk p m F N Γ th ctx) (hel : SubOk p m F N Γ el ctx)
+    (h : ((Ref.lowerE p F Γ c >>= fun oc => need oc >>= fun cv =>
+      iteScheme t cv (Ref.lowerE p F Γ th) (Ref.lowerE p F Γ el)).run ctx).run s = .ok (o, s')) :
+    ExprOk p m N Γ (.ite t c th el) s o s' := by
+  obtain ⟨oc, s1, h1, h2⟩ := run_bind_inv h
+  obtain ⟨cv, s2, h3, h4⟩ := run_bind_inv h2
+  obtain ⟨rfl, rfl⟩ := need_inv h3
+  obtain ⟨⟨cc, gc, -⟩, Tc⟩ := hc s (some cv) s1 h1 hg
+  have hg1 : s1.ghost = false := gc.ghost.trans hg
+  -- the condition, run
+  have tcv : ∀ (ρ : Kernel.CoreSem.VEnv) (σ : State), Bound Γ s → Inv Γ ρ s σ → ∀ n, N = n + 1 →
+      ∀ v ρ1, Kernel.CoreSem.eval n p ρ c = .ok (v, ρ1) →
+        ∃ N1 σ1 b, Reach (runM N1 m) cc σ (.next σ1) ∧ v = .bool b ∧ opnd σ1 cv = some b.toNat ∧
+          Inv Γ ρ1 s1 σ1 ∧ Frame s σ σ1 := by
+    intro ρ σ hb hi n hn v ρ1 hev
+    obtain ⟨cc', gc', kc⟩ := Tc n hn
+    rw [Ext.cs_eq gc' gc] at kc
+    obtain ⟨N1, σ1, hr1, hi1, ⟨hv1, -, ho1⟩, hf1⟩ := (kc ρ σ hb hi).1 v ρ1 hev
+    rw [hcb] at hv1
+    cases v <;> simp only [VRel] at hv1
+    rename_i b
+    exact ⟨N1, σ1, b, hr1, rfl, ho1, hi1, hf1⟩
+  have tct : ∀ (ρ : Kernel.CoreSem.VEnv) (σ : State), Bound Γ s → Inv Γ ρ s σ → ∀ n, N = n + 1 →
+      Kernel.CoreSem.eval n p ρ c = .trap → ∃ N1 rr σ1, Reach (runM N1 m) cc σ (.trap rr σ1) := by
+    intro ρ σ hb hi n hn hev
+    obtain ⟨cc', gc', kc⟩ := Tc n hn
+    rw [Ext.cs_eq gc' gc] at kc
+    exact (kc ρ σ hb hi).2 hev
+  -- one arm taken: from `σ1` (after the condition) with `ρ1`; `fin` finishes the arm's state
+  have taken : ∀ (e : Core.Expr) (he : SubOk p m F N Γ e ctx) (hty : e.ty = t) (A : St)
+      (oe : Option Operand) (Ae Sf : St) (ce : List Inst) (fin : List Inst) (fσ : State → Value → State)
+      (hr : ((Ref.lowerE p F Γ e).run ctx).run A = .ok (oe, Ae)) (ge : Ext Γ A Ae ce)
+      (hgA : A.ghost = false) (hA : ExtNC Γ s1 A) (hAf : ExtNC Γ Ae Sf)
+      (hfin : ∀ (N2 : Nat) (σ2 : State) (r : Value), ResOk t oe r σ2 Ae.locals.size →
+        Reach (runM N2 m) fin σ2 (.next (fσ σ2 r)) ∧ ResOk t o r (fσ σ2 r) Sf.locals.size ∧
+        Frame s σ2 (fσ σ2 r) ∧ ∀ ρ2, Inv Γ ρ2 Sf σ2 → Inv Γ ρ2 Sf (fσ σ2 r))
+      (n : Nat) (hn : N = n + 1) (ρ1 : Kernel.CoreSem.VEnv) (σ1 : State) (hb1 : Bound Γ s1)
+      (hi1 : Inv Γ ρ1 s1 σ1),
+      (∀ r ρ2, Kernel.CoreSem.eval n p ρ1 e = .ok (r, ρ2) →
+        ∃ N2 σ3, Reach (runM N2 m) (ce ++ fin) σ1 (.next σ3) ∧
+          Inv Γ (Kernel.CoreSem.restore ρ1 ρ2) Sf σ3 ∧ ResOk t o r σ3 Sf.locals.size ∧
+          Frame s σ1 σ3) ∧
+      (Kernel.CoreSem.eval n p ρ1 e = .trap →
+        ∃ N2 rr σ2, Reach (runM N2 m) (ce ++ fin) σ1 (.trap rr σ2)) := by
+    intro e he hty A oe Ae Sf ce fin fσ hr ge hgA hA hAf hfin n hn ρ1 σ1 hb1 hi1
+    have k := armRun p m F N Γ e t ctx he hty s1 A oe Ae ce hr ge hgA hA n hn ρ1 σ1 hb1 hi1
+    refine ⟨fun r ρ2 her => ?_, fun her => ?_⟩
+    · obtain ⟨N2, σ2, hr2, hi2, hres, hf2⟩ := k.1 r ρ2 her
+      obtain ⟨hr3, hres3, hf3, hi3⟩ := hfin N2 σ2 r hres
+      refine ⟨N2, fσ σ2 r, reach_seq hr2 hr3, ?_, hres3, ?_⟩
+      · exact hi3 _ (Inv.restore (fun _ _ h => h) hi1.dom (hi2.vars (fun x t hx => hAf.vars x t hx)
+          hAf.size))
+      · exact (hf2.extNC gc.nc).comp hf3
+    · obtain ⟨N2, rr, σ2, hr2⟩ := k.2 her
+      exact ⟨N2, rr, σ2, reach_stop hr2 trivial⟩
+  -- the whole `if`, once both arms are lowered: which arm runs is the condition's value
+  have whole : ∀ (tb eb : List Inst) (Sf : St)
+      (thenOk : ∀ n, N = n + 1 → ∀ ρ1 σ1, Bound Γ s1 → Inv Γ ρ1 s1 σ1 →
+        (∀ r ρ2, Kernel.CoreSem.eval n p ρ1 th = .ok (r, ρ2) →
+          ∃ N2 σ3, Reach (runM N2 m) tb σ1 (.next σ3) ∧
+            Inv Γ (Kernel.CoreSem.restore ρ1 ρ2) Sf σ3 ∧ ResOk t o r σ3 Sf.locals.size ∧
+            Frame s σ1 σ3) ∧
+        (Kernel.CoreSem.eval n p ρ1 th = .trap → ∃ N2 rr σ2, Reach (runM N2 m) tb σ1 (.trap rr σ2)))
+      (elseOk : ∀ n, N = n + 1 → ∀ ρ1 σ1, Bound Γ s1 → Inv Γ ρ1 s1 σ1 →
+        (∀ r ρ2, Kernel.CoreSem.eval n p ρ1 el = .ok (r, ρ2) →
+          ∃ N2 σ3, Reach (runM N2 m) eb σ1 (.next σ3) ∧
+            Inv Γ (Kernel.CoreSem.restore ρ1 ρ2) Sf σ3 ∧ ResOk t o r σ3 Sf.locals.size ∧
+            Frame s σ1 σ3) ∧
+        (Kernel.CoreSem.eval n p ρ1 el = .trap → ∃ N2 rr σ2, Reach (runM N2 m) eb σ1 (.trap rr σ2)))
+      (gall : Ext Γ s Sf (cc ++ [.ite cv tb eb])), ExprOk p m N Γ (.ite t c th el) s o Sf := by
+    intro tb eb Sf thenOk elseOk gall
+    refine ⟨_, gall, fun ρ σ hb hi => ?_⟩
+    cases N with
+    | zero => exact ⟨fun v ρ' he => by simp [eval_zero] at he, fun he => by simp [eval_zero] at he⟩
+    | succ n =>
+    have hb1 : Bound Γ s1 := hb.ext gc
+    refine ⟨fun v ρ' he => ?_, fun he => ?_⟩
+    · simp only [Kernel.CoreSem.eval] at he
+      obtain ⟨⟨vc, ρ1⟩, hec, hm⟩ := R_bind_ok he
+      obtain ⟨N1, σ1, b, hr1, rfl, ho1, hi1, hf1⟩ := tcv ρ σ hb hi n rfl vc ρ1 hec
+      cases b
+      · dsimp only at hm
+        obtain ⟨⟨r, ρ2⟩, her, hm2⟩ := R_bind_ok hm
+        simp only [Kernel.CoreSem.pure_ok] at hm2
+        injection hm2 with hm2; injection hm2 with e1 e2; subst e1 e2
+        obtain ⟨N2, σ3, hr3, hi3, hres, hf3⟩ := (elseOk n rfl ρ1 σ1 hb1 hi1).1 r ρ2 her
+        refine ⟨max N1 N2, σ3, reach_seqN hr1 (reach_ite ho1 ?_), hi3, hres, hf1.comp hf3⟩
+        simp only [Bool.toNat_false, ne_eq, not_true_eq_false, ↓reduceIte, List.append_nil]
+        exact hr3
+      · dsimp only at hm
+        obtain ⟨⟨r, ρ2⟩, her, hm2⟩ := R_bind_ok hm
+        simp only [Kernel.CoreSem.pure_ok] at hm2
+        injection hm2 with hm2; injection hm2 with e1 e2; subst e1 e2
+        obtain ⟨N2, σ3, hr3, hi3, hres, hf3⟩ := (thenOk n rfl ρ1 σ1 hb1 hi1).1 r ρ2 her
+        refine ⟨max N1 N2, σ3, reach_seqN hr1 (reach_ite ho1 ?_), hi3, hres, hf1.comp hf3⟩
+        simp only [Bool.toNat_true, ne_eq, Nat.one_ne_zero, not_false_eq_true, ↓reduceIte,
+          List.append_nil]
+        exact hr3
+    · simp only [Kernel.CoreSem.eval] at he
+      rcases R_bind_trap he with hec | ⟨⟨vc, ρ1⟩, hec, hm⟩
+      · obtain ⟨N1, rr, σ1, hr1⟩ := tct ρ σ hb hi n rfl hec
+        exact ⟨N1, rr, σ1, reach_stop hr1 trivial⟩
+      obtain ⟨N1, σ1, b, hr1, rfl, ho1, hi1, hf1⟩ := tcv ρ σ hb hi n rfl vc ρ1 hec
+      cases b
+      · dsimp only at hm
+        rcases R_bind_trap hm with her | ⟨⟨r, ρ2⟩, her, hm2⟩
+        · obtain ⟨N2, rr, σ2, hr2⟩ := (elseOk n rfl ρ1 σ1 hb1 hi1).2 her
+          refine ⟨max N1 N2, rr, σ2, reach_seqN hr1 (reach_ite ho1 ?_)⟩
+          simp only [Bool.toNat_false, ne_eq, not_true_eq_false, ↓reduceIte, List.append_nil]
+          exact hr2
+        · simp only [Kernel.CoreSem.pure_ok] at hm2; cases hm2
+      · dsimp only at hm
+        rcases R_bind_trap hm with her | ⟨⟨r, ρ2⟩, her, hm2⟩
+        · obtain ⟨N2, rr, σ2, hr2⟩ := (thenOk n rfl ρ1 σ1 hb1 hi1).2 her
+          refine ⟨max N1 N2, rr, σ2, reach_seqN hr1 (reach_ite ho1 ?_)⟩
+          simp only [Bool.toNat_true, ne_eq, Nat.one_ne_zero, not_false_eq_true, ↓reduceIte,
+            List.append_nil]
+          exact hr2
+        · simp only [Kernel.CoreSem.pure_ok] at hm2; cases hm2
+  cases hu : t.isUnit
+  · -- a value `if`: both arms move their value into the slot `d`
+    simp only [iteScheme, hu, Bool.false_eq_true, ↓reduceIte] at h4
+    obtain ⟨vt, s3, h5, h6⟩ := run_bind_inv h4
+    obtain ⟨-, rfl⟩ := vtyOf_inv h5
+    rw [run_bind, fresh_run] at h6; simp only at h6
+    obtain ⟨⟨u1, tb⟩, S2, h7, h8⟩ := run_bind_inv h6
+    obtain ⟨A', hA', htb, hS2⟩ := collect_inv h7
+    have nA := nc_push Γ s1 (Local.mk s1.locals.size "ite" vt true)
+    have hA1 := push_size s1 (Local.mk s1.locals.size "ite" vt true)
+    obtain ⟨ct, vth, At, hAt, gt, hA'c, nAA'⟩ := armV p m F N Γ th ctx hth _ _ A' u1 hA' rfl hg1
+    obtain ⟨⟨u2, eb⟩, S3, h9, h10⟩ := run_bind_inv h8
+    obtain ⟨B', hB', heb, hS3⟩ := collect_inv h9
+    have nS2 : ExtNC Γ A' S2 := by rw [hS2]; exact nc_code Γ _ _ _
+    have nB := nc_code' Γ S2 #[]
+    have hgB : S2.ghost = false := (nAA'.trans nS2).ghost.trans (gt.ghost.trans hg1)
+    obtain ⟨ce, vel, Be, hBe, ge, hB'c, nBB'⟩ := armV p m F N Γ el ctx hel _ _ B' u2 hB' rfl hgB
+    obtain ⟨u3, S4, h11, h12⟩ := run_bind_inv h10
+    have hS4 := emit_inv h11
+    obtain ⟨rfl, rfl⟩ := pure_inv h12
+    have nS4 : ExtNC Γ B' S4 := by
+      rw [hS4, hS3]; exact (nc_code Γ _ _ _).trans (nc_code' Γ _ _)
+    have nAtS4 : ExtNC Γ At S4 := ((((nAA'.trans nS2).trans nB).trans ge.nc).trans nBB').trans nS4
+    have nBeS4 : ExtNC Γ Be S4 := nBB'.trans nS4
+    have hd : s1.locals.size < S4.locals.size := by
+      have := (gt.nc.trans nAtS4).size; rw [hA1] at this; omega
+    have gall : Ext Γ s S4 (cc ++ [.ite cv (ct ++ [.mov s1.locals.size vth])
+        (ce ++ [.mov s1.locals.size vel])]) := by
+      refine (gc.nc.trans ((nA.trans gt.nc).trans nAtS4)).ext ?_
+      rw [hS4, hS3, hS2]; simp only [Array.toList_push, gc.code, List.append_assoc, htb, heb,
+        hA'c, hB'c, List.cons_append, List.nil_append]
+    -- an arm's value, moved into the slot
+    have fin : ∀ (ve : Operand) (Ae : St), ExtNC Γ Ae S4 → Bound Γ s1 →
+        (∀ x t, Γ.lookup x = some t → S4.vars[x]? = s1.vars[x]?) →
+        ∀ (N2 : Nat) (σ2 : State) (r : Value), ResOk t (some ve) r σ2 Ae.locals.size →
+        Reach (runM N2 m) [.mov s1.locals.size ve] σ2 (.next (σ2.set s1.locals.size (fv r))) ∧
+        ResOk t (some (.local s1.locals.size)) r (σ2.set s1.locals.size (fv r)) S4.locals.size ∧
+        Frame s σ2 (σ2.set s1.locals.size (fv r)) ∧
+        ∀ ρ2, Inv Γ ρ2 S4 σ2 → Inv Γ ρ2 S4 (σ2.set s1.locals.size (fv r)) := by
+      intro ve Ae _ hb1 hv N2 σ2 r ⟨hvr, _, hor⟩
+      exact ⟨reach_mov hor reach_nil, ⟨hvr, hd, opnd_set_self _ _ _⟩,
+        Frame.of_same (Same.set gc.size), fun ρ2 hi2 => hi2.set_out hb1 hv (Nat.le_refl _)⟩
+    refine whole _ _ S4 (fun n hn ρ1 σ1 hb1 hi1 => ?_) (fun n hn ρ1 σ1 hb1 hi1 => ?_) gall
+    · have hv : ∀ x t, Γ.lookup x = some t → S4.vars[x]? = s1.vars[x]? := fun x t hx =>
+        ((nA.trans gt.nc).trans nAtS4).vars x t hx
+      exact taken th hth htt _ (some vth) At S4 ct [.mov s1.locals.size vth]
+        (fun σ2 r => σ2.set s1.locals.size (fv r)) hAt gt hg1 nA nAtS4
+        (fin vth At nAtS4 hb1 hv) n hn ρ1 σ1 hb1 hi1
+    · have nB1 : ExtNC Γ s1 { S2 with code := #[] } :=
+        ((nA.trans gt.nc).trans nAA').trans nS2 |>.trans nB
+      have hv : ∀ x t, Γ.lookup x = some t → S4.vars[x]? = s1.vars[x]? := fun x t hx =>
+        ((nB1.trans ge.nc).trans nBeS4).vars x t hx
+      exact taken el hel het _ (some vel) Be S4 ce [.mov s1.locals.size vel]
+        (fun σ2 r => σ2.set s1.locals.size (fv r)) hBe ge hgB nB1 nBeS4
+        (fin vel Be nBeS4 hb1 hv) n hn ρ1 σ1 hb1 hi1
+  · -- a `Unit` `if`
+    simp only [iteScheme, hu, ↓reduceIte] at h4
+    obtain ⟨⟨u1, tb⟩, S2, h7, h8⟩ := run_bind_inv h4
+    obtain ⟨A', hA', htb, hS2⟩ := collect_inv h7
+    obtain ⟨ct, ot, hAt, gt, hA'c⟩ := armU p m F N Γ th ctx hth _ A' u1 hA' rfl hg1
+    obtain ⟨⟨u2, eb⟩, S3, h9, h10⟩ := run_bind_inv h8
+    obtain ⟨B', hB', heb, hS3⟩ := collect_inv h9
+    have nA := nc_code' Γ s1 #[]
+    have nS2 : ExtNC Γ A' S2 := by rw [hS2]; exact nc_code Γ _ _ _
+    have nB := nc_code' Γ S2 #[]
+    have hgB : S2.ghost = false := nS2.ghost.trans (gt.ghost.trans hg1)
+    obtain ⟨ce, oe, hBe, ge, hB'c⟩ := armU p m F N Γ el ctx hel _ B' u2 hB' rfl hgB
+    obtain ⟨u3, S4, h11, h12⟩ := run_bind_inv h10
+    have hS4 := emit_inv h11
+    obtain ⟨rfl, rfl⟩ := pure_inv h12
+    have nS4 : ExtNC Γ B' S4 := by
+      rw [hS4, hS3]; exact (nc_code Γ _ _ _).trans (nc_code' Γ _ _)
+    have nAtS4 : ExtNC Γ A' S4 := (((nS2.trans nB).trans ge.nc)).trans nS4
+    have gall : Ext Γ s S4 (cc ++ [.ite cv ct ce]) := by
+      refine (gc.nc.trans ((nA.trans gt.nc).trans nAtS4)).ext ?_
+      rw [hS4, hS3, hS2]; simp only [Array.toList_push, gc.code, List.append_assoc, htb, heb,
+        hA'c, hB'c]
+    have fin : ∀ (oe : Option Operand) (Ae : St) (N2 : Nat) (σ2 : State) (r : Value),
+        ResOk t oe r σ2 Ae.locals.size →
+        Reach (runM N2 m) [] σ2 (.next σ2) ∧ ResOk t none r σ2 S4.locals.size ∧
+        Frame s σ2 σ2 ∧ ∀ ρ2, Inv Γ ρ2 S4 σ2 → Inv Γ ρ2 S4 σ2 := by
+      intro oe Ae N2 σ2 r hres
+      refine ⟨reach_nil, ?_, fun _ _ _ => rfl, fun _ h => h⟩
+      cases oe with
+      | none => exact hres
+      | some op =>
+        obtain ⟨hv, -, -⟩ := hres
+        cases t <;> simp [Ty.isUnit] at hu <;> simp [VRel] at hv
+    refine whole _ _ S4 (fun n hn ρ1 σ1 hb1 hi1 => ?_) (fun n hn ρ1 σ1 hb1 hi1 => ?_) gall
+    · have := taken th hth htt _ ot A' S4 ct [] (fun σ2 _ => σ2) hAt gt hg1 nA nAtS4
+        (fin ot A') n hn ρ1 σ1 hb1 hi1
+      simpa using this
+    · have nB1 : ExtNC Γ s1 { S2 with code := #[] } := ((nA.trans gt.nc).trans nS2).trans nB
+      have := taken el hel het _ oe B' S4 ce [] (fun σ2 _ => σ2) hBe ge hgB nB1 nS4
+        (fin oe B') n hn ρ1 σ1 hb1 hi1
+      simpa using this
+
 end Clever.Flow.LowerSound
