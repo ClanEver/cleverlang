@@ -905,43 +905,46 @@ def compileMSL (src : String) (optimize : Bool := true)
 by a call to its `clever_cuda_*` launch stub) and each kernel paired with its NVRTC-ready
 CUDA C++ source. -/
 def buildCuda (core : Core.Program) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) :
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
     Except String (Flow.Module × List (Flow.GpuKernel.Kernel × String)) := do
   let core := if optimize then Core.Native.apply core else core
   let (m, notes) ← Flow.Lower.lowerProgramWith core optimize false optimize
     (if optimize then proven else [])
   let r ← Flow.GpuKernel.extract m notes.gpuLoops "clever_cuda"
-  let host ← if optimize then Flow.Optimize.optimize r.host else pure r.host
+  let host ← if optimize then Flow.Optimize.optimize r.host false opts else pure r.host
   let host ← if optimize then pure (← Flow.Sched.run host).1 else pure host
   let host ← Flow.Legalize.legalize .c host optimize
   let host := Flow.GpuFence.insert host (r.kernels.map (·.name))
   let ks ← r.kernels.mapM fun k => do
     let k ← Flow.GpuWarp.rewrite k
-    let km ← if optimize then Flow.Optimize.optimize k.module else pure k.module
+    let km ← if optimize then Flow.Optimize.optimize k.module false opts else pure k.module
     let km ← Flow.Legalize.legalizeCuda km
     let km ← if optimize then Flow.Optimize.cleanup km (allowIdx64 := true) else pure km
     pure (k, ← Backend.Cuda.emitCU k km)
   pure (host, ks)
 
 /-- `clever cuda`: host C with embedded CUDA launch stubs. Link with
-`runtime/clever_cuda.c runtime/clever_rt.c -lcuda -lnvrtc -lm -lpthread`. -/
+`runtime/clever_cuda.c runtime/clever_rt.c -lcuda -lnvrtc -lm -lpthread`. `opts`: the
+optimizer's options (its translation validator's mode: `clever cuda --tv`, `$CLEVER_TV`). -/
 def compileCuda (src : String) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) : Except String String := do
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
+    Except String String := do
   let core ← frontend src
-  let (host, ks) ← buildCuda core optimize proven
+  let (host, ks) ← buildCuda core optimize proven opts
   let c ← Backend.C.emitC host
   pure (if ks.isEmpty then c else c ++ Backend.Cuda.emitStubs ks ++ "\n")
 
 /-- `clever cuda --cu`: pure CUDA C++ source for every `par(gpu) for` loop and every
 standalone `kernel fun` in `src`. -/
 def compileCU (src : String) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) : Except String String := do
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
+    Except String String := do
   let core ← frontend src
   let core := if optimize then Core.Native.apply core else core
   let (m, notes) ← Flow.Lower.lowerProgramWith core optimize false optimize
     (if optimize then proven else [])
   let legalizeKernel (km : Flow.Module) : Except String Flow.Module := do
-    let km ← if optimize then Flow.Optimize.optimize km else pure km
+    let km ← if optimize then Flow.Optimize.optimize km false opts else pure km
     let km ← Flow.Legalize.legalizeCuda km
     if optimize then Flow.Optimize.cleanup km (allowIdx64 := true) else pure km
   let r ← Flow.GpuKernel.extract m notes.gpuLoops "clever_cuda"
