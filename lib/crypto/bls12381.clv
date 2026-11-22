@@ -176,26 +176,13 @@ fun blsMillerLoop(px: &Array<U64, 6>, py: &Array<U64, 6>, qx: &Array<U64, 12>,
   Bls12Fp12.conj(f)                                // x < 0
 }
 
-// (a + b s)^2 in Fp4 = Fp2[s] / (s^2 - (1 + u)): a^2 + (1 + u) b^2 in words 0 .. 11 and
-// (a + b)^2 - a^2 - b^2 in words 12 .. 23 (a pair of arrays, since tuples hold scalars only).
+// (a + b s)^2 in Fp4 = Fp2[s] / (s^2 - (1 + u)): a^2 + (1 + u) b^2 and (a + b)^2 - a^2 - b^2.
 // The three squares stay unreduced: four reductions of Fp instead of six (blst's `sqr_fp4`)
-fun blsFp4Sq(a: &Array<U64, 12>, b: &Array<U64, 12>): Array<U64, 24> {
+fun blsFp4Sq(a: &Array<U64, 12>, b: &Array<U64, 12>): (Array<U64, 12>, Array<U64, 12>) {
   val t0 = Bls12Fp2.sqW(a)
   val t1 = Bls12Fp2.sqW(b)
-  val c0 = Bls12Fp2.redc(Bls12Fp2.addW(Bls12Fp2.mulByOnePlusGenW(t1), t0))
-  val c1 = Bls12Fp2.redc(
-    Bls12Fp2.subW(Bls12Fp2.subW(Bls12Fp2.sqW(Bls12Fp2.add(a, b)), t0), t1))
-  var r: Array<U64, 24> = [0; 24]
-  for (i in 0u32 until 12) {
-    r[i] = c0[i]
-    r[12 + i] = c1[i]
-  }
-  r
-}
-inline fun blsHalf(r: &Array<U64, 24>, h: U32): Array<U64, 12> {
-  var x: Array<U64, 12> = [0; 12]
-  for (i in 0u32 until 12) { x[i] = r[12 * h + i] }
-  x
+  (Bls12Fp2.redc(Bls12Fp2.addW(Bls12Fp2.mulByOnePlusGenW(t1), t0)),
+    Bls12Fp2.redc(Bls12Fp2.subW(Bls12Fp2.subW(Bls12Fp2.sqW(Bls12Fp2.add(a, b)), t0), t1)))
 }
 
 // 3 t - 2 z and 3 t + 2 z, the two shapes of Granger and Scott's formulas
@@ -226,11 +213,10 @@ inline fun blsCompress(f: &Array<U64, 72>): BlsComp {
 // ("Faster squaring in the cyclotomic subgroup of sixth degree extensions", PKC 2010) that
 // read neither z0 nor z1, two squarings in Fp4 (6 Fp2 squarings) instead of three
 fun blsCompSq(c: &BlsComp): BlsComp {
-  val b = blsFp4Sq(c.z2, c.z3)
-  val d = blsFp4Sq(c.z4, c.z5)
-  BlsComp(blsCycPlus(Bls12Fp2.mulByOnePlusGen(blsHalf(d, 1)), c.z2),
-    blsCycMinus(blsHalf(d, 0), c.z3), blsCycMinus(blsHalf(b, 0), c.z4),
-    blsCycPlus(blsHalf(b, 1), c.z5))
+  val (b0, b1) = blsFp4Sq(c.z2, c.z3)
+  val (d0, d1) = blsFp4Sq(c.z4, c.z5)
+  BlsComp(blsCycPlus(Bls12Fp2.mulByOnePlusGen(d1), c.z2), blsCycMinus(d0, c.z3),
+    blsCycMinus(b0, c.z4), blsCycPlus(b1, c.z5))
 }
 
 // f from its compressed form and z1: z0 = (1 + u)(2 z1^2 + z2 z5 - 3 z3 z4) + 1, the products
@@ -289,9 +275,9 @@ fun blsCycSq(f: &Array<U64, 72>): Array<U64, 72> {
   val c = blsCompSq(blsCompress(f))
   val z0 = Bls12Fp6.part(Bls12Fp12.c0(f), 0)
   val z1 = Bls12Fp6.part(Bls12Fp12.c1(f), 1)
-  val a = blsFp4Sq(z0, z1)
-  Bls12Fp12.join(Bls12Fp6.join3(blsCycMinus(blsHalf(a, 0), z0), c.z4, c.z3),
-    Bls12Fp6.join3(c.z2, blsCycPlus(blsHalf(a, 1), z1), c.z5))
+  val (a0, a1) = blsFp4Sq(z0, z1)
+  Bls12Fp12.join(Bls12Fp6.join3(blsCycMinus(a0, z0), c.z4, c.z3),
+    Bls12Fp6.join3(c.z2, blsCycPlus(a1, z1), c.z5))
 }
 
 // The squarings to the bits 16, 48 and 57 of |x| = 2^16 + 2^48 + 2^57 + 2^60 + 2^62 + 2^63
