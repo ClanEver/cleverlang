@@ -67,6 +67,16 @@ expect_exit 1 wasm tests/effects/noabort_ensures.clv --require-noabort -o "$OUT/
 expect_exit 1 c tests/effects/noabort_ensures.clv --use-proofs "$OUT/noabort_ok.proofs.json" --require-noabort -o "$OUT/ne.c"
 expect_exit 1 c tests/effects/noabort_recursion.clv --require-noabort -o "$OUT/nr.c"
 expect_exit 2 js tests/effects/noabort_ensures.clv --require-noabort -o "$OUT/ne.js"
+# the arithmetic `ensures` of noabort_ensures_expr is assumed at the call site
+expect_exit 0 c tests/effects/noabort_ensures_expr.clv --use-proofs "$OUT/noabort_ensures_expr.proofs.json" --require-noabort -o "$OUT/nx.c"
+expect_exit 1 c tests/effects/noabort_ensures_expr.clv --require-noabort -o "$OUT/nx.c"
+# a package: `clever prove` of the entry proves the other file's `ensures` (`p::ix`), and the
+# entry's build assumes it; without the manifest the obligation fails
+expect_exit 0 prove tests/effects/pkg_ensures/main.clv -o "$OUT/pkg_ensures.proofs.json" --cache "$OUT/cache"
+grep -q '"name": "p::ix.ensures.0".*"status": "proven (clever kernel)"' "$OUT/pkg_ensures.proofs.json" \
+  || { echo "clever prove tests/effects/pkg_ensures/main.clv: p::ix.ensures.0 not proven"; bad=1; }
+expect_exit 0 c tests/effects/pkg_ensures/main.clv --use-proofs "$OUT/pkg_ensures.proofs.json" --require-noabort -o "$OUT/pk.c"
+expect_exit 1 c tests/effects/pkg_ensures/main.clv --require-noabort -o "$OUT/pk.c"
 # `--consensus` (SPEC-v3 §5.7): the build is consensus code, so a program with floats fails
 # exactly as if it declared `@consensus`, and one without them is unaffected
 set +e
