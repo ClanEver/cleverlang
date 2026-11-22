@@ -357,7 +357,7 @@ fun blsFinalExp(f: &Array<U64, 72>): Array<U64, 72> {
   val b = Bls12Fp12.mul(blsPowX(a), Bls12Fp12.frob(a))                // ^(x + p)
   val c = Bls12Fp12.mul(Bls12Fp12.mul(blsPowX(blsPowX(b)), blsFrob2(b)),
     Bls12Fp12.conj(b))                                                // ^(x^2 + p^2 - 1)
-  Bls12Fp12.mul(c, Bls12Fp12.mul(Bls12Fp12.sq(t), t))                  // times t^3
+  Bls12Fp12.mul(c, Bls12Fp12.mul(blsCycSq(t), t))                     // times t^3
 }
 
 // e(P, Q) for P in G1 and Q in G2 (projective, Montgomery form); 1 if either is the
