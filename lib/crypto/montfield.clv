@@ -562,14 +562,14 @@ module MontField(N: U32, M: Array<U64, N>) {
   // w / R mod m for a wide w below m R: N reduction rounds on the low half, each
   // t <- (t + k m) / 2^64 with k = -t / m mod 2^64, leave (lo + K m) / R <= m; plus the
   // high half (below m): below 2 m, one conditional subtraction. The rounds do not touch
-  // the high half, so they overlap with whatever computes it. (A round's carry out of its
-  // low word is t[0] != 0: the word becomes zero.) For a modulus with 4 m < R.
+  // the high half, so they overlap with whatever computes it. For a modulus with 4 m < R.
   inline fun redc(w: &Array<U64, NN>): Array<U64, N> {
     var t: Array<U64, N> = [0; N]
     for (j in 0u32 until N) { t[j] = w[j] }
     for (i in 0u32 until N) {
       val k = t[0] *% PINV
-      var e = t[0] != 0u64
+      val (_, e0) = addCarry(t[0], k *% M[0], false)   // the low word becomes 0: t[0] != 0
+      var e = e0
       for (j in 1u32 until N) {
         val (s, co) = addCarry(t[j], k *% M[j], e)
         t[j - 1] = s
