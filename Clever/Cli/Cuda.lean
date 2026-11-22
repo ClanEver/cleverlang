@@ -8,9 +8,10 @@ import Clever.Proof.Prove
     clever cuda F [-o out.c] [--no-opt] [--use-proofs M] [--tv=MODE]   host C with embedded CUDA launch stubs
     clever cuda F --cu [-o out.cu] [--no-opt] [--use-proofs M] [--tv=MODE]  pure CUDA C++ kernels
 
-`--tv=off|on|strict|log` (default `$CLEVER_TV`, else `on`; SPEC-v3 §6.12) is the translation
+`--tv=off|on|strict` (default `$CLEVER_TV`, else `on`; SPEC-v3 §6.12) is the translation
 validator's mode for the host module and every kernel module, as for `clever c`: `strict`
-makes a function the validator rejects a compile error.
+makes a function the validator rejects a compile error. (`log`, which prints each rejection,
+is `clever c`'s: `clever cuda` refuses it.)
 
 The C output replaces every `par(gpu) for` with a call to its CUDA launch stub and appends
 the stubs embedding NVRTC-ready CUDA C++ kernel sources. Link with:
@@ -25,7 +26,7 @@ With `--cu`, emits pure CUDA C++ source for all `par(gpu) for` loops and standal
 namespace Clever.Cli.Cuda
 
 def usage : List String :=
-  ["clever cuda F [-o out.c] [--cu] [--no-opt] [--use-proofs M] [--tv=off|on|strict|log]"]
+  ["clever cuda F [-o out.c] [--cu] [--no-opt] [--use-proofs M] [--tv=off|on|strict]"]
 
 structure Opts where
   out : Option String := none
@@ -46,11 +47,13 @@ def parse : List String → List String → Opts → List String × Opts
 
 def run (file : String) (o : Opts) : IO UInt32 := do
   let tv := o.tv.getD ((← IO.getEnv "CLEVER_TV").getD "on")
-  unless ["off", "on", "strict", "log"].contains tv do
-    IO.eprintln s!"clever: --tv={tv}: expected off, on, strict or log"
+  if tv == "log" then
+    IO.eprintln "clever cuda: --tv=log (CLEVER_TV=log) prints nothing here: use `clever c --tv=log` on the same file"
     return 2
-  let opts : Flow.Optimize.Options :=
-    { validate := tv != "off", tvStrict := tv == "strict", tvLog := tv == "log" }
+  unless ["off", "on", "strict"].contains tv do
+    IO.eprintln s!"clever: --tv={tv}: expected off, on or strict"
+    return 2
+  let opts : Flow.Optimize.Options := { validate := tv != "off", tvStrict := tv == "strict" }
   let src ← try Driver.loadSource file catch e =>
     IO.eprintln s!"clever: cannot read {file}: {e}"
     return 2
