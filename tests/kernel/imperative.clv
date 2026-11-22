@@ -165,3 +165,106 @@ fun sameRet(b: &Bytes, i: U64): U64 {
 
 law ifCondTrapsRet(b: Bytes, i: U64): sameRet(b, i) == 5u64
   proof by simp
+
+// ---- regression tests for Rec/FromCore soundness fixes ----
+
+// 1. exprK binary: trap in left operand must not be dropped by early return in right operand
+fun binLeftTrapRet(x: U64): U64 {
+  (1u64 / x) +% { if (true) { return 5u64 }; 0u64 }
+}
+
+law binLeftTrapRetOk(): binLeftTrapRet(1u64) == 5u64
+  proof by decide
+
+// planted: 1 / 0 traps before the early return
+law binLeftTrapRetFalse(): binLeftTrapRet(0u64) == 5u64
+  proof by decide
+
+// 2. bufResize shrinking must still evaluate its fill argument
+fun resizeShrinkTrap(x: U8): U64 {
+  var b = x"010203"
+  b.resize(1u64, 1u8 / x)
+  b.len
+}
+
+law resizeShrinkOk(): resizeShrinkTrap(1u8) == 1u64
+  proof by decide
+
+// planted: 1 / 0 in fill traps even when shrinking
+law resizeShrinkTrapFalse(): resizeShrinkTrap(0u8) == 1u64
+  proof by decide
+
+// 3. `&mut` write-back of `a[i]` must use the pre-call value of `i`, not the updated one
+fun swapIdx(idx: &mut U64, elem: &mut U64): Unit {
+  idx = 1u64
+  elem = 99u64
+}
+
+fun mutIdxOrder(): U64 {
+  var a = [10u64, 20u64]
+  var i = 0u64
+  swapIdx(i, a[i])
+  a[0u64]
+}
+
+law mutIdxOrderOk(): mutIdxOrder() == 99u64
+  proof by decide
+
+// planted: old buggy write-back wrote to a[1] and left a[0] == 10
+law mutIdxOrderOld(): mutIdxOrder() == 10u64
+  proof by decide
+
+// 4. `makeUnique()` on an out-of-bounds element must still trap
+fun makeUniqueOOB(i: U64): U64 {
+  var a = Buf<Bytes>()
+  a[i].makeUnique()
+  1u64
+}
+
+// planted: a[0] on empty buffer traps
+law makeUniqueOOBFalse(): makeUniqueOOB(0u64) == 1u64
+  proof by decide
+
+// 5. `a[i] = e` evaluates place (index + bounds check) before `e` (both direct and CPS)
+fun assignIdxOrder(): U64 {
+  var a = [10u64, 20u64]
+  var i = 0u64
+  a[i] = { i = 1u64; 99u64 }
+  a[0u64]
+}
+
+law assignIdxOrderOk(): assignIdxOrder() == 99u64
+  proof by decide
+
+// planted: old buggy order evaluated RHS first and wrote to a[1], leaving a[0] == 10
+law assignIdxOrderOld(): assignIdxOrder() == 10u64
+  proof by decide
+
+fun assignOobRet(): U64 {
+  var a = [10u64, 20u64]
+  a[10u64] = { if (true) { return 5u64 }; 0u64 }
+  1u64
+}
+
+// planted: a[10] traps before the early return in RHS executes
+law assignOobRetFalse(): assignOobRet() == 5u64
+  proof by decide
+
+fun bumpOne(x: &mut U64): U64 {
+  x = x +% 1u64
+  99u64
+}
+
+fun assignIdxCall(): U64 {
+  var a = [10u64, 20u64]
+  var i = 0u64
+  a[i] = bumpOne(i)
+  a[0u64]
+}
+
+law assignIdxCallOk(): assignIdxCall() == 99u64
+  proof by decide
+
+// planted: old buggy CPS order evaluated bumpOne(i) first and wrote to a[1]
+law assignIdxCallOld(): assignIdxCall() == 10u64
+  proof by decide

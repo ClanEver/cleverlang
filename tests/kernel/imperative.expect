@@ -18,3 +18,15 @@ FAILED         pushSame  simp cannot close the goal
 FAILED         ifCondTraps  simp cannot close the goal
 FAILED         ifCondTrapsStmt  simp cannot close the goal
 FAILED         ifCondTrapsRet  simp cannot close the goal
+proven (clever kernel)  binLeftTrapRetOk [hash; script (data)]
+FAILED         binLeftTrapRetFalse  the kernel rejected the proof
+proven (clever kernel)  resizeShrinkOk [hash; script (data)]
+FAILED         resizeShrinkTrapFalse  the kernel rejected the proof
+proven (clever kernel)  mutIdxOrderOk [hash; script (data)]
+FAILED         mutIdxOrderOld  the kernel rejected the proof
+FAILED         makeUniqueOOBFalse  the kernel rejected the proof
+proven (clever kernel)  assignIdxOrderOk [hash; script (data)]
+FAILED         assignIdxOrderOld  the kernel rejected the proof
+FAILED         assignOobRetFalse  the kernel rejected the proof
+proven (clever kernel)  assignIdxCallOk [hash; script (data)]
+FAILED         assignIdxCallOld  the kernel rejected the proof

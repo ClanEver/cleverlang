@@ -26,9 +26,16 @@ Like the word translation this is **tested** (§9.6): `clever kernel diff` runs 
 functions against the interpreter. Every signature it builds is also checked by the kernel's own
 type checker (`Sig.ok`) before any proof is accepted. On the data fragment (Booleans, words,
 `Unit`, tuples, records and enums: operators, conversions, `if`, `when`, blocks, constructors
-and fields, no calls or loops) it is also **proven** to preserve Core's meaning, traps included
+and fields, no calls or loops) it is also **proven** to preserve Core's meaning, traps included,
+in the signature a law is checked in under its least fixed point
 (`Clever/Kernel/Rec/FromCoreSound.lean`, against `Clever/Kernel/Rec/CoreSem.lean`); for that
 the translation is a structural recursion on a budget (`recFuel`), as the word translation is.
+What the proof of calls needs of the state is kept by construction: a call finds its callee
+among the Core functions translated (`St.userFns`), never by a name a join point or a helper
+could share; a call is taken for total only when its callee is a registered sequence helper
+(`totalFn`); a join point passes the locals as they are looked up (`visible`); the functions
+whose body was translated directly are certified (`St.cert`), and a body translated by the
+continuation-passing translation is checked to have only extended the state (`extendsSt`).
 
 Not translated yet (refused with `not in the kernel fragment: …`): `&mut` parameters, heap
 values (`Buf`, `Bytes`, `Map`), arrays, slices, `while`, `for` over bounds that are not
@@ -125,6 +132,19 @@ structure St where
   /-- The `decreases` measure of each function that has one (a single word), over one
   variable per parameter: the induction its totality lemma is proven by. -/
   measures : Array (Nat × Tm) := #[]
+  /-- The Core functions translated (or being translated) so far, by name: their index in
+  `fns`. A call finds its callee here, never among the functions the translation made itself
+  (join points `f$k`, continuations `f.k<n>`, sequence helpers `$len<d>`), whose names are not
+  Core's to choose. -/
+  userFns : List (String × Nat) := []
+  /-- The sequence helpers made so far (`helperFn`), by name. -/
+  helpers : List (String × Nat) := []
+  /-- The Core functions whose body was translated by the direct translation (`fnBody`), whose
+  meaning `Clever/Kernel/Rec/FromCoreSound.lean` proves preserved. A body translated by the
+  continuation-passing translation (`exprK`: a `return` before the end, a loop, `&mut`, or a
+  term too large otherwise) is not among them, and neither is a function first translated
+  inside one (its certificates are dropped when that body is done). -/
+  cert : List Nat := []
 
 abbrev M := StateT St (Except String)
 
@@ -211,18 +231,28 @@ def mayFailT (total : Nat → Bool) : Tm → Bool
 def totalHelper (name : String) : Bool :=
   ["$len", "$app", "$take", "$drop", "$rep"].any fun (p : String) => name.startsWith p
 
+/-- The functions `mayFailT` may take for total: the sequence helpers `helperFn` made that
+evaluate at every argument of their type (`totalHelper`), and only those — a Core function
+or a join point whose name looks like a helper's is not one. -/
+def totalFn (st : St) (f : Nat) : Bool :=
+  match st.fns[f]? with
+  | some (n, _) => totalHelper n && st.helpers.contains (n, f)
+  | none => false
+
 def record (t : Tm) : M Unit := do
   checkSize t
-  let fns := (← get).fns
-  let total (f : Nat) : Bool := match fns[f]? with
-    | some (n, _) => totalHelper n
-    | none => false
-  if mayFailT total t then pushEff t else pure ()
+  if mayFailT (totalFn (← get)) t then pushEff t else pure ()
 
 def lookupVar (n : String) : M TT := do
   match (← get).env.lookup n with
   | some v => pure v
   | none => throw s!"kernel translation: unbound variable {n}"
+
+/-- The locals as their values are looked up: the first binding of each name (the locals have
+no other in practice; `bindVar` never makes another). -/
+def visible : List (String × TT) → List (String × TT)
+  | [] => []
+  | (x, t) :: rest => (x, t) :: (visible rest).filter (·.1 != x)
 
 def bindVar (n : String) (v : TT) : M Unit := do
   checkSize v.tm
@@ -521,11 +551,12 @@ def listElem (T : RTy) : M (Nat × RTy) := do
 
 /-- A function of the signature made by the translation (named `name`, made once). -/
 def helperFn (name : String) (arg ret : RTy) (body : Nat → Tm) : M Nat := do
-  match (← get).fns.findIdx? (·.1 == name) with
+  match (← get).helpers.lookup name with
   | some i => pure i
   | none =>
     let i := (← get).fns.size
-    modify fun s => { s with fns := s.fns.push (name, { arg, ret, body := body i }) }
+    modify fun s => { s with fns := s.fns.push (name, { arg, ret, body := body i }),
+                             helpers := (name, i) :: s.helpers }
     pure i
 
 /-- `len(xs)`: the number of elements (a `U64`; a list longer than `2^64 - 1` cannot exist in
@@ -895,6 +926,15 @@ def localsTuple (names : List String) (extra : List Tm) : M Tm := do
   let vs ← names.mapM fun n => do pure (← lookupVar n).tm
   pure (tupleTm (vs ++ extra))
 
+/-- Verify that each local in `expected` currently has the expected kernel type (guards join-point
+and loop-header calls against ill-typed branch/loop-body rebindings). -/
+def checkLocalTys : List (String × RTy) → M Unit
+  | [] => pure ()
+  | (n, T) :: rest => do
+    let v ← lookupVar n
+    if v.ty != T then throw "kernel translation: local type mismatch"
+    checkLocalTys rest
+
 /-- A join point: a new function of the signature whose argument is the tuple of the current
 locals (when `withLocals`) and of values of the types `extraTys`. Its body is `body` built
 with the locals bound to the argument's components and given the function's own index and the
@@ -902,7 +942,7 @@ extra components; the result is the index and the locals' names (the order of th
 def mkJoin (name : String) (resTy : RTy) (withLocals : Bool) (extraTys : List RTy)
     (body : Nat → List TT → M Tm) : M (Nat × List String) := do
   let st ← get
-  let locals := if withLocals then st.env else []
+  let locals := if withLocals then visible st.env else []
   let tys := locals.map (·.2.ty) ++ extraTys
   let arg := tupleTy tys
   let n := tys.length
@@ -919,6 +959,39 @@ def mkJoin (name : String) (resTy : RTy) (withLocals : Bool) (extraTys : List RT
   set { inner with env := saved.env, eff := saved.eff, memo := saved.memo,
                    fns := inner.fns.set! i (nm, { arg, ret := resTy, body := b }) }
   pure (i, locals.map (·.1))
+
+/-- Two entries of the signature are the same; an entry left alone is the same object, so the
+comparison is a pointer test (`withPtrEq`) before the structural one. -/
+def sameEntry : Option (String × Fn) → Option (String × Fn) → Bool
+  | some a, some b => withPtrEq a b (fun _ => decide (a = b)) (fun h => by simp [h])
+  | none, none => true
+  | _, _ => false
+
+theorem sameEntry_eq {a b : Option (String × Fn)} (h : sameEntry a b = true) : a = b := by
+  cases a <;> cases b <;> simp_all [sameEntry, withPtrEq]
+
+/-- `s'` only extends `s`: datatypes are only added (their keys kept), the functions made so
+far are as they were, the Core functions registered stay registered and the new ones have new
+entries of their names, helpers are only registered at new entries, and only new entries are
+certified. Checked after a body translated by the continuation-passing translation, whose effect
+on the state `Clever/Kernel/Rec/FromCoreSound.lean` takes from this check rather than proving it
+(it always holds; a failure would be a bug in the translation, refused). -/
+def extendsSt (s s' : St) : Bool :=
+  decide (s.datas.size ≤ s'.datas.size) &&
+  (List.range s.datas.size).all (fun k => match s.datas[k]?, s'.datas[k]? with
+    | some (a, pa), some (b, pb) => tyEq a b && pa == pb
+    | _, _ => false) &&
+  decide (s.fns.size ≤ s'.fns.size) &&
+  (List.range s.fns.size).all (fun k => sameEntry (s'.fns[k]?) (s.fns[k]?)) &&
+  s.userFns.all (fun (g, _) => s'.userFns.lookup g == s.userFns.lookup g) &&
+  s'.userFns.all (fun (g, _) => match s'.userFns.lookup g with
+    | some i => s.userFns.lookup g == some i ||
+        (decide (s.fns.size ≤ i) && (s'.fns[i]?).map (·.1) == some g)
+    | none => true) &&
+  (let k := s'.helpers.length - s.helpers.length
+   s'.helpers.drop k == s.helpers && (s'.helpers.take k).all (fun e => decide (s.fns.size ≤ e.2) && decide (e.2 < s'.fns.size))) &&
+  s'.cert.all (fun j => s.cert.contains j || (decide (s.fns.size ≤ j) && decide (j < s'.fns.size))) &&
+  s'.memo.isEmpty == s.memo.isEmpty
 
 /-- A new datatype `[Done(state), Ret(final)]`: what a loop with a `return` inside answers. -/
 def ctlData (state final : RTy) : M Nat := do
@@ -1014,6 +1087,49 @@ def invAt (cx : Ctx) (pos : Pos) : Option (LoopInv × Nat) :=
 def isTrivialResult : Expr → Bool
   | .lit .. | .boolLit .. | .unit _ => true
   | _ => false
+
+/-- A writable place whose index/offset expressions have been lifted to slots in a list of
+pre-evaluated `U64` terms (so `&mut` write-back never re-evaluates them after earlier `&mut`
+write-backs changed locals they read). -/
+inductive PlacePath where
+  | var (n : String)
+  | index (base : PlacePath) (idxSlot : Nat)
+  | sub (base : PlacePath) (offSlot lenSlot : Nat)
+  | field (base : PlacePath) (rname : String) (index : Nat) (ty : RTy)
+  deriving Inhabited
+
+def readPlacePath (cx : Ctx) (idxs : List Tm) : PlacePath → M TT
+  | .var n => lookupVar n
+  | .index base slot => do
+    let b ← readPlacePath cx idxs base
+    let (d, E) ← listElem b.ty
+    pure ⟨.call (← getFn d E) (pairTm b.tm (idxs.getD slot (u64 0))), E⟩
+  | .sub base offSlot lenSlot => do
+    let b ← readPlacePath cx idxs base
+    let (d, _) ← listElem b.ty
+    pure ⟨← subTm d b.tm (idxs.getD offSlot (u64 0)) (idxs.getD lenSlot (u64 0)), b.ty⟩
+  | .field base rname index T => do
+    let v ← readPlacePath cx idxs base
+    pure ⟨proj (← recordArity cx.prog rname) index v.tm, T⟩
+
+def assignPlacePath (cx : Ctx) (idxs : List Tm) (pp : PlacePath) (v : TT) : M Unit := do
+  match pp with
+  | .var n =>
+    record v.tm
+    bindVar n v
+  | .index base slot =>
+    let b ← readPlacePath cx idxs base
+    let (d, E) ← listElem b.ty
+    assignPlacePath cx idxs base ⟨.call (← setFn d E) (pairTm b.tm (pairTm (idxs.getD slot (u64 0)) v.tm)), b.ty⟩
+  | .sub base offSlot _ =>
+    let b ← readPlacePath cx idxs base
+    let (d, _) ← listElem b.ty
+    assignPlacePath cx idxs base ⟨← spliceTm d b.tm (idxs.getD offSlot (u64 0)) v.tm, b.ty⟩
+  | .field base rname index _ =>
+    let b ← readPlacePath cx idxs base
+    let n ← recordArity cx.prog rname
+    let cs := (List.range n).map fun j => if j == index then v.tm else proj n j b.tm
+    assignPlacePath cx idxs base ⟨tupleTm cs, b.ty⟩
 
 mutual
 
@@ -1221,7 +1337,7 @@ def place (fuel : Nat) (cx : Ctx) (pl : Place) : M TT := do
 def fnIndex (fuel : Nat) (cx : Ctx) (name : String) : M Nat := do
   let fu + 1 := fuel | tooDeep
   let p := cx.prog
-  match (← get).fns.findIdx? (·.1 == name) with
+  match (← get).userFns.lookup name with
   | some i => pure i
   | none =>
     let some f := p.findFunc? name | throw s!"kernel translation: unknown function {name}"
@@ -1238,25 +1354,31 @@ def fnIndex (fuel : Nat) (cx : Ctx) (name : String) : M Nat := do
     let ret := if muts.isEmpty then ret0 else tupleTy (ret0 :: mutTys)
     let arg := tupleTy ptys
     let i := (← get).fns.size
-    modify fun s => { s with fns := s.fns.push (name, { arg, ret, body := .trap ret }) }
+    modify fun s => { s with fns := s.fns.push (name, { arg, ret, body := .trap ret }),
+                             userFns := (name, i) :: s.userFns }
     let outer ← get
     let n := f.params.length
     let penv : List (String × TT) :=
       ((f.params.zip ptys).zipIdx).map fun ((q, T), j) => (q.name, ⟨proj n j (.var 0), T⟩)
-    set { outer with env := penv, eff := #[] }
+    set { outer with env := penv, eff := #[], memo := [] }
     let cx' : Ctx := { cx with self := some f, selfEnv := penv, muts := muts.map (·.name),
                                finalTy := ret }
-    let cps (cx' : Ctx) : M Tm := do
+    let cps (cx' : Ctx) : M (Tm × Bool) := do
       -- the continuation-passing translation (`exprK`): `return`, loops, `&mut` calls
+      let pre ← get
+      let cert0 := pre.cert
       if !f.decreases.isEmpty then
         for (q, v) in penv do bindVar ("$entry." ++ q) v
       for r in f.requires do
         let c ← expr fu cx' r.clause
         pushEff (.assert .bool (← asBool c) .tt)
       let k : K := { resTy := ret, ret := some emit }
-      exprK fu cx' k body fun v => do emit (← finalOf fu cx' v)
+      let t ← exprK fu cx' k body fun v => do emit (← finalOf fu cx' v)
+      modify fun s => { s with cert := cert0, memo := pre.memo }
+      unless extendsSt pre (← get) do throw "kernel translation: internal: a body changed the state it extends"
+      pure (t, false)
     -- (a body with a local bound to a call is translated with sharing: SPEC-v3 §9.7)
-    let bodyTm ← if !muts.isEmpty || bodyNeedsK p body || !f.loopInvs.isEmpty then cps { cx' with share := exprLetsCall body }
+    let (bodyTm, direct) ← if !muts.isEmpty || bodyNeedsK p body || !f.loopInvs.isEmpty then cps { cx' with share := exprLetsCall body }
       else if exprLetsCall body && (body matches .block ..) && sharePlain then cps { cx' with share := true }
       else
         tryCatch (do
@@ -1266,14 +1388,15 @@ def fnIndex (fuel : Nat) (cx : Ctx) (name : String) : M Nat := do
           let v ← fnBody fu cx' body
           let t := seqs (← get).eff.toList v.tm
           checkSize t
-          pure t)
+          pure (t, true))
           fun e =>
             -- too large: again with sharing
             if (e.splitOn "more than").length > 1 then cps { cx' with share := true } else throw e
     let inner ← get
     checkSize bodyTm
-    set { inner with env := outer.env, eff := outer.eff,
-                     fns := inner.fns.set! i (name, { arg, ret, body := bodyTm }) }
+    set { inner with env := outer.env, eff := outer.eff, memo := outer.memo,
+                     fns := inner.fns.set! i (name, { arg, ret, body := bodyTm }),
+                     cert := if direct then i :: inner.cert else inner.cert }
     -- the start of each loop invariant of this function reached on every path of its body:
     -- the invariant at the loop's arguments, over the parameters, under the `requires`
     let st2 ← get
@@ -1320,42 +1443,77 @@ def fnIndex (fuel : Nat) (cx : Ctx) (name : String) : M Nat := do
         if st1.eff.isEmpty then modify fun st => { st with measures := st.measures.push (i, v.tm) }
     pure i
 
+/-- Evaluate a `&mut` argument place once, recording any index/offset terms into `idxs` so
+write-back after the call targets the original slot even if an earlier `&mut` write-back
+mutates a local used in the index. -/
+def evalMutPlace (fuel : Nat) (cx : Ctx) (pl : Place) (idxs : List Tm) : M (TT × PlacePath × List Tm) := do
+  let fu + 1 := fuel | tooDeep
+  match pl with
+  | .var _ n _ => pure (← lookupVar n, .var n, idxs)
+  | .index _ _ base i _ =>
+    let (b, bp, idxs) ← evalMutPlace fu cx base idxs
+    let iv ← expr fu cx i
+    let (d, E) ← listElem b.ty
+    let ii ← idx64 iv
+    let slot := idxs.length
+    pure (⟨.call (← getFn d E) (pairTm b.tm ii), E⟩, .index bp slot, idxs ++ [ii])
+  | .sub t _ base off n _ =>
+    let (b, bp, idxs) ← evalMutPlace fu cx base idxs
+    let o ← expr fu cx off
+    let k ← expr fu cx n
+    let (d, _) ← listElem b.ty
+    let _ ← tyOf cx.prog t
+    let oo ← idx64 o
+    let kk ← idx64 k
+    let offSlot := idxs.length
+    let lenSlot := idxs.length + 1
+    pure (⟨← subTm d b.tm oo kk, b.ty⟩, .sub bp offSlot lenSlot, idxs ++ [oo, kk])
+  | .field t base rname _ index =>
+    let (v, bp, idxs) ← evalMutPlace fu cx base idxs
+    let T ← tyOf cx.prog t
+    pure (⟨proj (← recordArity cx.prog rname) index v.tm, T⟩, .field bp rname index T, idxs)
+  | _ => refuse "this `&mut` place"
+
 /-- A call: the arguments in order, then the function. Inside a measured recursive group the
 call traps unless the callee's measure at the arguments is below the caller's. -/
 def call (fuel : Nat) (cx : Ctx) (callee : String) (args : List CallArg) : M TT := do
   let fu + 1 := fuel | tooDeep
   let p := cx.prog
   let some f := p.findFunc? callee | throw s!"kernel translation: unknown function {callee}"
-  let r ← callRaw fu cx callee args
-  if r.2.isEmpty then return r.1
+  let (r, muts, idxs) ← callRaw fu cx callee args
+  if muts.isEmpty then return r
   -- state passing: the result, then the new values of the `&mut` arguments (the call is
   -- evaluated where each is used; a call whose results are used more than once at the top
   -- of a statement is bound by a join point instead, `callK`)
-  record r.1.tm
-  let n := r.2.length + 1
-  for (pl, j) in r.2.zipIdx do
-    assignPlace fu cx pl ⟨proj n (j + 1) r.1.tm, ← tyOf p pl.ty⟩
-  pure ⟨proj n 0 r.1.tm, ← tyOf p f.ret⟩
+  record r.tm
+  let n := muts.length + 1
+  for ((pp, plTy), j) in muts.zipIdx do
+    assignPlacePath cx idxs pp ⟨proj n (j + 1) r.tm, ← tyOf p plTy⟩
+  pure ⟨proj n 0 r.tm, ← tyOf p f.ret⟩
 
-/-- The call term (its kernel result: with the `&mut` values when there are any) and the
-places of its `&mut` arguments. -/
-def callRaw (fuel : Nat) (cx : Ctx) (callee : String) (args : List CallArg) : M (TT × List Place) := do
+/-- The call term (its kernel result: with the `&mut` values when there are any), the
+resolved paths of its `&mut` arguments, and their pre-evaluated index/offset terms. -/
+def callRaw (fuel : Nat) (cx : Ctx) (callee : String) (args : List CallArg) :
+    M (TT × List (PlacePath × CTy) × List Tm) := do
   let fu + 1 := fuel | tooDeep
   let p := cx.prog
   let some f := p.findFunc? callee | throw s!"kernel translation: unknown function {callee}"
   let mut vals : List TT := []
-  let mut muts : List Place := []
+  let mut muts : List (PlacePath × CTy) := []
+  let mut idxs : List Tm := []
   for a in args do
     match a with
     | .val e | .refTemp e => vals := vals ++ [← expr fu cx e]
     | .ref pl => vals := vals ++ [← place fu cx pl]
     | .refMut pl =>
-      vals := vals ++ [← place fu cx pl]
-      muts := muts ++ [pl]
+      let (v, pp, idxs') ← evalMutPlace fu cx pl idxs
+      vals := vals ++ [v]
+      muts := muts ++ [(pp, pl.ty)]
+      idxs := idxs'
   let i ← fnIndex fu cx callee
   let ret ← match (← get).fns[i]? with
     | some (_, fn) => pure fn.ret
-    | none => tyOf p f.ret
+    | none => throw s!"kernel translation: internal: missing function {callee}"
   let callTm : Tm := .call i (tupleTm (vals.map (·.tm)))
   match cx.self with
   | some self =>
@@ -1374,9 +1532,9 @@ def callRaw (fuel : Nat) (cx : Ctx) (callee : String) (args : List CallArg) : M 
       let st ← get
       set { st with env := saved.env, eff := saved.eff }
       if ms.length != ns.length then throw "kernel translation: measures of different lengths"
-      pure (⟨.assert ret (lexLt ((ms.zip ns).map fun (a, b) => (a.tm, b.tm))) callTm, ret⟩, muts)
-    else pure (⟨callTm, ret⟩, muts)
-  | none => pure (⟨callTm, ret⟩, muts)
+      pure (⟨.assert ret (lexLt ((ms.zip ns).map fun (a, b) => (a.tm, b.tm))) callTm, ret⟩, muts, idxs)
+    else pure (⟨callTm, ret⟩, muts, idxs)
+  | none => pure (⟨callTm, ret⟩, muts, idxs)
 
 /-- A function body: a `return` is accepted only as its last statement. -/
 def fnBody (fuel : Nat) (cx : Ctx) (body : Expr) : M TT := do
@@ -1436,7 +1594,7 @@ def share (fuel : Nat) (cx : Ctx) (v : TT) (bind : TT → M Unit) (rest : List S
   let fu + 1 := fuel | tooDeep
   let p := cx.prog
   let st ← get
-  let env := st.env
+  let env := visible st.env
   let guard := match cx.self with
     | some f => !f.decreases.isEmpty
     | none => false
@@ -1475,8 +1633,17 @@ def stmt (fuel : Nat) (cx : Ctx) (s : Stmt) : M Unit := do
     record v.tm
     bindVar n v
   | .assign _ pl value =>
-    let v ← expr fu cx value
-    assignPlace fu cx pl v
+    -- Core evaluates a non-local place (its index expressions and bounds checks) before `value`,
+    -- and writes back using the pre-`value` indices (Clever/Core/Core.lean § Evaluation order).
+    match pl with
+    | .var _ _ _ =>
+      let v ← expr fu cx value
+      assignPlace fu cx pl v
+    | _ =>
+      let (cur, pp, idxs) ← evalMutPlace fu cx pl []
+      record cur.tm
+      let v ← expr fu cx value
+      assignPlacePath cx idxs pp v
   | .expr _ e =>
     let v ← expr fu cx e
     record v.tm
@@ -1589,7 +1756,10 @@ def sliceOpE (fuel : Nat) (cx : Ctx) (t : CTy) (op : SliceOp) (pls : List Place)
       let le (a b : Tm) : Tm := .op2 (.cmp .ule) a b
       let add (a b : Tm) : Tm := .op2 (.bin .add) a b
       let ok := Tm.bor (.eq m1 (u64 0)) (.bor (.eq m2 (u64 0)) (.bor (le (add x1 m1) x2) (le (add x2 m2) x1)))
-      pure (if checked then ⟨.assert .unit ok (.lit .unit), .unit⟩ else unitT)
+      if checked then pure ⟨.assert .unit ok (.lit .unit), .unit⟩
+      else do
+        for v in vs do record v.tm
+        pure unitT
     | _ => throw "kernel translation: disjoint"
   | .bufNew, [], [] =>
     let (T, d, _) ← listT
@@ -1637,6 +1807,8 @@ def sliceOpE (fuel : Nat) (cx : Ctx) (t : CTy) (op : SliceOp) (pls : List Place)
     let b ← place fu cx pl
     let x ← expr fu cx n
     let f ← expr fu cx fill
+    -- `fill` is always evaluated even when shrinking (`nn ≤ l` takes the `take` branch)
+    record f.tm
     let (d, E) ← listElem b.ty
     let nn ← idx64 x
     let l ← lenTm d b.tm
@@ -1650,7 +1822,8 @@ def sliceOpE (fuel : Nat) (cx : Ctx) (t : CTy) (op : SliceOp) (pls : List Place)
     assignPlace fu cx pl ⟨.call (← takeFn d) (pairTm b.tm (← idx64 x)), b.ty⟩
     pure unitT
   | .bufSwap, [pl], [] =>
-    let _ ← place fu cx pl
+    let b ← place fu cx pl
+    record b.tm
     pure unitT
   | .bufSwap, [pl], [i, j] =>
     let b ← place fu cx pl
@@ -1725,7 +1898,10 @@ def exprK (fuel : Nat) (cx : Ctx) (k : K) (e : Expr) (kv : TT → M Tm) : M Tm :
           | [] => Tm.ff
           | c :: cs => cs.foldl Tm.bor c
         (cond, body)
-    if exprCalls scrut && (scrut matches .call ..) then
+    let scrutReads := readLocals scrut
+    let armsWriteScrut := (arms.map (·.body) ++ dflt.toList).any fun b =>
+      (exprWrites b).any scrutReads.contains
+    if exprCalls scrut && (scrut matches .call ..) && !armsWriteScrut then
       -- a call (`f(x)?` reads the payload through the same call): a join point takes its
       -- value, a hidden local stands for it in the arms
       let tmp := s!"$scrut{(← get).fns.size}"
@@ -1753,9 +1929,11 @@ def exprK (fuel : Nat) (cx : Ctx) (k : K) (e : Expr) (kv : TT → M Tm) : M Tm :
       if op == .and then branchesK fu cx k T [(ct, r)] (some (lit false)) kv
       else branchesK fu cx k T [(ct, lit true)] (some r) kv
     else
-      -- the left value waits in a hidden local while the right operand is translated
+      -- the left value waits in a hidden local while the right operand is translated;
+      -- record its traps first so an early `return`/`break` in `r` cannot drop them
       let tmp := s!"$tmp{(← get).fns.size}.{(← get).env.length}"
       exprK fu cx k l fun a => do
+        record a.tm
         bindVar tmp a
         exprK fu cx k r fun b => do
           let a' ← lookupVar tmp
@@ -1777,7 +1955,9 @@ def branchesK (fuel : Nat) (cx : Ctx) (k : K) (T : RTy) (arms : List (Tm × Expr
       let (j, ls) ← mkJoin (cx.self.map (·.name) |>.getD "law") k.resTy true [T] fun _ xs => do
         kv (xs.headD ⟨.lit .unit, .unit⟩)
       pure fun v => do
+        if v.ty != T then throw "kernel translation: branch type mismatch"
         restoreScope names
+        checkLocalTys (saved.env.map fun (x, t) => (x, t.ty))
         emit (.call j (← localsTuple ls [v.tm]))
     else pure fun v => do restoreScope names; kv v
   let pre := (← get).eff
@@ -1798,15 +1978,17 @@ def callK (fuel : Nat) (cx : Ctx) (k : K) (callee : String) (args : List CallArg
   let fu + 1 := fuel | tooDeep
   let p := cx.prog
   let some f := p.findFunc? callee | throw s!"kernel translation: unknown function {callee}"
-  let (r, muts) ← callRaw fu cx callee args
+  let (r, muts, idxs) ← callRaw fu cx callee args
   let ret ← tyOf p f.ret
-  let (j, ls) ← mkJoin (cx.self.map (·.name) |>.getD "law") k.resTy true [r.ty] fun _ xs => do
+  let (j, ls) ← mkJoin (cx.self.map (·.name) |>.getD "law") k.resTy true
+      (r.ty :: idxs.map fun _ => .bv 64) fun _ xs => do
     let res := (xs.headD r).tm
+    let idxTms := (xs.drop 1).map (·.tm)
     let n := muts.length + 1
-    for (pl, i) in muts.zipIdx do
-      assignPlace fu cx pl ⟨proj n (i + 1) res, ← tyOf p pl.ty⟩
+    for ((pp, plTy), i) in muts.zipIdx do
+      assignPlacePath cx idxTms pp ⟨proj n (i + 1) res, ← tyOf p plTy⟩
     kv ⟨proj n 0 res, ret⟩
-  emit (.call j (← localsTuple ls [r.tm]))
+  emit (.call j (← localsTuple ls (r.tm :: idxs)))
 
 def stmtsK (fuel : Nat) (cx : Ctx) (k : K) (ss : List Stmt) (next : M Tm) : M Tm := do
   let fu + 1 := fuel | tooDeep
@@ -1823,11 +2005,9 @@ def stmtsK (fuel : Nat) (cx : Ctx) (k : K) (ss : List Stmt) (next : M Tm) : M Tm
       -- (also when a local was just bound to a call: it is computed once, not at every use)
       let boundCall ← match s with
         | .let _ n _ _ _ | .assign _ (.var _ n _) _ => do
-          let fns := (← get).fns
+          let st ← get
           let v ← lookupVar n
-          pure (mayFailT (fun f => match fns[f]? with
-            | some (nm, _) => totalHelper nm
-            | none => false) v.tm && !(v.tm matches .var _))
+          pure (mayFailT (totalFn st) v.tm && !(v.tm matches .var _))
         | _ => pure false
       if (boundCall ||
           (← get).env.foldl (fun n (_, v) => n + sizeUpTo 2000 v.tm) 0 > 2000) then
@@ -1847,7 +2027,26 @@ def stmtsK (fuel : Nat) (cx : Ctx) (k : K) (ss : List Stmt) (next : M Tm) : M Tm
       | none => refuse "`break` outside a loop"
     | .expr _ e => exprK fu cx k e fun v => do record v.tm; stmtsK fu cx k rest next
     | .let _ n _ _ e => exprK fu cx k e fun v => do record v.tm; bindVar n v; stmtsK fu cx k rest next
-    | .assign _ pl e => exprK fu cx k e fun v => do assignPlace fu cx pl v; stmtsK fu cx k rest next
+    | .assign _ pl e =>
+      match pl with
+      | .var _ _ _ => exprK fu cx k e fun v => do assignPlace fu cx pl v; stmtsK fu cx k rest next
+      | _ =>
+        -- Evaluate the place and record its bounds-check traps before `e`, binding its indices
+        -- to hidden locals so join points created by `e` carry the pre-`e` index values.
+        let (cur, pp, idxs) ← evalMutPlace fu cx pl []
+        record cur.tm
+        let baseId := (← get).fns.size
+        let envLen := (← get).env.length
+        let mut tmpNames : List String := []
+        for (idxTm, j) in idxs.zipIdx do
+          let tmp := s!"$idx{baseId}.{envLen}.{j}"
+          bindVar tmp ⟨idxTm, .bv 64⟩
+          tmpNames := tmpNames ++ [tmp]
+        exprK fu cx k e fun v => do
+          let idxTms ← tmpNames.mapM fun tmp => do pure (← lookupVar tmp).tm
+          modify fun s => { s with env := s.env.filter fun (x, _) => !tmpNames.contains x }
+          assignPlacePath cx idxTms pp v
+          stmtsK fu cx k rest next
     | .forRange pos x w lo hi body =>
       let a ← expr fu cx lo
       let b ← expr fu cx hi
@@ -1895,12 +2094,14 @@ def loopK (fuel : Nat) (cx : Ctx) (k : K) (forB : Option (String × Nat × TT ×
   let fname := cx.self.map (·.name) |>.getD "law"
   -- the loop's answer when it ends here (the locals of the loop function)
   let done (ls : List String) : M Tm := do
+    checkLocalTys (ls.zip stateTys)
     let t ← localsTuple ls []
     emit (match ctl with | some d => .op1 (.tag d 0) t | none => t)
   let (lf, ls) ← mkJoin s!"{fname}$loop" resTy true [] fun me _ => do
     let names := (← get).env.map (·.1)
     let again : M Tm := do
       restoreScope names
+      checkLocalTys (names.zip stateTys)
       emit (.call me (← localsTuple names []))
     let k' : K := {
       resTy
@@ -1934,6 +2135,7 @@ def loopK (fuel : Nat) (cx : Ctx) (k : K) (forB : Option (String × Nat × TT ×
       let bodyTm ← match measure, mw with
         | some m, some w => do
           let mv ← expr fu cx m
+          if mv.ty != .bv w then throw "kernel translation: measure type mismatch"
           -- the measure is evaluated on every pass, also the first (its traps are traps)
           record mv.tm
           let first ← lookupVar hFirst

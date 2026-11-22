@@ -71,10 +71,49 @@ included (`Clever/Kernel/FromCoreSound.lean`, SPEC-v3 §9.7). -/
 (`Rec.CoreSem`), traps included (`Clever/Kernel/Rec/FromCoreSound.lean`). -/
 
 #print axioms Clever.Kernel.Rec.FromCoreSound.law_sound
+#print axioms Clever.Kernel.Rec.FromCoreSound.law_sound_first
 #print axioms Clever.Kernel.Rec.FromCoreSound.law_sound_den
 #print axioms Clever.Kernel.Rec.FromCoreSound.law_valid
 #print axioms Clever.Kernel.Rec.FromCoreSound.law_core
+#print axioms Clever.Kernel.Rec.FromCoreSound.lawK_sound
+#print axioms Clever.Kernel.Rec.FromCoreSound.lawK_sound_first
+#print axioms Clever.Kernel.Rec.FromCoreSound.lawK_sound_den
+#print axioms Clever.Kernel.Rec.FromCoreSound.lawK_valid
+#print axioms Clever.Kernel.Rec.FromCoreSound.lawK_core
+#print axioms Clever.Kernel.Rec.FromCoreSound.bindLawParams_ok
+#print axioms Clever.Kernel.Rec.FromCoreSound.bindLawParams_nodup_fresh
 #print axioms Clever.Kernel.Rec.FromCoreSound.all
+#print axioms Clever.Kernel.Rec.FromCoreSound.pe_call
+#print axioms Clever.Kernel.Rec.FromCoreSound.pe_ofPlace
+#print axioms Clever.Kernel.Rec.FromCoreSound.pe_arrayLit
+#print axioms Clever.Kernel.Rec.FromCoreSound.pe_arrayRepeat
+#print axioms Clever.Kernel.Rec.FromCoreSound.pe_index
+#print axioms Clever.Kernel.Rec.FromCoreSound.pe_sliceOp
+#print axioms Clever.Kernel.Rec.FromCoreSound.ps_letTuple
+#print axioms Clever.Kernel.Rec.FromCoreSound.ps_assign_index
+#print axioms Clever.Kernel.Rec.FromCoreSound.ps_forRange
+#print axioms Clever.Kernel.Rec.FromCoreSound.pf_fnIndex
+#print axioms Clever.Kernel.Rec.FromCoreSound.pt_tailStmts
+#print axioms Clever.Kernel.Rec.FromCoreSound.callK_ok
+#print axioms Clever.Kernel.Rec.FromCoreSound.branchesK_ok
+#print axioms Clever.Kernel.Rec.FromCoreSound.loopK_for_ok
+#print axioms Clever.Kernel.Rec.FromCoreSound.loopK_while_ok
+#print axioms Clever.Kernel.Rec.FromCoreSound.checkpoint_join_ok
+#print axioms Clever.Kernel.Rec.FromCoreSound.pek_exprK
+#print axioms Clever.Kernel.Rec.FromCoreSound.psk_stmtsK
+#print axioms Clever.Kernel.Rec.FromCoreSound.callOK_all
+#print axioms Clever.Kernel.Rec.FromCoreSound.cT_sig
+#print axioms Clever.Kernel.Rec.FromCoreSound.evalK_lift
+#print axioms Clever.Kernel.Rec.FromCoreSound.totalIn_eq
+#print axioms Clever.Kernel.Rec.FromCoreSound.place_ok
+#print axioms Clever.Kernel.Rec.FromCoreSound.args_ok
+#print axioms Clever.Kernel.Rec.FromCoreSound.joinEnv_envRel
+#print axioms Clever.Kernel.Rec.FromCoreSound.readPlace_ne_trap
+#print axioms Clever.Kernel.Rec.FromCoreSound.extendsSt_kf
+#print axioms Clever.Kernel.Rec.FromCoreSound.GQ.frame
+#print axioms Clever.Kernel.Rec.FromCoreSound.joinEnv_rel
+#print axioms Clever.Kernel.Rec.FromCoreSound.lookup_joinEnvK
+#print axioms Clever.Kernel.Rec.FromCoreSound.visible_lookup
 #print axioms Clever.Kernel.Rec.FromCoreSound.binop_ok
 #print axioms Clever.Kernel.Rec.FromCoreSound.enc_beq
 #print axioms Clever.Kernel.Rec.FromCoreSound.tyOf_adt
@@ -84,5 +123,20 @@ included (`Clever/Kernel/FromCoreSound.lean`, SPEC-v3 §9.7). -/
 #print axioms Clever.Kernel.Rec.FromCoreSound.cases_suffix
 #print axioms Clever.Kernel.Rec.FromCoreSound.ev_armCond
 #print axioms Clever.Kernel.Rec.FromCoreSound.frag_k
-#print axioms Clever.Kernel.Rec.FromCoreSound.denWith_nc
+#print axioms Clever.Kernel.Rec.FromCoreSound.record_ok
+#print axioms Clever.Kernel.Rec.FromCoreSound.mf_eq
+#print axioms Clever.Kernel.Rec.FromCoreSound.armsE_ok
+#print axioms Clever.Kernel.Rec.FromCoreSound.pe_cases_core
+#print axioms Clever.Kernel.Rec.FromCoreSound.pe_ite
+#print axioms Clever.Kernel.Rec.FromCoreSound.pe_andor
 #print axioms Clever.Kernel.Rec.tyEq_iff
+
+/-! The least fixed point of a signature as a callee (`Clever/Kernel/Rec/Lim.lean`): it never
+runs out of fuel, unfolds exactly, and agrees with the fuel semantics where it has a value. -/
+
+#print axioms Clever.Kernel.Rec.cT_unfold
+#print axioms Clever.Kernel.Rec.cT_ne_more
+#print axioms Clever.Kernel.Rec.cT_ok_den
+#print axioms Clever.Kernel.Rec.holds_cT
+#print axioms Clever.Kernel.Rec.den_cT
+#print axioms Clever.Kernel.Rec.lim_den
