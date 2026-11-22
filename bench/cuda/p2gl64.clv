@@ -1,0 +1,150 @@
+// 64-bit Goldilocks (`gl64`-style `< 2^64` folded) Poseidon2-12 on CUDA GPU.
+// Keeps all 12 lanes in 64-bit U64 registers (no U128[12] MDS intermediates), matching
+// supranational/sppark `gl64_t` register density (~42-48 regs, 0 spills) while staying
+// 100% safe, portable, and bit-exact with canonical Plonky3 Goldilocks-12 Poseidon2.
+import examples.{initialRc, internalRc, terminalRc}
+
+const P: U64 = 0xFFFF_FFFF_0000_0001
+const EPSILON: U64 = 0xFFFF_FFFF
+
+private const INITIAL_RC: Array<U64, 48> = initialRc()
+private const INTERNAL_RC: Array<U64, 22> = internalRc()
+private const TERMINAL_RC: Array<U64, 48> = terminalRc()
+private const DIAG: Array<U64, 12> = [
+  0xFFFFFFFEFFFFFFFFu64, 0x0000000000000001u64, 0x0000000000000002u64, 0x7FFFFFFF80000001u64,
+  0x0000000000000003u64, 0x0000000000000004u64, 0x7FFFFFFF80000000u64, 0xFFFFFFFEFFFFFFFEu64,
+  0xFFFFFFFEFFFFFFFDu64, 0xBFFFFFFF40000001u64, 0x3FFFFFFFC0000000u64, 0xDFFFFFFF20000001u64
+]
+
+inline fun canon(x: U64): U64 = if (x >= P) { x -% P } else { x }
+
+// a + b mod P, result in [0, 2^64) for any U64 inputs.
+inline fun add64(a: U64, b: U64): U64 {
+  val (s, c1) = addCarry(a, b, false)
+  val (t, c2) = addCarry(s, select(c1, EPSILON, 0u64), false)
+  t +% select(c2, EPSILON, 0u64)
+}
+
+// a + rc mod P where rc < P: at most one carry-fold is needed.
+inline fun addRc64(a: U64, rc: U64): U64 {
+  val (s, c) = addCarry(a, rc, false)
+  s +% select(c, EPSILON, 0u64)
+}
+
+// Fold 128-bit (lo, hi) mod P into [0, 2^64) using 2^64 = EPSILON and 2^96 = -1 (mod P).
+// Branchless sppark-order reduction: lo + hiLo*EPS - hiHi + c*EPS (c in {-1, 0, +1}),
+// bit-exact across CPU, interpreter, and GPU (`IMAD.WIDE.U32` fused in Backend.Cuda).
+inline fun reduce128_64(lo: U64, hi: U64): U64 {
+  val hiLo = hi & EPSILON
+  val hiHi = hi >> 32u64
+  val t1 = (hiLo << 32u64) -% hiLo
+  val (s0, c0) = addCarry(lo, t1, false)
+  val (s1, b0) = subBorrow(s0, hiHi, false)
+  val c = select(c0, 1u64, 0u64) -% select(b0, 1u64, 0u64)
+  val adj = ((0u64 -% c) & EPSILON) | (c & 0xFFFF_FFFF_0000_0000u64)
+  s1 +% adj
+}
+
+inline fun mul64(a: U64, b: U64): U64 = reduce128_64(a *% b, mulHi(a, b))
+
+// a * b + acc mod P in [0, 2^64): mulHi(a, b) <= 2^64 - 2, so adding carry never wraps.
+inline fun mulAdd64(a: U64, b: U64, acc: U64): U64 {
+  val (lo, c) = addCarry(a *% b, acc, false)
+  val hi = mulHi(a, b) +% select(c, 1u64, 0u64)
+  reduce128_64(lo, hi)
+}
+
+inline fun exp7_64(x: U64): U64 {
+  val x2 = mul64(x, x)
+  val x3 = mul64(x2, x)
+  val x4 = mul64(x2, x2)
+  mul64(x3, x4)
+}
+
+inline fun mat4_64(s: &mut Array<U64, 12>, o: U32) {
+  val x0 = s[o]
+  val x1 = s[o +% 1u32]
+  val x2 = s[o +% 2u32]
+  val x3 = s[o +% 3u32]
+  val t01 = add64(x0, x1)
+  val t23 = add64(x2, x3)
+  val t0123 = add64(t01, t23)
+  val t01123 = add64(t0123, x1)
+  val t01233 = add64(t0123, x3)
+  s[o] = add64(t01123, t01)
+  s[o +% 1u32] = add64(t01123, add64(x2, x2))
+  s[o +% 2u32] = add64(t01233, t23)
+  s[o +% 3u32] = add64(t01233, add64(x0, x0))
+}
+
+inline fun extLinear64(s: &mut Array<U64, 12>) {
+  mat4_64(s, 0u32)
+  mat4_64(s, 4u32)
+  mat4_64(s, 8u32)
+  val sum0 = add64(add64(s[0], s[4]), s[8])
+  val sum1 = add64(add64(s[1], s[5]), s[9])
+  val sum2 = add64(add64(s[2], s[6]), s[10])
+  val sum3 = add64(add64(s[3], s[7]), s[11])
+  s[0] = add64(s[0], sum0)
+  s[1] = add64(s[1], sum1)
+  s[2] = add64(s[2], sum2)
+  s[3] = add64(s[3], sum3)
+  s[4] = add64(s[4], sum0)
+  s[5] = add64(s[5], sum1)
+  s[6] = add64(s[6], sum2)
+  s[7] = add64(s[7], sum3)
+  s[8] = add64(s[8], sum0)
+  s[9] = add64(s[9], sum1)
+  s[10] = add64(s[10], sum2)
+  s[11] = add64(s[11], sum3)
+}
+
+inline fun intLinear64(s: &mut Array<U64, 12>) {
+  var sum = s[0]
+  for (i in 1u32 until 12u32) { sum = add64(sum, s[i]) }
+  for (i in 0u32 until 12u32) { s[i] = mulAdd64(s[i], DIAG[i], sum) }
+}
+
+kernel fun permuteGl64(s: &mut Array<U64, 12>) {
+  extLinear64(s)
+  @rolled for (r in 0u32 until 4u32) {
+    val base = r *% 12u32
+    for (i in 0u32 until 12u32) {
+      s[i] = exp7_64(addRc64(s[i], INITIAL_RC[base +% i]))
+    }
+    extLinear64(s)
+  }
+  @rolled for (r in 0u32 until 22u32) {
+    s[0] = exp7_64(addRc64(s[0], INTERNAL_RC[r]))
+    intLinear64(s)
+  }
+  @rolled for (r in 0u32 until 4u32) {
+    val base = r *% 12u32
+    for (i in 0u32 until 12u32) {
+      s[i] = exp7_64(addRc64(s[i], TERMINAL_RC[base +% i]))
+    }
+    extLinear64(s)
+  }
+}
+
+export fun permChainBatch(states: &mut Slice<U64>, rounds: U32) {
+  par(gpu) for (i, s in states.chunksExact(12)) {
+    var st: Array<U64, 12> = [
+      s[0], s[1], s[2], s[3], s[4], s[5],
+      s[6], s[7], s[8], s[9], s[10], s[11]
+    ]
+    for (r in 0u32 until rounds) { permuteGl64(st) }
+    for (j in 0u32 until 12u32) { s[j] = canon(st[j]) }
+  }
+}
+
+export fun permChainBatchCpu(states: &mut Slice<U64>, rounds: U32) {
+  par for (i, s in states.chunksExact(12)) {
+    var st: Array<U64, 12> = [
+      s[0], s[1], s[2], s[3], s[4], s[5],
+      s[6], s[7], s[8], s[9], s[10], s[11]
+    ]
+    for (r in 0u32 until rounds) { permuteGl64(st) }
+    for (j in 0u32 until 12u32) { s[j] = canon(st[j]) }
+  }
+}

@@ -431,12 +431,23 @@ void clv_cuda_launch(clv_cuda_kernel *k, uint64_t count,
   kparams[nbufs + 3] = &batch_n;
 
   for (uint64_t lo = 0; lo < count; lo += CLV_BATCH) {
-    batch_n = (count - lo < CLV_BATCH) ? (count - lo) : CLV_BATCH;
-    base = lo;
-    unsigned int blk = (batch_n < (uint64_t)tpb) ? (unsigned int)batch_n : (unsigned int)tpb;
-    unsigned int grid = (unsigned int)((batch_n + blk - 1u) / blk);
-    CU_CHECK(cuLaunchKernel(c->fn, grid, 1, 1, blk, 1, 1, 0, g_stream, kparams, NULL),
-             "cuLaunchKernel");
+    uint64_t chunk = (count - lo < CLV_BATCH) ? (count - lo) : CLV_BATCH;
+    uint64_t full_blocks = chunk / (uint64_t)tpb;
+    uint64_t tail = chunk % (uint64_t)tpb;
+    if (full_blocks > 0) {
+      batch_n = full_blocks * (uint64_t)tpb;
+      base = lo;
+      CU_CHECK(cuLaunchKernel(c->fn, (unsigned int)full_blocks, 1, 1,
+                              (unsigned int)tpb, 1, 1, 0, g_stream, kparams, NULL),
+               "cuLaunchKernel");
+    }
+    if (tail > 0) {
+      batch_n = tail;
+      base = lo + full_blocks * (uint64_t)tpb;
+      CU_CHECK(cuLaunchKernel(c->fn, 1u, 1, 1,
+                              (unsigned int)tail, 1, 1, 0, g_stream, kparams, NULL),
+               "cuLaunchKernel");
+    }
   }
   CU_CHECK(cuStreamSynchronize(g_stream), "cuStreamSynchronize(kernel)");
   double t2 = now_s();

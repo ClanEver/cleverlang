@@ -37,7 +37,7 @@ def FCmp.cOp : FCmp → String
 /-- The float primitives. `w` is `w32` (`F32`) or `w64` (`F64`). -/
 inductive FloatPrim where
   | add (w : W) | sub (w : W) | mul (w : W) | div (w : W)
-  | sqrt (w : W)
+  | sqrt (w : W) | rsqrt (w : W)
   /-- `fma(a, b, c) = a * b + c`, rounded once. -/
   | fma (w : W)
   /-- Sign flip and sign clear: bit operations, exact also on NaN. -/
@@ -81,7 +81,7 @@ def name : FloatPrim → String
   | .fast p => s!"fast.{p.name}"
   | .relabel w => s!"{tag w}.relabel"
   | .add w => s!"{tag w}.add" | .sub w => s!"{tag w}.sub" | .mul w => s!"{tag w}.mul"
-  | .div w => s!"{tag w}.div" | .sqrt w => s!"{tag w}.sqrt" | .fma w => s!"{tag w}.fma"
+  | .div w => s!"{tag w}.div" | .sqrt w => s!"{tag w}.sqrt" | .rsqrt w => s!"{tag w}.rsqrt" | .fma w => s!"{tag w}.fma"
   | .neg w => s!"{tag w}.neg" | .abs w => s!"{tag w}.abs"
   | .cmp op w => s!"{tag w}.{op.name}"
   | .cvt s d => s!"{tag s}.to{tag d}"
@@ -96,7 +96,7 @@ def typeOf (_name : String) (_form : Form) (_args : List ArgInfo) :
 
 def flowSig : FloatPrim → Sig
   | .add w | .sub w | .mul w | .div w => ⟨[.bv w, .bv w], [.bv w]⟩
-  | .sqrt w | .neg w | .abs w | .toBits w | .fromBits w | .relabel w => ⟨[.bv w], [.bv w]⟩
+  | .sqrt w | .rsqrt w | .neg w | .abs w | .toBits w | .fromBits w | .relabel w => ⟨[.bv w], [.bv w]⟩
   | .fast p => p.flowSig
   | .fma w => ⟨[.bv w, .bv w, .bv w], [.bv w]⟩
   | .cmp _ w => ⟨[.bv w, .bv w], [.bv .w1]⟩
@@ -114,6 +114,9 @@ def eval : FloatPrim → List PVal → List PVal
   | .mul w, [.bv _ x, .bv _ y] => [.bv w (SoftFloat.mul (fmtOf w) x y)]
   | .div w, [.bv _ x, .bv _ y] => [.bv w (SoftFloat.div (fmtOf w) x y)]
   | .sqrt w, [.bv _ x] => [.bv w (SoftFloat.sqrt (fmtOf w) x)]
+  | .rsqrt w, [.bv _ x] =>
+    let f := fmtOf w
+    [.bv w (SoftFloat.div f (SoftFloat.ofInt f false 1) (SoftFloat.sqrt f x))]
   | .fma w, [.bv _ x, .bv _ y, .bv _ z] => [.bv w (SoftFloat.fma (fmtOf w) x y z)]
   | .neg w, [.bv _ x] => [.bv w (SoftFloat.neg (fmtOf w) x)]
   | .abs w, [.bv _ x] => [.bv w (SoftFloat.abs (fmtOf w) x)]
@@ -197,6 +200,10 @@ def emitC (p : FloatPrim) (wasm : Bool) (dsts args : List String) : Except Strin
   | .sqrt w, [d], [a] =>
     let fn := if w == .w32 then "__builtin_sqrtf" else "__builtin_sqrt"
     .ok [s!"{d} = {fOut w s!"{fn}({fIn w a})"};"]
+  | .rsqrt w, [d], [a] =>
+    let fn := if w == .w32 then "__builtin_sqrtf" else "__builtin_sqrt"
+    let one := if w == .w32 then "1.0f" else "1.0"
+    .ok [s!"{d} = {fOut w s!"({one} / {fn}({fIn w a}))"};"]
   | .fma w, [d], [a, c, e] =>
     -- wasm has no fused multiply-add: the integer algorithm of the prelude; natively the
     -- hardware instruction where the target has one
@@ -358,6 +365,7 @@ def emitLean (p : FloatPrim) (args : List String) : String :=
   | .mul w, [a, c] => s!"(Flt.mul{w.bits} {a} {c})"
   | .div w, [a, c] => s!"(Flt.div{w.bits} {a} {c})"
   | .sqrt w, [a] => s!"(Flt.sqrt{w.bits} {a})"
+  | .rsqrt w, [a] => s!"(Flt.rsqrt{w.bits} {a})"
   | .fma w, [a, c, e] => s!"(Flt.fma{w.bits} {a} {c} {e})"
   | .neg w, [a] => s!"(Flt.neg{w.bits} {a})"
   | .abs w, [a] => s!"(Flt.abs{w.bits} {a})"
@@ -390,6 +398,7 @@ def leanPrelude (used : List FloatPrim) : List String :=
      s!"def Flt.mul{n} (a b : F{n}) : F{n} := {un} (Clever.SoftFloat.mul {f} a.bits.toNat b.bits.toNat)",
      s!"def Flt.div{n} (a b : F{n}) : F{n} := {un} (Clever.SoftFloat.div {f} a.bits.toNat b.bits.toNat)",
      s!"def Flt.sqrt{n} (a : F{n}) : F{n} := {un} (Clever.SoftFloat.sqrt {f} a.bits.toNat)",
+     s!"def Flt.rsqrt{n} (a : F{n}) : F{n} := {un} (Clever.SoftFloat.div {f} (Clever.SoftFloat.ofInt {f} false 1) (Clever.SoftFloat.sqrt {f} a.bits.toNat))",
      s!"def Flt.fma{n} (a b c : F{n}) : F{n} := {un} (Clever.SoftFloat.fma {f} a.bits.toNat b.bits.toNat c.bits.toNat)",
      s!"def Flt.neg{n} (a : F{n}) : F{n} := {un} (Clever.SoftFloat.neg {f} a.bits.toNat)",
      s!"def Flt.abs{n} (a : F{n}) : F{n} := {un} (Clever.SoftFloat.abs {f} a.bits.toNat)",
