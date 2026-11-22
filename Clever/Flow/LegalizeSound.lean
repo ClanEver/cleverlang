@@ -11,7 +11,7 @@ Work in progress; see the end of the file for the main theorems.
 namespace Clever.Flow.LegalizeSound
 
 open Clever.Flow Clever.Flow.Legalize Clever.Flow.CallSem
-open Clever.Flow.FlowSem (State Out opnd Res truncNat argsOk tyMap TyVal OpTy)
+open Clever.Flow.FlowSem (State Out opnd Res truncNat argsOk tyMap TyVal OpTy InstTy)
 
 variable {α β γ : Type}
 
@@ -1957,5 +1957,188 @@ theorem Rel.set (hRO : RepsOK c tm reps N K) {σ σ' σ1 : State} (hR : Rel c tm
       exact hfr y this.2 this.1
 
 end Write
+
+/-! ## One instruction at a time -/
+
+section Steps
+variable {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep} {N K : Nat}
+
+/-- The value of an operand of type `t` has that type. -/
+theorem opnd_ty {σ σ' : State} (hR : Rel c tm reps σ σ') {o : Operand} {t : VTy} {v : Nat}
+    (ho : opnd σ o = some v) (ht : OpTy tm o t) : TyVal (some t) v := by
+  cases o with
+  | imm w n =>
+    obtain ⟨rfl, hn⟩ := ht
+    simp only [opnd, Option.some.injEq] at ho; subst ho; exact hn
+  | «local» x =>
+    simp only [OpTy] at ht; simp only [opnd] at ho
+    have := hR.ty x v ho; rwa [ht] at this
+
+theorem cs_of {s s1 : LSt} {cs l : List Inst} (h : Ext s s1 cs)
+    (hc : s1.code.toList = s.code.toList ++ l) : cs = l := by
+  have := h.code; rw [hc] at this; exact (List.append_cancel_left this).symm
+
+theorem reach_mov1 {call : Oracle} {σ : State} {d : LocalId} {x : Operand} {v : Nat}
+    (h : opnd σ x = some v) : Reach call [.mov d x] σ (.next (σ.set d v)) :=
+  ⟨2, by simp [exec, h], by simp⟩
+
+theorem reach_mov2 {call : Oracle} {σ : State} {d0 d1 : LocalId} {x0 x1 : Operand}
+    {v0 v1 : Nat} (h0 : opnd σ x0 = some v0) (h1 : opnd σ x1 = some v1)
+    (hne : x1 ≠ .local d0) :
+    Reach call [.mov d0 x0, .mov d1 x1] σ (.next ((σ.set d0 v0).set d1 v1)) := by
+  have h1' : opnd (σ.set d0 v0) x1 = some v1 := by rw [opnd_set_ne hne]; exact h1
+  exact ⟨3, by simp [exec, h0, h1'], by simp⟩
+
+/-- The high limb a read yields is an immediate or a high limb (at least `N`). -/
+theorem rd_hi (hRO : RepsOK c tm reps N K) {o : Operand} {s s' : LSt} {a b : Operand}
+    (hs : s.reps = reps) (hrun : rd o c s = .ok (.two a b, s')) : OpAbove N b := by
+  cases o with
+  | imm w n =>
+    unfold rd at hrun
+    obtain ⟨k, s1, hk, hrun1⟩ := bind_ok.1 hrun
+    cases k with
+    | narrow => obtain ⟨h, -⟩ := pure_ok.1 hrun1; cases h
+    | native => obtain ⟨h, -⟩ := pure_ok.1 hrun1; cases h
+    | pair =>
+      obtain ⟨c', s2, hc', hrun2⟩ := bind_ok.1 hrun1
+      try dsimp only at hrun2
+      obtain ⟨h, -⟩ := pure_ok.1 hrun2; cases h; trivial
+  | «local» x =>
+    unfold rd at hrun
+    obtain ⟨r, s1, h1, hrun1⟩ := bind_ok.1 hrun
+    obtain ⟨h1, rfl⟩ := repOf_ok.1 h1
+    rw [hs] at h1
+    cases r with
+    | one i w => obtain ⟨h, -⟩ := pure_ok.1 hrun1; cases h
+    | ptr i => obtain ⟨h, -⟩ := pure_ok.1 hrun1; cases h
+    | vec i t => obtain ⟨h, -⟩ := pure_ok.1 hrun1; cases h
+    | two lo hi =>
+      obtain ⟨h, -⟩ := pure_ok.1 hrun1; cases h
+      exact (hRO.hi x lo hi h1).1
+
+/-- The representation of a local of type `t` (as `legFunc` builds it). -/
+theorem rep_for (hRO : RepsOK c tm reps N K) {d : LocalId} {r : Rep} (hd : reps[d]? = some r) :
+    ∃ t, tm.get? d = some t ∧ RepFor c d t r := by
+  obtain ⟨t, ht⟩ := hRO.keys d r hd
+  obtain ⟨r', hr', hf⟩ := hRO.typed d t ht
+  rw [hd] at hr'; cases hr'
+  exact ⟨t, ht, hf⟩
+
+/-- A destination's representation: its own id first. -/
+theorem rep_lo (hRO : RepsOK c tm reps N K) {d : LocalId} {r : Rep} (hd : reps[d]? = some r) :
+    d < N ∧ (∀ i w, r = .one i w → i = d) ∧ (∀ i, r = .ptr i → i = d) ∧
+      (∀ lo hi, r = .two lo hi → lo = d ∧ N ≤ hi ∧ hi < K) ∧ (∀ i t, r = .vec i t → i = d) := by
+  obtain ⟨hdN, -⟩ := repIds_spec hRO hd
+  obtain ⟨t, ht, hf⟩ := rep_for hRO hd
+  refine ⟨hdN, ?_, ?_, ?_, ?_⟩
+  · rintro i w rfl
+    cases t with
+    | bv w' =>
+      simp only [RepFor] at hf
+      split at hf <;> first | (obtain ⟨_, h⟩ := hf; cases h; done) | (obtain ⟨_, h⟩ := hf; cases h; rfl) | (cases hf; done) | (cases hf; rfl) | exact hf.elim
+    | ptr => cases hf
+    | vec l n => cases hf
+  · rintro i rfl
+    cases t with
+    | bv w' =>
+      simp only [RepFor] at hf
+      split at hf <;> first | (obtain ⟨_, h⟩ := hf; cases h; done) | (obtain ⟨_, h⟩ := hf; cases h; rfl) | (cases hf; done) | (cases hf; rfl) | exact hf.elim
+    | ptr => cases hf; rfl
+    | vec l n => cases hf
+  · rintro lo hi rfl
+    refine ⟨?_, hRO.hi d lo hi hd⟩
+    cases t with
+    | bv w' =>
+      simp only [RepFor] at hf
+      split at hf <;> first | (obtain ⟨_, h⟩ := hf; cases h; done) | (obtain ⟨_, h⟩ := hf; cases h; rfl) | (cases hf; done) | (cases hf; rfl) | exact hf.elim
+    | ptr => cases hf
+    | vec l n => cases hf
+  · rintro i t' rfl
+    cases t with
+    | bv w' =>
+      simp only [RepFor] at hf
+      split at hf <;> first | (obtain ⟨_, h⟩ := hf; cases h; done) | (obtain ⟨_, h⟩ := hf; cases h; rfl) | (cases hf; done) | (cases hf; rfl) | exact hf.elim
+    | ptr => cases hf
+    | vec l n => cases hf; rfl
+
+theorem emit_code {i : Inst} {c' : Cfg} {s s1 : LSt} {u : Unit}
+    (h : emitL i c' s = .ok (u, s1)) : s1.code.toList = s.code.toList ++ [i] := by
+  rw [emitL_run] at h; cases h; simp
+
+theorem emit_st {i : Inst} {c' : Cfg} {s s1 : LSt} {u : Unit}
+    (h : emitL i c' s = .ok (u, s1)) : s1 = { s with code := s.code.push i } := by
+  rw [emitL_run] at h; cases h; rfl
+
+theorem emit2_code {i j : Inst} {c' : Cfg} {s s1 : LSt} {u : Unit}
+    (h : (do emitL i; emitL j : LM Unit) c' s = .ok (u, s1)) :
+    s1.code.toList = s.code.toList ++ [i, j] := by
+  obtain ⟨u1, s2, h1, h2⟩ := bind_ok.1 h
+  rw [emit_code h2, emit_code h1]; simp
+
+theorem step_mov (hc : CfgOK c) (hRO : RepsOK c tm reps N K) {call' : Oracle}
+    {dst : LocalId} {src : Operand} {s s1 : LSt} (hs : s.reps = reps)
+    (hrun : legInst (.mov dst src) c s = .ok ((), s1)) {cs : List Inst} (hext : Ext s s1 cs)
+    {σ σ' : State} (hR : Rel c tm reps σ σ') (hty : ∃ t, OpTy tm src t ∧ tm.get? dst = some t)
+    {v : Nat} (hv : opnd σ src = some v) :
+    ∃ σ1, Reach call' cs σ' (.next σ1) ∧ Rel c tm reps (σ.set dst v) σ1 := by
+  obtain ⟨t, hst, hdt⟩ := hty
+  have htv := opnd_ty hR hv hst
+  unfold legInst at hrun
+  obtain ⟨c', s2, hc', hrun1⟩ := bind_ok.1 hrun
+  obtain ⟨rfl, rfl⟩ := read_ok.1 hc'
+  obtain ⟨r, s3, hr, hrun2⟩ := bind_ok.1 hrun1
+  obtain ⟨hr, rfl⟩ := repOf_ok.1 hr
+  obtain ⟨A, s4, hA, hrun3⟩ := bind_ok.1 hrun2
+  obtain ⟨rfl, hAh, hAf, hAb⟩ := rd_spec hc hR hRO hv hst hs hA
+  rw [hs] at hr
+  obtain ⟨hdN, hone, hptr, htwo, hvec⟩ := rep_lo hRO hr
+  have hfr1 : ∀ (d : LocalId) (w' : Nat), ∀ y, y < K → y ∉ repIds (Rep.one d .w32) →
+      ((σ'.set d w').env[y]? = σ'.env[y]?) := by
+    intro d w' y _ hy; simp [repIds] at hy; exact get_set_ne _ _ (Ne.symm hy)
+  have bad : ∀ {msg : String} {st : LSt}, ¬ (lfail msg : LM Unit) c' s4 = .ok ((), st) :=
+    lfail_ok
+  cases r with
+  | one d w =>
+    cases A with
+    | one x p =>
+      obtain rfl := hone d w rfl
+      rw [cs_of hext (emit_code hrun3)]
+      refine ⟨σ'.set d v, reach_mov1 hAh, Rel.set hRO hR hdt htv hr (get_set_self _ _ _) ?_⟩
+      intro y _ hy; simp [repIds] at hy; exact get_set_ne _ _ (Ne.symm hy)
+    | _ => exact absurd hrun3 bad
+  | ptr d =>
+    cases A with
+    | ptr x =>
+      obtain rfl := hptr d rfl
+      rw [cs_of hext (emit_code hrun3)]
+      refine ⟨σ'.set d v, reach_mov1 hAh, Rel.set hRO hR hdt htv hr (get_set_self _ _ _) ?_⟩
+      intro y _ hy; simp [repIds] at hy; exact get_set_ne _ _ (Ne.symm hy)
+    | _ => exact absurd hrun3 bad
+  | two d0 d1 =>
+    cases A with
+    | two x0 x1 =>
+      obtain ⟨e0, hN1, hK1⟩ := htwo d0 d1 rfl
+      have hd0N : d0 < N := e0 ▸ hdN
+      subst e0
+      have hx1 := rd_hi hRO hs hA
+      rw [cs_of hext (emit2_code hrun3)]
+      refine ⟨(σ'.set d0 (v % c'.limb.modulus)).set d1 (v / c'.limb.modulus),
+        reach_mov2 hAh.1 hAh.2 ?_, Rel.set hRO hR hdt htv hr ⟨?_, get_set_self _ _ _⟩ ?_⟩
+      · intro e; rw [e] at hx1; exact absurd hx1 (Nat.not_le.2 hd0N)
+      · rw [get_set_ne _ _ (Nat.ne_of_lt (Nat.lt_of_lt_of_le hd0N hN1)).symm, get_set_self]
+      · intro y _ hy
+        simp only [repIds, List.mem_cons, List.not_mem_nil, or_false, not_or] at hy
+        rw [get_set_ne _ _ (Ne.symm hy.2), get_set_ne _ _ (Ne.symm hy.1)]
+    | _ => exact absurd hrun3 bad
+  | vec d ty =>
+    cases A with
+    | vec x ty' =>
+      obtain rfl := hvec d ty rfl
+      rw [cs_of hext (emit_code hrun3)]
+      refine ⟨σ'.set d v, reach_mov1 hAh, Rel.set hRO hR hdt htv hr (get_set_self _ _ _) ?_⟩
+      intro y _ hy; simp [repIds] at hy; exact get_set_ne _ _ (Ne.symm hy)
+    | _ => exact absurd hrun3 bad
+
+end Steps
 
 end Clever.Flow.LegalizeSound
