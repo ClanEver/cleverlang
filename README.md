@@ -141,6 +141,7 @@ clever c apps/kv/main.clv --exe -o kv
 |---|---|---|
 | **C backend (`clever c`)** | Supported | Linux & macOS (`clang` / `gcc`, C11); `--exe`, `--caps=host`, `--trap=return`, `-g`. |
 | **WebAssembly (`clever wasm`)** | Supported | Freestanding wasm32 C linked by `clang` + `wasm-ld`; `--heap=host`, `--trap=return`. |
+| **WebAssembly, direct (`clever wasm --direct`)** | Supported (opt-in) | Clever's own Wasm 2.0 emitter, no clang/LLVM/wasm-opt; proved (`emitWasm_sound`, [docs/perf/WASM-DIRECT.md](docs/perf/WASM-DIRECT.md)); no float primitives yet. |
 | **JavaScript (`clever js`)** | Supported | Standalone ES modules; 64/128-bit arithmetic legalized to 32-bit limbs (`w32`); `-g` source maps. |
 | **Lean 4 model (`clever lean`)** | Supported | Core Lean 4.34 model with `#eval` differential testing and `proof by lean:` theorem checking. |
 | **Metal GPU (`clever metal`)** | macOS only | `par(gpu) for` AOT `.metallib` (via `xcrun metal`) or `--msl-source`; exact soft-float `F32` & opt-in `FastF32`. |

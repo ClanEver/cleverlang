@@ -25,6 +25,11 @@ clever wasm F -o out.wasm      emit a wasm binary (-o required) by the LLVM rout
                                (`wasm-c`) linked with clang (`CLEVER_CC`, else the first clang
                                found with the wasm32 target); `CLEVER_WASM_CFLAGS` replaces the
                                default `-O3`. `--via-c` names this route explicitly.
+clever wasm F -o out.wasm --direct
+                               Clever's own Wasm 2.0 emitter (Backend/WasmDirect.lean): no clang,
+                               no LLVM, no wasm-opt; the same exports, imports and ABI. Proved in
+                               Backend/WasmSound.lean (`emitWasm_sound`); CLEVER_WASM_DIRECT_REPORT=1
+                               lists the functions in the proven fragment
 clever wasm-c F [-o out.c]     emit the freestanding wasm32 C of the LLVM route
 clever lean F [-o Model.lean] [--calls CALLS]
                                emit the Lean model (namespace = output file stem, or Model);
@@ -54,7 +59,7 @@ def usage : String :=
   clever run F fn args... [--target c|wasm|js [--no-opt]] [--interp=fast|spec] [--stats]
   clever run F --calls CALLS [--target c|wasm|js [--no-opt]] [--interp=fast|spec]
   clever c F [-o out.c] [--no-opt] [--opt-off P1,P2,...] [--count-checks]
-  clever wasm F -o out.wasm [--no-opt] [--opt-off P1,P2,...] [--via-c]
+  clever wasm F -o out.wasm [--no-opt] [--opt-off P1,P2,...] [--via-c | --direct]
   clever wasm-c F [-o out.c] [--no-opt]
     c, wasm, wasm-c: [--caps=host] [--trap=return] [--heap=host (wasm)]
   clever c F --exe -o prog [--link host.c ...]    a native executable of main(io: Io)
@@ -78,6 +83,8 @@ structure Opts where
   optimize : Bool := true
   /-- `clever wasm` through wasm32 C and clang (`--via-c`, the default route). -/
   viaC : Bool := false
+  /-- `clever wasm --direct`: Clever's own Wasm 2.0 emitter, no clang. -/
+  direct : Bool := false
   /-- `--use-proofs M`: the proof manifest whose proven `ensures` clauses the optimized
   pipeline may assume (SPEC-v1 §6.4, §11.4). -/
   useProofs : Option String := none
@@ -133,6 +140,7 @@ where
     | "--calls" :: f :: rest, pos, o => go rest pos { o with calls := some f }
     | "--no-opt" :: rest, pos, o => go rest pos { o with optimize := false }
     | "--via-c" :: rest, pos, o => go rest pos { o with viaC := true }
+    | "--direct" :: rest, pos, o => go rest pos { o with direct := true }
     | "--use-proofs" :: m :: rest, pos, o => go rest pos { o with useProofs := some m }
     | "--check-elisions" :: rest, pos, o => go rest pos { o with checkElisions := true }
     | "--count-checks" :: rest, pos, o => go rest pos { o with countChecks := true }
@@ -362,6 +370,31 @@ def findWasmCC : IO (Option String) := do
     if ← hasWasm32 cc then return some cc
   return none
 
+/-- `clever wasm --direct`: the direct Wasm 2.0 emitter (`Driver.compileWasmDirect`).
+`CLEVER_WASM_DIRECT_PASSES=0` skips its stackification and coalescing passes. -/
+def cmdWasmDirect (file : String) (out : Option String) (optimize : Bool)
+    (manifest : Option String := none) (opts : Flow.Optimize.Options := {}) : IO UInt32 :=
+  withSource file fun src => do
+    let some p := out
+      | IO.eprintln "clever wasm: -o out.wasm is required"; return 2
+    let proven ← match ← provenOf file src manifest with
+      | .ok p => pure p
+      | .error e => IO.eprintln e; return 1
+    let passes := (← IO.getEnv "CLEVER_WASM_DIRECT_PASSES") != some "0"
+    let flow := ((← IO.getEnv "CLEVER_WASM_DIRECT_FLOW").filter (· != "")).getD "hybrid"
+    let simd := (← IO.getEnv "CLEVER_WASM_DIRECT_SIMD") != some "0"
+    if (← IO.getEnv "CLEVER_WASM_DIRECT_REPORT") == some "1" then
+      match Driver.compileWasmDirectReport src optimize proven opts passes flow simd with
+      | .ok (bytes, inFrag, total) =>
+        IO.FS.writeBinFile p bytes
+        IO.eprintln s!"wasm-direct: {inFrag.length} of {total} functions in the proven fragment (emitWasm_sound): {", ".intercalate inFrag}"
+        return 0
+      | .error e => reportError file e
+    else
+    match Driver.compileWasmDirect src optimize proven opts passes flow simd with
+    | .ok bytes => IO.FS.writeBinFile p bytes; return 0
+    | .error e => reportError file e
+
 /-- `clever wasm` (the default route, also `--via-c`): wasm32 C (`Driver.compileWasmC`)
 written to a temporary file and linked by clang with `Driver.wasmCFlags`. -/
 def cmdWasmViaC (file : String) (out : Option String) (optimize : Bool)
@@ -516,7 +549,15 @@ def mainCompiler (argv : List String) : IO UInt32 := do
           writeText out c
         | .error e => reportError file e
   | ["wasm", file] =>
-    cmdWasmViaC file out optimize useProofs opts host
+    if o.direct && o.viaC then do
+      IO.eprintln "clever wasm: --via-c and --direct are mutually exclusive"
+      return 2
+    else if o.direct then
+      if hostSet || o.debug then do
+        IO.eprintln "clever wasm --direct: --caps=host, --trap=return, --heap=host and -g need the C route"
+        return 2
+      else cmdWasmDirect file out optimize useProofs opts
+    else cmdWasmViaC file out optimize useProofs opts host
   | ["wasm-c", file] => emitProven file out useProofs fun src proven =>
       Driver.compileWasmC src optimize proven opts host
   | ["lean", file] => cmdLean file out calls

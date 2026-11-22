@@ -1326,6 +1326,18 @@ def legalizeWasmC (m : Module) : Except String Module := do
   validate (some .wasm) m' (allowVec := true)
   pure m'
 
+/-- Legalize for `Target.wasm` for the direct emitter (`Backend.WasmDirect`, `clever wasm
+--direct`): `mulhiU 64` stays one instruction (the emitter expands it inline into four
+32×32→64-bit multiplies), and with `keepVec` the 128-bit vectors stay vectors (`v128`). A
+module whose vectors the emitter cannot keep (`WasmDirect.vecOk`) is passed with `keepVec =
+false` and scalarized first, as for the reference route. -/
+def legalizeWasmDirect (m : Module) (keepVec : Bool) (shortMulhi : Bool := true) :
+    Except String Module := do
+  let m ← if keepVec then pure m else Scalarize.run m
+  let m' ← legalizeWith { wasmCfg with keepMulhi := true, keepVec, shortMulhi } m
+  validate (some .wasm) m' (allowVec := keepVec)
+  pure m'
+
 /-- Rewrite `m` so that it only uses what `t` supports (`Target.supports` plus the per-target
 notes in `IR.lean`), and set `target := some t`.
 

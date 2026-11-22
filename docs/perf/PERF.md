@@ -234,7 +234,8 @@ multiplies stay inline. No trap check is involved in this; it only changes how o
 arithmetic operation is lowered.
 
 (Removed on 2026-11-14: the direct emitter and `--direct` no longer exist; this section
-records what it measured.) `clever wasm F --direct -o out.wasm` was Clever's own binary emitter. It needs no clang, has
+records what it measured. Since 2026-11-22 `clever wasm --direct` is a new, verified Wasm 2.0
+emitter: [WASM-DIRECT.md](WASM-DIRECT.md).) `clever wasm F --direct -o out.wasm` was Clever's own binary emitter. It needs no clang, has
 the same exports, imports, ABI and feature set, and is the **reference path**: it is kept
 correct and tested on every program, and it is not where tuning effort goes. Five wasm-only
 optimizer steps were added to it before the LLVM route existed (scalar helper flattening,
