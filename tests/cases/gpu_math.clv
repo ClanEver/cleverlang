@@ -1,0 +1,17 @@
+// The F32 functions GPU kernels can use (lib/std/math.clv: `exp`, `ln`, `tanh` in F32
+// arithmetic only), elementwise in `par(gpu)` bodies: the same F32 code on every target, so a
+// GPU computes the CPU's bits. Expected values: tests/models/expects/floats.py (within 1 ulp
+// for exp and ln, 2 for tanh, of the correctly rounded value).
+import std.*
+
+export fun expK(out: &mut Slice<F32>, x: &Slice<F32>) {
+  par(gpu) for (i, o in out.elements()) { o = x[i].exp() }
+}
+
+export fun lnK(out: &mut Slice<F32>, x: &Slice<F32>) {
+  par(gpu) for (i, o in out.elements()) { o = x[i].ln() }
+}
+
+export fun tanhK(out: &mut Slice<F32>, x: &Slice<F32>) {
+  par(gpu) for (i, o in out.elements()) { o = x[i].tanh() }
+}

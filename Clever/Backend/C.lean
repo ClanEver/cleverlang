@@ -3,6 +3,7 @@ import Clever.Flow.Atomic
 import Clever.Flow.Locked
 import Clever.Flow.IR
 import Clever.Prim.Hw
+import Clever.Prim.GpuHw
 
 /-!
 # Clever.Backend.C — Flow (legalized for `.c`) → C source
@@ -909,6 +910,9 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
   | none => return [hdr, sig ++ " {"] ++ reference ++ ["}"] ++
       (if mc.debugFile.isSome then [lineResetMarker] else []) ++ [""]
   | some n =>
+    -- a GPU intrinsic (Prim/GpuHw.lean): no CPU has the instruction, the body is the code
+    if Prim.GpuHw.names.contains n then
+      return [hdr, sig ++ " {"] ++ reference ++ ["}", ""]
     -- a hardware intrinsic (SPEC-v1 §8.1): the instruction, and the reference body as the
     -- fallback when the target lacks the feature or `CLEVER_NO_HW` is defined
     let some i := Prim.Hw.find? n

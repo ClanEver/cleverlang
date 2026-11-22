@@ -19,14 +19,16 @@ extern "C" {
 #endif
 
 /* One kernel: the name of its `extern "C" __global__` function, its CUDA C++ source, the
- * runtime's internal cache (compiled CUmodule + CUfunction; 0 until first launch), and
- * optional ahead-of-time PTX/cubin bytes. */
+ * runtime's internal cache (compiled CUmodule + CUfunction; 0 until first launch), optional
+ * ahead-of-time PTX/cubin bytes, and the GPU threads per index (1, or 32 for a kernel whose
+ * body runs warp reductions: one warp per index). */
 typedef struct {
   const char *name;
   const char *source;
   void *state;
   const unsigned char *ptx;
   uint64_t ptx_len;
+  uint32_t lanes;
 } clv_cuda_kernel;
 
 /* One chunk source: `count * stride` bytes at `ptr`; `writable` if the kernel may write.
@@ -39,14 +41,36 @@ typedef struct {
   uint64_t bytes;
 } clv_cuda_buf;
 
-/* Run `k` with one GPU thread per index 0 .. count-1 and wait for completion.
+/* Run `k` with `k->lanes` GPU threads per index 0 .. count-1. `caps` are the captured
+ * scalars, passed by value.
+ *
+ * A buffer inside a device buffer (clv_cuda_device_alloc) is used in place. When every
+ * buffer is one, the launch is queued on the runtime's stream and this returns at once;
+ * clv_cuda_sync waits for it. Otherwise the other buffers are copied to the device and
+ * the writable ones back, and this waits for the launch (and everything queued before).
  *
  * Does not return if: there is no CUDA device, the kernel does not compile, or CUDA
- * reports an error (a message on stderr, then abort()); or a thread trapped
- * (__builtin_trap(), like any Clever trap; buffer contents are then unspecified). */
+ * reports an error (a message on stderr, then abort()); or, when it waits, a thread of
+ * this or a queued launch trapped (__builtin_trap(), like any Clever trap; buffer contents
+ * are then unspecified). */
 void clv_cuda_launch(clv_cuda_kernel *k, uint64_t count,
                      const clv_cuda_buf *bufs, uint32_t nbufs,
-                     uint64_t *caps, uint32_t ncaps);
+                     const uint64_t *caps, uint32_t ncaps);
+
+/* Wait for every queued launch; __builtin_trap() if a thread of one trapped. Returns at
+ * once when none is queued. `clever cuda` calls it wherever host code could observe a
+ * queued launch (Clever/Flow/GpuFence.lean): before any memory access, call or return. */
+void clv_cuda_sync(void);
+
+/* Device buffers: zeroed CUDA managed memory that prefers the device. The host reads and
+ * writes it through the returned pointer (the driver moves pages on demand); launches use
+ * it in place, so data uploaded once stays in device memory across launches and calls.
+ * clv_cuda_device_prefetch moves a range to the device ahead of its first launch (after
+ * the host wrote it). Never returns NULL: no device or no memory aborts. Free only with
+ * clv_cuda_device_free. */
+void *clv_cuda_device_alloc(size_t bytes);
+void clv_cuda_device_prefetch(const void *p, size_t bytes);
+void clv_cuda_device_free(void *p);
 
 /* 1 if a CUDA device is available. Never aborts. */
 int clv_cuda_available(void);
@@ -59,7 +83,7 @@ void clv_cuda_free(void *p, size_t bytes);
 /* Totals since the last reset, in seconds, for benchmarks.
  * `compile_s`: NVRTC compile + cuModuleLoad (once per kernel).
  * `h2d_s`: buffer preparation + host-to-device copies.
- * `gpu_s`: kernel launch + synchronize.
+ * `gpu_s`: kernel launches + waiting for them.
  * `d2h_s`: device-to-host copies of writable buffers. */
 typedef struct {
   uint64_t launches, h2d_bytes, d2h_bytes;

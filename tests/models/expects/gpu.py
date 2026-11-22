@@ -17,6 +17,25 @@ def register(m):
     mul, wadd, wmul, rem = m.mul, m.wadd, m.wmul, m.rem
     CASE = m.CASE
 
+    # ---- gpu_dp4a: c + the dot product of the four signed bytes of a and b, wrapping
+    def sbytes(x):
+        return [((x >> (8 * k)) & 0xFF) - (0x100 if (x >> (8 * k)) & 0x80 else 0) for k in range(4)]
+
+    def dp4a(a, b, c):
+        s = c + sum(p * q for p, q in zip(sbytes(a), sbytes(b)))
+        s &= 0xFFFFFFFF
+        return s - (1 << 32) if s >> 31 else s
+
+    rng4 = __import__("random").Random(0xD94A)
+    da = [0, 0xFFFFFFFF, 0x80808080, 0x7F7F7F7F, 0x7F80FF01] + [rng4.getrandbits(32) for _ in range(60)]
+    db = [0, 0xFFFFFFFF, 0x80808080, 0x80808080, 0x01FF8002] + [rng4.getrandbits(32) for _ in range(60)]
+    dc = [0, 2**31 - 1, -2**31, 5, 5] + [rng4.randrange(-2**31, 2**31) for _ in range(60)]
+    lst = lambda vs: "[" + ",".join(map(str, vs)) + "]"  # noqa: E731
+    CASE["gpu_dp4a"] = [
+        ("dp4aK", lambda o, a, b, c: Out(None, ("out", [dp4a(x, y, z) for x, y, z in zip(da, db, dc)])),
+         [[lst([0] * len(da)), lst(da), lst(db), lst(dc)]]),
+    ]
+
     def idx(a, i):
         if i >= len(a):
             raise Trap(OOB)

@@ -7,7 +7,9 @@ use it), and for both the optimized and `--no-opt` builds of each:
   clever cuda F -> C with embedded CUDA launch stubs -> cc linked with
   runtime/clever_cuda.c (and runtime/clever_rt.c when needed) + tools/c_harness.py
 
-Every call of the program's .expect file runs on the live CUDA GPU and must match:
+Every call of the program's .expect file runs on the live CUDA GPU and must match (with the
+arguments in host memory, so each launch copies them, and again in CUDA device memory, so
+launches are queued and the host waits at the compiler's fences):
   * the expected block of the .expect file (within ~ulp N for FastF32), and
   * `clever run` (the reference interpreter) when `--interp` is given;
 an expected `trap: ...` must raise the trap signal (SIGILL on x86_64, SIGTRAP on arm64).
@@ -248,7 +250,7 @@ def run_bundle(o, bundle_dir):
                 failures.append(f"{rel} [{v['label']}]: cc: {short(se, 400)}")
                 row.append("ERROR")
                 if not v["tag"]:
-                    row.append("SKIP")
+                    row += ["SKIP", "SKIP"]
                 continue
 
             calls = entry["calls"]
@@ -273,6 +275,24 @@ def run_bundle(o, bundle_dir):
                         good += 1
             row.append(f"{'ok' if good == len(calls) else 'FAIL'} {good}/{len(calls)}")
 
+            if not v["tag"]:
+                dev = exe + "_device"
+                code, so, se = sh([o.cc, "-std=c11", "-O2", "-w", "-DCLVH_ALLOC=clv_cuda_device_alloc",
+                                   cfile, hfile, rt_o, *extra, *libs, "-o", dev])
+                if code != 0:
+                    failures.append(f"{rel} [device]: cc: {short(se, 400)}")
+                    row.append("ERROR")
+                else:
+                    good = 0
+                    with cf.ThreadPoolExecutor(o.jobs) as ex:
+                        for fn, args, bad in ex.map(lambda c: one(c, dev), calls):
+                            total += 1
+                            if bad:
+                                failures.append(f"{rel} [device] {fn} {' '.join(args)}: {'; '.join(bad)}")
+                            else:
+                                good += 1
+                    row.append(f"{'ok' if good == len(calls) else 'FAIL'} {good}/{len(calls)}")
+
             if not v["tag"] and calls:
                 env = dict(os.environ, CLEVER_CUDA_DISABLE="1")
                 seen = False
@@ -292,17 +312,22 @@ def run_bundle(o, bundle_dir):
         row.append(cu_status)
         rows.append(row)
 
-    w = max([len(r[0]) for r in rows] + [10])
-    print(f"{'program':<{w}}  {'gpu (opt)':<12} {'no device':<10} {'--no-opt':<12} {'--cu nvcc':<10}")
-    for r in rows:
-        cells = r[1:] + [""] * 4
-        print(f"{r[0]:<{w}}  {cells[0]:<12} {cells[1]:<10} {cells[2]:<12} {cells[3]:<10}")
+    print_rows(rows, "--cu nvcc")
     for f in failures if o.verbose else failures[:20]:
         print("  FAIL " + f)
     if len(failures) > 20 and not o.verbose:
         print(f"  ... {len(failures) - 20} more (-v)")
     print(f"{total} GPU calls, {len(failures)} failures")
     return 1 if failures else 0
+
+
+def print_rows(rows, cu):
+    w = max([len(r[0]) for r in rows] + [10])
+    print(f"{'program':<{w}}  {'gpu (opt)':<12} {'device bufs':<12} {'no device':<10} "
+          f"{'--no-opt':<12} {cu:<10}")
+    for r in rows:
+        c = r[1:] + [""] * 5
+        print(f"{r[0]:<{w}}  {c[0]:<12} {c[1]:<12} {c[2]:<10} {c[3]:<12} {c[4]:<10}")
 
 
 def build_local(o, src, tag, flags, rt_o, par_o, libs):
@@ -322,6 +347,11 @@ def build_local(o, src, tag, flags, rt_o, par_o, libs):
     code, so, se = sh([o.cc, "-std=c11", "-O2", "-w", cfile, hfile, rt_o, *extra, *libs, "-o", exe])
     if code != 0:
         return None, f"cc: {short(se)}"
+    if not tag:
+        code, so, se = sh([o.cc, "-std=c11", "-O2", "-w", "-DCLVH_ALLOC=clv_cuda_device_alloc",
+                           cfile, hfile, rt_o, *extra, *libs, "-o", exe + "_device"])
+        if code != 0:
+            return None, f"cc (device): {short(se)}"
     return exe, None
 
 
@@ -376,7 +406,7 @@ def main(argv):
                 failures.append(f"{row[0]} [{label}]: {err}")
                 row.append("ERROR")
                 if not tag:
-                    row.append("SKIP")
+                    row += ["SKIP", "SKIP"]
                 continue
 
             def one(c, exe=exe):
@@ -395,15 +425,16 @@ def main(argv):
                         bad.append(f"interpreter {short(ref, 160)!r}, GPU {short(got, 160)!r}")
                 return fn, args, bad
 
-            good = 0
-            with cf.ThreadPoolExecutor(o.jobs) as ex:
-                for fn, args, bad in ex.map(one, calls):
-                    total += 1
-                    if bad:
-                        failures.append(f"{row[0]} [{label}] {fn} {' '.join(args)}: {'; '.join(bad)}")
-                    else:
-                        good += 1
-            row.append(f"{'ok' if good == len(calls) else 'FAIL'} {good}/{len(calls)}")
+            for lab, x in ([(label, exe)] + ([("device", exe + "_device")] if not tag else [])):
+                good = 0
+                with cf.ThreadPoolExecutor(o.jobs) as ex:
+                    for fn, args, bad in ex.map(lambda c: one(c, x), calls):
+                        total += 1
+                        if bad:
+                            failures.append(f"{row[0]} [{lab}] {fn} {' '.join(args)}: {'; '.join(bad)}")
+                        else:
+                            good += 1
+                row.append(f"{'ok' if good == len(calls) else 'FAIL'} {good}/{len(calls)}")
 
             if not tag and calls:
                 env = dict(os.environ, CLEVER_CUDA_DISABLE="1")
@@ -444,11 +475,7 @@ def main(argv):
     if a[0] != 0 or a != b:
         failures.append("examples/goldilocks.clv: `clever cuda` differs from `clever c`")
 
-    w = max([len(r[0]) for r in rows] + [10])
-    print(f"{'program':<{w}}  {'gpu (opt)':<12} {'no device':<10} {'--no-opt':<12} {'--cu':<10}")
-    for r in rows:
-        cells = r[1:] + [""] * 4
-        print(f"{r[0]:<{w}}  {cells[0]:<12} {cells[1]:<10} {cells[2]:<12} {cells[3]:<10}")
+    print_rows(rows, "--cu")
     for f in failures if o.verbose else failures[:20]:
         print("  FAIL " + f)
     if len(failures) > 20 and not o.verbose:

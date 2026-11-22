@@ -1,0 +1,1 @@
+par(gpu): the function given to `warpSumF32` assigns a variable or memory from outside it

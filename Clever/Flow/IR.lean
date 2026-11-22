@@ -329,6 +329,9 @@ structure Func where
   readOnly : List LocalId := []
   /-- `inline fun` (v1 §4.7): the optimized pipeline replaces every call by the body. -/
   inline_ : Bool := false
+  /-- Never inlined: a backend calls this function by name (the lane body of a GPU warp
+  reduction, `Flow.GpuWarp`). -/
+  noinline : Bool := false
   deriving Repr, BEq, Inhabited
 
 namespace Func

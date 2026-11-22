@@ -1,4 +1,5 @@
 import Clever.Flow.Lower
+import Clever.Prim.GpuHw
 
 /-!
 # Clever.Flow.GpuKernel — outlining `par(gpu) for` bodies (SPEC-v1 §10.5)
@@ -69,6 +70,9 @@ structure Kernel where
   host     : String
   /-- What the error messages name: `par(gpu)` or `kernel fun f` (SPEC-v3 §5.2). -/
   what     : String := "par(gpu)"
+  /-- GPU threads per iteration: 32 (one warp) when the body runs a warp reduction on the
+  CUDA path (`Flow.GpuWarp`), else 1. -/
+  lanes    : Nat := 1
   deriving Repr, Inhabited
 
 /-- The host module (loops replaced by launch-stub calls) and the kernels. -/
@@ -202,7 +206,8 @@ def checkProfile (pos : Pos) (m : Module) (who : String := "par(gpu)") : Except 
     if (flat f.body).any (fun i => i matches .halloc .. | .hfree .. | .hrealloc ..) then
       bad f "GPU code cannot allocate or free heap memory (SPEC-v3 §5.2)"
   for f in m.funcs do
-    if let some h := f.hw then bad f s!"the hardware intrinsic `{h}` cannot run on the GPU"
+    if let some h := f.hw then
+      unless Prim.GpuHw.names.contains h do bad f s!"the hardware intrinsic `{h}` cannot run on the GPU"
     if f.locals.any (fun l => l.ty matches VTy.vec ..) then bad f "`Vec` values cannot be used on the GPU"
     let ty (id : LocalId) : VTy := (f.findLocal? id).map (·.ty) |>.getD (.bv .w64)
     for i in flat f.body do

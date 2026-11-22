@@ -6,6 +6,7 @@ import Clever.Prim.Scalar
 import Clever.Prim.Vec
 import Clever.Prim.Ct
 import Clever.Prim.Hw
+import Clever.Prim.GpuHw
 import Clever.Prim
 import Clever.Syntax.Token
 import Clever.Syntax.AST
@@ -36,6 +37,8 @@ import Clever.Flow.Lower
 import Clever.Flow.Scalarize
 import Clever.Flow.LegalizeLimb
 import Clever.Flow.GpuKernel
+import Clever.Flow.GpuWarp
+import Clever.Flow.GpuFence
 import Clever.Flow.Legalize
 import Clever.Flow.LegalizeProofs
 import Clever.Flow.CallSem

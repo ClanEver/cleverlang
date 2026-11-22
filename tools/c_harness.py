@@ -121,6 +121,14 @@ def bytes_of(ty):
 
 
 LISTS = r"""
+/* The allocator of argument buffers: `-DCLVH_ALLOC=clv_cuda_device_alloc` puts them in CUDA
+   device memory (tools/cuda_test.py). They are never freed. */
+#ifndef CLVH_ALLOC
+#define CLVH_ALLOC malloc
+#else
+void *CLVH_ALLOC(size_t);
+#endif
+
 /* Parse `[a,b,[c,d]]`: every integer (or true/false) in order, each stored little-endian
    in `bits/8` bytes (a Bool in one byte). The buffer has exactly the size of its elements. */
 static int clvh_parse_list(const char *s, int bits, uint8_t **out, size_t *count) {
@@ -141,7 +149,7 @@ static int clvh_parse_list(const char *s, int bits, uint8_t **out, size_t *count
     for (size_t j = 0; j < eb; j++) buf[n * eb + j] = (uint8_t)(v >> (8 * j));
     n++;
   }
-  uint8_t *exact = malloc(n * eb ? n * eb : 1);
+  uint8_t *exact = CLVH_ALLOC(n * eb ? n * eb : 1);
   if (!exact) return 0;
   memcpy(exact, buf, n * eb);
   free(buf);

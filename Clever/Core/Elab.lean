@@ -4462,9 +4462,11 @@ partial def tplParams (d : Syntax.FunDecl) :
 function parameters standing for no function, then forgotten (each call site makes a copy).
 `once` parameters are used at most once on every path, never in a loop or a lambda. -/
 partial def checkTemplate (d : Syntax.FunDecl) : ElabM Unit := do
-  if d.isExport || d.isExtern || d.isConst || d.hw.isSome || d.native.isSome || d.isInline || d.isSuspend ||
+  -- `@hw` is accepted: only the intrinsic prelude can write it (`Driver.finishParse`), and
+  -- each copy is the intrinsic at one call site (the GPU warp reductions, Prim/GpuHw.lean)
+  if d.isExport || d.isExtern || d.isConst || d.native.isSome || d.isInline || d.isSuspend ||
       d.isKernel || d.isComptime || d.isMacro || d.isOperator || d.isPartial then
-    throwAt d.pos s!"`{d.name}` takes a function, so it is a template (SPEC-v3 §3.5): only its copies at the call sites exist, and it cannot be `export`, `extern`, `const`, `inline`, `@hw`, `partial`, `suspend`, `kernel`, `comptime`, a macro or an operator"
+    throwAt d.pos s!"`{d.name}` takes a function, so it is a template (SPEC-v3 §3.5): only its copies at the call sites exist, and it cannot be `export`, `extern`, `const`, `inline`, `partial`, `suspend`, `kernel`, `comptime`, a macro or an operator"
   if d.ret.isNone then
     if let .expr _ := d.body then
       throwAt d.pos s!"template `{d.name}`: declare its result type (`fun {d.name}(..): T = ..`)"

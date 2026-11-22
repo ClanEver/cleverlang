@@ -3350,6 +3350,60 @@ functions, `Show` and `Codec` for floats, math functions beyond `sqrt`/`fma`/`ab
 lists none), and wasm-direct (frozen). `kernel fun` inside generic code is checked per
 instance only.
 
+### 5.12 CUDA: device buffers, queued launches, warp reductions, GPU intrinsics (stream `qwen-cuda`, 2026-11-22)
+
+Built on the CUDA backend (`clever cuda`, `Clever/Backend/Cuda.lean`, `runtime/clever_cuda.c`).
+Nothing here changes the meaning of a program: every target computes the reference
+semantics, and CUDA computes it faster.
+
+- **Device buffers.** `clv_cuda_device_alloc(bytes)` (runtime C API) returns zeroed CUDA
+  managed memory that prefers the device; host C fills it through the pointer,
+  `clv_cuda_device_prefetch` moves it to the device, `clv_cuda_device_free` releases it. A
+  launch uses a chunk source or captured buffer that lies inside a device buffer in place
+  (no copy either way). A launch whose buffers are all device buffers is **queued** on the
+  runtime's stream; any other launch copies, waits for itself and everything queued, and
+  traps if any of them trapped, as before. Captured scalars are kernel parameters (by value),
+  so queued launches never share a capture buffer.
+- **Fences** (`Clever/Flow/GpuFence.lean`). `clever cuda` inserts a call of `clv_cuda_sync`
+  (wait for every queued launch; trap if one trapped) into host code wherever a launch may
+  be queued and the next instruction could observe it: a memory access, a call other than a
+  launch, a `par` region, a trap or the function's end. Scalar code and control flow between
+  launches wait for nothing, so a loop of launches over device buffers is one queue and the
+  host waits once. No function returns with a launch queued. The analysis follows the
+  structured control flow (a block's end joins its branches; a loop head assumes a queued
+  launch when its body launches).
+- **Warp reductions** (`Clever/Prelude/gpu.clv`). `warpSumF32 { l -> e }`, `warpMaxF32` and
+  `warpMaxU64` mean `e(0) .. e(31)` combined by the fixed tree of §5.4 with grain 1 (`+` on
+  `F32`; for the maxima, the right operand when the left is smaller, else the left). They are
+  `@hw` templates: each call's copy is an intrinsic whose body is that loop and tree, which
+  every target but CUDA runs. Rules, checked on every target (`Flow.GpuWarp.check`): the
+  lane function may not assign a variable or memory from outside it, and may not run a warp
+  reduction. On CUDA (`Flow.GpuWarp.rewrite`, before `Optimize`), a kernel with a warp
+  reduction runs one warp per iteration: lane `l` evaluates the lane function at `l`,
+  `__shfl_down_sync` at offsets 1, 2, 4, 8, 16 combines exactly the tree's pairs in lane 0,
+  and `__shfl_sync` gives every lane lane 0's value; a trap in any lane is every lane's before
+  the shuffles. Outside the lane functions all 32 lanes compute the same values, so lane 0
+  alone writes the iteration's chunks, between `__syncwarp()`s that order the write after
+  every lane's earlier reads and before their later ones.
+- **GPU intrinsics** (`Clever/Prelude/gpu.clv`, `Clever/Prim/GpuHw.lean`): `f16ToF32` and
+  `f32ToF16` (IEEE binary16, rounded to nearest even, NaN to `0x7e00`; CUDA: one `cvt`),
+  `bf16ToF32` and `f32ToBF16` (integer code everywhere), `dp4a(a, b, c)` (`c` plus the dot
+  product of the four signed bytes of `a` and `b`, wrapping; CUDA: `__dp4a`). Like §8's
+  intrinsics, "the instruction computes the body" is tested (`gpu_half`, `gpu_dp4a` on the
+  device), not proven. `GpuKernel.checkProfile` accepts them; CPU intrinsics stay rejected.
+- **Math in kernels**: `F32.exp`, `F32.ln` and the new `F32.tanh` of `lib/std/math.clv`
+  compute in `F32` arithmetic only (§17.3), so kernels can call them and compute the CPU's
+  bits on every GPU.
+Tests: `gpu_warp` (GEMV, two reductions and stores per iteration, argmax on packed keys,
+reductions in a loop of the body, lane traps, row counts that leave partial blocks),
+`gpu_half`, `gpu_dp4a`, `gpu_math`, `err_gpu_warp_{assign,nested}`; `tools/cuda_test.py`
+runs every `gpu_*` case a second time with its arguments in device buffers (queued launches,
+fences), on interp, C, wasm, JS, Metal and CUDA. Measured on an RTX PRO 6000 Blackwell
+(sm_120, 2026-11-22): managed device buffers read at the same bandwidth as `cuMemAlloc`
+memory (1536 GB/s); an F32 GEMV over an 8192x8192 matrix with `warpSumF32` runs at 1355
+GB/s (30 registers, no spills). Not built: lane functions that write the iteration's chunks
+(lane-disjoint writes), warp reductions over other types or widths, CUDA graphs.
+
 ---
 
 ## 6. trust: reports, proven passes, identity, builds
