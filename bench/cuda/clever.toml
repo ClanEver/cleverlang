@@ -1,0 +1,3 @@
+[deps]
+examples = { path = "../../examples" }
+crypto = { path = "../../lib/crypto" }

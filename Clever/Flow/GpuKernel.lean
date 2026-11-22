@@ -230,7 +230,7 @@ abbrev M := StateT St (Except String)
 /-- Outline the loop `block exit [loop lp body]` of `f`, described by `g`. Returns the
 instructions that replace it. -/
 def outline (m : Module) (loops : List Lower.GpuLoop) (f : Func) (g : Lower.GpuLoop)
-    (body : List Inst) : M (List Inst) := do
+    (body : List Inst) (symPrefix : String := "clever_metal") : M (List Inst) := do
   let err {α : Type} (msg : String) : M α := throw (g.pos.errorAt s!"par(gpu): {msg}")
   let internal {α : Type} (msg : String) : M α :=
     throw (g.pos.errorAt s!"par(gpu): internal error in `{f.name}`: {msg}")
@@ -348,7 +348,7 @@ def outline (m : Module) (loops : List Lower.GpuLoop) (f : Func) (g : Lower.GpuL
       err s!"the body calls `{c.name}`, which contains a `par(gpu) for` (§10.2: no nested launch)"
   let km : Module := { funcs := kf :: callees, imports := [], datas := m.datas, sites := m.sites }
   checkProfile g.pos km
-  let name := s!"clever_metal_{sanitize f.name}_k{k}"
+  let name := s!"{symPrefix}_{sanitize f.name}_k{k}"
   let kernel : Kernel := {
     name, entry, module := km, strides := srcs.map (·.2.2), writable := g.writable
     capBufs := bufs.map (·.2.2), caps := caps.map (·.2), pos := g.pos, host := f.name }
@@ -361,8 +361,8 @@ def outline (m : Module) (loops : List Lower.GpuLoop) (f : Func) (g : Lower.GpuL
   pure [.call .extern [] name (count :: srcs.map (·.2.1) ++
     bufs.flatMap (fun (id, n, _) => [.local id, n]) ++ caps.map (fun (id, _) => .local id))]
 
-partial def rewrite (m : Module) (loops : List Lower.GpuLoop) (f : Func) (is : List Inst) :
-    M (List Inst) := do
+partial def rewrite (m : Module) (loops : List Lower.GpuLoop) (f : Func) (is : List Inst)
+    (symPrefix : String := "clever_metal") : M (List Inst) := do
   let mut out : Array Inst := #[]
   for i in is do
     match i with
@@ -371,24 +371,26 @@ partial def rewrite (m : Module) (loops : List Lower.GpuLoop) (f : Func) (is : L
       | some g, [.loop lp body] =>
         if lp != g.loop then
           throw (g.pos.errorAt s!"par(gpu): internal error in `{f.name}`: loop label mismatch")
-        out := out ++ (← outline m loops f g body)
+        out := out ++ (← outline m loops f g body symPrefix)
       | some g, _ =>
         throw (g.pos.errorAt s!"par(gpu): internal error in `{f.name}`: the loop was not found")
-      | none, _ => out := out.push (.block l (← rewrite m loops f b))
-    | .loop l b => out := out.push (.loop l (← rewrite m loops f b))
-    | .ite c t e => out := out.push (.ite c (← rewrite m loops f t) (← rewrite m loops f e))
+      | none, _ => out := out.push (.block l (← rewrite m loops f b symPrefix))
+    | .loop l b => out := out.push (.loop l (← rewrite m loops f b symPrefix))
+    | .ite c t e =>
+      out := out.push (.ite c (← rewrite m loops f t symPrefix) (← rewrite m loops f e symPrefix))
     | i => out := out.push i
   pure out.toList
 
 /-- Outline every `par(gpu) for` of `m` (a module straight out of Lower, with the loops
 Lower reported). A module without such loops comes back unchanged, with no kernels. -/
-def extract (m : Module) (loops : List Lower.GpuLoop) : Except String Result := do
+def extract (m : Module) (loops : List Lower.GpuLoop)
+    (symPrefix : String := "clever_metal") : Except String Result := do
   if loops.isEmpty then return { host := m, kernels := [] }
   let mut st : St := {}
   let mut funcs : Array Func := #[]
   for f in m.funcs do
     if loops.any (·.func == f.name) then
-      let (body, st') ← (rewrite m loops f f.body).run { st with moved := [] }
+      let (body, st') ← (rewrite m loops f f.body symPrefix).run { st with moved := [] }
       let body := body.filter fun
         | .alloca d _ _ => !st'.moved.contains d
         | _ => true

@@ -148,13 +148,25 @@ keeps it a `csel` instead of turning a group of selects on one condition into a 
 final subtraction of a Montgomery multiplication). This is a hint, not a constant-time
 guarantee; secret conditions go through `ctSelect` (SPEC-v1 §9.5). -/
 def cPrelude (_wasm : Bool) (used : List ScalarPrim) : List String :=
-  if used.any (· matches .select _) then
+  (if used.any (· matches .select _) then
     ["#if defined(__clang__)",
      "#define CLV_SELECT(c, a, b) (__builtin_unpredictable(c) ? (a) : (b))",
      "#else",
      "#define CLV_SELECT(c, a, b) ((c) ? (a) : (b))",
      "#endif"]
-  else []
+  else []) ++
+  (if used.any (fun p => p matches .addCarry _ | .subBorrow _) then
+    ["#if !defined(__clang__)",
+     "static inline unsigned long long __builtin_addcll(unsigned long long a, unsigned long long b, unsigned long long ci, unsigned long long *co) {",
+     "  unsigned __int128 s = (unsigned __int128)a + b + ci; *co = (unsigned long long)(s >> 64); return (unsigned long long)s; }",
+     "static inline unsigned long long __builtin_subcll(unsigned long long a, unsigned long long b, unsigned long long bi, unsigned long long *bo) {",
+     "  unsigned __int128 d = (unsigned __int128)a - b - bi; *bo = (unsigned long long)((d >> 64) != 0); return (unsigned long long)d; }",
+     "static inline unsigned int __builtin_addc(unsigned int a, unsigned int b, unsigned int ci, unsigned int *co) {",
+     "  unsigned long long s = (unsigned long long)a + b + ci; *co = (unsigned int)(s >> 32); return (unsigned int)s; }",
+     "static inline unsigned int __builtin_subc(unsigned int a, unsigned int b, unsigned int bi, unsigned int *bo) {",
+     "  unsigned long long d = (unsigned long long)a - b - bi; *bo = (unsigned int)((d >> 32) != 0); return (unsigned int)d; }",
+     "#endif"]
+  else [])
 
 private def leanU (w : W) : String := s!"UInt{w.bits}"
 
