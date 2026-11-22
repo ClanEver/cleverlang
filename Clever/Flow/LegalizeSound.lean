@@ -3310,4 +3310,592 @@ theorem sim_all {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap Loc
     intro xs σ o hx ho; simp only [execP] at hx; exact absurd hx.symm ho
   | n + 1 => sim_succ hc hRO hcall hstep n (sim_all hc hRO hcall hstep n)
 
+/-! ## The simple instructions, one by one -/
+
+section StepLemmas
+variable {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep} {N K : Nat}
+  {results : List VTy} {call' : Oracle}
+
+theorem stepOK_mov (hc : CfgOK c) (hRO : RepsOK c tm reps N K) (dst : LocalId) (src : Operand) :
+    StepOK c tm reps K results call' (.mov dst src) := by
+  intro s s1 cs σ σ' d v hs hK hrun hext hR hty hp hsv
+  simp only [stepVal] at hsv
+  cases ho : opnd σ src with
+  | none => rw [ho] at hsv; cases hsv
+  | some x =>
+    rw [ho] at hsv; simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hsv
+    obtain ⟨rfl, rfl⟩ := hsv
+    exact step_mov hc hRO hs hrun hext hR hty ho
+
+/-- A single emitted instruction that writes `d := v` into the one-local representation of
+`dst`. -/
+theorem step_one {cs : List Inst} (hRO : RepsOK c tm reps N K) {σ σ' : State}
+    (hR : Rel c tm reps σ σ') {dst d : LocalId} {w : W} {t : VTy} {v : Nat} {i : Inst}
+    (hr : reps[dst]? = some (.one d w)) (hdt : tm.get? dst = some t) (hv : TyVal (some t) v)
+    (hcs : cs = [i]) (hx : exec call' 2 [i] σ' = .next (σ'.set d v)) :
+    ∃ σ1, Reach call' cs σ' (.next σ1) ∧ Rel c tm reps (σ.set dst v) σ1 := by
+  obtain ⟨hdN, hone, -⟩ := rep_lo hRO hr
+  have e := hone d w rfl
+  subst d
+  subst hcs
+  refine ⟨σ'.set dst v, ⟨2, hx, by simp⟩, Rel.set hRO hR hdt hv hr (get_set_self _ _ _) ?_⟩
+  intro y _ hy; simp [repIds] at hy; exact get_set_ne _ _ (Ne.symm hy)
+
+theorem stepOK_sext (hc : CfgOK c) (hRO : RepsOK c tm reps N K) (dst : LocalId) (f t : W)
+    (a : Operand) : StepOK c tm reps K results call' (.sext dst f t a) := by
+  intro s s1 cs σ σ' d v hs hK hrun hext hR hty hp hsv
+  simp only [stepVal] at hsv
+  cases ho : opnd σ a with
+  | none => rw [ho] at hsv; cases hsv
+  | some x =>
+    rw [ho] at hsv; simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hsv
+    obtain ⟨rfl, rfl⟩ := hsv
+    obtain ⟨hat, hdt⟩ := hty
+    unfold legInst at hrun
+    obtain ⟨c', s2, hc', hrun1⟩ := bind_ok.1 hrun
+    obtain ⟨e1, e2⟩ := read_ok.1 hc'; subst c' s2
+    obtain ⟨r, s3, hr0, hrun2⟩ := bind_ok.1 hrun1
+    obtain ⟨hr, e3⟩ := repOf_ok.1 hr0; subst s3
+    obtain ⟨A, s4, hA, hrun3⟩ := bind_ok.1 hrun2
+    obtain ⟨e4, hAh, hAf, -⟩ := rd_spec hc hR hRO ho hat hs hA
+    subst s4
+    rw [hs] at hr
+    cases r with
+    | one d' p' =>
+      cases A with
+      | one y p =>
+        simp only at hrun3
+        split at hrun3
+        · next hpp =>
+          simp only [Bool.and_eq_true, beq_iff_eq] at hpp
+          obtain ⟨e5, e6⟩ := hpp
+          subst p p'
+          simp only [LVHolds] at hAh
+          have hv := Clever.Flow.Validate.ofInt_lt t (f.sval x)
+          exact step_one hRO hR hr hdt hv (ext_code_eq hext (emit_ext hrun3))
+            (by simp [exec, hAh, Interp.sextNat])
+        · exact absurd hrun3 lfail_ok
+      | _ => simp only at hrun3; exact absurd hrun3 lfail_ok
+    | _ => cases A <;> simp only at hrun3 <;> exact absurd hrun3 lfail_ok
+
+/-- Two emitted instructions that write the limbs of `v` into the pair representation of
+`dst`. -/
+theorem step_two {cs : List Inst} (hRO : RepsOK c tm reps N K) {σ σ' : State}
+    (hR : Rel c tm reps σ σ') {dst d0 d1 : LocalId} {t : VTy} {v : Nat} {i0 i1 : Inst}
+    (hr : reps[dst]? = some (.two d0 d1)) (hdt : tm.get? dst = some t) (hv : TyVal (some t) v)
+    (hcs : cs = [i0, i1])
+    (hx : exec call' 3 [i0, i1] σ' =
+      .next ((σ'.set d0 (v % c.limb.modulus)).set d1 (v / c.limb.modulus))) :
+    ∃ σ1, Reach call' cs σ' (.next σ1) ∧ Rel c tm reps (σ.set dst v) σ1 := by
+  obtain ⟨hdN, -, -, htwo, -⟩ := rep_lo hRO hr
+  obtain ⟨e0, hN1, -⟩ := htwo d0 d1 rfl
+  subst d0 hcs
+  refine ⟨_, ⟨3, hx, by simp⟩, Rel.set hRO hR hdt hv hr ⟨?_, get_set_self _ _ _⟩ ?_⟩
+  · rw [get_set_ne _ _ (Nat.ne_of_gt (Nat.lt_of_lt_of_le hdN hN1)), get_set_self]
+  · intro y _ hy
+    simp only [repIds, List.mem_cons, List.not_mem_nil, or_false, not_or] at hy
+    rw [get_set_ne _ _ (Ne.symm hy.2), get_set_ne _ _ (Ne.symm hy.1)]
+
+/-- A read high limb is not the destination's low limb. -/
+theorem hi_ne_dst (hRO : RepsOK c tm reps N K) {dst d1 : LocalId} {x1 : Operand}
+    (hr : reps[dst]? = some (.two dst d1)) (hx1 : OpAbove N x1) : x1 ≠ .local dst := by
+  intro e; subst e
+  exact absurd hx1 (Nat.not_le.2 (rep_lo hRO hr).1)
+
+theorem not_split (m X : Nat) (hm : 0 < m) (hX : X < m * m) :
+    (m * m - 1 - X) % m = m - 1 - X % m ∧ (m * m - 1 - X) / m = m - 1 - X / m := by
+  have h1 := Nat.div_add_mod X m
+  have hq : X / m < m := Nat.div_lt_of_lt_mul hX
+  have hr : X % m < m := Nat.mod_lt X hm
+  generalize X / m = q at *
+  generalize X % m = r at *
+  subst h1
+  have e : (m - 1 - q) + q + 1 = m := by omega
+  have hA := congrArg (m * ·) e
+  simp only [Nat.mul_add, Nat.mul_one] at hA
+  have key : m * m - 1 - (m * q + r) = (m - 1 - r) + m * (m - 1 - q) := by omega
+  rw [key, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt (by omega), Nat.add_mul_div_left _ _ hm,
+    Nat.div_eq_of_lt (by omega), Nat.zero_add]
+  exact ⟨rfl, rfl⟩
+
+theorem catV_narrow (hc : CfgOK c) {w : W} (h : catV c w = some .narrow) :
+    w = .w1 ∨ w = .w8 ∨ w = .w16 := by
+  unfold catV at h
+  split at h
+  · next hn =>
+    rcases hc.shape with ⟨-, -, h1, -⟩ | ⟨-, -, h1, -⟩ <;> rw [h1] at hn <;>
+      revert hn <;> cases w <;> decide
+  · split at h
+    · cases h
+    · split at h <;> cases h
+
+theorem catV_native (hc : CfgOK c) {w : W} (h : catV c w = some .native) : w.bits ≤ c.limb.bits := by
+  unfold catV at h
+  split at h
+  · cases h
+  split at h
+  · next hn' hn =>
+    rcases hc.shape with ⟨h0, -, h1, h2⟩ | ⟨h0, -, h1, h2⟩ <;> rw [h2] at hn <;> rw [h0] <;>
+      revert hn <;> cases w <;> decide
+  · split at h <;> cases h
+
+theorem notNat_lt (w : W) (x : Nat) : Interp.notNat w x < w.modulus := by
+  unfold Interp.notNat W.mask
+  have := Clever.Flow.Validate.modulus_pos w
+  omega
+
+/-- A branch of a rewrite that fails. -/
+local macro "bad" h:ident : tactic => `(tactic| (simp only at $h:ident; exact absurd $h lfail_ok))
+
+theorem emit2_ext {i j : Inst} {c' : Cfg} {s s1 : LSt} {u : Unit}
+    (h : (do emitL i; emitL j : LM Unit) c' s = .ok (u, s1)) : Ext s s1 [i, j] := by
+  obtain ⟨u1, s2, h1, h2⟩ := bind_ok.1 h
+  exact (emit_ext h1).trans (emit_ext h2)
+
+theorem stepOK_not (hc : CfgOK c) (hRO : RepsOK c tm reps N K) (dst : LocalId) (w : W)
+    (a : Operand) : StepOK c tm reps K results call' (.not dst w a) := by
+  intro s s1 cs σ σ' d v hs hK hrun hext hR hty hp hsv
+  simp only [stepVal] at hsv
+  cases ho : opnd σ a with
+  | none => rw [ho] at hsv; cases hsv
+  | some x =>
+  rw [ho] at hsv; simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hsv
+  obtain ⟨rfl, rfl⟩ := hsv
+  obtain ⟨hat, hdt⟩ := hty
+  have hxw : x < w.modulus := opnd_ty hR ho hat
+  have hv : TyVal (some (.bv w)) (Interp.notNat w x) := notNat_lt w x
+  unfold legInst at hrun
+  obtain ⟨c', s2, hc', hrun1⟩ := bind_ok.1 hrun
+  obtain ⟨e1, e2⟩ := read_ok.1 hc'; subst c' s2
+  obtain ⟨k, s3, hk0, hrun2⟩ := bind_ok.1 hrun1
+  obtain ⟨hk, e3⟩ := catOf_ok.1 hk0; subst s3
+  obtain ⟨A, s4, hA, hrun3⟩ := bind_ok.1 hrun2
+  obtain ⟨e4, hAh, hAf, -⟩ := rd_spec hc hR hRO ho hat hs hA
+  subst s4
+  obtain ⟨r, s5, hr0, hrun4⟩ := bind_ok.1 hrun3
+  obtain ⟨hr, e5⟩ := repOf_ok.1 hr0; subst s5
+  rw [hs] at hr
+  cases k with
+  | narrow =>
+    cases A with
+    | one y p =>
+      cases r with
+      | one d' w' =>
+        simp only at hrun4
+        simp only [LVHolds] at hAh
+        have hn := catV_narrow hc hk
+        have hm : w.mask < W.w32.modulus := by rcases hn with rfl | rfl | rfl <;> decide
+        refine step_one hRO hR hr hdt hv (ext_code_eq hext (emit_ext hrun4)) ?_
+        simp only [exec, hAh, imm, opnd_imm, Nat.mod_eq_of_lt hm]
+        rw [Clever.Flow.Legalize.Proofs.narrow_not w x hxw]
+      | _ => bad hrun4
+    | _ => cases r <;> bad hrun4
+  | native =>
+    cases A with
+    | one y p =>
+      cases r with
+      | one d' w' =>
+        simp only at hrun4
+        simp only [LVHolds] at hAh
+        refine step_one hRO hR hr hdt hv (ext_code_eq hext (emit_ext hrun4)) ?_
+        simp only [exec, hAh]
+      | _ => bad hrun4
+    | _ => cases r <;> bad hrun4
+  | pair =>
+    cases A with
+    | two x0 x1 =>
+      cases r with
+      | two d0 d1 =>
+        simp only at hrun4
+        simp only [LVHolds] at hAh
+        have hw := catV_pair hk
+        have hm := hc.limb_pos
+        have hmm := hc.wide_mod
+        have hx1 := rd_hi hRO hs hA
+        obtain ⟨-, -, -, htwo, -⟩ := rep_lo hRO hr
+        obtain ⟨e0, -, -⟩ := htwo d0 d1 rfl
+        subst d0
+        refine step_two hRO hR hr hdt hv (ext_code_eq hext (emit2_ext hrun4)) ?_
+        have h1' : opnd (σ'.set dst (Interp.notNat c.limb (x % c.limb.modulus))) x1 =
+            some (x / c.limb.modulus) := by rw [opnd_set_ne (hi_ne_dst hRO hr hx1)]; exact hAh.2
+        simp only [exec, hAh.1, h1']
+        subst hw
+        have hxw' : x < c.limb.modulus * c.limb.modulus := hmm ▸ hxw
+        obtain ⟨n1, n2⟩ := not_split c.limb.modulus x hm hxw'
+        simp only [Interp.notNat, W.mask, hmm, Nat.mod_eq_of_lt hxw',
+          Nat.mod_eq_of_lt (Nat.mod_lt x hm), Nat.mod_eq_of_lt (Nat.div_lt_of_lt_mul hxw')]
+        rw [n1, n2]
+      | _ => bad hrun4
+    | _ => cases r <;> bad hrun4
+
+/-- The bits of a value read through a one-local representation fit the limb. -/
+theorem one_lt_limb (hc : CfgOK c) {A : LV} {t : VTy} {x : Nat}
+    (hAf : LVFor c t A) (htv : TyVal (some t) x) {y : Operand} {p : W} (hA : A = .one y p) :
+    x < c.limb.modulus := by
+  subst hA
+  cases t with
+  | bv w =>
+    simp only [LVFor] at hAf
+    simp only [TyVal] at htv
+    cases hk : catV c w with
+    | none => rw [hk] at hAf; exact hAf.elim
+    | some k =>
+      rw [hk] at hAf
+      cases k with
+      | narrow =>
+        have hn := catV_narrow hc hk
+        have : w.modulus ≤ c.limb.modulus := by
+          rcases hc.shape with ⟨h0, -⟩ | ⟨h0, -⟩ <;> rw [h0] <;>
+            rcases hn with rfl | rfl | rfl <;> decide
+        omega
+      | native =>
+        have := catV_native hc hk
+        have : w.modulus ≤ c.limb.modulus := Nat.pow_le_pow_right (by decide) this
+        omega
+      | pair => obtain ⟨_, _, h⟩ := hAf; cases h
+  | ptr => obtain ⟨_, h⟩ := hAf; cases h
+  | vec l n => obtain ⟨_, h⟩ := hAf; cases h
+
+theorem stepOK_zext (hc : CfgOK c) (hRO : RepsOK c tm reps N K) (dst : LocalId) (f t : W)
+    (a : Operand) : StepOK c tm reps K results call' (.zext dst f t a) := by
+  intro s s1 cs σ σ' d v hs hK hrun hext hR hty hp hsv
+  simp only [stepVal] at hsv
+  cases ho : opnd σ a with
+  | none => rw [ho] at hsv; cases hsv
+  | some x =>
+  rw [ho] at hsv; simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hsv
+  obtain ⟨rfl, rfl⟩ := hsv
+  obtain ⟨hat, hdt, hft⟩ := hty
+  have hxf : x < f.modulus := opnd_ty hR ho hat
+  have hv : TyVal (some (.bv t)) x :=
+    Nat.lt_of_lt_of_le hxf (Nat.pow_le_pow_right (by decide) hft)
+  unfold legInst at hrun
+  obtain ⟨c', s2, hc', hrun1⟩ := bind_ok.1 hrun
+  obtain ⟨e1, e2⟩ := read_ok.1 hc'; subst c' s2
+  obtain ⟨r, s3, hr0, hrun2⟩ := bind_ok.1 hrun1
+  obtain ⟨hr, e3⟩ := repOf_ok.1 hr0; subst s3
+  obtain ⟨A, s4, hA, hrun3⟩ := bind_ok.1 hrun2
+  obtain ⟨e4, hAh, hAf, -⟩ := rd_spec hc hR hRO ho hat hs hA
+  subst s4
+  rw [hs] at hr
+  cases r with
+  | two d0 d1 =>
+    obtain ⟨-, -, -, htwo, -⟩ := rep_lo hRO hr
+    obtain ⟨e0, -, -⟩ := htwo d0 d1 rfl
+    subst d0
+    cases A with
+    | two x0 x1 =>
+      simp only at hrun3
+      simp only [LVHolds] at hAh
+      have hx1 := rd_hi hRO hs hA
+      refine step_two hRO hR hr hdt hv (ext_code_eq hext (emit2_ext hrun3)) ?_
+      have h1' : opnd (σ'.set dst (x % c.limb.modulus)) x1 = some (x / c.limb.modulus) := by
+        rw [opnd_set_ne (hi_ne_dst hRO hr hx1)]; exact hAh.2
+      simp only [exec, hAh.1, h1']
+    | one y p =>
+      simp only at hrun3
+      simp only [LVHolds] at hAh
+      have hxm := one_lt_limb hc hAf (opnd_ty hR ho hat) rfl
+      obtain ⟨z, s5, hz, hrun4⟩ := bind_ok.1 hrun3
+      have hm := hc.limb_pos
+      -- the low limb: `y` itself or a fresh `zext` of it
+      have hzv : ∃ cz σz, Ext s s5 cz ∧ Reach call' cz σ' (.next σz) ∧
+          Agree s.next s5.next σ' σz ∧ opnd σz z = some x := by
+        unfold Legalize.zextL at hz
+        split at hz
+        · obtain ⟨rfl, rfl⟩ := pure_ok.1 hz
+          exact ⟨[], σ', Ext.refl _, reach_nil, Agree.refl _ _ _, hAh⟩
+        · obtain ⟨dz, s6, h6, h7⟩ := bind_ok.1 hz
+          cases h6
+          obtain ⟨u, s8, h8, h9⟩ := bind_ok.1 h7
+          rw [emitL_run] at h8; cases h8
+          obtain ⟨rfl, rfl⟩ := pure_ok.1 h9
+          refine ⟨[.zext s.next p c.limb y], σ'.set s.next x,
+            ⟨rfl, Nat.le_succ _, by simp,
+              ⟨[{ id := s.next, name := "lg", ty := VTy.bv c.limb }], by simp⟩, id⟩,
+            ⟨2, by simp [exec, hAh], by simp⟩, ?_, opnd_set_local _ _ _⟩
+          intro q hq
+          have hq' : q < s.next ∨ s.next + 1 ≤ q := hq
+          exact get_set_ne _ _ (by omega)
+      obtain ⟨cz, σz, ez, rz, az, hzz⟩ := hzv
+      have e6 := emit2_ext hrun4
+      have := ext_code_eq hext (ez.trans e6); subst this
+      have hRz := Rel.agree hRO hR az hK
+      obtain ⟨σ1, r2, hR1⟩ := step_two (call' := call') hRO hRz hr hdt hv rfl
+        (show exec call' 3 [.mov dst z, .mov d1 (imm c.limb 0)] σz = _ by
+          simp only [exec, hzz, imm, opnd_imm, Nat.zero_mod, Nat.mod_eq_of_lt hxm,
+            Nat.div_eq_of_lt hxm])
+      exact ⟨σ1, reach_seq rz r2, hR1⟩
+    | _ => bad hrun3
+  | one d' p' =>
+    cases A with
+    | one y p =>
+      simp only at hrun3
+      simp only [LVHolds] at hAh
+      split at hrun3
+      · exact step_one hRO hR hr hdt hv (ext_code_eq hext (emit_ext hrun3)) (by simp [exec, hAh])
+      · split at hrun3
+        · exact step_one hRO hR hr hdt hv (ext_code_eq hext (emit_ext hrun3))
+            (by simp [exec, hAh])
+        · exact absurd hrun3 lfail_ok
+    | _ => bad hrun3
+  | _ => cases A <;> bad hrun3
+
+theorem mod_mod_pow (X : Nat) {a b : Nat} (h : a ≤ b) : X % 2 ^ b % 2 ^ a = X % 2 ^ a :=
+  Nat.mod_mod_of_dvd X (Nat.pow_dvd_pow 2 h)
+
+theorem w_mod (w : W) : w.modulus = 2 ^ w.bits := rfl
+
+/-- The destination of a one-local representation: its physical width is at least its own, and
+strictly more only for a widened (narrow) width, kept in 32 bits. -/
+theorem one_phys (hc : CfgOK c) {d : LocalId} {t p' : W} {d' : LocalId}
+    (hf : RepFor c d (.bv t) (.one d' p')) :
+    t.bits ≤ p'.bits ∧ (t.bits < p'.bits → p' = .w32) ∧ p'.bits ≤ c.limb.bits := by
+  simp only [RepFor] at hf
+  cases hk : catV c t with
+  | none => rw [hk] at hf; exact hf.elim
+  | some k =>
+    rw [hk] at hf
+    cases k with
+    | narrow =>
+      cases hf
+      have hn := catV_narrow hc hk
+      rcases hc.shape with ⟨h0, -⟩ | ⟨h0, -⟩ <;> rw [h0] <;>
+        rcases hn with rfl | rfl | rfl <;> decide
+    | native =>
+      cases hf
+      exact ⟨Nat.le_refl _, fun h => absurd h (Nat.lt_irrefl _), catV_native hc hk⟩
+    | pair => obtain ⟨_, h⟩ := hf; cases h
+
+/-- The source of a one-local read: physical width at least its own, the value below it. -/
+theorem one_src (hc : CfgOK c) {f p : W} {y : Operand} (hAf : LVFor c (.bv f) (.one y p)) :
+    f.bits ≤ p.bits ∧ p.bits ≤ c.limb.bits := by
+  simp only [LVFor] at hAf
+  cases hk : catV c f with
+  | none => rw [hk] at hAf; exact hAf.elim
+  | some k =>
+    rw [hk] at hAf
+    cases k with
+    | narrow =>
+      obtain ⟨_, h⟩ := hAf; cases h
+      have hn := catV_narrow hc hk
+      rcases hc.shape with ⟨h0, -⟩ | ⟨h0, -⟩ <;> rw [h0] <;>
+        rcases hn with rfl | rfl | rfl <;> decide
+    | native =>
+      obtain ⟨_, h⟩ := hAf; cases h
+      exact ⟨Nat.le_refl _, catV_native hc hk⟩
+    | pair => obtain ⟨_, _, h⟩ := hAf; cases h
+
+theorem limb_lt_wide (hc : CfgOK c) : c.limb.bits < c.wide.bits := by
+  rcases hc.shape with ⟨h0, h1, -⟩ | ⟨h0, h1, -⟩ <;> rw [h0, h1] <;> decide
+
+theorem wide_bits (hc : CfgOK c) : c.wide.bits = 2 * c.limb.bits := by
+  rcases hc.shape with ⟨h0, h1, -⟩ | ⟨h0, h1, -⟩ <;> rw [h0, h1] <;> decide
+
+theorem and_pow (x k : Nat) : x &&& (2 ^ k - 1) = x % 2 ^ k := Nat.and_two_pow_sub_one_eq_mod x k
+
+/-- The four ways `legInst` truncates, against `X mod 2^t`. -/
+theorem trunc_val {X Xp tb fb pb p'b : Nat} (hd : tb ≤ p'b)
+    (hXp : ∀ k, k ≤ pb → Xp % 2 ^ k = X % 2 ^ k) (hXpb : Xp < 2 ^ pb) (hXf : X < 2 ^ fb)
+    (hsrc : Xp = X ∨ (pb < fb ∧ p'b ≤ pb)) (hpp : p'b ≤ pb) :
+    (pb > p'b → tb < p'b → tb < fb → Xp % 2 ^ p'b &&& (2 ^ tb - 1) = X % 2 ^ tb) ∧
+    (pb > p'b → ¬ (tb < p'b ∧ tb < fb) → Xp % 2 ^ p'b = X % 2 ^ tb) ∧
+    (pb = p'b → tb < p'b → tb < fb → Xp &&& (2 ^ tb - 1) = X % 2 ^ tb) ∧
+    (pb = p'b → ¬ (tb < p'b ∧ tb < fb) → Xp = X % 2 ^ tb) := by
+  refine ⟨fun h1 h2 _ => ?_, fun h1 h2 => ?_, fun h1 h2 _ => ?_, fun h1 h2 => ?_⟩
+  · rw [and_pow, mod_mod_pow _ (by omega), hXp _ (by omega)]
+  · by_cases h3 : tb < p'b
+    · have h4 : fb ≤ tb := by omega
+      have hX : X % 2 ^ tb = X := Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hXf (Nat.pow_le_pow_right (by decide) h4))
+      rcases hsrc with rfl | ⟨h5, -⟩
+      · rw [hX]; exact Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hXf
+          (Nat.pow_le_pow_right (by decide) (by omega)))
+      · omega
+    · have : tb = p'b := by omega
+      subst this; exact hXp _ (by omega)
+  · rw [and_pow, hXp _ (by omega)]
+  · by_cases h3 : tb < p'b
+    · have h4 : fb ≤ tb := by omega
+      have hX : X % 2 ^ tb = X := Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hXf (Nat.pow_le_pow_right (by decide) h4))
+      rcases hsrc with rfl | ⟨h5, -⟩
+      · exact hX.symm
+      · omega
+    · have : tb = p'b := by omega
+      subst this
+      rw [← hXp _ (by omega), Nat.mod_eq_of_lt (h1 ▸ hXpb)]
+
+theorem stepOK_trunc (hc : CfgOK c) (hRO : RepsOK c tm reps N K) (dst : LocalId) (f t : W)
+    (a : Operand) : StepOK c tm reps K results call' (.trunc dst f t a) := by
+  intro s s1 cs σ σ' d v hs hK hrun hext hR hty hp hsv
+  simp only [stepVal] at hsv
+  cases ho : opnd σ a with
+  | none => rw [ho] at hsv; cases hsv
+  | some X =>
+  rw [ho] at hsv; simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hsv
+  obtain ⟨rfl, rfl⟩ := hsv
+  obtain ⟨hat, hdt⟩ := hty
+  have hXf : X < f.modulus := opnd_ty hR ho hat
+  have hv : TyVal (some (.bv t)) (truncNat t X) := Nat.mod_lt _ (Clever.Flow.Validate.modulus_pos t)
+  unfold legInst at hrun
+  obtain ⟨c', s2, hc', hrun1⟩ := bind_ok.1 hrun
+  obtain ⟨e1, e2⟩ := read_ok.1 hc'; subst c' s2
+  obtain ⟨r, s3, hr0, hrun2⟩ := bind_ok.1 hrun1
+  obtain ⟨hr, e3⟩ := repOf_ok.1 hr0; subst s3
+  obtain ⟨A, s4, hA, hrun3⟩ := bind_ok.1 hrun2
+  obtain ⟨e4, hAh, hAf, -⟩ := rd_spec hc hR hRO ho hat hs hA
+  subst s4
+  rw [hs] at hr
+  obtain ⟨t', ht', hrf⟩ := rep_for hRO hr
+  rw [hdt] at ht'; cases ht'
+  have hm := hc.limb_pos
+  have hmm := hc.wide_mod
+  cases r with
+  | two d0 d1 =>
+    obtain ⟨-, -, -, htwo, -⟩ := rep_lo hRO hr
+    obtain ⟨e0, -, -⟩ := htwo d0 d1 rfl
+    subst d0
+    cases A with
+    | two x0 x1 =>
+      simp only at hrun3
+      simp only [LVHolds] at hAh
+      have hx1 := rd_hi hRO hs hA
+      -- source and destination at the split width: the value is unchanged
+      have hfw : f = c.wide := by
+        simp only [LVFor] at hAf
+        cases hk : catV c f with
+        | none => rw [hk] at hAf; exact hAf.elim
+        | some k => rw [hk] at hAf; cases k <;> first | exact catV_pair hk | (obtain ⟨_, h⟩ := hAf; cases h)
+      have htw : t = c.wide := by
+        simp only [RepFor] at hrf
+        cases hk : catV c t with
+        | none => rw [hk] at hrf; exact hrf.elim
+        | some k => rw [hk] at hrf; cases k <;> first | exact catV_pair hk | cases hrf
+      subst hfw htw
+      have hX : truncNat c.wide X = X := Nat.mod_eq_of_lt hXf
+      rw [hX]
+      have hv' : TyVal (some (.bv c.wide)) X := hXf
+      refine step_two hRO hR hr hdt hv' (ext_code_eq hext (emit2_ext hrun3)) ?_
+      have h1' : opnd (σ'.set dst (X % c.limb.modulus)) x1 = some (X / c.limb.modulus) := by
+        rw [opnd_set_ne (hi_ne_dst hRO hr hx1)]; exact hAh.2
+      simp only [exec, hAh.1, h1']
+    | _ => bad hrun3
+  | one d' p' =>
+    obtain ⟨-, hone, -⟩ := rep_lo hRO hr
+    have e0 := hone d' p' rfl
+    subst d'
+    obtain ⟨htp, -, hpl⟩ := one_phys hc hrf
+    have hval : truncNat t X = X % 2 ^ t.bits := rfl
+    have branch : ∀ (x : Operand) (p : W) (Xp : Nat), opnd σ' x = some Xp → Xp < 2 ^ p.bits →
+        (∀ k, k ≤ p.bits → Xp % 2 ^ k = X % 2 ^ k) →
+        (Xp = X ∨ (p.bits < f.bits ∧ p'.bits ≤ p.bits)) →
+        (if p.bits > p'.bits then
+          if (decide (t.bits < p'.bits) && decide (t.bits < f.bits)) = true then do
+            let y ← truncL p p' x
+            emitL (Inst.bin dst BinOp.and p' y (imm p' t.mask))
+          else emitL (Inst.trunc dst p p' x)
+        else
+          if (p == p') = true then
+            if (decide (t.bits < p'.bits) && decide (t.bits < f.bits)) = true then
+              emitL (Inst.bin dst BinOp.and p' x (imm p' t.mask))
+            else emitL (Inst.mov dst x)
+          else lfail "trunc: physical widths") c s = .ok ((), s1) →
+        ∃ σ1, Reach call' cs σ' (.next σ1) ∧ Rel c tm reps (σ.set dst (truncNat t X)) σ1 := by
+      intro x p Xp hxp hXpb hXp hsrc' hrun4
+      have tv := fun hpp => trunc_val (X := X) (Xp := Xp) (tb := t.bits) (fb := f.bits)
+        (pb := p.bits) (p'b := p'.bits) htp hXp hXpb hXf hsrc' hpp
+      split at hrun4
+      · next hgt =>
+        split at hrun4
+        · next hmask =>
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hmask
+          obtain ⟨y, s6, h6, h7⟩ := bind_ok.1 hrun4
+          have hne : (p == p') = false := by
+            cases h : p == p'
+            · rfl
+            · have := W.eq_of_beq' h; subst this; exact absurd hgt (Nat.lt_irrefl _)
+          unfold Legalize.truncL at h6
+          rw [hne] at h6; simp only [Bool.false_eq_true, ↓reduceIte] at h6
+          obtain ⟨dz, s8, h8, h9⟩ := bind_ok.1 h6
+          cases h8
+          obtain ⟨u, s10, h10, h11⟩ := bind_ok.1 h9
+          rw [emitL_run] at h10; cases h10
+          obtain ⟨rfl, rfl⟩ := pure_ok.1 h11
+          rw [emitL_run] at h7; cases h7
+          have hcs : cs = [.trunc s.next p p' x,
+              .bin dst .and p' (.local s.next) (imm p' t.mask)] :=
+            ext_code_eq hext ⟨rfl, Nat.le_succ _, by simp,
+              ⟨[{ id := s.next, name := "lg", ty := .bv p' }], by simp⟩, id⟩
+          subst hcs
+          have hmk : t.mask < p'.modulus := by
+            unfold W.mask; rw [w_mod, w_mod]
+            have := Nat.pow_lt_pow_right (a := 2) (by decide) hmask.1; omega
+          have hval' := (tv (Nat.le_of_lt hgt)).1 hgt hmask.1 hmask.2
+          refine ⟨(σ'.set s.next (Xp % 2 ^ p'.bits)).set dst (truncNat t X), ⟨3, ?_, by simp⟩,
+            Rel.set hRO hR hdt hv hr (get_set_self _ _ _) ?_⟩
+          · have hmk' : 2 ^ t.bits - 1 < 2 ^ p'.bits := hmk
+            simp only [exec, hxp, truncNat, w_mod, opnd_set_local, imm, opnd_imm, Interp.binNat,
+              W.mask]
+            rw [Nat.mod_eq_of_lt hmk', hval']
+          · intro y hy hy'
+            simp [repIds] at hy'
+            rw [get_set_ne _ _ (Ne.symm hy'), get_set_ne _ _ (by omega)]
+        · next hmask =>
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hmask
+          refine step_one hRO hR hr hdt hv (ext_code_eq hext (emit_ext hrun4)) ?_
+          simp only [exec, hxp, truncNat, w_mod]
+          rw [(tv (Nat.le_of_lt hgt)).2.1 hgt hmask]
+      · next hgt =>
+        split at hrun4
+        · next heq =>
+          have := W.eq_of_beq' heq; subst this
+          split at hrun4
+          · next hmask =>
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at hmask
+            have hmk : t.mask < p.modulus := by
+              unfold W.mask; rw [w_mod, w_mod]
+              have := Nat.pow_lt_pow_right (a := 2) (by decide) hmask.1; omega
+            refine step_one hRO hR hr hdt hv (ext_code_eq hext (emit_ext hrun4)) ?_
+            have hmk' : 2 ^ t.bits - 1 < 2 ^ p.bits := hmk
+            simp only [exec, hxp, imm, opnd_imm, Interp.binNat, W.mask, w_mod]
+            rw [Nat.mod_eq_of_lt hmk', (tv (Nat.le_refl _)).2.2.1 rfl hmask.1 hmask.2, hval]
+          · next hmask =>
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at hmask
+            refine step_one hRO hR hr hdt hv (ext_code_eq hext (emit_ext hrun4)) ?_
+            simp only [exec, hxp]
+            rw [(tv (Nat.le_refl _)).2.2.2 rfl hmask, hval]
+        · exact absurd hrun4 lfail_ok
+    cases A with
+    | two x0 x1 =>
+      simp only at hrun3
+      simp only [LVHolds] at hAh
+      obtain ⟨xp, s5, h5, hrun4⟩ := bind_ok.1 hrun3
+      obtain ⟨rfl, rfl⟩ := pure_ok.1 h5
+      have hfw : f = c.wide := by
+        simp only [LVFor] at hAf
+        cases hk : catV c f with
+        | none => rw [hk] at hAf; exact hAf.elim
+        | some k =>
+          rw [hk] at hAf
+          cases k <;> first | exact catV_pair hk | (obtain ⟨_, h⟩ := hAf; cases h)
+      subst hfw
+      exact branch x0 c.limb (X % c.limb.modulus) hAh.1 (Nat.mod_lt _ hm)
+        (fun k hk => mod_mod_pow X hk) (Or.inr ⟨limb_lt_wide hc, hpl⟩) hrun4
+    | one y q =>
+      simp only at hrun3
+      simp only [LVHolds] at hAh
+      obtain ⟨xp, s5, h5, hrun4⟩ := bind_ok.1 hrun3
+      obtain ⟨rfl, rfl⟩ := pure_ok.1 h5
+      obtain ⟨hfq, -⟩ := one_src hc hAf
+      exact branch y q X hAh (Nat.lt_of_lt_of_le hXf (Nat.pow_le_pow_right (by decide) hfq))
+        (fun _ _ => rfl) (Or.inl rfl) hrun4
+    | ptr _ =>
+      simp only at hrun3
+      obtain ⟨_, _, h, _⟩ := bind_ok.1 hrun3; exact absurd h lfail_ok
+    | vec _ _ =>
+      simp only at hrun3
+      obtain ⟨_, _, h, _⟩ := bind_ok.1 hrun3; exact absurd h lfail_ok
+  | _ => cases A <;> bad hrun3
+
+end StepLemmas
+
 end Clever.Flow.LegalizeSound
