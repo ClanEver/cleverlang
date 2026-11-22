@@ -3388,6 +3388,14 @@ semantics, and CUDA computes it faster.
   the shuffles. Outside the lane functions all 32 lanes compute the same values, so lane 0
   alone writes the iteration's chunks, between `__syncwarp()`s that order the write after
   every lane's earlier reads and before their later ones.
+- **Warp updates** (`Clever/Prelude/gpu.clv`). `warpUpdateF32(c) { i, v -> e }` and
+  `warpUpdateU32` set `c[i] = e(i, c[i])` for every `i < c.len`. The reference body runs, for
+  each lane `l`, the worker that updates `c[l]`, `c[l + 32]`, ...; the function may assign
+  nothing from outside it, and cannot see `c`'s memory (`c` is passed `&mut`, so §2.3 forbids
+  another borrow of it in the call), so the elements are independent and every order gives
+  the same `c`. On CUDA the kernel runs a warp per iteration and each lane runs its own
+  worker, then a `__syncwarp()`; the worker writes the chunk itself (`Kernel.laneWriters`),
+  not lane 0.
 - **GPU intrinsics** (`Clever/Prelude/gpu.clv`, `Clever/Prim/GpuHw.lean`): `f16ToF32` and
   `f32ToF16` (IEEE binary16, rounded to nearest even, NaN to `0x7e00`; CUDA: one `cvt`),
   `bf16ToF32` and `f32ToBF16` (integer code everywhere), `dp4a(a, b, c)` (`c` plus the dot
@@ -3402,14 +3410,16 @@ semantics, and CUDA computes it faster.
   outside this repository builds against exactly its compiler's runtime and library.
 
 Tests: `gpu_warp` (GEMV, two reductions and stores per iteration, argmax on packed keys,
-reductions in a loop of the body, lane traps, row counts that leave partial blocks),
+reductions in a loop of the body, lane traps, row counts that leave partial blocks, warp
+updates of rows of 40 and of 3 `F32` and of 8 `U32`, read back across lanes),
 `gpu_half`, `gpu_dp4a`, `gpu_math`, `err_gpu_warp_{assign,nested}`; `tools/cuda_test.py`
 runs every `gpu_*` case a second time with its arguments in device buffers (queued launches,
 fences), on interp, C, wasm, JS, Metal and CUDA. Measured on an RTX PRO 6000 Blackwell
 (sm_120, 2026-11-22): managed device buffers read at the same bandwidth as `cuMemAlloc`
 memory (1536 GB/s); an F32 GEMV over an 8192x8192 matrix with `warpSumF32` runs at 1355
-GB/s (30 registers, no spills). Not built: lane functions that write the iteration's chunks
-(lane-disjoint writes), warp reductions over other types or widths, CUDA graphs.
+GB/s (30 registers, no spills). Not built: warp updates of other types or with a second
+input (the function's other inputs are indexed, with their checks), warp reductions over
+other types or widths, CUDA graphs.
 
 ---
 

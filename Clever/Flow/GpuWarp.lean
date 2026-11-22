@@ -23,10 +23,27 @@ one reads; the combines are total, so that is harmless. The kernel then runs 32 
 iteration (`Kernel.lanes`); outside the lane functions every lane computes the same values,
 and `Backend.Cuda` makes lane 0 alone write the iteration's chunks.
 
-Checked here: a lane function writes no memory it receives (a `&mut` capture would be one
-copy per lane on the GPU and one shared variable in the reference) and runs no warp
-reduction itself. The lane function is marked `noinline`: the copy calls it at one lane, and
-`Backend.Cuda` makes a trap in it every lane's trap before the shuffles.
+A warp update (`warpUpdateF32(c) { i, v -> e }`) means its reference body: lane `l`'s
+worker updates `c[l]`, `c[l + 32]`, ... for each `l`. Its copy becomes
+
+```
+lane := clv$gpu$lane()
+worker(c, lane, captures..)                  -- this lane's elements
+clv$gpu$syncwarp()                           -- the writes before every lane's next reads
+```
+
+and the worker is listed in `Kernel.laneWriters`: each lane writes its own elements of the
+chunk (`Backend.Cuda` makes lane 0 alone write chunks elsewhere). The function given to the
+update cannot see `c`'s memory (`c` is passed `&mut`, so the ownership rules forbid any other
+borrow of it in the call), so the elements are independent and the lanes' order does not
+matter.
+
+Checked here: a lane function (the function given to a reduction or an update) writes no
+memory it receives (a `&mut` capture would be one copy per lane on the GPU and one shared
+variable in the reference) and runs no warp reduction or update itself. Lane functions and
+workers are
+`noinline`: the copy calls them at one lane, and `Backend.Cuda` makes a trap in them every
+lane's trap before the shuffles and the barrier.
 
 The `clv$gpu$` imports exist only in kernel modules of `clever cuda`.
 -/
@@ -36,11 +53,13 @@ namespace Clever.Flow.GpuWarp
 open Clever.Flow.GpuKernel (Kernel flat reachable)
 
 def laneName : String := "clv$gpu$lane"
+def syncName : String := "clv$gpu$syncwarp"
 def shflDownName (w : W) : String := s!"clv$gpu$shfl_down{w.bits}"
 def shflName (w : W) : String := s!"clv$gpu$shfl{w.bits}"
 
 def imports : List Import :=
   { name := laneName, params := [], results := [.bv .w32] } ::
+  { name := syncName, params := [], results := [] } ::
   [W.w32, W.w64].flatMap fun w =>
     [{ name := shflDownName w, params := [.bv w, .bv .w32], results := [.bv w] },
      { name := shflName w, params := [.bv w, .bv .w32], results := [.bv w] }]
@@ -79,6 +98,12 @@ def simtBody (wr : Prim.GpuHw.Warp) (lam : String) (args : List Operand)
 
 def warpOf (f : Func) : Option Prim.GpuHw.Warp := f.hw.bind Prim.GpuHw.findWarp?
 
+/-- Is `f` a copy of a warp update? -/
+def isUpdate (f : Func) : Bool := f.hw.any (Prim.GpuHw.updates.contains ·)
+
+/-- Is `f` a copy of a warp reduction or update? -/
+def isWarpOp (f : Func) : Bool := (warpOf f).isSome || isUpdate f
+
 /-- The call of the lane function in `f`, a copy of a warp reduction (straight out of Lower):
 its one direct call. -/
 def laneCall? (f : Func) : Option (String × List Operand) :=
@@ -86,21 +111,42 @@ def laneCall? (f : Func) : Option (String × List Operand) :=
   | [c] => some c
   | _ => none
 
-/-- The rules of a warp reduction in a kernel, on every target: its lane function writes no
-memory it receives and runs no warp reduction. -/
+/-- The rules of warp reductions and updates in a kernel, on every target: the function given
+to one writes no memory it receives and runs no warp reduction or update. -/
 def check (k : Kernel) : Except String Unit := do
   let m := k.module
+  let err {α : Type} (msg : String) : Except String α := throw (k.pos.errorAt s!"{k.what}: {msg}")
   for f in m.funcs do
-    let some wr := warpOf f | continue
-    let err {α : Type} (msg : String) : Except String α := throw (k.pos.errorAt s!"{k.what}: {msg}")
-    let some (lam, _) := laneCall? f | err s!"internal error: `{f.name}` does not call its lane function once"
+    unless isWarpOp f do continue
+    let name := f.hw.getD f.name
+    let some (call, _) := laneCall? f | err s!"internal error: `{f.name}` does not call its lane function once"
+    -- an update's copy calls its worker, which calls the given function
+    let some lam := (if isUpdate f then (m.findFunc? call).bind (laneCall? · |>.map (·.1)) else some call)
+      | err s!"internal error: `{call}` does not call the function given to `{name}` once"
     let some lf := m.findFunc? lam | err s!"internal error: lane function `{lam}` not found"
     let writable := lf.params.filter fun id =>
       (lf.findLocal? id).any (·.ty == .ptr) && !lf.readOnly.contains id
     unless writable.isEmpty do
-      err s!"the function given to `{wr.name}` assigns a variable or memory from outside it; on the GPU every lane has its own copy of them (SPEC-v3 §5.4)"
-    if (reachable m [lam]).any (warpOf · |>.isSome) then
-      err s!"a warp reduction cannot run inside the function given to `{wr.name}`"
+      err s!"the function given to `{name}` assigns a variable or memory from outside it; on the GPU every lane has its own copy of them (SPEC-v3 §5.4)"
+    if (reachable m [lam]).any isWarpOp then
+      err s!"a warp reduction or update cannot run inside the function given to `{name}`"
+
+/-- `f`, a copy of a warp update, with its SIMT body; and its worker. -/
+def simtUpdate (f : Func) : Except String (Func × String) := do
+  let some (worker, args) := laneCall? f
+    | throw s!"GpuWarp: internal error: `{f.name}` does not call its worker once"
+  let isLane : Operand → Bool
+    | .local id => !f.params.contains id
+    | .imm .. => true
+  unless (args.filter isLane).length == 1 do
+    throw s!"GpuWarp: internal error: `{f.name}` passes more than the lane index to `{worker}`"
+  let (body, (_, locals)) := (do
+      let lane ← fresh (.bv .w32) "lane"
+      pure [.call .extern [lane] laneName [],
+            .call .direct [] worker (args.map fun a => if isLane a then .local lane else a),
+            .call .extern [] syncName [], .ret []] : FreshM (List Inst)).run (f.nextLocalId, #[])
+  let keep := f.locals.filter (f.params.contains ·.id)
+  pure ({ f with body, locals := keep ++ locals.toList }, worker)
 
 /-- `f`, a copy of the warp reduction `wr`, with its SIMT body; and its lane function. -/
 def simt (wr : Prim.GpuHw.Warp) (f : Func) : Except String (Func × String) := do
@@ -116,13 +162,15 @@ def simt (wr : Prim.GpuHw.Warp) (f : Func) : Except String (Func × String) := d
   let keep := f.locals.filter (f.params.contains ·.id)
   pure ({ f with body, locals := keep ++ locals.toList }, lam)
 
-/-- `k` with every warp reduction of its module in SIMT form, its lane functions `noinline`,
-and `lanes := 32` when it has one; `k` unchanged otherwise. -/
+/-- `k` with every warp reduction and update of its module in SIMT form, their lane
+functions and workers `noinline`, the workers in `laneWriters`, and `lanes := 32` when it has
+one; `k` unchanged otherwise. -/
 def rewrite (k : Kernel) : Except String Kernel := do
   let m := k.module
-  unless m.funcs.any (warpOf · |>.isSome) do return k
+  unless m.funcs.any isWarpOp do return k
   check k
   let mut lams : List String := []
+  let mut workers : List String := []
   let mut funcs : List Func := []
   for f in m.funcs do
     match warpOf f with
@@ -130,8 +178,15 @@ def rewrite (k : Kernel) : Except String Kernel := do
       let (f', lam) ← simt wr f
       lams := lam :: lams
       funcs := funcs ++ [f']
-    | none => funcs := funcs ++ [f]
-  let funcs' := funcs.map fun f => if lams.contains f.name then { f with noinline := true } else f
-  pure { k with lanes := 32, module := { m with funcs := funcs', imports := m.imports ++ imports } }
+    | none =>
+      if isUpdate f then
+        let (f', w) ← simtUpdate f
+        workers := w :: workers
+        funcs := funcs ++ [f']
+      else funcs := funcs ++ [f]
+  let funcs' := funcs.map fun f =>
+    if lams.contains f.name || workers.contains f.name then { f with noinline := true } else f
+  pure { k with lanes := 32, laneWriters := workers,
+                module := { m with funcs := funcs', imports := m.imports ++ imports } }
 
 end Clever.Flow.GpuWarp

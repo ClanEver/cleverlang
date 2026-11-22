@@ -394,6 +394,7 @@ def emitWrite (fc : FCtx) (ind : String) (a : Addr) (stmt : String) : M Unit :=
 /-- The CUDA expression of a `Flow.GpuWarp` builtin applied to `args`. -/
 def gpuBuiltin? (callee : String) (args : List String) : Option String :=
   if callee == GpuWarp.laneName then some "(threadIdx.x & 31u)"
+  else if callee == GpuWarp.syncName then some "__syncwarp()"
   else if [W.w32, W.w64].any (GpuWarp.shflDownName · == callee) then
     some s!"__shfl_down_sync(0xffffffffu, {args[0]!}, {args[1]!})"
   else if [W.w32, W.w64].any (GpuWarp.shflName · == callee) then
@@ -1740,6 +1741,7 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
   | .call .extern dsts callee args => do
     match gpuBuiltin? callee (args.map (opnd fc)), dsts with
     | some e, [d] => emit s!"{ind}l{d} = {e};"
+    | some e, [] => emit s!"{ind}{e};"
     | _, _ => liftM (m := Except String) (profileErr fc.pos fc.what s!"the extern function `{callee}` cannot be called from the GPU")
   | .call _ dsts callee args => do
     let some g := fc.m.findFunc? callee | fail s!"`{fc.fname}`: call to unknown function {callee}"
@@ -1763,9 +1765,9 @@ partial def inst (fc : FCtx) (frames : List Frame) (ind : String) : Inst → M U
       let gets := ds.zipIdx.map fun (d, i) => s!"l{d} = clv_rv.r{i};"
       emit (ind ++ "{ " ++ s!"{t} clv_rv = {call}; " ++ " ".intercalate gets ++ " }")
     if canTrap then
-      -- a warp reduction's lane function: a trap in any lane is every lane's, before the
-      -- shuffles that need all 32 (`Flow.GpuWarp`)
-      if (fc.f.hw.bind Prim.GpuHw.findWarp?).isSome then
+      -- a warp reduction's lane function or an update's worker: a trap in any lane is every
+      -- lane's, before the shuffles or the barrier that need all 32 (`Flow.GpuWarp`)
+      if GpuWarp.isWarpOp fc.f then
         emit s!"{ind}if (__any_sync(0xffffffffu, *clv_tf != 0u)) \{ *clv_tf = 1u; {fc.retZero} }"
       else emit s!"{ind}if (*clv_tf != 0u) {fc.retZero}"
   | .trap .. =>
@@ -1990,7 +1992,9 @@ private def emitGpuKernelUnit (pfx : String) (k : Kernel) (m : Module) :
       if done ≥ all.size then break
       let (f, ptys, roots) := all[done]!
       let ncSh := if done == 0 then some nc else none
-      printInstance pfx k.pos k.what m elems traps done f ptys roots ncSh lanedChunks
+      -- a warp update's worker writes its lane's own elements (`Flow.GpuWarp`)
+      printInstance pfx k.pos k.what m elems traps done f ptys roots ncSh
+        (if k.laneWriters.contains f then [] else lanedChunks)
       done := done + 1
   let ((), st) ← act.run {}
   let mut structs : List String := []

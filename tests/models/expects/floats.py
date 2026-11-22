@@ -495,6 +495,8 @@ def register(m):
     shapes = [(1, 0), (3, 5), (9, 33), (17, 100)]
     mats = {(r, k): [moderate(32, rng) for _ in range(r * k)] for r, k in shapes}
     vecs = {k: [moderate(32, rng) for _ in range(k)] for _, k in shapes}
+    mats.update({(r, 40): [moderate(32, rng) for _ in range(r * 40)] for r in (1, 9, 17)})
+    mats2 = {(r, 40): [moderate(32, rng) for _ in range(r * 40)] for r in (1, 9, 17)}
 
     def gemv(y, A, X):
         A, X = lst(A), lst(X)
@@ -539,6 +541,26 @@ def register(m):
             raise Trap(m.OOB)
         return m.Out(None, ("out", fl([warp(A[:32], fadd)] * len(lst(o)))))
 
+    def update(o, sums, A, scale):
+        olds, A, sc = lst(o), lst(A), fm.bits(32, scale)
+        new = [fm.add(32, fm.mul(32, v, sc), A[i]) for i, v in enumerate(olds)]
+        rows = len(new) // 40
+        res = []
+        for r in range(rows):
+            row = new[40 * r:40 * r + 40]
+            res.append(warp(lanes(40, 0, lambda acc, i: fadd(acc, row[39 - i])), fadd))
+        return m.Out(None, ("out", fl(new)), ("sums", fl(res)))
+
+    def updateSmall(o, k):
+        kk = fm.bits(32, k)
+        new = [fm.add(32, fm.mul(32, v, kk), fm.bits(32, f"{j % 3}.0")) for j, v in enumerate(lst(o))]
+        return m.Out(None, ("out", fl(new)))
+
+    def updateBits(o, k):
+        olds = [int(x) for x in o.strip("[]").split(",")] if o != "[]" else []
+        new = [v ^ ((k * ((j % 8) + 1) + j // 8) & 0xFFFFFFFF) for j, v in enumerate(olds)]
+        return m.Out(None, ("out", new))
+
     ties = [0x3F800000, 0x40000000, 0x40000000, 0xFF800000, 0x7F800000, 0x7F800000, 0x80000000, 0]
     mats[(1, 8)] = ties
     U = lambda r: "[" + ",".join("0" for _ in range(r)) + "]"  # noqa: E731
@@ -549,6 +571,11 @@ def register(m):
         ("argmax", argmax, [[U(r), L(mats[(r, k)]), k] for r, k in shapes + [(1, 8)]]),
         ("pairs", pairs, [[L([0] * (r - r % 2)), L(mats[(r, k)]), k] for r, k in shapes if r > 1]),
         ("laneTrap", laneTrap, [[L([0] * 3), L(vecs[33])], [L([0]), L(vecs[5])]]),
+        ("update", update, [[L(mats[(r, 40)]), L([0] * r), L(mats2[(r, 40)]), "f32:0x3f400000"]
+                            for r in (1, 9, 17)]),
+        ("updateSmall", updateSmall, [[L(mats2[(r, 40)][:3 * r]), "f32:0xbfa00000"] for r in (1, 9, 17)]),
+        ("updateBits", updateBits, [["[" + ",".join(str((7919 * j + 13) & 0xFFFFFFFF) for j in range(8 * r)) + "]",
+                                     2654435761] for r in (1, 9, 17)]),
     ]
 
     # ---- gpu_half: binary16 / bfloat16 conversions; gpu_math: exp, ln, tanh in kernels

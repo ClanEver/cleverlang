@@ -59,6 +59,39 @@ fun warpMaxU64(f: (U32) -> U64): U64 {
   v[0]
 }
 
+// ---- GPU warp updates ------------------------------------------------------------------------
+//
+// `warpUpdateF32(c) { i, v -> e }` sets c[i] = e(i, c[i]) for every i < c.len. The function
+// may read anything its iteration may read except c's memory, and assign nothing from outside
+// it; the elements are then independent, and any order gives the same c. The body below runs
+// lane l's worker (elements l, l + 32, ...) for l = 0 .. 31. Inside a `par(gpu)` body on CUDA
+// the 32 lanes of the iteration's warp each run their own worker, then meet at a warp barrier
+// (Clever/Flow/GpuWarp.lean): the work and the writes are shared instead of lane 0 doing all.
+
+@hw("warpUpdateF32")
+fun warpUpdateF32(c: &mut Slice<F32>, f: (U64, F32) -> F32) {
+  for (l in 0u32 until 32u32) { warpUpdateLaneF32(c, l, f) }
+}
+
+fun warpUpdateLaneF32(c: &mut Slice<F32>, l: U32, f: (U64, F32) -> F32) {
+  for (t in 0u64 until (c.len + 31u64 - l.toU64()) / 32u64) {
+    val i = l.toU64() + 32u64 * t
+    c[i] = f(i, c[i])
+  }
+}
+
+@hw("warpUpdateU32")
+fun warpUpdateU32(c: &mut Slice<U32>, f: (U64, U32) -> U32) {
+  for (l in 0u32 until 32u32) { warpUpdateLaneU32(c, l, f) }
+}
+
+fun warpUpdateLaneU32(c: &mut Slice<U32>, l: U32, f: (U64, U32) -> U32) {
+  for (t in 0u64 until (c.len + 31u64 - l.toU64()) / 32u64) {
+    val i = l.toU64() + 32u64 * t
+    c[i] = f(i, c[i])
+  }
+}
+
 // ---- Half precision (IEEE 754 binary16, bfloat16) -----------------------------------------
 
 // binary16 bits to F32: exact (every binary16 value is an F32). Arm: `cvt.f32.f16`.

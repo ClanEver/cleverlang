@@ -14,7 +14,10 @@ wasm, JS, Metal and WGSL all run that body. Only `clever cuda` replaces them:
 * a **warp** reduction, a template over a lane function, by its SIMT form
   (`Clever.Flow.GpuWarp`): lane `l` of a warp evaluates the lane function at `l` and
   `__shfl_down_sync` at offsets 1, 2, 4, 8, 16 combines, in lane 0, exactly the pairs of
-  the reference's fixed tree (SPEC-v3 §5.4, grain 1), which `__shfl_sync` gives every lane.
+  the reference's fixed tree (SPEC-v3 §5.4, grain 1), which `__shfl_sync` gives every lane;
+* a **warp update** (`warpUpdateF32(c) { i, v -> e }`: `c[i] = e(i, c[i])` for every `i`),
+  whose reference runs the worker of lane `l` (elements `l`, `l + 32`, ...) for each `l`, by
+  one call of the worker at the thread's own lane and a warp barrier (`Clever.Flow.GpuWarp`).
 
 The C printer prints a GPU intrinsic's reference body alone: no CPU has the instruction.
 -/
@@ -73,11 +76,14 @@ def dp4a : Scalar where
 
 def scalars : List Scalar := [f16ToF32, f32ToF16, dp4a]
 
+/-- The warp updates: each lane of a warp updates its own elements of a chunk. -/
+def updates : List String := ["warpUpdateF32", "warpUpdateU32"]
+
 def findWarp? (name : String) : Option Warp := warps.find? (·.name == name)
 
 def findScalar? (name : String) : Option Scalar := scalars.find? (·.name == name)
 
 /-- Every GPU intrinsic's name. -/
-def names : List String := warps.map (·.name) ++ scalars.map (·.name)
+def names : List String := warps.map (·.name) ++ updates ++ scalars.map (·.name)
 
 end Clever.Prim.GpuHw

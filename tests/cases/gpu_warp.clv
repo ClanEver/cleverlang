@@ -87,3 +87,33 @@ export fun laneTrap(out: &mut Slice<F32>, a: &Slice<F32>) {
     o = warpSumF32 { l -> a[l.toU64()] }
   }
 }
+
+// warp updates (warpUpdateF32, warpUpdateU32): every lane updates its own elements of the
+// chunk (40 values: lanes 0..7 two, the others one); the sum then reads the row backwards, so
+// lanes read what other lanes wrote
+export fun update(out: &mut Slice<F32>, sums: &mut Slice<F32>, a: &Slice<F32>, scale: F32) {
+  par(gpu) for (r, s in out.chunksExact(40), o in sums.elements()) {
+    warpUpdateF32(s) { i, v -> v * scale + a[40u64 * r + i] }
+    o = warpSumF32 { l ->
+      var acc = 0.0f32
+      for (t in 0u64 until (40u64 + 31u64 - l.toU64()) / 32u64) {
+        acc = acc + s[39u64 - (l.toU64() + 32u64 * t)]
+      }
+      acc
+    }
+  }
+}
+
+// rows of 3 (most lanes have no element), the only warp operation of its kernel
+export fun updateSmall(out: &mut Slice<F32>, k: F32) {
+  par(gpu) for (r, c in out.chunksExact(3)) {
+    warpUpdateF32(c) { i, v -> v * k + i.toF32() }
+  }
+}
+
+// words, rows of 8 (lanes 0..7 one each)
+export fun updateBits(out: &mut Slice<U32>, k: U32) {
+  par(gpu) for (r, c in out.chunksExact(8)) {
+    warpUpdateU32(c) { i, v -> v ^ (k *% (i.truncU32() + 1u32) +% r.truncU32()) }
+  }
+}

@@ -206,7 +206,7 @@ def hwPrelude : String := include_str "Prelude/hw.clv"
 
 /-- The text of `Clever/Prelude/gpu.clv`: the GPU intrinsics (warp reductions, half
 precision; `Prim/GpuHw.lean`), part of the same prelude. (`include_str` is not a tracked
-input: edit this comment with the file, rev 3.) -/
+input: edit this comment with the file, rev 6.) -/
 def gpuPrelude : String := include_str "Prelude/gpu.clv"
 
 /-- Identifiers of a token stream. -/

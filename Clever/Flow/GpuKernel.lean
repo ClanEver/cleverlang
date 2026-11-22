@@ -70,9 +70,12 @@ structure Kernel where
   host     : String
   /-- What the error messages name: `par(gpu)` or `kernel fun f` (SPEC-v3 §5.2). -/
   what     : String := "par(gpu)"
-  /-- GPU threads per iteration: 32 (one warp) when the body runs a warp reduction on the
-  CUDA path (`Flow.GpuWarp`), else 1. -/
+  /-- GPU threads per iteration: 32 (one warp) when the body runs a warp reduction or update
+  on the CUDA path (`Flow.GpuWarp`), else 1. -/
   lanes    : Nat := 1
+  /-- Functions whose writes into the iteration's chunks every lane makes for itself (the
+  workers of warp updates, `Flow.GpuWarp`); elsewhere lane 0 alone writes them. -/
+  laneWriters : List String := []
   deriving Repr, Inhabited
 
 /-- The host module (loops replaced by launch-stub calls) and the kernels. -/
