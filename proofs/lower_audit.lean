@@ -52,7 +52,12 @@ def required : List Name := [
   -- `for` loops: Flow `block`/`loop`, the labels, the loop against `CoreSem.loop`
   `Clever.Flow.LowerSound.reach_block, `Clever.Flow.LowerSound.reach_loop_again,
   `Clever.Flow.LowerSound.reach_loop_stop, `Clever.Flow.LowerSound.for_labels_ne,
-  `Clever.Flow.LowerSound.frag1_pure, `Clever.Flow.LowerSound.stmt_for]
+  `Clever.Flow.LowerSound.frag1_pure, `Clever.Flow.LowerSound.stmt_for,
+  -- direct calls with pure by-value arguments; the whole statement fragment by fuel
+  `Clever.Flow.LowerSound.reach_call, `Clever.Flow.LowerSound.reach_call_trap,
+  `Clever.Flow.LowerSound.args_spec, `Clever.Flow.LowerSound.expr_call,
+  `Clever.Flow.LowerSound.frag1_fragE, `Clever.Flow.LowerSound.expr_ite_lit,
+  `Clever.Flow.LowerSound.lower_ok]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 

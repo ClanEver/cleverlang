@@ -31,9 +31,14 @@ the code `Lower` runs. The recursion that strings them together cannot be unfold
 `stabilize`, `need`, `wOfTy`, `collect`); `lowerE_pure` proves it sound for the pure
 fragment (literals, variables, unary and binary operators with every check, `&&`/`||`,
 conversions, value and `Unit` `if`). That the real `Lower` agrees with `Ref.lowerE` beyond
-calling the same schemes is not proved here. `Ref.lowerSs`, `Ref.lowerFn` and
-`Ref.lowerProg` (statements, `for` loops, calls, whole functions) are defined but have no
-theorem yet.
+calling the same schemes is not proved here.
+
+`lower_ok` extends this to the statement fragment (`FragE`, `FragSs`, `FragS`): `let`,
+assignments to `var` slots, expression statements, blocks (with Core's scoping, `restore`),
+`if`s whose arms are statement-level expressions, `for` loops (against `CoreSem.loop`) and
+direct calls with pure by-value scalar arguments. A call is simulated given `CallOk` at the
+callee's fuel: the callee, run in the module, returns what Core's `callFn` returns (or traps
+when it traps). `Ref.lowerFn` and `Ref.lowerProg` have no theorem yet.
 -/
 
 namespace Clever.Flow.LowerSound
@@ -3888,5 +3893,569 @@ theorem stmt_for (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (po
       exact ⟨max 0 N5, r, σ5, reach_seqN hr3 (reach_mov hol (reach_block_stop hr5
         (by intro l' σ' h; cases h) (by intro σ' h; cases h)))⟩
     · simp only [Kernel.CoreSem.pure_ok] at he4; cases he4
+
+
+/-! ### Calls -/
+
+section Calls
+variable {call : Oracle}
+
+theorem reach_call {ds : List LocalId} {g : String} {args : List Operand} {σ : State}
+    {xs vs : List Nat} {rest : List Inst} {o : Out} (hargs : args.mapM (opnd σ) = some xs)
+    (hc : call g xs = some (.ret vs)) (hl : vs.length = ds.length)
+    (h : Reach call rest (setMany σ ds vs) o) :
+    Reach call (.call .direct ds g args :: rest) σ o :=
+  reach_step (fun n => by simp only [exec, hargs, hc, hl, ↓reduceIte]) h
+
+theorem reach_call_trap {ds : List LocalId} {g : String} {args : List Operand} {σ : State}
+    {xs : List Nat} {r : TrapReason} {rest : List Inst} (hargs : args.mapM (opnd σ) = some xs)
+    (hc : call g xs = some (.trap r)) :
+    Reach call (.call .direct ds g args :: rest) σ (.trap r σ) :=
+  ⟨1, by simp only [exec, hargs, hc], by simp⟩
+
+end Calls
+
+/-- Arguments that are pure expressions passed by value. -/
+def PureArgs (as : List Core.CallArg) : Bool :=
+  as.all fun a => match a with
+    | .val e => Frag1 e
+    | _ => false
+
+theorem pureArgs_argPure {qa : List (Core.Param × Core.CallArg)} (h : PureArgs (qa.map (·.2)) = true) :
+    qa.all (fun (_, a) => argPure a) = true := by
+  induction qa with
+  | nil => rfl
+  | cons qa rest ih =>
+    obtain ⟨q, a⟩ := qa
+    simp only [PureArgs, List.map_cons, List.all_cons, Bool.and_eq_true] at h ⊢
+    refine ⟨?_, ih h.2⟩
+    cases a <;> simp at h
+    simp only [argPure]; exact frag1_pure _ h.1
+
+theorem evalArgs_zero {p : Core.Program} {ρ : Kernel.CoreSem.VEnv} {as : List Core.CallArg} :
+    Kernel.CoreSem.evalArgs 0 p ρ as = .err := by simp [Kernel.CoreSem.evalArgs]
+
+/-- The arguments of a call: each lowered to an operand that holds its value when the call
+instruction runs. -/
+theorem args_spec (p : Core.Program) (m : Module) :
+    ∀ (F : Nat) (Γ : Ref.TEnv) (qa : List (Core.Param × Core.CallArg)) (ctx : Ctx) (s : St)
+      (ops : List Operand) (s' : St), PureArgs (qa.map (·.2)) = true →
+      ((Ref.lowerArgs p F Γ qa).run ctx).run s = .ok (ops, s') → s.ghost = false →
+      ∃ cs, Grew s s' cs ∧ ∀ (n : Nat) (ρ : Kernel.CoreSem.VEnv) (σ : State), Inv Γ ρ s σ →
+        (∀ vs ρ', Kernel.CoreSem.evalArgs n p ρ (qa.map (·.2)) = .ok (vs, ρ') →
+          SameEnv ρ ρ' ∧ ∃ σ', Reach (runM 0 m) cs σ (.next σ') ∧
+            ops.mapM (opnd σ') = some (vs.map fv) ∧ vs.length = qa.length ∧
+            (∀ (j : Nat) (q : Core.Param) (v : Value), (qa.map (·.1))[j]? = some q → vs[j]? = some v →
+              VRel q.ty v) ∧
+            Same s.locals.size σ σ') ∧
+        (Kernel.CoreSem.evalArgs n p ρ (qa.map (·.2)) = .trap →
+          ∃ r σ', Reach (runM 0 m) cs σ (.trap r σ')) := by
+  intro F
+  induction F with
+  | zero =>
+    intro Γ qa ctx s ops s' _ h
+    simp only [Ref.lowerArgs] at h; exact (run_fail_inv h).elim
+  | succ F ih =>
+    intro Γ qa ctx s ops s' hpa h hg
+    cases qa with
+    | nil =>
+      simp only [Ref.lowerArgs] at h
+      obtain ⟨rfl, rfl⟩ := pure_inv h
+      refine ⟨[], Grew.refl _, fun n ρ σ hi => ⟨fun vs ρ' he => ?_, fun he => ?_⟩⟩
+      · cases n with
+        | zero => simp [evalArgs_zero] at he
+        | succ n =>
+          simp only [List.map_nil, Kernel.CoreSem.evalArgs] at he; cases he
+          exact ⟨fun _ => rfl, σ, reach_nil, rfl, rfl, fun j q v hq _ => by simp at hq,
+            Same.refl _ _⟩
+      · cases n with
+        | zero => simp [evalArgs_zero] at he
+        | succ n => simp only [List.map_nil, Kernel.CoreSem.evalArgs] at he; cases he
+    | cons qa1 rest =>
+      obtain ⟨q, a⟩ := qa1
+      have hpa' := hpa
+      simp only [PureArgs, List.map_cons, List.all_cons, Bool.and_eq_true] at hpa'
+      obtain ⟨ha, hrest⟩ := hpa'
+      cases a with
+      | val e =>
+        simp only at ha
+        simp only [Ref.lowerArgs] at h
+        obtain ⟨hc, h0⟩ := unless_inv h
+        clear h
+        simp only [Bool.and_eq_true] at hc
+        obtain ⟨hty, -⟩ := hc
+        have hty := sameTy_eq hty
+        have hrp : rest.all (fun (_, a) => argPure a) = true :=
+          pureArgs_argPure (by simpa [PureArgs] using hrest)
+        obtain ⟨oe, s1, h1, h2⟩ := run_bind_inv h0
+        obtain ⟨v, s2, h3, h4⟩ := run_bind_inv h2
+        obtain ⟨rfl, rfl⟩ := need_inv h3
+        simp only [hrp, ↓reduceIte] at h4
+        obtain ⟨v', s3, h5, h6⟩ := run_bind_inv h4
+        obtain ⟨rfl, rfl⟩ := pure_inv h5
+        obtain ⟨ops', s4, h7, h8⟩ := run_bind_inv h6
+        obtain ⟨rfl, rfl⟩ := pure_inv h8
+        obtain ⟨ce, ge, -⟩ := lowerE_pure p (runM 0 m) F 0 Γ e ctx s (some v) s1 ha h1 hg
+        have hg1 : s1.ghost = false := ge.ghost.trans hg
+        have hrest' : PureArgs (rest.map (·.2)) = true := by simpa [PureArgs] using hrest
+        obtain ⟨cr, gr, kr⟩ := ih Γ rest ctx s1 ops' s4 hrest' h7 hg1
+        refine ⟨ce ++ cr, ge.trans gr, fun n ρ σ hi => ⟨fun vs ρ' he => ?_, fun he => ?_⟩⟩
+        · cases n with
+          | zero => simp [evalArgs_zero] at he
+          | succ n =>
+          simp only [List.map_cons, Kernel.CoreSem.evalArgs] at he
+          obtain ⟨⟨x1, ρ1⟩, he1, he2⟩ := R_bind_ok he
+          obtain ⟨⟨xs, ρ2⟩, he3, he4⟩ := R_bind_ok he2
+          simp only [Kernel.CoreSem.pure_ok] at he4
+          injection he4 with he4; injection he4 with e1 e2; subst e1 e2
+          cases n with
+          | zero => simp [Kernel.CoreSem.evalArg] at he1
+          | succ n =>
+          simp only [Kernel.CoreSem.evalArg] at he1
+          obtain ⟨ce', ge', ke⟩ := lowerE_pure p (runM 0 m) F n Γ e ctx s (some v) s1 ha h1 hg
+          rw [Grew.cs_eq ge' ge] at ke
+          obtain ⟨henv1, σ1, hr1, ⟨hv1, hb1, ho1⟩, hs1⟩ := (ke ρ σ hi).1 x1 ρ1 he1
+          have hi1 : Inv Γ ρ1 s1 σ1 := (hi.env henv1).ext (Ext.of_grew ge) hs1
+          obtain ⟨henv2, σ2, hr2, hops, hlen, htys, hs2⟩ := (kr (n + 1) ρ1 σ1 hi1).1 xs ρ2 he3
+          refine ⟨henv1.trans henv2, σ2, reach_seq hr1 hr2, ?_, by simp [hlen], ?_,
+            hs1.trans (hs2.mono ge.size)⟩
+          · simp only [List.mapM_cons, List.map_cons, hops]
+            rw [opnd_same hb1 hs2, ho1]; rfl
+          · intro j q' v' hq hv
+            cases j with
+            | zero =>
+              simp only [List.map_cons, List.getElem?_cons_zero, Option.some.injEq] at hq hv
+              subst hq hv; rw [hty] at hv1; exact hv1
+            | succ j =>
+              simp only [List.map_cons, List.getElem?_cons_succ] at hq hv
+              exact htys j q' v' hq hv
+        · cases n with
+          | zero => simp [evalArgs_zero] at he
+          | succ n =>
+          simp only [List.map_cons, Kernel.CoreSem.evalArgs] at he
+          cases n with
+          | zero =>
+            rcases R_bind_trap he with he1 | ⟨⟨x1, ρ1⟩, he1, he2⟩
+            · simp [Kernel.CoreSem.evalArg] at he1
+            · simp [Kernel.CoreSem.evalArg] at he1
+          | succ n =>
+          obtain ⟨ce', ge', ke⟩ := lowerE_pure p (runM 0 m) F n Γ e ctx s (some v) s1 ha h1 hg
+          rw [Grew.cs_eq ge' ge] at ke
+          rcases R_bind_trap he with he1 | ⟨⟨x1, ρ1⟩, he1, he2⟩
+          · simp only [Kernel.CoreSem.evalArg] at he1
+            obtain ⟨r, σ1, hr1⟩ := (ke ρ σ hi).2 he1
+            exact ⟨r, σ1, reach_stop hr1 trivial⟩
+          · simp only [Kernel.CoreSem.evalArg] at he1
+            obtain ⟨henv1, σ1, hr1, -, hs1⟩ := (ke ρ σ hi).1 x1 ρ1 he1
+            have hi1 : Inv Γ ρ1 s1 σ1 := (hi.env henv1).ext (Ext.of_grew ge) hs1
+            rcases R_bind_trap he2 with he3 | ⟨⟨xs, ρ2⟩, he3, he4⟩
+            · obtain ⟨r, σ2, hr2⟩ := (kr (n + 1) ρ1 σ1 hi1).2 he3
+              exact ⟨r, σ2, reach_seq hr1 hr2⟩
+            · simp only [Kernel.CoreSem.pure_ok] at he4; cases he4
+      | _ => simp at ha
+
+/-- What a Flow function returns for a Core value: nothing for `Unit`. -/
+def rvals : Value → List Nat
+  | .unit => []
+  | v => [fv v]
+
+/-- A result of type `t`. -/
+def RetOk (t : Ty) (r : Value) : Prop := VRel t r ∨ (t.isUnit = true ∧ r = .unit)
+
+/-- The arguments have the parameters' types. -/
+def ArgsTy (f : Core.Func) (vs : List Value) : Prop :=
+  vs.length = f.params.length ∧ ∀ (j : Nat) (q : Core.Param) (v : Value),
+    f.params[j]? = some q → vs[j]? = some v → VRel q.ty v
+
+/-- Every call at fuel `n` of a function of the fragment behaves in the module `m` as in
+Core: the same result, or a trap. -/
+def CallOk (p : Core.Program) (m : Module) (n : Nat) : Prop :=
+  ∀ (g : String) (vs : List Value) (f : Core.Func), p.findFunc? g = some f → Ref.okFn f = true →
+    ArgsTy f vs →
+    (∀ r, Kernel.CoreSem.callFn n p g vs = .ok r →
+      RetOk f.ret r ∧ ∃ N, runM N m g (vs.map fv) = some (.ret (rvals r))) ∧
+    (Kernel.CoreSem.callFn n p g vs = .trap → ∃ N rr, runM N m g (vs.map fv) = some (.trap rr))
+
+theorem setMany_one (σ : State) (d v : Nat) : setMany σ [d] [v] = σ.set d v := rfl
+
+theorem zip_map_snd {α β : Type} (xs : List α) (ys : List β) (h : xs.length = ys.length) :
+    (xs.zip ys).map (·.2) = ys := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp_all
+  | cons x xs ih => cases ys <;> simp_all
+
+theorem zip_map_fst {α β : Type} (xs : List α) (ys : List β) (h : xs.length = ys.length) :
+    (xs.zip ys).map (·.1) = xs := by
+  induction xs generalizing ys with
+  | nil => rfl
+  | cons x xs ih => cases ys <;> simp_all
+
+/-- A call `g(args)` with pure by-value arguments. -/
+theorem expr_call (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (t : Ty) (pos : Pos)
+    (g : String) (args : List Core.CallArg) (ctx : Ctx) (s s1 : St) (ops : List Operand)
+    (o : Option Operand) (s' : St) (f : Core.Func) (hf : p.findFunc? g = some f)
+    (hok : Ref.okFn f = true) (hret : f.ret = t) (hlen : f.params.length = args.length)
+    (hpa : PureArgs args = true) (hg : s.ghost = false)
+    (ha : ((Ref.lowerArgs p F Γ (f.params.zip args)).run ctx).run s = .ok (ops, s1))
+    (h2 : ((if t.isUnit then (do emit (.call .direct [] g ops); pure none)
+      else (do
+        let d ← fresh (← vtyOf t) "call"
+        emit (.call .direct [d] g ops)
+        pure (some (Operand.local d)))).run ctx).run s1 = .ok (o, s'))
+    (hcall : ∀ n, N = n + 1 → CallOk p m n) :
+    ExprOk p m N Γ (.call t pos g args) s o s' := by
+  have hpa' : PureArgs ((f.params.zip args).map (·.2)) = true := by
+    rw [zip_map_snd _ _ hlen]; exact hpa
+  obtain ⟨ca, ga, ka⟩ := args_spec p m F Γ (f.params.zip args) ctx s ops s1 hpa' ha hg
+  rw [zip_map_snd _ _ hlen] at ka
+  -- the call instruction, and where its result goes
+  have tail : ∃ (ds : List LocalId), ExtNC Γ s1 s' ∧
+      s'.code.toList = s1.code.toList ++ [.call .direct ds g ops] ∧
+      ∀ (r : Value), RetOk t r →
+        (rvals r).length = ds.length ∧
+        (∀ σ1 : State, ResOk t o r (setMany σ1 ds (rvals r)) s'.locals.size ∧
+          Same s1.locals.size σ1 (setMany σ1 ds (rvals r))) := by
+    cases hu : t.isUnit
+    · simp only [hu, Bool.false_eq_true, ↓reduceIte] at h2
+      obtain ⟨vt, s2, h3, h4⟩ := run_bind_inv h2
+      obtain ⟨-, rfl⟩ := vtyOf_inv h3
+      rw [run_bind, fresh_run] at h4; simp only at h4
+      rw [run_bind, emit_run] at h4; simp only at h4
+      obtain ⟨rfl, rfl⟩ := pure_inv h4
+      refine ⟨[s1.locals.size], ExtNC.same (by simp) rfl rfl rfl, by simp, fun r hr => ?_⟩
+      rcases hr with hr | ⟨hu', _⟩
+      · have hrv : rvals r = [fv r] := by
+          cases r <;> first | rfl | (cases t <;> simp [VRel] at hr)
+        rw [hrv]
+        exact ⟨rfl, fun σ1 => ⟨⟨hr, by simp [Below], by
+          rw [setMany_one]; exact opnd_set_self _ _ _⟩, by rw [setMany_one]; exact Same.set (Nat.le_refl _)⟩⟩
+      · rw [hu] at hu'; cases hu'
+    · simp only [hu, ↓reduceIte] at h2
+      rw [run_bind, emit_run] at h2; simp only at h2
+      obtain ⟨rfl, rfl⟩ := pure_inv h2
+      refine ⟨[], ExtNC.same (Nat.le_refl _) rfl rfl rfl, by simp, fun r hr => ?_⟩
+      rcases hr with hr | ⟨_, rfl⟩
+      · cases t <;> simp [Ty.isUnit] at hu <;> simp [VRel] at hr
+      · exact ⟨rfl, fun σ1 => ⟨⟨hu, rfl⟩, Same.refl _ _⟩⟩
+  obtain ⟨ds, nt, hcode, kt⟩ := tail
+  refine ⟨ca ++ [.call .direct ds g ops], (Ext.of_grew ga).trans (nt.ext hcode),
+    fun ρ σ hb hi => ⟨fun v ρ' he => ?_, fun he => ?_⟩⟩
+  · cases N with
+    | zero => simp [eval_zero] at he
+    | succ n =>
+    simp only [Kernel.CoreSem.eval] at he
+    obtain ⟨⟨vs, ρ1⟩, hea, he2⟩ := R_bind_ok he
+    obtain ⟨r, hcf, he3⟩ := R_bind_ok he2
+    simp only [Kernel.CoreSem.pure_ok] at he3
+    injection he3 with he3; injection he3 with e1 e2; subst e1 e2
+    obtain ⟨henv, σ1, hr1, hops, hvl, htys, hs1⟩ := (ka n ρ σ hi).1 vs ρ1 hea
+    have hat : ArgsTy f vs := ⟨by rw [hvl, List.length_zip, hlen, Nat.min_self],
+      fun j q v hq hv => htys j q v (by rw [zip_map_fst _ _ hlen]; exact hq) hv⟩
+    obtain ⟨hro, Nc, hrun⟩ := (hcall n rfl g vs f hf hok hat).1 r hcf
+    rw [hret] at hro
+    obtain ⟨hlr, kr⟩ := kt r hro
+    obtain ⟨hres, hs2⟩ := kr σ1
+    refine ⟨max 0 Nc, setMany σ1 ds (rvals r), reach_seqN hr1 (reach_call hops hrun hlr reach_nil),
+      ?_, hres, ?_⟩
+    · exact ((hi.env henv).ext (Ext.of_grew ga) hs1).ext (nt.ext hcode) hs2
+    · exact Frame.of_same (hs1.trans (hs2.mono ga.size))
+  · cases N with
+    | zero => simp [eval_zero] at he
+    | succ n =>
+    simp only [Kernel.CoreSem.eval] at he
+    rcases R_bind_trap he with hea | ⟨⟨vs, ρ1⟩, hea, he2⟩
+    · obtain ⟨r, σ1, hr1⟩ := (ka n ρ σ hi).2 hea
+      exact ⟨0, r, σ1, reach_stop hr1 trivial⟩
+    · obtain ⟨henv, σ1, hr1, hops, hvl, htys, hs1⟩ := (ka n ρ σ hi).1 vs ρ1 hea
+      have hat : ArgsTy f vs := ⟨by rw [hvl, List.length_zip, hlen, Nat.min_self],
+        fun j q v hq hv => htys j q v (by rw [zip_map_fst _ _ hlen]; exact hq) hv⟩
+      rcases R_bind_trap he2 with hcf | ⟨r, hcf, he3⟩
+      · obtain ⟨Nc, rr, hrun⟩ := (hcall n rfl g vs f hf hok hat).2 hcf
+        exact ⟨max 0 Nc, rr, σ1, reach_seqN hr1 (reach_call_trap hops hrun)⟩
+      · simp only [Kernel.CoreSem.pure_ok] at he3; cases he3
+
+theorem frag1_fragE : (e : Core.Expr) → Frag1 e = true → FragE e = true
+  | .ite _ c a b, h => by
+    simp only [Frag1, Bool.and_eq_true] at h
+    simp only [FragE, Bool.and_eq_true]
+    exact ⟨⟨h.1.1, frag1_fragE a h.1.2⟩, frag1_fragE b h.2⟩
+  | .block .., h | .call .., h => by simp [Frag1] at h
+  | .lit .., h | .boolLit .., h | .unit _, h | .var .., h | .unary .., h | .cast .., h
+  | .binary .., h => by simpa [FragE] using h
+  | .const .., h | .intrinsic .., h | .field .., h | .index .., h
+  | .record .., h | .arrayLit .., h | .arrayRepeat .., h | .unreachable .., h
+  | .prim .., h | .tuple .., h | .ofPlace .., h | .sliceOp .., h | .construct .., h
+  | .cases .., h | .variantField .., h | .unwrapFail .., h => by simp [Frag1] at h
+
+/-- An `if` whose condition is a literal: only the arm it picks is lowered. -/
+theorem expr_ite_lit (p : Core.Program) (m : Module) (N : Nat) (Γ : Ref.TEnv) (t ct : Ty)
+    (b : Bool) (th el : Core.Expr) (s : St) (o : Option Operand) (s' : St)
+    (htt : th.ty = t) (het : el.ty = t)
+    (hS : ExprOk p m 0 Γ (if b then th else el) s o s')
+    (hT : ∀ n, N = n + 1 → ExprOk p m n Γ (if b then th else el) s o s') :
+    ExprOk p m N Γ (.ite t (.boolLit ct b) th el) s o s' := by
+  obtain ⟨cs, gs, -⟩ := hS
+  refine ⟨cs, gs, fun ρ σ hb hi => ?_⟩
+  cases N with
+  | zero => exact ⟨fun v ρ' he => by simp [eval_zero] at he, fun he => by simp [eval_zero] at he⟩
+  | succ n =>
+  obtain ⟨cs', gs', ka⟩ := hT n rfl
+  rw [Ext.cs_eq gs' gs] at ka
+  have hat : (if b then th else el).ty = t := by cases b <;> simpa
+  have heval : ∀ ρ, Kernel.CoreSem.eval (n + 1) p ρ (.ite t (.boolLit ct b) th el) =
+      (Kernel.CoreSem.eval n p ρ (.boolLit ct b) >>= fun (v, ρ1) => match v with
+        | .bool true => Kernel.CoreSem.eval n p ρ1 th >>= fun (r, ρ2) =>
+            pure (r, Kernel.CoreSem.restore ρ1 ρ2)
+        | .bool false => Kernel.CoreSem.eval n p ρ1 el >>= fun (r, ρ2) =>
+            pure (r, Kernel.CoreSem.restore ρ1 ρ2)
+        | _ => .err) := fun ρ => rfl
+  cases n with
+  | zero =>
+    refine ⟨fun v ρ' he => ?_, fun he => ?_⟩ <;>
+      rw [heval, eval_zero] at he <;> cases he
+  | succ n =>
+  have hlit : Kernel.CoreSem.eval (n + 1) p ρ (.boolLit ct b) = .ok (.bool b, ρ) := rfl
+  refine ⟨fun v ρ' he => ?_, fun he => ?_⟩
+  · rw [heval, hlit, Kernel.CoreSem.ok_bind] at he
+    cases b
+    · dsimp only at he
+      obtain ⟨⟨r, ρ2⟩, her, hm⟩ := R_bind_ok he
+      simp only [Kernel.CoreSem.pure_ok] at hm
+      injection hm with hm; injection hm with e1 e2; subst e1 e2
+      obtain ⟨N2, σ2, hr2, hi2, hres, hf2⟩ := (ka ρ σ hb hi).1 r ρ2 her
+      exact ⟨N2, σ2, hr2, Inv.restore (fun _ _ h => h) hi.dom hi2,
+        by show ResOk t o r σ2 s'.locals.size; rw [← hat]; exact hres, hf2⟩
+    · dsimp only at he
+      obtain ⟨⟨r, ρ2⟩, her, hm⟩ := R_bind_ok he
+      simp only [Kernel.CoreSem.pure_ok] at hm
+      injection hm with hm; injection hm with e1 e2; subst e1 e2
+      obtain ⟨N2, σ2, hr2, hi2, hres, hf2⟩ := (ka ρ σ hb hi).1 r ρ2 her
+      exact ⟨N2, σ2, hr2, Inv.restore (fun _ _ h => h) hi.dom hi2,
+        by show ResOk t o r σ2 s'.locals.size; rw [← hat]; exact hres, hf2⟩
+  · rw [heval, hlit, Kernel.CoreSem.ok_bind] at he
+    cases b
+    · dsimp only at he
+      rcases R_bind_trap he with her | ⟨⟨r, ρ2⟩, her, hm⟩
+      · exact (ka ρ σ hb hi).2 her
+      · simp only [Kernel.CoreSem.pure_ok] at hm; cases hm
+    · dsimp only at he
+      rcases R_bind_trap he with her | ⟨⟨r, ρ2⟩, her, hm⟩
+      · exact (ka ρ σ hb hi).2 her
+      · simp only [Kernel.CoreSem.pure_ok] at hm; cases hm
+
+theorem ExprOk.ghost {p : Core.Program} {m : Module} {n : Nat} {Γ : Ref.TEnv} {e : Core.Expr}
+    {s : St} {o : Option Operand} {s' : St} (h : ExprOk p m n Γ e s o s') : s'.ghost = s.ghost := by
+  obtain ⟨_, he, -⟩ := h; exact he.ghost
+
+theorem StmtOk.ghost {p : Core.Program} {m : Module} {n : Nat} {Γ : Ref.TEnv} {st : Core.Stmt}
+    {s : St} {Γ' : Ref.TEnv} {s' : St} (h : StmtOk p m n Γ st s Γ' s') : s'.ghost = s.ghost := by
+  obtain ⟨-, _, he, -⟩ := h; exact he.ghost
+
+theorem StmtsOk.ghost {p : Core.Program} {m : Module} {n : Nat} {Γ : Ref.TEnv}
+    {ss : List Core.Stmt} {s : St} {Γ' : Ref.TEnv} {s' : St} (h : StmtsOk p m n Γ ss s Γ' s') :
+    s'.ghost = s.ghost := by
+  obtain ⟨-, _, he, -⟩ := h; exact he.ghost
+
+/-- At fuel `F` of the reference lowering, every expression, statement list and statement of
+the fragment that lowers is simulated at Core fuel `N` by the code it lowers to. -/
+def LowerOk (p : Core.Program) (m : Module) (N F : Nat) : Prop :=
+  (∀ Γ e ctx s o s', FragE e = true → ((Ref.lowerE p F Γ e).run ctx).run s = .ok (o, s') →
+      s.ghost = false → ExprOk p m N Γ e s o s') ∧
+  (∀ Γ ss ctx s Γ' s', FragSs ss = true →
+      ((Ref.lowerSs p F Γ ss).run ctx).run s = .ok (Γ', s') →
+      s.ghost = false → StmtsOk p m N Γ ss s Γ' s') ∧
+  (∀ Γ st ctx s Γ' s', FragS st = true → ((Ref.lowerS p F Γ st).run ctx).run s = .ok (Γ', s') →
+      s.ghost = false → StmtOk p m N Γ st s Γ' s')
+
+/-- The statement fragment is lowered soundly, at every Core fuel `N` at which the calls it
+makes are (`CallOk` below `N`). -/
+theorem lower_ok (p : Core.Program) (m : Module) :
+    ∀ F N, (∀ n, n < N → CallOk p m n) → LowerOk p m N F := by
+  intro F
+  induction F with
+  | zero =>
+    intro N _
+    refine ⟨fun Γ e ctx s o s' _ h _ => ?_, fun Γ ss ctx s Γ' s' _ h _ => ?_,
+      fun Γ st ctx s Γ' s' _ h _ => ?_⟩
+    · simp only [Ref.lowerE] at h; exact (run_fail_inv h).elim
+    · simp only [Ref.lowerSs] at h; exact (run_fail_inv h).elim
+    · simp only [Ref.lowerS] at h; exact (run_fail_inv h).elim
+  | succ F ih =>
+  intro N hN
+  have h0 : LowerOk p m 0 F := ih 0 (fun n hn => absurd hn (Nat.not_lt_zero n))
+  have hT : ∀ n, N = n + 1 → LowerOk p m n F := fun n hn => ih n (fun k hk => hN k (by omega))
+  have hC : ∀ n, N = n + 1 → CallOk p m n := fun n hn => hN n (by omega)
+  have sub : ∀ Γ e ctx, FragE e = true → SubOk p m F N Γ e ctx :=
+    fun Γ e ctx he S o S' hl hgS => ⟨h0.1 Γ e ctx S o S' he hl hgS,
+      fun n hn => (hT n hn).1 Γ e ctx S o S' he hl hgS⟩
+  refine ⟨?_, ?_, ?_⟩
+  · intro Γ e ctx s o s' hf h hg
+    by_cases h1 : Frag1 e = true
+    · exact exprOk_of_pure p m N Γ e s o s'
+        (lowerE_pure p (runM 0 m) (F + 1) N Γ e ctx s o s' h1 h hg)
+    cases e with
+    | block t ss r =>
+      simp only [FragE, Bool.and_eq_true] at hf
+      obtain ⟨hss, hr⟩ := hf
+      simp only [Ref.lowerE] at h
+      obtain ⟨hc, h2⟩ := unless_inv h
+      clear h
+      simp only [Bool.and_eq_true] at hc
+      have hrt := sameTy_eq hc.1
+      obtain ⟨Γ', s1, h3, h4⟩ := run_bind_inv h2
+      have k1 := h0.2.1 Γ ss ctx s Γ' s1 hss h3 hg
+      have hg1 : s1.ghost = false := k1.ghost.trans hg
+      exact expr_block p m N Γ Γ' t ss r s s1 s' o hrt k1 (h0.1 Γ' r ctx s1 o s' hr h4 hg1)
+        (fun n hn => (hT n hn).2.1 Γ ss ctx s Γ' s1 hss h3 hg)
+        (fun n hn => (hT n hn).1 Γ' r ctx s1 o s' hr h4 hg1)
+    | ite t c th el =>
+      simp only [FragE, Bool.and_eq_true] at hf
+      obtain ⟨⟨hfc, hft⟩, hfe⟩ := hf
+      cases c with
+      | boolLit ct b =>
+        simp only [Ref.lowerE] at h
+        obtain ⟨hc, h2⟩ := unless_inv h
+        clear h
+        simp only [Bool.and_eq_true] at hc
+        obtain ⟨⟨⟨-, htt⟩, het⟩, -⟩ := hc
+        have htt := sameTy_eq htt
+        have het := sameTy_eq het
+        have hfa : FragE (if b then th else el) = true := by cases b <;> simpa
+        exact expr_ite_lit p m N Γ t ct b th el s o s' htt het (h0.1 Γ _ ctx s o s' hfa h2 hg)
+          (fun n hn => (hT n hn).1 Γ _ ctx s o s' hfa h2 hg)
+      | _ =>
+        first
+          | (exfalso; simp [Frag1] at hfc; done)
+          | (simp only [Ref.lowerE] at h
+             obtain ⟨hc, h2⟩ := unless_inv h
+             clear h
+             simp only [Bool.and_eq_true] at hc
+             obtain ⟨⟨⟨hcb, htt⟩, het⟩, -⟩ := hc
+             exact expr_ite p m F N Γ t _ th el ctx s o s' (sameTy_eq hcb) (sameTy_eq htt)
+               (sameTy_eq het) hg (sub Γ _ ctx (frag1_fragE _ hfc)) (sub Γ th ctx hft)
+               (sub Γ el ctx hfe) h2)
+    | call t pos g args =>
+      have hpa : PureArgs args = true := by
+        simp only [FragE, List.all_eq_true] at hf
+        simp only [PureArgs, List.all_eq_true]
+        intro a ha
+        have := hf a ha
+        cases a <;> exact this
+      simp only [Ref.lowerE] at h
+      cases hfind : p.findFunc? g with
+      | none => rw [hfind] at h; exact (run_fail_inv h).elim
+      | some f =>
+        rw [hfind] at h
+        obtain ⟨hc, h2⟩ := unless_inv h
+        clear h
+        simp only [Bool.and_eq_true, beq_iff_eq] at hc
+        obtain ⟨⟨hok, hret⟩, hlen⟩ := hc
+        obtain ⟨ops, s1, h3, h4⟩ := run_bind_inv h2
+        exact expr_call p m F N Γ t pos g args ctx s s1 ops o s' f hfind hok (sameTy_eq hret)
+          hlen hpa hg h3 h4 hC
+    | _ => exact absurd (by simpa [FragE] using hf) h1
+  · intro Γ ss ctx s Γ' s' hf h hg
+    cases ss with
+    | nil =>
+      simp only [Ref.lowerSs] at h
+      obtain ⟨rfl, rfl⟩ := pure_inv h
+      exact stmts_nil p m N Γ s
+    | cons st ss =>
+      simp only [FragSs, Bool.and_eq_true] at hf
+      simp only [Ref.lowerSs] at h
+      obtain ⟨Γ1, s1, h1, h2⟩ := run_bind_inv h
+      have k1 := h0.2.2 Γ st ctx s Γ1 s1 hf.1 h1 hg
+      have hg1 : s1.ghost = false := k1.ghost.trans hg
+      exact stmts_cons p m N Γ Γ1 Γ' st ss s s1 s' k1 (h0.2.1 Γ1 ss ctx s1 Γ' s' hf.2 h2 hg1)
+        (fun n hn => (hT n hn).2.2 Γ st ctx s Γ1 s1 hf.1 h1 hg)
+        (fun n hn => (hT n hn).2.1 Γ1 ss ctx s1 Γ' s' hf.2 h2 hg1)
+  · intro Γ st ctx s Γ' s' hf h hg
+    cases st with
+    | «let» pos x ty mu init =>
+      simp only [FragS] at hf
+      simp only [Ref.lowerS] at h
+      obtain ⟨hc, h2⟩ := unless_inv h
+      clear h
+      simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hc
+      obtain ⟨⟨hx, -⟩, hty⟩ := hc
+      obtain ⟨oe, s1, h3, h4⟩ := run_bind_inv h2
+      obtain ⟨v, s2, h5, h6⟩ := run_bind_inv h4
+      obtain ⟨rfl, rfl⟩ := need_inv h5
+      obtain ⟨u, s3, h7, h8⟩ := run_bind_inv h6
+      obtain ⟨rfl, rfl⟩ := pure_inv h8
+      exact stmt_let p m N Γ pos x ty mu init ctx s s1 s3 v hx (sameTy_eq hty)
+        (h0.1 Γ init ctx s (some v) s1 hf h3 hg)
+        (fun n hn => (hT n hn).1 Γ init ctx s (some v) s1 hf h3 hg) h7
+    | assign pos pl e =>
+      cases pl with
+      | var t x md =>
+        simp only [FragS] at hf
+        simp only [Ref.lowerS] at h
+        cases hl : Γ.lookup x with
+        | none => rw [hl] at h; exact (run_fail_inv h).elim
+        | some u =>
+          rw [hl] at h
+          obtain ⟨hc, h2⟩ := unless_inv h
+          clear h
+          simp only [Bool.and_eq_true] at hc
+          rw [run_get_bind] at h2
+          cases hv : s.vars[x]? with
+          | none => rw [hv] at h2; exact (run_fail_inv h2).elim
+          | some b =>
+            cases b with
+            | slot id w =>
+              rw [hv] at h2
+              obtain ⟨oe, s1, h3, h4⟩ := run_bind_inv h2
+              obtain ⟨v, s2, h5, h6⟩ := run_bind_inv h4
+              obtain ⟨rfl, rfl⟩ := need_inv h5
+              obtain ⟨u1, s3, h7, h8⟩ := run_bind_inv h6
+              have h9 := emit_inv h7
+              subst h9
+              obtain ⟨rfl, rfl⟩ := pure_inv h8
+              exact stmt_assign p m N Γ pos t x md e u id w s s1 v hl (sameTy_eq hc.2) hv
+                (h0.1 Γ e ctx s (some v) s1 hf h3 hg)
+                (fun n hn => (hT n hn).1 Γ e ctx s (some v) s1 hf h3 hg)
+            | _ => rw [hv] at h2; exact (run_fail_inv h2).elim
+      | _ => simp [FragS] at hf
+    | expr pos e =>
+      simp only [FragS] at hf
+      simp only [Ref.lowerS] at h
+      obtain ⟨-, h2⟩ := unless_inv h
+      clear h
+      obtain ⟨oe, s1, h3, h4⟩ := run_bind_inv h2
+      obtain ⟨rfl, rfl⟩ := pure_inv h4
+      exact stmt_expr p m N Γ pos e s oe s1 (h0.1 Γ e ctx s oe s1 hf h3 hg)
+        (fun n hn => (hT n hn).1 Γ e ctx s oe s1 hf h3 hg)
+    | forRange pos x w lo hi body =>
+      simp only [FragS, Bool.and_eq_true] at hf
+      obtain ⟨⟨hflo, hfhi⟩, hfb⟩ := hf
+      simp only [Ref.lowerS] at h
+      obtain ⟨hc, h2⟩ := unless_inv h
+      clear h
+      simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hc
+      obtain ⟨⟨⟨hx, hlo⟩, hhi⟩, -⟩ := hc
+      have hph : pureE hi = true := frag1_pure hi hfhi
+      obtain ⟨ol, s1, h3, h4⟩ := run_bind_inv h2
+      obtain ⟨lv, s2, h5, h6⟩ := run_bind_inv h4
+      obtain ⟨rfl, rfl⟩ := need_inv h5
+      simp only [hph, ↓reduceIte] at h6
+      obtain ⟨lv', s3, h7, h8⟩ := run_bind_inv h6
+      obtain ⟨rfl, rfl⟩ := pure_inv h7
+      obtain ⟨oh, s4, h9, h10⟩ := run_bind_inv h8
+      obtain ⟨hv, s5, h11, h12⟩ := run_bind_inv h10
+      obtain ⟨rfl, rfl⟩ := need_inv h11
+      obtain ⟨hv', s6, h13, h14⟩ := run_bind_inv h12
+      obtain ⟨u, s7, h15, h16⟩ := run_bind_inv h14
+      obtain ⟨rfl, rfl⟩ := pure_inv h16
+      obtain ⟨c1, g1, -⟩ := lowerE_pure p (runM 0 m) F 0 Γ lo ctx s (some lv) s1 hflo h3 hg
+      have hg1 : s1.ghost = false := g1.ghost.trans hg
+      exact stmt_for p m F N Γ pos x w lo hi body ctx s s1 s4 s6 s7 lv hv hv' hx (sameTy_eq hlo)
+        (sameTy_eq hhi) hg
+        (fun n => lowerE_pure p (runM 0 m) F n Γ lo ctx s (some lv) s1 hflo h3 hg)
+        (fun n => lowerE_pure p (runM 0 m) F n Γ hi ctx s1 (some hv) s4 hfhi h9 hg1)
+        h13 h15
+        (fun S Γb S' hl hgS => ⟨h0.2.1 _ body ctx S Γb S' hfb hl hgS,
+          fun n' hn' => (ih n' (fun k hk => hN k (by omega))).2.1 _ body ctx S Γb S' hfb hl hgS⟩)
+    | _ => simp [FragS] at hf
 
 end Clever.Flow.LowerSound
