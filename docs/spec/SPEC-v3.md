@@ -3371,7 +3371,8 @@ semantics, and CUDA computes it faster.
   region, a trap or the function's end. Scalar code and control flow between launches wait
   for nothing, so a loop of launches over device buffers is one queue and the host waits
   once (tests: `Clever/Tests/GpuFence.lean`). `CLEVER_CUDA_PROFILE=1` waits for every
-  launch instead and prints each kernel's launches and time at exit. No function returns with a launch queued. The analysis follows the
+  launch instead and prints each kernel's launches and GPU time (CUDA events around the
+  launch) at exit. No function returns with a launch queued. The analysis follows the
   structured control flow (a block's end joins its branches; a loop head assumes a queued
   launch when its body launches).
 - **Warp reductions** (`Clever/Prelude/gpu.clv`). `warpSumF32 { l -> e }`, `warpMaxF32` and

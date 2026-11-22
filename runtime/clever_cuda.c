@@ -5,8 +5,9 @@
  *
  * Environment variables:
  *   CLEVER_CUDA_VERBOSE=1   print one line per compile and launch on stderr
- *   CLEVER_CUDA_PROFILE=1   wait for every launch and print each kernel's launches and time
- *                           (launch + run, so queued launches lose their overlap) at exit
+ *   CLEVER_CUDA_PROFILE=1   wait for every launch and print each kernel's launches and GPU
+ *                           time at exit (CUDA events around the launch: the kernel's run,
+ *                           not the host's launch cost; queued launches lose their overlap)
  *   CLEVER_CUDA_TPB=N       threads per block (default 256, clamped to kernel/device max)
  *   CLEVER_CUDA_DEVICE=N    CUDA device ordinal (default 0)
  *   CLEVER_CUDA_DISABLE=1   disable CUDA (for testing the no-device abort path)
@@ -58,6 +59,7 @@ static int g_cc_minor = 0;
 static char g_dev_name[256] = "";
 static int g_verbose = 0;
 static int g_profile = 0;
+static CUevent g_ev_start = NULL, g_ev_end = NULL;   /* CLEVER_CUDA_PROFILE */
 static int g_tpb = 256;
 static clv_cuda_stats g_stats;
 
@@ -87,7 +89,7 @@ static void profile_report(void) {
   double total = 0;
   for (int i = 0; i < g_nkernels; i++) total += g_kernels[i]->seconds;
   qsort(g_kernels, (size_t)g_nkernels, sizeof g_kernels[0], by_seconds);
-  fprintf(stderr, "clever cuda profile: %d kernels, %.3f ms in launches\n", g_nkernels, total * 1e3);
+  fprintf(stderr, "clever cuda profile: %d kernels, %.3f ms on the GPU\n", g_nkernels, total * 1e3);
   for (int i = 0; i < g_nkernels; i++) {
     const clv_cuda_compiled *c = g_kernels[i];
     if (c->launches == 0) continue;
@@ -168,6 +170,9 @@ static int init_locked(void) {
   cuDeviceGetName(g_dev_name, (int)sizeof g_dev_name, g_dev);
 
   if (cuMemAlloc(&g_trap_dev, 16) != CUDA_SUCCESS) return 0;
+  if (g_profile && (cuEventCreate(&g_ev_start, CU_EVENT_DEFAULT) != CUDA_SUCCESS ||
+                    cuEventCreate(&g_ev_end, CU_EVENT_DEFAULT) != CUDA_SUCCESS))
+    die("CLEVER_CUDA_PROFILE: cuEventCreate failed");
 
   g_available = 1;
   if (g_verbose) {
@@ -593,6 +598,7 @@ void clv_cuda_launch(clv_cuda_kernel *k, uint64_t count,
 
   /* Full blocks, then one block of exactly the remaining indices, so every thread of a
    * block is live (warps and __syncthreads need them all). */
+  if (g_profile) CU_CHECK(cuEventRecord(g_ev_start, g_stream), "cuEventRecord");
   for (uint64_t lo = 0; lo < count; lo += CLV_BATCH) {
     uint64_t chunk = (count - lo < CLV_BATCH) ? (count - lo) : CLV_BATCH;
     uint64_t full_blocks = chunk / per_block;
@@ -615,9 +621,12 @@ void clv_cuda_launch(clv_cuda_kernel *k, uint64_t count,
   g_pending = 1;
   g_stats.launches += 1;
   if (g_profile) {
+    CU_CHECK(cuEventRecord(g_ev_end, g_stream), "cuEventRecord");
     uint32_t trap0 = sync_locked();
+    float ms = 0;
+    CU_CHECK(cuEventElapsedTime(&ms, g_ev_start, g_ev_end), "cuEventElapsedTime");
     c->launches += 1;
-    c->seconds += now_s() - t1;
+    c->seconds += (double)ms * 1e-3;
     if (trap0) {
       pthread_mutex_unlock(&g_lock);
       __builtin_trap();
