@@ -381,7 +381,7 @@ theorem toNat_decide_ne_zero (p : Prop) [Decidable p] : (decide p).toNat ≠ 0 �
 
 /-- `x + y` checked: the sum, and the carry test `s <u x`. -/
 theorem addChecked_ok (call : Oracle) (σ : State) (n k : Nat) (w : W) (lv rv : Operand) (x y : Nat)
-    (hx : x < w.modulus) (hy : y < w.modulus) (hs : x + y < w.modulus)
+    (_hx : x < w.modulus) (_hy : y < w.modulus) (hs : x + y < w.modulus)
     (hl : Below n lv) (ea : opnd σ lv = some x) (eb : opnd σ rv = some y) :
     ∃ σ', Reach call [.bin n .add w lv rv, .bin (n + 1) .ult w (.local n) lv,
         .ite (.local (n + 1)) [.trap .overflow k] []] σ (.next σ') ∧
@@ -437,7 +437,7 @@ theorem mul_div_lt (m x y : Nat) (hx : x < m) (hy : y < m) : x * y / m < m := by
   · exact (Nat.div_lt_iff_lt_mul hm).2 (Nat.mul_lt_mul_of_lt_of_lt hx hy)
 
 theorem mulChecked_ok (call : Oracle) (σ : State) (n k : Nat) (w : W) (lv rv : Operand)
-    (x y : Nat) (hx : x < w.modulus) (hy : y < w.modulus) (hs : x * y < w.modulus)
+    (x y : Nat) (_hx : x < w.modulus) (_hy : y < w.modulus) (hs : x * y < w.modulus)
     (hl : Below n lv) (hr : Below n rv) (ea : opnd σ lv = some x) (eb : opnd σ rv = some y) :
     ∃ σ', Reach call [.bin n .mulhiU w lv rv, .bin (n + 1) .ne w (.local n) (.imm w 0),
         .ite (.local (n + 1)) [.trap .overflow k] [], .bin (n + 1 + 1) .mul w lv rv] σ (.next σ') ∧
@@ -522,7 +522,7 @@ theorem check_op_trap (call : Oracle) (σ : State) (n k : Nat) (w : W) (cop op :
 
 /-- The `U128` product: `p = x * y`, and if `x ≠ 0` the check `p / x = y`. -/
 theorem mul128_ok (call : Oracle) (σ : State) (n k : Nat) (w : W) (lv rv : Operand) (x y : Nat)
-    (hy : y < w.modulus) (hs : x * y < w.modulus) (hl : Below n lv) (hr : Below n rv)
+    (_hy : y < w.modulus) (hs : x * y < w.modulus) (hl : Below n lv) (hr : Below n rv)
     (ea : opnd σ lv = some x) (eb : opnd σ rv = some y) :
     ∃ σ', Reach call [.bin n .mul w lv rv, .bin (n + 1) .ne w lv (.imm w 0),
         .ite (.local (n + 1)) [.bin (n + 1 + 1) .udiv w (.local n) lv,
@@ -551,7 +551,7 @@ theorem mul128_ok (call : Oracle) (σ : State) (n k : Nat) (w : W) (lv rv : Oper
       rw [opnd_set_below (hr.mono (by omega)), opnd_set_below hr1, opnd_set_below hr]; exact eb
     exact ⟨_, reach_bin ea eb (reach_bin (by rw [opnd_set_below hl]; exact ea) rfl
       (reach_ite (by rw [opnd_set_self]) (by
-        rw [if_pos hnz, List.append_nil]
+        rw [ite_eq_left hnz, List.append_nil]
         exact reach_bin e1 (by rw [opnd_set_below hl1, opnd_set_below hl]; exact ea)
           (reach_bin (by rw [opnd_set_self, hq]) eb3
             (reach_check_pass (by rw [opnd_set_self, hc]) reach_nil))))),
@@ -581,7 +581,7 @@ theorem mul128_trap (call : Oracle) (σ : State) (n k : Nat) (w : W) (lv rv : Op
     rw [opnd_set_below (hr.mono (by omega)), opnd_set_below hr1, opnd_set_below hr]; exact eb
   exact ⟨_, reach_bin ea eb (reach_bin (by rw [opnd_set_below hl]; exact ea) rfl
     (reach_ite (by rw [opnd_set_self]) (by
-      rw [if_pos hnz, List.append_nil]
+      rw [ite_eq_left hnz, List.append_nil]
       exact reach_bin (by rw [opnd_set_below (show Below (n + 1) (.local n) from
           Nat.lt_succ_self n), opnd_set_self]) (by rw [opnd_set_below hl1, opnd_set_below hl]; exact ea)
         (reach_bin (opnd_set_self _ _ _) eb3 (reach_check_fire (opnd_set_self _ _ _) hc)))))⟩
@@ -610,8 +610,8 @@ theorem binScheme_sound (op : Core.BinOp) (hop : uOp op = true) (t : Ty) (w : W)
       refine runs_of _ (by simp only [binScheme, run_bind, bin_run, run_pure, trapIf_run, hg]; rfl) ?_
       simp only [Array.size_push]
       refine ⟨_, ⟨by simp only [Array.toList_push, List.append_assoc, List.cons_append,
-        List.nil_append, Array.size_push]; rfl, by simp only [Array.size_push]; omega, rfl, rfl,
-        by simp [hg], rfl⟩, by simp only [Below, Array.size_push]; omega, ?_⟩
+        List.nil_append]; rfl, by simp only [Array.size_push]; omega, rfl, rfl,
+        by simp [hg], rfl⟩, by simp only [Below]; omega, ?_⟩
       intro call σ a b ha hb hl hr ea eb
       rcases uint_args ht ha hb with ⟨cw, x, y, rfl, rfl, rfl, rfl, hx, hy⟩ | ⟨x, y, rfl, rfl, rfl, rfl⟩
       · rw [wOf_modulus] at hx hy
@@ -633,11 +633,11 @@ theorem binScheme_sound (op : Core.BinOp) (hop : uOp op = true) (t : Ty) (w : W)
               (by rw [wOf_modulus]; assumption) hl ea eb
       · simp [Kernel.CoreSem.evalBin]
     case subChecked =>
-      refine runs_of _ (by simp only [binScheme, run_bind, bin_run, run_pure, trapIf_run, hg]; rfl) ?_
+      refine runs_of _ (by simp only [binScheme, run_bind, bin_run, trapIf_run, hg]; rfl) ?_
       simp only [Array.size_push]
       refine ⟨_, ⟨by simp only [Array.toList_push, List.append_assoc, List.cons_append,
-        List.nil_append, Array.size_push]; rfl, by simp only [Array.size_push]; omega, rfl, rfl,
-        by simp [hg], rfl⟩, by simp only [Below, Array.size_push]; omega, ?_⟩
+        List.nil_append]; rfl, by simp only [Array.size_push]; omega, rfl, rfl,
+        by simp [hg], rfl⟩, by simp only [Below]; omega, ?_⟩
       intro call σ a b ha hb hl hr ea eb
       rcases uint_args ht ha hb with ⟨cw, x, y, rfl, rfl, rfl, rfl, hx, hy⟩ | ⟨x, y, rfl, rfl, rfl, rfl⟩
       · simp only [Kernel.CoreSem.evalBin, width_bne_self, Bool.false_eq_true, ↓reduceIte]
@@ -662,9 +662,9 @@ theorem binScheme_sound (op : Core.BinOp) (hop : uOp op = true) (t : Ty) (w : W)
             show (W.w128 == W.w128) = true from rfl, ↓reduceIte]; rfl) ?_
         simp only [Array.size_push]
         refine ⟨_, ⟨by simp only [Array.toList_push, List.append_assoc, List.cons_append,
-          List.nil_append, Array.size_push, Array.toList_empty]; rfl,
+          List.nil_append]; rfl,
           by simp only [Array.size_push]; omega, rfl, rfl, by simp [hg], rfl⟩,
-          by simp only [Below, Array.size_push]; omega, ?_⟩
+          by simp only [Below]; omega, ?_⟩
         intro call σ a b ha hb hl hr ea eb
         rcases uint_args ht ha hb with ⟨cw, x, y, rfl, hw, rfl, rfl, hx, hy⟩ | ⟨x, y, rfl, hw, rfl, rfl⟩
         · have hc : cw = .w128 := by cases cw <;> first | rfl | cases hw
@@ -685,12 +685,12 @@ theorem binScheme_sound (op : Core.BinOp) (hop : uOp op = true) (t : Ty) (w : W)
                 hl hr ea eb
         · cases hw
       · refine runs_of _ (by
-          simp only [binScheme, run_bind, bin_run, run_pure, trapIf_run, hg, w_beq, hw,
+          simp only [binScheme, run_bind, bin_run, trapIf_run, hg, w_beq, hw,
             decide_false, Bool.false_eq_true, ↓reduceIte]; rfl) ?_
         simp only [Array.size_push]
         refine ⟨_, ⟨by simp only [Array.toList_push, List.append_assoc, List.cons_append,
-          List.nil_append, Array.size_push]; rfl, by simp only [Array.size_push]; omega, rfl, rfl,
-          by simp [hg], rfl⟩, by simp only [Below, Array.size_push]; omega, ?_⟩
+          List.nil_append]; rfl, by simp only [Array.size_push]; omega, rfl, rfl,
+          by simp [hg], rfl⟩, by simp only [Below]; omega, ?_⟩
         intro call σ a b ha hb hl hr ea eb
         rcases uint_args ht ha hb with ⟨cw, x, y, rfl, rfl, rfl, rfl, hx, hy⟩ | ⟨x, y, rfl, rfl, rfl, rfl⟩
         · simp only [Kernel.CoreSem.evalBin, width_bne_self, Bool.false_eq_true, ↓reduceIte]
@@ -713,7 +713,7 @@ theorem binScheme_sound (op : Core.BinOp) (hop : uOp op = true) (t : Ty) (w : W)
       have e2 : (Core.BinOp.uremChecked == .udivChecked) = false := rfl
       have e3 : (Core.BinOp.shlChecked == .shlChecked) = true := rfl
       have e4 : (Core.BinOp.lshrChecked == .shlChecked) = false := rfl
-      refine runs_of _ (by simp only [binScheme, run_bind, bin_run, run_pure, trapIf_run, hg]; rfl) ?_
+      refine runs_of _ (by simp only [binScheme, run_bind, bin_run, trapIf_run, hg]; rfl) ?_
       simp only [Array.size_push, e1, e2, e3, e4, ↓reduceIte, Bool.false_eq_true]
       refine ⟨_, ⟨by simp only [Array.toList_push, List.append_assoc, List.cons_append,
         List.nil_append]; rfl, by simp only [Array.size_push]; omega, rfl, rfl,
@@ -731,7 +731,7 @@ theorem binScheme_sound (op : Core.BinOp) (hop : uOp op = true) (t : Ty) (w : W)
         rename_i hcnd
         refine check_op_ok' call σ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl hr eb rfl ea eb ?_ ?_
         · apply (toNat_decide_eq_zero _).2; (try simp only [hk]); omega
-        · simp only [fv, Interp.binNat, hm, hk]
+        · simp only [Interp.binNat, hm, hk]
           split <;> first | omega | rfl
       · intro he
         split at he <;> cases he
@@ -892,13 +892,13 @@ theorem castScheme_sound (cw : Width) (aty : Ty) (haty : aty = .bool ∨ ∃ cw'
           all_goals first
             | exact ⟨_, reach_zext ea reach_nil, by rw [opnd_set_self], Same.set (Nat.le_refl _)⟩
             | exact ⟨_, reach_trunc ea reach_nil,
-                by rw [opnd_set_self]; simp only [FlowSem.truncNat, hmc, fv],
+                by rw [opnd_set_self]; simp only [FlowSem.truncNat, hmc],
                 Same.set (Nat.le_refl _)⟩
             | refine ⟨_, reach_bin ea rfl (reach_check_pass ?_
                 (reach_trunc (by rw [opnd_set_below hv]; exact ea) reach_nil)), ?_, ?_⟩
               · rw [opnd_set_self]; congr 1; apply (toNat_decide_eq_zero _).2
                 rw [hmask]; omega
-              · rw [opnd_set_self]; simp only [FlowSem.truncNat, hmc, fv]
+              · rw [opnd_set_self]; simp only [FlowSem.truncNat, hmc]
                 congr 1; exact Nat.mod_eq_of_lt (by assumption)
               · exact (Same.set (Nat.le_refl _)).trans (Same.set (Nat.le_succ _))
         · intro h
@@ -919,7 +919,7 @@ theorem castScheme_sound (cw : Width) (aty : Ty) (haty : aty = .bool ∨ ∃ cw'
         all_goals
           refine runs_of_some (_, _) (by
             simp only [castScheme, Ty.isSInt, Bool.false_eq_true, ↓reduceIte, hk1, hk2, hk3, hk4,
-              hk5, hbe, hm, hb, run_bind, run_pure, List.forIn_nil]; rfl) ?_
+              hk5, hbe, hm, run_bind, run_pure, List.forIn_nil]; rfl) ?_
           refine ⟨[], ⟨by simp, by simp, rfl, rfl, rfl, rfl⟩, fun h => h, ?_⟩
           intro call σ a ha hv ea
           cases a <;> simp only [VRel] at ha
@@ -932,7 +932,7 @@ theorem castScheme_sound (cw : Width) (aty : Ty) (haty : aty = .bool ∨ ∃ cw'
             simp only [Kernel.CoreSem.evalCast] at h
             (repeat' split at h) <;> cases h
             all_goals refine ⟨σ, reach_nil, ?_, Same.refl _ _⟩
-            all_goals simp only [fv, ea]
+            all_goals simp only [ea]
             all_goals (try rw [Nat.mod_eq_of_lt hx'])
           · intro h
             simp only [Kernel.CoreSem.evalCast] at h
@@ -961,7 +961,7 @@ theorem castScheme_sound (cw : Width) (aty : Ty) (haty : aty = .bool ∨ ∃ cw'
             all_goals first
               | exact ⟨_, reach_zext ea reach_nil, by rw [opnd_set_self], Same.set (Nat.le_refl _)⟩
               | exact ⟨_, reach_trunc ea reach_nil,
-                  by rw [opnd_set_self]; simp only [FlowSem.truncNat, hmc, fv],
+                  by rw [opnd_set_self]; simp only [FlowSem.truncNat, hmc],
                   Same.set (Nat.le_refl _)⟩
           · intro h
             simp only [Kernel.CoreSem.evalCast] at h
@@ -1552,7 +1552,7 @@ theorem arm_spec (p : Core.Program) (call : Oracle) (F : Nat)
     (Γ : Ref.TEnv) (e : Core.Expr) (hf : Frag1 e = true) (d : LocalId) (ctx : Ctx) (S S' : St)
     (u : Unit)
     (h : ((do emit (.mov d (← need (← Ref.lowerE p F Γ e)))).run ctx).run S = .ok (u, S'))
-    (hS : S.code = #[]) (hg : S.ghost = false) (hd : d < S.locals.size) :
+    (hS : S.code = #[]) (hg : S.ghost = false) (_hd : d < S.locals.size) :
     ∃ ce ve S2, S' = { S2 with code := S2.code.push (.mov d ve) } ∧
       S2.code.toList = ce ∧ Grew S S2 ce ∧
       ∀ (n : Nat) (ρ : Kernel.CoreSem.VEnv) (σ : State), Inv Γ ρ S σ →
@@ -2465,7 +2465,7 @@ theorem setVar_lookup (ρ : Kernel.CoreSem.VEnv) (x y : String) (v : Value) :
     | cons p rest ih =>
       obtain ⟨z, w⟩ := p
       by_cases hz : z = x
-      · subst hz; simp [List.filter_cons, List.lookup_cons, ih, hb]
+      · subst hz; simp [List.lookup_cons, ih, hb]
       · simp only [List.filter_cons, bne_iff_ne, ne_eq, hz, not_false_eq_true, ↓reduceIte,
           List.lookup_cons]
         split <;> simp_all
@@ -2777,8 +2777,8 @@ theorem Inv.cons {Γ : Ref.TEnv} {x : String} {ty : Ty} {ρ : Kernel.CoreSem.VEn
       have : (y == x) = false := by simp [hyx]
       rw [this] at hy; exact hy
     obtain ⟨w, b', hw, hb', hok⟩ := h y t hy'
-    refine ⟨w, b', by rw [setVar_lookup, if_neg hyx]; exact hw,
-      by rw [hvars, vars_insert, if_neg hyx]; exact hb', ?_⟩
+    refine ⟨w, b', by rw [setVar_lookup, ite_eq_right hyx]; exact hw,
+      by rw [hvars, vars_insert, ite_eq_right hyx]; exact hb', ?_⟩
     match b', hok with
     | .val (some o), ⟨k1, k2, k3⟩ => exact ⟨k1, k2.mono hsz, by rw [opnd_same k2 hs]; exact k3⟩
     | .slot id _, ⟨k1, k2, k3⟩ => exact ⟨k1, Nat.lt_of_lt_of_le k2 hsz, by rw [hs id k2]; exact k3⟩
@@ -2825,7 +2825,7 @@ theorem Bound.cons {Γ : Ref.TEnv} {x : String} {ty : Ty} {s s' : St} {b : Bindi
       | mem _ => exact hbx.elim
       | slice _ _ => exact hbx.elim
     · obtain ⟨b', hb', hk⟩ := h.bind y t hy'
-      refine ⟨b', by rw [hvars, vars_insert, if_neg hyx]; exact hb', ?_⟩
+      refine ⟨b', by rw [hvars, vars_insert, ite_eq_right hyx]; exact hb', ?_⟩
       match b', hk with
       | .val (some o), ⟨k1, k2⟩ =>
         refine ⟨k1.mono hsz, ?_⟩
@@ -2839,7 +2839,7 @@ theorem Bound.cons {Γ : Ref.TEnv} {x : String} {ty : Ty} {s s' : St} {b : Bindi
     · -- `y` is the new variable, `z` an old one
       rw [hvars, vars_insert] at hi hj
       simp only [↓reduceIte] at hi
-      rw [if_neg hzx] at hj
+      rw [ite_eq_right hzx] at hj
       injection hi with hi
       subst hi
       obtain ⟨b', hb', hk⟩ := h.bind z u hz'
@@ -2849,7 +2849,7 @@ theorem Bound.cons {Γ : Ref.TEnv} {x : String} {ty : Ty} {s s' : St} {b : Bindi
       subst hij; exact absurd (Nat.lt_of_lt_of_le k1 k3) (Nat.lt_irrefl _)
     · rw [hvars, vars_insert] at hi hj
       simp only [↓reduceIte] at hj
-      rw [if_neg hyx] at hi
+      rw [ite_eq_right hyx] at hi
       injection hj with hj
       subst hj
       obtain ⟨b', hb', hk⟩ := h.bind y t hy'
@@ -2857,8 +2857,8 @@ theorem Bound.cons {Γ : Ref.TEnv} {x : String} {ty : Ty} {s s' : St} {b : Bindi
       obtain ⟨k1, -⟩ := hk
       obtain ⟨-, -, k3⟩ := hbx
       subst hij; exact absurd (Nat.lt_of_lt_of_le k1 k3) (Nat.lt_irrefl _)
-    · rw [hvars, vars_insert, if_neg hyx] at hi
-      rw [hvars, vars_insert, if_neg hzx] at hj
+    · rw [hvars, vars_insert, ite_eq_right hyx] at hi
+      rw [hvars, vars_insert, ite_eq_right hzx] at hj
       exact h.distinct y z t u i j wi wj hy' hz' hi hj hij
   · rcases hnew i hi with h1 | ⟨_, h2⟩
     · exact Nat.lt_of_lt_of_le (h.slotsLt i h1) hsz
@@ -2940,7 +2940,7 @@ theorem stmt_let (p : Core.Program) (m : Module) (N : Nat) (Γ : Ref.TEnv) (pos 
       rw [bindVar_run] at h2
       injection h2 with h2; injection h2 with _h2a h2; subst h2
       refine ⟨[.mov s1.locals.size v], ⟨by simp, by simp, fun y t hy => ?_, fun i hi => ?_,
-        fun i hi => ?_, rfl⟩, by simp [vars_insert], ?_⟩
+        fun i hi => ?_, rfl⟩, by simp, ?_⟩
       · simp only [vars_insert, hnx y t hy, ↓reduceIte]
       · simp only [slots_insert, hi, Bool.or_true]
       · simp only [slots_insert, Bool.or_eq_true, beq_iff_eq] at hi
@@ -2952,7 +2952,7 @@ theorem stmt_let (p : Core.Program) (m : Module) (N : Nat) (Γ : Ref.TEnv) (pos 
         · simp only [vars_insert, ↓reduceIte, Option.getD_some]
           exact ⟨hvv, by simp, by simp [State.set]⟩
         · simp only [vars_insert, ↓reduceIte, Option.getD_some]
-          exact ⟨by simp, by simp [slots_insert], Nat.le_refl _⟩
+          exact ⟨by simp, by simp, Nat.le_refl _⟩
     | false =>
       simp only [letScheme, Bool.false_eq_true, ↓reduceIte] at hL
       obtain ⟨v', s3, h1, h2⟩ := run_bind_inv hL
@@ -2961,7 +2961,7 @@ theorem stmt_let (p : Core.Program) (m : Module) (N : Nat) (Γ : Ref.TEnv) (pos 
       obtain ⟨cst, gst, kst⟩ := stabilize_spec h1
       refine ⟨cst, ⟨gst.code, gst.size, fun y t hy => ?_, fun i hi => by rw [gst.varSlots]; exact hi,
         fun i hi => Or.inl (by rw [← gst.varSlots]; exact hi), gst.ghost⟩,
-        by simp [vars_insert, gst.vars], ?_⟩
+        by simp [gst.vars], ?_⟩
       · simp only [vars_insert, hnx y t hy, ↓reduceIte, gst.vars]
       · intro σ vv hb hvv hbv hv
         obtain ⟨hb', k⟩ := kst hbv
@@ -3040,7 +3040,7 @@ theorem stmt_assign (p : Core.Program) (m : Module) (N : Nat) (Γ : Ref.TEnv) (p
         rw [ge.vars y u hx, hslot] at hb'; cases hb'
         refine ⟨vv, .slot id w, by rw [setVar_lookup]; simp, by rw [ge.vars y u hx, hslot], ?_⟩
         exact ⟨hvv, Nat.lt_of_lt_of_le hid ge.size, by simp [State.set]⟩
-      · refine ⟨w', b, by rw [setVar_lookup, if_neg hyx]; exact hw, hb', ?_⟩
+      · refine ⟨w', b, by rw [setVar_lookup, ite_eq_right hyx]; exact hw, hb', ?_⟩
         match b, hok with
         | .val (some o), ⟨k1, k2, k3⟩ =>
           refine ⟨k1, k2, ?_⟩
@@ -3055,19 +3055,19 @@ theorem stmt_assign (p : Core.Program) (m : Module) (N : Nat) (Γ : Ref.TEnv) (p
               simp only [NotSlot] at hns
               rw [ge.slotsOld _ hidc] at hns; cases hns
             simp only [opnd, State.set, Std.TreeMap.getElem?_insert, Nat.compare_eq_eq]
-            rw [if_neg (Ne.symm hj)]; exact k3
+            rw [ite_eq_right (Ne.symm hj)]; exact k3
         | .slot j _, ⟨k1, k2, k3⟩ =>
           refine ⟨k1, k2, ?_⟩
           have hj : j ≠ id := by
             intro hji; subst hji
             exact hyx (hb1.distinct y x ty u _ _ _ _ hy hx hb' (by rw [ge.vars x u hx]; exact hslot) rfl)
           simp only [State.set, Std.TreeMap.getElem?_insert, Nat.compare_eq_eq]
-          rw [if_neg (Ne.symm hj)]; exact k3
+          rw [ite_eq_right (Ne.symm hj)]; exact k3
     · intro i hi hc
       have hne : i ≠ id := by intro h; subst h; rw [hidc] at hc; cases hc
       have := hf1 i hi hc
       simp only [State.set, Std.TreeMap.getElem?_insert, Nat.compare_eq_eq]
-      rw [if_neg (Ne.symm hne)]; exact this
+      rw [ite_eq_right (Ne.symm hne)]; exact this
   · rw [exec_assign] at he
     rcases R_bind_trap he with hev | ⟨⟨vv, ρ1⟩, hev, hm⟩
     · obtain ⟨N1, r, σ1, hr1⟩ := (ke ρ σ hb hi).2 hev
@@ -3403,7 +3403,7 @@ theorem expr_ite (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (t 
         (ce ++ [.mov s1.locals.size vel])]) := by
       refine (gc.nc.trans ((nA.trans gt.nc).trans nAtS4)).ext ?_
       rw [hS4, hS3, hS2]; simp only [Array.toList_push, gc.code, List.append_assoc, htb, heb,
-        hA'c, hB'c, List.cons_append, List.nil_append]
+        hA'c, hB'c]
     -- an arm's value, moved into the slot
     have fin : ∀ (ve : Operand) (Ae : St), ExtNC Γ Ae S4 → Bound Γ s1 →
         (∀ x t, Γ.lookup x = some t → S4.vars[x]? = s1.vars[x]?) →
@@ -3650,7 +3650,7 @@ theorem stmt_for (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (po
     rw [← h4]; simp only [Array.toList_push, gb.code, hSxc, List.append_assoc]; rfl
   -- the state after the loop
   have nx : ExtNC Γ s3 Sx := ⟨by rw [hSxl]; omega, fun y t hy => by
-      rw [hSxv, vars_insert, if_neg (hnx y t hy)], fun i hi => by rw [hSxs]; exact hi,
+      rw [hSxv, vars_insert, ite_eq_right (hnx y t hy)], fun i hi => by rw [hSxs]; exact hi,
       fun i hi => Or.inl (by rw [← hSxs]; exact hi), hSxg⟩
   have ny : ExtNC Γ Sx Sy' := (gb.sub hΓx).nc
   have nz : ExtNC Γ Sy' s4 := by
@@ -3679,7 +3679,7 @@ theorem stmt_for (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (po
   have get_other : ∀ (σ : State) (j k v : Nat), j ≠ k → (σ.set k v).env[j]? = σ.env[j]? := by
     intro σ j k v hjk
     simp only [State.set, Std.TreeMap.getElem?_insert, Nat.compare_eq_eq]
-    rw [if_neg (Ne.symm hjk)]
+    rw [ite_eq_right (Ne.symm hjk)]
   -- the iterations, by the fuel of `CoreSem.loop`
   have iter : ∀ (hbv : Nat), hbv < 2 ^ w.bits → Below s3.locals.size hv' → NotSlot s3 hv' →
       ∀ k, k ≤ n → ∀ (a : Nat) (ρ : Kernel.CoreSem.VEnv) (σ : State), a < 2 ^ w.bits →
@@ -3737,7 +3737,7 @@ theorem stmt_for (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (po
             refine Inv.set_out (((hiB.restrict (fun y t hy => hΓb y t (hΓx y t hy))).shrink hb3
               ?_)) hb3 (fun _ _ _ => rfl) (Nat.le_refl _)
             intro y t hy
-            rw [gb.vars y t (hΓx y t hy), hSxv, vars_insert, if_neg (hnx y t hy)]
+            rw [gb.vars y t (hΓx y t hy), hSxv, vars_insert, ite_eq_right (hnx y t hy)]
           have hv3 : opnd σ3 hv' = some hbv := by
             cases hv' with
             | imm => exact hhv
@@ -3787,7 +3787,7 @@ theorem stmt_for (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (po
               refine Inv.set_out (((hiB.restrict (fun y t hy => hΓb y t (hΓx y t hy))).shrink hb3
                 ?_)) hb3 (fun _ _ _ => rfl) (Nat.le_refl _)
               intro y t hy
-              rw [gb.vars y t (hΓx y t hy), hSxv, vars_insert, if_neg (hnx y t hy)]
+              rw [gb.vars y t (hΓx y t hy), hSxv, vars_insert, ite_eq_right (hnx y t hy)]
             have hv3 : opnd σ3 hv' = some hbv := by
               cases hv' with
               | imm => exact hhv
