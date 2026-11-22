@@ -241,6 +241,12 @@ def lookupVar (n : String) : M TT := do
   | some v => pure v
   | none => throw s!"kernel translation: unbound variable {n}"
 
+/-- The locals as their values are looked up: the first binding of each name (the locals have
+no other in practice; `bindVar` never makes another). -/
+def visible : List (String × TT) → List (String × TT)
+  | [] => []
+  | (x, t) :: rest => (x, t) :: (visible rest).filter (·.1 != x)
+
 def bindVar (n : String) (v : TT) : M Unit := do
   checkSize v.tm
   modify fun s => { s with env := (n, v) :: s.env.filter (·.1 != n) }
@@ -920,7 +926,7 @@ extra components; the result is the index and the locals' names (the order of th
 def mkJoin (name : String) (resTy : RTy) (withLocals : Bool) (extraTys : List RTy)
     (body : Nat → List TT → M Tm) : M (Nat × List String) := do
   let st ← get
-  let locals := if withLocals then st.env else []
+  let locals := if withLocals then visible st.env else []
   let tys := locals.map (·.2.ty) ++ extraTys
   let arg := tupleTy tys
   let n := tys.length
@@ -1459,7 +1465,7 @@ def share (fuel : Nat) (cx : Ctx) (v : TT) (bind : TT → M Unit) (rest : List S
   let fu + 1 := fuel | tooDeep
   let p := cx.prog
   let st ← get
-  let env := st.env
+  let env := visible st.env
   let guard := match cx.self with
     | some f => !f.decreases.isEmpty
     | none => false

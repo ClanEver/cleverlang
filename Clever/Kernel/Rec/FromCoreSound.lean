@@ -107,7 +107,8 @@ theorem helperFn_ok {name : String} {arg ret : RTy} {body : Nat → Tm} {s s' : 
     obtain ⟨_, s3, h5, h6⟩ := bind_ok h4
     have := modify_ok h5; subst this
     obtain ⟨-, rfl⟩ := pure_ok h6
-    refine ⟨rfl, rfl, rfl, ⟨by simp, fun i hi => ?_, fun _ _ h => h, [_], rfl, by simp⟩, rfl⟩
+    refine ⟨rfl, rfl, rfl, ⟨by simp, fun i hi => ?_, fun _ _ h => h, ⟨[_], rfl, by simp⟩,
+      fun _ _ h => .inl h, fun _ h => .inl h, rfl, fun _ _ h => .inl h⟩, rfl⟩
     simp [Array.getElem?_push, Nat.ne_of_lt hi]
 
 theorem hasTy_array {p : Program} {e : CTy} {k : Nat} (v : DV) : CoreSem.hasTy p (.array e k) v = false := by
@@ -195,19 +196,19 @@ theorem callOK_all {p : Program} {K : List CTy} {s : St} (hg : Good C sf p K [] 
   intro m
   induction m with
   | zero =>
-    intro g i _ m' hm vs
+    intro g i _ _ m' hm vs
     rw [Nat.le_zero.1 hm]; simp [CoreSem.callFn]
   | succ m ih =>
-    intro g i hgi m' hm
+    intro g i hgi hci m' hm
     rcases Nat.lt_or_ge m' (m + 1) with h | h
-    · exact ih g i hgi m' (by omega)
+    · exact ih g i hgi hci m' (by omega)
     · rw [show m' = m + 1 by omega]
-      exact hg g i hgi (by simp) m ih
+      exact hg g i hgi hci (by simp) m ih
 
 /-- What `lawM` builds for a law of the fragment, at typed arguments: no hypothesis, and a claim
 that means what the Core claim means. -/
 theorem law_core {p : Program} {l : Clever.Core.Law} {rl : RLaw} {s s' : St}
-    (h : lawM p l s = .ok (rl, s')) (hf : fragLaw G l = true) {args : List DV}
+    (h : lawM p l s = .ok (rl, s')) (hf : fragLaw G l = true) (hP : FragG p G) {args : List DV}
     (hty : CoreSem.hasTys p (l.params.map (·.ty)) args = true) :
     rl.law.hyps = [] ∧ Step s s' ∧ GS C Tot sf p s s' ∧
     ∀ K (A : Env) m O, GP C Tot sf p O s s' K m → (∀ j v, args[j]? = some v → A j = enc K v) →
@@ -238,7 +239,7 @@ theorem law_core {p : Program} {l : Clever.Core.Law} {rl : RLaw} {s s' : St}
     bindLawParams_ok (C := C) (Tot := Tot) l.params 0 _ s1 ps hyps args hty h4
   have n0 : NC Tot { s with env := [], eff := #[] } := ⟨by simp, by simp, by simp⟩
   have n1 := ncp n0
-  obtain ⟨st, nce, gse, oute⟩ := (all (C := C) (Tot := Tot) (sf := sf) 99999).e { prog := p } l.claim hf s1 s1' v he
+  obtain ⟨st, nce, gse, oute⟩ := (all (C := C) (Tot := Tot) (sf := sf) 99999).e { prog := p } l.claim hf hP s1 s1' v he
   have kf0 : KF s { s with env := [], eff := #[] } := KF.of_eq rfl rfl rfl
   have kfe : KF s1' s' := by rw [hs', hs4, hs2]; exact KF.of_eq rfl rfl rfl
   have kfall : KF s s' := kf0.trans (stp.kf.trans (st.kf.trans kfe))
@@ -294,6 +295,14 @@ theorem TP_of_ext {O : List Nat} {s : St} (h : Ext sf O s) : TP (totalIn sf) s :
     simp only [Option.map_map] at this
     exact this) h.helpers).symm
 
+/-- A state the translation can start a law from: the registered Core functions' entries bear
+their names, only entries are certified, no `when` scrutinee is memoized (true of `{}`). -/
+def WF (s : St) : Prop :=
+  (∀ g i, s.userFns.lookup g = some i → (s.fns[i]?).map (·.1) = some g) ∧
+    (∀ j ∈ s.cert, j < s.fns.size) ∧ s.memo = []
+
+theorem WF.empty : WF {} := ⟨fun g i h => by simp at h, fun j h => by simp at h, rfl⟩
+
 /-- **Soundness of the data kernel's translation** on the fragment, in the signature the law is
 checked in: the signature of a later state `sf` of the translation (every law of a program is
 translated into one signature), whose callee is the least fixed point of its functions
@@ -302,7 +311,8 @@ are translated right (`Good`; vacuous for the first law, `law_sound_first`), at 
 each of its parameter's type, encoded (`enc`) as the values of the law's variables, the
 translated claim evaluates to the Boolean the Core claim evaluates to, and traps where it traps. -/
 theorem law_sound {p : Program} {l : Clever.Core.Law} {rl : RLaw} {s s' sf : St}
-    (h : lawM p l s = .ok (rl, s')) (hf : fragLaw G l = true) (hext : Ext sf [] s')
+    (h : lawM p l s = .ok (rl, s')) (hf : fragLaw G l = true) (hP : FragG p G) (hext : Ext sf [] s')
+    (hwf : WF s) (hcert : ∀ g i, s'.userFns.lookup g = some i → i ∈ sf.cert)
     (K : List CTy) (hK : KPre s' K) (hgood : Good (cT (sigOf sf)) sf p K [] s)
     (args : List DV) (A : Env) (hA : ∀ j v, args[j]? = some v → A j = enc K v) (n : Nat) :
     match CoreSem.law n p l args with
@@ -310,8 +320,9 @@ theorem law_sound {p : Program} {l : Clever.Core.Law} {rl : RLaw} {s s' sf : St}
     | .trap => denWith (cT (sigOf sf)) A rl.law.claim = .trap
     | .err => True := by
   by_cases hc : l.params.length = args.length ∧ CoreSem.hasTys p (l.params.map (·.ty)) args = true
-  · obtain ⟨-, hstep, hgs, hsem⟩ := law_core (C := cT (sigOf sf)) (Tot := totalIn sf) (sf := sf) h hf hc.2
-    have hq : GQ (totalIn sf) sf [] s s' K := ⟨fun _ h => absurd h List.not_mem_nil, hext, hK, TP_of_ext hext⟩
+  · obtain ⟨-, hstep, hgs, hsem⟩ := law_core (C := cT (sigOf sf)) (Tot := totalIn sf) (sf := sf) h hf hP hc.2
+    have hq : GQ (totalIn sf) sf [] s s' K :=
+      ⟨fun _ h => absurd h List.not_mem_nil, hext, hK, TP_of_ext hext, hcert, hwf.1, hwf.2.1, hwf.2.2⟩
     have hg' := hgs K [] hq hgood
     have := hsem K A n [] ⟨hq, callOK_all hg' n⟩ hA
     simp only [CoreSem.law, hc, and_self, ite_true]
@@ -325,26 +336,27 @@ theorem law_sound {p : Program} {l : Clever.Core.Law} {rl : RLaw} {s s' sf : St}
 
 /-- The first law translated (from the empty state): nothing to assume of earlier ones. -/
 theorem law_sound_first {p : Program} {l : Clever.Core.Law} {rl : RLaw} {s' sf : St}
-    (h : lawM p l {} = .ok (rl, s')) (hf : fragLaw G l = true) (hext : Ext sf [] s')
-    (K : List CTy) (hK : KPre s' K)
+    (h : lawM p l {} = .ok (rl, s')) (hf : fragLaw G l = true) (hP : FragG p G) (hext : Ext sf [] s')
+    (hcert : ∀ g i, s'.userFns.lookup g = some i → i ∈ sf.cert) (K : List CTy) (hK : KPre s' K)
     (args : List DV) (A : Env) (hA : ∀ j v, args[j]? = some v → A j = enc K v) (n : Nat) :
     match CoreSem.law n p l args with
     | .ok b => denWith (cT (sigOf sf)) A rl.law.claim = .ok (.bool b)
     | .trap => denWith (cT (sigOf sf)) A rl.law.claim = .trap
     | .err => True :=
-  law_sound h hf hext K hK (fun g i hg => by simp at hg) args A hA n
+  law_sound h hf hP hext WF.empty hcert K hK (fun g i hg => by simp at hg) args A hA n
 
 /-- The same in the kernel's fuel semantics: a `true` or `false` of Core is the kernel's with
 enough fuel; where Core traps, no fuel gives the kernel claim a value. -/
 theorem law_sound_den {p : Program} {l : Clever.Core.Law} {rl : RLaw} {s s' sf : St}
-    (h : lawM p l s = .ok (rl, s')) (hf : fragLaw G l = true) (hext : Ext sf [] s')
+    (h : lawM p l s = .ok (rl, s')) (hf : fragLaw G l = true) (hP : FragG p G) (hext : Ext sf [] s')
+    (hwf : WF s) (hcert : ∀ g i, s'.userFns.lookup g = some i → i ∈ sf.cert)
     (K : List CTy) (hK : KPre s' K) (hgood : Good (cT (sigOf sf)) sf p K [] s)
     (args : List DV) (A : Env) (hA : ∀ j v, args[j]? = some v → A j = enc K v) (n : Nat) :
     match CoreSem.law n p l args with
     | .ok b => ∃ fuel, den (sigOf sf) fuel A rl.law.claim = .ok (.bool b)
     | .trap => ∀ fuel v, den (sigOf sf) fuel A rl.law.claim ≠ .ok v
     | .err => True := by
-  have hs := law_sound h hf hext K hK hgood args A hA n
+  have hs := law_sound h hf hP hext hwf hcert K hK hgood args A hA n
   cases hl : CoreSem.law n p l args with
   | err => trivial
   | ok b => rw [hl] at hs; exact cT_ok_den hs
@@ -361,18 +373,19 @@ satisfying its hypotheses in the final signature (what `checkLaw_sound` gives a 
 proved), the Core claim at arguments whose encoding is such an assignment never evaluates to
 `false` and never traps. -/
 theorem law_valid {p : Program} {l : Clever.Core.Law} {rl : RLaw} {s s' sf : St}
-    (h : lawM p l s = .ok (rl, s')) (hf : fragLaw G l = true) (hext : Ext sf [] s')
+    (h : lawM p l s = .ok (rl, s')) (hf : fragLaw G l = true) (hP : FragG p G) (hext : Ext sf [] s')
+    (hwf : WF s) (hcert : ∀ g i, s'.userFns.lookup g = some i → i ∈ sf.cert)
     (K : List CTy) (hK : KPre s' K) (hgood : Good (cT (sigOf sf)) sf p K [] s)
     (hv : ∀ A, Typed (sigOf sf) A rl.law.tys → (∀ hy ∈ rl.law.hyps, Holds (sigOf sf) A hy) →
       Holds (sigOf sf) A rl.law.claim)
     (args : List DV) (A : Env) (hA : ∀ j v, args[j]? = some v → A j = enc K v)
     (htyped : Typed (sigOf sf) A rl.law.tys) (n : Nat) :
     CoreSem.law n p l args ≠ .ok false ∧ CoreSem.law n p l args ≠ .trap := by
-  have hs := law_sound h hf hext K hK hgood args A hA n
+  have hs := law_sound h hf hP hext hwf hcert K hK hgood args A hA n
   have hhyps : CoreSem.law n p l args ≠ .err → rl.law.hyps = [] := by
     intro hne
     by_cases hc : l.params.length = args.length ∧ CoreSem.hasTys p (l.params.map (·.ty)) args = true
-    · exact (law_core (C := cT (sigOf sf)) (Tot := totalIn sf) (sf := sf) h hf hc.2).1
+    · exact (law_core (C := cT (sigOf sf)) (Tot := totalIn sf) (sf := sf) h hf hP hc.2).1
     · simp only [CoreSem.law, hc, ite_false] at hne; exact absurd rfl hne
   refine ⟨fun hfalse => ?_, fun htrap => ?_⟩
   · have hh := holds_cT (hv A htyped (by rw [hhyps (by rw [hfalse]; simp)]; simp))
