@@ -2141,4 +2141,1173 @@ theorem step_mov (hc : CfgOK c) (hRO : RepsOK c tm reps N K) {call' : Oracle}
 
 end Steps
 
+/-! ## Runs that respect the rewrite's preconditions -/
+
+/-- The preconditions the rewrite relies on (`Legalize` module doc): a shift at the split
+width is by less than the width (the pair shift reads only the low limb of the amount), and a
+`udiv` at a widened width has a nonzero divisor (at 32 bits the quotient by zero would be
+`2^32 - 1`, not the narrow width's all-ones). Lower guarantees both with its checks. -/
+def preB (c : Cfg) (σ : State) : Inst → Bool
+  | .bin _ op w _ b =>
+    if (op == .shl || op == .lshr) && w == c.wide then
+      match opnd σ b with
+      | some n => decide (n < w.bits)
+      | none => true
+    else if op == .udiv && c.narrow.contains w then
+      match opnd σ b with
+      | some n => n != 0
+      | none => true
+    else true
+  | _ => true
+
+/-- `CallSem.exec`, where an instruction whose precondition fails is `err` (not described). -/
+def execP (c : Cfg) (call : Oracle) : Nat → List Inst → State → Out
+  | 0, _, _ => .err
+  | _ + 1, [], σ => .next σ
+  | fuel + 1, i :: rest, σ =>
+    if preB c σ i = false then .err else
+    match i with
+    | .bin d op w a b =>
+      match opnd σ a, opnd σ b with
+      | some x, some y => execP c call fuel rest (σ.set d (Interp.binNat op w x y))
+      | _, _ => .err
+    | .not d w a =>
+      match opnd σ a with
+      | some x => execP c call fuel rest (σ.set d (Interp.notNat w x))
+      | none => .err
+    | .zext d _ _ a =>
+      match opnd σ a with
+      | some x => execP c call fuel rest (σ.set d x)
+      | none => .err
+    | .trunc d _ t a =>
+      match opnd σ a with
+      | some x => execP c call fuel rest (σ.set d (truncNat t x))
+      | none => .err
+    | .sext d f t a =>
+      match opnd σ a with
+      | some x => execP c call fuel rest (σ.set d (Interp.sextNat f t x))
+      | none => .err
+    | .select d _ x a b =>
+      match opnd σ x, opnd σ a, opnd σ b with
+      | some vc, some va, some vb => execP c call fuel rest (σ.set d (if vc ≠ 0 then va else vb))
+      | _, _, _ => .err
+    | .mov d a =>
+      match opnd σ a with
+      | some x => execP c call fuel rest (σ.set d x)
+      | none => .err
+    | .assume x _ =>
+      match opnd σ x with
+      | some v => if v ≠ 0 then execP c call fuel rest σ else .err
+      | none => .err
+    | .ite x t e =>
+      match opnd σ x with
+      | some v =>
+        match execP c call fuel (if v ≠ 0 then t else e) σ with
+        | .next σ' => execP c call fuel rest σ'
+        | o => o
+      | none => .err
+    | .block l body =>
+      match execP c call fuel body σ with
+      | .next σ' => execP c call fuel rest σ'
+      | .br l' σ' => if l' = l then execP c call fuel rest σ' else .br l' σ'
+      | o => o
+    | .loop l body =>
+      match execP c call fuel body σ with
+      | .next σ' => execP c call fuel rest σ'
+      | .br l' σ' => if l' = l then execP c call fuel (i :: rest) σ' else .br l' σ'
+      | o => o
+    | .br l => .br l σ
+    | .brIf x l =>
+      match opnd σ x with
+      | some v => if v ≠ 0 then .br l σ else execP c call fuel rest σ
+      | none => .err
+    | .ret vs =>
+      match vs.mapM (opnd σ) with
+      | some xs => .ret xs σ
+      | none => .err
+    | .trap r _ => .trap r σ
+    | .call .direct ds g args =>
+      match args.mapM (opnd σ) with
+      | some xs =>
+        match call g xs with
+        | some (.ret vs) =>
+          if vs.length = ds.length then execP c call fuel rest (setMany σ ds vs) else .err
+        | some (.trap r) => .trap r σ
+        | none => .err
+      | none => .err
+    | _ => .err
+
+/-- A run that respects the preconditions is a run of `CallSem`. -/
+theorem execP_exec (c : Cfg) (call : Oracle) : ∀ (n : Nat) (xs : List Inst) (σ : State),
+    execP c call n xs σ ≠ .err → exec call n xs σ = execP c call n xs σ := by
+  intro n
+  induction n with
+  | zero => intro xs σ h; simp [execP] at h
+  | succ n ih =>
+    intro xs σ h
+    cases xs with
+    | nil => rfl
+    | cons i rest =>
+      unfold execP at h ⊢
+      by_cases hp : preB c σ i = false
+      · rw [if_pos hp] at h; exact absurd rfl h
+      rw [if_neg hp] at h ⊢
+      cases i with
+      | bin d op w a b =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> cases hb : opnd σ b <;> simp only [ha, hb] at h ⊢ <;>
+          first | exact absurd rfl h | exact ih _ _ h
+      | not d w a =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h ⊢ <;> first | exact absurd rfl h | exact ih _ _ h
+      | zext d f t a =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h ⊢ <;> first | exact absurd rfl h | exact ih _ _ h
+      | trunc d f t a =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h ⊢ <;> first | exact absurd rfl h | exact ih _ _ h
+      | sext d f t a =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h ⊢ <;> first | exact absurd rfl h | exact ih _ _ h
+      | mov d a =>
+        simp only [exec] at h ⊢
+        cases ha : opnd σ a <;> simp only [ha] at h ⊢ <;> first | exact absurd rfl h | exact ih _ _ h
+      | select d ty x a b =>
+        simp only [exec] at h ⊢
+        cases hx : opnd σ x <;> cases ha : opnd σ a <;> cases hb : opnd σ b <;>
+          simp only [hx, ha, hb] at h ⊢ <;> first | exact absurd rfl h | exact ih _ _ h
+      | assume x o =>
+        simp only [exec] at h ⊢
+        cases hx : opnd σ x with
+        | none => rfl
+        | some v =>
+          simp only [hx] at h ⊢
+          split
+          · next hv => simp only [hv, ne_eq, not_false_eq_true, ↓reduceIte] at h; exact ih _ _ h
+          · rfl
+      | ite x t e =>
+        simp only [exec] at h ⊢
+        cases hx0 : opnd σ x with
+        | none => rfl
+        | some v =>
+          simp only [hx0] at h ⊢
+          have ha : execP c call n (if v ≠ 0 then t else e) σ ≠ .err := by
+            intro he; rw [he] at h; exact h rfl
+          rw [ih _ _ ha]
+          cases hx : execP c call n (if v ≠ 0 then t else e) σ <;> simp only [hx] at h ⊢
+          exact ih _ _ h
+      | block l body =>
+        simp only [exec] at h ⊢
+        have ha : execP c call n body σ ≠ .err := by intro he; rw [he] at h; exact h rfl
+        rw [ih _ _ ha]
+        cases hx : execP c call n body σ <;> simp only [hx] at h ⊢
+        case next σ' => exact ih _ _ h
+        case br l' σ' =>
+          split
+          · next hl => simp only [hl, ↓reduceIte] at h; exact ih _ _ h
+          · rfl
+      | loop l body =>
+        simp only [exec] at h ⊢
+        have ha : execP c call n body σ ≠ .err := by intro he; rw [he] at h; exact h rfl
+        rw [ih _ _ ha]
+        cases hx : execP c call n body σ <;> simp only [hx] at h ⊢
+        case next σ' => exact ih _ _ h
+        case br l' σ' =>
+          split
+          · next hl => simp only [hl, ↓reduceIte] at h; exact ih _ _ h
+          · rfl
+      | brIf x l =>
+        simp only [exec] at h ⊢
+        cases hx : opnd σ x with
+        | none => rfl
+        | some v =>
+          simp only [hx] at h ⊢
+          split
+          · rfl
+          · next hv => simp only [hv, ↓reduceIte] at h; exact ih _ _ h
+      | ret vs => rfl
+      | trap r k => rfl
+      | br l => rfl
+      | call k ds g args =>
+        cases k with
+        | extern => rfl
+        | direct =>
+          simp only [exec] at h ⊢
+          cases hv : args.mapM (opnd σ) with
+          | none => rfl
+          | some xs =>
+            simp only [hv] at h ⊢
+            cases hr : call g xs with
+            | none => rfl
+            | some r =>
+              simp only [hr] at h ⊢
+              cases r with
+              | trap r => rfl
+              | ret vs =>
+                simp only at h ⊢
+                split
+                · next hl => simp only [hl, ↓reduceIte] at h; exact ih _ _ h
+                · rfl
+      | _ => rfl
+
+/-- `CallSem.runF` with `execP`. -/
+def runFP (c : Cfg) (call : Oracle) (fuel : Nat) (f : Func) (args : List Nat) : Option Res :=
+  if !argsOk f args then none else
+  match execP c call fuel f.body (entry f args) with
+  | .ret vs _ => some (.ret vs)
+  | .trap r _ => some (.trap r)
+  | .next _ => if f.results.isEmpty then some (.ret []) else none
+  | _ => none
+
+/-- `CallSem.runM` with `execP`: the runs of module `m` that respect the preconditions. -/
+def runMP (c : Cfg) : Nat → Module → Oracle
+  | 0, _ => fun _ _ => none
+  | n + 1, m => fun g args =>
+    match m.findFunc? g with
+    | some f => runFP c (runMP c n m) n f args
+    | none => none
+
+/-- Every run that respects the preconditions is a run of the module. -/
+theorem runMP_runM (c : Cfg) : ∀ (n : Nat) (m : Module), OLe (runMP c n m) (runM n m) := by
+  intro n
+  induction n with
+  | zero => intro m g a r h; simp [runMP] at h
+  | succ n ih =>
+    intro m g a r h
+    simp only [runMP, runM] at h ⊢
+    cases hf : m.findFunc? g with
+    | none => simp [hf] at h
+    | some f =>
+      simp only [hf] at h ⊢
+      unfold runFP at h; unfold runF
+      split at h
+      · cases h
+      · next hok =>
+        simp only [hok, Bool.false_eq_true, ↓reduceIte]
+        have hne : execP c (runMP c n m) n f.body (entry f a) ≠ .err := by
+          intro he; rw [he] at h; simp at h
+        have e1 := execP_exec c (runMP c n m) n f.body (entry f a) hne
+        have hne' : exec (runMP c n m) n f.body (entry f a) ≠ .err := by rw [e1]; exact hne
+        have e2 := exec_mono (ih m) n 0 f.body (entry f a) hne'
+        simp only [Nat.add_zero] at e2
+        rw [e2, e1]; exact h
+
+/-! ## Structured control in `CallSem` -/
+
+section Control
+variable {call : Oracle}
+
+theorem exec_mono' {n n' : Nat} {xs : List Inst} {σ : State} {o : Out}
+    (h : exec call n xs σ = o) (ho : o ≠ .err) (hle : n ≤ n') : exec call n' xs σ = o := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le hle
+  rw [exec_mono (OLe.refl call) n k xs σ (by rw [h]; exact ho), h]
+
+/-- How a block ends, from how its body ends. -/
+def blockK (l : String) (rest : List Inst) (o : Out) : Out → Prop
+  | .next σ1 => Reach call rest σ1 o
+  | .br l' σ1 => if l' = l then Reach call rest σ1 o else o = .br l' σ1
+  | .err => False
+  | r => o = r
+
+theorem reach_block {l : String} {b rest : List Inst} {σ : State} {r o : Out}
+    (hb : Reach call b σ r) (hk : blockK (call := call) l rest o r) :
+    Reach call (.block l b :: rest) σ o := by
+  obtain ⟨N, hN, hr⟩ := hb
+  cases r with
+  | err => exact absurd rfl hr
+  | next σ1 =>
+    obtain ⟨M, hM, ho⟩ := (hk : Reach call rest σ1 o)
+    refine ⟨N + M + 1, ?_, ho⟩
+    simp only [exec]
+    rw [exec_mono' hN hr (by omega)]
+    exact exec_mono' hM ho (by omega)
+  | br l' σ1 =>
+    simp only [blockK] at hk
+    split at hk
+    · next hl =>
+      obtain ⟨M, hM, ho⟩ := hk
+      refine ⟨N + M + 1, ?_, ho⟩
+      simp only [exec]
+      rw [exec_mono' hN hr (by omega)]
+      simp only [hl, ↓reduceIte]
+      exact exec_mono' hM ho (by omega)
+    · next hl =>
+      subst hk
+      refine ⟨N + 1, ?_, by simp⟩
+      simp only [exec]; rw [hN]; simp [hl]
+  | ret vs σ1 =>
+    simp only [blockK] at hk; subst hk
+    exact ⟨N + 1, by simp only [exec]; rw [hN], by simp⟩
+  | trap r σ1 =>
+    simp only [blockK] at hk; subst hk
+    exact ⟨N + 1, by simp only [exec]; rw [hN], by simp⟩
+
+/-- How a loop's iteration ends: on to the rest, round again, or out. -/
+def loopK (l : String) (b rest : List Inst) (o : Out) : Out → Prop
+  | .next σ1 => Reach call rest σ1 o
+  | .br l' σ1 => if l' = l then Reach call (.loop l b :: rest) σ1 o else o = .br l' σ1
+  | .err => False
+  | r => o = r
+
+theorem reach_loop {l : String} {b rest : List Inst} {σ : State} {r o : Out}
+    (hb : Reach call b σ r) (hk : loopK (call := call) l b rest o r) :
+    Reach call (.loop l b :: rest) σ o := by
+  obtain ⟨N, hN, hr⟩ := hb
+  cases r with
+  | err => exact absurd rfl hr
+  | next σ1 =>
+    obtain ⟨M, hM, ho⟩ := (hk : Reach call rest σ1 o)
+    refine ⟨N + M + 1, ?_, ho⟩
+    simp only [exec]
+    rw [exec_mono' hN hr (by omega)]
+    exact exec_mono' hM ho (by omega)
+  | br l' σ1 =>
+    simp only [loopK] at hk
+    split at hk
+    · next hl =>
+      obtain ⟨M, hM, ho⟩ := hk
+      refine ⟨N + M + 1, ?_, ho⟩
+      simp only [exec]
+      rw [exec_mono' hN hr (by omega)]
+      simp only [hl, ↓reduceIte]
+      exact exec_mono' hM ho (by omega)
+    · next hl =>
+      subst hk
+      refine ⟨N + 1, ?_, by simp⟩
+      simp only [exec]; rw [hN]; simp [hl]
+  | ret vs σ1 =>
+    simp only [loopK] at hk; subst hk
+    exact ⟨N + 1, by simp only [exec]; rw [hN], by simp⟩
+  | trap r σ1 =>
+    simp only [loopK] at hk; subst hk
+    exact ⟨N + 1, by simp only [exec]; rw [hN], by simp⟩
+
+/-- How an arm of an `ite` ends. -/
+def armK (rest : List Inst) (o : Out) : Out → Prop
+  | .next σ1 => Reach call rest σ1 o
+  | .err => False
+  | r => o = r
+
+theorem reach_ite_rest {x : Operand} {t e rest : List Inst} {σ : State} {v : Nat} {r o : Out}
+    (hx : opnd σ x = some v) (ha : Reach call (if v ≠ 0 then t else e) σ r)
+    (hk : armK (call := call) rest o r) : Reach call (.ite x t e :: rest) σ o := by
+  obtain ⟨N, hN, hr⟩ := ha
+  cases r with
+  | err => exact absurd rfl hr
+  | next σ1 =>
+    obtain ⟨M, hM, ho⟩ := (hk : Reach call rest σ1 o)
+    refine ⟨N + M + 1, ?_, ho⟩
+    simp only [exec, hx]
+    rw [exec_mono' hN hr (by omega)]
+    exact exec_mono' hM ho (by omega)
+  | br l σ1 =>
+    simp only [armK] at hk; subst hk
+    exact ⟨N + 1, by simp only [exec, hx]; rw [hN], by simp⟩
+  | ret vs σ1 =>
+    simp only [armK] at hk; subst hk
+    exact ⟨N + 1, by simp only [exec, hx]; rw [hN], by simp⟩
+  | trap r σ1 =>
+    simp only [armK] at hk; subst hk
+    exact ⟨N + 1, by simp only [exec, hx]; rw [hN], by simp⟩
+
+end Control
+
+/-! ## Typing with calls, flattened values, outcomes -/
+
+/-- The parameter and result types of every function of the original module. -/
+abbrev Sig := String → Option (List VTy × List VTy)
+
+/-- Operands typed one by one. -/
+def OpsTy (tm : Std.HashMap LocalId VTy) : List Operand → List VTy → Prop
+  | [], [] => True
+  | o :: os, t :: ts => OpTy tm o t ∧ OpsTy tm os ts
+  | _, _ => False
+
+/-- Destinations typed one by one. -/
+def DstsTy (tm : Std.HashMap LocalId VTy) : List LocalId → List VTy → Prop
+  | [], [] => True
+  | d :: ds, t :: ts => tm.get? d = some t ∧ DstsTy tm ds ts
+  | _, _ => False
+
+/-- Values of the given types, one by one. -/
+def ValsTy : List VTy → List Nat → Prop
+  | [], [] => True
+  | t :: ts, v :: vs => TyVal (some t) v ∧ ValsTy ts vs
+  | _, _ => False
+
+/-- `FlowSem.InstTy`, and a direct call agrees with the callee's signature. -/
+def InstTyC (sig : Sig) (tm : Std.HashMap LocalId VTy) (results : List VTy) : Inst → Prop
+  | .call .direct ds g args => ∃ ps rs, sig g = some (ps, rs) ∧ OpsTy tm args ps ∧ DstsTy tm ds rs
+  | .ret vs => OpsTy tm vs results
+  | .assume x _ => ∃ w, OpTy tm x (.bv w)
+  | .brIf x _ => ∃ w, OpTy tm x (.bv w)
+  | i => InstTy tm results i
+
+/-- Every instruction of `xs`, at any depth, is typed. -/
+def AllTyC (sig : Sig) (tm : Std.HashMap LocalId VTy) (results : List VTy) : List Inst → Prop
+  | [] => True
+  | i :: rest => InstTyC sig tm results i ∧ AllTyC sig tm results rest ∧
+      match i with
+      | .block _ b | .loop _ b => AllTyC sig tm results b
+      | .ite _ t e => AllTyC sig tm results t ∧ AllTyC sig tm results e
+      | _ => True
+
+/-- A value of type `t` as the rewritten values: two limbs at the split width. -/
+def flatV (c : Cfg) : VTy → Nat → List Nat
+  | .bv w, v => match catV c w with
+    | some .pair => [v % c.limb.modulus, v / c.limb.modulus]
+    | _ => [v]
+  | _, v => [v]
+
+def flatVals (c : Cfg) : List VTy → List Nat → List Nat
+  | t :: ts, v :: vs => flatV c t v ++ flatVals c ts vs
+  | _, _ => []
+
+def flatRes (c : Cfg) (rs : List VTy) : Res → Res
+  | .ret vs => .ret (flatVals c rs vs)
+  | .trap r => .trap r
+
+/-- A call's outcome, typed. -/
+def ResTy (rs : List VTy) : Res → Prop
+  | .ret vs => ValsTy rs vs
+  | .trap _ => True
+
+/-- An original outcome and a rewritten one correspond. -/
+def OutRel (c : Cfg) (tm : Std.HashMap LocalId VTy) (reps : Std.HashMap LocalId Rep)
+    (results : List VTy) : Out → Out → Prop
+  | .next σ, .next σ' => Rel c tm reps σ σ'
+  | .br l σ, .br l' σ' => l = l' ∧ Rel c tm reps σ σ'
+  | .ret vs _, .ret vs' _ => vs' = flatVals c results vs
+  | .trap r _, .trap r' _ => r = r'
+  | _, _ => False
+
+/-- The rewritten callee answers every typed call as the original callee does, flattened, and
+the original's results are typed. -/
+def CallRel (c : Cfg) (sig : Sig) (call call' : Oracle) : Prop :=
+  ∀ g ps rs xs r, sig g = some (ps, rs) → ValsTy ps xs → call g xs = some r →
+    call' g (flatVals c ps xs) = some (flatRes c rs r) ∧ ResTy rs r
+
+section Cond
+variable {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep} {N K : Nat}
+
+/-- Writing only locals at or above `K` (fresh temps) keeps the relation. -/
+theorem Rel.agree (hRO : RepsOK c tm reps N K) {σ σ' σ1 : State} (hR : Rel c tm reps σ σ')
+    {lo hi : Nat} (ha : Agree lo hi σ' σ1) (hK : K ≤ lo) : Rel c tm reps σ σ1 where
+  ty := hR.ty
+  rep x v hx := by
+    obtain ⟨r, hr, hh⟩ := hR.rep x v hx
+    refine ⟨r, hr, hh.frame fun y hy => ha y (Or.inl ?_)⟩
+    obtain ⟨hxN, hs⟩ := repIds_spec hRO hr
+    have NK := hRO.NK
+    rcases hs y hy with e | ⟨_, h2, _⟩
+    · exact Nat.lt_of_lt_of_le (e ▸ hxN) (Nat.le_trans NK hK)
+    · exact Nat.lt_of_lt_of_le h2 hK
+
+theorem opnd_set_local (σ : State) (d v : Nat) : opnd (σ.set d v) (.local d) = some v :=
+  get_set_self σ d v
+
+theorem opnd_imm (σ : State) (w : W) (n : Nat) : opnd σ (.imm w n) = some n := rfl
+
+theorem decide_ne_toNat (v : Nat) : (decide (v ≠ 0)).toNat ≠ 0 ↔ v ≠ 0 := by
+  by_cases h : v = 0 <;> simp [h]
+
+theorem split_ne_zero (m v : Nat) (hm : 0 < m) : (v % m ||| v / m) ≠ 0 ↔ v ≠ 0 := by
+  rw [Ne, Nat.or_eq_zero_iff]
+  constructor
+  · intro h hv; subst hv; simp at h
+  · rintro hv ⟨h1, h2⟩
+    have := Nat.div_add_mod v m
+    rw [h1, h2] at this; omega
+
+theorem cond_spec (hc : CfgOK c) (hRO : RepsOK c tm reps N K) {σ σ' : State}
+    (hR : Rel c tm reps σ σ') {o : Operand} {t : VTy} {v : Nat} (ho : opnd σ o = some v)
+    (ht : OpTy tm o t) {s s1 : LSt} {r : Operand} (hs : s.reps = reps)
+    (hrun : Legalize.cond o c s = .ok (r, s1)) :
+    ∃ cs, Ext s s1 cs ∧ ∀ call, ∃ σ1 u, Reach call cs σ' (.next σ1) ∧
+      Agree s.next s1.next σ' σ1 ∧ opnd σ1 r = some u ∧ (u ≠ 0 ↔ v ≠ 0) := by
+  unfold Legalize.cond at hrun
+  obtain ⟨c', s2, hc', hrun1⟩ := bind_ok.1 hrun
+  obtain ⟨e1, e2⟩ := read_ok.1 hc'
+  subst c' s2
+  obtain ⟨A, s3, hA, hrun2⟩ := bind_ok.1 hrun1
+  obtain ⟨e3, hAh, hAf, hAb⟩ := rd_spec hc hR hRO ho ht hs hA
+  subst s3
+  cases A with
+  | one x w =>
+    simp only [LVHolds] at hAh
+    simp only at hrun2
+    split at hrun2
+    · obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun2
+      exact ⟨[], Ext.refl _, fun call => ⟨σ', v, reach_nil, Agree.refl _ _ _, hAh, Iff.rfl⟩⟩
+    · rw [bn_run] at hrun2; cases hrun2
+      refine ⟨_, Ext.push1 _ _ _, fun call => ⟨σ'.set s.next (Interp.binNat .ne w v 0),
+        Interp.binNat .ne w v 0, ⟨2, by simp only [exec, hAh, opnd_imm], by simp⟩,
+        Agree.set _ (Nat.le_refl _) (by simp [push1]), opnd_set_local _ _ _, ?_⟩⟩
+      simp only [Interp.binNat]; exact decide_ne_toNat v
+  | two a b =>
+    simp only [LVHolds] at hAh
+    simp only at hrun2
+    obtain ⟨t1, s4, h4, hrun3⟩ := bind_ok.1 hrun2
+    rw [bn_run] at h4; cases h4
+    rw [bn_run] at hrun3; cases hrun3
+    have hm := hc.limb_pos
+    refine ⟨[.bin s.next .or c.limb a b, .bin (s.next + 1) .ne c.limb (.local s.next)
+        (.imm c.limb 0)], ⟨rfl, by simp only [push1]; omega, by simp [push1],
+        ⟨[tmpL s.next (if BinOp.or.isComparison = true then VTy.bv c.boolW else VTy.bv c.limb),
+          tmpL (s.next + 1) (if BinOp.ne.isComparison = true then VTy.bv c.boolW
+            else VTy.bv c.limb)], by simp [push1]⟩, id⟩,
+      fun call => ⟨(σ'.set s.next (Interp.binNat .or c.limb (v % c.limb.modulus)
+          (v / c.limb.modulus))).set (s.next + 1) (Interp.binNat .ne c.limb
+          (Interp.binNat .or c.limb (v % c.limb.modulus) (v / c.limb.modulus)) 0),
+        Interp.binNat .ne c.limb
+          (Interp.binNat .or c.limb (v % c.limb.modulus) (v / c.limb.modulus)) 0,
+        ⟨3, by simp only [exec, hAh.1, hAh.2, opnd_imm, opnd_set_local], by simp⟩, ?_,
+        opnd_set_local _ _ _, ?_⟩⟩
+    · intro y hy
+      simp only [push1] at hy
+      rw [get_set_ne _ _ (by omega), get_set_ne _ _ (by omega)]
+    · have key := split_ne_zero c.limb.modulus v hm
+      simp only [Interp.binNat]
+      constructor
+      · intro h1; apply key.1; intro h2; simp [h2] at h1
+      · intro h1; have h3 := key.2 h1; simp [h3]
+  | ptr x => simp only at hrun2; exact absurd hrun2 lfail_ok
+  | vec x ty => simp only at hrun2; exact absurd hrun2 lfail_ok
+
+end Cond
+
+/-! ## The main simulation -/
+
+section Main
+variable {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep} {N K : Nat}
+
+/-- The instructions that write one destination and fall through. -/
+def Simple : Inst → Prop
+  | .bin .. | .not .. | .zext .. | .trunc .. | .sext .. | .select .. | .mov .. => True
+  | _ => False
+
+/-- What a simple instruction writes, as `CallSem.exec` computes it. -/
+def stepVal (σ : State) : Inst → Option (LocalId × Nat)
+  | .bin d op w a b =>
+    match opnd σ a, opnd σ b with
+    | some x, some y => some (d, Interp.binNat op w x y)
+    | _, _ => none
+  | .not d w a => (opnd σ a).map fun x => (d, Interp.notNat w x)
+  | .zext d _ _ a => (opnd σ a).map fun x => (d, x)
+  | .trunc d _ t a => (opnd σ a).map fun x => (d, truncNat t x)
+  | .sext d f t a => (opnd σ a).map fun x => (d, Interp.sextNat f t x)
+  | .select d _ x a b =>
+    match opnd σ x, opnd σ a, opnd σ b with
+    | some vc, some va, some vb => some (d, if vc ≠ 0 then va else vb)
+    | _, _, _ => none
+  | .mov d a => (opnd σ a).map fun x => (d, x)
+  | _ => none
+
+theorem execP_simple {call : Oracle} {n : Nat} {i : Inst} {rest : List Inst} {σ : State}
+    (hi : Simple i) (hp : preB c σ i = true) :
+    execP c call (n + 1) (i :: rest) σ = match stepVal σ i with
+      | some (d, v) => execP c call n rest (σ.set d v)
+      | none => .err := by
+  conv => lhs; unfold execP
+  rw [if_neg (by rw [hp]; decide)]
+  cases i <;> simp only [Simple] at hi
+  case bin d op w a b =>
+    simp only [stepVal]; cases opnd σ a <;> cases opnd σ b <;> rfl
+  case not d w a => simp only [stepVal]; cases opnd σ a <;> rfl
+  case zext d f t a => simp only [stepVal]; cases opnd σ a <;> rfl
+  case trunc d f t a => simp only [stepVal]; cases opnd σ a <;> rfl
+  case sext d f t a => simp only [stepVal]; cases opnd σ a <;> rfl
+  case select d ty x a b =>
+    simp only [stepVal]; cases opnd σ x <;> cases opnd σ a <;> cases opnd σ b <;> rfl
+  case mov d a => simp only [stepVal]; cases opnd σ a <;> rfl
+
+/-- The rewrite of a simple instruction simulates it (proved per instruction). -/
+def StepOK (c : Cfg) (tm : Std.HashMap LocalId VTy) (reps : Std.HashMap LocalId Rep) (K : Nat)
+    (results : List VTy) (call' : Oracle) (i : Inst) : Prop :=
+  ∀ s s1 cs σ σ' d v, s.reps = reps → K ≤ s.next → legInst i c s = .ok ((), s1) →
+    Ext s s1 cs → Rel c tm reps σ σ' → InstTy tm results i → preB c σ i = true →
+    stepVal σ i = some (d, v) →
+    ∃ σ1, Reach call' cs σ' (.next σ1) ∧ Rel c tm reps (σ.set d v) σ1
+
+/-- The simulation at fuel `n`. -/
+def SimAt (c : Cfg) (tm : Std.HashMap LocalId VTy) (reps : Std.HashMap LocalId Rep) (K : Nat)
+    (sig : Sig) (results : List VTy) (call call' : Oracle) (n : Nat) : Prop :=
+  ∀ xs σ o, execP c call n xs σ = o → o ≠ .err → AllTyC sig tm results xs →
+    ∀ s s1 cs σ', s.reps = reps → K ≤ s.next → legInsts xs c s = .ok ((), s1) →
+      Ext s s1 cs → Rel c tm reps σ σ' → ∃ o', Reach call' cs σ' o' ∧ OutRel c tm reps results o o'
+
+theorem ext_code_eq {s s1 : LSt} {cs cs' : List Inst} (h : Ext s s1 cs) (h' : Ext s s1 cs') :
+    cs = cs' := by
+  have := h.code; rw [h'.code] at this; exact (List.append_cancel_left this).symm
+
+/-- The code of `i :: rest`: that of `i`, then that of `rest`. -/
+theorem legInsts_cons {i : Inst} {rest : List Inst} {s s1 : LSt} {cs : List Inst}
+    (hrun : legInsts (i :: rest) c s = .ok ((), s1)) (hext : Ext s s1 cs) :
+    ∃ s2 cs1 cs2, legInst i c s = .ok ((), s2) ∧ legInsts rest c s2 = .ok ((), s1) ∧
+      Ext s s2 cs1 ∧ Ext s2 s1 cs2 ∧ cs = cs1 ++ cs2 := by
+  unfold legInsts at hrun
+  obtain ⟨u, s2, h1, h2⟩ := bind_ok.1 hrun
+  obtain ⟨cs1, e1⟩ := Grows.legInst (c := c) i s u s2 h1
+  obtain ⟨cs2, e2⟩ := Grows.legInsts (c := c) rest s2 () s1 h2
+  exact ⟨s2, cs1, cs2, h1, h2, e1, e2, ext_code_eq hext (e1.trans e2)⟩
+
+end Main
+
+section Many
+variable {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep} {N K : Nat}
+
+theorem lv_flat {σ' : State} {A : LV} {t : VTy} {v : Nat} (hh : LVHolds c.limb σ' A v)
+    (hf : LVFor c t A) : A.flat.mapM (opnd σ') = some (flatV c t v) := by
+  cases t with
+  | bv w =>
+    simp only [LVFor] at hf
+    cases hk : catV c w with
+    | none => rw [hk] at hf; exact hf.elim
+    | some k =>
+      rw [hk] at hf
+      cases k <;> simp only [flatV, hk]
+      · obtain ⟨x, rfl⟩ := hf; simp only [LVHolds] at hh; simp [LV.flat, hh]
+      · obtain ⟨x, rfl⟩ := hf; simp only [LVHolds] at hh; simp [LV.flat, hh]
+      · obtain ⟨a, b, rfl⟩ := hf; simp only [LVHolds] at hh; simp [LV.flat, hh.1, hh.2]
+  | ptr => obtain ⟨x, rfl⟩ := hf; simp only [LVHolds] at hh; simp [LV.flat, flatV, hh]
+  | vec l n => obtain ⟨x, rfl⟩ := hf; simp only [LVHolds] at hh; simp [LV.flat, flatV, hh]
+
+theorem mapM_opnd_append {σ : State} {l1 l2 : List Operand} {x1 x2 : List Nat}
+    (h1 : l1.mapM (opnd σ) = some x1) (h2 : l2.mapM (opnd σ) = some x2) :
+    (l1 ++ l2).mapM (opnd σ) = some (x1 ++ x2) := by
+  rw [List.mapM_append, h1, h2]; rfl
+
+/-- Reading operands and flattening them (`ret`, call arguments). -/
+theorem rds_spec (hc : CfgOK c) (hRO : RepsOK c tm reps N K) {σ σ' : State}
+    (hR : Rel c tm reps σ σ') {s : LSt} (hs : s.reps = reps) :
+    ∀ (vs : List Operand) (ts : List VTy) (xs : List Nat) (ls : List (List Operand)) (s' : LSt),
+      OpsTy tm vs ts → vs.mapM (opnd σ) = some xs →
+      (vs.mapM (fun v => do pure (← rd v).flat) : LM (List (List Operand))) c s = .ok (ls, s') →
+      s' = s ∧ ls.flatten.mapM (opnd σ') = some (flatVals c ts xs) ∧ ValsTy ts xs
+  | [], ts, xs, ls, s', hty, hx, hrun => by
+    cases ts with
+    | cons _ _ => exact hty.elim
+    | nil =>
+      simp only [List.mapM_nil] at hx hrun
+      cases hx
+      obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun
+      exact ⟨rfl, rfl, trivial⟩
+  | v :: vs, ts, xs, ls, s', hty, hx, hrun => by
+    cases ts with
+    | nil => exact hty.elim
+    | cons t ts =>
+      obtain ⟨ht, hts⟩ := hty
+      rw [List.mapM_cons] at hx hrun
+      cases hv : opnd σ v with
+      | none => rw [hv] at hx; cases hx
+      | some x =>
+        rw [hv] at hx
+        cases hvs : vs.mapM (opnd σ) with
+        | none => rw [hvs] at hx; cases hx
+        | some xs' =>
+          rw [hvs] at hx; cases hx
+          obtain ⟨l1, s2, h1, h2⟩ := bind_ok.1 hrun
+          obtain ⟨A, s3, hA, h3⟩ := bind_ok.1 h1
+          obtain ⟨e3, hAh, hAf, -⟩ := rd_spec hc hR hRO hv ht hs hA
+          subst s3
+          obtain ⟨rfl, rfl⟩ := pure_ok.1 h3
+          obtain ⟨l2, s4, h4, h5⟩ := bind_ok.1 h2
+          obtain ⟨rfl, hl2, hty2⟩ := rds_spec hc hRO hR hs vs ts xs' l2 s4 hts hvs h4
+          obtain ⟨rfl, rfl⟩ := pure_ok.1 h5
+          refine ⟨rfl, ?_, ⟨opnd_ty hR hv ht, hty2⟩⟩
+          simp only [List.flatten_cons, flatVals]
+          exact mapM_opnd_append (lv_flat hAh hAf) hl2
+
+/-- The representations of destinations, in order. -/
+def RepsOf (reps : Std.HashMap LocalId Rep) : List LocalId → List Rep → Prop
+  | [], [] => True
+  | d :: ds, r :: rs => reps[d]? = some r ∧ RepsOf reps ds rs
+  | _, _ => False
+
+theorem dsts_spec {s : LSt} (hs : s.reps = reps) :
+    ∀ (ds : List LocalId) (ls : List (List LocalId)) (s' : LSt),
+      (ds.mapM (fun d => do pure (← repOf d).flat) : LM (List (List LocalId))) c s = .ok (ls, s') →
+      s' = s ∧ ∃ rs, RepsOf reps ds rs ∧ ls = rs.map Rep.flat
+  | [], ls, s', hrun => by
+    simp only [List.mapM_nil] at hrun
+    obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun
+    exact ⟨rfl, [], trivial, rfl⟩
+  | d :: ds, ls, s', hrun => by
+    rw [List.mapM_cons] at hrun
+    obtain ⟨l1, s2, h1, h2⟩ := bind_ok.1 hrun
+    obtain ⟨r, s3, hr, h3⟩ := bind_ok.1 h1
+    obtain ⟨hr, rfl⟩ := repOf_ok.1 hr
+    obtain ⟨rfl, rfl⟩ := pure_ok.1 h3
+    obtain ⟨l2, s4, h4, h5⟩ := bind_ok.1 h2
+    obtain ⟨rfl, rs, hrs, rfl⟩ := dsts_spec hs ds l2 s4 h4
+    obtain ⟨rfl, rfl⟩ := pure_ok.1 h5
+    rw [hs] at hr
+    exact ⟨rfl, r :: rs, ⟨hr, hrs⟩, rfl⟩
+
+theorem setMany_append (σ : State) :
+    ∀ (a b : List LocalId) (x y : List Nat), a.length = x.length →
+      setMany σ (a ++ b) (x ++ y) = setMany (setMany σ a x) b y
+  | [], b, [], y, _ => rfl
+  | d :: a, b, v :: x, y, h => by
+    simp only [List.cons_append, setMany]
+    exact setMany_append _ a b x y (by simpa using h)
+  | [], _, _ :: _, _, h => by simp at h
+  | _ :: _, _, [], _, h => by simp at h
+
+/-- The locals a representation occupies, and the values a value of type `t` takes there. -/
+theorem rep_flat (hRO : RepsOK c tm reps N K) {d : LocalId} {r : Rep} {t : VTy}
+    (hr : reps[d]? = some r) (hdt : tm.get? d = some t) (σ' : State) (v : Nat) :
+    r.flat.length = (flatV c t v).length ∧
+      RepHolds c.limb (setMany σ' r.flat (flatV c t v)) r v ∧
+      ∀ y, y ∉ repIds r → (setMany σ' r.flat (flatV c t v)).env[y]? = σ'.env[y]? := by
+  obtain ⟨r', hr', hf⟩ := hRO.typed d t hdt
+  rw [hr] at hr'; cases hr'
+  have hlo := rep_lo hRO hr
+  cases t with
+  | bv w =>
+    simp only [RepFor] at hf
+    cases hk : catV c w with
+    | none => rw [hk] at hf; exact hf.elim
+    | some k =>
+      rw [hk] at hf
+      cases k with
+      | narrow =>
+        subst hf
+        simp only [Rep.flat, flatV, hk, setMany, RepHolds, repIds, List.mem_singleton]
+        exact ⟨rfl, get_set_self _ _ _, fun y hy => get_set_ne _ _ (Ne.symm hy)⟩
+      | native =>
+        subst hf
+        simp only [Rep.flat, flatV, hk, setMany, RepHolds, repIds, List.mem_singleton]
+        exact ⟨rfl, get_set_self _ _ _, fun y hy => get_set_ne _ _ (Ne.symm hy)⟩
+      | pair =>
+        obtain ⟨hi, rfl⟩ := hf
+        obtain ⟨-, hN, -⟩ := hlo.2.2.2.1 d hi rfl
+        have hdN := hlo.1
+        simp only [Rep.flat, flatV, hk, setMany, RepHolds, repIds, List.mem_cons,
+          List.not_mem_nil, or_false, not_or]
+        refine ⟨rfl, ⟨?_, get_set_self _ _ _⟩, fun y hy => ?_⟩
+        · rw [get_set_ne _ _ (Nat.ne_of_gt (Nat.lt_of_lt_of_le hdN hN)), get_set_self]
+        · rw [get_set_ne _ _ (Ne.symm hy.2), get_set_ne _ _ (Ne.symm hy.1)]
+  | ptr =>
+    simp only [RepFor] at hf; subst hf
+    simp only [Rep.flat, flatV, setMany, RepHolds, repIds, List.mem_singleton]
+    exact ⟨rfl, get_set_self _ _ _, fun y hy => get_set_ne _ _ (Ne.symm hy)⟩
+  | vec l n =>
+    simp only [RepFor] at hf; subst hf
+    simp only [Rep.flat, flatV, setMany, RepHolds, repIds, List.mem_singleton]
+    exact ⟨rfl, get_set_self _ _ _, fun y hy => get_set_ne _ _ (Ne.symm hy)⟩
+
+/-- Writing the results of a call. -/
+theorem rel_setMany (hRO : RepsOK c tm reps N K) :
+    ∀ (ds : List LocalId) (ts : List VTy) (vs : List Nat) (rs : List Rep) (σ σ' : State),
+      Rel c tm reps σ σ' → DstsTy tm ds ts → ValsTy ts vs → RepsOf reps ds rs →
+      Rel c tm reps (setMany σ ds vs) (setMany σ' (rs.map Rep.flat).flatten (flatVals c ts vs))
+  | [], ts, vs, rs, σ, σ', hR, hd, hv, hr => by
+    cases rs with
+    | cons _ _ => exact hr.elim
+    | nil => cases ts <;> cases vs <;> simp_all [setMany, flatVals, DstsTy]
+  | d :: ds, ts, vs, rs, σ, σ', hR, hd, hv, hr => by
+    cases ts with
+    | nil => exact hd.elim
+    | cons t ts =>
+    cases vs with
+    | nil => exact hv.elim
+    | cons v vs =>
+    cases rs with
+    | nil => exact hr.elim
+    | cons r rs =>
+    obtain ⟨hdt, hds⟩ := hd
+    obtain ⟨htv, hvs⟩ := hv
+    obtain ⟨hrr, hrs⟩ := hr
+    obtain ⟨hlen, hh, hfr⟩ := rep_flat hRO hrr hdt σ' v
+    simp only [setMany, List.map_cons, List.flatten_cons, flatVals]
+    rw [setMany_append _ _ _ _ _ hlen]
+    exact rel_setMany hRO ds ts vs rs _ _
+      (Rel.set hRO hR hdt htv hrr hh fun y _ hy => hfr y hy) hds hvs hrs
+
+end Many
+
+section Succ
+variable {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep} {N K : Nat}
+  {sig : Sig} {results : List VTy} {call call' : Oracle}
+
+theorem emit_ext {i : Inst} {c' : Cfg} {s s1 : LSt} {u : Unit}
+    (h : emitL i c' s = .ok (u, s1)) : Ext s s1 [i] := by
+  rw [emitL_run] at h; cases h
+  exact ⟨rfl, Nat.le_refl _, by simp, ⟨[], by simp⟩, id⟩
+
+theorem simple_ty {i : Inst} (hi : Simple i) (h : InstTyC sig tm results i) :
+    InstTy tm results i := by
+  cases i <;> simp only [Simple] at hi <;> exact h
+
+/-- The body of a `block`/`loop` (or an arm), collected: its code and its state. -/
+theorem collect_body {xs : List Inst} {s s' : LSt} {b : List Inst} {u : Unit}
+    (h : collectL (legInsts xs) c s = .ok ((u, b), s')) :
+    ∃ sb, legInsts xs c { s with code := #[] } = .ok ((), sb) ∧
+      Ext { s with code := #[] } sb b ∧ Ext s s' [] := by
+  obtain ⟨sb, h1, rfl, rfl⟩ := collectL_ok.1 h
+  obtain ⟨cs, e⟩ := Grows.legInsts (c := c) xs _ u sb h1
+  have hcs : cs = sb.code.toList := by have := e.code; simpa using this.symm
+  subst hcs
+  exact ⟨sb, h1, e, ⟨e.reps, e.le, by simp, e.locals, e.needDiv⟩⟩
+
+end Succ
+
+theorem flat_len {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep}
+    {N K : Nat} (hRO : RepsOK c tm reps N K) :
+    ∀ (ds : List LocalId) (ts : List VTy) (vs : List Nat) (rs : List Rep),
+      DstsTy tm ds ts → ValsTy ts vs → RepsOf reps ds rs →
+      (rs.map Rep.flat).flatten.length = (flatVals c ts vs).length
+  | [], ts, vs, rs, hd, hv, hr => by
+    cases rs with
+    | cons _ _ => exact hr.elim
+    | nil => cases ts <;> cases vs <;> simp_all [flatVals, DstsTy]
+  | d :: ds, ts, vs, rs, hd, hv, hr => by
+    cases ts with
+    | nil => exact hd.elim
+    | cons t ts =>
+    cases vs with
+    | nil => exact hv.elim
+    | cons v vs =>
+    cases rs with
+    | nil => exact hr.elim
+    | cons r rs =>
+    simp only [List.map_cons, List.flatten_cons, List.length_append, flatVals]
+    rw [(rep_flat hRO hr.1 hd.1 {} v).1, flat_len hRO ds ts vs rs hd.2 hv.2 hr.2]
+
+section Succ2
+variable {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep} {N K : Nat}
+  {sig : Sig} {results : List VTy} {call call' : Oracle}
+
+theorem sim_succ (hc : CfgOK c) (hRO : RepsOK c tm reps N K)
+    (hcall : CallRel c sig call call')
+    (hstep : ∀ i, Simple i → StepOK c tm reps K results call' i) (n : Nat)
+    (ih : SimAt c tm reps K sig results call call' n) :
+    SimAt c tm reps K sig results call call' (n + 1) := by
+  intro xs σ o hx ho hty s s1 cs σ' hs hK hrun hext hR
+  cases xs with
+  | nil =>
+    simp only [execP] at hx; subst hx
+    unfold legInsts at hrun; obtain ⟨-, rfl⟩ := pure_ok.1 hrun
+    have : cs = [] := ext_code_eq hext (Ext.refl _)
+    subst this
+    exact ⟨.next σ', reach_nil, hR⟩
+  | cons i rest =>
+    unfold AllTyC at hty
+    obtain ⟨hti, htr, htn⟩ := hty
+    obtain ⟨s2, cs1, cs2, hi, hr, e1, e2, rfl⟩ := legInsts_cons hrun hext
+    have hK2 : K ≤ s2.next := Nat.le_trans hK e1.le
+    have hs2 : s2.reps = reps := e1.reps.trans hs
+    by_cases hp : preB c σ i = false
+    · unfold execP at hx; rw [if_pos hp] at hx; exact absurd hx.symm ho
+    have hp' : preB c σ i = true := by simpa using hp
+    by_cases hsi : Simple i
+    · rw [execP_simple hsi hp'] at hx
+      cases hv : stepVal σ i with
+      | none => rw [hv] at hx; exact absurd hx.symm ho
+      | some dv =>
+        obtain ⟨d, v⟩ := dv
+        rw [hv] at hx
+        obtain ⟨σ1, r1, hR1⟩ :=
+          hstep i hsi s s2 cs1 σ σ' d v hs hK hi e1 hR (simple_ty hsi hti) hp' hv
+        obtain ⟨o', r2, hrel⟩ := ih rest (σ.set d v) o hx ho htr s2 s1 cs2 σ1 hs2 hK2 hr e2 hR1
+        exact ⟨o', reach_seq r1 r2, hrel⟩
+    unfold execP at hx; rw [if_neg hp] at hx
+    unfold legInst at hi
+    obtain ⟨c0, s0, hc0, hi⟩ := bind_ok.1 hi
+    obtain ⟨e01, e02⟩ := read_ok.1 hc0
+    subst c0 s0
+    cases i with
+    | bin => exact absurd trivial hsi
+    | not => exact absurd trivial hsi
+    | zext => exact absurd trivial hsi
+    | trunc => exact absurd trivial hsi
+    | sext => exact absurd trivial hsi
+    | select => exact absurd trivial hsi
+    | mov => exact absurd trivial hsi
+    | br l =>
+      simp only at hx; subst hx
+      have := ext_code_eq e1 (emit_ext hi); subst this
+      exact ⟨.br l σ', reach_stop ⟨2, rfl, by simp⟩ trivial, rfl, hR⟩
+    | trap r k =>
+      simp only at hx; subst hx
+      have := ext_code_eq e1 (emit_ext hi); subst this
+      exact ⟨.trap r σ', reach_stop ⟨2, rfl, by simp⟩ trivial, rfl⟩
+    | block l body =>
+      simp only at hi hx
+      obtain ⟨⟨u, b⟩, s3, h3, h4⟩ := bind_ok.1 hi
+      obtain ⟨sb, hb, eb, e3⟩ := collect_body h3
+      have e4 := emit_ext h4
+      have := ext_code_eq e1 (e3.trans e4); simp only [List.nil_append] at this; subst this
+      have hKb : K ≤ ({ s with code := #[] } : LSt).next := hK
+      cases hxb : execP c call n body σ with
+      | err => rw [hxb] at hx; exact absurd hx.symm ho
+      | next σ1 =>
+        rw [hxb] at hx
+        obtain ⟨r', hrb, hrel⟩ := ih body σ _ hxb (by simp) htn { s with code := #[] } sb b σ' hs hKb hb eb hR
+        cases r' with
+        | next σ1' =>
+          obtain ⟨o', hrest, hrel'⟩ := ih rest σ1 o hx ho htr s2 s1 cs2 σ1' hs2 hK2 hr e2 hrel
+          exact ⟨o', reach_block hrb hrest, hrel'⟩
+        | _ => exact hrel.elim
+      | br l' σ1 =>
+        rw [hxb] at hx
+        obtain ⟨r', hrb, hrel⟩ := ih body σ _ hxb (by simp) htn { s with code := #[] } sb b σ' hs hKb hb eb hR
+        cases r' with
+        | br l'' σ1' =>
+          obtain ⟨rfl, hrel⟩ := hrel
+          by_cases hl : l' = l
+          · simp only [hl, ↓reduceIte] at hx
+            obtain ⟨o', hrest, hrel'⟩ := ih rest σ1 o hx ho htr s2 s1 cs2 σ1' hs2 hK2 hr e2 hrel
+            refine ⟨o', reach_block hrb ?_, hrel'⟩
+            simp only [blockK, hl, ↓reduceIte]; exact hrest
+          · simp only [hl, ↓reduceIte] at hx; subst hx
+            refine ⟨.br l' σ1', reach_stop (reach_block hrb ?_) trivial, rfl, hrel⟩
+            simp only [blockK, hl, ↓reduceIte]
+        | _ => exact hrel.elim
+      | ret vs σ1 =>
+        rw [hxb] at hx; subst hx
+        obtain ⟨r', hrb, hrel⟩ := ih body σ _ hxb (by simp) htn { s with code := #[] } sb b σ' hs hKb hb eb hR
+        cases r' with
+        | ret vs' σ1' => exact ⟨_, reach_stop (reach_block hrb rfl) trivial, hrel⟩
+        | _ => exact hrel.elim
+      | trap r σ1 =>
+        rw [hxb] at hx; subst hx
+        obtain ⟨r', hrb, hrel⟩ := ih body σ _ hxb (by simp) htn { s with code := #[] } sb b σ' hs hKb hb eb hR
+        cases r' with
+        | trap r'' σ1' => exact ⟨_, reach_stop (reach_block hrb rfl) trivial, hrel⟩
+        | _ => exact hrel.elim
+    | loop l body =>
+      simp only at hi hx
+      obtain ⟨⟨u, b⟩, s3, h3, h4⟩ := bind_ok.1 hi
+      obtain ⟨sb, hb, eb, e3⟩ := collect_body h3
+      have e4 := emit_ext h4
+      have := ext_code_eq e1 (e3.trans e4); simp only [List.nil_append] at this; subst this
+      have hKb : K ≤ ({ s with code := #[] } : LSt).next := hK
+      have htyL : AllTyC sig tm results (.loop l body :: rest) := by
+        unfold AllTyC; exact ⟨hti, htr, htn⟩
+      cases hxb : execP c call n body σ with
+      | err => rw [hxb] at hx; exact absurd hx.symm ho
+      | next σ1 =>
+        rw [hxb] at hx
+        obtain ⟨r', hrb, hrel⟩ :=
+          ih body σ _ hxb (by simp) htn { s with code := #[] } sb b σ' hs hKb hb eb hR
+        cases r' with
+        | next σ1' =>
+          obtain ⟨o', hrest, hrel'⟩ := ih rest σ1 o hx ho htr s2 s1 cs2 σ1' hs2 hK2 hr e2 hrel
+          exact ⟨o', reach_loop hrb hrest, hrel'⟩
+        | _ => exact hrel.elim
+      | br l' σ1 =>
+        rw [hxb] at hx
+        obtain ⟨r', hrb, hrel⟩ :=
+          ih body σ _ hxb (by simp) htn { s with code := #[] } sb b σ' hs hKb hb eb hR
+        cases r' with
+        | br l'' σ1' =>
+          obtain ⟨rfl, hrel⟩ := hrel
+          by_cases hl : l' = l
+          · simp only [hl, ↓reduceIte] at hx
+            obtain ⟨o', hagain, hrel'⟩ :=
+              ih (.loop l body :: rest) σ1 o hx ho htyL s s1 ([.loop l b] ++ cs2) σ1' hs hK hrun
+                hext hrel
+            refine ⟨o', reach_loop hrb ?_, hrel'⟩
+            simp only [loopK, hl, ↓reduceIte]; exact hagain
+          · simp only [hl, ↓reduceIte] at hx; subst hx
+            refine ⟨.br l' σ1', reach_stop (reach_loop hrb ?_) trivial, rfl, hrel⟩
+            simp only [loopK, hl, ↓reduceIte]
+        | _ => exact hrel.elim
+      | ret vs σ1 =>
+        rw [hxb] at hx; subst hx
+        obtain ⟨r', hrb, hrel⟩ :=
+          ih body σ _ hxb (by simp) htn { s with code := #[] } sb b σ' hs hKb hb eb hR
+        cases r' with
+        | ret vs' σ1' => exact ⟨_, reach_stop (reach_loop hrb rfl) trivial, hrel⟩
+        | _ => exact hrel.elim
+      | trap r σ1 =>
+        rw [hxb] at hx; subst hx
+        obtain ⟨r', hrb, hrel⟩ :=
+          ih body σ _ hxb (by simp) htn { s with code := #[] } sb b σ' hs hKb hb eb hR
+        cases r' with
+        | trap r'' σ1' => exact ⟨_, reach_stop (reach_loop hrb rfl) trivial, hrel⟩
+        | _ => exact hrel.elim
+    | ite x t e =>
+      simp only at hi hx
+      obtain ⟨w0, hxt⟩ : ∃ w, OpTy tm x (.bv w) := hti
+      cases hv : opnd σ x with
+      | none => rw [hv] at hx; exact absurd hx.symm ho
+      | some v =>
+      rw [hv] at hx; simp only at hx
+      obtain ⟨cv, s3, h3, hi4⟩ := bind_ok.1 hi
+      obtain ⟨csc, ec, hsc⟩ := cond_spec hc hRO hR hv hxt hs h3
+      obtain ⟨⟨u1, t'⟩, s4, h4, hi5⟩ := bind_ok.1 hi4
+      obtain ⟨st, ht', et', e4⟩ := collect_body h4
+      obtain ⟨⟨u2, e'⟩, s5, h5, h6⟩ := bind_ok.1 hi5
+      obtain ⟨se, he', ee', e5⟩ := collect_body h5
+      have e6 := emit_ext h6
+      have := ext_code_eq e1 (ec.trans (e4.trans (e5.trans e6)))
+      simp only [List.nil_append] at this; subst this
+      obtain ⟨σ3, u, rc, ac, hcv, huv⟩ := hsc call'
+      have hR3 := Rel.agree hRO hR ac hK
+      have hK3 : K ≤ s3.next := Nat.le_trans hK ec.le
+      have hs3 : s3.reps = reps := ec.reps.trans hs
+      have hK4 : K ≤ s4.next := Nat.le_trans hK3 e4.le
+      have hs4 : s4.reps = reps := e4.reps.trans hs3
+      have harm : ∃ r', Reach call' (if u ≠ 0 then t' else e') σ3 r' ∧
+          OutRel c tm reps results (execP c call n (if v ≠ 0 then t else e) σ) r' := by
+        by_cases hv0 : v ≠ 0
+        · have hu0 : u ≠ 0 := huv.2 hv0
+          simp only [hv0, hu0, ne_eq, not_false_eq_true, ↓reduceIte]
+          have hne : execP c call n t σ ≠ .err := by
+            intro he; simp only [hv0, ne_eq, not_false_eq_true, ↓reduceIte, he] at hx
+            exact ho hx.symm
+          exact ih t σ _ rfl hne htn.1 { s3 with code := #[] } st t' σ3 hs3 hK3 ht' et' hR3
+        · have hu0 : ¬ u ≠ 0 := fun h => hv0 (huv.1 h)
+          simp only [hv0, hu0, ↓reduceIte]
+          have hne : execP c call n e σ ≠ .err := by
+            intro he; simp only [hv0, ↓reduceIte, he] at hx
+            exact ho hx.symm
+          exact ih e σ _ rfl hne htn.2 { s4 with code := #[] } se e' σ3 hs4 hK4 he' ee' hR3
+      obtain ⟨r', hra, hrel⟩ := harm
+      cases hxa : execP c call n (if v ≠ 0 then t else e) σ with
+      | err => rw [hxa] at hx; exact absurd hx.symm ho
+      | next σ1 =>
+        rw [hxa] at hx hrel
+        cases r' with
+        | next σ1' =>
+          obtain ⟨o', hrest, hrel'⟩ := ih rest σ1 o hx ho htr s2 s1 cs2 σ1' hs2 hK2 hr e2 hrel
+          exact ⟨o', by
+            rw [List.append_assoc]
+            exact reach_seq rc (reach_ite_rest hcv hra hrest), hrel'⟩
+        | _ => exact hrel.elim
+      | br l σ1 =>
+        rw [hxa] at hx hrel; subst hx
+        cases r' with
+        | br l' σ1' =>
+          exact ⟨_, by
+            rw [List.append_assoc]
+            exact reach_seq rc (reach_ite_rest hcv hra rfl), hrel⟩
+        | _ => exact hrel.elim
+      | ret vs σ1 =>
+        rw [hxa] at hx hrel; subst hx
+        cases r' with
+        | ret vs' σ1' =>
+          exact ⟨_, by
+            rw [List.append_assoc]
+            exact reach_seq rc (reach_ite_rest hcv hra rfl), hrel⟩
+        | _ => exact hrel.elim
+      | trap r σ1 =>
+        rw [hxa] at hx hrel; subst hx
+        cases r' with
+        | trap r'' σ1' =>
+          exact ⟨_, by
+            rw [List.append_assoc]
+            exact reach_seq rc (reach_ite_rest hcv hra rfl), hrel⟩
+        | _ => exact hrel.elim
+    | brIf x l =>
+      simp only at hi hx
+      obtain ⟨w0, hxt⟩ : ∃ w, OpTy tm x (.bv w) := hti
+      cases hv : opnd σ x with
+      | none => rw [hv] at hx; exact absurd hx.symm ho
+      | some v =>
+      rw [hv] at hx
+      obtain ⟨cv, s3, h3, h4⟩ := bind_ok.1 hi
+      obtain ⟨csc, ec, hsc⟩ := cond_spec hc hRO hR hv hxt hs h3
+      have e4 := emit_ext h4
+      have := ext_code_eq e1 (ec.trans e4); subst this
+      obtain ⟨σ3, u, rc, ac, hcv, huv⟩ := hsc call'
+      have hR3 := Rel.agree hRO hR ac hK
+      by_cases hv0 : v ≠ 0
+      · simp only [hv0, ne_eq, not_false_eq_true, ↓reduceIte] at hx; subst hx
+        have hu0 : u ≠ 0 := huv.2 hv0
+        refine ⟨.br l σ3, ?_, rfl, hR3⟩
+        rw [List.append_assoc]
+        exact reach_seq rc (reach_stop ⟨2, by simp [exec, hcv, hu0], by simp⟩ trivial)
+      · simp only [hv0, ↓reduceIte] at hx
+        have hu0 : u = 0 := by
+          have h := mt huv.1 hv0; omega
+        obtain ⟨o', hrest, hrel'⟩ := ih rest σ o hx ho htr s2 s1 cs2 σ3 hs2 hK2 hr e2 hR3
+        refine ⟨o', ?_, hrel'⟩
+        rw [List.append_assoc]
+        refine reach_seq rc (reach_seq (σ' := σ3) ⟨2, by simp [exec, hcv, hu0], by simp⟩ hrest)
+    | assume x org =>
+      simp only at hi hx
+      obtain ⟨w0, hxt⟩ : ∃ w, OpTy tm x (.bv w) := hti
+      cases hv : opnd σ x with
+      | none => rw [hv] at hx; exact absurd hx.symm ho
+      | some v =>
+      rw [hv] at hx
+      obtain ⟨cv, s3, h3, h4⟩ := bind_ok.1 hi
+      obtain ⟨csc, ec, hsc⟩ := cond_spec hc hRO hR hv hxt hs h3
+      have e4 := emit_ext h4
+      have := ext_code_eq e1 (ec.trans e4); subst this
+      obtain ⟨σ3, u, rc, ac, hcv, huv⟩ := hsc call'
+      have hR3 := Rel.agree hRO hR ac hK
+      by_cases hv0 : v ≠ 0
+      · simp only [hv0, ne_eq, not_false_eq_true, ↓reduceIte] at hx
+        have hu0 : u ≠ 0 := huv.2 hv0
+        obtain ⟨o', hrest, hrel'⟩ := ih rest σ o hx ho htr s2 s1 cs2 σ3 hs2 hK2 hr e2 hR3
+        refine ⟨o', ?_, hrel'⟩
+        rw [List.append_assoc]
+        refine reach_seq rc (reach_seq (σ' := σ3) ⟨2, by simp [exec, hcv, hu0], by simp⟩ hrest)
+      · simp only [hv0, ↓reduceIte] at hx; exact absurd hx.symm ho
+    | ret vs =>
+      simp only at hi hx
+      cases hv : vs.mapM (opnd σ) with
+      | none => rw [hv] at hx; exact absurd hx.symm ho
+      | some xs =>
+      rw [hv] at hx; simp only at hx; subst hx
+      obtain ⟨ls, s3, h3, h4⟩ := bind_ok.1 hi
+      obtain ⟨rfl, hfl, -⟩ := rds_spec hc hRO hR hs vs results xs ls s3 hti hv h3
+      have := ext_code_eq e1 (emit_ext h4); subst this
+      exact ⟨.ret (flatVals c results xs) σ',
+        reach_stop ⟨2, by simp [exec, hfl], by simp⟩ trivial, rfl⟩
+    | call k ds g args =>
+      cases k with
+      | extern => simp only at hx; exact absurd hx.symm ho
+      | direct =>
+      simp only at hi hx
+      obtain ⟨ps, rs, hsig, hargs, hdsts⟩ := hti
+      cases hv : args.mapM (opnd σ) with
+      | none => rw [hv] at hx; exact absurd hx.symm ho
+      | some xs =>
+      rw [hv] at hx; simp only at hx
+      obtain ⟨la, s3, h3, hi4⟩ := bind_ok.1 hi
+      obtain ⟨rfl, hfa, hxty⟩ := rds_spec hc hRO hR hs args ps xs la s3 hargs hv h3
+      obtain ⟨ld, s4, h4, h5⟩ := bind_ok.1 hi4
+      obtain ⟨rfl, rr, hrr, rfl⟩ := dsts_spec hs ds ld s4 h4
+      have := ext_code_eq e1 (emit_ext h5); subst this
+      cases hcr : call g xs with
+      | none => rw [hcr] at hx; exact absurd hx.symm ho
+      | some res =>
+      obtain ⟨hcall', hrt⟩ := hcall g ps rs xs res hsig hxty hcr
+      rw [hcr] at hx
+      cases res with
+      | trap r =>
+        simp only at hx; subst hx
+        refine ⟨.trap r σ', reach_stop ⟨2, by simp [exec, hfa, hcall', flatRes], by simp⟩ trivial,
+          rfl⟩
+      | ret vs =>
+        simp only at hx
+        simp only [ResTy] at hrt
+        by_cases hl : vs.length = ds.length
+        · simp only [hl, ↓reduceIte] at hx
+          have hlen := flat_len hRO ds rs vs rr hdsts hrt hrr
+          have hR3 := rel_setMany hRO ds rs vs rr σ σ' hR hdsts hrt hrr
+          obtain ⟨o', hrest, hrel'⟩ := ih rest _ o hx ho htr s2 s1 cs2 _ hs2 hK2 hr e2 hR3
+          refine ⟨o', reach_seq ⟨2, ?_, by simp⟩ hrest, hrel'⟩
+          simp [exec, hfa, hcall', flatRes, hlen]
+        · simp only [hl, ↓reduceIte] at hx; exact absurd hx.symm ho
+    | _ => simp only at hx; exact absurd hx.symm ho
+
+end Succ2
+
+/-- The simulation, at every fuel. -/
+theorem sim_all {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep}
+    {N K : Nat} {sig : Sig} {results : List VTy} {call call' : Oracle} (hc : CfgOK c)
+    (hRO : RepsOK c tm reps N K) (hcall : CallRel c sig call call')
+    (hstep : ∀ i, Simple i → StepOK c tm reps K results call' i) :
+    ∀ n, SimAt c tm reps K sig results call call' n
+  | 0 => by
+    intro xs σ o hx ho; simp only [execP] at hx; exact absurd hx.symm ho
+  | n + 1 => sim_succ hc hRO hcall hstep n (sim_all hc hRO hcall hstep n)
+
 end Clever.Flow.LegalizeSound
