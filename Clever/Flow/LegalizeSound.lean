@@ -12,6 +12,7 @@ namespace Clever.Flow.LegalizeSound
 
 open Clever.Flow Clever.Flow.Legalize Clever.Flow.CallSem
 open Clever.Flow.FlowSem (State Out opnd Res truncNat argsOk tyMap TyVal OpTy InstTy)
+open Clever.Flow.Interp (binNat)
 
 variable {α β γ : Type}
 
@@ -2146,7 +2147,8 @@ end Steps
 /-- The preconditions the rewrite relies on (`Legalize` module doc): a shift at the split
 width is by less than the width (the pair shift reads only the low limb of the amount), and a
 `udiv` at a widened width has a nonzero divisor (at 32 bits the quotient by zero would be
-`2^32 - 1`, not the narrow width's all-ones). Lower guarantees both with its checks. -/
+`2^32 - 1`, not the narrow width's all-ones). Lower guarantees both with its checks. A signed
+operation never is at a widened width: `desugarSigned` rewrites every one of them first. -/
 def preB (c : Cfg) (σ : State) : Inst → Bool
   | .bin _ op w _ b =>
     if (op == .shl || op == .lshr) && w == c.wide then
@@ -2157,7 +2159,7 @@ def preB (c : Cfg) (σ : State) : Inst → Bool
       match opnd σ b with
       | some n => n != 0
       | none => true
-    else true
+    else !(op.isSigned && c.narrow.contains w)
   | _ => true
 
 /-- `CallSem.exec`, where an instruction whose precondition fails is `err` (not described). -/
@@ -4210,5 +4212,395 @@ theorem pairOK32 (c : Cfg) (hl : c.limb = .w32) (hw : c.wide = .w64) : PairOK c 
   · intro x y; rw [jn32, jn32, jn32, (pairBitwise32_correct x y).2.2, BitVec.toNat_xor]
 
 end PairInst
+
+/-! ## Binary operations -/
+
+section Bin
+
+/-- A branch of a rewrite that fails. -/
+local macro "bad" h:ident : tactic => `(tactic| (simp only at $h:ident; exact absurd $h lfail_ok))
+
+variable {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep} {N K : Nat}
+  {results : List VTy} {call' : Oracle}
+
+theorem BinOp.eq_of_beq' {a b : BinOp} (h : (a == b) = true) : a = b := by
+  cases a <;> cases b <;> first | rfl | exact absurd h (by decide)
+
+instance : ReflBEq BinOp where
+  rfl := by intro a; cases a <;> rfl
+
+instance : LawfulBEq BinOp where
+  eq_of_beq := BinOp.eq_of_beq'
+
+theorem preB_bin {σ : State} {d : LocalId} {op : BinOp} {w : W} {a b : Operand} {y : Nat}
+    (hp : preB c σ (.bin d op w a b) = true) (hb : opnd σ b = some y) :
+    ((op = .shl ∨ op = .lshr) → w = c.wide → y < w.bits) ∧
+    (op = .udiv → c.narrow.contains w → y ≠ 0) ∧
+    (op.isSigned → ¬ c.narrow.contains w) := by
+  simp only [preB, hb] at hp
+  refine ⟨fun hop hw => ?_, fun hop hn => ?_, fun hsg hn => ?_⟩
+  · subst hw
+    rcases hop with rfl | rfl <;> simp_all
+  · subst hop
+    have hn' : w ∈ c.narrow := by simpa using hn
+    simp [hn'] at hp
+    exact hp
+  · have hn' : w ∈ c.narrow := by simpa using hn
+    cases op <;> simp [BinOp.isSigned] at hsg <;> simp [hn, BinOp.isSigned] at hp <;>
+      exact hp hn' 
+
+theorem cfg_limb_ge (hc : CfgOK c) : 2 ≤ c.limb.modulus := by
+  rcases hc.shape with ⟨h0, -⟩ | ⟨h0, -⟩ <;> rw [h0] <;> decide
+
+/-- Writing a comparison result (0 or 1) into any representation of `dst`. -/
+theorem writeBool_spec (hc : CfgOK c) (hRO : RepsOK c tm reps N K) {σ σ1 : State}
+    (hR : LegalizeSound.Rel c tm reps σ σ1) {dst : LocalId} {v : W}
+    (hdt : tm.get? dst = some (.bv v)) {b : Operand} {R : Nat} (hR1 : R ≤ 1)
+    (hb : opnd σ1 b = some R) {s s' : LSt} (hs : s.reps = reps) (hK : K ≤ s.next)
+    (hrun : writeBool dst b c s = .ok ((), s')) :
+    ∃ cs, Ext s s' cs ∧ ∀ call : Oracle, ∃ σ2, Reach call cs σ1 (.next σ2) ∧
+      LegalizeSound.Rel c tm reps (σ.set dst R) σ2 := by
+  have hv : TyVal (some (.bv v)) R := by
+    have := Clever.Flow.Validate.two_le_modulus v; show R < v.modulus; omega
+  unfold writeBool at hrun
+  obtain ⟨c', s2, hc', hrun1⟩ := bind_ok.1 hrun
+  obtain ⟨e1, e2⟩ := read_ok.1 hc'; subst c' s2
+  obtain ⟨r, s3, hr0, hrun2⟩ := bind_ok.1 hrun1
+  obtain ⟨hr, e3⟩ := repOf_ok.1 hr0; subst s3
+  rw [hs] at hr
+  cases r with
+  | one d w =>
+    have e := (rep_lo hRO hr).2.1 d w rfl; subst d
+    simp only at hrun2
+    have fin : ∀ i, emitL i c s = .ok ((), s') →
+        (∀ call, exec call 2 [i] σ1 = .next (σ1.set dst R)) →
+        ∃ cs, Ext s s' cs ∧ ∀ call : Oracle, ∃ σ2, Reach call cs σ1 (.next σ2) ∧
+          LegalizeSound.Rel c tm reps (σ.set dst R) σ2 := fun i he hx =>
+      ⟨[i], emit_ext he, fun call => ⟨_, ⟨2, hx call, by simp⟩, Rel.set hRO hR hdt hv hr
+        (get_set_self _ _ _) fun y _ hy => get_set_ne _ _ (by simp [repIds] at hy; exact Ne.symm hy)⟩⟩
+    split at hrun2
+    · exact fin _ hrun2 fun call => by simp [exec, hb]
+    · split at hrun2
+      · exact fin _ hrun2 fun call => by simp [exec, hb]
+      · refine fin _ hrun2 fun call => ?_
+        have : R % w.modulus = R := Nat.mod_eq_of_lt (by
+          have := Clever.Flow.Validate.two_le_modulus w; omega)
+        simp [exec, hb, truncNat, this]
+  | two d0 d1 =>
+    obtain ⟨e0, hN1, -⟩ := (rep_lo hRO hr).2.2.2.1 d0 d1 rfl
+    subst d0
+    simp only at hrun2
+    have hm := cfg_limb_ge hc
+    have hRm : R < c.limb.modulus := by omega
+    obtain ⟨z, s4, hz, hrun3⟩ := bind_ok.1 hrun2
+    have hzv : ∃ cz, Ext s s4 cz ∧ ∀ call : Oracle, ∃ σz, Reach call cz σ1 (.next σz) ∧
+        Agree s.next s4.next σ1 σz ∧ opnd σz z = some R := by
+      unfold boolToLimb at hz
+      obtain ⟨c', s5, hc'', hz1⟩ := bind_ok.1 hz
+      obtain ⟨e1, e2⟩ := read_ok.1 hc''; subst c' s5
+      unfold Legalize.zextL at hz1
+      split at hz1
+      · obtain ⟨rfl, rfl⟩ := pure_ok.1 hz1
+        exact ⟨[], Ext.refl _, fun call => ⟨σ1, reach_nil, Agree.refl _ _ _, hb⟩⟩
+      · obtain ⟨dz, s6, h6, h7⟩ := bind_ok.1 hz1
+        cases h6
+        obtain ⟨u, s8, h8, h9⟩ := bind_ok.1 h7
+        rw [emitL_run] at h8; cases h8
+        obtain ⟨rfl, rfl⟩ := pure_ok.1 h9
+        refine ⟨[.zext s.next c.boolW c.limb b], ⟨rfl, Nat.le_succ _, by simp,
+          ⟨[{ id := s.next, name := "lg", ty := .bv c.limb }], by simp⟩, id⟩,
+          fun call => ⟨σ1.set s.next R, ⟨2, by simp [exec, hb], by simp⟩, ?_, opnd_set_local _ _ _⟩⟩
+        intro q hq
+        have hq' : q < s.next ∨ s.next + 1 ≤ q := hq
+        exact get_set_ne _ _ (by omega)
+    obtain ⟨cz, ez, hzs⟩ := hzv
+    have e4 := emit2_ext hrun3
+    refine ⟨cz ++ [.mov dst z, .mov d1 (imm c.limb 0)], ez.trans e4, fun call => ?_⟩
+    obtain ⟨σz, rz, az, hzz⟩ := hzs call
+    have hRz := Rel.agree hRO hR az hK
+    obtain ⟨σ2, r2, hR2⟩ := step_two (call' := call) hRO hRz hr hdt hv rfl
+      (show exec call 3 [.mov dst z, .mov d1 (imm c.limb 0)] σz = _ by
+        simp only [exec, hzz, imm, opnd_imm, Nat.zero_mod, Nat.mod_eq_of_lt hRm,
+          Nat.div_eq_of_lt hRm])
+    exact ⟨σ2, reach_seq rz r2, hR2⟩
+  | ptr d => simp only at hrun2; exact absurd hrun2 lfail_ok
+  | vec d t => simp only at hrun2; exact absurd hrun2 lfail_ok
+
+/-- Writing a fresh pair into the pair representation of `dst`. -/
+theorem writeTwo_spec (hRO : RepsOK c tm reps N K) {σ σ1 : State}
+    (hR : LegalizeSound.Rel c tm reps σ σ1) {dst : LocalId} {t : VTy}
+    (hdt : tm.get? dst = some t) {p : Pair} {R : Nat} (hv : TyVal (some t) R)
+    (h1 : opnd σ1 p.1 = some (R % c.limb.modulus)) (h2 : opnd σ1 p.2 = some (R / c.limb.modulus))
+    (hfr : OpAbove K p.2) {s s' : LSt} (hs : s.reps = reps)
+    (hrun : writeTwo dst p c s = .ok ((), s')) :
+    ∃ cs, Ext s s' cs ∧ ∀ call : Oracle, ∃ σ2, Reach call cs σ1 (.next σ2) ∧
+      LegalizeSound.Rel c tm reps (σ.set dst R) σ2 := by
+  unfold writeTwo at hrun
+  obtain ⟨r, s3, hr0, hrun2⟩ := bind_ok.1 hrun
+  obtain ⟨hr, e3⟩ := repOf_ok.1 hr0; subst s3
+  rw [hs] at hr
+  cases r with
+  | two d0 d1 =>
+    obtain ⟨e0, hN1, -⟩ := (rep_lo hRO hr).2.2.2.1 d0 d1 rfl
+    have hdN := (rep_lo hRO hr).1
+    subst d0
+    simp only at hrun2
+    have hne : p.2 ≠ .local dst := by
+      intro e; rw [e] at hfr; simp only [OpAbove] at hfr
+      exact absurd (Nat.lt_of_lt_of_le hdN (Nat.le_trans hRO.NK hfr)) (Nat.lt_irrefl _)
+    refine ⟨_, emit2_ext hrun2, fun call => ?_⟩
+    exact step_two (call' := call) hRO hR hr hdt hv rfl (by
+      have h2' : opnd (σ1.set dst (R % c.limb.modulus)) p.2 = some (R / c.limb.modulus) := by
+        rw [opnd_set_ne hne]; exact h2
+      simp only [exec, h1, h2'])
+  | _ => simp only at hrun2; exact absurd hrun2 lfail_ok
+
+/-- `pairBin op` on the limbs of `X` and `Y` writes the limbs of `binNat op W X Y` into
+fresh locals (for every oracle `call` the code may need: the division helper). -/
+def PairBinOK (c : Cfg) (call : Oracle) (op : BinOp) : Prop :=
+  ∀ (s : LSt) (a b r : Pair) (s' : LSt) (X Y : Nat) (old : Ins),
+    X < c.wide.modulus → Y < c.wide.modulus → ((op = .shl ∨ op = .lshr) → Y < c.wide.bits) →
+    Gets old a.1 (X % c.limb.modulus) → Gets old a.2 (X / c.limb.modulus) →
+    Gets old b.1 (Y % c.limb.modulus) → Gets old b.2 (Y / c.limb.modulus) →
+    BelowAll s.next old → pairBin op a b c s = .ok (r, s') →
+    ∃ cs, Ext s s' cs ∧ OpAbove s.next r.1 ∧ OpAbove s.next r.2 ∧
+      ∀ σ, Holds σ old → ∃ σ1, Reach call cs σ (.next σ1) ∧ Agree s.next s'.next σ σ1 ∧
+        opnd σ1 r.1 = some (binNat op c.wide X Y % c.limb.modulus) ∧
+        opnd σ1 r.2 = some (binNat op c.wide X Y / c.limb.modulus)
+
+theorem jn_split {nb : Nat} (p : BitVec nb × BitVec nb) :
+    jn p % 2 ^ nb = p.1.toNat ∧ jn p / 2 ^ nb = p.2.toNat := by
+  have h1 := p.1.isLt
+  have hp : 0 < 2 ^ nb := Nat.two_pow_pos nb
+  unfold jn
+  refine ⟨?_, ?_⟩
+  · rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt h1]
+  · rw [Nat.add_comm, Nat.add_mul_div_right _ _ hp, Nat.div_eq_of_lt h1, Nat.zero_add]
+
+/-- The limbs of a wide value as bit vectors of the limb width. -/
+def limbsOf (nb X : Nat) : BitVec nb × BitVec nb :=
+  (BitVec.ofNat nb (X % 2 ^ nb), BitVec.ofNat nb (X / 2 ^ nb))
+
+theorem limbsOf_spec {nb X : Nat} (hX : X < 2 ^ nb * 2 ^ nb) :
+    (limbsOf nb X).1.toNat = X % 2 ^ nb ∧ (limbsOf nb X).2.toNat = X / 2 ^ nb ∧
+      jn (limbsOf nb X) = X := by
+  have hp : 0 < 2 ^ nb := Nat.two_pow_pos nb
+  have h1 : X % 2 ^ nb < 2 ^ nb := Nat.mod_lt _ hp
+  have h2 : X / 2 ^ nb < 2 ^ nb := Nat.div_lt_of_lt_mul hX
+  have e1 : (limbsOf nb X).1.toNat = X % 2 ^ nb := by
+    simp only [limbsOf, BitVec.toNat_ofNat, Nat.mod_eq_of_lt h1]
+  have e2 : (limbsOf nb X).2.toNat = X / 2 ^ nb := by
+    simp only [limbsOf, BitVec.toNat_ofNat, Nat.mod_eq_of_lt h2]
+  refine ⟨e1, e2, ?_⟩
+  unfold jn; rw [e1, e2]
+  have := Nat.div_add_mod X (2 ^ nb)
+  rw [Nat.mul_comm] at this; exact this
+
+/-- A pair rewrite simulated (`Sim`) with values that `PairOK` relates to the wide
+operation satisfies `PairBinOK`. -/
+theorem pbok_of_sim {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} (hA : Agrees c nb o)
+    (hc : CfgOK c) {op : BinOp} {call : Oracle}
+    (k : Pair → Pair → LM Pair) (hk : ∀ a b s, pairBin op a b c s = k a b c s)
+    (P : BitVec nb × BitVec nb → BitVec nb × BitVec nb → BitVec nb × BitVec nb)
+    (hP : ∀ X Y, X < c.wide.modulus → Y < c.wide.modulus → ((op = .shl ∨ op = .lshr) → Y < c.wide.bits) →
+      jn (P (limbsOf nb X) (limbsOf nb Y)) = binNat op c.wide X Y)
+    (hsim : ∀ (old : Ins) (a b : Pair) (x y : BitVec nb × BitVec nb),
+      Gets ([] ++ old) a.1 x.1.toNat → Gets ([] ++ old) a.2 x.2.toNat →
+      Gets ([] ++ old) b.1 y.1.toNat → Gets ([] ++ old) b.2 y.2.toNat →
+      ∀ n0, Sim c 0 n0 old [] (k a b) (fun r => (r.1, (P x y).1.toNat) :: (r.2, (P x y).2.toNat) :: [])) :
+    PairBinOK c call op := by
+  intro s a b r s' X Y old hX hY hsh ha1 ha2 hb1 hb2 hbel hrun
+  have hnb := hA.width
+  have hm : c.limb.modulus = 2 ^ nb := by rw [w_mod, hnb]
+  have hmm : c.wide.modulus = 2 ^ nb * 2 ^ nb := by rw [hc.wide_mod, hm]
+  obtain ⟨xa1, xa2, xj⟩ := limbsOf_spec (nb := nb) (X := X) (hmm ▸ hX)
+  obtain ⟨ya1, ya2, yj⟩ := limbsOf_spec (nb := nb) (X := Y) (hmm ▸ hY)
+  rw [hm] at ha1 ha2 hb1 hb2
+  rw [hk] at hrun
+  have hs := hsim old a b (limbsOf nb X) (limbsOf nb Y) (by rw [xa1]; exact ha1)
+    (by rw [xa2]; exact ha2) (by rw [ya1]; exact hb1) (by rw [ya2]; exact hb2) s.next
+  obtain ⟨cs, e, -, sp, x⟩ := hs s r s' (Nat.le_refl _) hbel (fun _ h => by cases h)
+    (fun _ h => by cases h) hrun
+  have hv := hP X Y hX hY hsh
+  obtain ⟨j1, j2⟩ := jn_split (P (limbsOf nb X) (limbsOf nb Y))
+  rw [hv] at j1 j2
+  refine ⟨cs, e, ?_, ?_, fun σ hso => ?_⟩
+  · rcases sp _ (List.mem_cons_self ..) with h | h
+    · cases hr : r.1 with
+      | imm _ _ => trivial
+      | «local» i => rw [hr] at h; exact absurd h (Nat.not_lt_zero _)
+    · exact h
+  · rcases sp _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)) with h | h
+    · cases hr : r.2 with
+      | imm _ _ => trivial
+      | «local» i => rw [hr] at h; exact absurd h (Nat.not_lt_zero _)
+    · exact h
+  · obtain ⟨σ1, r1, a1, h1⟩ := x call σ hso (fun _ h => by cases h)
+    refine ⟨σ1, r1, a1, ?_, ?_⟩
+    · rw [hm, j1]; exact h1 _ (List.mem_cons_self ..)
+    · rw [hm, j2]; exact h1 _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))
+
+theorem read_run (c : Cfg) (s : LSt) : (read : LM Cfg) c s = .ok (c, s) := rfl
+
+theorem mulhiLimb_run (a b : Operand) (c : Cfg) (s : LSt) :
+    mulhiLimb a b c s = (if c.keepMulhi then bn .mulhiU c.limb a b c s
+      else if c.shortMulhi then Limb.mulhiShort (opsOf c) a b c s
+      else Limb.mulhiSum (opsOf c) a b c s) := by
+  unfold mulhiLimb
+  simp only [run_bind, read_run]
+  by_cases h : c.keepMulhi = true
+  · simp only [h, ↓reduceIte]; rfl
+  · simp only [h, Bool.false_eq_true, ↓reduceIte]
+    rw [run_bind, read_run]
+    by_cases h2 : c.shortMulhi = true
+    · simp only [h2, ↓reduceIte]; rw [run_bind, limbOps_run]
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte]; rw [run_bind, limbOps_run]
+
+theorem Sim.congr {α : Type} {b n : Nat} {old new : Ins} {k k' : LM α} {post : α → Ins}
+    (h : ∀ s, k c s = k' c s) (h' : Sim c b n old new k' post) : Sim c b n old new k post := by
+  intro s a s' hn ho hb hs hrun; rw [h] at hrun; exact h' s a s' hn ho hb hs hrun
+
+section Mulhi
+variable {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)}
+
+/-- `mulhiLimb`, whichever way the configuration expands it, computes the high limb of the
+limb product. -/
+theorem lsim_mulhiLimb (hA : Agrees c nb o) {b0 n0 : Nat} {old new : Ins} {a a' : Operand}
+    {x y : BitVec nb} (h1 : Gets (new ++ old) a x.toNat) (h2 : Gets (new ++ old) a' y.toNat) :
+    Sim c b0 n0 old new (mulhiLimb a a')
+      (fun d => (d, binNat .mulhiU c.limb x.toNat y.toNat) :: new) := by
+  refine Sim.congr (k' := if c.keepMulhi then bn .mulhiU c.limb a a'
+      else if c.shortMulhi then Limb.mulhiShort (opsOf c) a a'
+      else Limb.mulhiSum (opsOf c) a a') (fun s => by
+        rw [mulhiLimb_run]; split
+        · rfl
+        · split <;> rfl) ?_
+  by_cases hk : c.keepMulhi = true
+  · simp only [hk, ↓reduceIte]
+    exact Sim.congr (fun _ => rfl) (sim_bn h1 h2)
+  · simp only [hk, Bool.false_eq_true, ↓reduceIte]
+    by_cases hs : c.shortMulhi = true
+    · simp only [hs, ↓reduceIte]
+      rw [← hA.mulhiShort]
+      exact Sim.congr (fun _ => rfl) (lsim_mulhiShort hA h1 h2)
+    · simp only [hs, Bool.false_eq_true, ↓reduceIte]
+      rw [← hA.mulhiSum]
+      exact Sim.congr (fun _ => rfl) (lsim_mulhiSum hA h1 h2)
+
+end Mulhi
+
+section Insts
+variable {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} {call : Oracle}
+
+theorem jn_limbs (hA : Agrees c nb o) (hc : CfgOK c) {X : Nat} (hX : X < c.wide.modulus) :
+    jn (limbsOf nb X) = X := by
+  have hm : c.limb.modulus = 2 ^ nb := by rw [w_mod, hA.width]
+  exact (limbsOf_spec (by rw [← hm, ← hc.wide_mod]; exact hX)).2.2
+
+theorem pbok_add (hA : Agrees c nb o) (hP : PairOK c nb o) (hc : CfgOK c) :
+    PairBinOK c call .add :=
+  pbok_of_sim hA hc (fun a b => Limb.pairAdd (opsOf c) a b) (fun _ _ _ => rfl) (Limb.pairAdd o)
+    (fun X Y hX hY _ => by rw [hP.add, jn_limbs hA hc hX, jn_limbs hA hc hY])
+    (fun old a b x y h1 h2 h3 h4 n0 => lsim_pairAdd hA h1 h2 h3 h4)
+
+theorem pbok_sub (hA : Agrees c nb o) (hP : PairOK c nb o) (hc : CfgOK c) :
+    PairBinOK c call .sub :=
+  pbok_of_sim hA hc (fun a b => Limb.pairSub (opsOf c) a b) (fun _ _ _ => rfl) (Limb.pairSub o)
+    (fun X Y hX hY _ => by rw [hP.sub, jn_limbs hA hc hX, jn_limbs hA hc hY])
+    (fun old a b x y h1 h2 h3 h4 n0 => lsim_pairSub hA h1 h2 h3 h4)
+
+/-- The high limb of a limb product, as a limb. -/
+def mhOf (c : Cfg) (nb : Nat) (x y : BitVec nb) : Id (BitVec nb) :=
+  BitVec.ofNat nb (binNat .mulhiU c.limb x.toNat y.toNat)
+
+theorem mhOf_toNat (hA : Agrees c nb o) (x y : BitVec nb) :
+    (mhOf c nb x y).toNat = binNat .mulhiU c.limb x.toNat y.toNat := by
+  have hl : binNat .mulhiU c.limb x.toNat y.toNat < 2 ^ nb := by
+    have := Clever.Flow.Validate.binNat_lt .mulhiU c.limb x.toNat y.toNat
+      (by rw [w_mod, ← hA.width]; exact x.isLt) (by rw [w_mod, ← hA.width]; exact y.isLt)
+    rwa [w_mod, ← hA.width] at this
+  simp only [mhOf, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hl]
+
+theorem pbok_mul (hA : Agrees c nb o) (hP : PairOK c nb o) (hc : CfgOK c) :
+    PairBinOK c call .mul :=
+  pbok_of_sim hA hc (fun a b => Limb.pairMul (opsOf c) mulhiLimb a b) (fun _ _ _ => rfl)
+    (Limb.pairMul o (mhOf c nb))
+    (fun X Y hX hY _ => by
+      rw [hP.mul (mhOf c nb) (mhOf_toNat hA), jn_limbs hA hc hX, jn_limbs hA hc hY])
+    (fun old a b x y h1 h2 h3 h4 n0 => lsim_pairMul hA (fun new' a a' x y g1 g2 => by
+      rw [mhOf_toNat hA]; exact lsim_mulhiLimb hA g1 g2) h1 h2 h3 h4)
+
+theorem shift_amt (hA : Agrees c nb o) (hc : CfgOK c) {Y : Nat} (hY : Y < c.wide.bits) :
+    (limbsOf nb Y).1.toNat = Y := by
+  have hm : c.limb.modulus = 2 ^ nb := by rw [w_mod, hA.width]
+  have hYm : Y < 2 ^ nb := by
+    have h1 := wide_bits hc
+    have h2 : c.limb.bits < 2 ^ c.limb.bits := Nat.lt_two_pow_self
+    have h3 : 2 * c.limb.bits ≤ 2 ^ c.limb.bits := by
+      rcases hc.shape with ⟨h0, -⟩ | ⟨h0, -⟩ <;> rw [h0] <;> decide
+    rw [← hA.width] at h1 h3; omega
+  simp only [limbsOf, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.mod_lt _ (Nat.two_pow_pos nb)),
+    Nat.mod_eq_of_lt hYm]
+
+theorem pbok_shl (hA : Agrees c nb o) (hP : PairOK c nb o) (hc : CfgOK c) :
+    PairBinOK c call .shl :=
+  pbok_of_sim hA hc (fun a b => Limb.pairShift (opsOf c) true a b.1) (fun _ _ _ => rfl)
+    (fun x y => Limb.pairShift o true x y.1)
+    (fun X Y hX hY hsh => by
+      have hy := hsh (Or.inl rfl)
+      rw [hP.shl _ _ (by rw [shift_amt hA hc hy]; exact hy), jn_limbs hA hc hX,
+        shift_amt hA hc hy])
+    (fun old a b x y h1 h2 h3 h4 n0 => lsim_pairShift hA true h1 h2 h3)
+
+theorem pbok_lshr (hA : Agrees c nb o) (hP : PairOK c nb o) (hc : CfgOK c) :
+    PairBinOK c call .lshr :=
+  pbok_of_sim hA hc (fun a b => Limb.pairShift (opsOf c) false a b.1) (fun _ _ _ => rfl)
+    (fun x y => Limb.pairShift o false x y.1)
+    (fun X Y hX hY hsh => by
+      have hy := hsh (Or.inr rfl)
+      rw [hP.lshr _ _ (by rw [shift_amt hA hc hy]; exact hy), jn_limbs hA hc hX,
+        shift_amt hA hc hy])
+    (fun old a b x y h1 h2 h3 h4 n0 => lsim_pairShift hA false h1 h2 h3)
+
+/-- `and or xor` on pairs: limb by limb. -/
+theorem pbok_bitwise (hA : Agrees c nb o) (hc : CfgOK c) (op : BinOp)
+    (f : BitVec nb → BitVec nb → BitVec nb) (g : Nat → Nat → Nat)
+    (hk : ∀ a b s, pairBin op a b c s =
+      (do pure (← bn op c.limb a.1 b.1, ← bn op c.limb a.2 b.2) : LM Pair) c s)
+    (hbin : ∀ (w : W) (u v : Nat), binNat op w u v = g u v)
+    (hf : ∀ u v : BitVec nb, (f u v).toNat = g u.toNat v.toNat)
+    (hj : ∀ x y : BitVec nb × BitVec nb, jn (f x.1 y.1, f x.2 y.2) = g (jn x) (jn y)) :
+    PairBinOK c call op :=
+  pbok_of_sim hA hc (fun a b => (do pure (← bn op c.limb a.1 b.1, ← bn op c.limb a.2 b.2) : LM Pair))
+    hk (fun x y => (f x.1 y.1, f x.2 y.2))
+    (fun X Y hX hY _ => by rw [hj, jn_limbs hA hc hX, jn_limbs hA hc hY, hbin])
+    (fun old a b x y h1 h2 h3 h4 n0 => by
+      refine Sim.bind (sim_bnv (v := (f x.1 y.1).toNat) h1 h3 (by rw [hbin, hf])) fun r1 => ?_
+      refine Sim.bind (sim_bnv (v := (f x.2 y.2).toNat) (Gets.tail h2) (Gets.tail h4)
+        (by rw [hbin, hf])) fun r2 => ?_
+      refine Sim.pure fun p hp => Or.inl ?_
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl
+      · exact List.mem_cons_of_mem _ (List.mem_cons_self ..)
+      · exact List.mem_cons_self ..)
+
+theorem pbok_and (hA : Agrees c nb o) (hP : PairOK c nb o) (hc : CfgOK c) :
+    PairBinOK c call .and :=
+  pbok_bitwise hA hc .and (· &&& ·) (· &&& ·) (fun _ _ _ => rfl) (fun _ _ _ => rfl)
+    (fun u v => BitVec.toNat_and u v) hP.band
+
+theorem pbok_or (hA : Agrees c nb o) (hP : PairOK c nb o) (hc : CfgOK c) :
+    PairBinOK c call .or :=
+  pbok_bitwise hA hc .or (· ||| ·) (· ||| ·) (fun _ _ _ => rfl) (fun _ _ _ => rfl)
+    (fun u v => BitVec.toNat_or u v) hP.bor
+
+theorem pbok_xor (hA : Agrees c nb o) (hP : PairOK c nb o) (hc : CfgOK c) :
+    PairBinOK c call .xor :=
+  pbok_bitwise hA hc .xor (· ^^^ ·) (· ^^^ ·) (fun _ _ _ => rfl) (fun _ _ _ => rfl)
+    (fun u v => BitVec.toNat_xor u v) hP.bxor
+
+end Insts
+
+end Bin
 
 end Clever.Flow.LegalizeSound
