@@ -48,7 +48,11 @@ def required : List Name := [
   `Clever.Flow.LowerSound.stmts_nil, `Clever.Flow.LowerSound.stmts_cons,
   `Clever.Flow.LowerSound.expr_block, `Clever.Flow.LowerSound.expr_ite,
   `Clever.Flow.LowerSound.Inv.cons, `Clever.Flow.LowerSound.Bound.cons,
-  `Clever.Flow.LowerSound.Inv.restore, `Clever.Flow.LowerSound.stabilize_notSlot]
+  `Clever.Flow.LowerSound.Inv.restore, `Clever.Flow.LowerSound.stabilize_notSlot,
+  -- `for` loops: Flow `block`/`loop`, the labels, the loop against `CoreSem.loop`
+  `Clever.Flow.LowerSound.reach_block, `Clever.Flow.LowerSound.reach_loop_again,
+  `Clever.Flow.LowerSound.reach_loop_stop, `Clever.Flow.LowerSound.for_labels_ne,
+  `Clever.Flow.LowerSound.frag1_pure, `Clever.Flow.LowerSound.stmt_for]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 

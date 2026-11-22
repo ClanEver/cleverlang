@@ -3465,4 +3465,428 @@ theorem expr_ite (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (t 
         (fin oe B') n hn ρ1 σ1 hb1 hi1
       simpa using this
 
+
+/-! ## Blocks and loops in Flow -/
+
+section Loops
+variable {call : Oracle}
+
+theorem reach_block {l : String} {B rest : List Inst} {σ σ' : State} {o : Out}
+    (h1 : Reach call B σ (.br l σ')) (h2 : Reach call rest σ' o) :
+    Reach call (.block l B :: rest) σ o := by
+  obtain ⟨n1, e1, -⟩ := h1
+  obtain ⟨n2, e2, ho⟩ := h2
+  refine ⟨n1 + n2 + 1, ?_, ho⟩
+  simp only [exec]
+  rw [exec_mono (OLe.refl call) n1 n2 B σ (by rw [e1]; simp), e1]
+  simp only [↓reduceIte]
+  rw [Nat.add_comm, exec_mono (OLe.refl call) n2 n1 rest σ' (by rw [e2]; exact ho), e2]
+
+theorem reach_block_stop {l : String} {B rest : List Inst} {σ : State} {o : Out}
+    (h1 : Reach call B σ o) (hs : ∀ l' σ', o = .br l' σ' → l' ≠ l) (hn : ∀ σ', o ≠ .next σ') :
+    Reach call (.block l B :: rest) σ o := by
+  obtain ⟨n1, e1, ho⟩ := h1
+  refine ⟨n1 + 1, ?_, ho⟩
+  simp only [exec, e1]
+  cases o with
+  | next σ' => exact absurd rfl (hn σ')
+  | br l' σ' => simp [hs l' σ' rfl]
+  | _ => rfl
+
+theorem reach_loop_again {l : String} {B rest : List Inst} {σ σ' : State} {o : Out}
+    (h1 : Reach call B σ (.br l σ')) (h2 : Reach call (.loop l B :: rest) σ' o) :
+    Reach call (.loop l B :: rest) σ o := by
+  obtain ⟨n1, e1, -⟩ := h1
+  obtain ⟨n2, e2, ho⟩ := h2
+  refine ⟨n1 + n2 + 1, ?_, ho⟩
+  simp only [exec]
+  rw [exec_mono (OLe.refl call) n1 n2 B σ (by rw [e1]; simp), e1]
+  simp only [↓reduceIte]
+  rw [Nat.add_comm, exec_mono (OLe.refl call) n2 n1 _ σ' (by rw [e2]; exact ho), e2]
+
+theorem reach_loop_stop {l : String} {B rest : List Inst} {σ : State} {o : Out}
+    (h1 : Reach call B σ o) (hs : ∀ l' σ', o = .br l' σ' → l' ≠ l) (hn : ∀ σ', o ≠ .next σ') :
+    Reach call (.loop l B :: rest) σ o := by
+  obtain ⟨n1, e1, ho⟩ := h1
+  refine ⟨n1 + 1, ?_, ho⟩
+  show (match exec call n1 B σ with
+    | .next σ' => exec call n1 rest σ'
+    | .br l' σ' => if l' = l then exec call n1 (.loop l B :: rest) σ' else .br l' σ'
+    | o => o) = o
+  rw [e1]
+  cases o with
+  | next σ' => exact absurd rfl (hn σ')
+  | br l' σ' => simp [hs l' σ' rfl]
+  | _ => rfl
+
+end Loops
+
+/-- The exit label and the loop label of a `for` differ. -/
+theorem for_labels_ne (k : Nat) : s!"for_end{k}" ≠ s!"for{k + 1}" := by
+  intro h
+  have h2 := congrArg String.toList h
+  simp only [String.toList_append] at h2
+  have e1 : (toString "for_end").toList = ['f', 'o', 'r', '_', 'e', 'n', 'd'] := rfl
+  have e2 : (toString "for").toList = ['f', 'o', 'r'] := rfl
+  simp only [e1, e2, List.cons_append, List.cons.injEq, true_and, List.nil_append] at h2
+  have : '_' ∈ (toString (k + 1)).toList := by rw [← h2]; simp
+  rw [show toString (k + 1) = Nat.repr (k + 1) from rfl, Nat.toList_repr] at this
+  exact Nat.underscore_not_in_toDigits this
+
+theorem Inv.shrink {Γ : Ref.TEnv} {ρ : Kernel.CoreSem.VEnv} {s s0 : St} {σ : State}
+    (hi : Inv Γ ρ s σ) (hb : Bound Γ s0)
+    (hv : ∀ x t, Γ.lookup x = some t → s.vars[x]? = s0.vars[x]?) : Inv Γ ρ s0 σ := by
+  intro x t hx
+  obtain ⟨v, b, h1, h2, h3⟩ := hi x t hx
+  refine ⟨v, b, h1, by rw [← hv x t hx]; exact h2, ?_⟩
+  obtain ⟨b0, hb0, hk⟩ := hb.bind x t hx
+  rw [← hv x t hx, h2] at hb0; cases hb0
+  match b, h3, hk with
+  | .val (some o), ⟨k1, _, k3⟩, ⟨k4, _⟩ => exact ⟨k1, k4, k3⟩
+  | .slot id _, ⟨k1, _, k3⟩, ⟨k4, _⟩ => exact ⟨k1, k4, k3⟩
+
+theorem Inv.restrict {Γ Γ' : Ref.TEnv} {ρ : Kernel.CoreSem.VEnv} {s : St} {σ : State}
+    (hΓ : ∀ x t, Γ.lookup x = some t → Γ'.lookup x = some t) (hi : Inv Γ' ρ s σ) :
+    Inv Γ ρ s σ := fun x t hx => hi x t (hΓ x t hx)
+
+theorem newLabel_run (pfx : String) (ctx : Ctx) (s : St) :
+    ((newLabel pfx).run ctx).run s =
+      .ok (s!"{pfx}{s.labels}", { s with labels := s.labels + 1 }) := rfl
+
+theorem frag1_pure : (e : Core.Expr) → Frag1 e = true → pureE e = true
+  | .lit .., _ => by simp [pureE]
+  | .boolLit .., _ => by simp [pureE]
+  | .unit _, _ => by simp [pureE]
+  | .var .., _ => by simp [pureE]
+  | .unary _ _ a, h => by
+    simp only [Frag1] at h; simp only [pureE]; exact frag1_pure a h
+  | .cast _ _ a, h => by
+    simp only [Frag1] at h; simp only [pureE]; exact frag1_pure a h
+  | .binary _ _ _ a b, h => by
+    simp only [Frag1, Bool.and_eq_true] at h
+    simp only [pureE, Bool.and_eq_true]; exact ⟨frag1_pure a h.1, frag1_pure b h.2⟩
+  | .ite _ c a b, h => by
+    simp only [Frag1, Bool.and_eq_true] at h
+    simp only [pureE, Bool.and_eq_true]
+    exact ⟨⟨frag1_pure c h.1.1, frag1_pure a h.1.2⟩, frag1_pure b h.2⟩
+  | .const .., h | .intrinsic .., h | .call .., h | .field .., h | .index .., h
+  | .record .., h | .arrayLit .., h | .arrayRepeat .., h | .block .., h | .unreachable .., h
+  | .prim .., h | .tuple .., h | .ofPlace .., h | .sliceOp .., h | .construct .., h
+  | .cases .., h | .variantField .., h | .unwrapFail .., h => by simp [Frag1] at h
+
+theorem bin_run' (op : BinOp) (w : W) (a b : Operand) (ctx : Ctx) (s : St) :
+    ((bin op w a b).run ctx).run s =
+      .ok (.local s.locals.size, { s with
+        locals := s.locals.push (Local.mk s.locals.size "t" (if op.isComparison then .bv .w1 else .bv w) false)
+        code := s.code.push (.bin s.locals.size op w a b) }) := rfl
+
+/-- `for (x in lo until hi) body`, `lo` and `hi` pure. -/
+theorem stmt_for (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (pos : Pos)
+    (x : String) (w : Width) (lo hi : Core.Expr) (body : List Core.Stmt) (ctx : Ctx)
+    (s s1 s2 s3 s4 : St) (lv hv hv' : Operand) (hx : Γ.lookup x = none)
+    (hlo : lo.ty = .uint w) (hhi : hi.ty = .uint w) (hg : s.ghost = false)
+    (hP1 : ∀ n, PureOk p (runM 0 m) n Γ lo s (some lv) s1)
+    (hP2 : ∀ n, PureOk p (runM 0 m) n Γ hi s1 (some hv) s2)
+    (hst : ((stabilize hv).run ctx).run s2 = .ok (hv', s3))
+    (hfs : ((forScheme (wOf w) x lv hv' fun _ => do
+      let _ ← Ref.lowerSs p F ((x, .uint w) :: Γ) body).run ctx).run s3 = .ok ((), s4))
+    (hB : ∀ S Γb S', ((Ref.lowerSs p F ((x, .uint w) :: Γ) body).run ctx).run S = .ok (Γb, S') →
+      S.ghost = false → StmtsOk p m 0 ((x, .uint w) :: Γ) body S Γb S' ∧
+        ∀ n', n' < N → StmtsOk p m n' ((x, .uint w) :: Γ) body S Γb S') :
+    StmtOk p m N Γ (.forRange pos x w lo hi body) s Γ s4 := by
+  unfold forScheme at hfs
+  rw [run_bind, fresh_run] at hfs; simp only at hfs
+  rw [run_bind, emit_run] at hfs; simp only at hfs
+  rw [run_bind, newLabel_run] at hfs; simp only at hfs
+  rw [run_bind, newLabel_run] at hfs; simp only at hfs
+  obtain ⟨⟨u, b⟩, Sw, h1, h2⟩ := run_bind_inv hfs
+  have hs4 := emit_inv h2
+  obtain ⟨Sz, hz, hb, hSw⟩ := collect_inv h1
+  rw [run_bind, bin_run'] at hz; simp only at hz
+  rw [run_bind, emit_run] at hz; simp only at hz
+  rw [run_bind, bindVar_run] at hz; simp only at hz
+  obtain ⟨u2, Sy, h3, h4⟩ := run_bind_inv hz
+  obtain ⟨Γb, Sy', h5, h6⟩ := run_bind_inv h3
+  obtain ⟨rfl, rfl⟩ := pure_inv h6
+  rw [run_bind, emit_run] at h4; simp only at h4
+  rw [emit_run] at h4
+  injection h4 with h4; injection h4 with _ h4
+  -- names: the counter `i`, the test temp `i + 1`, the labels
+  have hlabels := for_labels_ne s3.labels
+  obtain ⟨Sx, hSx5, hSxv, hSxs, hSxl, hSxg, hSxc⟩ : ∃ Sx : St,
+      ((Ref.lowerSs p F ((x, .uint w) :: Γ) body).run ctx).run Sx = .ok (Γb, Sy') ∧
+      Sx.vars = s3.vars.insert x (.val (some (.local s3.locals.size))) ∧
+      Sx.varSlots = s3.varSlots ∧ Sx.locals.size = s3.locals.size + 2 ∧ Sx.ghost = s3.ghost ∧
+      Sx.code.toList = [.bin (s3.locals.size + 1) .uge (wOf w) (.local s3.locals.size) hv',
+        .brIf (.local (s3.locals.size + 1)) s!"for_end{s3.labels}"] :=
+    ⟨_, h5, rfl, rfl, by simp, rfl, by simp⟩
+  clear h5
+  -- what the bounds and the copy of `hi` did
+  obtain ⟨c1, g1, -⟩ := hP1 0
+  obtain ⟨c2, g2, -⟩ := hP2 0
+  obtain ⟨c3, g3, k3⟩ := stabilize_spec hst
+  have g13 : Ext Γ s s3 (c1 ++ c2 ++ c3) :=
+    ((Ext.of_grew g1).trans (Ext.of_grew g2)).trans (Ext.of_grew g3)
+  have hg3 : s3.ghost = false := g13.ghost.trans hg
+  have hgx : Sx.ghost = false := hSxg.trans hg3
+  obtain ⟨hΓb, cb, gb, -⟩ := (hB Sx Γb Sy' hSx5 hgx).1
+  have hΓx : ∀ y t, Γ.lookup y = some t → ((x, Ty.uint w) :: Γ).lookup y = some t := by
+    intro y t hy
+    have hyx : y ≠ x := by intro h; subst h; rw [hx] at hy; cases hy
+    have : (y == x) = false := by simp [hyx]
+    simp only [List.lookup_cons, this]; exact hy
+  have hnx : ∀ y t, Γ.lookup y = some t → y ≠ x := by
+    intro y t hy h; subst h; rw [hx] at hy; cases hy
+  -- the loop body
+  have hcode : Sz.code.toList = [.bin (s3.locals.size + 1) .uge (wOf w) (.local s3.locals.size) hv',
+      .brIf (.local (s3.locals.size + 1)) s!"for_end{s3.labels}"] ++ cb ++
+      [.bin s3.locals.size .add (wOf w) (.local s3.locals.size) (.imm (wOf w) 1),
+       .br s!"for{s3.labels + 1}"] := by
+    rw [← h4]; simp only [Array.toList_push, gb.code, hSxc, List.append_assoc]; rfl
+  -- the state after the loop
+  have nx : ExtNC Γ s3 Sx := ⟨by rw [hSxl]; omega, fun y t hy => by
+      rw [hSxv, vars_insert, if_neg (hnx y t hy)], fun i hi => by rw [hSxs]; exact hi,
+      fun i hi => Or.inl (by rw [← hSxs]; exact hi), hSxg⟩
+  have ny : ExtNC Γ Sx Sy' := (gb.sub hΓx).nc
+  have nz : ExtNC Γ Sy' s4 := by
+    rw [hs4, hSw, ← h4]; exact ExtNC.same (Nat.le_refl _) rfl rfl rfl
+  have g34 : ExtNC Γ s3 s4 := (nx.trans ny).trans nz
+  have hcs4 : s4.code.toList = s3.code.toList ++ [.mov s3.locals.size lv,
+      .block s!"for_end{s3.labels}" [.loop s!"for{s3.labels + 1}" (Sz.code.toList)]] := by
+    rw [hs4, hSw]; simp only [Array.toList_push, List.append_assoc, hb]; rfl
+  have gall : Ext Γ s s4 (c1 ++ c2 ++ c3 ++ [.mov s3.locals.size lv,
+      .block s!"for_end{s3.labels}" [.loop s!"for{s3.labels + 1}" (Sz.code.toList)]]) :=
+    g13.trans (g34.ext hcs4)
+  refine ⟨fun y t h => h, _, gall, fun ρ σ hbd hinv => ?_⟩
+  cases N with
+  | zero => exact ⟨fun ρ' he => by simp [exec_zero] at he, fun he => by simp [exec_zero] at he⟩
+  | succ n =>
+  have hb3 : Bound Γ s3 := hbd.ext g13
+  have nsx : ExtNC Γ s Sx := g13.nc.trans nx
+  have hi_ne : ¬ s3.locals.size + 1 = s3.locals.size := Nat.succ_ne_self _
+  have i_free : s3.varSlots.contains s3.locals.size = false := by
+    cases h : s3.varSlots.contains s3.locals.size
+    · rfl
+    · exact absurd (hb3.slotsLt _ h) (Nat.lt_irrefl _)
+  -- the counter read in a state where it was last set
+  have get_set : ∀ (σ : State) (j v : Nat), (σ.set j v).env[j]? = some v := by
+    intro σ j v; simp [State.set]
+  have get_other : ∀ (σ : State) (j k v : Nat), j ≠ k → (σ.set k v).env[j]? = σ.env[j]? := by
+    intro σ j k v hjk
+    simp only [State.set, Std.TreeMap.getElem?_insert, Nat.compare_eq_eq]
+    rw [if_neg (Ne.symm hjk)]
+  -- the iterations, by the fuel of `CoreSem.loop`
+  have iter : ∀ (hbv : Nat), hbv < 2 ^ w.bits → Below s3.locals.size hv' → NotSlot s3 hv' →
+      ∀ k, k ≤ n → ∀ (a : Nat) (ρ : Kernel.CoreSem.VEnv) (σ : State), a < 2 ^ w.bits →
+      σ.env[s3.locals.size]? = some a → opnd σ hv' = some hbv → Inv Γ ρ s3 σ →
+      (∀ ρ3, Kernel.CoreSem.loop k p ρ x w body a hbv = .ok ρ3 →
+        ∃ N' σ', Reach (runM N' m) [.loop s!"for{s3.labels + 1}" Sz.code.toList] σ
+          (.br s!"for_end{s3.labels}" σ') ∧ Inv Γ ρ3 s3 σ' ∧ Frame s σ σ') ∧
+      (Kernel.CoreSem.loop k p ρ x w body a hbv = .trap →
+        ∃ N' r σ', Reach (runM N' m) [.loop s!"for{s3.labels + 1}" Sz.code.toList] σ
+          (.trap r σ')) := by
+    intro hbv hbw hvb hvn k
+    induction k with
+    | zero =>
+      intro _ a ρ σ _ _ _ _
+      exact ⟨fun ρ3 h => by simp [Kernel.CoreSem.loop] at h,
+        fun h => by simp [Kernel.CoreSem.loop] at h⟩
+    | succ k ihk =>
+      intro hk a ρ σ ha hia hhv hiv
+      have hca : ∀ v, opnd (σ.set (s3.locals.size + 1) v) (.local s3.locals.size) = some a := by
+        intro v; simp only [opnd]; rw [get_other _ _ _ _ (Ne.symm hi_ne)]; exact hia
+      by_cases hlt : a < hbv
+      · -- one pass: the test fails, the body, the increment, back to the top
+        obtain ⟨-, cb', gb', kb⟩ := (hB Sx Γb Sy' hSx5 hgx).2 k (by omega)
+        rw [Ext.cs_eq gb' gb] at kb
+        have hc0 : Interp.binNat .uge (wOf w) a hbv = 0 :=
+          (toNat_decide_eq_zero _).2 (by omega)
+        let σ1 := σ.set (s3.locals.size + 1) (Interp.binNat .uge (wOf w) a hbv)
+        have hbx : Bound ((x, .uint w) :: Γ) Sx :=
+          Bound.cons hb3 hx hSxv (by rw [hSxl]; omega) (fun i h => by rw [hSxs]; exact h)
+            (fun i h => Or.inl (by rw [← hSxs]; exact h))
+            ⟨by simp only [Below]; rw [hSxl]; omega, by simp only [NotSlot]; rw [hSxs]; exact i_free⟩
+        have hix : Inv ((x, .uint w) :: Γ) (Kernel.CoreSem.setVar ρ x (.uint w a)) Sx σ1 :=
+          Inv.cons hiv hx hSxv (by rw [hSxl]; omega) (Same.set (by omega))
+            ⟨⟨rfl, ha⟩, by simp only [Below]; rw [hSxl]; omega, hca _⟩
+        have kb' := kb _ σ1 hbx hix
+        refine ⟨fun ρ3 hl => ?_, fun hl => ?_⟩
+        · simp only [Kernel.CoreSem.loop, hlt, ↓reduceIte] at hl
+          obtain ⟨ρ1, he1, he2⟩ := R_bind_ok hl
+          obtain ⟨N1, σ2, hr2, hbB, hiB, hfB⟩ := kb'.1 ρ1 he1
+          have hi2 : σ2.env[s3.locals.size]? = some a := by
+            rw [hfB s3.locals.size (by rw [hSxl]; omega) (by rw [hSxs]; exact i_free)]
+            rw [get_other _ _ _ _ (Ne.symm hi_ne)]; exact hia
+          have hv2 : opnd σ2 hv' = some hbv := by
+            cases hv' with
+            | imm => exact hhv
+            | «local» j =>
+              simp only [opnd]
+              rw [hfB j (by simp only [Below] at hvb; rw [hSxl]; omega)
+                (by simp only [NotSlot] at hvn; rw [hSxs]; exact hvn)]
+              rw [get_other _ _ _ _ (by simp only [Below] at hvb; omega)]; exact hhv
+          have hadd : Interp.binNat .add (wOf w) a 1 = a + 1 := by
+            simp only [Interp.binNat, wOf_modulus]; exact Nat.mod_eq_of_lt (by omega)
+          let σ3 := σ2.set s3.locals.size (Interp.binNat .add (wOf w) a 1)
+          have hi3 : Inv Γ ρ1 s3 σ3 := by
+            refine Inv.set_out (((hiB.restrict (fun y t hy => hΓb y t (hΓx y t hy))).shrink hb3
+              ?_)) hb3 (fun _ _ _ => rfl) (Nat.le_refl _)
+            intro y t hy
+            rw [gb.vars y t (hΓx y t hy), hSxv, vars_insert, if_neg (hnx y t hy)]
+          have hv3 : opnd σ3 hv' = some hbv := by
+            cases hv' with
+            | imm => exact hhv
+            | «local» j =>
+              simp only [opnd]
+              rw [get_other _ _ _ _ (by simp only [Below] at hvb; omega)]
+              simp only [opnd] at hv2; exact hv2
+          obtain ⟨N2, σ4, hr4, hi4, hf4⟩ := (ihk (by omega) (a + 1) ρ1 σ3 (by omega)
+            (by simp only [σ3]; rw [get_set, hadd]) hv3 hi3).1 ρ3 he2
+          have hpass : Reach (runM N1 m) Sz.code.toList σ (.br s!"for{s3.labels + 1}" σ3) := by
+            rw [hcode]
+            simp only [List.cons_append, List.nil_append]
+            refine reach_bin (by simp only [opnd]; exact hia) hhv (reach_brIf_no ?_ ?_)
+            · show opnd σ1 _ = _; simp only [σ1, opnd]; rw [get_set, hc0]
+            · refine reach_seq hr2 (reach_bin (by simp only [opnd]; exact hi2) rfl reach_br)
+          refine ⟨max N1 N2, σ4, reach_loop_again (reach_mono (Nat.le_max_left _ _) m hpass)
+            (reach_mono (Nat.le_max_right _ _) m hr4), hi4, ?_⟩
+          have f1 : Frame s σ σ1 := Frame.of_same (Same.set (by have := g13.size; omega))
+          have f2 : Frame s σ1 σ2 := hfB.extNC nsx
+          have f3 : Frame s σ2 σ3 := Frame.of_same (Same.set g13.size)
+          exact ((f1.comp f2).comp f3).comp hf4
+        · simp only [Kernel.CoreSem.loop, hlt, ↓reduceIte] at hl
+          rcases R_bind_trap hl with he1 | ⟨ρ1, he1, he2⟩
+          · obtain ⟨N1, r, σ2, hr2⟩ := kb'.2 he1
+            refine ⟨N1, r, σ2, reach_loop_stop ?_ (by intro l' σ' h; cases h) (by intro σ' h; cases h)⟩
+            rw [hcode]
+            simp only [List.cons_append, List.nil_append]
+            refine reach_bin (by simp only [opnd]; exact hia) hhv (reach_brIf_no ?_ ?_)
+            · show opnd σ1 _ = _; simp only [σ1, opnd]; rw [get_set, hc0]
+            · exact reach_stop hr2 trivial
+          · obtain ⟨N1, σ2, hr2, hbB, hiB, hfB⟩ := kb'.1 ρ1 he1
+            have hi2 : σ2.env[s3.locals.size]? = some a := by
+              rw [hfB s3.locals.size (by rw [hSxl]; omega) (by rw [hSxs]; exact i_free)]
+              rw [get_other _ _ _ _ (Ne.symm hi_ne)]; exact hia
+            have hv2 : opnd σ2 hv' = some hbv := by
+              cases hv' with
+              | imm => exact hhv
+              | «local» j =>
+                simp only [opnd]
+                rw [hfB j (by simp only [Below] at hvb; rw [hSxl]; omega)
+                  (by simp only [NotSlot] at hvn; rw [hSxs]; exact hvn)]
+                rw [get_other _ _ _ _ (by simp only [Below] at hvb; omega)]; exact hhv
+            have hadd : Interp.binNat .add (wOf w) a 1 = a + 1 := by
+              simp only [Interp.binNat, wOf_modulus]; exact Nat.mod_eq_of_lt (by omega)
+            let σ3 := σ2.set s3.locals.size (Interp.binNat .add (wOf w) a 1)
+            have hi3 : Inv Γ ρ1 s3 σ3 := by
+              refine Inv.set_out (((hiB.restrict (fun y t hy => hΓb y t (hΓx y t hy))).shrink hb3
+                ?_)) hb3 (fun _ _ _ => rfl) (Nat.le_refl _)
+              intro y t hy
+              rw [gb.vars y t (hΓx y t hy), hSxv, vars_insert, if_neg (hnx y t hy)]
+            have hv3 : opnd σ3 hv' = some hbv := by
+              cases hv' with
+              | imm => exact hhv
+              | «local» j =>
+                simp only [opnd]
+                rw [get_other _ _ _ _ (by simp only [Below] at hvb; omega)]
+                simp only [opnd] at hv2; exact hv2
+            obtain ⟨N2, r, σ4, hr4⟩ := (ihk (by omega) (a + 1) ρ1 σ3 (by omega)
+              (by simp only [σ3]; rw [get_set, hadd]) hv3 hi3).2 he2
+            have hpass : Reach (runM N1 m) Sz.code.toList σ (.br s!"for{s3.labels + 1}" σ3) := by
+              rw [hcode]
+              simp only [List.cons_append, List.nil_append]
+              refine reach_bin (by simp only [opnd]; exact hia) hhv (reach_brIf_no ?_ ?_)
+              · show opnd σ1 _ = _; simp only [σ1, opnd]; rw [get_set, hc0]
+              · refine reach_seq hr2 (reach_bin (by simp only [opnd]; exact hi2) rfl reach_br)
+            exact ⟨max N1 N2, r, σ4, reach_loop_again (reach_mono (Nat.le_max_left _ _) m hpass)
+              (reach_mono (Nat.le_max_right _ _) m hr4)⟩
+      · -- the test holds: leave the loop
+        have hc1 : Interp.binNat .uge (wOf w) a hbv ≠ 0 :=
+          (toNat_decide_ne_zero _).2 (by omega)
+        let σ1 := σ.set (s3.locals.size + 1) (Interp.binNat .uge (wOf w) a hbv)
+        refine ⟨fun ρ3 hl => ?_, fun hl => ?_⟩
+        · simp only [Kernel.CoreSem.loop, hlt, ↓reduceIte] at hl
+          cases hl
+          refine ⟨0, σ1, reach_loop_stop ?_ (fun l' σ' h => ?_) (by intro σ' h; cases h), ?_, ?_⟩
+          · rw [hcode]
+            simp only [List.cons_append, List.nil_append]
+            exact reach_bin (by simp only [opnd]; exact hia) hhv
+              (reach_brIf_yes (by simp only [opnd]; rw [get_set]) hc1)
+          · injection h with h; rw [← h]; exact hlabels
+          · exact Inv.set_out hiv hb3 (fun _ _ _ => rfl) (by omega)
+          · exact Frame.of_same (Same.set (by have := g13.size; omega))
+        · simp only [Kernel.CoreSem.loop, hlt, ↓reduceIte] at hl; cases hl
+  -- the statement: the bounds, the copy of `hi`, the counter, the loop
+  obtain ⟨c1', g1', k1⟩ := hP1 n
+  rw [Grew.cs_eq g1' g1] at k1
+  obtain ⟨c2', g2', k2⟩ := hP2 n
+  rw [Grew.cs_eq g2' g2] at k2
+  have hb2 : Bound Γ s2 := hbd.ext ((Ext.of_grew g1).trans (Ext.of_grew g2))
+  -- both bounds evaluated: the loop runs from the counter set to `lo`
+  have bounds : ∀ l ρ1 h ρ2, Kernel.CoreSem.eval n p ρ lo = .ok (l, ρ1) →
+      Kernel.CoreSem.eval n p ρ1 hi = .ok (h, ρ2) →
+      ∃ a hbv σ3, l = .uint w a ∧ h = .uint w hbv ∧ a < 2 ^ w.bits ∧ hbv < 2 ^ w.bits ∧
+        Reach (runM 0 m) (c1 ++ c2 ++ c3) σ (.next σ3) ∧ opnd σ3 lv = some a ∧
+        opnd σ3 hv' = some hbv ∧ Below s3.locals.size hv' ∧ NotSlot s3 hv' ∧
+        Inv Γ ρ2 s3 σ3 ∧ Same s.locals.size σ σ3 := by
+    intro l ρ1 h ρ2 hel heh
+    obtain ⟨henv1, σ1, hr1, ⟨hvl, hbl, hol⟩, hs1⟩ := (k1 ρ σ hinv).1 l ρ1 hel
+    have hi1 : Inv Γ ρ1 s1 σ1 := (hinv.env henv1).ext (Ext.of_grew g1) hs1
+    obtain ⟨henv2, σ2, hr2, ⟨hvh, hbh, hoh⟩, hs2⟩ := (k2 ρ1 σ1 hi1).1 h ρ2 heh
+    rw [hlo] at hvl; rw [hhi] at hvh
+    cases l <;> simp only [VRel] at hvl
+    cases h <;> simp only [VRel] at hvh
+    rename_i wl a wh hbv
+    obtain ⟨hwl, ha⟩ := hvl
+    obtain ⟨hwh, hbw⟩ := hvh
+    subst hwl hwh
+    obtain ⟨hb3v, k3'⟩ := k3 hbh
+    obtain ⟨σ3, hr3, ho3, hs3⟩ := k3' (runM 0 m) σ2 hbv hoh
+    refine ⟨a, hbv, σ3, rfl, rfl, ha, hbw, reach_seq (reach_seq hr1 hr2) hr3, ?_, ho3, hb3v,
+      stabilize_notSlot hst hb2.slotsLt, ?_, ?_⟩
+    · rw [opnd_same (hbl.mono g2.size) hs3, opnd_same hbl hs2]; exact hol
+    · exact ((hi1.env henv2).ext (Ext.of_grew g2) hs2).ext (Ext.of_grew g3) hs3
+    · exact (hs1.trans (hs2.mono g1.size)).trans (hs3.mono (Nat.le_trans g1.size g2.size))
+  refine ⟨fun ρ' he => ?_, fun he => ?_⟩
+  · simp only [Kernel.CoreSem.exec] at he
+    obtain ⟨⟨l, ρ1⟩, hel, he2⟩ := R_bind_ok he
+    obtain ⟨⟨h, ρ2⟩, heh, he3⟩ := R_bind_ok he2
+    obtain ⟨a, hbv, σ3, rfl, rfl, ha, hbw, hr3, hol, ho3, hb3v, hns, hi3, hs3⟩ :=
+      bounds _ _ _ _ hel heh
+    simp only [and_self, ↓reduceIte] at he3
+    obtain ⟨ρ3, hloop, he4⟩ := R_bind_ok he3
+    simp only [Kernel.CoreSem.pure_ok] at he4; cases he4
+    have hi4 : Inv Γ ρ2 s3 (σ3.set s3.locals.size a) :=
+      hi3.set_out hb3 (fun _ _ _ => rfl) (Nat.le_refl _)
+    have hv4 : opnd (σ3.set s3.locals.size a) hv' = some hbv := by
+      rw [opnd_set_below hb3v]; exact ho3
+    obtain ⟨N5, σ5, hr5, hi5, hf5⟩ := (iter hbv hbw hb3v hns n (Nat.le_refl _) a ρ2
+      (σ3.set s3.locals.size a) ha (get_set _ _ _) hv4 hi4).1 ρ3 hloop
+    refine ⟨max 0 N5, σ5, reach_seqN hr3 (reach_mov hol (reach_block hr5 reach_nil)),
+      hbd.ext gall, ?_, ?_⟩
+    · exact (Inv.restore (fun _ _ h => h) hi3.dom hi5).vars (fun y t hy => g34.vars y t hy) g34.size
+    · exact ((Frame.of_same hs3).comp (Frame.of_same (Same.set g13.size))).comp hf5
+  · simp only [Kernel.CoreSem.exec] at he
+    rcases R_bind_trap he with hel | ⟨⟨l, ρ1⟩, hel, he2⟩
+    · obtain ⟨r, σ1, hr1⟩ := (k1 ρ σ hinv).2 hel
+      exact ⟨0, r, σ1, reach_stop (reach_stop (reach_stop hr1 trivial) trivial) trivial⟩
+    rcases R_bind_trap he2 with heh | ⟨⟨h, ρ2⟩, heh, he3⟩
+    · obtain ⟨henv1, σ1, hr1, -, hs1⟩ := (k1 ρ σ hinv).1 l ρ1 hel
+      have hi1 : Inv Γ ρ1 s1 σ1 := (hinv.env henv1).ext (Ext.of_grew g1) hs1
+      obtain ⟨r, σ2, hr2⟩ := (k2 ρ1 σ1 hi1).2 heh
+      exact ⟨0, r, σ2, reach_stop (reach_stop (reach_seq hr1 hr2) trivial) trivial⟩
+    obtain ⟨a, hbv, σ3, rfl, rfl, ha, hbw, hr3, hol, ho3, hb3v, hns, hi3, hs3⟩ :=
+      bounds _ _ _ _ hel heh
+    simp only [and_self, ↓reduceIte] at he3
+    rcases R_bind_trap he3 with hloop | ⟨ρ3, hloop, he4⟩
+    · have hi4 : Inv Γ ρ2 s3 (σ3.set s3.locals.size a) :=
+        hi3.set_out hb3 (fun _ _ _ => rfl) (Nat.le_refl _)
+      have hv4 : opnd (σ3.set s3.locals.size a) hv' = some hbv := by
+        rw [opnd_set_below hb3v]; exact ho3
+      obtain ⟨N5, r, σ5, hr5⟩ := (iter hbv hbw hb3v hns n (Nat.le_refl _) a ρ2
+        (σ3.set s3.locals.size a) ha (get_set _ _ _) hv4 hi4).2 hloop
+      exact ⟨max 0 N5, r, σ5, reach_seqN hr3 (reach_mov hol (reach_block_stop hr5
+        (by intro l' σ' h; cases h) (by intro σ' h; cases h)))⟩
+    · simp only [Kernel.CoreSem.pure_ok] at he4; cases he4
+
 end Clever.Flow.LowerSound
