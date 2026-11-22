@@ -405,12 +405,14 @@ fun <K: Hash + Eq, V> HashMap<K, V>.remove(&mut this, k: &K): V? {
   old
 }
 
+// Free the full slot `s`. Which counter grows depends on the table's contents, so both move,
+// by `e` and 1 - `e`, instead of under a branch that would often be mispredicted.
 fun <K, V> HashMap<K, V>.eraseAt(&mut this, s: U64) {
   val w = this.ctrl.loadLe64((s >> 3) << 3)
   val empty = matchEmpty(w) != 0u64
   this.ctrl[s] = if (empty) { 0xFFu8 } else { 0x80u8 }
-  if (empty) { this = this.copy(growth = this.growth +% 1u64) }
-  else { this = this.copy(tombs = this.tombs +% 1u64) }
+  val e = empty.toU64()
+  this = this.copy(growth = this.growth +% e, tombs = this.tombs +% (1u64 - e))
 }
 
 // Change the value of `k` in place: whether `k` was present.
