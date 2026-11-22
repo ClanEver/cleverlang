@@ -72,6 +72,29 @@ void *clv_cuda_device_alloc(size_t bytes);
 void clv_cuda_device_prefetch(const void *p, size_t bytes);
 void clv_cuda_device_free(void *p);
 
+/* Copy `bytes` from host memory `src` into the device buffer at `dst`, queued on the
+ * runtime's stream: launches queued after it see the data, launches before it do not, and the
+ * host never touches the device buffer's pages (no migration). `src` may be reused at once. */
+void clv_cuda_device_write(void *dst, const void *src, size_t bytes);
+
+/* Launch graphs. Between clv_cuda_graph_begin and clv_cuda_graph_end the runtime records
+ * every launch while running it as usual (waits included); clv_cuda_graph_end returns the
+ * recorded launches as one CUDA graph (captured with cuStreamBeginCapture and
+ * instantiated). clv_cuda_graph_launch replays them with the recorded arguments, queued like
+ * one launch: equivalent to running the recorded calls again when they would launch the
+ * same kernels with the same arguments (the same pointers and scalars; buffer contents may
+ * differ). clv_cuda_graph_same says whether two recordings launched the same kernels with
+ * the same arguments, e.g. two calls whose inputs differ only in device memory.
+ * Only launches over device buffers alone can be recorded (a launch that copies host
+ * buffers aborts). */
+typedef struct clv_cuda_graph clv_cuda_graph;
+void clv_cuda_graph_begin(void);
+clv_cuda_graph *clv_cuda_graph_end(void);
+void clv_cuda_graph_launch(const clv_cuda_graph *g);
+int clv_cuda_graph_same(const clv_cuda_graph *a, const clv_cuda_graph *b);
+uint64_t clv_cuda_graph_launches(const clv_cuda_graph *g);
+void clv_cuda_graph_free(clv_cuda_graph *g);
+
 /* 1 if a CUDA device is available. Never aborts. */
 int clv_cuda_available(void);
 

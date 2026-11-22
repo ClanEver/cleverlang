@@ -3363,7 +3363,21 @@ semantics, and CUDA computes it faster.
   (no copy either way). A launch whose buffers are all device buffers is **queued** on the
   runtime's stream; any other launch copies, waits for itself and everything queued, and
   traps if any of them trapped, as before. Captured scalars are kernel parameters (by value),
-  so queued launches never share a capture buffer.
+  so queued launches never share a capture buffer. A launch too small to give every SM a
+  block of `CLEVER_CUDA_TPB` threads (default 256) gets smaller blocks of whole warps, so it
+  spreads over more SMs. `clv_cuda_device_write(dst, src, bytes)` copies host bytes into a
+  device buffer, queued like a launch (the host never touches the buffer's pages).
+- **Launch graphs** (runtime C API, `clv_cuda_graph_*`). Between `clv_cuda_graph_begin` and
+  `clv_cuda_graph_end` the runtime records every launch while running it as usual (fences
+  included); `clv_cuda_graph_end` captures the recorded launches into a CUDA graph
+  (`cuStreamBeginCapture` on a private stream, then `cuGraphInstantiate`), and
+  `clv_cuda_graph_launch` replays them with their recorded arguments, queued like one launch.
+  A replay equals running the recorded calls again when they would launch the same kernels
+  with the same pointers and scalars; buffer contents may differ. `clv_cuda_graph_same` tells
+  whether two recordings launched exactly that, e.g. two calls whose inputs differ only in
+  device memory written with `clv_cuda_device_write`. Recording a launch that copies host
+  buffers aborts. (Recording while running, not stream capture alone: the fences of a
+  recorded call wait, which a capturing stream may not.)
 - **Fences** (`Clever/Flow/GpuFence.lean`). `clever cuda` inserts a call of `clv_cuda_sync`
   (wait for every queued launch; trap if one trapped) into host code wherever a launch may
   be queued and the next instruction could observe it: a memory access, a call of a function
@@ -3412,6 +3426,8 @@ semantics, and CUDA computes it faster.
 Tests: `gpu_warp` (GEMV, two reductions and stores per iteration, argmax on packed keys,
 reductions in a loop of the body, lane traps, row counts that leave partial blocks, warp
 updates of rows of 40 and of 3 `F32` and of 8 `U32`, read back across lanes),
+`tests/cuda/graph` (a step recorded while running, replayed after device writes, compared
+with the host),
 `gpu_half`, `gpu_dp4a`, `gpu_math`, `err_gpu_warp_{assign,nested}`; `tools/cuda_test.py`
 runs every `gpu_*` case a second time with its arguments in device buffers (queued launches,
 fences), on interp, C, wasm, JS, Metal and CUDA. Measured on an RTX PRO 6000 Blackwell
@@ -3419,7 +3435,7 @@ fences), on interp, C, wasm, JS, Metal and CUDA. Measured on an RTX PRO 6000 Bla
 memory (1536 GB/s); an F32 GEMV over an 8192x8192 matrix with `warpSumF32` runs at 1355
 GB/s (30 registers, no spills). Not built: warp updates of other types or with a second
 input (the function's other inputs are indexed, with their checks), warp reductions over
-other types or widths, CUDA graphs.
+other types or widths, graphs over launches that copy host memory.
 
 ---
 
