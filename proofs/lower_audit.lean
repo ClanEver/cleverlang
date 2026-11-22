@@ -34,7 +34,14 @@ def required : List Name := [
   `Clever.Flow.LowerSound.check_op_trap,
   -- the schemes `Lower.lean` runs
   `Clever.Flow.LowerSound.binScheme_sound, `Clever.Flow.LowerSound.unaryScheme_sound,
-  `Clever.Flow.LowerSound.castScheme_sound]
+  `Clever.Flow.LowerSound.castScheme_sound,
+  -- the values of the operators have their types
+  `Clever.Flow.LowerSound.evalBin_vrel, `Clever.Flow.LowerSound.evalCast_vrel,
+  `Clever.Flow.LowerSound.evalUnary_vrel,
+  -- the reference lowering of pure expressions, against CoreSem.eval
+  `Clever.Flow.LowerSound.stabilize_spec, `Clever.Flow.LowerSound.arm_spec,
+  `Clever.Flow.LowerSound.uarm_spec, `Clever.Flow.LowerSound.ite_value,
+  `Clever.Flow.LowerSound.ite_unit, `Clever.Flow.LowerSound.lowerE_pure]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
