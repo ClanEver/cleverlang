@@ -125,6 +125,13 @@ structure St where
   /-- The `decreases` measure of each function that has one (a single word), over one
   variable per parameter: the induction its totality lemma is proven by. -/
   measures : Array (Nat × Tm) := #[]
+  /-- The Core functions translated (or being translated) so far, by name: their index in
+  `fns`. A call finds its callee here, never among the functions the translation made itself
+  (join points `f$k`, continuations `f.k<n>`, sequence helpers `$len<d>`), whose names are not
+  Core's to choose. -/
+  userFns : List (String × Nat) := []
+  /-- The sequence helpers made so far (`helperFn`), by name. -/
+  helpers : List (String × Nat) := []
 
 abbrev M := StateT St (Except String)
 
@@ -521,11 +528,12 @@ def listElem (T : RTy) : M (Nat × RTy) := do
 
 /-- A function of the signature made by the translation (named `name`, made once). -/
 def helperFn (name : String) (arg ret : RTy) (body : Nat → Tm) : M Nat := do
-  match (← get).fns.findIdx? (·.1 == name) with
+  match (← get).helpers.lookup name with
   | some i => pure i
   | none =>
     let i := (← get).fns.size
-    modify fun s => { s with fns := s.fns.push (name, { arg, ret, body := body i }) }
+    modify fun s => { s with fns := s.fns.push (name, { arg, ret, body := body i }),
+                             helpers := (name, i) :: s.helpers }
     pure i
 
 /-- `len(xs)`: the number of elements (a `U64`; a list longer than `2^64 - 1` cannot exist in
@@ -1221,7 +1229,7 @@ def place (fuel : Nat) (cx : Ctx) (pl : Place) : M TT := do
 def fnIndex (fuel : Nat) (cx : Ctx) (name : String) : M Nat := do
   let fu + 1 := fuel | tooDeep
   let p := cx.prog
-  match (← get).fns.findIdx? (·.1 == name) with
+  match (← get).userFns.lookup name with
   | some i => pure i
   | none =>
     let some f := p.findFunc? name | throw s!"kernel translation: unknown function {name}"
@@ -1238,7 +1246,8 @@ def fnIndex (fuel : Nat) (cx : Ctx) (name : String) : M Nat := do
     let ret := if muts.isEmpty then ret0 else tupleTy (ret0 :: mutTys)
     let arg := tupleTy ptys
     let i := (← get).fns.size
-    modify fun s => { s with fns := s.fns.push (name, { arg, ret, body := .trap ret }) }
+    modify fun s => { s with fns := s.fns.push (name, { arg, ret, body := .trap ret }),
+                             userFns := (name, i) :: s.userFns }
     let outer ← get
     let n := f.params.length
     let penv : List (String × TT) :=
