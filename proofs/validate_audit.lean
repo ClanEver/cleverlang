@@ -218,6 +218,9 @@ def required : List Name := [
   `Clever.Flow.Validate.hashSet_foldl_contains, `Clever.Flow.Validate.ksOf_zero_eq,
   `Clever.Flow.Validate.reach_ks, `Clever.Flow.Validate.checkFunc_sound_cf,
   `Clever.Flow.Validate.checkFunc_sound_lin, `Clever.Flow.Validate.checkFunc_sound_blocks,
+  -- loops: the semantics of iterations, and runs change only what they write
+  `Clever.Flow.FlowSem.exec_succ_loop, `Clever.Flow.FlowSem.LoopRuns.ne_err,
+  `Clever.Flow.FlowSem.reach_loop, `Clever.Flow.Validate.exec_frame,
   -- the bounds of primitive results the validator, the optimizer and the linear engine use
   `Clever.Prim.Bounds.resultMax_sound, `Clever.Prim.Bounds.ctz_le,
   `Clever.Prim.Bounds.clz_le, `Clever.Prim.Bounds.compress_count_le,

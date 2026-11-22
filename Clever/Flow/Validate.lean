@@ -1372,6 +1372,14 @@ def loopRound : Nat → String → List Inst → List Inst → Side → Side →
     let w ← mk (.lphi j (2 ^ 41) 2) anyRng
     a' := { a' with world := w }
     b' := { b' with world := w }
+  -- a local the body writes that is not a slot (a temp) has, at the head of a later
+  -- iteration, the value the body wrote, not its value before the loop: it is unbound at the
+  -- head (a well-formed temp has one defining instruction, so it is not bound there anyway;
+  -- one written before the loop and in it would otherwise keep a stale term)
+  a' := ((writesOf body).filter (!cfg.mut_[0]!.contains ·)).foldl
+    (fun s x => { s with vals := s.vals.erase x }) a'
+  b' := ((writesOf body').filter (!cfg.mut_[1]!.contains ·)).foldl
+    (fun s x => { s with vals := s.vals.erase x }) b'
   for (g, o, w) in keep do
     if let (some r0, some r) := (a.regs.get? g, a'.regs.get? g) then
       a' := setReg a' g { r with cells := r.cells.insert o (w.bytes, ← loadReg r0 (← mkImm o) w) }

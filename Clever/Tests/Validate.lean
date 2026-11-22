@@ -128,6 +128,22 @@ def invariantSlot : Case :=
 
 /-! ## Wrong rewrites -/
 
+/-- A temp written before a loop and again in it (two defining instructions: the interpreter
+rejects that, a backend runs it): at the head of a later iteration it holds what the body
+wrote. The walker once kept its term from before the loop there (`1`), took the exit test to
+be false in every iteration, and accepted a different return after the loop (the input
+returns 2). -/
+def loopTemp : Case :=
+  let ls := [loc 0 b64, loc 1 b64, loc 2 b64 true, loc 3 b1]
+  let loop : List Inst :=
+    [.mov 1 (i64 1), .mov 2 (i64 0),
+     .block "end" [.loop "head" [
+       .mov 2 (lv 1), .mov 1 (i64 2), .bin 3 .eq .w64 (lv 2) (i64 2), .brIf (lv 3) "end",
+       .br "head"]]]
+  { name := "temp written before a loop and in it", accept := false
+    f := fn [0] [b64] ls (loop ++ [.ret [lv 2]])
+    g := fn [0] [b64] ls (loop ++ [.ret [i64 1]]) }
+
 /-- A ghost block still runs on the input side: one that rewrites a live local (the slot
 `x1`) or that traps cannot be skipped as if it were not there (it once was, whatever it
 held: the input returns 7, or traps, where the output returns its argument). -/
@@ -373,7 +389,7 @@ def cases : List Case := [
   inlined (lv 0) 1 true, inlined (i64 0) 1 false, inlined (lv 0) 2 false,
   foldPrune, rangeGuard true 4 true, rangeGuard true 3 false, rangeGuard false 4 true,
   promoteLoop 8 true, promoteLoop 0 false, zeroFill false, zeroFill true,
-  ghostLinear [7] true, ghostLinear [] false, invariantSlot, ghostObserved false, ghostObserved true,
+  ghostLinear [7] true, ghostLinear [] false, invariantSlot, ghostObserved false, ghostObserved true, loopTemp,
   wrongConst, offByOne, storeOrder true false, storeOrder false true, cachedAcrossCall,
   loopCarried, trapReason, callArgs, oneArmTemp false, oneArmTemp true]
 

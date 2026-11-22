@@ -772,4 +772,90 @@ theorem Refines.trans {f g h : Func} (h1 : Refines f g) (h2 : Refines g h) : Ref
   obtain ⟨fuel', h'⟩ := h1 args fuel r hr
   exact h2 args fuel' r h'
 
+/-! ## Loops -/
+
+theorem exec_succ_loop {n : Nat} {l : String} {body rest : List Inst} {σ : State} :
+    exec (n + 1) (Inst.loop l body :: rest) σ =
+      match exec n body σ with
+      | .next σ' => exec n rest σ'
+      | .br l' σ' => if l' = l then exec n (Inst.loop l body :: rest) σ' else .br l' σ'
+      | o => o := by
+  simp only [exec]
+  try (cases exec n body σ <;> rfl)
+
+/-- The iterations of `loop l body` from `σ`: a run of the body that branches to `l` starts the
+next one; the first that does not ends the loop, with its outcome `r`. -/
+inductive LoopRuns (l : String) (body : List Inst) : State → Out → Prop
+  | last {σ : State} {r : Out} : Reach body σ r → (∀ σ', r ≠ .br l σ') → LoopRuns l body σ r
+  | again {σ σ' : State} {r : Out} : Reach body σ (.br l σ') → LoopRuns l body σ' r →
+      LoopRuns l body σ r
+
+theorem LoopRuns.ne_err {l : String} {body : List Inst} {σ : State} {r : Out}
+    (h : LoopRuns l body σ r) : r ≠ .err := by
+  induction h with
+  | last hr _ => obtain ⟨_, _, hne⟩ := hr; exact hne
+  | again _ _ ih => exact ih
+
+/-- A `loop`: its iterations end in `r`; the rest runs when `r` falls through, and otherwise
+`r` is the outcome. -/
+theorem reach_loop {l : String} {body rest : List Inst} {σ : State} {o : Out} :
+    Reach (Inst.loop l body :: rest) σ o ↔ ∃ r, LoopRuns l body σ r ∧
+      ((∃ σ', r = .next σ' ∧ Reach rest σ' o) ∨ (Stops r ∧ r = o)) := by
+  constructor
+  · rintro ⟨N, hN, ho⟩
+    induction N generalizing σ with
+    | zero => simp [exec] at hN; exact absurd hN.symm ho
+    | succ N ih =>
+      rw [exec_succ_loop] at hN
+      cases hb : exec N body σ with
+      | next σ' =>
+        rw [hb] at hN
+        exact ⟨_, .last ⟨N, hb, by simp⟩ (fun _ h => by cases h), Or.inl ⟨σ', rfl, N, hN, ho⟩⟩
+      | br l' σ' =>
+        rw [hb] at hN
+        by_cases hl : l' = l
+        · subst hl; simp only [↓reduceIte] at hN
+          obtain ⟨r, hr, hc⟩ := ih hN
+          exact ⟨r, .again ⟨N, hb, by simp⟩ hr, hc⟩
+        · simp only [hl, ↓reduceIte] at hN; subst hN
+          exact ⟨_, .last ⟨N, hb, by simp⟩ (fun σ'' h => hl (by cases h; rfl)), Or.inr ⟨trivial, rfl⟩⟩
+      | ret vs σ' =>
+        rw [hb] at hN; subst hN
+        exact ⟨_, .last ⟨N, hb, by simp⟩ (fun _ h => by cases h), Or.inr ⟨trivial, rfl⟩⟩
+      | trap r σ' =>
+        rw [hb] at hN; subst hN
+        exact ⟨_, .last ⟨N, hb, by simp⟩ (fun _ h => by cases h), Or.inr ⟨trivial, rfl⟩⟩
+      | err => rw [hb] at hN; exact absurd hN.symm ho
+  · rintro ⟨r, hr, hc⟩
+    induction hr with
+    | @last σ r hb hnb =>
+      obtain ⟨N, hN, hne⟩ := hb
+      rcases hc with ⟨σ', rfl, M, hM, ho⟩ | ⟨hs, rfl⟩
+      · refine ⟨N + M + 1, ?_, ho⟩
+        rw [exec_succ_loop, exec_mono N M body σ (by rw [hN]; exact hne), hN]
+        simp only
+        rw [Nat.add_comm]; exact (exec_mono M N rest σ' (by rw [hM]; exact ho)).trans hM
+      · refine ⟨N + 1, ?_, hne⟩
+        rw [exec_succ_loop, hN]
+        cases r with
+        | next σ' => exact absurd hs id
+        | err => exact absurd hs id
+        | br l' σ' =>
+          have : l' ≠ l := fun he => hnb σ' (by rw [he])
+          simp only [this, ↓reduceIte]
+        | ret vs σ' => rfl
+        | trap r σ' => rfl
+    | @again σ σ' r hb _ ih =>
+      obtain ⟨N, hN, hne⟩ := hb
+      obtain ⟨M, hM, ho⟩ := ih hc
+      refine ⟨N + M + 1, ?_, ho⟩
+      rw [exec_succ_loop, exec_mono N M body σ (by rw [hN]; exact hne), hN]
+      simp only [↓reduceIte]
+      rw [Nat.add_comm]; exact (exec_mono M N _ σ' (by rw [hM]; exact ho)).trans hM
+
+/-- The state an outcome carries (none for `err`). -/
+def Out.state? : Out → Option State
+  | .next σ | .br _ σ | .ret _ σ | .trap _ σ => some σ
+  | .err => none
+
 end Clever.Flow.FlowSem

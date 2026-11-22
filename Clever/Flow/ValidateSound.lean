@@ -7936,4 +7936,133 @@ theorem checkFunc_sound_blocks (f g : Func) (h : Hints) (n : Nat) (hmod : h.modu
   have := checkFunc_sound_cf f g h n hmod hfx hfy hwf hwg hc
   rwa [hlins, FlowSem.dropGuards_nil] at this
 
+
+/-! ### Runs change only what they write (for loops: the locals a body does not write keep
+their values across iterations) -/
+
+/-- A run of `xs` changes only the locals `xs` writes. -/
+theorem exec_frame : ∀ (N : Nat) (xs : List Inst) (σ σ' : FlowSem.State),
+    (FlowSem.exec N xs σ).state? = some σ' → ∀ x, x ∉ writesOf xs → σ'.env[x]? = σ.env[x]? := by
+  intro N
+  induction N with
+  | zero => intro xs σ σ' h; simp [FlowSem.exec, FlowSem.Out.state?] at h
+  | succ N ih =>
+    intro xs σ σ' h x hx
+    cases xs with
+    | nil => simp only [FlowSem.exec, FlowSem.Out.state?, Option.some.injEq] at h; subst h; rfl
+    | cons i rest =>
+      have hr : x ∉ writesOf rest := fun hm => hx (writes_tail hm)
+      -- one written local, then the rest
+      have set_then : ∀ (d v : Nat), d ∈ writesOfI i → (FlowSem.exec N rest (σ.set d v)).state? = some σ' →
+          σ'.env[x]? = σ.env[x]? := by
+        intro d v hdi h
+        have hxd : x ≠ d := by
+          intro he; subst he; apply hx; simp only [writesOf, List.mem_append]; exact Or.inl hdi
+        rw [ih rest _ σ' h x hr, state_set_get σ d x v hxd]
+      cases i with
+      | bin d op w' a' b' =>
+        simp only [FlowSem.exec] at h
+        cases ha : FlowSem.opnd σ a' <;> cases hb : FlowSem.opnd σ b' <;> simp only [ha, hb] at h <;>
+          first | (simp [FlowSem.Out.state?] at h; done) | exact set_then _ _ (by simp [writesOfI]) h
+      | not d w' a' =>
+        simp only [FlowSem.exec] at h
+        cases ha : FlowSem.opnd σ a' <;> simp only [ha] at h <;>
+          first | (simp [FlowSem.Out.state?] at h; done) | exact set_then _ _ (by simp [writesOfI]) h
+      | zext d f t a' =>
+        simp only [FlowSem.exec] at h
+        cases ha : FlowSem.opnd σ a' <;> simp only [ha] at h <;>
+          first | (simp [FlowSem.Out.state?] at h; done) | exact set_then _ _ (by simp [writesOfI]) h
+      | trunc d f t a' =>
+        simp only [FlowSem.exec] at h
+        cases ha : FlowSem.opnd σ a' <;> simp only [ha] at h <;>
+          first | (simp [FlowSem.Out.state?] at h; done) | exact set_then _ _ (by simp [writesOfI]) h
+      | sext d f t a' =>
+        simp only [FlowSem.exec] at h
+        cases ha : FlowSem.opnd σ a' <;> simp only [ha] at h <;>
+          first | (simp [FlowSem.Out.state?] at h; done) | exact set_then _ _ (by simp [writesOfI]) h
+      | mov d a' =>
+        simp only [FlowSem.exec] at h
+        cases ha : FlowSem.opnd σ a' <;> simp only [ha] at h <;>
+          first | (simp [FlowSem.Out.state?] at h; done) | exact set_then _ _ (by simp [writesOfI]) h
+      | select d ty c a' b' =>
+        simp only [FlowSem.exec] at h
+        cases hc : FlowSem.opnd σ c <;> cases ha : FlowSem.opnd σ a' <;> cases hb : FlowSem.opnd σ b' <;>
+          simp only [hc, ha, hb] at h <;>
+          first | (simp [FlowSem.Out.state?] at h; done) | exact set_then _ _ (by simp [writesOfI]) h
+      | assume c org =>
+        simp only [FlowSem.exec] at h
+        cases hc : FlowSem.opnd σ c with
+        | none => simp [hc, FlowSem.Out.state?] at h
+        | some v =>
+          simp only [hc] at h
+          split at h
+          · exact ih rest σ σ' h x hr
+          · simp [FlowSem.Out.state?] at h
+      | br l => simp only [FlowSem.exec, FlowSem.Out.state?, Option.some.injEq] at h; subst h; rfl
+      | brIf c l =>
+        simp only [FlowSem.exec] at h
+        cases hc : FlowSem.opnd σ c with
+        | none => simp [hc, FlowSem.Out.state?] at h
+        | some v =>
+          simp only [hc] at h
+          split at h
+          · simp only [FlowSem.Out.state?, Option.some.injEq] at h; subst h; rfl
+          · exact ih rest σ σ' h x hr
+      | ret vs =>
+        simp only [FlowSem.exec] at h
+        cases hv : vs.mapM (FlowSem.opnd σ) <;> simp [hv, FlowSem.Out.state?] at h
+        subst h; rfl
+      | trap r k => simp only [FlowSem.exec, FlowSem.Out.state?, Option.some.injEq] at h; subst h; rfl
+      | ite c t e =>
+        have hwa : ∀ v : Nat, x ∉ writesOf (if v ≠ 0 then t else e) := fun v hm => by
+          split at hm
+          · exact hx (writes_ite_t hm)
+          · exact hx (writes_ite_e hm)
+        simp only [FlowSem.exec] at h
+        cases hc : FlowSem.opnd σ c with
+        | none => simp [hc, FlowSem.Out.state?] at h
+        | some v =>
+          simp only [hc] at h
+          cases hb : FlowSem.exec N (if v ≠ 0 then t else e) σ with
+          | next σb =>
+            rw [hb] at h
+            rw [ih rest σb σ' h x hr, ih _ σ σb (by rw [hb]; rfl) x (hwa v)]
+          | err => rw [hb] at h; simp [FlowSem.Out.state?] at h
+          | br l σb | ret vs σb | trap r σb =>
+            rw [hb] at h; simp only [FlowSem.Out.state?, Option.some.injEq] at h; subst h
+            exact ih _ σ _ (by rw [hb]; rfl) x (hwa v)
+      | block l b =>
+        have hb' : x ∉ writesOf b := fun hm => hx (writes_block hm)
+        simp only [FlowSem.exec] at h
+        cases hb : FlowSem.exec N b σ with
+        | next σb => rw [hb] at h; rw [ih rest σb σ' h x hr, ih b σ σb (by rw [hb]; rfl) x hb']
+        | br l' σb =>
+          rw [hb] at h
+          simp only at h
+          split at h
+          · rw [ih rest σb σ' h x hr, ih b σ σb (by rw [hb]; rfl) x hb']
+          · simp only [FlowSem.Out.state?, Option.some.injEq] at h; subst h
+            exact ih b σ _ (by rw [hb]; rfl) x hb'
+        | err => rw [hb] at h; simp [FlowSem.Out.state?] at h
+        | ret vs σb | trap r σb =>
+          rw [hb] at h; simp only [FlowSem.Out.state?, Option.some.injEq] at h; subst h
+          exact ih b σ _ (by rw [hb]; rfl) x hb'
+      | loop l b =>
+        have hb' : x ∉ writesOf b := fun hm => hx (by simp only [writesOf, writesOfI, List.mem_append]; exact Or.inl hm)
+        simp only [FlowSem.exec] at h
+        cases hb : FlowSem.exec N b σ with
+        | next σb => rw [hb] at h; rw [ih rest σb σ' h x hr, ih b σ σb (by rw [hb]; rfl) x hb']
+        | br l' σb =>
+          rw [hb] at h
+          simp only at h
+          split at h
+          · rw [ih _ σb σ' h x hx, ih b σ σb (by rw [hb]; rfl) x hb']
+          · simp only [FlowSem.Out.state?, Option.some.injEq] at h; subst h
+            exact ih b σ _ (by rw [hb]; rfl) x hb'
+        | err => rw [hb] at h; simp [FlowSem.Out.state?] at h
+        | ret vs σb | trap r σb =>
+          rw [hb] at h; simp only [FlowSem.Out.state?, Option.some.injEq] at h; subst h
+          exact ih b σ _ (by rw [hb]; rfl) x hb'
+      | _ => simp [FlowSem.exec, FlowSem.Out.state?] at h
+
 end Clever.Flow.Validate
