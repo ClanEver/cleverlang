@@ -43,6 +43,9 @@ and passed as `__restrict__` on `__global__` entry points; any mixed or unaligne
 A `trap` sets the thread's `*clv_tf = 1u` flag and returns immediately; callers of trapping
 functions check `*clv_tf != 0u` and return. The `__global__` entry records any trap with
 `atomicExch(clv_trap, 1u)`, and the host runtime executes `__builtin_trap()` after sync.
+
+The overflow check of an unsigned add (`s = a + b`, `s <u a`) prints as `b > ~a`
+(`addCarryCheck?`), a test that does not read the sum.
 -/
 
 namespace Clever.Backend.Cuda
@@ -1522,10 +1525,34 @@ private def emitGl64MulReduce (fc : FCtx) (ind : String) (mode : Nat) (dst : Loc
   | _ =>
     emit s!"{ind}asm(\"\{ .reg .u32 t0, t1, t2, t3, c, c0, c1; mov.b64 \{t0, t1}, %1; mov.b64 \{t2, t3}, %2; {redPtx} }\" : \"=l\"(l{dst}) : \"l\"((clv_u64){sx}), \"l\"((clv_u64){sy}));"
 
+/-- `s = add a b`, copies that overwrite none of `s`, `a`, `b`, then `c = ult s a` (or
+`ult s b`) at 32 or 64 bits: an unsigned overflow check as `Flow.Lower` writes it (`trap
+overflow if r <u a`). Returns the add and the copies, `c`, the other addend, the compared one
+and the rest. -/
+def addCarryCheck? : List Inst → Option (List Inst × LocalId × Operand × Operand × List Inst)
+  | add@(.bin s .add w a b) :: rest =>
+    let keep := s :: (opLocals a ++ opLocals b)
+    let movs := rest.takeWhile fun | .mov d _ => !keep.contains d | _ => false
+    match rest.drop movs.length with
+    | .bin c .ult w' (.local s') r :: tl =>
+      if s' == s && w == w' && (w == .w32 || w == .w64) && !(opLocals a ++ opLocals b).contains s then
+        if r == a then some (add :: movs, c, b, a, tl)
+        else if r == b then some (add :: movs, c, a, b, tl)
+        else none
+      else none
+    | _ => none
+  | _ => none
+
 mutual
 partial def insts (fc : FCtx) (frames : List Frame) (ind : String) : List Inst → M Unit
   | [] => pure ()
   | is@(i :: rest) => do
+    -- the carry of `s = a + b` as `b > ~a`, which does not read `s` (equal to `s < a`)
+    if let some (pre, c, x, y, tl) := addCarryCheck? is then
+      for p in pre do inst fc frames ind p
+      emit s!"{ind}l{c} = ({← opTy fc (.local c)})({opnd fc x} > ~{opnd fc y});"
+      insts fc frames ind tl
+      return
     match tryGl64MulReduce fc is with
     | some (mode, dst, x, y, z, tl) =>
       emitGl64MulReduce fc ind mode dst x y z
