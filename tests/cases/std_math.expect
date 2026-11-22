@@ -919,6 +919,45 @@ f32:0x7fc00000
 >>> ln32 f32:0x7f800000
 ~ulp 1
 f32:0x7f800000
+>>> tanh32 f32:0x00000000
+~ulp 2
+f32:0x00000000
+>>> tanh32 f32:0x80000000
+~ulp 2
+f32:0x80000000
+>>> tanh32 f32:0x3727c5ac
+~ulp 2
+f32:0x3727c5ac
+>>> tanh32 f32:0x3e99999a
+~ulp 2
+f32:0x3e9526ee
+>>> tanh32 f32:0xbf000000
+~ulp 2
+f32:0xbeec9a9f
+>>> tanh32 f32:0x3f666666
+~ulp 2
+f32:0x3f375f4c
+>>> tanh32 f32:0x3f800000
+~ulp 2
+f32:0x3f42f7d6
+>>> tanh32 f32:0xc0200000
+~ulp 2
+f32:0xbf7c92c1
+>>> tanh32 f32:0x41066666
+~ulp 2
+f32:0x3f7ffffe
+>>> tanh32 f32:0x41980000
+~ulp 2
+f32:0x3f800000
+>>> tanh32 f32:0x41c80000
+~ulp 2
+f32:0x3f800000
+>>> tanh32 f32:0xff800000
+~ulp 2
+f32:0xbf800000
+>>> tanh32 f32:0x7fc00000
+~ulp 2
+f32:0x7fc00000
 >>> pow32 f32:0x40000000 f32:0x3f000000
 ~ulp 1
 f32:0x3fb504f3

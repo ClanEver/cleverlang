@@ -7792,11 +7792,16 @@ bits. Rejected under `@consensus` like every float.
 | `x.scaleB(n)` | `x · 2^n` rounded once (two exact steps first when it would underflow) | exact | exact |
 
 `F32` has the same functions (`exp ln log2 log10 pow sin cos tan atan atan2 floor ceil trunc
-round roundEven`), each computed in `F64` and rounded once: bound 1 ulp; measured 0.500 (every
-sampled `F32` result was correctly rounded). Because they compute in `F64`, the `F32`
-functions are not available in GPU kernels (§5.7: no `F64` on Metal); `FastF32` has no math
-functions yet, so Metal's fast-math functions are still unmapped (a kernel-side `F32`
-implementation is the next step).
+round roundEven`) and `tanh`. `exp`, `ln` and `tanh` compute in `F32` arithmetic only, so GPU
+kernels (§5.7: no `F64` on Metal) can call them and every GPU computes the CPU's bits:
+`exp` reduces by `ln 2` in three parts (TwoSum keeps the reduced argument's rounding error)
+and sums `1 + r + r^2 q(r)` in two parts; `ln` is fdlibm's `e_logf.c`; `tanh` is an odd
+Taylor polynomial below 0.4, `(e - 1) / (e + 1)` with `e = exp(2|x|)` below 1, `1 - 2 / (e +
+1)` below 20, else ±1. Bounds 1, 1 and 2 ulps; measured over 330 million sampled inputs
+against double-precision references: 0.771 (99.94 % correctly rounded), 0.814 (99.69 %) and
+1.368 ulps. The others compute in `F64` and round once: bound 1 ulp; measured 0.500 (every
+sampled `F32` result was correctly rounded); they are CPU-only. `FastF32` has no math
+functions yet, so Metal's fast-math functions are still unmapped.
 
 The bound is the documented maximum error; the measurement is what `tests/models/mathref.py acc N`
 found against references computed with Python's `decimal` module at 80 digits (pi from

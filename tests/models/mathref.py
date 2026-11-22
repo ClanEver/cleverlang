@@ -187,6 +187,11 @@ def ref_log(q):
         return Fraction(frac_to_dec(q, PREC + 400).ln())
 
 
+def ref_tanh(q):
+    """tanh q = 1 - 2 / (e^(2q) + 1)."""
+    return 1 - 2 / (ref_exp(2 * q) + 1)
+
+
 def ref_pow(x, y):
     """x^y for finite x > 0 (sign handled by the caller)."""
     with decimal.localcontext() as c:
@@ -272,6 +277,9 @@ def inputs(rng, n):
             out.append(("exp32", 32, [x], lambda x=x: ref_exp(v32(x))))
         x = rand_f32(rng, -126, 127, neg=False)
         out.append(("ln32", 32, [x], lambda x=x: ref_log(v32(x))))
+        x = rand_f32(rng, -14, 4)
+        if abs(float(v32(x))) < 20:
+            out.append(("tanh32", 32, [x], lambda x=x: ref_tanh(v32(x))))
         x = rand_f32(rng, -4, 4, neg=False)
         y = rand_f32(rng, -4, 4)
         if abs(float(v32(y)) * math.log(float(v32(x)))) < 80:
@@ -311,7 +319,7 @@ def accuracy(n, seed=1):
 
 # the documented bounds of SPEC-v3 §17.3, in ulps
 BOUND = {"exp64": 1, "ln64": 1, "log2_64": 2, "log10_64": 2, "pow64": 1, "sin64": 1, "cos64": 1,
-         "tan64": 1, "atan64": 1, "atan2_64": 2, "exp32": 1, "ln32": 1, "pow32": 1, "sin32": 1,
+         "tan64": 1, "atan64": 1, "atan2_64": 2, "exp32": 1, "ln32": 1, "tanh32": 2, "pow32": 1, "sin32": 1,
          "cos32": 1, "tan32": 1, "atan2_32": 1}
 
 
