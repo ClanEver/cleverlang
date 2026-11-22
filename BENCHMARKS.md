@@ -232,23 +232,44 @@ Source: [`docs/perf/HASHMAP.md`](docs/perf/HASHMAP.md#L516-L596) (aarch64 Linux 
 
 ---
 
-## 8. GPU — CUDA (`clever cuda`) on NVIDIA RTX PRO 6000 Blackwell (96 GB)
+## 8. GPU — CUDA (`clever cuda`) vs 3rd-Party SOTA (`supranational/sppark`, NVIDIA `cuda-samples`) & Silicon Roofline
 
-**Hardware:** NVIDIA RTX PRO 6000 Blackwell Server Edition (`97,887 MiB`, `sm_120`, Driver 580.82.07, CUDA 13.0) + 48-thread AMD EPYC 9B45 host.
-**Date:** 2026-11-22 (commit `de67a227`, compiled under `CLEVER_TV=strict`, 13/13 GPU differential tests / 804/804 calls passing, **0 stack frame & 0 register spills** on `sm_120`).
+**Hardware:**
+- **RTX PRO 6000 Blackwell (`sm_120`, 96 GB, CUDA 13.0, Driver 580.82.07)** + 48-thread AMD EPYC 9B45 host (`de67a227`, compiled under `CLEVER_TV=strict`, 13/13 GPU differential tests / 804/804 calls passing, **0 stack frame & 0 spills**).
+- **A100-SXM4-40GB (`sm_80`, 108 SMs, 1,410 MHz):** measured `1,365.3 GB/s` HBM2e · `15.95 TFLOPS` FP32 FMA · `9.72 TIMAD/s` INT32 (`99.7%` spec) · `1,069.6 Bmul64/s`.
+- **L4 (`sm_89`, 58 SMs, 2,040 MHz):** measured `231.9 GB/s` GDDR6 · `29.06 TFLOPS` FP32 FMA · `7.57 TIMAD/s` INT32 (`100.0%` spec) · `721.7 Bmul64/s`.
 
-> **Important baseline disclosure:** The CUDA baselines below (`bench/cuda/ref_*.cu`) are clean, idiomatic `nvcc -O3` CUDA C++ implementations written in this repo — **not** third-party hand-coded PTX libraries (such as `supranational/sppark` or Ingonyama ICICLE) and **not** `__shared__`-memory-tiled N-body. In particular, `ref_fq.cu` uses standard C++ carry checks (`s1 < p_lo`) rather than hand-written inline PTX `mad.lo.cc.u32` CIOS, whereas `Clever/Backend/Cuda.lean` automatically fuses multi-limb `addCarry`/`subBorrow` chains into PTX `add.cc.u64`/`addc.cc.u64`. Third-party SOTA GPU comparisons (`sppark` + tiled N-body + hardware roofline efficiency) are in progress.
+Full report, SASS counts, and hardware roofline analysis: [`docs/perf/CUDA-BLACKWELL.md`](docs/perf/CUDA-BLACKWELL.md) (2026-11-22). *(Note: Colab's G4 Blackwell pool returned 503 during the follow-up `sppark` run, so the same-session 3rd-party SOTA & silicon ceilings were measured on both A100 and L4 alongside our live Blackwell numbers.)*
 
-| Workload | Clever CUDA (`de67a227`) | In-Repo CUDA C++ (`nvcc -O3`) | Clever / CUDA C++ | vs CPU (`clever c`) | Accuracy / Checksum |
-|---|---:|---:|---:|---:|---|
-| **N-body Exact F32** (`N=65,536`, 4.29B pairs) | **11.07 ms** (`7.76 TFLOPS`) | 11.01 ms (`7.80 TFLOPS`) | **1.005×** *(99.5%)* | — | `max_ulp = 0` (exact) |
-| **N-body FastF32** (`N=65,536`, 4.29B pairs) | **9.26 ms** (`9.27 TFLOPS`) | 9.14 ms (`9.40 TFLOPS`) | **1.014×** *(98.6%)* | — | bit-exact w/ hand fast |
-| **N-body Exact F32** (`N=32,768`) | **5.31 ms** (`4.04 TFLOPS`) | 5.30 ms (`4.05 TFLOPS`) | **1.003×** *(99.7%)* | — | `max_ulp = 0` (exact) |
-| **N-body Exact F32** (`N=16,384`) | **2.65 ms** (`2.03 TFLOPS`) | 2.65 ms (`2.03 TFLOPS`) | **0.999×** *(100.1%)* | **249×** vs 1-core EPYC | `max_ulp = 0` (exact) |
-| **256-bit Pasta `Fq` MontMul** (`1M × 256` = 268.4M muls) | **3.19 ms** (`84.11 Bmul/s`) | 4.63 ms (`58.00 Bmul/s`) | **0.690×** *(1.45× faster; PTX carry fusion vs C++ carries)* | **75.7×** vs 48-core EPYC | bit-exact |
-| **Vesta MSM Bucket Sums** (`65,536 × 32` = 2.10M EC adds) | **1.14 ms** (`1.84 Badd/s`) | *(no hand CUDA baseline)* | — | **27.8×** vs 48-core EPYC | bit-exact w/ CPU |
-| **Poseidon2 Goldilocks-12** (`16.78M` perms, lazy) | **14.68 ms** (`1.14 Bperm/s`) | 14.16 ms (`1.19 Bperm/s`) | 1.037× *(96.5%, tie)* | **107×** vs 48-core EPYC | bit-exact |
-| **Poseidon2 Goldilocks-12** (`16.78M` perms, canonical) | 16.07 ms (`1.04 Bperm/s`) | 14.16 ms (`1.19 Bperm/s`, lazy) | 1.135× *(88.1%, extra canon reductions)* | **98×** vs 48-core EPYC | bit-exact |
+### 256-bit Pasta `Fq` Montgomery Mul (`1,048,576 × 256` = 268.44M muls, bit-exact `354f99dd905b6879`)
+
+| Implementation | A100 (`sm_80`) | L4 (`sm_89`) | Blackwell (`sm_120`) | SASS Insns (`80`/`89`) | % of Raw 25-`mul64` Peak (A100/L4) |
+|---|---:|---:|---:|---:|---:|
+| **`supranational/sppark` (`0803310`, 8×32-bit PTX CIOS)** | **7.61 ms** (`35.29 B/s`) | **9.78 ms** (`27.44 B/s`) | — | **240 / 232** | **82.5% / 95.0%** |
+| **Clever CUDA (`de67a227`, fused 64-bit PTX carry)** | **11.14 ms** (`24.10 B/s`) | **11.59 ms** (`23.16 B/s`) | **3.19 ms** (`84.11 B/s`) | 440 / 448 | **56.3% / 80.2%** |
+| Idiomatic CUDA C++ (`ref_fq.cu`, `nvcc -O3`) | 11.75 ms (`22.84 B/s`) | 15.53 ms (`17.29 B/s`) | 4.63 ms (`58.00 B/s`) | 584 / 584 | 53.4% / 59.9% |
+
+- Clever beats idiomatic CUDA C++ by **1.06×–1.45×** (`440` vs `584` SASS insns) and reaches **68.3% of `sppark` on A100 / 84.4% on L4** (`sppark` uses 8×32-bit limbs with interleaved `mad.lo.cc.u32`/`madc.hi.cc.u32` CIOS in 240 SASS insns & 32 regs).
+
+### N-body (`N = 65,536`, 4.29B pairs) vs NVIDIA `cuda-samples` (`__shared__`-tiled + `rsqrtf`)
+
+| Variant | A100 (`sm_80`, % FP32 peak) | L4 (`sm_89`, % FP32 peak) | Blackwell (`sm_120`) | Accuracy |
+|---|---:|---:|---:|---|
+| **Clever CUDA Exact F32** | 23.20 ms (`3.70 TF`, 23.2%) | 22.77 ms (`3.77 TF`, 13.0%) | **11.07 ms (`7.76 TF`)** | `max_ulp = 0` (99.5% of untiled CUDA) |
+| **Clever CUDA FastF32** | 16.91 ms (`5.08 TF`, 31.9%) | 18.88 ms (`4.55 TF`, 15.7%) | **9.26 ms (`9.27 TF`)** | bit-exact w/ untiled fast (98.6%) |
+| Untiled Fast + `rsqrtf` | 11.69 ms (`7.35 TF`, 46.1%) | 15.12 ms (`5.68 TF`, 19.5%) | — | `rsqrtf` alone buys 1.25–1.47× |
+| **SOTA `__shared__`-Tiled + `rsqrtf`** | **9.26 ms (`9.27 TF`, 58.1%)** | **9.65 ms (`8.90 TF`, 30.6%)** | — | Clever Fast is **51–55%** (`1.83–1.96×` gap) |
+
+### Poseidon2 Goldilocks-12 (`16.78M` perms, bit-exact `2957ff9798d57db8`) & Vesta MSM
+
+| Implementation | A100 (`sm_80`) | L4 (`sm_89`) | Blackwell (`sm_120`) | Regs / Spills (`sm_80`/`89`) |
+|---|---:|---:|---:|---|
+| **`sppark` `gl64_t` (lazy)** | **40.32 ms** (`416.1 M/s`) | **51.20 ms** (`327.7 M/s`) | — | **42 regs / 0 B spill** |
+| **`sppark` `gl64_t` (canonical)** | 47.41 ms (`353.9 M/s`) | 67.31 ms (`249.2 M/s`) | — | **44 regs / 0 B spill** |
+| **Clever CUDA `permuteLazy`** | 62.18 ms (`269.8 M/s`) | 93.13 ms (`180.2 M/s`) | **14.68 ms** (`1,143.2 M/s`) | 80 regs / 0 B spill (**64.8% A100 / 55.0% L4** of `sppark`) |
+| Idiomatic CUDA C++ (`ref_poseidon2.cu`) | 65.79 ms (`255.0 M/s`) | 87.73 ms (`191.2 M/s`) | 14.16 ms (`1,185.1 M/s`) | 72 regs / 0 B spill |
+| **Clever CUDA `permuteFast` (canon)** | **212.84 ms** (`78.8 M/s`) | **350.42 ms** (`47.9 M/s`) | 16.07 ms (`1,043.8 M/s`) | **255 regs / 112 B stack spill cliff!** |
+| **Vesta MSM Bucket Sums** (`2.10M` EC adds) | — | — | **1.14 ms** (`1,844.5 M/s`, 27.8× 48-core EPYC) | 132 regs / 0 B spill (`sm_120`) |
 
 ---
 
@@ -299,4 +320,4 @@ Every clear loss currently open across the codebase:
 3. **Parallelism / Async edge cases:** `par for` merge sort vs `rayon::par_sort_unstable` (`3.81×`, different algorithm), `fib` cut 22 (`1.16×`), tiny `crawl` (`1.17×`).
 4. **Verified Direct Wasm (`--direct`):** `Buf` sort (`1.64–1.71×` LLVM), `sha256`/`sha512` intrinsic exports (`1.41×`/`1.22×` LLVM — slower than our own portable SHA-2!), Ed25519 (`1.34×` LLVM / `2.23×` Rust), BLAKE2b (`1.20×` LLVM), ML-KEM vs Rust `+simd128` (`1.42–1.53×`), module size (`1.3–4.4×` LLVM), no float primitives yet.
 5. **JavaScript target:** Elliptic curves X25519 (`1.74×`) and Ed25519 (`5.14×`) vs `@noble` (32-bit limbs vs `bigint`).
-6. **GPU:** Metal `par reduce` loses to 18-core CPU on a quiet host; CUDA backend does not yet expose `__shared__` memory tiling or have third-party SOTA (`sppark`/ICICLE) rows finalized yet.
+6. **GPU:** Metal `par reduce` loses to 18-core CPU on a quiet host. On CUDA vs 3rd-party SOTA ([`docs/perf/CUDA-BLACKWELL.md`](docs/perf/CUDA-BLACKWELL.md)): 256-bit Pasta `Fq` reaches **68% (A100) / 84% (L4)** of `sppark`'s 8×32-bit PTX CIOS (`440` vs `240` SASS insns); N-body FastF32 is **51–55%** of NVIDIA `cuda-samples` SOTA due to missing `rsqrtf` (`1.25–1.47×`) and `__shared__` tiling (`1.15–1.26×`); Poseidon2 `permuteLazy` reaches **55–65%** of `sppark` `gl64_t` (80 vs 42 regs), and canonical `permuteFast` hits a **255-reg / 112 B stack spill cliff** on `sm_80`/`sm_89`.
