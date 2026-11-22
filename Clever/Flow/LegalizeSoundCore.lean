@@ -4830,33 +4830,38 @@ theorem bin_native {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} (hA : Agr
       by_cases h32 : (w == .w32) = true
       · have := W.eq_of_beq' h32; subst this
         simp only [h32, ↓reduceIte] at hrun1
-        have hY64 : Y < W.w64.modulus := Nat.lt_of_lt_of_le hY (by decide)
-        have hX64 : X < W.w64.modulus := Nat.lt_of_lt_of_le hX (by decide)
-        refine sim_then_one hRO hR hK hr hdt hv (b0 := 0)
-          (k := do
-            let zx ← zextL .w32 .w64 x
-            let zy ← zextL .w32 .w64 y
-            let p ← bn .mul .w64 zx zy
-            bn .lshr .w64 p (imm .w64 32))
-          (post := fun h => [(h, binNat .lshr .w64 (binNat .mul .w64 X Y) 32)])
-          ?_ hold hbel (mk := fun h => .trunc dst .w64 .w32 h) (by
-            simp only [bind_assoc] at hrun1 ⊢; exact hrun1) hext (fun h σ1 h1 => by
-            have := h1 _ (List.mem_cons_self ..)
-            simp only [exec, this, truncNat]
-            rw [Clever.Flow.Legalize.Proofs.mulhi32_correct X Y hX hY])
-        refine Sim.bind (sim_zextL (Gets.right (Or.inl (List.mem_cons_self ..)))
-          (fun h => absurd h (by decide))) fun zx => ?_
-        refine Sim.bind (sim_zextL (Gets.right (Or.inl (List.mem_cons_of_mem _ (List.mem_cons_self ..))))
-          (fun h => absurd h (by decide))) fun zy => ?_
-        refine Sim.bind (sim_bn (Gets.tail Gets.head) Gets.head) fun p => ?_
-        refine Sim.weaken (sim_bn (op := .lshr) (w := .w64) (x := binNat .mul .w64 X Y) (y := 32)
-          Gets.head (by
-            have : (imm .w64 32 : Operand) = .imm .w64 32 := rfl
-            rw [this]; exact Gets.imm')) (fun d p hp => ?_) (fun d σ _ h1 => ?_)
-        · simp only [List.mem_cons, List.not_mem_nil, or_false] at hp; subst hp
-          exact Or.inl ⟨_, List.mem_cons_self .., rfl⟩
-        · intro q hq; simp only [List.mem_cons, List.not_mem_nil, or_false] at hq; subst hq
-          exact h1 _ (List.mem_cons_self ..)
+        by_cases hks : c.keepScalarPrim = true
+        · simp only [hks, ↓reduceIte] at hrun1
+          exact step_one hRO hR hr hdt hv (ext_code_eq hext (emit_ext hrun1)) (by
+            simp only [exec, hx, hy])
+        · simp only [hks, Bool.false_eq_true, ↓reduceIte] at hrun1
+          have hY64 : Y < W.w64.modulus := Nat.lt_of_lt_of_le hY (by decide)
+          have hX64 : X < W.w64.modulus := Nat.lt_of_lt_of_le hX (by decide)
+          refine sim_then_one hRO hR hK hr hdt hv (b0 := 0)
+            (k := do
+              let zx ← zextL .w32 .w64 x
+              let zy ← zextL .w32 .w64 y
+              let p ← bn .mul .w64 zx zy
+              bn .lshr .w64 p (imm .w64 32))
+            (post := fun h => [(h, binNat .lshr .w64 (binNat .mul .w64 X Y) 32)])
+            ?_ hold hbel (mk := fun h => .trunc dst .w64 .w32 h) (by
+              simp only [bind_assoc] at hrun1 ⊢; exact hrun1) hext (fun h σ1 h1 => by
+              have := h1 _ (List.mem_cons_self ..)
+              simp only [exec, this, truncNat]
+              rw [Clever.Flow.Legalize.Proofs.mulhi32_correct X Y hX hY])
+          refine Sim.bind (sim_zextL (Gets.right (Or.inl (List.mem_cons_self ..)))
+            (fun h => absurd h (by decide))) fun zx => ?_
+          refine Sim.bind (sim_zextL (Gets.right (Or.inl (List.mem_cons_of_mem _ (List.mem_cons_self ..))))
+            (fun h => absurd h (by decide))) fun zy => ?_
+          refine Sim.bind (sim_bn (Gets.tail Gets.head) Gets.head) fun p => ?_
+          refine Sim.weaken (sim_bn (op := .lshr) (w := .w64) (x := binNat .mul .w64 X Y) (y := 32)
+            Gets.head (by
+              have : (imm .w64 32 : Operand) = .imm .w64 32 := rfl
+              rw [this]; exact Gets.imm')) (fun d p hp => ?_) (fun d σ _ h1 => ?_)
+          · simp only [List.mem_cons, List.not_mem_nil, or_false] at hp; subst hp
+            exact Or.inl ⟨_, List.mem_cons_self .., rfl⟩
+          · intro q hq; simp only [List.mem_cons, List.not_mem_nil, or_false] at hq; subst hq
+            exact h1 _ (List.mem_cons_self ..)
       · simp only [h32, Bool.false_eq_true, ↓reduceIte] at hrun1
         by_cases h1 : (w == .w1) = true
         · have := W.eq_of_beq' h1; subst this
@@ -4910,8 +4915,7 @@ theorem bin_cmp {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} (hA : Agrees
   have hcode : ∃ cc, Ext s s2 cc ∧ ∃ σ1, Reach call cc σ' (.next σ1) ∧ Agree s.next s2.next σ' σ1 ∧
       opnd σ1 r = some (binNat op w X Y) := by
     unfold cmpLV at h2
-    obtain ⟨c', s3, hc', h4⟩ := bind_ok.1 h2
-    obtain ⟨e1, e2⟩ := read_ok.1 hc'; subst c' s3
+    have h4 := h2
     cases A with
     | two a0 a1 =>
       cases B with

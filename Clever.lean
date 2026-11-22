@@ -76,6 +76,7 @@ import Clever.Backend.WasmDirect
 import Clever.Backend.WasmSound
 import Clever.Backend.LeanModel.Mem
 import Clever.Backend.Metal
+import Clever.Backend.Cuda
 import Clever.Driver
 import Clever.Proof.Sha256
 import Clever.Proof.Key
@@ -111,6 +112,7 @@ import Clever.Flow.Checks
 import Clever.Cli.Checks
 import Clever.Cli.Measure
 import Clever.Cli.Metal
+import Clever.Cli.Cuda
 import Clever.Cli.Effects
 import Clever.Cli.Interop
 import Clever.Fmt.Format

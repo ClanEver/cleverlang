@@ -1,0 +1,75 @@
+/* Clever CUDA runtime: launches the CUDA C++ kernels that `clever cuda` embeds in its C
+ * output. The generated launch stubs declare these types and `clv_cuda_launch` themselves,
+ * so generated C never includes this header; it is for hosts that want statistics, pinned
+ * host allocations, or device probing.
+ *
+ * Build (Linux with CUDA Toolkit):
+ *   cc -O3 out.c runtime/clever_cuda.c -lcuda -lnvrtc -lm -lpthread
+ *
+ * Trusted, not verified: this file, NVRTC, the CUDA driver and the GPU.
+ */
+#ifndef CLEVER_CUDA_H
+#define CLEVER_CUDA_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* One kernel: the name of its `extern "C" __global__` function, its CUDA C++ source, the
+ * runtime's internal cache (compiled CUmodule + CUfunction; 0 until first launch), and
+ * optional ahead-of-time PTX/cubin bytes. */
+typedef struct {
+  const char *name;
+  const char *source;
+  void *state;
+  const unsigned char *ptx;
+  uint64_t ptx_len;
+} clv_cuda_kernel;
+
+/* One chunk source: `count * stride` bytes at `ptr`; `writable` if the kernel may write.
+ * With `stride == 0`, captured read-only memory: `bytes` bytes at `ptr`, shared by every
+ * thread. */
+typedef struct {
+  void *ptr;
+  uint64_t stride;
+  int writable;
+  uint64_t bytes;
+} clv_cuda_buf;
+
+/* Run `k` with one GPU thread per index 0 .. count-1 and wait for completion.
+ *
+ * Does not return if: there is no CUDA device, the kernel does not compile, or CUDA
+ * reports an error (a message on stderr, then abort()); or a thread trapped
+ * (__builtin_trap(), like any Clever trap; buffer contents are then unspecified). */
+void clv_cuda_launch(clv_cuda_kernel *k, uint64_t count,
+                     const clv_cuda_buf *bufs, uint32_t nbufs,
+                     uint64_t *caps, uint32_t ncaps);
+
+/* 1 if a CUDA device is available. Never aborts. */
+int clv_cuda_available(void);
+
+/* Pinned zeroed host memory (when a CUDA context is available, else standard zeroed
+ * memory) for faster host<->device transfers. Free only with clv_cuda_free. */
+void *clv_cuda_alloc(size_t bytes);
+void clv_cuda_free(void *p, size_t bytes);
+
+/* Totals since the last reset, in seconds, for benchmarks.
+ * `compile_s`: NVRTC compile + cuModuleLoad (once per kernel).
+ * `h2d_s`: buffer preparation + host-to-device copies.
+ * `gpu_s`: kernel launch + synchronize.
+ * `d2h_s`: device-to-host copies of writable buffers. */
+typedef struct {
+  uint64_t launches, h2d_bytes, d2h_bytes;
+  double compile_s, h2d_s, gpu_s, d2h_s;
+} clv_cuda_stats;
+
+void clv_cuda_get_stats(clv_cuda_stats *out);
+void clv_cuda_reset_stats(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -1,0 +1,480 @@
+/* Clever CUDA runtime: see clever_cuda.h.
+ *
+ * Uses the CUDA Driver API (<cuda.h>) and NVRTC (<nvrtc.h>) to compile embedded CUDA C++
+ * kernels on demand (cached per kernel) and launch them on the active NVIDIA GPU.
+ *
+ * Environment variables:
+ *   CLEVER_CUDA_VERBOSE=1   print one line per compile and launch on stderr
+ *   CLEVER_CUDA_TPB=N       threads per block (default 256, clamped to kernel/device max)
+ *   CLEVER_CUDA_DEVICE=N    CUDA device ordinal (default 0)
+ *   CLEVER_CUDA_DISABLE=1   disable CUDA (for testing the no-device abort path)
+ */
+#define _POSIX_C_SOURCE 200809L
+#include <cuda.h>
+#include <nvrtc.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "clever_cuda.h"
+
+#define CLV_BATCH (UINT64_C(1) << 30)
+#define CLV_BUF_POOL_MAX 64
+#define CLV_PINNED_MAX 128
+
+typedef struct {
+  CUmodule mod;
+  CUfunction fn;
+  int max_tpb;
+} clv_cuda_compiled;
+
+typedef struct {
+  CUdeviceptr ptr;
+  size_t cap;
+} clv_dev_slot;
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_init_tried = 0;
+static int g_available = 0;
+static CUdevice g_dev = 0;
+static CUcontext g_ctx = NULL;
+static CUstream g_stream = NULL;
+static int g_cc_major = 0;
+static int g_cc_minor = 0;
+static char g_dev_name[256] = "";
+static int g_verbose = 0;
+static int g_tpb = 256;
+static clv_cuda_stats g_stats;
+
+/* Reusable device buffer pool (avoids cuMemAlloc/cuMemFree churn on repeated launches). */
+static clv_dev_slot g_pool[CLV_BUF_POOL_MAX];
+static clv_dev_slot g_caps_dev = {0, 0};
+static CUdeviceptr g_trap_dev = 0;
+
+/* Pinned host allocations created by clv_cuda_alloc. */
+static void *g_pinned[CLV_PINNED_MAX];
+
+static double now_s(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+__attribute__((noreturn, format(printf, 1, 2)))
+static void die(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  fputs("clever: par(gpu): ", stderr);
+  vfprintf(stderr, fmt, ap);
+  fputc('\n', stderr);
+  va_end(ap);
+  abort();
+}
+
+static const char *cu_err_str(CUresult r) {
+  const char *s = NULL;
+  if (cuGetErrorString(r, &s) == CUDA_SUCCESS && s) return s;
+  return "unknown CUDA error";
+}
+
+#define CU_CHECK(expr, what)                                                     \
+  do {                                                                           \
+    CUresult _r = (expr);                                                        \
+    if (_r != CUDA_SUCCESS) die("%s failed: %s (%d)", (what), cu_err_str(_r), (int)_r); \
+  } while (0)
+
+/* Initialize CUDA device & primary context once. Called with g_lock held. */
+static int init_locked(void) {
+  if (g_init_tried) {
+    if (g_available && g_ctx) cuCtxSetCurrent(g_ctx);
+    return g_available;
+  }
+  g_init_tried = 1;
+
+  const char *v = getenv("CLEVER_CUDA_VERBOSE");
+  g_verbose = v && *v && strcmp(v, "0") != 0;
+
+  const char *tp = getenv("CLEVER_CUDA_TPB");
+  if (tp && atoi(tp) > 0) g_tpb = atoi(tp);
+
+  const char *off = getenv("CLEVER_CUDA_DISABLE");
+  if (off && *off && strcmp(off, "0") != 0) return 0;
+
+  if (cuInit(0) != CUDA_SUCCESS) return 0;
+  int count = 0;
+  if (cuDeviceGetCount(&count) != CUDA_SUCCESS || count <= 0) return 0;
+
+  int ord = 0;
+  const char *dev_env = getenv("CLEVER_CUDA_DEVICE");
+  if (dev_env && *dev_env) {
+    int d = atoi(dev_env);
+    if (d >= 0 && d < count) ord = d;
+  }
+
+  if (cuDeviceGet(&g_dev, ord) != CUDA_SUCCESS) return 0;
+  if (cuDevicePrimaryCtxRetain(&g_ctx, g_dev) != CUDA_SUCCESS) return 0;
+  if (cuCtxSetCurrent(g_ctx) != CUDA_SUCCESS) return 0;
+  if (cuStreamCreate(&g_stream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS) g_stream = NULL;
+
+  cuDeviceGetAttribute(&g_cc_major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, g_dev);
+  cuDeviceGetAttribute(&g_cc_minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, g_dev);
+  cuDeviceGetName(g_dev_name, (int)sizeof g_dev_name, g_dev);
+
+  if (cuMemAlloc(&g_trap_dev, 16) != CUDA_SUCCESS) return 0;
+
+  g_available = 1;
+  if (g_verbose) {
+    int drv_ver = 0, nvrtc_maj = 0, nvrtc_min = 0;
+    cuDriverGetVersion(&drv_ver);
+    nvrtcVersion(&nvrtc_maj, &nvrtc_min);
+    fprintf(stderr, "clever cuda: device %d = %s (sm_%d%d), driver=%d.%d, nvrtc=%d.%d\n",
+            ord, g_dev_name, g_cc_major, g_cc_minor,
+            drv_ver / 1000, (drv_ver % 1000) / 10, nvrtc_maj, nvrtc_min);
+  }
+  return 1;
+}
+
+int clv_cuda_available(void) {
+  pthread_mutex_lock(&g_lock);
+  int ok = init_locked();
+  pthread_mutex_unlock(&g_lock);
+  return ok;
+}
+
+void *clv_cuda_alloc(size_t bytes) {
+  size_t n = bytes ? bytes : 1;
+  pthread_mutex_lock(&g_lock);
+  if (init_locked()) {
+    void *p = NULL;
+    if (cuMemAllocHost(&p, n) == CUDA_SUCCESS && p) {
+      memset(p, 0, n);
+      for (int i = 0; i < CLV_PINNED_MAX; i++) {
+        if (!g_pinned[i]) {
+          g_pinned[i] = p;
+          break;
+        }
+      }
+      pthread_mutex_unlock(&g_lock);
+      return p;
+    }
+  }
+  pthread_mutex_unlock(&g_lock);
+  return calloc(1, n);
+}
+
+void clv_cuda_free(void *p, size_t bytes) {
+  (void)bytes;
+  if (!p) return;
+  pthread_mutex_lock(&g_lock);
+  for (int i = 0; i < CLV_PINNED_MAX; i++) {
+    if (g_pinned[i] == p) {
+      g_pinned[i] = NULL;
+      if (g_ctx) cuCtxSetCurrent(g_ctx);
+      cuMemFreeHost(p);
+      pthread_mutex_unlock(&g_lock);
+      return;
+    }
+  }
+  pthread_mutex_unlock(&g_lock);
+  free(p);
+}
+
+void clv_cuda_get_stats(clv_cuda_stats *out) {
+  pthread_mutex_lock(&g_lock);
+  *out = g_stats;
+  pthread_mutex_unlock(&g_lock);
+}
+
+void clv_cuda_reset_stats(void) {
+  pthread_mutex_lock(&g_lock);
+  memset(&g_stats, 0, sizeof g_stats);
+  pthread_mutex_unlock(&g_lock);
+}
+
+/* Pick the best NVRTC architecture <= device compute capability.
+ * Prefers virtual `compute_XX` (PTX) when the exact `sm_XX` is unsupported by NVRTC,
+ * and supports `sm_XX` (native CUBIN) when NVRTC matches the device exactly. */
+static void choose_nvrtc_arch(char *arch_opt, size_t cap, int *want_cubin) {
+  int dev_arch = g_cc_major * 10 + g_cc_minor;
+  *want_cubin = 0;
+  int n = 0;
+  if (nvrtcGetNumSupportedArchs(&n) == NVRTC_SUCCESS && n > 0) {
+    int *archs = malloc((size_t)n * sizeof(int));
+    if (archs) {
+      if (nvrtcGetSupportedArchs(archs) == NVRTC_SUCCESS) {
+        int best = archs[0];
+        int exact = 0;
+        for (int i = 0; i < n; i++) {
+          if (archs[i] == dev_arch) {
+            best = archs[i];
+            exact = 1;
+            break;
+          }
+          if (archs[i] <= dev_arch && archs[i] > best) best = archs[i];
+        }
+        free(archs);
+        if (exact) {
+          *want_cubin = 1;
+          snprintf(arch_opt, cap, "--gpu-architecture=sm_%d", best);
+        } else {
+          snprintf(arch_opt, cap, "--gpu-architecture=compute_%d", best);
+        }
+        return;
+      }
+      free(archs);
+    }
+  }
+  snprintf(arch_opt, cap, "--gpu-architecture=compute_%d", dev_arch);
+}
+
+/* Compile (or load cached) CUmodule + CUfunction for kernel `k`. Called with g_lock held. */
+static clv_cuda_compiled *compile_locked(clv_cuda_kernel *k) {
+  if (k->state) return (clv_cuda_compiled *)k->state;
+  double t0 = now_s();
+
+  CUmodule mod = NULL;
+  if (k->ptx && k->ptx_len > 0) {
+    CUresult r = cuModuleLoadDataEx(&mod, k->ptx, 0, NULL, NULL);
+    if (r != CUDA_SUCCESS)
+      die("kernel %s: failed to load embedded PTX/cubin: %s", k->name, cu_err_str(r));
+  } else {
+    char arch_opt[64];
+    int want_cubin = 0;
+    choose_nvrtc_arch(arch_opt, sizeof arch_opt, &want_cubin);
+
+    int loaded = 0;
+    for (int attempt = 0; attempt < 2 && !loaded; attempt++) {
+      if (attempt == 1) {
+        /* Fallback from sm_XX to compute_XX (PTX JIT) if needed. */
+        if (!want_cubin) break;
+        want_cubin = 0;
+        char *p = strstr(arch_opt, "sm_");
+        if (p) {
+          int a = atoi(p + 3);
+          snprintf(arch_opt, sizeof arch_opt, "--gpu-architecture=compute_%d", a);
+        }
+      }
+
+      nvrtcProgram prog;
+      nvrtcResult nr = nvrtcCreateProgram(&prog, k->source, k->name, 0, NULL, NULL);
+      if (nr != NVRTC_SUCCESS)
+        die("kernel %s: nvrtcCreateProgram failed: %s", k->name, nvrtcGetErrorString(nr));
+
+      const char *opts[] = {
+        arch_opt,
+        "--ftz=false",
+        "--prec-div=true",
+        "--prec-sqrt=true",
+      };
+      nr = nvrtcCompileProgram(prog, (int)(sizeof opts / sizeof opts[0]), opts);
+      if (nr != NVRTC_SUCCESS) {
+        size_t log_sz = 0;
+        nvrtcGetProgramLogSize(prog, &log_sz);
+        char *log = log_sz > 1 ? malloc(log_sz) : NULL;
+        if (log) nvrtcGetProgramLog(prog, log);
+        nvrtcDestroyProgram(&prog);
+        if (attempt == 0 && want_cubin) {
+          free(log);
+          continue;
+        }
+        die("kernel %s does not compile with NVRTC (%s, a compiler bug):\n%s",
+            k->name, arch_opt, log ? log : nvrtcGetErrorString(nr));
+      }
+
+      if (want_cubin) {
+        size_t cubin_sz = 0;
+        if (nvrtcGetCUBINSize(prog, &cubin_sz) == NVRTC_SUCCESS && cubin_sz > 0) {
+          char *cubin = malloc(cubin_sz);
+          if (!cubin) die("kernel %s: out of host memory for cubin", k->name);
+          nvrtcGetCUBIN(prog, cubin);
+          CUresult cr = cuModuleLoadData(&mod, cubin);
+          free(cubin);
+          if (cr == CUDA_SUCCESS) loaded = 1;
+        }
+      } else {
+        size_t ptx_sz = 0;
+        nr = nvrtcGetPTXSize(prog, &ptx_sz);
+        if (nr != NVRTC_SUCCESS || ptx_sz == 0) {
+          nvrtcDestroyProgram(&prog);
+          die("kernel %s: nvrtcGetPTXSize failed: %s", k->name, nvrtcGetErrorString(nr));
+        }
+        char *ptx = malloc(ptx_sz);
+        if (!ptx) die("kernel %s: out of host memory for PTX", k->name);
+        nvrtcGetPTX(prog, ptx);
+
+        char err_buf[4096] = {0};
+        CUjit_option jopts[2] = { CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES };
+        void *jvals[2] = { err_buf, (void *)(uintptr_t)sizeof err_buf };
+        CUresult cr = cuModuleLoadDataEx(&mod, ptx, 2, jopts, jvals);
+        free(ptx);
+        if (cr != CUDA_SUCCESS) {
+          nvrtcDestroyProgram(&prog);
+          die("kernel %s: cuModuleLoadDataEx failed (%s): %s\n%s",
+              k->name, arch_opt, cu_err_str(cr), err_buf);
+        }
+        loaded = 1;
+      }
+      nvrtcDestroyProgram(&prog);
+    }
+    if (!loaded) die("kernel %s: failed to compile or load CUDA module", k->name);
+  }
+
+  CUfunction fn = NULL;
+  CUresult fr = cuModuleGetFunction(&fn, mod, k->name);
+  if (fr != CUDA_SUCCESS)
+    die("kernel %s is missing from its CUDA module (a compiler bug): %s",
+        k->name, cu_err_str(fr));
+
+  int max_tpb = 256;
+  if (cuFuncGetAttribute(&max_tpb, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, fn) != CUDA_SUCCESS ||
+      max_tpb <= 0)
+    max_tpb = 256;
+
+  clv_cuda_compiled *c = malloc(sizeof *c);
+  if (!c) die("kernel %s: out of host memory", k->name);
+  c->mod = mod;
+  c->fn = fn;
+  c->max_tpb = max_tpb;
+  k->state = c;
+
+  double dt = now_s() - t0;
+  g_stats.compile_s += dt;
+  if (g_verbose)
+    fprintf(stderr, "clever cuda: compiled %s in %.1f ms (max_tpb=%d)\n",
+            k->name, dt * 1e3, max_tpb);
+  return c;
+}
+
+static CUdeviceptr ensure_slot_locked(clv_dev_slot *slot, size_t need, const char *kname) {
+  if (need == 0) need = 16;
+  if (slot->cap >= need && slot->ptr != 0) return slot->ptr;
+  if (slot->ptr != 0) {
+    cuMemFree(slot->ptr);
+    slot->ptr = 0;
+    slot->cap = 0;
+  }
+  size_t alloc_sz = need;
+  if (alloc_sz < 4096) alloc_sz = 4096;
+  CUresult r = cuMemAlloc(&slot->ptr, alloc_sz);
+  if (r != CUDA_SUCCESS)
+    die("kernel %s: cuMemAlloc(%zu bytes) failed: %s", kname, alloc_sz, cu_err_str(r));
+  slot->cap = alloc_sz;
+  return slot->ptr;
+}
+
+void clv_cuda_launch(clv_cuda_kernel *k, uint64_t count,
+                     const clv_cuda_buf *bufs, uint32_t nbufs,
+                     uint64_t *caps, uint32_t ncaps) {
+  if (count == 0) return;
+
+  pthread_mutex_lock(&g_lock);
+  if (!init_locked()) {
+    pthread_mutex_unlock(&g_lock);
+    die("no CUDA device on this machine (kernel %s); there is no CPU fallback for "
+        "`par(gpu) for` in a `clever cuda` build", k->name);
+  }
+  clv_cuda_compiled *c = compile_locked(k);
+
+  if (ncaps == 0 || !caps) {
+    pthread_mutex_unlock(&g_lock);
+    die("kernel %s: missing capture buffer", k->name);
+  }
+  if (nbufs > CLV_BUF_POOL_MAX) {
+    pthread_mutex_unlock(&g_lock);
+    die("kernel %s: too many buffers (%u > %u)", k->name, nbufs, CLV_BUF_POOL_MAX);
+  }
+
+  double t0 = now_s();
+  uint64_t h2d_bytes = 0, d2h_bytes = 0;
+  uint64_t lens[CLV_BUF_POOL_MAX];
+  CUdeviceptr dptrs[CLV_BUF_POOL_MAX];
+
+  for (uint32_t j = 0; j < nbufs; j++) {
+    uint64_t len = 0;
+    if (bufs[j].stride == 0) {
+      len = bufs[j].bytes;
+    } else if (__builtin_mul_overflow(count, bufs[j].stride, &len)) {
+      pthread_mutex_unlock(&g_lock);
+      die("kernel %s: buffer %u is larger than the address space", k->name, j);
+    }
+    lens[j] = len;
+    dptrs[j] = ensure_slot_locked(&g_pool[j], (size_t)(len ? len : 16), k->name);
+    if (len > 0) {
+      CU_CHECK(cuMemcpyHtoDAsync(dptrs[j], bufs[j].ptr, (size_t)len, g_stream),
+               "cuMemcpyHtoDAsync");
+      h2d_bytes += len;
+    }
+  }
+
+  size_t caps_bytes = (size_t)ncaps * sizeof(uint64_t);
+  CUdeviceptr d_caps = ensure_slot_locked(&g_caps_dev, caps_bytes, k->name);
+  CU_CHECK(cuMemcpyHtoDAsync(d_caps, caps, caps_bytes, g_stream), "cuMemcpyHtoDAsync(caps)");
+  CU_CHECK(cuMemsetD32Async(g_trap_dev, 0u, 1, g_stream), "cuMemsetD32Async(trap)");
+  CU_CHECK(cuStreamSynchronize(g_stream), "cuStreamSynchronize(h2d)");
+
+  double t1 = now_s();
+
+  int tpb = g_tpb;
+  if (tpb > c->max_tpb) tpb = c->max_tpb;
+  if (tpb < 32) tpb = 32;
+
+  /* Kernel parameter list: dptrs[0..nbufs-1], d_caps, g_trap_dev, base, n */
+  void *kparams[CLV_BUF_POOL_MAX + 4];
+  for (uint32_t j = 0; j < nbufs; j++) kparams[j] = &dptrs[j];
+  kparams[nbufs] = &d_caps;
+  kparams[nbufs + 1] = &g_trap_dev;
+  uint64_t base = 0, batch_n = 0;
+  kparams[nbufs + 2] = &base;
+  kparams[nbufs + 3] = &batch_n;
+
+  for (uint64_t lo = 0; lo < count; lo += CLV_BATCH) {
+    batch_n = (count - lo < CLV_BATCH) ? (count - lo) : CLV_BATCH;
+    base = lo;
+    unsigned int blk = (batch_n < (uint64_t)tpb) ? (unsigned int)batch_n : (unsigned int)tpb;
+    unsigned int grid = (unsigned int)((batch_n + blk - 1u) / blk);
+    CU_CHECK(cuLaunchKernel(c->fn, grid, 1, 1, blk, 1, 1, 0, g_stream, kparams, NULL),
+             "cuLaunchKernel");
+  }
+  CU_CHECK(cuStreamSynchronize(g_stream), "cuStreamSynchronize(kernel)");
+  double t2 = now_s();
+
+  uint32_t trap_val = 0;
+  CU_CHECK(cuMemcpyDtoHAsync(&trap_val, g_trap_dev, sizeof trap_val, g_stream),
+           "cuMemcpyDtoHAsync(trap)");
+  CU_CHECK(cuStreamSynchronize(g_stream), "cuStreamSynchronize(trap)");
+
+  if (trap_val == 0) {
+    for (uint32_t j = 0; j < nbufs; j++) {
+      if (bufs[j].writable && lens[j] > 0) {
+        CU_CHECK(cuMemcpyDtoHAsync(bufs[j].ptr, dptrs[j], (size_t)lens[j], g_stream),
+                 "cuMemcpyDtoHAsync");
+        d2h_bytes += lens[j];
+      }
+    }
+    if (d2h_bytes > 0) CU_CHECK(cuStreamSynchronize(g_stream), "cuStreamSynchronize(d2h)");
+  }
+  double t3 = now_s();
+
+  g_stats.launches += 1;
+  g_stats.h2d_bytes += h2d_bytes;
+  g_stats.d2h_bytes += d2h_bytes;
+  g_stats.h2d_s += t1 - t0;
+  g_stats.gpu_s += t2 - t1;
+  g_stats.d2h_s += t3 - t2;
+
+  if (g_verbose)
+    fprintf(stderr, "clever cuda: %s count=%llu h2d=%lluB(%.3fms) gpu=%.3fms d2h=%lluB(%.3fms)%s\n",
+            k->name, (unsigned long long)count,
+            (unsigned long long)h2d_bytes, (t1 - t0) * 1e3,
+            (t2 - t1) * 1e3,
+            (unsigned long long)d2h_bytes, (t3 - t2) * 1e3,
+            trap_val ? " TRAP" : "");
+
+  pthread_mutex_unlock(&g_lock);
+
+  /* A Clever trap: the same signal as __builtin_trap() anywhere else. */
+  if (trap_val != 0) __builtin_trap();
+}

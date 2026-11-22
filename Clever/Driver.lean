@@ -24,6 +24,7 @@ import Clever.Backend.LeanModel
 import Clever.Backend.WGSL
 import Clever.Backend.Js
 import Clever.Backend.Metal
+import Clever.Backend.Cuda
 import Clever.Core.Kernel
 import Clever.Kernel.Script
 
@@ -878,6 +879,61 @@ def compileMSL (src : String) (optimize : Bool := true)
   let core ← frontend src
   let (_, ks) ← buildMetal core optimize proven
   pure ("\n".intercalate (ks.map (·.2)))
+
+/-- The CUDA build of a checked program: the host module (with every `par(gpu) for` replaced
+by a call to its `clever_cuda_*` launch stub) and each kernel paired with its NVRTC-ready
+CUDA C++ source. -/
+def buildCuda (core : Core.Program) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) :
+    Except String (Flow.Module × List (Flow.GpuKernel.Kernel × String)) := do
+  let core := if optimize then Core.Native.apply core else core
+  let (m, notes) ← Flow.Lower.lowerProgramWith core optimize false optimize
+    (if optimize then proven else [])
+  let r ← Flow.GpuKernel.extract m notes.gpuLoops "clever_cuda"
+  let host ← if optimize then Flow.Optimize.optimize r.host else pure r.host
+  let host ← if optimize then pure (← Flow.Sched.run host).1 else pure host
+  let host ← Flow.Legalize.legalize .c host optimize
+  let ks ← r.kernels.mapM fun k => do
+    let km ← if optimize then Flow.Optimize.optimize k.module else pure k.module
+    let km ← Flow.Legalize.legalizeCuda km
+    let km ← if optimize then Flow.Optimize.cleanup km (allowIdx64 := true) else pure km
+    pure (k, ← Backend.Cuda.emitCU k km)
+  pure (host, ks)
+
+/-- `clever cuda`: host C with embedded CUDA launch stubs. Link with
+`runtime/clever_cuda.c runtime/clever_rt.c -lcuda -lnvrtc -lm -lpthread`. -/
+def compileCuda (src : String) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) : Except String String := do
+  let core ← frontend src
+  let (host, ks) ← buildCuda core optimize proven
+  let c ← Backend.C.emitC host
+  pure (if ks.isEmpty then c else c ++ Backend.Cuda.emitStubs ks ++ "\n")
+
+/-- `clever cuda --cu`: pure CUDA C++ source for every `par(gpu) for` loop and every
+standalone `kernel fun` in `src`. -/
+def compileCU (src : String) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) : Except String String := do
+  let core ← frontend src
+  let core := if optimize then Core.Native.apply core else core
+  let (m, notes) ← Flow.Lower.lowerProgramWith core optimize false optimize
+    (if optimize then proven else [])
+  let legalizeKernel (km : Flow.Module) : Except String Flow.Module := do
+    let km ← if optimize then Flow.Optimize.optimize km else pure km
+    let km ← Flow.Legalize.legalizeCuda km
+    if optimize then Flow.Optimize.cleanup km (allowIdx64 := true) else pure km
+  let r ← Flow.GpuKernel.extract m notes.gpuLoops "clever_cuda"
+  let mut ks : List (Flow.GpuKernel.Kernel × Flow.Module) := []
+  for k in r.kernels do
+    ks := ks ++ [(k, ← legalizeKernel k.module)]
+  let mut kfs : List (Core.Program × Core.Func × Flow.Module) := []
+  for cf in core.funcs do
+    if cf.isKernel then
+      let fs := Flow.GpuKernel.reachable m [cf.name]
+      let km0 : Flow.Module := { funcs := fs, imports := [], datas := m.datas, sites := m.sites }
+      Flow.GpuKernel.checkProfile cf.pos km0 s!"kernel fun {cf.name}"
+      let km ← legalizeKernel km0
+      kfs := kfs ++ [(core, cf, km)]
+  Backend.Cuda.emitCUModule ks kfs
 
 /-- `clever js` (SPEC-v3 §11.2): Core → Flow optimized as on the wasm path, legalized for
 `w32` (32-bit limbs), printed as an ES module (`Backend.Js.emitJs`). -/
