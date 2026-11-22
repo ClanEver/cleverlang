@@ -8,7 +8,7 @@ package crypto
 //
 // The pairing (Vercauteren's optimal ate pairing for BLS12 curves) is f_{|x|,Q}(P),
 // conjugated because x < 0, raised to 3 (p^12 - 1) / r:
-//   * Miller loop over the bits of |x| = 0xd201000000010000 with T in affine coordinates
+//   * Miller loop over the bits of |x| = 0xd201000000010000 with T in projective coordinates
 //     on the twist E'(Fp2): y^2 = x^3 + 4 (1 + u). Untwisting is psi(x', y') =
 //     (x' / w^2, y' / w^3), so a line of slope lambda' on E' through T = (x', y'),
 //     evaluated at P = (xP, yP) and scaled by w^3 (which the final exponentiation
@@ -54,61 +54,49 @@ const BLS_X: U64 = 0xD201000000010000
 
 // ---- the pairing ---------------------------------------------------------------------------
 
-// T on the twist in Jacobian coordinates (x = X / Z^2, y = Y / Z^3) after a Miller step,
-// with the step's line as three coefficients (c0, c1, c2): the line at P = (px, py) is
+// T on the twist in homogeneous projective coordinates (x = X / Z, y = Y / Z) after a Miller
+// step, with the step's line as three coefficients (c0, c1, c2): the line at P = (px, py) is
 // the sparse element (c2, c1 px, 0) + (0, c0 py, 0) w of Fp12 (up to a factor in Fp2,
 // which the final exponentiation removes).
 data BlsStep(val x: Array<U64, 12>, val y: Array<U64, 12>, val z: Array<U64, 12>,
   val c0: Array<U64, 12>, val c1: Array<U64, 12>, val c2: Array<U64, 12>)
 
-// Doubling step: Costello, Lange and Naehrig, "Faster pairing computations on curves
-// with high-degree twists" (PKC 2010; ePrint 2010/354 Algorithm 26), in the arrangement
-// of zkcrypto/bls12_381 (`doubling_step`).
+// Doubling step on y^2 = x^3 + b', b' = 4 (1 + u): Costello, Lange and Naehrig, "Faster
+// pairing computations on curves with high-degree twists" (PKC 2010), in homogeneous
+// coordinates as Aranha, Barreto, Longa and Ricardini, "The realm of the pairings" (SAC 2013;
+// ePrint 2013/722 §4.3): 3 products and 6 squares of Fp2 (the Jacobian step takes 3 and 8).
+// With B = Y^2, E = 3 b' Z^2, F = 3 E and H = -2 Y Z, and T3 scaled by -4 against the paper
+// (no halving, no negation): X3 = 2 X Y (F - B), Y3 = 12 E^2 - (B + F)^2, Z3 = 4 B H; the
+// line is (E - B) + 3 X^2 px v + H py v w.
 fun blsDblStep(rx: &Array<U64, 12>, ry: &Array<U64, 12>, rz: &Array<U64, 12>): BlsStep {
-  val t0 = Bls12Fp2.sq(rx)
-  val t1 = Bls12Fp2.sq(ry)
-  val t2 = Bls12Fp2.sq(t1)
-  var t3 = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(Bls12Fp2.add(t1, rx)), t0), t2)
-  t3 = Bls12Fp2.dbl(t3)
-  val t4 = Bls12Fp2.add(Bls12Fp2.dbl(t0), t0)
-  val t6 = Bls12Fp2.add(rx, t4)
-  val t5 = Bls12Fp2.sq(t4)
-  val zz = Bls12Fp2.sq(rz)
-  val x = Bls12Fp2.sub(Bls12Fp2.sub(t5, t3), t3)
-  val z = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(Bls12Fp2.add(rz, ry)), t1), zz)
-  val t2x8 = Bls12Fp2.dbl(Bls12Fp2.dbl(Bls12Fp2.dbl(t2)))
-  val y = Bls12Fp2.sub(Bls12Fp2.mul(Bls12Fp2.sub(t3, x), t4), t2x8)
-  val c1 = Bls12Fp2.neg(Bls12Fp2.dbl(Bls12Fp2.mul(t4, zz)))
-  val c2 = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(t6), t0), t5),
-    Bls12Fp2.dbl(Bls12Fp2.dbl(t1)))
-  val c0 = Bls12Fp2.dbl(Bls12Fp2.mul(z, zz))
-  BlsStep(x, y, z, c0, c1, c2)
+  val b = Bls12Fp2.sq(ry)
+  val c = Bls12Fp2.sq(rz)
+  val e = Bls12Fp2.dbl(Bls12Fp2.dbl(Bls12Fp2.mulByOnePlusGen(Bls12Fp2.add(Bls12Fp2.dbl(c), c))))
+  val f = Bls12Fp2.add(Bls12Fp2.dbl(e), e)
+  val h = Bls12Fp2.sub(Bls12Fp2.add(b, c), Bls12Fp2.sq(Bls12Fp2.add(ry, rz)))
+  val j = Bls12Fp2.sq(rx)
+  val ee = Bls12Fp2.sq(e)
+  val x = Bls12Fp2.dbl(Bls12Fp2.mul(Bls12Fp2.mul(rx, ry), Bls12Fp2.sub(f, b)))
+  val y = Bls12Fp2.sub(Bls12Fp2.dbl(Bls12Fp2.dbl(Bls12Fp2.add(Bls12Fp2.dbl(ee), ee))),
+    Bls12Fp2.sq(Bls12Fp2.add(b, f)))
+  val z = Bls12Fp2.dbl(Bls12Fp2.dbl(Bls12Fp2.mul(b, h)))
+  BlsStep(x, y, z, h, Bls12Fp2.add(Bls12Fp2.dbl(j), j), Bls12Fp2.sub(e, b))
 }
 
-// Addition step of affine Q = (qx, qy): ePrint 2010/354 Algorithm 27, as zkcrypto's
-// `addition_step`.
+// Mixed addition step T + Q for affine Q = (qx, qy), in homogeneous coordinates (ePrint
+// 2013/722 §4.3): with O = Y - qy Z, L = X - qx Z, E = L^3, G = X L^2 and H = E + Z O^2 - 2 G,
+// X3 = L H, Y3 = O (G - H) - Y E, Z3 = Z E; the line is (qx O - qy L) - O px v + L py v w.
 fun blsAddStep(rx: &Array<U64, 12>, ry: &Array<U64, 12>, rz: &Array<U64, 12>, qx: &Array<U64, 12>,
   qy: &Array<U64, 12>): BlsStep {
-  val zz = Bls12Fp2.sq(rz)
-  val yy = Bls12Fp2.sq(qy)
-  val t0 = Bls12Fp2.mul(zz, qx)
-  val t1 = Bls12Fp2.mul(Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(Bls12Fp2.add(qy, rz)), yy), zz), zz)
-  val t2 = Bls12Fp2.sub(t0, rx)
-  val t3 = Bls12Fp2.sq(t2)
-  val t4 = Bls12Fp2.dbl(Bls12Fp2.dbl(t3))
-  val t5 = Bls12Fp2.mul(t4, t2)
-  val t6 = Bls12Fp2.sub(Bls12Fp2.sub(t1, ry), ry)
-  val t9 = Bls12Fp2.mul(t6, qx)
-  val t7 = Bls12Fp2.mul(t4, rx)
-  val x = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(t6), t5), t7), t7)
-  val z = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(Bls12Fp2.add(rz, t2)), zz), t3)
-  val t8 = Bls12Fp2.mul(Bls12Fp2.sub(t7, x), t6)
-  val y = Bls12Fp2.sub(t8, Bls12Fp2.dbl(Bls12Fp2.mul(ry, t5)))
-  val t10 = Bls12Fp2.sub(Bls12Fp2.sub(Bls12Fp2.sq(Bls12Fp2.add(qy, z)), yy), Bls12Fp2.sq(z))
-  val c2 = Bls12Fp2.sub(Bls12Fp2.dbl(t9), t10)
-  val c0 = Bls12Fp2.dbl(z)
-  val c1 = Bls12Fp2.dbl(Bls12Fp2.neg(t6))
-  BlsStep(x, y, z, c0, c1, c2)
+  val o = Bls12Fp2.sub(ry, Bls12Fp2.mul(qy, rz))
+  val l = Bls12Fp2.sub(rx, Bls12Fp2.mul(qx, rz))
+  val d = Bls12Fp2.sq(l)
+  val e = Bls12Fp2.mul(l, d)
+  val g = Bls12Fp2.mul(rx, d)
+  val h = Bls12Fp2.sub(Bls12Fp2.add(e, Bls12Fp2.mul(rz, Bls12Fp2.sq(o))), Bls12Fp2.dbl(g))
+  val y = Bls12Fp2.sub(Bls12Fp2.mul(o, Bls12Fp2.sub(g, h)), Bls12Fp2.mul(ry, e))
+  BlsStep(Bls12Fp2.mul(l, h), y, Bls12Fp2.mul(rz, e), l, Bls12Fp2.neg(o),
+    Bls12Fp2.sub(Bls12Fp2.mul(qx, o), Bls12Fp2.mul(qy, l)))
 }
 
 // a (b0 + b1 v) in Fp6, unreduced (a wide Fp6 value, lib/crypto/towers.clv): 5 Fp2 products
@@ -154,7 +142,7 @@ inline fun blsEll(
   blsMul014(f, s.c2, Bls12Fp2.mulBase(px, s.c1), Bls12Fp2.mulBase(py, s.c0))
 
 // f_{x,Q}(P) up to factors the final exponentiation removes, for affine P in G1 and Q in
-// G2 (Montgomery form), neither the identity: T in Jacobian coordinates on the twist (no
+// G2 (Montgomery form), neither the identity: T in projective coordinates on the twist (no
 // inversion), the lines multiplied in sparsely; the bits of |x| >> 1 below its top, then
 // a last doubling step (x is even), as zkcrypto's `miller_loop`.
 fun blsMillerLoop(px: &Array<U64, 6>, py: &Array<U64, 6>, qx: &Array<U64, 12>,
