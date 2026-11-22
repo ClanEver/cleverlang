@@ -184,7 +184,7 @@ theorem agrees_of (hc : CfgOK c) : ∃ nb, ∃ o : LimbOps Id (BitVec nb) (BitVe
 theorem pbok_mulhiU (hc : CfgOK c) {call : Oracle} : PairBinOK c call .mulhiU := by
   by_cases ht : (c.target == .w32) = true
   · obtain ⟨nb, o, hA⟩ := agrees_of hc
-    refine pbok_of_simN hc (fun a b => pairMulHi a b) (pairBin_mulhiU_w32 ht) ?_
+    refine pbok_of_simN (fun a b => pairMulHi a b) (pairBin_mulhiU_w32 ht) ?_
     intro old a b X Y hX hY _ ha1 ha2 hb1 hb2 n0
     obtain ⟨a0, a1⟩ := a
     obtain ⟨b0, b1⟩ := b

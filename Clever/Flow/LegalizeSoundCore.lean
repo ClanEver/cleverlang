@@ -894,7 +894,7 @@ theorem lsim_ite2 (hA : Agrees c nb o) {cnd : Operand} {z : BitVec 32}
   have := sim_ite2L (b := b) (n := n) hc ht he
   by_cases hz : z.toNat ≠ 0
   · simp only [hz, ne_eq, not_false_eq_true, ↓reduceIte] at this ⊢; exact this
-  · simp only [hz, ne_eq, not_false_eq_true, ↓reduceIte, Decidable.not_not] at this ⊢; exact this
+  · simp only [hz, ↓reduceIte] at this ⊢; exact this
 
 end LimbSim
 
@@ -2265,8 +2265,8 @@ theorem execP_exec (c : Cfg) (call : Oracle) : ∀ (n : Nat) (xs : List Inst) (�
     | cons i rest =>
       unfold execP at h ⊢
       by_cases hp : preB c σ i = false
-      · rw [if_pos hp] at h; exact absurd rfl h
-      rw [if_neg hp] at h ⊢
+      · rw [ite_eq_left hp] at h; exact absurd rfl h
+      rw [ite_eq_right hp] at h ⊢
       cases i with
       | bin d op w a b =>
         simp only [exec] at h ⊢
@@ -2626,7 +2626,7 @@ theorem opnd_imm (σ : State) (w : W) (n : Nat) : opnd σ (.imm w n) = some n :=
 theorem decide_ne_toNat (v : Nat) : (decide (v ≠ 0)).toNat ≠ 0 ↔ v ≠ 0 := by
   by_cases h : v = 0 <;> simp [h]
 
-theorem split_ne_zero (m v : Nat) (hm : 0 < m) : (v % m ||| v / m) ≠ 0 ↔ v ≠ 0 := by
+theorem split_ne_zero (m v : Nat) (_hm : 0 < m) : (v % m ||| v / m) ≠ 0 ↔ v ≠ 0 := by
   rw [Ne, Nat.or_eq_zero_iff]
   constructor
   · intro h hv; subst hv; simp at h
@@ -2724,7 +2724,7 @@ theorem execP_simple {call : Oracle} {n : Nat} {i : Inst} {rest : List Inst} {σ
       | some (d, v) => execP c call n rest (σ.set d v)
       | none => .err := by
   conv => lhs; unfold execP
-  rw [if_neg (by rw [hp]; decide)]
+  rw [ite_eq_right (by rw [hp]; decide)]
   cases i <;> simp only [Simple] at hi
   case bin d op w a b =>
     simp only [stepVal]; cases opnd σ a <;> cases opnd σ b <;> rfl
@@ -3014,7 +3014,7 @@ theorem sim_succ (hc : CfgOK c) (hRO : RepsOK c tm reps N K)
     have hK2 : K ≤ s2.next := Nat.le_trans hK e1.le
     have hs2 : s2.reps = reps := e1.reps.trans hs
     by_cases hp : preB c σ i = false
-    · unfold execP at hx; rw [if_pos hp] at hx; exact absurd hx.symm ho
+    · unfold execP at hx; rw [ite_eq_left hp] at hx; exact absurd hx.symm ho
     have hp' : preB c σ i = true := by simpa using hp
     by_cases hsi : Simple i
     · rw [execP_simple hsi hp'] at hx
@@ -3027,7 +3027,7 @@ theorem sim_succ (hc : CfgOK c) (hRO : RepsOK c tm reps N K)
           hstep i hsi s s2 cs1 σ σ' d v hs hK hi e1 hR (simple_ty hsi hti) hp' hv
         obtain ⟨o', r2, hrel⟩ := ih rest (σ.set d v) o hx ho htr s2 s1 cs2 σ1 hs2 hK2 hr e2 hR1
         exact ⟨o', reach_seq r1 r2, hrel⟩
-    unfold execP at hx; rw [if_neg hp] at hx
+    unfold execP at hx; rw [ite_eq_right hp] at hx
     unfold legInst at hi
     obtain ⟨c0, s0, hc0, hi⟩ := bind_ok.1 hi
     obtain ⟨e01, e02⟩ := read_ok.1 hc0
@@ -4259,7 +4259,7 @@ theorem preB_bin {σ : State} {d : LocalId} {op : BinOp} {w : W} {a b : Operand}
     simp [hn'] at hp
     exact hp
   · have hn' : w ∈ c.narrow := by simpa using hn
-    cases op <;> simp [BinOp.isSigned] at hsg <;> simp [hn, BinOp.isSigned] at hp <;>
+    cases op <;> simp [BinOp.isSigned] at hsg <;> simp [BinOp.isSigned] at hp <;>
       exact hp hn' 
 
 theorem cfg_limb_ge (hc : CfgOK c) : 2 ≤ c.limb.modulus := by
@@ -4455,7 +4455,7 @@ theorem pbok_of_sim {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} (hA : Ag
 
 /-- `pbok_of_sim` with the values of the limbs as numbers: a pair rewrite simulated (`Sim`)
 with the limbs of the wide operation satisfies `PairBinOK`. -/
-theorem pbok_of_simN (hc : CfgOK c) {op : BinOp} {call : Oracle}
+theorem pbok_of_simN {op : BinOp} {call : Oracle}
     (k : Pair → Pair → LM Pair) (hk : ∀ a b s, pairBin op a b c s = k a b c s)
     (hsim : ∀ (old : Ins) (a b : Pair) (X Y : Nat), X < c.wide.modulus → Y < c.wide.modulus →
       ((op = .shl ∨ op = .lshr) → Y < c.wide.bits) →
@@ -4582,8 +4582,7 @@ theorem shift_amt (hA : Agrees c nb o) (hc : CfgOK c) {Y : Nat} (hY : Y < c.wide
     have h3 : 2 * c.limb.bits ≤ 2 ^ c.limb.bits := by
       rcases hc.shape with ⟨h0, -⟩ | ⟨h0, -⟩ <;> rw [h0] <;> decide
     rw [← hA.width] at h1 h3; omega
-  simp only [limbsOf, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.mod_lt _ (Nat.two_pow_pos nb)),
-    Nat.mod_eq_of_lt hYm]
+  simp only [limbsOf, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hYm]
 
 theorem pbok_shl (hA : Agrees c nb o) (hP : PairOK c nb o) (hc : CfgOK c) :
     PairBinOK c call .shl :=
@@ -4655,7 +4654,7 @@ theorem narrow_shl (w : W) (hw : Narrow w) (a b : Nat) (ha : a < w.modulus) :
       rw [w_mod]; exact Nat.le_of_lt Nat.lt_two_pow_self)
     exact Clever.Flow.Legalize.Proofs.narrow_masked .shl w hw (by simp) a b ha hbm (fun _ => hb)
   · have h2 : b ≥ w.bits := by omega
-    have hr : binNat .shl w a b = 0 := by simp only [binNat, if_pos h2]
+    have hr : binNat .shl w a b = 0 := by simp only [binNat, ite_eq_left h2]
     rw [hr]
     simp only [binNat, Clever.Flow.Legalize.Proofs.and_mask]
     split
@@ -4781,7 +4780,7 @@ theorem mulhi1 (X Y : Nat) (hX : X < W.w1.modulus) (hY : Y < W.w1.modulus) :
 
 /-- A binary operation at a width the target has: the same instruction, except `mulhiU`. -/
 theorem bin_native {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} (hA : Agrees c nb o)
-    (hc : CfgOK c) (hRO : RepsOK c tm reps N K) {σ σ' : State}
+    (hRO : RepsOK c tm reps N K) {σ σ' : State}
     (hR : LegalizeSound.Rel c tm reps σ σ') {s s1 : LSt} {cs : List Inst} (hK : K ≤ s.next)
     {dst : LocalId} {op : BinOp} {w w' : W} {x y : Operand} {X Y : Nat}
     (hk : catV c w = some .native) (hr : reps[dst]? = some (.one dst w'))
@@ -5084,11 +5083,11 @@ theorem stepOK_bin {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} {results 
   subst s5
   split at hrun4
   · next hcmp =>
-    rw [if_pos hcmp] at hdt'
+    rw [ite_eq_left hcmp] at hdt'
     obtain ⟨vw, hdt⟩ := hdt'
     exact bin_cmp hA hP hc hRO hR hs hK hcmp hsg hdt hAh hAf hAb hBh hBf hBb hX hY hrun4 hext
   · next hcmp =>
-    rw [if_neg hcmp] at hdt'
+    rw [ite_eq_right hcmp] at hdt'
     have hcmp' : op.isComparison = false := by simpa using hcmp
     obtain ⟨k, s6, hk0, hrun5⟩ := bind_ok.1 hrun4
     obtain ⟨hk, e6⟩ := catOf_ok.1 hk0
@@ -5171,7 +5170,7 @@ theorem stepOK_bin {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} {results 
           | one d w' =>
             have e := (rep_lo hRO hr).2.1 d w' rfl; subst d
             simp only at hrun6
-            exact bin_native hA hc hRO hR hK hk hr hdt' hAh hBh hX hY hAb hBb hrun6 hext
+            exact bin_native hA hRO hR hK hk hr hdt' hAh hBh hX hY hAb hBb hrun6 hext
           | _ => simp only at hrun6; exact absurd hrun6 lfail_ok
         | _ => simp only at hrun5; exact absurd hrun5 lfail_ok
       | _ => cases B <;> (simp only at hrun5; exact absurd hrun5 lfail_ok)

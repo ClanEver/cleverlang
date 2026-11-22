@@ -88,13 +88,13 @@ theorem rot2_small {L x0 x1 m : Nat} (h0 : x0 < 2 ^ L) (h1 : x1 < 2 ^ L) (hm0 : 
   apply Nat.eq_of_testBit_eq; intro i
   rw [testBit_rot2 (join_lt h0 h1) (by omega), testBit_join (rlimb_lt h1)]
   by_cases hi : i < L
-  · rw [if_pos hi, testBit_rlimb (by omega) h1]
+  · rw [ite_eq_left hi, testBit_rlimb (by omega) h1]
     by_cases hs : m ≤ i
     · simp [hi, hs, show i < 2 * L by omega, testBit_join h0, show i - m < L by omega,
         tb_ge h1 (show L ≤ i + L - m by omega)]
     · simp [hi, hs, show i < 2 * L by omega, testBit_join h0,
         show ¬ (i + 2 * L - m < L) by omega, show i + 2 * L - m - L = i + L - m by omega]
-  · rw [if_neg hi, testBit_rlimb (by omega) h0]
+  · rw [ite_eq_right hi, testBit_rlimb (by omega) h0]
     by_cases h2 : i < 2 * L
     · simp [h2, show m ≤ i by omega, show i - L < L by omega, testBit_join h0,
         show m ≤ i - L ↔ m + L ≤ i by omega]
@@ -212,10 +212,10 @@ theorem narrow_rot_val (left : Bool) (j : Nat) (hj : j ≤ 4) (X Kv : Nat) (hX :
     Nat.mod_eq_of_lt (by have := Nat.two_pow_pos b; omega)
   have hsh : ∀ k, k < b → sh X k = X <<< k := fun k hk => by
     show (if k ≥ 32 then 0 else (X <<< k) % 2 ^ 32) = _
-    rw [if_neg (by omega), Nat.mod_eq_of_lt (shl_lt hX (by omega))]
+    rw [ite_eq_right (by omega), Nat.mod_eq_of_lt (shl_lt hX (by omega))]
   have hsr : ∀ k, k < b → sr X k = X >>> k := fun k hk => by
     show (if k ≥ 32 then 0 else X >>> k) = _
-    rw [if_neg (by omega)]
+    rw [ite_eq_right (by omega)]
   have hSb : S < b := by rw [hS]; exact Nat.mod_lt _ hb0
   rw [show u ||| v = (if left then X <<< K1 ||| X >>> S else X >>> K1 ||| X <<< S) by
     cases left
@@ -319,17 +319,17 @@ theorem pair_rot_binNat {L : W} (hL : L = .w64 ∨ L = .w32) {A0 A1 Kv : Nat}
     have hS' : ¬ (S ≥ L.bits) := by rw [hS]; exact hbits _ (by omega)
     refine ⟨?_, ?_⟩
     · show (if Z ≠ 0 then X0 else binNat .or L (binNat .shl L X0 M) (binNat .lshr L X1 S)) = _
-      rw [if_neg hz]
-      simp only [binNat, if_neg (hbits M hMlt), if_neg hS', hB, rlimb]
+      rw [ite_eq_right hz]
+      simp only [binNat, ite_eq_right (hbits M hMlt), ite_eq_right hS', hB, rlimb]
       rw [hS]
     · show (if Z ≠ 0 then X1 else binNat .or L (binNat .shl L X1 M) (binNat .lshr L X0 S)) = _
-      rw [if_neg hz]
-      simp only [binNat, if_neg (hbits M hMlt), if_neg hS', hB, rlimb]
+      rw [ite_eq_right hz]
+      simp only [binNat, ite_eq_right (hbits M hMlt), ite_eq_right hS', hB, rlimb]
       rw [hS]
   have hz : M = 0 → R0 = X0 ∧ R1 = X1 := by
     intro hM0
     have hz : Z ≠ 0 := hZ.2 hM0
-    exact ⟨if_pos hz, if_pos hz⟩
+    exact ⟨ite_eq_left hz, ite_eq_left hz⟩
   have hX0 : X0 < 2 ^ 2 ^ j := by show (if SW ≠ 0 then A1 else A0) < _; split <;> assumption
   have hX1 : X1 < 2 ^ 2 ^ j := by show (if SW ≠ 0 then A0 else A1) < _; split <;> assumption
   have hlt : R0 < 2 ^ 2 ^ j ∧ R1 < 2 ^ 2 ^ j := by
@@ -340,16 +340,16 @@ theorem pair_rot_binNat {L : W} (hL : L = .w64 ∨ L = .w32) {A0 A1 Kv : Nat}
   refine ⟨?_, hlt⟩
   rw [← hK1]
   by_cases hsw : 2 ^ j ≤ K1
-  · have e0 : X0 = A1 := if_pos (hSW.2 hsw)
-    have e1 : X1 = A0 := if_pos (hSW.2 hsw)
+  · have e0 : X0 = A1 := ite_eq_left (hSW.2 hsw)
+    have e1 : X1 = A0 := ite_eq_left (hSW.2 hsw)
     have hKm : K1 = 2 ^ j + M := by
       rw [hM, Nat.mod_eq_sub_mod hsw, Nat.mod_eq_of_lt (by omega)]; omega
     rw [hKm, rot2_swap h0 h1 hMlt]
     by_cases hM0 : M = 0
     · rw [(hz hM0).1, (hz hM0).2, e0, e1, hM0, rot2_zero (join_lt h1 h0)]
     · rw [(hnz hM0).1, (hnz hM0).2, e0, e1, rot2_small h1 h0 (by omega) hMlt]
-  · have e0 : X0 = A0 := if_neg (fun h => hsw (hSW.1 h))
-    have e1 : X1 = A1 := if_neg (fun h => hsw (hSW.1 h))
+  · have e0 : X0 = A0 := ite_eq_right (fun h => hsw (hSW.1 h))
+    have e1 : X1 = A1 := ite_eq_right (fun h => hsw (hSW.1 h))
     have hKm : K1 = M := by rw [hM, Nat.mod_eq_of_lt (by omega)]
     rw [hKm]
     by_cases hM0 : M = 0
@@ -623,7 +623,7 @@ theorem pairBin_rotr (a b : Pair) (s : LSt) : pairBin .rotr a b c s =
   unfold pairBin; rw [run_bind, read_run]
 
 theorem pbok_rotl (hc : CfgOK c) {call : Oracle} : PairBinOK c call .rotl :=
-  pbok_of_simN hc (fun a b => pairRotl a b.1) pairBin_rotl
+  pbok_of_simN (fun a b => pairRotl a b.1) pairBin_rotl
     fun old a b X Y hX hY _ ha1 ha2 hb1 _ n0 => by
       have e : binNat .rotl c.wide X Y =
           rot2 c.limb.bits X (Y % c.limb.modulus % (2 * c.limb.bits)) := by
@@ -633,7 +633,7 @@ theorem pbok_rotl (hc : CfgOK c) {call : Oracle} : PairBinOK c call .rotl :=
       exact Sim.final2 (sim_pairRotl ha1 ha2 hb1) fun _ hp => by cases hp
 
 theorem pbok_rotr (hc : CfgOK c) {call : Oracle} : PairBinOK c call .rotr :=
-  pbok_of_simN hc (fun a b => do pairRotl a (← bn .sub c.limb (imm c.limb 0) b.1))
+  pbok_of_simN (fun a b => do pairRotl a (← bn .sub c.limb (imm c.limb 0) b.1))
     pairBin_rotr
     fun old a b X Y hX hY _ ha1 ha2 hb1 _ n0 => by
       have e : binNat .rotr c.wide X Y = rot2 c.limb.bits X

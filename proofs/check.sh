@@ -196,14 +196,24 @@ mutants=(
 )
 check_model examples/poseidon2_lazy.clv Poseidon2Lazy
 
-# ---- compiler proofs: the U128 -> U64-pair rewrites of Clever/Flow/Legalize.lean ----
-echo "== lake build Clever.Flow.LegalizeProofs"
-lake build Clever.Flow.LegalizeProofs 2>&1 | tail -n 1
+# ---- compiler proofs: the U128 -> U64-pair rewrites of Clever/Flow/Legalize.lean, and the
+# limb rewrite against CallSem (Clever/Flow/LegalizeSound.lean) ----
+echo "== lake build Clever.Flow.LegalizeProofs Clever.Flow.LegalizeSound"
+lake build Clever.Flow.LegalizeProofs Clever.Flow.LegalizeSound 2>&1 | tail -n 1
 echo "== axiom audit (proofs/legalize_audit.lean)"
 if ! aout=$(lake env lean --run proofs/legalize_audit.lean 2>&1); then
   echo "$aout"; echo "FAIL: a legalization theorem is missing or depends on an unexpected axiom"; exit 1
 fi
 grep -E '_correct|theorems$' <<<"$aout"
+echo "ok"
+# ---- compiler proofs: Core -> Flow lowering against CoreSem (Clever/Flow/LowerSound.lean) ----
+echo "== lake build Clever.Flow.LowerSound"
+lake build Clever.Flow.LowerSound 2>&1 | tail -n 1
+echo "== axiom audit (proofs/lower_audit.lean)"
+if ! wout=$(lake env lean --run proofs/lower_audit.lean 2>&1); then
+  echo "$wout"; echo "FAIL: a lowering theorem is missing or depends on an unexpected axiom"; exit 1
+fi
+grep -E 'theorems$' <<<"$wout" | tail -n 1
 echo "ok"
 # ---- the fast interpreter's word paths = the Nat specification (SPEC-v3 §6.11) ----
 echo "== lake build Clever.Flow.InterpFastProofs"

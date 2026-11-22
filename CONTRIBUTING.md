@@ -132,9 +132,10 @@ proofs/check.sh --no-mutants
 # Audit kernel soundness theorems (must use only propext, Classical.choice, Quot.sound)
 lake env lean --run tests/kernel/audit.lean
 
-# Audit translation-validation and legalization theorems
+# Audit translation-validation, legalization and lowering theorems
 lake env lean --run proofs/validate_audit.lean
 lake env lean --run proofs/legalize_audit.lean
+lake env lean --run proofs/lower_audit.lean
 ```
 
 When adding or editing laws:

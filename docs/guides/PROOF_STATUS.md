@@ -575,11 +575,12 @@ Two new Lean-verified certificate checkers are wired into `Clever/Kernel/Kernel.
 * `Clever/Kernel/Linear.lean` (`checkLinear`, `checkLinear_sound`, `proveLinear?`): linear integer arithmetic over `BitVec` words reusing `Clever/Flow/Linear/{Cert,CertProofs,Search}.lean` with exact carry/borrow/quotient atoms and trap-freedom checking.
 * `Clever/Kernel/Ring.lean` (`checkRing`, `checkRing_sound`, `proveRing?`): multivariate polynomial ring & ideal-membership identities modulo `2^w`.
 
-## Compiler proofs (translation validator, scheduler validator, range analysis)
+## Compiler proofs (translation validator, scheduler validator, range analysis, lowering, legalization)
 
-Three parts of the compiler's trusted base are proven in Lean, with no `sorry` and no axioms
-beyond `propext`, `Classical.choice`, `Quot.sound` (each audit fails, at elaboration time, on
-a missing theorem, an extra axiom or a `partial` definition among those listed).
+Five parts of the compiler are proven in Lean (each for the fragment its paragraph states),
+with no `sorry` and no axioms beyond `propext`, `Classical.choice`, `Quot.sound` (each audit
+fails, at elaboration time, on a missing theorem, an extra axiom or a `partial` definition
+among those listed).
 
 **The optimizer's translation validator** (`Clever/Flow/Validate.lean`, SPEC-v3 §6.12; audit
 `proofs/validate_audit.lean`, every theorem of `ValidateSem.lean` and `ValidateSound.lean`,
@@ -640,6 +641,35 @@ unchanged). Trusted (listed in `Clever/Core/RangeProofs.lean`): that the fragmen
 `EvU` transcribes `Eval.evalE` (which is `partial`), that Core is well typed, that Elab records
 intervals only for fresh immutable bindings, and that Lower and the backends implement
 `Eval`'s operators.
+
+**The Core → Flow lowering** (`Clever/Flow/Lower.lean`; audit `proofs/lower_audit.lean`,
+every theorem of `LowerSound.lean`, 203 theorems). Against `CoreSem` (the source) and
+`CallSem` (the target: `FlowSem` plus direct calls to an oracle): the emission schemes Lower
+runs (`binScheme_sound`, `unaryScheme_sound`, `castScheme_sound`: with every check of the trap
+table, the emitted code computes the Core result or traps with the table's reason), and
+`lower_ok` for `Ref.lowerE`/`lowerSs`/`lowerS`, a lowering total by fuel that calls the same
+schemes: pure expressions, `let`, assignments to `var` slots, blocks, `if`, `for` (against
+`CoreSem.loop`) and direct calls with pure by-value scalar arguments, given `CallOk` for the
+callees. Not proven: that `Lower`'s own recursion (one `partial` block) agrees with
+`Ref.lowerE` beyond calling the same schemes; `Ref.lowerFn`/`lowerProg`; memory, aggregates
+and the rest of Core.
+
+**The limb legalization** (`Clever/Flow/Legalize.lean`, wasm and w32; audit
+`proofs/legalize_audit.lean`: the `LegalizeLimb` algorithms on `BitVec`, 108 theorems of
+`LegalizeProofs.lean`, and every theorem of `LegalizeSound.lean` and the modules it collects,
+414 theorems). `legInsts_sim`: for either configuration of the rewrite (limb `bv 64`
+splitting `bv 128` and widening `bv 1/8/16`; limb `bv 32` splitting `bv 64`), the code
+`legInsts` emits for any typed instruction list simulates it against `CallSem` — the scalar
+operations (each pair algorithm, the rotates, the 4-limb `mulhiU`, `udiv`/`urem` as a helper
+call), `assume`, structured control, `ret` with flattened results, traps and direct calls —
+given a representation map like `legFunc`'s (`RepsOK`), callees that answer as the original
+ones do, flattened (`CallRel`), and a division helper that computes `udiv`/`urem` at the
+split width (`DivOK`); `cfgOK_wasm`/`cfgOK_w32` cover the configurations `legalize .wasm`,
+`legalizeWasmC` and both passes of `legalize .w32` run with. Not proven: that `divHelper`
+meets `DivOK`; that `legFunc`'s setup loop builds a map with `RepsOK`, the flattening of
+parameters and results, and the module step; the passes before the rewrite (`expandPrims`,
+`desugarSigned`, whose identities `Clever/Tests/SignedProofs.lean` checks with `bv_decide`,
+and `Scalarize`); memory, primitives, vectors and `par`, which `CallSem` does not describe.
 
 ## Other laws in the repository (not part of this track)
 

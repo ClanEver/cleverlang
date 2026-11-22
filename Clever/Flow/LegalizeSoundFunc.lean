@@ -1,7 +1,30 @@
-import Clever.Flow.LegalizeSoundCore
-/-! WIP: function-level glue for Legalize soundness (stepOK for all simple instructions given
-`HardOK`/`RotOK`; the `legFunc` setup-loop invariant). Not yet imported by `Clever.lean`. -/
-open Clever.Flow Clever.Flow.Legalize Clever.Flow.CallSem Clever.Flow.LegalizeSound
+import Clever.Flow.LegalizeSoundRot
+import Clever.Flow.LegalizeSoundDiv
+import Clever.Flow.LegalizeSoundMulhi
+
+/-!
+# Clever.Flow.LegalizeSoundFunc — the rewrite of instruction lists, closed
+
+`sim_all` (`LegalizeSoundCore.lean`) simulates any typed instruction list given a `StepOK`
+lemma for every simple instruction. This file supplies them all:
+
+* `pbok_all`: `PairBinOK` for every operation at the split width — the `LegalizeLimb`
+  algorithms (Core), the rotates (`LegalizeSoundRot`), `mulhiU` (`LegalizeSoundMulhi`),
+  `udiv`/`urem` given the division helper's contract `DivOK` (`LegalizeSoundDiv`), and every
+  other operation, which `pairBin` rejects;
+* `stepOK_cfg`: `StepOK` for every simple instruction, for both configurations (`CfgOK`);
+* `legInsts_sim`: the rewrite of any typed instruction list simulates it, for every
+  configuration, whenever the rewritten code's callees answer as the original ones do
+  (`CallRel`) and the division helper meets `DivOK`.
+
+The end of the file starts on the setup loop of `legFunc` (the representation of every local:
+`SetupInv`, `forIn_inv`), which is not finished: `RepsOK` for `legFunc`'s map is not derived
+here yet.
+-/
+
+namespace Clever.Flow.LegalizeSound
+
+open Clever.Flow Clever.Flow.Legalize Clever.Flow.CallSem
 open Clever.Flow.FlowSem (State Out opnd Res truncNat argsOk tyMap TyVal OpTy InstTy)
 open Clever.Flow.Interp (binNat)
 
@@ -59,7 +82,34 @@ theorem stepOK_all {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} {results 
   case select d ty x a b => exact stepOK_select hc hRO d ty x a b
   case mov d a => exact stepOK_mov hc hRO d a
 
+/-- The hard pair operations, discharged: the rotates and `mulhiU` for every configuration,
+`udiv`/`urem` given the division helper's contract. -/
+theorem hardOK (hc : CfgOK c) (hdiv : DivOK c call) : HardOK c call :=
+  ⟨pbok_rotl hc, pbok_rotr hc, pbok_mulhiU hc, pbok_udiv hdiv, pbok_urem hdiv⟩
+
+/-- The rewrite of every simple instruction simulates it, for both configurations. -/
+theorem stepOK_cfg {results : List VTy} (hc : CfgOK c) (hRO : RepsOK c tm reps N K)
+    (hdiv : DivOK c call) : ∀ i, Simple i → StepOK c tm reps K results call i := by
+  rcases hc.shape with ⟨hl, hw, -⟩ | ⟨hl, hw, -⟩
+  · exact stepOK_all (agrees64 c hl hc.boolW) (pairOK64 c hl hw) hc hRO (hardOK hc hdiv)
+      (rotOK c)
+  · exact stepOK_all (agrees32 c hl hc.boolW) (pairOK32 c hl hw) hc hRO (hardOK hc hdiv)
+      (rotOK c)
+
 end Glue
+
+/-- **The rewrite of instruction lists is sound.** For a configuration of the limb rewrite
+(`CfgOK`) and a representation map like the one `legFunc` builds (`RepsOK`): whenever a typed
+instruction list runs (`execP`, at any fuel, to an outcome that is not `err`) and `legInsts`
+rewrites it from a state with that map, the emitted code, run from a related state, reaches a
+related outcome (`OutRel`: the same fall-through, branch or trap, the flattened results on
+`ret`). The callees of the rewritten code must answer as the original ones do, flattened
+(`CallRel`), and the division helper must compute `udiv`/`urem` at the split width (`DivOK`). -/
+theorem legInsts_sim {c : Cfg} {tm : Std.HashMap LocalId VTy} {reps : Std.HashMap LocalId Rep}
+    {N K : Nat} {sig : Sig} {results : List VTy} {call call' : Oracle} (hc : CfgOK c)
+    (hRO : RepsOK c tm reps N K) (hcall : CallRel c sig call call') (hdiv : DivOK c call') :
+    ∀ n, SimAt c tm reps K sig results call call' n :=
+  sim_all hc hRO hcall (stepOK_cfg hc hRO hdiv)
 
 
 section Setup
@@ -122,3 +172,5 @@ structure SetupInv (c : Cfg) (N : Nat) (done : List Local) (s : LSt) : Prop wher
   below : ∀ x ∈ s.locals.toList, x.id < s.next ∧ (x.id < N → ∃ l ∈ done, l.id = x.id)
 
 end Setup
+
+end Clever.Flow.LegalizeSound
