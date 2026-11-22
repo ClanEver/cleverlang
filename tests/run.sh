@@ -108,7 +108,7 @@ python3 tools/difftest.py --poison --targets interp,c,wasm,js \
   heap_ std_ unsafe_ hashmap_ mem_limit_ loop_buf_len bytes_ string json vec_ view_ sl_
 
 @@ consistency of generated test data
-inputs: tools/check_poseidon2_consts.py tools/gen_case_expects.py tools/gen_lean_keywords.lean tests/models/ examples/ tests/crypto/ lib/crypto/ tests/vectors/ tests/cases/
+inputs: runtime/ lib/std/ Clever/Cli/Runtime.lean tools/check_poseidon2_consts.py tools/gen_case_expects.py tools/gen_lean_keywords.lean tests/models/ examples/ tests/crypto/ lib/crypto/ tests/vectors/ tests/cases/
 python3 tools/check_poseidon2_consts.py
 python3 tools/gen_case_expects.py --check
 lake env lean --run tools/gen_lean_keywords.lean --check
@@ -122,6 +122,12 @@ python3 tests/models/poseidon2_ref.py expect-lazy | diff -q - examples/poseidon2
   || { echo "examples/poseidon2_lazy.expect is out of date (tests/models/poseidon2_ref.py expect-lazy)"; exit 1; }
 python3 tests/models/poseidon2_ref.py check >/dev/null \
   || { echo "tests/models/poseidon2_ref.py disagrees with tests/vectors/poseidon2_perm_vectors.txt"; exit 1; }
+# `clever runtime DIR` writes every runtime file and all of package std, as they are now
+rt=$(mktemp -d)
+.lake/build/bin/clever runtime "$rt" >/dev/null
+stale=$(diff -rq "$rt/std" lib/std; for f in runtime/*.[chm] runtime/*.mjs; do cmp -s "$f" "$rt/${f#runtime/}" || echo "$f"; done)
+rm -rf "$rt"
+[[ -z "$stale" ]] || { echo "clever runtime is out of date (Clever/Cli/Runtime.lean): $stale"; exit 1; }
 python3 tests/models/mont_ref.py | diff -q - examples/mont.expect >/dev/null \
   || { echo "examples/mont.expect is out of date (tests/models/mont_ref.py)"; exit 1; }
 python3 tests/models/contracts_ref.py | diff -q - examples/goldilocks_contracts.expect >/dev/null \

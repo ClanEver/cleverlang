@@ -203,6 +203,36 @@ clang -O3 kernel_host.c runtime/clever_metal.m -fobjc-arc -framework Metal -fram
 
 On non-Metal targets (`clever run`, `clever c`, `clever wasm`, `clever js`), `par(gpu) for` executes with its identical sequential semantics, making GPU differential testing automatic.
 
+## CUDA: device buffers, warp reductions, GPU intrinsics
+
+`clever cuda F -o out.c` compiles the same loops to CUDA C++ (compiled at first launch by NVRTC) with C launch stubs. Three additions keep data on the GPU and use its warps, with the same sequential meaning on every target (SPEC-v3 §5.12):
+
+- **Device buffers.** A slice inside memory from `clv_cuda_device_alloc` (the runtime's C API) is used in place, with no copies, and a launch whose buffers are all device buffers is queued. The compiler inserts a wait only where host code could observe a queued launch (a memory access, a call, a return), so a loop of launches runs as one queue.
+- **Warp reductions.** `warpSumF32 { l -> e }`, `warpMaxF32` and `warpMaxU64` are the fixed tree of `par reduce` over 32 lanes. On CUDA one warp runs the iteration and combines with `__shfl_down_sync`; elsewhere the loop is the code.
+- **Intrinsics.** `f16ToF32`, `f32ToF16`, `bf16ToF32`, `f32ToBF16` and `dp4a`; and `exp`, `ln` and `tanh` of `F32` from `std`, computed in `F32` arithmetic so that a kernel computes the CPU's bits.
+
+```clever
+export fun gemv(y: &mut Slice<F32>, a: &Slice<F32>, x: &Slice<F32>) {
+  val k = x.len
+  par(gpu) for (r, o in y.elements()) {
+    o = warpSumF32 { l ->
+      var acc = 0.0f32
+      for (t in 0u64 until (k + 31u64 - l.toU64()) / 32u64) {
+        val j = l.toU64() + 32u64 * t
+        acc = acc + a[r * k + j] * x[j]
+      }
+      acc
+    }
+  }
+}
+```
+
+```sh
+RT=$(clever runtime build/clever-runtime)   # this compiler's C runtime, and std in $RT/std
+clever cuda gemv.clv -o gemv.c
+cc -O3 -I$RT gemv.c host.c $RT/clever_cuda.c -lcuda -lnvrtc -lm -lpthread
+```
+
 ---
 
 ## Next Steps

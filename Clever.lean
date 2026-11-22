@@ -119,6 +119,7 @@ import Clever.Cli.Checks
 import Clever.Cli.Measure
 import Clever.Cli.Metal
 import Clever.Cli.Cuda
+import Clever.Cli.Runtime
 import Clever.Cli.Effects
 import Clever.Cli.Interop
 import Clever.Fmt.Format

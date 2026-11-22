@@ -3394,6 +3394,10 @@ semantics, and CUDA computes it faster.
 - **Math in kernels**: `F32.exp`, `F32.ln` and the new `F32.tanh` of `lib/std/math.clv`
   compute in `F32` arithmetic only (§17.3), so kernels can call them and compute the CPU's
   bits on every GPU.
+- **`clever runtime DIR`** writes the C runtime embedded in the compiler (`clever_cuda.c`,
+  `clever_rt.c`, ...) and package `std` (`DIR/std`) into `DIR` and prints `DIR`, so a project
+  outside this repository builds against exactly its compiler's runtime and library.
+
 Tests: `gpu_warp` (GEMV, two reductions and stores per iteration, argmax on packed keys,
 reductions in a loop of the body, lane traps, row counts that leave partial blocks),
 `gpu_half`, `gpu_dp4a`, `gpu_math`, `err_gpu_warp_{assign,nested}`; `tools/cuda_test.py`
