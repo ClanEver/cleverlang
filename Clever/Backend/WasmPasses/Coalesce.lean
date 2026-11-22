@@ -111,7 +111,8 @@ holds the value local `x` has in the original code. A write of `x` makes `ρ x` 
 a read of `x` is accepted only if `ρ x` is owned by `x`. Entering a nested list keeps only
 the owners no other local overwrites inside it (`entryOwn`), branches must leave every owner
 their target expects (`subOwn`), and after a nested list the owners that hold on every way
-out of it remain (`meetOwn`). At entry the parameters own their slots. If the analysis
+out of it remain (`meetOwn`); what a branch to a `block` must leave is the meet of what
+the branches to it leave (`blockTarget`). At entry the parameters own their slots. If the analysis
 accepts, the renamed function computes what the original does
 (`Clever/Backend/WasmProofs/Coalesce.lean`, `coalesce_fref`); otherwise `coalesce` keeps
 the function as it is. -/
@@ -135,21 +136,35 @@ def subOwn (t cur : Own) : Bool := t.all (fun e => ownOf cur e.1 == ownOf t e.1)
 def meetOwn (a b : Own) : Own :=
   keepKeys (fun s => (ownOf a s).isSome && ownOf a s == ownOf b s) a
 
-/-- No local other than `y` written in the code is renamed to slot `s`. -/
-def onlyWriter (ρ : Nat → Nat) (s y : Nat) : List Instr → Bool
-  | [] => true
-  | i :: is =>
-    (match i with
-      | .set z | .tee z => ρ z != s || z == y
-      | .block b | .loop b => onlyWriter ρ s y b
-      | .ite t e => onlyWriter ρ s y t && onlyWriter ρ s y e
-      | _ => true) && onlyWriter ρ s y is
+/-- Per slot, the local the code writes to it: `some y` when only `y` does, `none` when
+several do. Added to `m`. -/
+def writers (ρ : Nat → Nat) : List Instr → Std.TreeMap Nat (Option Nat) → Std.TreeMap Nat (Option Nat)
+  | [], m => m
+  | i :: is, m =>
+    let m := match i with
+      | .set z | .tee z =>
+        match m.get? (ρ z) with
+        | none => m.insert (ρ z) (some z)
+        | some (some y) => if y == z then m else m.insert (ρ z) none
+        | some none => m
+      | .block b | .loop b => writers ρ b m
+      | .ite t e => writers ρ e (writers ρ t m)
+      | _ => m
+    writers ρ is m
 
-/-- The owners that survive every write of `body`. -/
+/-- The owner of every slot of `o` (the first pair of a slot counts). -/
+def ownMap (o : Own) : Std.TreeMap Nat Nat := o.foldr (fun e m => m.insert e.1 e.2) {}
+
+/-- The owners that survive every write of `body`: no local other than the owner writes
+their slot there. (Any sublist of `o` is sound, `entryOwn_le`; this one is the largest that
+a loop's branches back to its start can be expected to keep.) -/
 def entryOwn (ρ : Nat → Nat) (o : Own) (body : List Instr) : Own :=
-  keepKeys (fun s => match ownOf o s with
-    | some y => onlyWriter ρ s y body
-    | none => false) o
+  let w := writers ρ body {}
+  let om := ownMap o
+  keepKeys (fun s => match om.get? s, w.get? s with
+    | some _, none => true
+    | some y, some (some z) => y == z
+    | _, _ => false) o
 
 /-- The code has no branch to the label at relative depth `d`. -/
 def noBr : Nat → List Instr → Bool
@@ -160,6 +175,67 @@ def noBr : Nat → List Instr → Bool
       | .block b | .loop b => noBr (d + 1) b
       | .ite t e => noBr (d + 1) t && noBr (d + 1) e
       | _ => true) && noBr d is
+
+/-! ### Block targets
+
+What a branch to a `block` must leave is the checker's choice: it verifies the choice at
+every branch (`subOwn`), and after the block only what both the choice and the fallthrough
+ownership agree on remains (`meetOwn`), so any choice is sound. The entry ownership is a
+poor one: a block that sets a result and exits by `br` (an inlined helper's `return`)
+would lose the result. `blockTarget` chooses the meet of the ownerships at the branches to
+the block, computed by `simL`: the analysis of `chkL` (same steps, same choices for nested
+blocks), without failing, collecting per enclosing label the meet of the ownerships at the
+branches to it. Not trusted: `chkL` checks the result. -/
+
+/-- Per enclosing label (innermost first), the meet of the ownerships at the branches to it
+so far; `none` before the first. -/
+abbrev BrMeet := List (Option Own)
+
+def meetOpt : Option Own → Option Own → Option Own
+  | none, b => b
+  | a, none => a
+  | some a, some b => some (meetOwn a b)
+
+def mergeBr : BrMeet → BrMeet → BrMeet
+  | [], b => b
+  | a, [] => a
+  | x :: a, y :: b => meetOpt x y :: mergeBr a b
+
+/-- A branch to depth `d` with ownership `o`. -/
+def brAt : Nat → Own → BrMeet
+  | 0, o => [some o]
+  | d + 1, o => none :: brAt d o
+
+mutual
+def simI (ρ : Nat → Nat) (o : Own) : Instr → Own × BrMeet
+  | .set x | .tee x => (ownSet o (ρ x) x, [])
+  | .br d | .brIf d => (o, brAt d o)
+  | .block b =>
+    let (oend, B) := simL ρ (entryOwn ρ o b) [] b
+    ((match B.headD none with
+      | some t => meetOwn t oend
+      | none => oend), B.tail)
+  | .loop b =>
+    let (oend, B) := simL ρ (entryOwn ρ o b) [] b
+    (oend, B.tail)
+  | .ite t e =>
+    let oe := entryOwn ρ (entryOwn ρ o t) e
+    let (ot, Bt) := simL ρ oe [] t
+    let (oe', Be) := simL ρ oe [] e
+    let B := mergeBr Bt Be
+    ((if (B.headD none).isNone then meetOwn ot oe' else meetOwn oe (meetOwn ot oe')), B.tail)
+  | _ => (o, [])
+
+def simL (ρ : Nat → Nat) (o : Own) (B : BrMeet) : List Instr → Own × BrMeet
+  | [] => (o, B)
+  | i :: is =>
+    let (o', B') := simI ρ o i
+    simL ρ o' (mergeBr B B') is
+end
+
+/-- What branches to a block entered with ownership `oe` must leave. -/
+def blockTarget (ρ : Nat → Nat) (oe : Own) (b : List Instr) : Own :=
+  ((simL ρ oe [] b).2.headD none).getD oe
 
 mutual
 /-- The ownership after one instruction, or `none` if the renaming may be wrong there. `L`
@@ -172,8 +248,9 @@ def chkI (ρ : Nat → Nat) (L : List Own) (o : Own) : Instr → Option Own
   | .brIf d => if subOwn (L.getD d []) o then some o else none
   | .block b =>
     let oe := entryOwn ρ o b
-    match chkL ρ (oe :: L) oe b with
-    | some oend => some (if noBr 0 b then oend else meetOwn oe oend)
+    let t := blockTarget ρ oe b
+    match chkL ρ (t :: L) oe b with
+    | some oend => some (if noBr 0 b then oend else meetOwn t oend)
     | none => none
   | .loop b =>
     let oe := entryOwn ρ o b
@@ -199,7 +276,7 @@ the renamed body (or the function unchanged when the checker `chkL` rejects the 
 def coalesce (params : List VT) (locals : List VT) (body : List Instr) :
     List VT × List Instr :=
   let nParams := params.length
-  let all := params ++ locals
+  let all := (params ++ locals).toArray
   let ty (x : Nat) : VT := all.getD x .i32
   let counts := useCounts body {}
   let a := assignL ty nParams counts 0 body (colourList ty nParams counts 0 body {})

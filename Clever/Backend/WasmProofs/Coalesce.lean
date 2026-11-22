@@ -90,8 +90,9 @@ theorem meetOwn_le_right (a b : Own) : OwnLe (meetOwn a b) b := by
     rw [← hp.2, h]
   · simp [hp] at h
 
-theorem entryOwn_le (ρ : Nat → Nat) (o : Own) (b : List Instr) : OwnLe (entryOwn ρ o b) o :=
-  ownOf_keepKeys_le _ o
+theorem entryOwn_le (ρ : Nat → Nat) (o : Own) (b : List Instr) : OwnLe (entryOwn ρ o b) o := by
+  unfold entryOwn
+  exact ownOf_keepKeys_le _ o
 
 theorem OwnLe.trans {a b c : Own} (h1 : OwnLe a b) (h2 : OwnLe b c) : OwnLe a c :=
   fun s y h => h2 s y (h1 s y h)
@@ -523,7 +524,7 @@ theorem chkI_sound (ρ : Nat → Nat) {C C' : Ctx} (hC : CRef C C') (n : Nat) :
       CORel ρ L o' (execI C n i c) (execI C' n (renI ρ i) c')
   | .block b, L, o, o', c, c', hk, hI => by
     simp only [chkI] at hk
-    cases hb : chkL ρ (entryOwn ρ o b :: L) (entryOwn ρ o b) b with
+    cases hb : chkL ρ (blockTarget ρ (entryOwn ρ o b) b :: L) (entryOwn ρ o b) b with
     | none => rw [hb] at hk; cases hk
     | some oend =>
       rw [hb] at hk

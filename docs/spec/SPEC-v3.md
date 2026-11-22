@@ -219,7 +219,7 @@ coalescing), then the encoder. `Clever/Backend/WasmSound.lean` proves `emitWasm_
 `mulhiU 64`; both passes for every function) with only the standard axioms
 (`proofs/wasm_audit.lean`). The default `clever wasm` stays the LLVM route and §0.4's
 consensus decision is unchanged; `wasm-direct` is an opt-in target of `tools/difftest.py`.
-The heap and the float primitives are not supported there yet (a skip). Measurements:
+The float primitives are not supported there yet (a skip). Measurements:
 `docs/perf/WASM-DIRECT.md`.
 
 ### 0.5 Owner keys

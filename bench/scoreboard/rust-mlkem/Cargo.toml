@@ -11,8 +11,11 @@ description = "ML-KEM-768 baseline (libcrux-ml-kem, NEON instantiation) for benc
 crate-type = ["staticlib"]
 
 [dependencies]
+libcrux-ml-kem = { version = "=0.0.11", default-features = false, features = ["mlkem768"] }
+
 # simd128: the NEON instantiation (libcrux_ml_kem::mlkem768::neon), libcrux's fastest
-# code on aarch64.
+# code on aarch64. Elsewhere (wasm32 for bench/wasm_direct) the portable one.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
 libcrux-ml-kem = { version = "=0.0.11", default-features = false, features = ["mlkem768", "simd128"] }
 
 [profile.release]

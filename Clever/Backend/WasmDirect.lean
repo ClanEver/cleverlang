@@ -52,10 +52,12 @@ is the stack pointer: a function with `alloca`s has one static frame, allocated 
 prologue (which traps with `unreachable` if the frame would cross `__data_end`) and freed
 before every `return`. Traps are `unreachable`.
 
-Not supported (the compiler says so, and `clever wasm` compiles them): the heap
-(`halloc`, `hfree`, `hrealloc`), the float primitives, and vector primitives without a
-`simd128` counterpart in a module that also has 128-bit vectors (such a module is
-scalarized as a whole instead).
+The heap (`halloc`, `hfree`, `hrealloc`) is the wasm32 allocator of `runtime/clever_heap.h`,
+emitted as helper functions (`heapHelpers`) when the module allocates.
+
+Not supported (the compiler says so, and `clever wasm` compiles them): the float
+primitives, and vector primitives without a `simd128` counterpart in a module that also has
+128-bit vectors (such a module is scalarized as a whole instead).
 -/
 
 namespace Clever.Backend.WasmDirect
@@ -67,8 +69,8 @@ open Clever.Backend.Wasm
 /-- Steps 2 and 3: stackification, then local coalescing. -/
 def optimizeFn (window : Nat) (fn : Fn) : Fn :=
   let body := stackify window fn.body
-  { fn with locals := (coalesce fn.params fn.locals body).1,
-            body := (coalesce fn.params fn.locals body).2 }
+  let (locals, body) := coalesce fn.params fn.locals body
+  { fn with locals, body }
 
 def selFunc (mc : ModCtx) (f : Func) : R Fn := do
   let fn ← selNaive mc f

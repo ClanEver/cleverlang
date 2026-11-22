@@ -648,13 +648,23 @@ def prologue (dataEnd : Nat) (fr : Frame) : List Instr :=
   (if fr.align > 16 then [.const .i32 (2 ^ 32 - fr.align), .num (.ibin .w32 .and)] else []) ++
   [.tee fr.fp, .gset 0]
 
+/-- Strictly increasing. -/
+def ascending : List Nat → Bool
+  | a :: b :: rest => a < b && ascending (b :: rest)
+  | _ => true
+
+/-- No number twice (`nodup_of_nodupB`): sorted, then strictly increasing. `O(n log n)`; a
+function of the crypto library has tens of thousands of locals, too many for the quadratic
+`decide l.Nodup`. -/
+def nodupB (l : List Nat) : Bool := ascending (l.mergeSort (· ≤ ·))
+
 /-- What instruction selection assumes of the local map (`Clever/Backend/WasmSound.lean`):
 distinct Flow locals have distinct wasm locals, all below the scratch locals, and parameter
 `k` is wasm local `k`. It holds by construction; `envOf` checks it anyway, so the proof does
 not depend on how the map is built. -/
 def slotsOk (slots : Std.TreeMap Nat (Nat × VT)) (params : List Nat) (scratchBase : Nat) : Bool :=
   let idxs := slots.toList.map (·.2.1)
-  idxs.all (· < scratchBase) && decide idxs.Nodup &&
+  idxs.all (· < scratchBase) && nodupB idxs &&
     params.zipIdx.all fun (p, k) => (slots.get? p).map (·.1) == some k
 
 /-- The environment of a function: its local map, frame and scratch locals; the wasm

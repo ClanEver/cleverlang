@@ -79,11 +79,28 @@ theorem nodup_map_inj {α β : Type} {f : α → β} :
     · exact absurd he (hc a ha)
     · exact nodup_map_inj hn ha hb he
 
+theorem pairwise_of_ascending : ∀ {l : List Nat}, ascending l = true → l.Pairwise (· < ·)
+  | [], _ => List.Pairwise.nil
+  | [_], _ => List.pairwise_singleton _ _
+  | a :: b :: rest, h => by
+    simp only [ascending, Bool.and_eq_true, decide_eq_true_eq] at h
+    have ih := pairwise_of_ascending h.2
+    refine List.Pairwise.cons ?_ ih
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact h.1
+    · exact Nat.lt_trans h.1 (List.rel_of_pairwise_cons ih hx)
+
+theorem nodup_of_nodupB {l : List Nat} (h : nodupB l = true) : l.Nodup :=
+  (List.mergeSort_perm l (fun a b => decide (a ≤ b))).nodup_iff.mp
+    ((pairwise_of_ascending h).imp Nat.ne_of_lt)
+
 theorem good_of_checks {E : Env} {f : Func} {params : List VT} (h : envChecks E f params = true) :
     Good E := by
   simp only [envChecks, slotsOk, Bool.and_eq_true, beq_iff_eq, List.all_eq_true,
     decide_eq_true_eq] at h
   obtain ⟨⟨⟨⟨⟨⟨hb, hnd⟩, _⟩, hp⟩, _⟩, _⟩, _⟩ := h
+  replace hnd := nodup_of_nodupB hnd
   refine { inj := ?_, below := ?_, p10 := hp }
   · intro x y i t t' hx hy
     have mx : (x, (i, t)) ∈ E.slots.toList := Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr hx
