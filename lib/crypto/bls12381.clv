@@ -132,7 +132,10 @@ fun blsMul014(f: &Array<U64, 72>, d0: &Array<U64, 12>, d1: &Array<U64, 12>,
   Bls12Fp12.join(Bls12Fp6.redc(Bls12Fp6.addW(Bls12Fp6.mulByGenW(bb), aa)), c1)
 }
 
-// f times the line of a Miller step at P
+// The line of a Miller step at P, and f times it
+inline fun blsLine(s: BlsStep, px: &Array<U64, 6>, py: &Array<U64, 6>): Array<U64, 72> =
+  Bls12Fp12.join(Bls12Fp6.join3(s.c2, Bls12Fp2.mulBase(px, s.c1), Bls12Fp2.ZERO),
+    Bls12Fp6.join3(Bls12Fp2.ZERO, Bls12Fp2.mulBase(py, s.c0), Bls12Fp2.ZERO))
 inline fun blsEll(
   f: &Array<U64, 72>,
   s: BlsStep,
@@ -143,21 +146,19 @@ inline fun blsEll(
 
 // f_{x,Q}(P) up to factors the final exponentiation removes, for affine P in G1 and Q in
 // G2 (Montgomery form), neither the identity: T in projective coordinates on the twist (no
-// inversion), the lines multiplied in sparsely; the bits of |x| >> 1 below its top, then
-// a last doubling step (x is even), as zkcrypto's `miller_loop`.
+// inversion), the lines multiplied in sparsely; zkcrypto's `miller_loop` (for each bit of
+// |x| >> 1 below its top: a doubling step, an addition step for a set bit, a squaring; then
+// a last doubling step, x being even) with its first doubling's line taken as f (f is 1
+// there) and the rest in the order addition, squaring, doubling.
 fun blsMillerLoop(px: &Array<U64, 6>, py: &Array<U64, 6>, qx: &Array<U64, 12>,
   qy: &Array<U64, 12>): Array<U64, 72> {
-  var f = Bls12Fp12.ONE
-  var rx = qx
-  var ry = qy
-  var rz = Bls12Fp2.ONE
+  val d0 = blsDblStep(qx, qy, Bls12Fp2.ONE)
+  var f = blsLine(d0, px, py)
+  var rx = d0.x
+  var ry = d0.y
+  var rz = d0.z
   for (k in 0u32 until 62) {
     val i = 61 - k                                 // bits 61 .. 0 of |x| >> 1 (bit 62 is the top)
-    val d = blsDblStep(rx, ry, rz)
-    f = blsEll(f, d, px, py)
-    rx = d.x
-    ry = d.y
-    rz = d.z
     if ((((BLS_X >> 1) >> i.toU64()) & 1) == 1u64) {
       val a = blsAddStep(rx, ry, rz, qx, qy)
       f = blsEll(f, a, px, py)
@@ -166,8 +167,12 @@ fun blsMillerLoop(px: &Array<U64, 6>, py: &Array<U64, 6>, qx: &Array<U64, 12>,
       rz = a.z
     }
     f = Bls12Fp12.sq(f)
+    val d = blsDblStep(rx, ry, rz)
+    f = blsEll(f, d, px, py)
+    rx = d.x
+    ry = d.y
+    rz = d.z
   }
-  f = blsEll(f, blsDblStep(rx, ry, rz), px, py)
   Bls12Fp12.conj(f)                                // x < 0
 }
 
