@@ -63,6 +63,13 @@ machine is a `partial def`, so a theorem cannot mention it):
   invariant (`walk_ip`). A join's `phi` takes the value of the path the run took
   (`Env.pick`; joins are numbered by `fresh`, so choosing a join's path changes no earlier
   term, `Fresh.setPick`). `checkFunc_sound_straight` is the same theorem without `ite`;
+* `checkFunc_sound_cf`: the same with `block`, `br`, `brIf` and `assume` (of either side or
+  both), ghost blocks of the input that the output dropped, and the guards the linear engine
+  removed: acceptance means the output refines the input with those guards ruled out
+  (`FlowSem.dropGuards`: an error where such a guard would fire), so that, with the linear
+  engine's claim that they never fire, the output refines the input (`checkFunc_sound_lin`;
+  `checkFunc_sound_blocks` when none were removed). A branch out is a path recorded in
+  `St.exits` and joined by its block (`walk_cf`, `blockBoth_cf`);
 * on the way, for every function: the term graph's meaning (`val`), its invariant
   (`Inv`) and hash-consing (`mk_spec`); the term builder (`binT_spec`, `unT_spec`: folding,
   intervals, `x op x`, commutation, `x + 0`, constants re-associated, `zext(c) * y`,
@@ -71,15 +78,16 @@ machine is a `partial def`, so a theorem cannot mention it):
   (`exec1_spec`), a run of them (`advanceF_spec`, `advanceF_br` with decided branches), and
   a join (`joinSide_spec`).
 
-Checks exist for these proofs: the output may not read a local the walker has not bound
+Checks exist for these proofs: an input ghost block is skipped only if it cannot be observed
+(`ghostPure`: no trap, store, call, loop or branch out of it), and the locals it writes are
+forgotten; the output may not read a local the walker has not bound
 (`use`: an interpreter error the input need not have), the parameters have the same types
 on both sides (the arguments are checked against them), and a join keeps a local only if
 every path binds it to the same term or the local is joined with a `phi` (a temp written on
 one path only is unbound after the join, `joinSide`).
 
-Not proven yet: `block`, `br`, `brIf`, loops, memory (regions and the world), calls and
-the other events, `assume`, the guards the linear engine removed, ghost
-blocks and the replay of inlining. For those the walker relies, as before, on each
+Not proven yet: loops, memory (regions and the world), calls and the other events, and the
+replay of inlining. For those the walker relies, as before, on each
 construct's symbolic meaning matching `Interp`, on the region discipline (a non-escaping
 `alloca` can only be reached through the pointers it tracks; distinct regions never
 overlap), and on the loop and join constructions above. Like the scheduler's validator
@@ -1004,14 +1012,24 @@ def pushBack (i : Option Inst) (xs : List Inst) : List Inst := match i with
   | some i => i :: xs
   | none => xs
 
-/-- A ghost block the output dropped is skippable if it can do nothing observable. -/
-partial def ghostPure (bound : List String) (xs : List Inst) : Bool := xs.all fun i => match i with
+mutual
+/-- Can instruction `i` of a ghost block do nothing observable? `bound`: the labels of the
+blocks around it inside the ghost block (a branch may only go to one of them). -/
+def ghostPureI (bound : List String) : Inst → Bool
   | .bin .. | .not .. | .zext .. | .trunc .. | .sext .. | .select .. | .mov .. | .addr ..
   | .dataAddr .. | .load .. | .vload .. | .prim .. | .assume .. => true
   | .br l | .brIf _ l => bound.contains l
   | .block l b => ghostPure (l :: bound) b
   | .ite _ t e => ghostPure bound t && ghostPure bound e
   | _ => false
+
+/-- A ghost block the output dropped is skippable if it can do nothing observable: it only
+writes locals (which the walker forgets), reads memory, assumes, and branches inside
+itself; no store, call, heap operation, `par`, loop, trap or return. -/
+def ghostPure (bound : List String) : List Inst → Bool
+  | [] => true
+  | i :: rest => ghostPureI bound i && ghostPure bound rest
+end
 
 def instName : Inst → String
   | .call _ _ n _ => s!"call {n}" | .ite .. => "ite" | .loop l _ => s!"loop {l}"
@@ -1121,8 +1139,13 @@ def walk : Nat → List Inst → List Inst → Side → Side → M (Option (Side
         | none => return none
     | _ => pure ()
     -- ghost code (SPEC-v2 §1.3) is not code: Lower emits it only for the optimizer's
-    -- analyses (the reference path has none) and the optimizer deletes it
+    -- analyses (the reference path has none) and the optimizer deletes it. It still runs
+    -- on the input side, so it may be skipped only if it cannot be observed (`ghostPure`:
+    -- no trap, store, call or branch out), and the locals it writes are forgotten (a
+    -- ghost block that rewrote a live local would otherwise leave a stale term)
     unless isGhost l do throw s!"block {l}: the sides differ"
+    unless ghostPure [l] body do throw s!"ghost block {l} may be observed"
+    a := (writesOf body).foldl (fun s x => { s with vals := s.vals.erase x }) a
     xs := xs'; ys := pushBack ib ys'
   | some i, some j =>
     match i, j with

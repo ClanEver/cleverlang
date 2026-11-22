@@ -8,6 +8,8 @@ import Clever.Flow.ValidateSem
 `checkFunc_sound`: when `Validate.checkFunc f g` accepts, `g` refines `f` in the semantics
 of `Clever/Flow/ValidateSem.lean` (`FlowSem.Refines`), for every pair of well-typed
 functions made of the instructions that semantics describes and the walker below covers.
+`checkFunc_sound_cf` (end of the file) extends it to blocks, branches out, assumptions, ghost
+code and the guards the linear engine removed.
 
 The proof follows the walker. Both sides are evaluated over one hash-consed term graph
 (`Store`); a term's meaning is `val`, its value given the arguments, computed over the
@@ -5104,5 +5106,2834 @@ theorem checkFunc_sound (f g : Func) (h : Hints) (n : Nat) (hmod : h.module = no
       · cases hc
     · rw [except_throw_bind] at hc; exact absurd hc except_throw_ne_ok
   · rw [except_throw_bind] at hc; exact absurd hc except_throw_ne_ok
+
+
+/-! # Blocks, branches out, assumptions and removed guards
+
+The fragment `CfL` adds to `BrL` the structured control of `IR.lean`: `block`, `br`, `brIf`,
+`assume` and the guards the linear engine removed. A branch out is a path the walker records
+in `St.exits` (`addExit`); the block it leaves joins it with its fallthrough (`blockBoth`).
+The proof follows the same two halves as for branches: what a walk keeps without a run
+(`IPres`: the graph, the numbering of joins, the types and memory of every path it makes,
+including the recorded exits, `ExitsOK`), and what it shows about the two runs (`RNres`: the
+outcomes match; a fallthrough is described by the walk's result, a branch out by a recorded
+exit). Both are proven for `walk` and `blockBoth` together, by induction on the fuel
+(`walk_cfip`, `walk_cf`). The input's run is the input with its removed guards ruled out
+(`FlowSem.dropG`), which is what the linear engine's certificate is trusted for. Ghost code of
+the input that the output dropped is skipped only when it cannot be observed (`ghostPure`,
+`ghost_exec`), and the locals it writes are forgotten.
+-/
+
+/-! ## Exits kept -/
+
+/-- A step of the walker that leaves the recorded branches (`St.exits`) alone. -/
+structure XK {α : Type} (x : M α) : Prop where
+  run : ∀ cfg st a st', Ok x cfg st a st' → st'.exits = st.exits
+
+theorem XK.of_ro {α} {x : M α} (h : RO x) : XK x := ⟨fun cfg st a st' hx => by rw [h cfg st a st' hx]⟩
+
+theorem XK.bind {α β} {x : M α} {f : α → M β} (hx : XK x) (hf : ∀ a, XK (f a)) : XK (x >>= f) := by
+  refine ⟨fun cfg st b st' h => ?_⟩
+  ok_step h as a st1 h1
+  rw [(hf a).run cfg st1 b st' h, hx.run cfg st a st1 h1]
+
+theorem XK.pure {α} (a : α) : XK (pure a : M α) := XK.of_ro (RO.pure a)
+theorem XK.throw {α} (e : String) : XK (throw e : M α) := XK.of_ro (RO.throw e)
+theorem XK.get : XK (get : M St) := ⟨fun _ _ _ _ h => by rw [(ok_get.mp h).2]⟩
+theorem XK.read : XK (read : M Cfg) := ⟨fun _ _ _ _ h => by rw [(ok_read.mp h).2]⟩
+theorem XK.modify {f : St → St} (hf : ∀ st, (f st).exits = st.exits) : XK (modify f : M Unit) :=
+  ⟨fun _ st _ _ h => by rw [ok_modify.mp h, hf]⟩
+theorem XK.modifyGet {α} {f : St → α × St} (hf : ∀ st, (f st).2.exits = st.exits) :
+    XK (modifyGet f : M α) := ⟨fun _ st _ _ h => by
+  rw [ok_modifyGet] at h; obtain ⟨-, rfl⟩ := h; exact hf st⟩
+theorem XK.ite {α} {c : Prop} [Decidable c] {x y : M α} (hx : XK x) (hy : XK y) :
+    XK (if c then x else y) := by split <;> assumption
+
+theorem XK.forIn {α σ : Type} {ts : List α} {b : σ} {f : α → σ → M (ForInStep σ)}
+    (hf : ∀ t b, XK (f t b)) : XK (forIn ts b f) := by
+  induction ts generalizing b with
+  | nil => exact XK.pure _
+  | cons t ts ih =>
+    rw [List.forIn_cons]
+    refine XK.bind (hf t b) (fun r => ?_)
+    split
+    · exact XK.pure _
+    · exact ih
+
+theorem XK.mapM {α β : Type} {f : α → M β} (hf : ∀ a, XK (f a)) : ∀ (xs : List α), XK (xs.mapM f)
+  | [] => by rw [List.mapM_nil]; exact XK.pure _
+  | x :: xs => by
+    rw [List.mapM_cons]
+    exact XK.bind (hf x) (fun _ => XK.bind (XK.mapM hf xs) (fun _ => XK.pure _))
+
+theorem XK.mkN (n : Node) (r : Rng) : XK (Validate.mk n r) := by
+  unfold Validate.mk; apply XK.modifyGet; intro st; simp only; split <;> rfl
+
+theorem XK.fresh : XK fresh := by unfold Validate.fresh; apply XK.modifyGet; intro st; rfl
+theorem XK.step : XK step := ⟨fun _ _ _ _ h => (step_spec h).2.1⟩
+
+set_option hygiene false in
+/-- Leaves of `xk`: the steps already known to keep the exits (resolved where `xk` runs). -/
+local macro "xk_leaf" : tactic => `(tactic| with_reducible first
+  | exact XK.pure _ | exact XK.throw _ | exact XK.get | exact XK.read
+  | exact XK.mkN _ _ | exact XK.fresh | exact XK.step
+  | exact XK.of_ro (RO.node _) | exact XK.of_ro (RO.srngOf _) | exact XK.of_ro (RO.immOf _)
+  | exact XK.of_ro (RO.rangeOf _ _) | exact XK.of_ro (RO.decideCond _ _)
+  | exact XK.of_ro (RO.regionOf _ _) | exact XK.of_ro (RO.regionPtr _ _)
+  | exact XK.of_ro (RO.noEscape _ _ _) | exact XK.of_ro (RO.showTerm _ _)
+  | exact XK.of_ro (RO.mutWrites _ _) | exact XK.of_ro (RO.eqTerms _ _ _)
+  | exact XK.of_ro (RO.worldDiff _ _ _)
+  | exact XK.mkImm _ | exact XK.noteRng _ _ _
+  | exact XK.use _ _ _ | exact XK.opnd _ _ _ | exact XK.note _
+  | exact XK.binT _ _ _ _ _ | exact XK.unT _ _ _ _ _ | exact XK.bindR _ _ _ _
+  | exact XK.addrT _ _ _ | exact XK.mkPtr _ _ | exact XK.addrR _ _ _ | exact XK.memK _ _ _
+  | exact XK.loadReg _ _ _ | exact XK.loadState _ _ _ | exact XK.copyOp _ _ _ _ _ _ _
+  | exact XK.exec1 _ _ _ | exact XK.assumeCond _ _ _ | exact XK.writeOf _ | exact XK.tyOf _ _)
+
+set_option hygiene false in
+local macro "xk" : tactic => `(tactic| repeat' (first
+  | xk_leaf
+  | (with_reducible apply XK.bind) | (with_reducible apply XK.forIn)
+  | (with_reducible apply XK.mapM) | (with_reducible apply XK.ite)
+  | (with_reducible apply XK.modify; intro _; rfl) | (with_reducible apply XK.modifyGet; intro _; rfl)
+  | (intro _) | split | (dsimp only)))
+
+theorem XK.noteRng (s : Side) (t : Nat) (r : Rng) : XK (noteRng s t r) := by
+  unfold Validate.noteRng; xk
+
+theorem XK.note (msg : String) : XK (note msg) := by
+  unfold Validate.note; exact XK.modify (fun _ => rfl)
+
+theorem XK.mkImm (n : Nat) : XK (mkImm n) := by unfold Validate.mkImm; exact XK.mkN _ _
+
+theorem XK.opnd (side : Nat) (s : Side) (o : Operand) : XK (opnd side s o) := by
+  unfold Validate.opnd Validate.tyOf; xk <;> exact XK.mkImm _
+
+theorem XK.use (side : Nat) (s : Side) (o : Operand) : XK (use side s o) := by
+  unfold Validate.use; xk <;> exact XK.opnd _ _ _
+
+theorem XK.binNode (s : Side) (op : BinOp) (w : W) (a b : Nat) : XK (binNode s op w a b) := by
+  unfold Validate.binNode; xk <;> exact XK.mkImm _
+
+theorem XK.binMul (s : Side) (op : BinOp) (w : W) (a b : Nat) : XK (binMul s op w a b) := by
+  unfold Validate.binMul; xk <;> first | exact XK.binNode _ _ _ _ _ | exact XK.mkImm _
+
+theorem XK.binAdd {rec : Side → BinOp → W → Nat → Nat → M (Nat × Rng)}
+    (hrec : ∀ s op w a b, XK (rec s op w a b)) (s : Side) (w : W) (a b : Nat) (ib : Option Nat) :
+    XK (binAdd rec s w a b ib) := by
+  unfold Validate.binAdd; xk <;> first | exact hrec _ _ _ _ _ | exact XK.binMul _ _ _ _ _ | exact XK.mkImm _
+
+theorem XK.binTF : ∀ (fuel : Nat) (s : Side) (op : BinOp) (w : W) (a b : Nat), XK (binTF fuel s op w a b)
+  | 0, s, op, w, a, b => by rw [Validate.binTF]; exact XK.binNode _ _ _ _ _
+  | fuel + 1, s, op, w, a, b => by
+    rw [Validate.binTF]
+    xk
+    all_goals first
+      | exact XK.binTF fuel _ _ _ _ _
+      | exact XK.binMul _ _ _ _ _
+      | exact XK.binAdd (XK.binTF fuel) _ _ _ _ _
+      | exact XK.mkImm _
+
+theorem XK.binT (s : Side) (op : BinOp) (w : W) (a b : Nat) : XK (binT s op w a b) := XK.binTF _ _ _ _ _ _
+
+theorem XK.unT (s : Side) (k : Nat) (fw tw : W) (a : Nat) : XK (unT s k fw tw a) := by
+  unfold Validate.unT; xk <;> exact XK.mkImm _
+
+theorem XK.bindR (s : Side) (d t : Nat) (r : Rng) : XK (bindR s d t r) := by
+  unfold Validate.bindR; xk <;> exact XK.noteRng _ _ _
+
+theorem XK.tyOf (side : Nat) (x : LocalId) : XK (tyOf side x) := by unfold Validate.tyOf; xk
+
+theorem XK.add64 (s : Side) (a b : Nat) : XK (add64 s a b) := by
+  unfold Validate.add64; exact XK.bind (XK.binT _ _ _ _ _) (fun _ => XK.pure _)
+
+theorem XK.addrT (side : Nat) (s : Side) (a : Addr) : XK (addrT side s a) := by
+  unfold Validate.addrT; xk <;> exact XK.add64 _ _ _
+
+theorem XK.mkPtr (root off : Nat) : XK (mkPtr root off) := by unfold Validate.mkPtr; xk
+
+theorem XK.addrR (side : Nat) (s : Side) (a : Addr) : XK (addrR side s a) := by
+  unfold Validate.addrR; xk
+
+theorem XK.memK (k : Nat) (args nums : List Nat) : XK (memK k args nums) := by
+  unfold Validate.memK; xk
+
+theorem XK.writeOf (nd : Node) : XK (writeOf nd) := by unfold Validate.writeOf; xk
+
+theorem XK.loadFound (st o : Nat) (w : W) (passed : Array Nat) (found : Option Nat) :
+    XK (loadFound st o w passed found) := by
+  unfold Validate.loadFound; xk
+
+theorem XK.loadGo : ∀ (fuel st o : Nat) (w : W) (passed : Array Nat), XK (loadGo fuel st o w passed)
+  | 0, st, o, w, passed => by rw [Validate.loadGo]; exact XK.loadFound _ _ _ _ _
+  | fuel + 1, st, o, w, passed => by
+    rw [Validate.loadGo]
+    xk
+    all_goals first
+      | exact XK.loadFound _ _ _ _ _
+      | exact XK.loadGo fuel _ _ _ _
+
+theorem XK.loadState (st0 o : Nat) (w : W) : XK (loadState st0 o w) := XK.loadGo _ _ _ _ _
+
+theorem XK.loadReg (r : Reg) (off : Nat) (w : W) : XK (loadReg r off w) := by
+  unfold Validate.loadReg; xk
+
+theorem XK.copyOp (side : Nat) (s : Side) (d src : Addr) (nT : Nat) (nFix : Option Nat) (k : Nat) :
+    XK (copyOp side s d src nT nFix k) := by
+  unfold Validate.copyOp; xk
+
+theorem XK.exec1 (side : Nat) (i : Inst) (s : Side) : XK (exec1 side i s) := by
+  unfold Validate.exec1; xk
+
+theorem XK.assumeCond (s : Side) (c : Nat) (truth : Bool) : XK (assumeCond s c truth) := by
+  unfold Validate.assumeCond; xk
+
+theorem XK.advanceF : ∀ (fuel side : Nat) (xs : List Inst) (s : Side), XK (advanceF fuel side xs s)
+  | 0, _, _, _ => by rw [Validate.advanceF.eq_def]; exact XK.throw _
+  | fuel + 1, side, [], s => by rw [Validate.advanceF.eq_def]; exact XK.pure _
+  | fuel + 1, side, i :: rest, s => by
+    rw [Validate.advanceF.eq_def]
+    dsimp only
+    xk
+    all_goals exact XK.advanceF fuel _ _ _
+
+theorem XK.advance (side : Nat) (xs : List Inst) (s : Side) : XK (advance side xs s) := by
+  unfold Validate.advance; xk; exact XK.advanceF _ _ _ _
+
+theorem XK.joinSide (side j : Nat) (base : Side) (paths : List Side) (keys written : List LocalId) :
+    XK (joinSide side j base paths keys written) := by
+  unfold Validate.joinSide; xk
+
+theorem XK.joinPaths (pre : Side × Side) (paths : List (Side × Side)) (kIn kOut wIn wOut : List LocalId) :
+    XK (joinPaths pre paths kIn kOut wIn wOut) := by
+  unfold Validate.joinPaths; xk <;> exact XK.joinSide _ _ _ _ _ _
+
+theorem XK.checkLoopRel (k : LoopKeys) (a b : Side) (w : String) : XK (checkLoopRel k a b w) := by
+  unfold Validate.checkLoopRel; xk
+
+theorem XK.callRegions (side : Nat) (s : Side) (kind : CallKind) (callee : String)
+    (args : List Operand) (ts : List Nat) : XK (callRegions side s kind callee args ts) := by
+  unfold Validate.callRegions; xk
+
+/-! ## The fragment with blocks, branches out and assumptions -/
+
+mutual
+/-- An instruction of the fragment with structured control: a scalar operation, `ret`,
+`trap`, `br`, `brIf`, `assume`, and `ite` and `block` of such. -/
+def CfI : Inst → Prop
+  | .ite _ t e => CfL t ∧ CfL e
+  | .block _ b => CfL b
+  | .bin .. | .not .. | .zext .. | .trunc .. | .sext .. | .mov .. | .select .. => True
+  | .ret _ | .trap _ _ | .br _ | .brIf _ _ | .assume _ _ => True
+  | _ => False
+
+def CfL : List Inst → Prop
+  | [] => True
+  | i :: rest => CfI i ∧ CfL rest
+end
+
+theorem CfL.append : ∀ {xs ys : List Inst}, CfL xs → CfL ys → CfL (xs ++ ys)
+  | [], _, _, h => h
+  | _ :: _, _, ⟨h1, h2⟩, h => ⟨h1, CfL.append h2 h⟩
+
+theorem cfI_cases {i : Inst} (h : CfI i) : ScalarInst i ∨ (∃ vs, i = .ret vs) ∨
+    (∃ r k, i = .trap r k) ∨ (∃ c t e, i = .ite c t e ∧ CfL t ∧ CfL e) ∨
+    (∃ l b, i = .block l b ∧ CfL b) ∨ (∃ l, i = .br l) ∨ (∃ c l, i = .brIf c l) ∨
+    (∃ c o, i = .assume c o) := by
+  cases i <;> simp only [CfI] at h
+  all_goals first
+    | exact Or.inl trivial
+    | exact Or.inr (Or.inl ⟨_, rfl⟩)
+    | exact Or.inr (Or.inr (Or.inl ⟨_, _, rfl⟩))
+    | exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, _, _, rfl, h.1, h.2⟩)))
+    | exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨_, _, rfl, h⟩))))
+    | exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨_, rfl⟩)))))
+    | exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨_, _, rfl⟩))))))
+    | exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨_, _, rfl⟩))))))
+    | exact absurd h id
+
+/-- Where `advance` stops on this fragment: an instruction both sides must meet (a return,
+a trap, a branch it cannot decide or a guard the linear engine removed, a block, a branch
+out, an assumption), or the end. -/
+def StopC : Option Inst → List Inst → Prop
+  | none, rest => rest = []
+  | some i, _ => (∃ vs, i = .ret vs) ∨ (∃ r k, i = .trap r k) ∨ (∃ c t e, i = .ite c t e) ∨
+      (∃ l b, i = .block l b) ∨ (∃ l, i = .br l) ∨ (∃ c l, i = .brIf c l) ∨
+      (∃ c o, i = .assume c o)
+
+/-- The guards a side skips (the input's, at the sites the linear engine removed). -/
+def ksOf (cfg : Cfg) (side : Nat) : Nat → Bool := fun k => side == 0 && cfg.linSites.contains k
+
+theorem guardSite_ite (c : Operand) (t e : List Inst) : guardSite? (.ite c t e) = FlowSem.guardOf t e := by
+  unfold guardSite? FlowSem.guardOf
+  split <;> split <;> simp_all
+
+/-- The part of `advanceF` after the guard test of an `ite`: decide the condition. -/
+def iteDecide (who : String) (fuel side : Nat) (i : Inst) (c : Operand) (t e rest : List Inst) (s : Side) :
+    M (Option Inst × List Inst × Side) := do
+  let ct ← use side s c
+  match ← decideCond s ct with
+  | some v =>
+    let cs := match c with | .local x => s!"%{x}" | .imm _ n => toString n
+    note s!"{who}: {cs} = {← showTerm 3 ct} decided {v}"
+    advanceF fuel side ((if v then t else e) ++ rest) s
+  | none => return (some i, rest, s)
+
+theorem writes_brIf {c : Operand} {l : String} {xs : List Inst} {x : LocalId} (h : x ∈ writesOf xs) :
+    x ∈ writesOf (Inst.brIf c l :: xs) := by
+  simp only [writesOf, writesOfI, List.nil_append]; exact h
+
+/-- What `advanceF` keeps without a run, on this fragment. -/
+def AdvIP (E : Env) (tm : Std.HashMap LocalId VTy) (results : List VTy) (st st' : St)
+    (xs : List Inst) (s s' : Side) (oi : Option Inst) (rest : List Inst) : Prop :=
+  Grown E st st' ∧ TySide E tm st'.store s' ∧ s'.regs = s.regs ∧ s'.world = s.world ∧
+    StopC oi rest ∧ CfL (pushBack oi rest) ∧ FlowSem.AllTy tm results (pushBack oi rest) ∧
+    (∀ x, x ∉ writesOf xs → s'.vals[x]? = s.vals[x]?) ∧
+    (∀ x, x ∈ writesOf (pushBack oi rest) → x ∈ writesOf xs)
+
+theorem AdvIP.stop {E : Env} {tm : Std.HashMap LocalId VTy} {results : List VTy} {st st' : St}
+    {i : Inst} {xs : List Inst} {s : Side} (g : Grown E st st') (hs : TySide E tm st'.store s)
+    (hk : StopC (some i) xs) (hc : CfL (i :: xs)) (ht : FlowSem.AllTy tm results (i :: xs)) :
+    AdvIP E tm results st st' (i :: xs) s s (some i) xs :=
+  ⟨g, hs, rfl, rfl, hk, hc, ht, fun _ _ => rfl, fun _ h => h⟩
+
+theorem AdvIP.pre {E : Env} {tm : Std.HashMap LocalId VTy} {results : List VTy} {st st1 st' : St}
+    {xs : List Inst} {s s' : Side} {oi : Option Inst} {rest : List Inst} (g : Grown E st st1)
+    (h : AdvIP E tm results st1 st' xs s s' oi rest) : AdvIP E tm results st st' xs s s' oi rest :=
+  ⟨g.trans h.1, h.2⟩
+
+theorem iteDecide_ip {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {results : List VTy}
+    {who : String} {fuel side : Nat} {c : Operand} {t e xs : List Inst} {s s' : Side} {oi : Option Inst}
+    {rest : List Inst} {st st' : St}
+    (ih : ∀ {st st' : St} {xs : List Inst} {s' : Side} {oi : Option Inst} {rest : List Inst},
+      CfL xs → FlowSem.AllTy tm results xs → Inv E st.store → TySide E tm st.store s →
+      Ok (advanceF fuel side xs s) cfg st (oi, rest, s') st' → AdvIP E tm results st st' xs s s' oi rest)
+    (hbt : CfL t) (hbe : CfL e) (hbr : CfL xs) (htc : ∃ v, FlowSem.OpTy tm c (.bv v))
+    (htt : FlowSem.AllTy tm results t) (hte : FlowSem.AllTy tm results e)
+    (htx : FlowSem.AllTy tm results xs) (hinv : Inv E st.store) (hs : TySide E tm st.store s)
+    (h : Ok (iteDecide who fuel side (.ite c t e) c t e xs s) cfg st (oi, rest, s') st') :
+    AdvIP E tm results st st' (Inst.ite c t e :: xs) s s' oi rest := by
+  unfold iteDecide at h
+  obtain ⟨vw, htc⟩ := htc
+  ok_step h as ct st2 h2
+  obtain ⟨g2, l2, -⟩ := use_ip hinv hs htc h2
+  ok_step h as dc st3 h3
+  rw [RO.decideCond s ct cfg st2 dc st3 h3] at h
+  split at h
+  · next v =>
+    ok_step h as str st4 h4
+    rw [RO.showTerm 3 ct cfg st2 str st4 h4] at h
+    ok_step h as u st5 h5
+    obtain ⟨hs5, hn5, -⟩ := note_spec h5
+    have g5 : Grown E st st5 := g2.trans (Grown.same g2.inv hs5 hn5)
+    obtain ⟨g', hs', hr', hw', hstop, hb', ht', hfr', hwr'⟩ :=
+      ih (xs := (if v = true then t else e) ++ xs) (CfL.append (by split <;> assumption) hbr)
+        (allTy_append (by split <;> assumption) htx) g5.inv (hs.prefix g5.pre) h
+    exact ⟨g5.trans g', hs', hr', hw', hstop, hb', ht',
+      fun x hx => hfr' x (fun hm => hx (writes_arm hm)), fun x hx => writes_arm (hwr' x hx)⟩
+  · rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+    simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+    refine AdvIP.stop g2 (hs.prefix g2.pre) (Or.inr (Or.inr (Or.inl ⟨c, t, e, rfl⟩)))
+      ⟨⟨hbt, hbe⟩, hbr⟩ ?_
+    unfold FlowSem.AllTy; exact ⟨⟨vw, htc⟩, htx, htt, hte⟩
+
+theorem advanceF_cfip {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {results : List VTy} :
+    ∀ (fuel : Nat) {st st' : St} {side : Nat} {xs : List Inst} {s s' : Side}
+      {oi : Option Inst} {rest : List Inst},
+    CfL xs → FlowSem.AllTy tm results xs → Inv E st.store → TySide E tm st.store s →
+    Ok (advanceF fuel side xs s) cfg st (oi, rest, s') st' → AdvIP E tm results st st' xs s s' oi rest := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro st st' side xs s s' oi rest _ _ _ _ h
+    rw [advanceF.eq_def] at h; exact absurd h not_ok_throw
+  | succ fuel ih =>
+    intro st st' side xs s s' oi rest hbr hty' hinv hs h
+    cases xs with
+    | nil =>
+      rw [advanceF.eq_def] at h
+      simp only at h
+      rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+      simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+      exact ⟨Grown.refl hinv, hs, rfl, rfl, rfl, by simp [pushBack, CfL],
+        by simp [pushBack, FlowSem.AllTy], fun _ _ => rfl, fun _ h => h⟩
+    | cons i xs =>
+      have hbr0 := hbr
+      have hty0 := hty'
+      obtain ⟨hbi, hbr'⟩ := hbr
+      unfold FlowSem.AllTy at hty'
+      obtain ⟨hti, hty'', htyi⟩ := hty'
+      rw [advanceF.eq_def] at h
+      simp only at h
+      ok_step h as u st1 h1
+      obtain ⟨hs1, he1, hn1⟩ := step_spec h1
+      have g0 : Grown E st st1 := Grown.same hinv hs1 hn1
+      have hs0 : TySide E tm st1.store s := by rw [hs1]; exact hs
+      have stop_here : ∀ (h : Ok (pure (some i, xs, s)) cfg st1 (oi, rest, s') st'),
+          StopC (some i) xs → AdvIP E tm results st st' (i :: xs) s s' oi rest := by
+        intro h hk
+        rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+        simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+        exact AdvIP.stop g0 hs0 hk hbr0 hty0
+      rcases cfI_cases hbi with hsc | ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ | ⟨c, t, e, rfl, hbt, hbe⟩ |
+        ⟨l, b, rfl, hbb⟩ | ⟨l, rfl⟩ | ⟨c, l, rfl⟩ | ⟨c, org, rfl⟩
+      · have hloc : isLocal i = true := isLocal_of_scalar hsc
+        split at h
+        · next c t e => exact absurd rfl (scalar_not_ite hsc (c := c) (t := t) (e := e))
+        · next c l => exact absurd rfl (scalar_not_brIf hsc (c := c) (l := l))
+        · simp only [hloc, ↓reduceIte] at h
+          ok_step h as s1 st2 h2
+          obtain ⟨g2, hs2, hr2⟩ := exec1_ip hsc g0.inv hs0 hti h2
+          obtain ⟨hfr, -, hwor⟩ := exec1_frame hsc h2
+          obtain ⟨g', hs', hr', hw', hstop, hb', ht', hfr', hwr'⟩ := ih hbr' hty'' g2.inv hs2 h
+          refine ⟨(g0.trans g2).trans g', hs', by rw [hr', hr2], by rw [hw', hwor], hstop, hb', ht',
+            fun x hx => ?_, fun x hx => ?_⟩
+          · simp only [writesOf, List.mem_append, not_or] at hx
+            rw [hfr' x hx.2, hfr x hx.1]
+          · simp only [writesOf, List.mem_append]; exact Or.inr (hwr' x hx)
+      · simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
+        exact stop_here h (Or.inl ⟨vs, rfl⟩)
+      · simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
+        exact stop_here h (Or.inr (Or.inl ⟨r, k, rfl⟩))
+      · -- a branch: a guard this side skips is a stop; otherwise decided or a stop
+        simp only at h
+        have dec : ∀ who, Ok (iteDecide who fuel side (.ite c t e) c t e xs s) cfg st1 (oi, rest, s') st' →
+            AdvIP E tm results st st' (Inst.ite c t e :: xs) s s' oi rest := fun _ h =>
+          AdvIP.pre g0 (iteDecide_ip ih hbt hbe hbr' hti htyi.1 htyi.2 hty'' g0.inv hs0 h)
+        split at h
+        · split at h
+          · ok_step h as cf st1' h1'
+            rw [ok_read] at h1'; obtain ⟨rfl, rfl⟩ := h1'
+            split at h
+            · exact stop_here h (Or.inr (Or.inr (Or.inl ⟨c, t, e, rfl⟩)))
+            · exact dec "input" h
+          · exact dec "input" h
+        · exact dec "output" h
+      · simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
+        exact stop_here h (Or.inr (Or.inr (Or.inr (Or.inl ⟨l, b, rfl⟩))))
+      · simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
+        exact stop_here h (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨l, rfl⟩)))))
+      · -- `brIf`: followed if this side decides it
+        simp only at h
+        obtain ⟨vw, htc⟩ := hti
+        ok_step h as ct st2 h2
+        obtain ⟨g2, l2, -⟩ := use_ip g0.inv hs0 htc h2
+        ok_step h as dc st3 h3
+        rw [RO.decideCond s ct cfg st2 dc st3 h3] at h
+        split at h
+        · rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+          simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+          refine ⟨g0.trans g2, hs0.prefix g2.pre, rfl, rfl,
+            Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨l, rfl⟩)))), ⟨trivial, hbr'⟩, ?_,
+            fun _ _ => rfl, fun x hx => ?_⟩
+          · unfold FlowSem.AllTy; exact ⟨trivial, hty'', trivial⟩
+          · simp only [pushBack, writesOf, writesOfI, List.nil_append] at hx ⊢; exact hx
+        · obtain ⟨g', hs', hr', hw', hstop, hb', ht', hfr', hwr'⟩ :=
+            ih hbr' hty'' g2.inv (hs0.prefix g2.pre) h
+          exact ⟨(g0.trans g2).trans g', hs', hr', hw', hstop, hb', ht',
+            fun x hx => hfr' x (fun hm => hx (writes_brIf hm)), fun x hx => writes_brIf (hwr' x hx)⟩
+        · rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+          simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+          exact AdvIP.stop (g0.trans g2) (hs0.prefix g2.pre)
+            (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c, l, rfl⟩)))))) hbr0 hty0
+      · simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
+        exact stop_here h (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨c, org, rfl⟩))))))
+
+/-! ### `advance` against the run -/
+
+theorem dropGI_keep {K : Nat → Bool} {c : Operand} {t e : List Inst}
+    (hk : ∀ k, FlowSem.guardOf t e = some k → K k = false) :
+    FlowSem.dropGI K (.ite c t e) = .ite c (FlowSem.dropG K t) (FlowSem.dropG K e) := by
+  unfold FlowSem.dropGI
+  split
+  · next k hg =>
+    rw [hk k hg]; simp only [Bool.false_eq_true, ↓reduceIte]
+    unfold FlowSem.guardOf at hg
+    split at hg
+    · cases hg; simp [FlowSem.dropG, FlowSem.dropGI]
+    · cases hg
+  · rfl
+
+theorem dropG_cons (K : Nat → Bool) (i : Inst) (xs : List Inst) :
+    FlowSem.dropG K (i :: xs) = FlowSem.dropGI K i :: FlowSem.dropG K xs := rfl
+
+theorem dropG_ite_arm (K : Nat → Bool) (v : Bool) (t e xs : List Inst) :
+    FlowSem.dropG K ((if v = true then t else e) ++ xs) =
+      (if v = true then FlowSem.dropG K t else FlowSem.dropG K e) ++ FlowSem.dropG K xs := by
+  rw [FlowSem.dropG_append]; cases v <;> rfl
+
+/-- What `advanceF` keeps against the run, on this fragment (`K`: the guards the side skips;
+the run is of the list with those guards ruled out). -/
+def AdvRun (E : Env) (tm : Std.HashMap LocalId VTy) (results : List VTy) (K : Nat → Bool)
+    (st st' : St) (xs : List Inst) (s s' : Side) (σ σ' : FlowSem.State) (oi : Option Inst)
+    (rest : List Inst) : Prop :=
+  (∀ o, FlowSem.Reach (FlowSem.dropG K xs) σ o ↔ FlowSem.Reach (FlowSem.dropG K (pushBack oi rest)) σ' o) ∧
+    Stepped E tm st st' s' σ' false ∧ s'.regs = s.regs ∧ s'.world = s.world ∧ StopC oi rest ∧
+    CfL (pushBack oi rest) ∧ FlowSem.AllTy tm results (pushBack oi rest) ∧
+    (∀ x, x ∉ writesOf xs → s'.vals[x]? = s.vals[x]?) ∧
+    (∀ x, x ∈ writesOf (pushBack oi rest) → x ∈ writesOf xs)
+
+theorem AdvRun.stop {E : Env} {tm : Std.HashMap LocalId VTy} {results : List VTy} {K : Nat → Bool}
+    {st st' : St} {i : Inst} {xs : List Inst} {s : Side} {σ : FlowSem.State}
+    (hs : Stepped E tm st st' s σ false) (hk : StopC (some i) xs) (hc : CfL (i :: xs))
+    (ht : FlowSem.AllTy tm results (i :: xs)) :
+    AdvRun E tm results K st st' (i :: xs) s s σ σ (some i) xs :=
+  ⟨fun _ => Iff.rfl, hs, rfl, rfl, hk, hc, ht, fun _ _ => rfl, fun _ h => h⟩
+
+theorem AdvRun.pre {E : Env} {tm : Std.HashMap LocalId VTy} {results : List VTy} {K : Nat → Bool}
+    {st st1 st' : St} {xs : List Inst} {s s' : Side} {σ σ' : FlowSem.State} {oi : Option Inst}
+    {rest : List Inst} (g : Stepped E tm st st1 s σ false)
+    (h : AdvRun E tm results K st1 st' xs s s' σ σ' oi rest) :
+    AdvRun E tm results K st st' xs s s' σ σ' oi rest :=
+  ⟨h.1, g.trans h.2.1, h.2.2⟩
+
+theorem iteDecide_run {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {results : List VTy}
+    {K : Nat → Bool} {who : String} {fuel side : Nat} {c : Operand} {t e xs : List Inst}
+    {s s' : Side} {oi : Option Inst} {rest : List Inst} {st st' : St} {σ : FlowSem.State}
+    (ih : ∀ {st st' : St} {xs : List Inst} {s s' : Side} {oi : Option Inst} {rest : List Inst}
+      {σ : FlowSem.State},
+      CfL xs → FlowSem.AllTy tm results xs → Inv E st.store → PathOK E st.store s →
+      SideRel E st.store s σ false → TyEnv tm σ →
+      Ok (advanceF fuel side xs s) cfg st (oi, rest, s') st' →
+      ∃ σ', AdvRun E tm results K st st' xs s s' σ σ' oi rest)
+    (hk : ∀ k, FlowSem.guardOf t e = some k → K k = false)
+    (hbt : CfL t) (hbe : CfL e) (hbr : CfL xs) (htc : ∃ v, FlowSem.OpTy tm c (.bv v))
+    (htt : FlowSem.AllTy tm results t) (hte : FlowSem.AllTy tm results e)
+    (htx : FlowSem.AllTy tm results xs) (hinv : Inv E st.store) (hp : PathOK E st.store s)
+    (hrel : SideRel E st.store s σ false) (hty : TyEnv tm σ)
+    (h : Ok (iteDecide who fuel side (.ite c t e) c t e xs s) cfg st (oi, rest, s') st') :
+    ∃ σ', AdvRun E tm results K st st' (Inst.ite c t e :: xs) s s' σ σ' oi rest := by
+  unfold iteDecide at h
+  obtain ⟨vw, htc⟩ := htc
+  have h0 : Stepped E tm st st s σ false := Stepped.refl hinv hp hrel hty
+  ok_step h as ct st2 h2
+  obtain ⟨vc, hvc, mc⟩ := use_spec hinv hrel h2
+  have h2s : Stepped E tm st st2 s σ false := h0.grow mc
+  ok_step h as dc st3 h3
+  obtain ⟨hs3, hdc⟩ := decideCond_spec mc.inv (hp.prefix mc.pre) mc.lt h3
+  rw [hs3] at h
+  rw [mc.eqv] at hdc
+  have hdrop : ∀ o, FlowSem.Reach (FlowSem.dropG K (Inst.ite c t e :: xs)) σ o ↔
+      FlowSem.Reach ((if vc ≠ 0 then FlowSem.dropG K t else FlowSem.dropG K e) ++ FlowSem.dropG K xs) σ o := by
+    intro o; rw [dropG_cons, dropGI_keep hk]; exact FlowSem.reach_ite hvc
+  split at h
+  · next v =>
+    ok_step h as str st4 h4
+    rw [RO.showTerm 3 ct cfg st2 str st4 h4] at h
+    ok_step h as u st5 h5
+    obtain ⟨hs5, hn5, he5⟩ := note_spec h5
+    have h5s : Stepped E tm st st5 s σ false := h2s.keep hs5 he5 hn5
+    have hv : (if v = true then FlowSem.dropG K t else FlowSem.dropG K e) =
+        (if vc ≠ 0 then FlowSem.dropG K t else FlowSem.dropG K e) := by
+      have := hdc v rfl
+      cases v <;> simp at this ⊢ <;> simp [this]
+    obtain ⟨σ', hre, hst', hr', hw', hstop, hb', ht', hfr', hwr'⟩ :=
+      ih (xs := (if v = true then t else e) ++ xs) (CfL.append (by split <;> assumption) hbr)
+        (allTy_append (by split <;> assumption) htx) h5s.inv h5s.path h5s.rel h5s.ty h
+    refine ⟨σ', fun o => (hdrop o).trans ?_, h5s.trans hst', hr', hw', hstop, hb', ht',
+      fun x hx => hfr' x (fun hm => hx (writes_arm hm)), fun x hx => writes_arm (hwr' x hx)⟩
+    rw [← hv, ← dropG_ite_arm]; exact hre o
+  · rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+    simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+    refine ⟨σ, AdvRun.stop h2s (Or.inr (Or.inr (Or.inl ⟨c, t, e, rfl⟩))) ⟨⟨hbt, hbe⟩, hbr⟩ ?_⟩
+    unfold FlowSem.AllTy; exact ⟨⟨vw, htc⟩, htx, htt, hte⟩
+
+theorem advanceF_cf {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {results : List VTy} :
+    ∀ (fuel : Nat) {st st' : St} {side : Nat} {xs : List Inst} {s s' : Side}
+      {oi : Option Inst} {rest : List Inst} {σ : FlowSem.State},
+    CfL xs → FlowSem.AllTy tm results xs → Inv E st.store → PathOK E st.store s →
+    SideRel E st.store s σ false → TyEnv tm σ →
+    Ok (advanceF fuel side xs s) cfg st (oi, rest, s') st' →
+    ∃ σ', AdvRun E tm results (ksOf cfg side) st st' xs s s' σ σ' oi rest := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro st st' side xs s s' oi rest σ _ _ _ _ _ _ h
+    rw [advanceF.eq_def] at h; exact absurd h not_ok_throw
+  | succ fuel ih =>
+    intro st st' side xs s s' oi rest σ hbr hty' hinv hp hrel hty h
+    cases xs with
+    | nil =>
+      rw [advanceF.eq_def] at h
+      simp only at h
+      rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+      simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+      exact ⟨σ, fun o => Iff.rfl, Stepped.refl hinv hp hrel hty, rfl, rfl, rfl,
+        by simp [pushBack, CfL], by simp [pushBack, FlowSem.AllTy], fun _ _ => rfl, fun _ h => h⟩
+    | cons i xs =>
+      have hbr0 := hbr
+      have hty0 := hty'
+      obtain ⟨hbi, hbr'⟩ := hbr
+      unfold FlowSem.AllTy at hty'
+      obtain ⟨hti, hty'', htyi⟩ := hty'
+      rw [advanceF.eq_def] at h
+      simp only at h
+      ok_step h as u st1 h1
+      obtain ⟨hs1, he1, hn1⟩ := step_spec h1
+      have h0 : Stepped E tm st st1 s σ false := (Stepped.refl hinv hp hrel hty).same hs1 he1 hn1
+      have stop_here : ∀ (h : Ok (pure (some i, xs, s)) cfg st1 (oi, rest, s') st'),
+          StopC (some i) xs → ∃ σ', AdvRun E tm results (ksOf cfg side) st st' (i :: xs) s s' σ σ' oi rest := by
+        intro h hk
+        rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+        simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+        exact ⟨σ, AdvRun.stop h0 hk hbr0 hty0⟩
+      rcases cfI_cases hbi with hsc | ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ | ⟨c, t, e, rfl, hbt, hbe⟩ |
+        ⟨l, b, rfl, hbb⟩ | ⟨l, rfl⟩ | ⟨c, l, rfl⟩ | ⟨c, org, rfl⟩
+      · -- a scalar instruction: `exec1`, then on
+        have hloc : isLocal i = true := isLocal_of_scalar hsc
+        split at h
+        · next c t e => exact absurd rfl (scalar_not_ite hsc (c := c) (t := t) (e := e))
+        · next c l => exact absurd rfl (scalar_not_brIf hsc (c := c) (l := l))
+        · simp only [hloc, ↓reduceIte] at h
+          ok_step h as s1 st2 h2
+          have hinv1 : Inv E st1.store := by rw [hs1]; exact hinv
+          have hp1 : PathOK E st1.store s := by rw [hs1]; exact hp
+          have hrel1 : SideRel E st1.store s σ false := by rw [hs1]; exact hrel
+          obtain ⟨σ1, hex, hst⟩ := exec1_spec hsc hinv1 hp1 hrel1 hty hti h2
+          obtain ⟨hfr, hreg, hwor⟩ := exec1_frame hsc h2
+          obtain ⟨σ', hre, hst', hr', hw', hstop, hb', ht', hfr', hwr'⟩ :=
+            ih hbr' hty'' hst.inv hst.path hst.rel hst.ty h
+          have hdi : FlowSem.dropGI (ksOf cfg side) i = i := by
+            cases i <;> simp only [ScalarInst] at hsc <;> rfl
+          refine ⟨σ', fun o => ?_, (h0.trans hst).trans hst',
+            by rw [hr', hreg], by rw [hw', hwor], hstop, hb', ht', fun x hx => ?_, fun x hx => ?_⟩
+          · rw [dropG_cons, hdi]; exact (reach_step (fun n rest => hex n rest) o).trans (hre o)
+          · simp only [writesOf, List.mem_append, not_or] at hx
+            rw [hfr' x hx.2, hfr x hx.1]
+          · simp only [writesOf, List.mem_append]; exact Or.inr (hwr' x hx)
+      · simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
+        exact stop_here h (Or.inl ⟨vs, rfl⟩)
+      · simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
+        exact stop_here h (Or.inr (Or.inl ⟨r, k, rfl⟩))
+      · -- a branch: a guard this side skips is a stop; otherwise decided or a stop
+        simp only at h
+        have dec : ∀ who, (∀ k, FlowSem.guardOf t e = some k → ksOf cfg side k = false) →
+            Ok (iteDecide who fuel side (.ite c t e) c t e xs s) cfg st1 (oi, rest, s') st' →
+            ∃ σ', AdvRun E tm results (ksOf cfg side) st st' (Inst.ite c t e :: xs) s s' σ σ' oi rest :=
+          fun _ hk h => by
+            obtain ⟨σ', hσ'⟩ := iteDecide_run ih hk hbt hbe hbr' hti htyi.1 htyi.2 hty'' h0.inv h0.path
+              h0.rel h0.ty h
+            exact ⟨σ', hσ'.pre h0⟩
+        split at h
+        · next hside =>
+          split at h
+          · next k hgk =>
+            ok_step h as cf st1' h1'
+            rw [ok_read] at h1'; obtain ⟨rfl, rfl⟩ := h1'
+            split at h
+            · exact stop_here h (Or.inr (Or.inr (Or.inl ⟨c, t, e, rfl⟩)))
+            · next hc =>
+              refine dec "input" (fun k' hk' => ?_) h
+              rw [← guardSite_ite c, hgk] at hk'; cases hk'
+              simp only [ksOf, Bool.and_eq_false_iff]; exact Or.inr (by simpa using hc)
+          · next hng =>
+            refine dec "input" (fun k' hk' => ?_) h
+            rw [← guardSite_ite c] at hk'; exact absurd hk' (hng k')
+        · next hside =>
+          refine dec "output" (fun k' _ => ?_) h
+          simp only [ksOf, Bool.and_eq_false_iff]; exact Or.inl (by simpa using hside)
+      · simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
+        exact stop_here h (Or.inr (Or.inr (Or.inr (Or.inl ⟨l, b, rfl⟩))))
+      · simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
+        exact stop_here h (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨l, rfl⟩)))))
+      · -- `brIf`: followed if this side decides it
+        simp only at h
+        obtain ⟨vw, htc⟩ := hti
+        ok_step h as ct st2 h2
+        obtain ⟨vc, hvc, mc⟩ := use_spec h0.inv h0.rel h2
+        have h2s : Stepped E tm st st2 s σ false := h0.grow mc
+        ok_step h as dc st3 h3
+        obtain ⟨hs3, hdc⟩ := decideCond_spec mc.inv (h0.path.prefix mc.pre) mc.lt h3
+        rw [hs3] at h
+        rw [mc.eqv] at hdc
+        split at h
+        · -- decided taken: a branch out
+          rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+          simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+          have hv : vc ≠ 0 := by have := hdc true rfl; simpa using this
+          refine ⟨σ, fun o => ?_, h2s, rfl, rfl,
+            Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨l, rfl⟩)))), ⟨trivial, hbr'⟩, ?_,
+            fun _ _ => rfl, fun x hx => ?_⟩
+          · simp only [pushBack, dropG_cons]
+            show FlowSem.Reach (Inst.brIf c l :: _) σ o ↔ FlowSem.Reach (Inst.br l :: _) σ o
+            rw [FlowSem.reach_brIf hvc, FlowSem.reach_br]
+            constructor
+            · rintro (⟨_, h⟩ | ⟨h0, _⟩)
+              · exact h
+              · exact absurd h0 hv
+            · intro h; exact Or.inl ⟨hv, h⟩
+          · unfold FlowSem.AllTy; exact ⟨trivial, hty'', trivial⟩
+          · simp only [pushBack, writesOf, writesOfI, List.nil_append] at hx ⊢; exact hx
+        · -- decided not taken
+          have hv : vc = 0 := by have := hdc false rfl; simpa using this
+          obtain ⟨σ', hre, hst', hr', hw', hstop, hb', ht', hfr', hwr'⟩ :=
+            ih hbr' hty'' h2s.inv h2s.path h2s.rel h2s.ty h
+          refine ⟨σ', fun o => ?_, h2s.trans hst', hr', hw', hstop, hb', ht',
+            fun x hx => hfr' x (fun hm => hx (writes_brIf hm)), fun x hx => writes_brIf (hwr' x hx)⟩
+          rw [dropG_cons]
+          show FlowSem.Reach (Inst.brIf c l :: _) σ o ↔ _
+          rw [FlowSem.reach_brIf hvc]
+          constructor
+          · rintro (⟨h0, _⟩ | ⟨_, h⟩)
+            · exact absurd hv h0
+            · exact (hre o).mp h
+          · intro h; exact Or.inr ⟨hv, (hre o).mpr h⟩
+        · rw [ok_pure] at h; obtain ⟨heq, rfl⟩ := h
+          simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl, rfl⟩ := heq
+          exact ⟨σ, AdvRun.stop h2s (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c, l, rfl⟩))))))
+            hbr0 hty0⟩
+      · simp only [isLocal, Bool.false_eq_true, ↓reduceIte] at h
+        exact stop_here h (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨c, org, rfl⟩))))))
+
+/-! ### Branches out: the recorded exits -/
+
+/-- The paths recorded so far that branch to `l`. -/
+def ex (st : St) (l : String) : Array (Side × Side) := st.exits.getD l #[]
+
+theorem ex_of_exits {st st' : St} (h : st'.exits = st.exits) (l : String) : ex st' l = ex st l := by
+  simp only [ex, h]
+
+theorem addExit_spec {cfg : Cfg} {st st' : St} {l : String} {p : Side × Side} {u : Unit}
+    (h : Ok (addExit l p) cfg st u st') :
+    st'.store = st.store ∧ st'.next = st.next ∧
+      ∀ l', ex st' l' = if l' = l then ex st l ++ #[p] else ex st l' := by
+  unfold addExit at h; rw [ok_modify] at h; subst h
+  refine ⟨rfl, rfl, fun l' => ?_⟩
+  simp only [ex, Std.HashMap.getD_insert, beq_iff_eq]
+  by_cases hl : l' = l
+  · subst hl; simp only [↓reduceIte, true_and]; exact Array.push_eq_append
+  · simp [hl, Ne.symm hl]
+
+theorem takeExits_spec {cfg : Cfg} {st st' : St} {l : String} {es : Array (Side × Side)}
+    (h : Ok (takeExits l) cfg st es st') :
+    es = ex st l ∧ st'.store = st.store ∧ st'.next = st.next ∧
+      ∀ l', ex st' l' = if l' = l then #[] else ex st l' := by
+  unfold takeExits at h; rw [ok_modifyGet] at h; obtain ⟨rfl, rfl⟩ := h
+  refine ⟨rfl, rfl, rfl, fun l' => ?_⟩
+  simp only [ex, Std.HashMap.getD_erase, beq_iff_eq]
+  by_cases hl : l' = l
+  · subst hl; simp
+  · simp [hl, Ne.symm hl]
+
+/-- Putting back the exits of an outer block of the same label (`blockBoth`, `loopRound`). -/
+theorem restore_spec {cfg : Cfg} {st st' : St} {l : String} {saved : Array (Side × Side)} {u : Unit}
+    (h0 : ex st l = #[])
+    (h : Ok (modify fun (st : St) => if saved.isEmpty then st else { st with exits := st.exits.insert l saved } : M Unit) cfg st u st') :
+    st'.store = st.store ∧ st'.next = st.next ∧ ∀ l', ex st' l' = if l' = l then saved else ex st l' := by
+  rw [ok_modify] at h; subst h
+  split
+  · next he =>
+    refine ⟨rfl, rfl, fun l' => ?_⟩
+    by_cases hl : l' = l
+    · subst hl; simp only [↓reduceIte, h0]; exact (Array.isEmpty_iff.mp he).symm
+    · simp [hl]
+  · refine ⟨rfl, rfl, fun l' => ?_⟩
+    simp only [ex, Std.HashMap.getD_insert, beq_iff_eq]
+    by_cases hl : l' = l
+    · subst hl; simp
+    · simp [hl, Ne.symm hl]
+
+/-- `a'` agrees with `a` on every local `xs` cannot write. -/
+def Frame (xs : List Inst) (a a' : Side) : Prop := ∀ x, x ∉ writesOf xs → a'.vals[x]? = a.vals[x]?
+
+theorem Frame.refl (xs : List Inst) (a : Side) : Frame xs a a := fun _ _ => rfl
+
+theorem Frame.trans {xs xs1 : List Inst} {a a1 a2 : Side} (h1 : Frame xs a a1) (h2 : Frame xs1 a1 a2)
+    (hw : ∀ x, x ∈ writesOf xs1 → x ∈ writesOf xs) : Frame xs a a2 :=
+  fun x hx => by rw [h2 x (fun hm => hx (hw x hm)), h1 x hx]
+
+/-- What a walk of `xs`, `ys` from `a`, `b` adds to the recorded exits: paths whose sides keep
+the types and the memory, and agree with the start on what the lists cannot write. -/
+def ExitsOK (E : Env) (tm0 tm1 : Std.HashMap LocalId VTy) (w : Nat) (xs ys : List Inst)
+    (a b : Side) (st st' : St) : Prop :=
+  ∀ l, ∃ new : Array (Side × Side), ex st' l = ex st l ++ new ∧ ∀ p ∈ new,
+    SideOk E tm0 st'.store w p.1 ∧ SideOk E tm1 st'.store w p.2 ∧ Frame xs a p.1 ∧ Frame ys b p.2
+
+theorem ExitsOK.same {E : Env} {tm0 tm1 : Std.HashMap LocalId VTy} {w : Nat} {xs ys : List Inst}
+    {a b : Side} {st st' : St} (h : st'.exits = st.exits) : ExitsOK E tm0 tm1 w xs ys a b st st' :=
+  fun l => ⟨#[], by rw [ex_of_exits h]; simp, fun p hp => by simp at hp⟩
+
+theorem ExitsOK.trans {E : Env} {tm0 tm1 : Std.HashMap LocalId VTy} {w : Nat}
+    {xs ys xs1 ys1 : List Inst} {a b a1 b1 : Side} {st st1 st' : St}
+    (h1 : ExitsOK E tm0 tm1 w xs ys a b st st1) (hp : Prefix st1.store.nodes st'.store.nodes)
+    (h2 : ExitsOK E tm0 tm1 w xs1 ys1 a1 b1 st1 st')
+    (fa : Frame xs a a1) (fb : Frame ys b b1)
+    (wa : ∀ x, x ∈ writesOf xs1 → x ∈ writesOf xs) (wb : ∀ x, x ∈ writesOf ys1 → x ∈ writesOf ys) :
+    ExitsOK E tm0 tm1 w xs ys a b st st' := by
+  intro l
+  obtain ⟨n1, e1, p1⟩ := h1 l
+  obtain ⟨n2, e2, p2⟩ := h2 l
+  refine ⟨n1 ++ n2, by rw [e2, e1, Array.append_assoc], fun p hp' => ?_⟩
+  rcases Array.mem_append.mp hp' with hm | hm
+  · obtain ⟨s1, s2, f1, f2⟩ := p1 p hm
+    exact ⟨s1.prefix hp, s2.prefix hp, f1, f2⟩
+  · obtain ⟨s1, s2, f1, f2⟩ := p2 p hm
+    exact ⟨s1, s2, fa.trans f1 wa, fb.trans f2 wb⟩
+
+/-- What a walk keeps without a run, on this fragment. -/
+structure IPres (E : Env) (tm0 tm1 : Std.HashMap LocalId VTy) (w : Nat) (xs ys : List Inst)
+    (a b : Side) (st st' : St) (res : Option (Side × Side)) : Prop where
+  grown : Grown E st st'
+  fresh : Fresh st'.store st'.next
+  fall  : ∀ a' b', res = some (a', b') →
+    SideOk E tm0 st'.store w a' ∧ SideOk E tm1 st'.store w b' ∧ Frame xs a a' ∧ Frame ys b b'
+  exits : ExitsOK E tm0 tm1 w xs ys a b st st'
+
+/-- A walk that goes on from a later point: what holds from there holds from here. -/
+theorem IPres.cont {E : Env} {tm0 tm1 : Std.HashMap LocalId VTy} {w : Nat}
+    {xs ys xs1 ys1 : List Inst} {a b a1 b1 : Side} {st st1 st' : St} {res : Option (Side × Side)}
+    (g : Grown E st st1) (hx : ExitsOK E tm0 tm1 w xs ys a b st st1)
+    (fa : Frame xs a a1) (fb : Frame ys b b1)
+    (wa : ∀ x, x ∈ writesOf xs1 → x ∈ writesOf xs) (wb : ∀ x, x ∈ writesOf ys1 → x ∈ writesOf ys)
+    (h : IPres E tm0 tm1 w xs1 ys1 a1 b1 st1 st' res) : IPres E tm0 tm1 w xs ys a b st st' res where
+  grown := g.trans h.grown
+  fresh := h.fresh
+  fall a' b' hr := by
+    obtain ⟨s1, s2, f1, f2⟩ := h.fall a' b' hr
+    exact ⟨s1, s2, fa.trans f1 wa, fb.trans f2 wb⟩
+  exits := hx.trans h.grown.pre h.exits fa fb wa wb
+
+/-- A walk that ends here (a return, a trap, a branch out recorded before). -/
+theorem IPres.stop {E : Env} {tm0 tm1 : Std.HashMap LocalId VTy} {w : Nat}
+    {xs ys : List Inst} {a b : Side} {st st' : St}
+    (g : Grown E st st') (hf : Fresh st'.store st'.next) (hx : ExitsOK E tm0 tm1 w xs ys a b st st') :
+    IPres E tm0 tm1 w xs ys a b st st' none :=
+  ⟨g, hf, fun _ _ h => (by cases h), hx⟩
+
+theorem advance_cfip {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {results : List VTy}
+    {st st' : St} {side : Nat} {xs : List Inst} {s s' : Side} {oi : Option Inst} {rest : List Inst}
+    (hbr : CfL xs) (hty : FlowSem.AllTy tm results xs) (hinv : Inv E st.store)
+    (hs : TySide E tm st.store s) (h : Ok (advance side xs s) cfg st (oi, rest, s') st') :
+    AdvIP E tm results st st' xs s s' oi rest := by
+  unfold advance at h
+  ok_step h as c st1 h1
+  rw [ok_read] at h1; obtain ⟨rfl, rfl⟩ := h1
+  exact advanceF_cfip _ hbr hty hinv hs h
+
+theorem advance_cf {E : Env} {cfg : Cfg} {tm : Std.HashMap LocalId VTy} {results : List VTy}
+    {st st' : St} {side : Nat} {xs : List Inst} {s s' : Side} {oi : Option Inst} {rest : List Inst}
+    {σ : FlowSem.State} (hbr : CfL xs) (hty' : FlowSem.AllTy tm results xs) (hinv : Inv E st.store)
+    (hp : PathOK E st.store s) (hrel : SideRel E st.store s σ false) (hty : TyEnv tm σ)
+    (h : Ok (advance side xs s) cfg st (oi, rest, s') st') :
+    ∃ σ', AdvRun E tm results (ksOf cfg side) st st' xs s s' σ σ' oi rest := by
+  unfold advance at h
+  ok_step h as c st1 h1
+  rw [ok_read] at h1; obtain ⟨rfl, rfl⟩ := h1
+  exact advanceF_cf _ hbr hty' hinv hp hrel hty h
+
+/-- The run-free invariant of `walk` at fuel `n`. -/
+def IPw (cfg : Cfg) (tm0 tm1 : Std.HashMap LocalId VTy) (results : List VTy) (w : Nat) (n : Nat) : Prop :=
+  ∀ (E : Env) {st st' : St} {xs ys : List Inst} {a b : Side} {res : Option (Side × Side)},
+    CfL xs → CfL ys → FlowSem.AllTy tm0 results xs → FlowSem.AllTy tm1 results ys →
+    Inv E st.store → Fresh st.store st.next → SideOk E tm0 st.store w a → SideOk E tm1 st.store w b →
+    Ok (walk n xs ys a b) cfg st res st' → IPres E tm0 tm1 w xs ys a b st st' res
+
+/-- The run-free invariant of `blockBoth` at fuel `n`. -/
+def IPb (cfg : Cfg) (tm0 tm1 : Std.HashMap LocalId VTy) (results : List VTy) (w : Nat) (n : Nat) : Prop :=
+  ∀ (E : Env) {st st' : St} {l : String} {body body' : List Inst} {a b : Side}
+    {res : Option (Side × Side)},
+    CfL body → CfL body' → FlowSem.AllTy tm0 results body → FlowSem.AllTy tm1 results body' →
+    Inv E st.store → Fresh st.store st.next → SideOk E tm0 st.store w a → SideOk E tm1 st.store w b →
+    Ok (blockBoth n l body body' a b) cfg st res st' → IPres E tm0 tm1 w body body' a b st st' res
+
+theorem blockBoth_cfip {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : List VTy} {w : Nat}
+    (htm0 : cfg.ty[0]! = tm0) (htm1 : cfg.ty[1]! = tm1) {n : Nat}
+    (ihw : IPw cfg tm0 tm1 results w n) : IPb cfg tm0 tm1 results w (n + 1) := by
+  intro E st st' l body body' a b res hbx hby htx hty hinv hfr ha hb h
+  rw [blockBoth.eq_def] at h
+  simp only at h
+  ok_step h as saved st1 h1
+  obtain ⟨hsv, hs1, hn1, hx1⟩ := takeExits_spec h1
+  ok_step h as p st2 h2
+  have hw := ihw E hbx hby htx hty (by rw [hs1]; exact hinv) (by rw [hs1, hn1]; exact hfr)
+    (by rw [hs1]; exact ha) (by rw [hs1]; exact hb) h2
+  ok_step h as es st3 h3
+  obtain ⟨hes, hs3, hn3, hx3⟩ := takeExits_spec h3
+  ok_step h as u st4 h4
+  obtain ⟨hs4, hn4, hx4⟩ := restore_spec (by rw [hx3 l]; simp) h4
+  ok_step h as kIn st5 h5
+  rw [RO.mutWrites 0 _ cfg st4 kIn st5 h5] at h
+  ok_step h as kOut st6 h6
+  rw [RO.mutWrites 1 _ cfg st4 kOut st6 h6] at h
+  -- the paths: the fallthrough and the branches to `l`, each from the block's entry
+  obtain ⟨newl, enl, pnl⟩ := hw.exits l
+  rw [hx1 l] at enl; simp only [↓reduceIte, Array.empty_append] at enl
+  have hpaths : ∀ q ∈ p.toList ++ es.toList, (SideOk E tm0 st2.store w q.1 ∧ SideOk E tm1 st2.store w q.2) ∧
+      Frame body a q.1 ∧ Frame body' b q.2 := by
+    intro q hq
+    rcases List.mem_append.mp hq with hq | hq
+    · cases p with
+      | none => simp at hq
+      | some p =>
+        simp only [Option.toList_some, List.mem_singleton] at hq; subst hq
+        obtain ⟨s1, s2, f1, f2⟩ := hw.fall q.1 q.2 rfl
+        exact ⟨⟨s1, s2⟩, f1, f2⟩
+    · rw [hes, enl] at hq
+      obtain ⟨s1, s2, f1, f2⟩ := pnl q (Array.mem_toList_iff.mp hq)
+      exact ⟨⟨s1, s2⟩, f1, f2⟩
+  have hinv4 : Inv E st4.store := by rw [hs4, hs3]; exact hw.grown.inv
+  have hfr4 : Fresh st4.store st4.next := by rw [hs4, hs3, hn4, hn3]; exact hw.fresh
+  have hst42 : st4.store = st2.store := by rw [hs4, hs3]
+  obtain ⟨gj, hfrj, hj⟩ := joinPaths_ip htm0 htm1 hinv4 hfr4
+    (fun q hq => by rw [hst42]; exact (hpaths q hq).1)
+    (fun x hx q hq q' hq' => by rw [(hpaths q hq).2.1 x hx, (hpaths q' hq').2.1 x hx])
+    (fun x hx q hq q' hq' => by rw [(hpaths q hq).2.2 x hx, (hpaths q' hq').2.2 x hx]) h
+  have hxj := (XK.joinPaths _ _ _ _ _ _).run _ _ _ _ h
+  have g04 : Grown E st st4 := by
+    have g01 : Grown E st st1 := Grown.same hinv hs1 hn1
+    have g24 : Grown E st2 st4 := Grown.same hw.grown.inv hst42 (by rw [hn4, hn3])
+    exact (g01.trans hw.grown).trans g24
+  refine ⟨g04.trans gj, hfrj, fun a' b' hr => ?_, fun l' => ?_⟩
+  · obtain ⟨sa, sb, fa, fb⟩ := hj a' b' hr
+    -- some path falls through to the join
+    obtain ⟨q, hq⟩ : ∃ q, q ∈ p.toList ++ es.toList := by
+      cases hq : p.toList ++ es.toList with
+      | nil =>
+        unfold joinPaths at h; rw [hq] at h; simp only at h; rw [ok_pure] at h
+        rw [h.1] at hr; cases hr
+      | cons q qs => exact ⟨q, by simp⟩
+    refine ⟨sa, sb, fun x hx => ?_, fun x hx => ?_⟩
+    · rw [fa x hx q hq, (hpaths q hq).2.1 x hx]
+    · rw [fb x hx q hq, (hpaths q hq).2.2 x hx]
+  · rw [ex_of_exits hxj, hx4 l']
+    by_cases hl : l' = l
+    · subst hl; simp only [↓reduceIte, hsv]; exact ⟨#[], by simp, fun q hq => by simp at hq⟩
+    · simp only [hl, ↓reduceIte]
+      rw [hx3 l']; simp only [hl, ↓reduceIte]
+      obtain ⟨nw, en, pn⟩ := hw.exits l'
+      rw [hx1 l'] at en; simp only [hl, ↓reduceIte] at en
+      refine ⟨nw, en, fun q hq => ?_⟩
+      obtain ⟨s1, s2, f1, f2⟩ := pn q hq
+      have hp : Prefix st2.store.nodes st'.store.nodes := by have := gj.pre; rw [hst42] at this; exact this
+      exact ⟨s1.prefix hp, s2.prefix hp, f1, f2⟩
+
+/-- The test `walk` makes first: is the input's stop a guard the linear engine removed? -/
+theorem ok_guard {α : Type} {g : Option Nat} {LIN : Nat → M α} {GEN : M α} {cfg : Cfg} {st st' : St} {r : α}
+    (h : Ok (match g with
+      | some k => do
+        let cf ← read
+        if cf.linSites.contains k = true then LIN k else GEN
+      | _ => GEN) cfg st r st') :
+    (∃ k, g = some k ∧ cfg.linSites.contains k = true ∧ Ok (LIN k) cfg st r st') ∨
+      ((∀ k, g = some k → cfg.linSites.contains k = false) ∧ Ok GEN cfg st r st') := by
+  cases g with
+  | none => exact Or.inr ⟨fun _ h => (by cases h), h⟩
+  | some k =>
+    simp only at h
+    ok_step h as cf st1 h1
+    rw [ok_read] at h1; obtain ⟨rfl, rfl⟩ := h1
+    split at h
+    · exact Or.inl ⟨k, rfl, by assumption, h⟩
+    · next hc => exact Or.inr ⟨fun k' hk => by cases hk; simpa using hc, h⟩
+
+/-- `walk`'s step at a guard the linear engine removed (as it elaborates). -/
+theorem ok_linstep {n : Nat} {c : Operand} {a1 b1 : Side} {xs1 ys1 : List Inst} {msg : String → String}
+    {cfg : Cfg} {st st' : St} {r : Option (Side × Side)}
+    (h : Ok (do
+      let ca ← use 0 a1 c
+      let a ← assumeCond a1 ca false
+      let b ← assumeCond b1 ca false
+      let s ← showTerm 3 ca
+      note (msg s)
+      walk n xs1 ys1 a b) cfg st r st') :
+    ∃ ca st1 a2 st2 b2 st3 st4, Ok (use 0 a1 c) cfg st ca st1 ∧ Ok (assumeCond a1 ca false) cfg st1 a2 st2 ∧
+      Ok (assumeCond b1 ca false) cfg st2 b2 st3 ∧ st4.store = st3.store ∧ st4.next = st3.next ∧
+      st4.exits = st3.exits ∧ Ok (walk n xs1 ys1 a2 b2) cfg st4 r st' := by
+  ok_step h as ca st1 h1
+  ok_step h as a2 st2 h2
+  ok_step h as b2 st3 h3
+  ok_step h as str st4 h4
+  rw [RO.showTerm 3 ca cfg st3 str st4 h4] at h
+  ok_step h as u st5 h5
+  obtain ⟨hs5, hn5, he5⟩ := note_spec h5
+  exact ⟨ca, st1, a2, st2, b2, st3, st5, h1, h2, h3, hs5, hn5, he5, h⟩
+
+/-- `walk`'s step at an `assume` of the output only (as it elaborates). -/
+theorem ok_oassume {n : Nat} {c : Operand} {a1 b1 : Side} {xs1 ys1 : List Inst}
+    {cfg : Cfg} {st st' : St} {r : Option (Side × Side)}
+    (h : Ok (do
+      let cb ← use 1 b1 c
+      let d ← decideCond b1 cb
+      if (d == some true) = true then walk n xs1 ys1 a1 b1
+        else do
+          throw "an assume of the output is not justified"
+          walk n xs1 ys1 a1 b1) cfg st r st') :
+    ∃ cb st1, Ok (use 1 b1 c) cfg st cb st1 ∧ Ok (decideCond b1 cb) cfg st1 (some true) st1 ∧
+      Ok (walk n xs1 ys1 a1 b1) cfg st1 r st' := by
+  ok_step h as cb st1 h1
+  ok_step h as d st2 h2
+  have e2 := RO.decideCond b1 cb cfg st1 d st2 h2
+  subst st2
+  split at h
+  · next hd =>
+    have : d = some true := by simpa using hd
+    subst this
+    exact ⟨cb, st1, h1, h2, h⟩
+  · exact absurd h not_ok_throw_bind
+
+theorem ExitsOK.mono {E : Env} {tm0 tm1 : Std.HashMap LocalId VTy} {w : Nat}
+    {xs ys xs1 ys1 : List Inst} {a b a1 b1 : Side} {st st' : St}
+    (h : ExitsOK E tm0 tm1 w xs1 ys1 a1 b1 st st') (fa : Frame xs a a1) (fb : Frame ys b b1)
+    (wa : ∀ x, x ∈ writesOf xs1 → x ∈ writesOf xs) (wb : ∀ x, x ∈ writesOf ys1 → x ∈ writesOf ys) :
+    ExitsOK E tm0 tm1 w xs ys a b st st' := fun l => by
+  obtain ⟨new, e, p⟩ := h l
+  exact ⟨new, e, fun q hq => by
+    obtain ⟨s1, s2, f1, f2⟩ := p q hq
+    exact ⟨s1, s2, fa.trans f1 wa, fb.trans f2 wb⟩⟩
+
+theorem Frame.of_vals {xs : List Inst} {a a' : Side} (h : a'.vals = a.vals) : Frame xs a a' :=
+  fun x _ => by rw [h]
+
+/-- Forget the locals `ws`. -/
+def eraseVals (ws : List LocalId) (a : Side) : Side := ws.foldl (fun s x => { s with vals := s.vals.erase x }) a
+
+theorem eraseVals_get : ∀ (ws : List LocalId) (a : Side) (y : LocalId),
+    (eraseVals ws a).vals[y]? = if y ∈ ws then none else a.vals[y]?
+  | [], a, y => by simp [eraseVals]
+  | x :: ws, a, y => by
+    simp only [eraseVals, List.foldl_cons] at *
+    rw [show List.foldl (fun s x => { s with vals := s.vals.erase x }) { a with vals := a.vals.erase x } ws =
+      eraseVals ws { a with vals := a.vals.erase x } from rfl, eraseVals_get ws _ y]
+    simp only [List.mem_cons, treeMap_getElem?_erase]
+    by_cases h1 : y = x
+    · subst h1; simp
+    · by_cases h2 : y ∈ ws
+      · simp [h2]
+      · simp [h1, h2, Ne.symm h1]
+
+theorem eraseVals_fields : ∀ (ws : List LocalId) (a : Side),
+    (eraseVals ws a).regs = a.regs ∧ (eraseVals ws a).world = a.world ∧ (eraseVals ws a).rng = a.rng ∧
+      (eraseVals ws a).truth = a.truth ∧ (eraseVals ws a).rel = a.rel
+  | [], a => by simp [eraseVals]
+  | x :: ws, a => by
+    have := eraseVals_fields ws { a with vals := a.vals.erase x }
+    exact this
+
+theorem SideOk.of_fields {E : Env} {tm : Std.HashMap LocalId VTy} {S : Store} {w : Nat} {s s' : Side}
+    (h : SideOk E tm S w s) (hv : s'.vals = s.vals) (hr : s'.regs = s.regs) (hw : s'.world = s.world) :
+    SideOk E tm S w s' :=
+  ⟨h.1.of_vals hv, by rw [hr]; exact h.2.1, by rw [hw]; exact h.2.2⟩
+
+theorem writes_tail {i : Inst} {xs : List Inst} {x : LocalId} (h : x ∈ writesOf xs) : x ∈ writesOf (i :: xs) := by
+  simp only [writesOf, List.mem_append]; exact Or.inr h
+
+theorem writes_ite_t {c : Operand} {t e xs : List Inst} {x : LocalId} (h : x ∈ writesOf t) :
+    x ∈ writesOf (Inst.ite c t e :: xs) := by
+  simp only [writesOf, writesOfI, List.mem_append]; exact Or.inl (Or.inl h)
+
+theorem writes_ite_e {c : Operand} {t e xs : List Inst} {x : LocalId} (h : x ∈ writesOf e) :
+    x ∈ writesOf (Inst.ite c t e :: xs) := by
+  simp only [writesOf, writesOfI, List.mem_append]; exact Or.inl (Or.inr h)
+
+theorem writes_block {l : String} {b xs : List Inst} {x : LocalId} (h : x ∈ writesOf b) :
+    x ∈ writesOf (Inst.block l b :: xs) := by
+  simp only [writesOf, writesOfI, List.mem_append]; exact Or.inl h
+
+theorem ExitsOK.addExit {E : Env} {tm0 tm1 : Std.HashMap LocalId VTy} {w : Nat} {xs ys : List Inst}
+    {a b : Side} {cfg : Cfg} {st st' : St} {l : String} {p : Side × Side} {u : Unit}
+    (h : Ok (addExit l p) cfg st u st') (s1 : SideOk E tm0 st.store w p.1) (s2 : SideOk E tm1 st.store w p.2)
+    (f1 : Frame xs a p.1) (f2 : Frame ys b p.2) : ExitsOK E tm0 tm1 w xs ys a b st st' := by
+  obtain ⟨hs, -, hx⟩ := addExit_spec h
+  intro l'
+  rw [hx l']
+  by_cases hl : l' = l
+  · simp only [hl, ↓reduceIte]
+    exact ⟨#[p], rfl, fun q hq => by
+      simp only [List.mem_toArray, List.mem_singleton, Array.mem_def] at hq; subst hq
+      rw [hs]; exact ⟨s1, s2, f1, f2⟩⟩
+  · simp only [hl, ↓reduceIte]; exact ⟨#[], by simp, fun q hq => by simp at hq⟩
+
+theorem eraseVals_ok {E : Env} {tm : Std.HashMap LocalId VTy} {S : Store} {w : Nat} {a : Side}
+    (ws : List LocalId) (h : SideOk E tm S w a) : SideOk E tm S w (eraseVals ws a) := by
+  obtain ⟨hr, hw, -, -, -⟩ := eraseVals_fields ws a
+  refine ⟨fun x t hx => ?_, by rw [hr]; exact h.2.1, by rw [hw]; exact h.2.2⟩
+  rw [eraseVals_get] at hx
+  split at hx
+  · cases hx
+  · exact h.1 x t hx
+
+theorem eraseVals_frame {l : String} {bb xs : List Inst} {a : Side} :
+    Frame (Inst.block l bb :: xs) a (eraseVals (writesOf bb) a) := fun x hx => by
+  rw [eraseVals_get]
+  have : x ∉ writesOf bb := fun hm => hx (writes_block hm)
+  simp [this]
+
+theorem walk_cfip_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : List VTy} {w : Nat}
+    (htm0 : cfg.ty[0]! = tm0) (htm1 : cfg.ty[1]! = tm1) {n : Nat}
+    (ihw : IPw cfg tm0 tm1 results w n) (ihb : IPb cfg tm0 tm1 results w n) :
+    IPw cfg tm0 tm1 results w (n + 1) := by
+  intro E st st' xs ys a b res hbx hby htx hty hinv hfr ha hb h
+  rw [walk.eq_def] at h
+  simp only at h
+  ok_step h as pa st1 h1
+  obtain ⟨ia, xs', a1⟩ := pa
+  have hx1 := (XK.advance _ _ _).run _ _ _ _ h1
+  obtain ⟨g1, ta1, ra1, wa1, hst1, hbx1, htx1, fra1, wra1⟩ := advance_cfip hbx htx hinv ha.1 h1
+  simp only at h
+  ok_step h as pb st2 h2
+  obtain ⟨ib, ys', b1⟩ := pb
+  have hx2 := (XK.advance _ _ _).run _ _ _ _ h2
+  obtain ⟨g2, tb1, rb1, wb1, hst2, hby1, hty1, frb1, wrb1⟩ := advance_cfip hby hty g1.inv
+    (hb.1.prefix g1.pre) h2
+  simp only at h
+  have g12 := g1.trans g2
+  have hfr2 := g12.fresh hfr
+  have hx12 : st2.exits = st.exits := by rw [hx2, hx1]
+  have sa1 : SideOk E tm0 st2.store w a1 :=
+    ⟨ta1.prefix g2.pre, by rw [ra1]; exact ha.2.1, by rw [wa1]; exact ha.2.2⟩
+  have sb1 : SideOk E tm1 st2.store w b1 := ⟨tb1, by rw [rb1]; exact hb.2.1, by rw [wb1]; exact hb.2.2⟩
+  -- going on from `st2` with the lists after both stops
+  have hx02 : ExitsOK E tm0 tm1 w xs ys a b st st2 := ExitsOK.same hx12
+  have cont : ∀ {st3 : St} {xs1 ys1 : List Inst} {a2 b2 : Side}, Grown E st2 st3 →
+      ExitsOK E tm0 tm1 w (pushBack ia xs') (pushBack ib ys') a1 b1 st2 st3 →
+      Frame (pushBack ia xs') a1 a2 → Frame (pushBack ib ys') b1 b2 →
+      (∀ x, x ∈ writesOf xs1 → x ∈ writesOf (pushBack ia xs')) →
+      (∀ x, x ∈ writesOf ys1 → x ∈ writesOf (pushBack ib ys')) →
+      IPres E tm0 tm1 w xs1 ys1 a2 b2 st3 st' res → IPres E tm0 tm1 w xs ys a b st st' res := by
+    intro st3 xs1 ys1 a2 b2 g3 hx3 fa fb wa wb hr
+    have hx03 := hx02.trans g3.pre hx3 fra1 frb1 wra1 wrb1
+    exact IPres.cont (g12.trans g3) hx03 (Frame.trans fra1 fa wra1) (Frame.trans frb1 fb wrb1)
+      (fun x hx => wra1 x (wa x hx)) (fun x hx => wrb1 x (wb x hx)) hr
+  have fin : ∀ {st3 : St}, Grown E st2 st3 → Fresh st3.store st3.next →
+      ExitsOK E tm0 tm1 w (pushBack ia xs') (pushBack ib ys') a1 b1 st2 st3 → st' = st3 → res = none →
+      IPres E tm0 tm1 w xs ys a b st st' res := by
+    intro st3 g3 hf3 hx3 hst hr
+    subst hst hr
+    exact IPres.stop (g12.trans g3) hf3 (hx02.trans g3.pre hx3 fra1 frb1 wra1 wrb1)
+  -- the throws of the dispatch: no successful run
+  have thrown : ∀ {α β : Type} {x : M α} {e : α → String} {k : Unit → M β} {s0 b' st''},
+      ¬ Ok (x >>= fun d => throw (e d) >>= k) cfg s0 b' st'' := by
+    intro α β x e k s0 b' st'' hh
+    ok_step hh as d st3 h3
+    exact not_ok_throw_bind hh
+  have thrown2 : ∀ {α γ β : Type} {x : M α} {y : M γ} {e : α → γ → String} {k : Unit → M β}
+      {s0 b' st''}, ¬ Ok (x >>= fun d1 => y >>= fun d2 => throw (e d1 d2) >>= k) cfg s0 b' st'' := by
+    intro α γ β x y e k s0 b' st'' hh
+    ok_step hh as d st3 h3
+    ok_step hh as d' st4 h4
+    exact not_ok_throw_bind hh
+  -- going on with `walk` from a later point
+  have go : ∀ {st3 : St} {xs1 ys1 : List Inst} {a2 b2 : Side}, Grown E st2 st3 →
+      ExitsOK E tm0 tm1 w (pushBack ia xs') (pushBack ib ys') a1 b1 st2 st3 →
+      Frame (pushBack ia xs') a1 a2 → Frame (pushBack ib ys') b1 b2 →
+      (∀ x, x ∈ writesOf xs1 → x ∈ writesOf (pushBack ia xs')) →
+      (∀ x, x ∈ writesOf ys1 → x ∈ writesOf (pushBack ib ys')) →
+      CfL xs1 → CfL ys1 → FlowSem.AllTy tm0 results xs1 → FlowSem.AllTy tm1 results ys1 →
+      SideOk E tm0 st3.store w a2 → SideOk E tm1 st3.store w b2 →
+      Ok (walk n xs1 ys1 a2 b2) cfg st3 res st' → IPres E tm0 tm1 w xs ys a b st st' res :=
+    fun g3 hx3 fa fb wa wb c1 c2 t1 t2 s1 s2 hw =>
+      cont g3 hx3 fa fb wa wb (ihw E c1 c2 t1 t2 g3.inv (g3.fresh hfr2) s1 s2 hw)
+  -- an `assume` of the output only: decided true on its side
+  have oassume : ∀ (c : Operand) (org : String), ib = some (.assume c org) →
+      ∀ {st3 : St}, Ok (walk n (pushBack ia xs') ys' a1 b1) cfg st3 res st' → Grown E st2 st3 →
+        st3.exits = st2.exits → IPres E tm0 tm1 w xs ys a b st st' res := by
+    intro c org hib st3 hw g3 hx3
+    subst hib
+    simp only [pushBack] at hby1 hty1
+    unfold CfL at hby1
+    unfold FlowSem.AllTy at hty1
+    exact go g3 (ExitsOK.same hx3) (Frame.refl _ _) (Frame.refl _ _) (fun _ h => h)
+      (fun x hx => by simp only [pushBack, writesOf, writesOfI, List.nil_append]; exact hx)
+      hbx1 hby1.2 htx1 hty1.2.1 (sa1.prefix g3.pre) (sb1.prefix g3.pre) hw
+  have oassume' : ∀ (c : Operand) (org : String), ib = some (.assume c org) →
+      Ok (do
+        let cb ← use 1 b1 c
+        let d ← decideCond b1 cb
+        if (d == some true) = true then walk n (pushBack ia xs') ys' a1 b1
+          else do
+            throw "an assume of the output is not justified"
+            walk n (pushBack ia xs') ys' a1 b1) cfg st2 res st' →
+      IPres E tm0 tm1 w xs ys a b st st' res := by
+    intro c org hib h
+    obtain ⟨cb, st3, h3, -, hw⟩ := ok_oassume h
+    have hty1' := hty1
+    rw [hib] at hty1'
+    simp only [pushBack, FlowSem.AllTy, FlowSem.InstTy] at hty1'
+    obtain ⟨⟨vw, htc⟩, -, -⟩ := hty1'
+    obtain ⟨g3, -, -⟩ := use_ip g12.inv sb1.1 htc h3
+    exact oassume c org hib hw g3 ((XK.use _ _ _).run _ _ _ _ h3)
+  cases ia with
+  | none =>
+    simp only [StopC] at hst1; subst hst1
+    cases ib with
+    | none =>
+      simp only [StopC] at hst2; subst hst2
+      simp only at h
+      rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+      exact ⟨g12, hfr2, fun a' b' hab => by
+        simp only [Option.some.injEq, Prod.mk.injEq] at hab; obtain ⟨rfl, rfl⟩ := hab
+        exact ⟨sa1, sb1, fra1, frb1⟩, hx02⟩
+    | some j =>
+      rcases hst2 with ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ | ⟨c, t, e, rfl⟩ | ⟨l, bb, rfl⟩ | ⟨l, rfl⟩ |
+        ⟨c, l, rfl⟩ | ⟨c, org, rfl⟩
+      iterate 6 (· simp only at h; exact absurd h thrown)
+      · simp only at h; exact oassume' c org rfl h
+  | some i =>
+    rcases hst1 with ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ | ⟨c, t, e, rfl⟩ | ⟨l, bb, rfl⟩ | ⟨l, rfl⟩ |
+      ⟨c, l, rfl⟩ | ⟨c, org, rfl⟩
+    · -- a return
+      simp only [guardSite?] at h
+      cases ib with
+      | none => simp only at h; exact absurd h thrown
+      | some j =>
+        rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', rfl⟩ |
+          ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+        · simp only at h
+          simp only [pushBack] at htx1 hty1
+          unfold FlowSem.AllTy at htx1 hty1
+          obtain ⟨⟨hla, hza⟩, -, -⟩ := htx1
+          obtain ⟨⟨hlb, hzb⟩, -, -⟩ := hty1
+          ok_step h as ta st3 h3
+          have g3 := mapM_use_ip vs results g12.inv sa1.1 hla hza h3
+          have x3 := (XK.mapM (f := use 0 a1) (fun _ => XK.use _ _ _) vs).run _ _ _ _ h3
+          ok_step h as u st4 h4
+          rw [RO.noEscape a1 ta "a return" cfg st3 u st4 h4] at h
+          ok_step h as u st5 h5
+          rw [RO.noEscape b1 ta "a return" cfg st3 u st5 h5] at h
+          ok_step h as tb st6 h6
+          have g6 := mapM_use_ip vs' results g3.inv (sb1.1.prefix g3.pre) hlb hzb h6
+          have x6 := (XK.mapM (f := use 1 b1) (fun _ => XK.use _ _ _) vs').run _ _ _ _ h6
+          ok_step h as u st7 h7
+          rw [RO.eqTerms _ ta tb cfg st6 u st7 h7] at h
+          ok_step h as u st8 h8
+          rw [RO.worldDiff a1 b1 _ cfg st6 u st8 h8] at h
+          rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+          exact fin (g3.trans g6) ((g3.trans g6).fresh hfr2) (ExitsOK.same (by rw [x6, x3])) rfl rfl
+        iterate 5 (· simp only at h; exact absurd h thrown2)
+        · simp only at h; exact oassume' c' org' rfl h
+    · -- a trap
+      simp only [guardSite?] at h
+      cases ib with
+      | none => simp only at h; exact absurd h thrown
+      | some j =>
+        rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', rfl⟩ |
+          ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+        · simp only at h; exact absurd h thrown2
+        · simp only at h
+          split at h
+          · split at h
+            · rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+              exact fin (Grown.refl g12.inv) hfr2 (ExitsOK.same rfl) rfl rfl
+            · exact absurd h not_ok_throw_bind
+          · exact absurd h not_ok_throw_bind
+        iterate 4 (· simp only at h; exact absurd h thrown2)
+        · simp only at h; exact oassume' c' org' rfl h
+    · -- a branch: a guard the linear engine removed, or both sides branch
+      simp only at h
+      simp only [pushBack] at htx1 hbx1
+      have htx0 := htx1
+      have hbx0 := hbx1
+      unfold FlowSem.AllTy at htx1
+      obtain ⟨⟨vw, htc⟩, htx', htt, hte⟩ := htx1
+      unfold CfL CfI at hbx1
+      obtain ⟨⟨hbt, hbe⟩, hbx'⟩ := hbx1
+      rcases ok_guard h with ⟨k, hk, hlk, h⟩ | ⟨hng, h⟩
+      · -- removed: both sides know the condition is false
+        obtain ⟨ca, st3, a2, st4, b2, st5, st6, h3, h4, h5, hs6, hn6, hx6, hw⟩ := ok_linstep h
+        obtain ⟨g3, l3, -⟩ := use_ip g12.inv sa1.1 htc h3
+        have x3 := (XK.use _ _ _).run _ _ _ _ h3
+        obtain ⟨hs4, hv4, hr4, hw4, -⟩ := assumeCond_spec g3.inv l3 h4
+        subst st4
+        obtain ⟨hs5, hv5, hr5, hw5, -⟩ := assumeCond_spec g3.inv l3 h5
+        subst st5
+        have g6 : Grown E st2 st6 := g3.trans (Grown.same g3.inv hs6 hn6)
+        exact go g6 (ExitsOK.same (by rw [hx6, x3])) (Frame.of_vals hv4) (Frame.of_vals hv5)
+          (fun x hx => writes_tail hx) (fun _ h => h) hbx' hby1 htx' hty1
+          ((sa1.prefix g6.pre).of_fields hv4 hr4 hw4) ((sb1.prefix g6.pre).of_fields hv5 hr5 hw5) hw
+      · cases ib with
+        | none => simp only at h; exact absurd h thrown
+        | some j =>
+          rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', rfl⟩ |
+            ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+          iterate 2 (· simp only at h; exact absurd h thrown2)
+          · -- both branch: one condition, both arms walked, then the join
+            simp only at h
+            simp only [pushBack] at hty1 hby1
+            unfold FlowSem.AllTy at hty1
+            obtain ⟨⟨vw', htc'⟩, hty', htt', hte'⟩ := hty1
+            unfold CfL CfI at hby1
+            obtain ⟨⟨hbt', hbe'⟩, hby'⟩ := hby1
+            ok_step h as ca st3 h3
+            obtain ⟨g3, l3, -⟩ := use_ip g12.inv sa1.1 htc h3
+            ok_step h as cb st4 h4
+            obtain ⟨g4, l4, -⟩ := use_ip g3.inv (sb1.1.prefix g3.pre) htc' h4
+            have x4 : st4.exits = st2.exits := by
+              rw [(XK.use _ _ _).run _ _ _ _ h4, (XK.use _ _ _).run _ _ _ _ h3]
+            have g34 := g3.trans g4
+            have l3' : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le l3 g4.pre.1
+            have hfr4 := g34.fresh hfr2
+            split at h
+            · ok_step h as aT st5 h5
+              obtain ⟨hs5, hv5, hr5, hw5, -⟩ := assumeCond_spec g4.inv l3' h5
+              subst st5
+              ok_step h as bT st6 h6
+              obtain ⟨hs6, hv6, hr6, hw6, -⟩ := assumeCond_spec g4.inv l3' h6
+              subst st6
+              ok_step h as pt st7 h7
+              have r7 := ihw E hbt hbt' htt htt' g4.inv hfr4
+                ((sa1.prefix g34.pre).of_fields hv5 hr5 hw5) ((sb1.prefix g34.pre).of_fields hv6 hr6 hw6) h7
+              have l7 : ca < st7.store.nodes.size := Nat.lt_of_lt_of_le l3' r7.grown.pre.1
+              ok_step h as aE st8 h8
+              obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec r7.grown.inv l7 h8
+              subst st8
+              ok_step h as bE st9 h9
+              obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec r7.grown.inv l7 h9
+              subst st9
+              ok_step h as pe st10 h10
+              have g47 := g34.trans r7.grown
+              have r10 := ihw E hbe hbe' hte hte' r7.grown.inv r7.fresh
+                ((sa1.prefix g47.pre).of_fields hv8 hr8 hw8) ((sb1.prefix g47.pre).of_fields hv9 hr9 hw9) h10
+              ok_step h as kIn st11 h11
+              rw [RO.mutWrites 0 _ cfg st10 kIn st11 h11] at h
+              ok_step h as kOut st12 h12
+              rw [RO.mutWrites 1 _ cfg st10 kOut st12 h12] at h
+              ok_step h as jr st13 h13
+              -- the paths that fall through, each from the branch's state
+              have hpaths : ∀ p ∈ [pt, pe].filterMap id,
+                  (SideOk E tm0 st10.store w p.1 ∧ SideOk E tm1 st10.store w p.2) ∧
+                  (∀ x, x ∉ writesOf (t ++ e) → p.1.vals[x]? = a1.vals[x]?) ∧
+                  (∀ x, x ∉ writesOf (t' ++ e') → p.2.vals[x]? = b1.vals[x]?) := by
+                intro p hp
+                simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hp
+                obtain ⟨q, hq, hqp⟩ := hp
+                rcases hq with rfl | rfl
+                · obtain ⟨sa, sb, fa, fb⟩ := r7.fall p.1 p.2 hqp
+                  refine ⟨⟨sa.prefix r10.grown.pre, sb.prefix r10.grown.pre⟩, fun x hx => ?_, fun x hx => ?_⟩
+                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
+                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
+                · obtain ⟨sa, sb, fa, fb⟩ := r10.fall p.1 p.2 hqp
+                  refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
+                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
+                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
+              obtain ⟨g13, hfr13, hjr⟩ := joinPaths_ip htm0 htm1 r10.grown.inv r10.fresh
+                (fun p hp => (hpaths p hp).1)
+                (fun x hx p hp q hq => by rw [(hpaths p hp).2.1 x hx, (hpaths q hq).2.1 x hx])
+                (fun x hx p hp q hq => by rw [(hpaths p hp).2.2 x hx, (hpaths q hq).2.2 x hx]) h13
+              have x13 := (XK.joinPaths _ _ _ _ _ _).run _ _ _ _ h13
+              -- the exits of both arms, from the branch's state
+              have ex13 : ExitsOK E tm0 tm1 w (Inst.ite c t e :: xs') (Inst.ite c' t' e' :: ys') a1 b1 st2 st13 := by
+                have e1 : ExitsOK E tm0 tm1 w (Inst.ite c t e :: xs') (Inst.ite c' t' e' :: ys') a1 b1 st2 st4 :=
+                  ExitsOK.same x4
+                have e2 := r7.exits.mono (xs := Inst.ite c t e :: xs') (ys := Inst.ite c' t' e' :: ys')
+                  (a := a1) (b := b1) (Frame.of_vals hv5) (Frame.of_vals hv6)
+                  (fun x hx => writes_ite_t hx) (fun x hx => writes_ite_t hx)
+                have e3 := r10.exits.mono (xs := Inst.ite c t e :: xs') (ys := Inst.ite c' t' e' :: ys')
+                  (a := a1) (b := b1) (Frame.of_vals hv8) (Frame.of_vals hv9)
+                  (fun x hx => writes_ite_e hx) (fun x hx => writes_ite_e hx)
+                have e4 : ExitsOK E tm0 tm1 w (Inst.ite c t e :: xs') (Inst.ite c' t' e' :: ys') a1 b1 st10 st13 :=
+                  ExitsOK.same x13
+                exact ((e1.trans r7.grown.pre e2 (Frame.refl _ _) (Frame.refl _ _) (fun _ h => h) (fun _ h => h)).trans
+                  r10.grown.pre e3 (Frame.refl _ _) (Frame.refl _ _) (fun _ h => h) (fun _ h => h)).trans
+                  g13.pre e4 (Frame.refl _ _) (Frame.refl _ _) (fun _ h => h) (fun _ h => h)
+              have gall : Grown E st2 st13 := ((g34.trans r7.grown).trans r10.grown).trans g13
+              rcases jr with _ | ⟨a2, b2⟩
+              · simp only at h
+                rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+                exact fin gall hfr13 ex13 rfl rfl
+              · simp only at h
+                obtain ⟨sa2, sb2, fa2, fb2⟩ := hjr a2 b2 rfl
+                -- some path fell through
+                obtain ⟨p, hp⟩ : ∃ p, p ∈ [pt, pe].filterMap id := by
+                  cases hq : [pt, pe].filterMap id with
+                  | nil =>
+                    unfold joinPaths at h13; rw [hq] at h13; simp only at h13
+                    rw [ok_pure] at h13; cases h13.1
+                  | cons p ps => exact ⟨p, by simp⟩
+                refine go gall ex13 (fun x hx => ?_) (fun x hx => ?_) (fun x hx => writes_tail hx)
+                  (fun x hx => writes_tail hx) hbx' hby' htx' hty' sa2 sb2 h
+                · have hte : x ∉ writesOf (t ++ e) := by
+                    rw [writesOf_append, List.mem_append]
+                    exact fun hh => hh.elim (fun hm => hx (writes_ite_t hm)) (fun hm => hx (writes_ite_e hm))
+                  rw [fa2 x hte p hp, (hpaths p hp).2.1 x hte]
+                · have hte : x ∉ writesOf (t' ++ e') := by
+                    rw [writesOf_append, List.mem_append]
+                    exact fun hh => hh.elim (fun hm => hx (writes_ite_t hm)) (fun hm => hx (writes_ite_e hm))
+                  rw [fb2 x hte p hp, (hpaths p hp).2.2 x hte]
+            · exact absurd h thrown2
+          iterate 3 (· simp only at h; exact absurd h thrown2)
+          · simp only at h; exact oassume' c' org' rfl h
+    · -- a block: both sides, or ghost code of the input
+      simp only [guardSite?] at h
+      simp only [pushBack] at htx1 hbx1
+      unfold FlowSem.AllTy at htx1
+      obtain ⟨-, htx', htb⟩ := htx1
+      unfold CfL CfI at hbx1
+      obtain ⟨hbb, hbx'⟩ := hbx1
+      have ghost : Ok (walk n xs' (pushBack ib ys') (eraseVals (writesOf bb) a1) b1) cfg st2 res st' →
+          IPres E tm0 tm1 w xs ys a b st st' res := fun hw =>
+        go (Grown.refl g12.inv) (ExitsOK.same rfl) eraseVals_frame (Frame.refl _ _)
+          (fun x hx => writes_tail hx) (fun _ h => h) hbx' hby1 htx' hty1 (eraseVals_ok _ sa1) sb1 hw
+      have ghost' : Ok (if isGhost l = true then
+          if ghostPure [l] bb = true then walk n xs' (pushBack ib ys') (eraseVals (writesOf bb) a1) b1
+          else do
+            throw (toString "ghost block " ++ toString l ++ toString " may be observed")
+            walk n xs' (pushBack ib ys') (eraseVals (writesOf bb) a1) b1
+        else do
+          throw (toString "block " ++ toString l ++ toString ": the sides differ")
+          if ghostPure [l] bb = true then walk n xs' (pushBack ib ys') (eraseVals (writesOf bb) a1) b1
+          else do
+            throw (toString "ghost block " ++ toString l ++ toString " may be observed")
+            walk n xs' (pushBack ib ys') (eraseVals (writesOf bb) a1) b1) cfg st2 res st' →
+          IPres E tm0 tm1 w xs ys a b st st' res := by
+        intro hw
+        split at hw
+        · split at hw
+          · exact ghost hw
+          · exact absurd hw not_ok_throw_bind
+        · exact absurd hw not_ok_throw_bind
+      cases ib with
+      | none => simp only at h; exact ghost' h
+      | some j =>
+        rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', rfl⟩ |
+          ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+        iterate 3 (· simp only at h; exact ghost' h)
+        · simp only at h
+          split at h
+          · -- both sides: the block, then on from its join
+            simp only [pushBack] at hty1 hby1
+            unfold FlowSem.AllTy at hty1
+            obtain ⟨-, hty', htb'⟩ := hty1
+            unfold CfL CfI at hby1
+            obtain ⟨hbb', hby'⟩ := hby1
+            ok_step h as rb st3 h3
+            have r3 := ihb E hbb hbb' htb htb' g12.inv hfr2 sa1 sb1 h3
+            have ex3 := r3.exits.mono (xs := Inst.block l bb :: xs') (ys := Inst.block l' bb' :: ys')
+              (a := a1) (b := b1) (Frame.refl _ _) (Frame.refl _ _) (fun x hx => writes_block hx)
+              (fun x hx => writes_block hx)
+            rcases rb with _ | ⟨a2, b2⟩
+            · simp only at h
+              rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+              exact fin r3.grown r3.fresh ex3 rfl rfl
+            · simp only at h
+              obtain ⟨sa2, sb2, fa2, fb2⟩ := r3.fall a2 b2 rfl
+              exact go r3.grown ex3 (fun x hx => fa2 x (fun hm => hx (writes_block hm)))
+                (fun x hx => fb2 x (fun hm => hx (writes_block hm))) (fun x hx => writes_tail hx)
+                (fun x hx => writes_tail hx) hbx' hby' htx' hty' sa2 sb2 h
+          · exact ghost' h
+        iterate 2 (· simp only at h; exact ghost' h)
+        · simp only at h; exact oassume' c' org' rfl h
+    · -- a branch out
+      simp only [guardSite?] at h
+      cases ib with
+      | none => simp only at h; exact absurd h thrown
+      | some j =>
+        rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', rfl⟩ |
+          ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+        iterate 4 (· simp only at h; exact absurd h thrown2)
+        · simp only at h
+          split at h
+          · ok_step h as u st3 h3
+            obtain ⟨hs3, hn3, -⟩ := addExit_spec h3
+            rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+            exact fin (Grown.same g12.inv hs3 hn3) (by rw [hs3, hn3]; exact hfr2)
+              (ExitsOK.addExit h3 sa1 sb1 (Frame.refl _ _) (Frame.refl _ _)) rfl rfl
+          · exact absurd h not_ok_throw_bind
+        iterate 1 (· simp only at h; exact absurd h thrown2)
+        · simp only at h; exact oassume' c' org' rfl h
+    · -- a conditional branch out
+      simp only [guardSite?] at h
+      cases ib with
+      | none => simp only at h; exact absurd h thrown
+      | some j =>
+        rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', rfl⟩ |
+          ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+        iterate 5 (· simp only at h; exact absurd h thrown2)
+        · simp only at h
+          simp only [pushBack] at htx1 hty1 hbx1 hby1
+          unfold FlowSem.AllTy at htx1 hty1
+          obtain ⟨⟨vw, htc⟩, htx', -⟩ := htx1
+          obtain ⟨⟨vw', htc'⟩, hty', -⟩ := hty1
+          split at h
+          · ok_step h as ca st3 h3
+            obtain ⟨g3, l3, -⟩ := use_ip g12.inv sa1.1 htc h3
+            ok_step h as cb st4 h4
+            obtain ⟨g4, l4, -⟩ := use_ip g3.inv (sb1.1.prefix g3.pre) htc' h4
+            have x4 : st4.exits = st2.exits := by
+              rw [(XK.use _ _ _).run _ _ _ _ h4, (XK.use _ _ _).run _ _ _ _ h3]
+            have g34 := g3.trans g4
+            have l3' : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le l3 g4.pre.1
+            split at h
+            · ok_step h as aT st5 h5
+              obtain ⟨hs5, hv5, hr5, hw5, -⟩ := assumeCond_spec g4.inv l3' h5
+              subst st5
+              ok_step h as bT st6 h6
+              obtain ⟨hs6, hv6, hr6, hw6, -⟩ := assumeCond_spec g4.inv l3' h6
+              subst st6
+              ok_step h as u st7 h7
+              obtain ⟨hs7, hn7, -⟩ := addExit_spec h7
+              have ex7 := ExitsOK.addExit (xs := Inst.brIf c l :: xs') (ys := Inst.brIf c' l' :: ys')
+                (a := a1) (b := b1) h7 ((sa1.prefix g34.pre).of_fields hv5 hr5 hw5)
+                ((sb1.prefix g34.pre).of_fields hv6 hr6 hw6) (Frame.of_vals hv5) (Frame.of_vals hv6)
+              have g7 : Grown E st2 st7 := g34.trans (Grown.same g4.inv hs7 hn7)
+              ok_step h as aE st8 h8
+              obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec g7.inv (by rw [hs7]; exact l3') h8
+              subst st8
+              ok_step h as bE st9 h9
+              obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec g7.inv (by rw [hs7]; exact l3') h9
+              subst st9
+              exact go g7 ((ExitsOK.same x4).trans (by rw [hs7]; exact Prefix.refl _) ex7 (Frame.refl _ _)
+                  (Frame.refl _ _) (fun _ h => h) (fun _ h => h))
+                (Frame.of_vals hv8) (Frame.of_vals hv9) (fun x hx => writes_brIf hx)
+                (fun x hx => writes_brIf hx) hbx1.2 hby1.2 htx' hty'
+                ((sa1.prefix g7.pre).of_fields hv8 hr8 hw8) ((sb1.prefix g7.pre).of_fields hv9 hr9 hw9) h
+            · exact absurd h not_ok_throw_bind
+          · exact absurd h not_ok_throw_bind
+        · simp only at h; exact oassume' c' org' rfl h
+    · -- an assumption of the input: both sides rely on it from here
+      simp only [guardSite?] at h
+      simp only [pushBack] at htx1 hbx1
+      unfold FlowSem.AllTy at htx1
+      obtain ⟨⟨vw, htc⟩, htx', -⟩ := htx1
+      ok_step h as ca st3 h3
+      obtain ⟨g3, l3, -⟩ := use_ip g12.inv sa1.1 htc h3
+      have x3 := (XK.use _ _ _).run _ _ _ _ h3
+      -- both assume `ca`, then on
+      have both : ∀ {st4 : St} {ys1 : List Inst} {aT bT : Side}, Grown E st3 st4 → st4.exits = st3.exits →
+          Ok (assumeCond a1 ca true) cfg st4 aT st4 → Ok (assumeCond b1 ca true) cfg st4 bT st4 →
+          (∀ x, x ∈ writesOf ys1 → x ∈ writesOf (pushBack ib ys')) → CfL ys1 →
+          FlowSem.AllTy tm1 results ys1 → Ok (walk n xs' ys1 aT bT) cfg st4 res st' →
+          IPres E tm0 tm1 w xs ys a b st st' res := by
+        intro st4 ys1 aT bT g4 x4 h5 h6 wy c1 t1 hw
+        have l4 : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le l3 g4.pre.1
+        obtain ⟨-, hv5, hr5, hw5, -⟩ := assumeCond_spec g4.inv l4 h5
+        obtain ⟨-, hv6, hr6, hw6, -⟩ := assumeCond_spec g4.inv l4 h6
+        have g24 := g3.trans g4
+        exact go g24 (ExitsOK.same (by rw [x4, x3])) (Frame.of_vals hv5) (Frame.of_vals hv6)
+          (fun x hx => writes_tail hx) wy hbx1.2 c1 htx' t1
+          ((sa1.prefix g24.pre).of_fields hv5 hr5 hw5) ((sb1.prefix g24.pre).of_fields hv6 hr6 hw6) hw
+      have st_of : ∀ {s s' : Side} {st4 st5 : St} {tr : Bool}, Grown E st3 st4 →
+          Ok (assumeCond s ca tr) cfg st4 s' st5 → st5 = st4 := fun g4 h5 =>
+        (assumeCond_spec g4.inv (Nat.lt_of_lt_of_le l3 g4.pre.1) h5).1
+      split at h
+      · -- the output assumes it too
+        next c' org' =>
+        ok_step h as cb st4 h4
+        have tyb : FlowSem.InstTy tm1 results (Inst.assume c' org') ∧ FlowSem.AllTy tm1 results ys' := by
+          simp only [pushBack] at hty1; unfold FlowSem.AllTy at hty1; exact ⟨hty1.1, hty1.2.1⟩
+        obtain ⟨vw', htc'⟩ := tyb.1
+        obtain ⟨g4, -, -⟩ := use_ip g3.inv (sb1.1.prefix g3.pre) htc' h4
+        have x4 := (XK.use _ _ _).run _ _ _ _ h4
+        have cby : CfL ys' := by simp only [pushBack] at hby1; unfold CfL at hby1; exact hby1.2
+        split at h
+        · ok_step h as aT st5 h5
+          have := st_of g4 h5; subst st5
+          ok_step h as bT st6 h6
+          have := st_of g4 h6; subst st6
+          exact both g4 x4 h5 h6 (fun x hx => writes_tail hx) cby tyb.2 h
+        · ok_step h as aT st5 h5
+          have := st_of g4 h5; subst st5
+          ok_step h as bT st6 h6
+          have := st_of g4 h6; subst st6
+          exact both g4 x4 h5 h6 (fun _ h => h) hby1 hty1 h
+      · ok_step h as aT st5 h5
+        have := st_of (Grown.refl g3.inv) h5; subst st5
+        ok_step h as bT st6 h6
+        have := st_of (Grown.refl g3.inv) h6; subst st6
+        exact both (Grown.refl g3.inv) rfl h5 h6 (fun _ h => h) hby1 hty1 h
+
+/-- The run-free invariant of walks and blocks at every fuel. -/
+theorem walk_cfip {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : List VTy} {w : Nat}
+    (htm0 : cfg.ty[0]! = tm0) (htm1 : cfg.ty[1]! = tm1) :
+    ∀ n, IPw cfg tm0 tm1 results w n ∧ IPb cfg tm0 tm1 results w n := by
+  intro n
+  induction n with
+  | zero =>
+    refine ⟨fun E st st' xs ys a b res _ _ _ _ _ _ _ _ h => ?_,
+      fun E st st' l body body' a b res _ _ _ _ _ _ _ _ h => ?_⟩
+    · rw [walk.eq_def] at h; exact absurd h not_ok_throw
+    · rw [blockBoth.eq_def] at h; exact absurd h not_ok_throw
+  | succ n ih => exact ⟨walk_cfip_step htm0 htm1 ih.1 ih.2, blockBoth_cfip htm0 htm1 ih.1⟩
+
+/-! ### Ghost code against the run -/
+
+mutual
+theorem dropGI_ghost (K : Nat → Bool) : ∀ (bound : List String) (i : Inst), ghostPureI bound i = true →
+    FlowSem.dropGI K i = i
+  | bound, .ite c t e, h => by
+    simp only [ghostPureI, Bool.and_eq_true] at h
+    unfold FlowSem.dropGI
+    split
+    · next k hg =>
+      unfold FlowSem.guardOf at hg
+      split at hg
+      · simp [ghostPure, ghostPureI] at h
+      · cases hg
+    · rw [dropG_ghost K bound t h.1, dropG_ghost K bound e h.2]
+  | bound, .block l b, h => by
+    simp only [ghostPureI] at h
+    unfold FlowSem.dropGI; rw [dropG_ghost K (l :: bound) b h]
+  | _, .loop _ _, h => by simp [ghostPureI] at h
+  | _, .bin .., _ | _, .not .., _ | _, .zext .., _ | _, .trunc .., _ | _, .sext .., _
+  | _, .select .., _ | _, .mov .., _ | _, .alloca .., _ | _, .dataAddr .., _ | _, .addr .., _
+  | _, .load .., _ | _, .store .., _ | _, .memcpy .., _ | _, .memset .., _ | _, .prim .., _
+  | _, .vload .., _ | _, .vstore .., _ | _, .assume .., _ | _, .par .., _ | _, .copyBytes .., _
+  | _, .fillBytes .., _ | _, .call .., _ | _, .trap .., _ | _, .halloc .., _ | _, .hfree .., _
+  | _, .hrealloc .., _ | _, .br .., _ | _, .brIf .., _ | _, .ret .., _ => by unfold FlowSem.dropGI; rfl
+
+/-- Ghost code has no guard to rule out. -/
+theorem dropG_ghost (K : Nat → Bool) : ∀ (bound : List String) (xs : List Inst), ghostPure bound xs = true →
+    FlowSem.dropG K xs = xs
+  | _, [], _ => rfl
+  | bound, i :: rest, h => by
+    simp only [ghostPure, Bool.and_eq_true] at h
+    simp only [FlowSem.dropG, dropGI_ghost K bound i h.1, dropG_ghost K bound rest h.2]
+end
+
+theorem state_set_get (σ : FlowSem.State) (d x : Nat) (v : Nat) (h : x ≠ d) :
+    (σ.set d v).env[x]? = σ.env[x]? := by
+  simp only [FlowSem.State.set, treeMap_getElem?_insert]; simp [Ne.symm h]
+
+/-- A run of ghost code (`ghostPure`) falls through or branches to one of its own blocks,
+changes only the locals it writes, and keeps the run's values well typed. -/
+theorem ghost_exec {tm : Std.HashMap LocalId VTy} {res : List VTy} :
+    ∀ (N : Nat) (bound : List String) (xs : List Inst) (σ : FlowSem.State) (o : FlowSem.Out),
+    ghostPure bound xs = true → FlowSem.AllTy tm res xs → TyEnv tm σ →
+    FlowSem.exec N xs σ = o → o ≠ .err →
+    ∃ σ', (o = .next σ' ∨ ∃ l, l ∈ bound ∧ o = .br l σ') ∧
+      (∀ x, x ∉ writesOf xs → σ'.env[x]? = σ.env[x]?) ∧ TyEnv tm σ' := by
+  intro N
+  induction N with
+  | zero => intro bound xs σ o _ _ _ h ho; simp [FlowSem.exec] at h; exact absurd h.symm ho
+  | succ N ih =>
+    intro bound xs σ o hg hty0 hte h ho
+    cases xs with
+    | nil => simp only [FlowSem.exec] at h; subst h; exact ⟨σ, Or.inl rfl, fun _ _ => rfl, hte⟩
+    | cons i rest =>
+      simp only [ghostPure, Bool.and_eq_true] at hg
+      obtain ⟨hgi, hgr⟩ := hg
+      unfold FlowSem.AllTy at hty0
+      obtain ⟨hti, htr, htsub⟩ := hty0
+      -- one written local, then the rest
+      have set_then : ∀ (d v : Nat), d ∈ writesOfI i → FlowSem.TyVal (tm.get? d) v →
+          FlowSem.exec N rest (σ.set d v) = o →
+          ∃ σ', (o = .next σ' ∨ ∃ l, l ∈ bound ∧ o = .br l σ') ∧
+            (∀ x, x ∉ writesOf (i :: rest) → σ'.env[x]? = σ.env[x]?) ∧ TyEnv tm σ' := by
+        intro d v hdi hd hr
+        obtain ⟨σ', hσ', hfr, hty'⟩ := ih bound rest _ o hgr htr (hte.set hd) hr ho
+        refine ⟨σ', hσ', fun x hx => ?_, hty'⟩
+        have hxd : x ≠ d := by
+          intro he; subst he; apply hx
+          simp only [writesOf, List.mem_append]; exact Or.inl hdi
+        rw [hfr x (fun hm => hx (writes_tail hm)), state_set_get σ d x v hxd]
+      cases i with
+      | bin d op w' a' b' =>
+        obtain ⟨hta, htb, htd⟩ := hti
+        simp only [FlowSem.exec] at h
+        cases ha : FlowSem.opnd σ a' <;> cases hb : FlowSem.opnd σ b' <;> simp only [ha, hb] at h <;>
+          try exact absurd h.symm ho
+        rename_i va vb
+        refine set_then _ _ (by simp [writesOfI]) ?_ h
+        have hla := opTy_lt hte hta ha
+        have hlb := opTy_lt hte htb hb
+        split at htd
+        · next hc =>
+          obtain ⟨v', hv'⟩ := htd
+          rw [hv']
+          exact Nat.lt_of_le_of_lt (cmp_le_one op w' va vb hc)
+            (Nat.lt_of_lt_of_le (by decide) (two_le_modulus v'))
+        · rw [htd]; exact binNat_lt op w' va vb hla hlb
+      | not d w' a' =>
+        obtain ⟨hta, htd⟩ := hti
+        simp only [FlowSem.exec] at h
+        cases ha : FlowSem.opnd σ a' <;> simp only [ha] at h <;> try exact absurd h.symm ho
+        refine set_then _ _ (by simp [writesOfI]) ?_ h
+        rw [htd]; exact unNat_lt 0 w' w' _ (by decide)
+      | zext d f t a' =>
+        obtain ⟨hta, htd, hle⟩ := hti
+        simp only [FlowSem.exec] at h
+        cases ha : FlowSem.opnd σ a' <;> simp only [ha] at h <;> try exact absurd h.symm ho
+        refine set_then _ _ (by simp [writesOfI]) ?_ h
+        rw [htd]; exact Nat.lt_of_lt_of_le (opTy_lt hte hta ha) (modulus_le hle)
+      | trunc d f t a' =>
+        obtain ⟨hta, htd⟩ := hti
+        simp only [FlowSem.exec] at h
+        cases ha : FlowSem.opnd σ a' <;> simp only [ha] at h <;> try exact absurd h.symm ho
+        refine set_then _ _ (by simp [writesOfI]) ?_ h
+        rw [htd]; exact unNat_lt 2 f t _ (by decide)
+      | sext d f t a' =>
+        obtain ⟨hta, htd⟩ := hti
+        simp only [FlowSem.exec] at h
+        cases ha : FlowSem.opnd σ a' <;> simp only [ha] at h <;> try exact absurd h.symm ho
+        refine set_then _ _ (by simp [writesOfI]) ?_ h
+        rw [htd]; exact unNat_lt 3 f t _ (by decide)
+      | mov d a' =>
+        obtain ⟨t', hta, htd⟩ := hti
+        simp only [FlowSem.exec] at h
+        cases ha : FlowSem.opnd σ a' <;> simp only [ha] at h <;> try exact absurd h.symm ho
+        refine set_then _ _ (by simp [writesOfI]) ?_ h
+        rw [htd]; exact opTy_tyVal hte hta ha
+      | select d ty c a' b' =>
+        obtain ⟨-, hta, htb, htd⟩ := hti
+        simp only [FlowSem.exec] at h
+        cases hc : FlowSem.opnd σ c <;> cases ha : FlowSem.opnd σ a' <;> cases hb : FlowSem.opnd σ b' <;>
+          simp only [hc, ha, hb] at h <;> try exact absurd h.symm ho
+        refine set_then _ _ (by simp [writesOfI]) ?_ h
+        rw [htd]; split
+        · exact opTy_tyVal hte hta ha
+        · exact opTy_tyVal hte htb hb
+      | assume c org =>
+        simp only [FlowSem.exec] at h
+        cases hc : FlowSem.opnd σ c with
+        | none => simp only [hc] at h; exact absurd h.symm ho
+        | some v =>
+          simp only [hc] at h
+          split at h
+          · obtain ⟨σ', h1, h2, h3⟩ := ih bound rest σ o hgr htr hte h ho
+            exact ⟨σ', h1, fun x hx => h2 x (fun hm => hx (writes_tail hm)), h3⟩
+          · exact absurd h.symm ho
+      | br l =>
+        simp only [ghostPureI, List.contains_iff_mem] at hgi
+        simp only [FlowSem.exec] at h; subst h
+        exact ⟨σ, Or.inr ⟨l, by simpa using hgi, rfl⟩, fun _ _ => rfl, hte⟩
+      | brIf c l =>
+        simp only [ghostPureI] at hgi
+        simp only [FlowSem.exec] at h
+        cases hc : FlowSem.opnd σ c with
+        | none => simp only [hc] at h; exact absurd h.symm ho
+        | some v =>
+          simp only [hc] at h
+          split at h
+          · subst h; exact ⟨σ, Or.inr ⟨l, by simpa using hgi, rfl⟩, fun _ _ => rfl, hte⟩
+          · obtain ⟨σ', h1, h2, h3⟩ := ih bound rest σ o hgr htr hte h ho
+            exact ⟨σ', h1, fun x hx => h2 x (fun hm => hx (writes_tail hm)), h3⟩
+      | block l b =>
+        simp only [ghostPureI] at hgi
+        simp only [FlowSem.exec] at h
+        have hb : FlowSem.exec N b σ ≠ .err := by intro he; rw [he] at h; exact ho h.symm
+        obtain ⟨σb, hσb, hfb, htb⟩ := ih (l :: bound) b σ _ hgi htsub hte rfl hb
+        rcases hσb with hn | ⟨l', hl', hbr⟩
+        · rw [hn] at h
+          obtain ⟨σ', h1, h2, h3⟩ := ih bound rest σb o hgr htr htb h ho
+          refine ⟨σ', h1, fun x hx => ?_, h3⟩
+          rw [h2 x (fun hm => hx (writes_tail hm)), hfb x (fun hm => hx (writes_block hm))]
+        · rw [hbr] at h
+          by_cases hll : l' = l
+          · simp only [hll, ↓reduceIte] at h
+            obtain ⟨σ', h1, h2, h3⟩ := ih bound rest σb o hgr htr htb h ho
+            refine ⟨σ', h1, fun x hx => ?_, h3⟩
+            rw [h2 x (fun hm => hx (writes_tail hm)), hfb x (fun hm => hx (writes_block hm))]
+          · simp only [hll, ↓reduceIte] at h; subst h
+            refine ⟨σb, Or.inr ⟨l', ?_, rfl⟩, fun x hx => hfb x (fun hm => hx (writes_block hm)), htb⟩
+            simp only [List.mem_cons] at hl'; exact hl'.resolve_left hll
+      | ite c t e =>
+        simp only [ghostPureI, Bool.and_eq_true] at hgi
+        simp only [FlowSem.exec] at h
+        cases hc : FlowSem.opnd σ c with
+        | none => simp only [hc] at h; exact absurd h.symm ho
+        | some v =>
+          simp only [hc] at h
+          have harm : ghostPure bound (if v ≠ 0 then t else e) = true := by split <;> simp [hgi.1, hgi.2]
+          have harmt : FlowSem.AllTy tm res (if v ≠ 0 then t else e) := by
+            split
+            · exact htsub.1
+            · exact htsub.2
+          have hwa : ∀ x, x ∈ writesOf (if v ≠ 0 then t else e) → x ∈ writesOf (Inst.ite c t e :: rest) := by
+            intro x hx; split at hx
+            · exact writes_ite_t hx
+            · exact writes_ite_e hx
+          have hb : FlowSem.exec N (if v ≠ 0 then t else e) σ ≠ .err := by
+            intro he; rw [he] at h; exact ho h.symm
+          obtain ⟨σb, hσb, hfb, htb⟩ := ih bound _ σ _ harm harmt hte rfl hb
+          rcases hσb with hn | ⟨l', hl', hbr⟩
+          · rw [hn] at h
+            obtain ⟨σ', h1, h2, h3⟩ := ih bound rest σb o hgr htr htb h ho
+            exact ⟨σ', h1, fun x hx => by rw [h2 x (fun hm => hx (writes_tail hm)), hfb x (fun hm => hx (hwa x hm))], h3⟩
+          · rw [hbr] at h; subst h
+            exact ⟨σb, Or.inr ⟨l', hl', rfl⟩, fun x hx => hfb x (fun hm => hx (hwa x hm)), htb⟩
+      | _ =>
+        first
+          | (simp only [FlowSem.exec] at h; exact absurd h.symm ho)
+          | (simp [ghostPureI] at hgi)
+
+/-! ### Both sides against their runs -/
+
+/-- How the runs of the two sides end, matched: the same values returned, the same trap, both
+falling through, or both branching to the same label. -/
+def OutEq : FlowSem.Out → FlowSem.Out → Prop
+  | .ret vs _, .ret vs' _ => vs = vs'
+  | .trap r _, .trap r' _ => r = r'
+  | .next _, .next _ => True
+  | .br l _, .br l' _ => l = l'
+  | _, _ => False
+
+theorem After.prefix {E : Env} {tm0 tm1 : Std.HashMap LocalId VTy} {S S' : Store} {w : Nat} {a b : Side}
+    {σ1 σ2 : FlowSem.State} (h : After E tm0 tm1 S w a b σ1 σ2 false) (hp : Prefix S.nodes S'.nodes) :
+    After E tm0 tm1 S' w a b σ1 σ2 false :=
+  ⟨h.pa.prefix hp, h.pb.prefix hp, h.ra.prefix hp, h.rb.prefix hp, h.ta, h.tb, h.ga, h.gb, h.wa, h.wb⟩
+
+theorem After.congr {E E' : Env} {tm0 tm1 : Std.HashMap LocalId VTy} {S : Store} {w : Nat} {a b : Side}
+    {σ1 σ2 : FlowSem.State} (h : After E tm0 tm1 S w a b σ1 σ2 false) (hg : Agrees E E' S) :
+    After E' tm0 tm1 S w a b σ1 σ2 false :=
+  ⟨h.pa.congr hg, h.pb.congr hg, h.ra.congr hg, h.rb.congr hg, h.ta, h.tb, h.ga, h.gb, h.wa, h.wb⟩
+
+theorem After.sideOk {E : Env} {tm0 tm1 : Std.HashMap LocalId VTy} {S : Store} {w : Nat} {a b : Side}
+    {σ1 σ2 : FlowSem.State} (h : After E tm0 tm1 S w a b σ1 σ2 false) :
+    SideOk E tm0 S w a ∧ SideOk E tm1 S w b :=
+  ⟨⟨TySide.of_rel h.ra h.ta, h.ga, h.wa⟩, ⟨TySide.of_rel h.rb h.tb, h.gb, h.wb⟩⟩
+
+/-- What a walk shows about the two runs from where it starts: whenever the input's run ends
+(with its removed guards ruled out), the output's run ends the same way; if both fall
+through, the walk's result describes them; if both branch out, a recorded exit does. -/
+def RNres (E : Env) (tm0 tm1 : Std.HashMap LocalId VTy) (w : Nat) (st st' : St)
+    (res : Option (Side × Side)) (ys : List Inst) (σ2 : FlowSem.State) (o : FlowSem.Out) : Prop :=
+  ∃ o', FlowSem.Reach ys σ2 o' ∧ OutEq o o' ∧
+    (∀ σ1', o = .next σ1' → ∃ σ2' a' b' E', o' = .next σ2' ∧ res = some (a', b') ∧
+      Agrees E E' st.store ∧ After E' tm0 tm1 st'.store w a' b' σ1' σ2' false) ∧
+    (∀ l σ1', o = .br l σ1' → ∃ σ2' E', ∃ k : Nat, ∃ p : Side × Side, o' = .br l σ2' ∧ (ex st' l)[k]? = some p ∧
+      Agrees E E' st.store ∧ After E' tm0 tm1 st'.store w p.1 p.2 σ1' σ2' false)
+
+/-- The run invariant of `walk` at fuel `n`. -/
+def RNw (cfg : Cfg) (tm0 tm1 : Std.HashMap LocalId VTy) (results : List VTy) (w : Nat) (n : Nat) : Prop :=
+  ∀ (E : Env) {st st' : St} {xs ys : List Inst} {a b : Side} {res : Option (Side × Side)}
+    {σ1 σ2 : FlowSem.State},
+    CfL xs → CfL ys → FlowSem.AllTy tm0 results xs → FlowSem.AllTy tm1 results ys →
+    Inv E st.store → Fresh st.store st.next → After E tm0 tm1 st.store w a b σ1 σ2 false →
+    Ok (walk n xs ys a b) cfg st res st' →
+    ∀ o, FlowSem.Reach (FlowSem.dropG (ksOf cfg 0) xs) σ1 o → RNres E tm0 tm1 w st st' res ys σ2 o
+
+/-- The run invariant of `blockBoth` at fuel `n`, about the outcome `r` of the input's body:
+falling through or branching to the block's label goes on after the block on both sides. -/
+def RNb (cfg : Cfg) (tm0 tm1 : Std.HashMap LocalId VTy) (results : List VTy) (w : Nat) (n : Nat) : Prop :=
+  ∀ (E : Env) {st st' : St} {l : String} {body body' : List Inst} {a b : Side}
+    {res : Option (Side × Side)} {σ1 σ2 : FlowSem.State},
+    CfL body → CfL body' → FlowSem.AllTy tm0 results body → FlowSem.AllTy tm1 results body' →
+    Inv E st.store → Fresh st.store st.next → After E tm0 tm1 st.store w a b σ1 σ2 false →
+    Ok (blockBoth n l body body' a b) cfg st res st' →
+    ∀ r, FlowSem.Reach (FlowSem.dropG (ksOf cfg 0) body) σ1 r →
+    ∃ r', FlowSem.Reach body' σ2 r' ∧ OutEq r r' ∧
+      (∀ σ1', (r = .next σ1' ∨ r = .br l σ1') → ∃ σ2' a' b' E', (r' = .next σ2' ∨ r' = .br l σ2') ∧
+        res = some (a', b') ∧ Agrees E E' st.store ∧ After E' tm0 tm1 st'.store w a' b' σ1' σ2' false) ∧
+      (∀ l' σ1', l' ≠ l → r = .br l' σ1' → ∃ σ2' E', ∃ k : Nat, ∃ p : Side × Side, r' = .br l' σ2' ∧ (ex st' l')[k]? = some p ∧
+        Agrees E E' st.store ∧ After E' tm0 tm1 st'.store w p.1 p.2 σ1' σ2' false)
+
+theorem joinPaths_some {cfg : Cfg} {st st' : St} {pre : Side × Side} {paths : List (Side × Side)}
+    {kIn kOut wIn wOut : List LocalId} {r : Option (Side × Side)} (hne : paths ≠ [])
+    (h : Ok (joinPaths pre paths kIn kOut wIn wOut) cfg st r st') : ∃ a b, r = some (a, b) := by
+  have := (XK.joinPaths pre paths kIn kOut wIn wOut).run _ _ _ _ h
+  unfold joinPaths at h
+  split at h
+  · exact absurd rfl hne
+  · rw [ok_pure] at h; exact ⟨_, _, h.1⟩
+  · ok_step h as j st1 h1
+    ok_step h as a st2 h2
+    ok_step h as b st3 h3
+    rw [ok_pure] at h; exact ⟨_, _, h.1⟩
+
+theorem outEq_br {o : FlowSem.Out} {l : String} {σ : FlowSem.State} (h : OutEq (.br l σ) o) :
+    ∃ σ', o = .br l σ' := by
+  cases o <;> simp only [OutEq] at h
+  subst h; exact ⟨_, rfl⟩
+
+theorem outEq_next {o : FlowSem.Out} {σ : FlowSem.State} (h : OutEq (.next σ) o) : ∃ σ', o = .next σ' := by
+  cases o <;> simp only [OutEq] at h
+  exact ⟨_, rfl⟩
+
+theorem blockBoth_cf {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : List VTy} {w : Nat}
+    (htm0 : cfg.ty[0]! = tm0) (htm1 : cfg.ty[1]! = tm1) {n : Nat}
+    (ihr : RNw cfg tm0 tm1 results w n) : RNb cfg tm0 tm1 results w (n + 1) := by
+  intro E st st' l body body' a b res σ1 σ2 hbx hby htx hty hinv hfr hab h r hr
+  have ipw : IPw cfg tm0 tm1 results w n := (walk_cfip htm0 htm1 n).1
+  rw [blockBoth.eq_def] at h
+  simp only at h
+  ok_step h as saved st1 h1
+  obtain ⟨hsv, hs1, hn1, hx1⟩ := takeExits_spec h1
+  ok_step h as p st2 h2
+  have hinv1 : Inv E st1.store := by rw [hs1]; exact hinv
+  have hfr1 : Fresh st1.store st1.next := by rw [hs1, hn1]; exact hfr
+  have hab1 : After E tm0 tm1 st1.store w a b σ1 σ2 false := by rw [hs1]; exact hab
+  obtain ⟨r', hr', heq, hnx, hbr⟩ := ihr E hbx hby htx hty hinv1 hfr1 hab1 h2 r hr
+  ok_step h as es st3 h3
+  obtain ⟨hes, hs3, hn3, hx3⟩ := takeExits_spec h3
+  ok_step h as u st4 h4
+  obtain ⟨hs4, hn4, hx4⟩ := restore_spec (by rw [hx3 l]; simp) h4
+  ok_step h as kIn st5 h5
+  rw [RO.mutWrites 0 _ cfg st4 kIn st5 h5] at h
+  ok_step h as kOut st6 h6
+  rw [RO.mutWrites 1 _ cfg st4 kOut st6 h6] at h
+  have hxj := (XK.joinPaths _ _ _ _ _ _).run _ _ _ _ h
+  have hst42 : st4.store = st2.store := by rw [hs4, hs3]
+  have hnt42 : st4.next = st2.next := by rw [hn4, hn3]
+  -- under any environment that agrees on the start: the walk's run-free facts and the paths
+  have under : ∀ E1 : Env, Agrees E E1 st.store →
+      IPres E1 tm0 tm1 w body body' a b st1 st2 p ∧ Inv E1 st4.store ∧ Fresh st4.store st4.next ∧
+      (∀ q ∈ p.toList ++ es.toList, (SideOk E1 tm0 st4.store w q.1 ∧ SideOk E1 tm1 st4.store w q.2) ∧
+        Frame body a q.1 ∧ Frame body' b q.2) := by
+    intro E1 hag
+    have hag1 : Agrees E E1 st1.store := by rw [hs1]; exact hag
+    obtain ⟨sa, sb⟩ := (hab1.congr hag1).sideOk
+    have hw := ipw E1 hbx hby htx hty (hinv1.congr hag1) hfr1 sa sb h2
+    refine ⟨hw, by rw [hst42]; exact hw.grown.inv, by rw [hst42, hnt42]; exact hw.fresh, ?_⟩
+    obtain ⟨newl, enl, pnl⟩ := hw.exits l
+    rw [hx1 l] at enl; simp only [↓reduceIte, Array.empty_append] at enl
+    intro q hq
+    rw [hst42]
+    rcases List.mem_append.mp hq with hq | hq
+    · cases p with
+      | none => simp at hq
+      | some p =>
+        simp only [Option.toList_some, List.mem_singleton] at hq; subst hq
+        obtain ⟨s1, s2, f1, f2⟩ := hw.fall q.1 q.2 rfl
+        exact ⟨⟨s1, s2⟩, f1, f2⟩
+    · rw [hes, enl] at hq
+      obtain ⟨s1, s2, f1, f2⟩ := pnl q (Array.mem_toList_iff.mp hq)
+      exact ⟨⟨s1, s2⟩, f1, f2⟩
+  -- the join, on the path the run took (index `k` of the paths)
+  have joined : ∀ (E1 : Env) (k : Nat) (aL bL : Side) (σ1' σ2' : FlowSem.State), Agrees E E1 st.store →
+      (p.toList ++ es.toList)[k]? = some (aL, bL) → After E1 tm0 tm1 st2.store w aL bL σ1' σ2' false →
+      ∃ a' b' E', res = some (a', b') ∧ Agrees E E' st.store ∧
+        After E' tm0 tm1 st'.store w a' b' σ1' σ2' false := by
+    intro E1 k aL bL σ1' σ2' hag hk aft
+    obtain ⟨hw, inv4, fr4, hp⟩ := under E1 hag
+    obtain ⟨a2, b2, rfl⟩ := joinPaths_some (by intro he; rw [he] at hk; simp at hk) h
+    have p14 : Prefix st.store.nodes st4.store.nodes := by rw [hst42, ← hs1]; exact hw.grown.pre
+    have aft4 : After E1 tm0 tm1 st4.store w aL bL σ1' σ2' false := by rw [hst42]; exact aft
+    obtain ⟨E2, hag2, -, -, aft2⟩ := join_live htm0 htm1 inv4 fr4 hk (fun q hq => (hp q hq).1)
+      (fun x hx q hq q' hq' => by rw [(hp q hq).2.1 x hx, (hp q' hq').2.1 x hx])
+      (fun x hx q hq q' hq' => by rw [(hp q hq).2.2 x hx, (hp q' hq').2.2 x hx])
+      aft4.ra aft4.rb aft4.ta aft4.tb aft4.pa aft4.pb
+      ((hab.pa.congr hag).prefix p14) ((hab.pb.congr hag).prefix p14) h
+    exact ⟨a2, b2, E2, rfl, hag.trans (hag2.prefix p14), aft2⟩
+  have hs1' : st1.store = st.store := hs1
+  cases r with
+  | next σ1' =>
+    obtain ⟨σ2', a', b', E', rfl, rfl, hag', aft'⟩ := hnx σ1' rfl
+    rw [hs1'] at hag'
+    refine ⟨.next σ2', hr', trivial, fun σ1'' hσ => ?_, fun l' σ1'' _ h => by cases h⟩
+    rcases hσ with hσ | hσ <;> cases hσ
+    obtain ⟨a2, b2, E2, hres, hag2, aft2⟩ := joined E' 0 a' b' σ1' σ2' hag' (by simp) aft'
+    exact ⟨σ2', a2, b2, E2, Or.inl rfl, hres, hag2, aft2⟩
+  | br l' σ1' =>
+    obtain ⟨σ2', E', k, q, rfl, hk, hag', aft'⟩ := hbr l' σ1' rfl
+    rw [hs1'] at hag'
+    by_cases hl : l' = l
+    · subst hl
+      refine ⟨.br l' σ2', hr', rfl, fun σ1'' hσ => ?_, fun l'' σ1'' hne h => by cases h; exact absurd rfl hne⟩
+      rcases hσ with hσ | hσ <;> cases hσ
+      have hk' : (p.toList ++ es.toList)[p.toList.length + k]? = some (q.1, q.2) := by
+        rw [List.getElem?_append_right (Nat.le_add_right _ _), Nat.add_sub_cancel_left, hes,
+          Array.getElem?_toList, hk]
+      obtain ⟨a2, b2, E2, hres, hag2, aft2⟩ := joined E' _ q.1 q.2 σ1' σ2' hag' hk' aft'
+      exact ⟨σ2', a2, b2, E2, Or.inr rfl, hres, hag2, aft2⟩
+    · refine ⟨.br l' σ2', hr', rfl, fun σ1'' hσ => ?_, fun l'' σ1'' _ h => ?_⟩
+      · rcases hσ with hσ | hσ <;> cases hσ; exact absurd rfl hl
+      · cases h
+        obtain ⟨hw, inv4, fr4, hp⟩ := under E' hag'
+        obtain ⟨gj, -, -⟩ := joinPaths_ip htm0 htm1 inv4 fr4 (fun q hq => (hp q hq).1)
+          (fun x hx q hq q' hq' => by rw [(hp q hq).2.1 x hx, (hp q' hq').2.1 x hx])
+          (fun x hx q hq q' hq' => by rw [(hp q hq).2.2 x hx, (hp q' hq').2.2 x hx]) h
+        refine ⟨σ2', E', k, q, rfl, ?_, hag', aft'.prefix (by have := gj.pre; rw [hst42] at this; exact this)⟩
+        rw [ex_of_exits hxj, hx4 l', if_neg hl, hx3 l', if_neg hl]; exact hk
+  | ret vs σ1' =>
+    exact ⟨r', hr', heq, fun _ h => (by rcases h with h | h <;> cases h), fun _ _ _ h => (by cases h)⟩
+  | trap rr σ1' =>
+    exact ⟨r', hr', heq, fun _ h => (by rcases h with h | h <;> cases h), fun _ _ _ h => (by cases h)⟩
+  | err => obtain ⟨_, _, hne⟩ := hr; exact absurd rfl hne
+
+theorem ksOf_one (cfg : Cfg) : ksOf cfg 1 = fun _ => false := by funext k; simp [ksOf]
+
+theorem dropG_one (cfg : Cfg) (ys : List Inst) : FlowSem.dropG (ksOf cfg 1) ys = ys := by
+  rw [ksOf_one]; exact FlowSem.dropG_none ys
+
+theorem dropGI_dead {K : Nat → Bool} {c : Operand} {t e : List Inst} {k : Nat}
+    (hg : FlowSem.guardOf t e = some k) (hk : K k = true) :
+    FlowSem.dropGI K (.ite c t e) = FlowSem.deadGuard c := by
+  unfold FlowSem.dropGI; rw [hg]; simp [hk]
+
+theorem reach_err {xs : List Inst} {σ : FlowSem.State} (h : FlowSem.Reach xs σ .err) : False := by
+  obtain ⟨_, _, hne⟩ := h; exact hne rfl
+
+set_option maxHeartbeats 1000000 in
+theorem walk_cf_step {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : List VTy} {w : Nat}
+    (htm0 : cfg.ty[0]! = tm0) (htm1 : cfg.ty[1]! = tm1) {n : Nat}
+    (ihr : RNw cfg tm0 tm1 results w n) (ihb : RNb cfg tm0 tm1 results w n) :
+    RNw cfg tm0 tm1 results w (n + 1) := by
+  intro E st st' xs ys a b res σ1 σ2 hbx hby htx hty hinv hfr hab h o ho
+  have ipw : IPw cfg tm0 tm1 results w n := (walk_cfip htm0 htm1 n).1
+  have ipb : IPb cfg tm0 tm1 results w n := (walk_cfip htm0 htm1 n).2
+  rw [walk.eq_def] at h
+  simp only at h
+  ok_step h as pa st1 h1
+  obtain ⟨ia, xs', a1⟩ := pa
+  obtain ⟨σ1', hre1, hs1, hra1, hwa1, hst1, hbx1, htx1, fra1, wra1⟩ :=
+    advance_cf hbx htx hinv hab.pa hab.ra hab.ta h1
+  have ip1 := advance_cfip hbx htx hinv (TySide.of_rel hab.ra hab.ta) h1
+  have hx1 := (XK.advance _ _ _).run _ _ _ _ h1
+  simp only at h
+  ok_step h as pb st2 h2
+  obtain ⟨ib, ys', b1⟩ := pb
+  obtain ⟨σ2', hre2, hs2, hrb1, hwb1, hst2, hby1, hty1, frb1, wrb1⟩ :=
+    advance_cf hby hty hs1.inv (hab.pb.prefix hs1.pre) (hab.rb.prefix hs1.pre) hab.tb h2
+  have ip2 := advance_cfip hby hty ip1.1.inv ((TySide.of_rel hab.rb hab.tb).prefix ip1.1.pre) h2
+  have hx2 := (XK.advance _ _ _).run _ _ _ _ h2
+  simp only at h
+  simp only [dropG_one] at hre2
+  have hfr2 : Fresh st2.store st2.next := (ip1.1.trans ip2.1).fresh hfr
+  have hx12 : st2.exits = st.exits := by rw [hx2, hx1]
+  have hab2 : After E tm0 tm1 st2.store w a1 b1 σ1' σ2' false :=
+    ⟨hs1.path.prefix hs2.pre, hs2.path, hs1.rel.prefix hs2.pre, hs2.rel, hs1.ty, hs2.ty,
+      by rw [hra1]; exact hab.ga, by rw [hrb1]; exact hab.gb, by rw [hwa1]; exact hab.wa,
+      by rw [hwb1]; exact hab.wb⟩
+  have hinv2 : Inv E st2.store := hs2.inv
+  have p02 : Prefix st.store.nodes st2.store.nodes := hs1.pre.trans hs2.pre
+  have ho1 := (hre1 o).mp ho
+  have out2 : ∀ o', FlowSem.Reach (pushBack ib ys') σ2' o' → FlowSem.Reach ys σ2 o' := fun o' h => (hre2 o').mpr h
+  obtain ⟨sa2, sb2⟩ := hab2.sideOk
+  -- going on with `walk` from a later point, with the runs from there
+  have rgo : ∀ {E2 : Env} {st3 : St} {xs1 ys1 : List Inst} {a2 b2 : Side} {σa σb : FlowSem.State},
+      Agrees E E2 st.store → Inv E2 st3.store → Fresh st3.store st3.next →
+      Prefix st.store.nodes st3.store.nodes → After E2 tm0 tm1 st3.store w a2 b2 σa σb false →
+      CfL xs1 → CfL ys1 → FlowSem.AllTy tm0 results xs1 → FlowSem.AllTy tm1 results ys1 →
+      FlowSem.Reach (FlowSem.dropG (ksOf cfg 0) xs1) σa o →
+      (∀ o', FlowSem.Reach ys1 σb o' → FlowSem.Reach ys σ2 o') →
+      Ok (walk n xs1 ys1 a2 b2) cfg st3 res st' → RNres E tm0 tm1 w st st' res ys σ2 o := by
+    intro E2 st3 xs1 ys1 a2 b2 σa σb hag inv3 fr3 p3 aft c1 c2 t1 t2 hra hout hw
+    obtain ⟨o', hr', heq, hn, hb⟩ := ihr E2 c1 c2 t1 t2 inv3 fr3 aft hw o hra
+    refine ⟨o', hout o' hr', heq, fun σ1'' he => ?_, fun l σ1'' he => ?_⟩
+    · obtain ⟨σ2'', a', b', E', h1, h2, hag', aft'⟩ := hn σ1'' he
+      exact ⟨σ2'', a', b', E', h1, h2, hag.trans (hag'.prefix p3), aft'⟩
+    · obtain ⟨σ2'', E', k, q, h1, h2, hag', aft'⟩ := hb l σ1'' he
+      exact ⟨σ2'', E', k, q, h1, h2, hag.trans (hag'.prefix p3), aft'⟩
+  -- the runs end here (a return or a trap on both sides)
+  have rend : ∀ o', FlowSem.Reach ys σ2 o' → OutEq o o' → (∀ σ, o ≠ .next σ) → (∀ l σ, o ≠ .br l σ) →
+      RNres E tm0 tm1 w st st' res ys σ2 o :=
+    fun o' hr heq hn hb => ⟨o', hr, heq, fun σ he => absurd he (hn σ), fun l σ he => absurd he (hb l σ)⟩
+  -- the runs branch out to `l`, through an exit recorded at `st3` that the rest of the walk keeps
+  have rexit : ∀ {E2 : Env} {st3 : St} {l : String} {k : Nat} {q : Side × Side} {σa σb : FlowSem.State},
+      Agrees E E2 st.store → (ex st3 l)[k]? = some q → After E2 tm0 tm1 st3.store w q.1 q.2 σa σb false →
+      Prefix st3.store.nodes st'.store.nodes → (∃ new, ex st' l = ex st3 l ++ new) →
+      o = .br l σa → FlowSem.Reach ys σ2 (.br l σb) → RNres E tm0 tm1 w st st' res ys σ2 o := by
+    intro E2 st3 l k q σa σb hag hk aft p3 hnew ho' hr
+    subst ho'
+    obtain ⟨new, hnew⟩ := hnew
+    refine ⟨.br l σb, hr, rfl, fun _ h => (by cases h), fun l' σ' he => ?_⟩
+    cases he
+    have hlt : k < (ex st3 l).size := by
+      rcases Nat.lt_or_ge k (ex st3 l).size with h | h
+      · exact h
+      · rw [Array.getElem?_eq_none h] at hk; cases hk
+    refine ⟨σb, E2, k, q, rfl, ?_, hag, aft.prefix p3⟩
+    rw [hnew, Array.getElem?_append_left hlt, hk]
+  -- the throws of the dispatch: no successful run
+  have thrown : ∀ {α β : Type} {x : M α} {e : α → String} {k : Unit → M β} {s0 b' st''},
+      ¬ Ok (x >>= fun d => throw (e d) >>= k) cfg s0 b' st'' := by
+    intro α β x e k s0 b' st'' hh
+    ok_step hh as d st3 h3
+    exact not_ok_throw_bind hh
+  have thrown2 : ∀ {α γ β : Type} {x : M α} {y : M γ} {e : α → γ → String} {k : Unit → M β}
+      {s0 b' st''}, ¬ Ok (x >>= fun d1 => y >>= fun d2 => throw (e d1 d2) >>= k) cfg s0 b' st'' := by
+    intro α γ β x y e k s0 b' st'' hh
+    ok_step hh as d st3 h3
+    ok_step hh as d' st4 h4
+    exact not_ok_throw_bind hh
+  -- an `assume` of the output only: decided true on its side, so its run goes past it
+  have roassume : ∀ (c : Operand) (org : String), ib = some (.assume c org) →
+      Ok (do
+        let cb ← use 1 b1 c
+        let d ← decideCond b1 cb
+        if (d == some true) = true then walk n (pushBack ia xs') ys' a1 b1
+          else do
+            throw "an assume of the output is not justified"
+            walk n (pushBack ia xs') ys' a1 b1) cfg st2 res st' →
+      RNres E tm0 tm1 w st st' res ys σ2 o := by
+    intro c org hib h
+    obtain ⟨cb, st3, h3, hd, hw⟩ := ok_oassume h
+    have hty1' := hty1
+    rw [hib] at hty1'
+    simp only [pushBack] at hty1'
+    unfold FlowSem.AllTy at hty1'
+    obtain ⟨⟨vw, htc⟩, htys, -⟩ := hty1'
+    have hby1' := hby1
+    rw [hib] at hby1'
+    simp only [pushBack] at hby1'
+    unfold CfL at hby1'
+    obtain ⟨vc, hvc, mc⟩ := use_spec hinv2 hab2.rb h3
+    obtain ⟨-, hdc⟩ := decideCond_spec mc.inv (hab2.pb.prefix mc.pre) mc.lt hd
+    have hv : vc ≠ 0 := by have := hdc true rfl; rw [mc.eqv] at this; simpa using this
+    obtain ⟨g3, -, -⟩ := use_ip hinv2 sb2.1 htc h3
+    refine rgo (Agrees.refl _ _) mc.inv (g3.fresh hfr2) (p02.trans mc.pre) (hab2.prefix mc.pre)
+      hbx1 hby1'.2 htx1 htys ho1 (fun o' hr => out2 o' ?_) hw
+    rw [hib]; simp only [pushBack]; exact (FlowSem.reach_assume hvc).mpr ⟨hv, hr⟩
+  cases ia with
+  | none =>
+    simp only [StopC] at hst1; subst hst1
+    cases ib with
+    | none =>
+      simp only [StopC] at hst2; subst hst2
+      simp only at h
+      rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+      have e1 := reach_nil ho1
+      subst e1
+      refine ⟨.next σ2', out2 _ (reach_nil' _), trivial, fun σ1'' he => ?_, fun _ _ h => (by cases h)⟩
+      cases he
+      exact ⟨σ2', a1, b1, E, rfl, rfl, Agrees.refl _ _, hab2⟩
+    | some j =>
+      rcases hst2 with ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ | ⟨c, t, e, rfl⟩ | ⟨l, bb, rfl⟩ | ⟨l, rfl⟩ |
+        ⟨c, l, rfl⟩ | ⟨c, org, rfl⟩
+      iterate 6 (· simp only at h; exact absurd h thrown)
+      · simp only at h; exact roassume c org rfl h
+  | some i =>
+    rcases hst1 with ⟨vs, rfl⟩ | ⟨r, k, rfl⟩ | ⟨c, t, e, rfl⟩ | ⟨l, bb, rfl⟩ | ⟨l, rfl⟩ |
+      ⟨c, l, rfl⟩ | ⟨c, org, rfl⟩
+    · -- a return
+      simp only [guardSite?] at h
+      cases ib with
+      | none => simp only at h; exact absurd h thrown
+      | some j =>
+        rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', rfl⟩ |
+          ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+        · simp only at h
+          have ho2 : FlowSem.Reach (Inst.ret vs :: FlowSem.dropG (ksOf cfg 0) xs') σ1' o := ho1
+          obtain ⟨vals, hv, rfl⟩ := reach_ret.mp ho2
+          ok_step h as ta st3 h3
+          obtain ⟨vals1, hv1, i3, p3, e3, l3⟩ := mapM_use_spec (side := 0) vs hinv2 hab2.ra h3
+          rw [hv] at hv1; cases hv1
+          ok_step h as u st4 h4
+          rw [RO.noEscape a1 ta "a return" cfg st3 u st4 h4] at h
+          ok_step h as u st5 h5
+          rw [RO.noEscape b1 ta "a return" cfg st3 u st5 h5] at h
+          ok_step h as tb st6 h6
+          obtain ⟨vals2, hv2, i6, p6, e6, l6⟩ := mapM_use_spec (side := 1) vs' i3 (hab2.rb.prefix p3) h6
+          ok_step h as u st7 h7
+          unfold eqTerms at h7
+          split at h7
+          · next heq =>
+            have heq : ta = tb := by simpa using heq
+            subst heq
+            have hvv : vals = vals2 := by
+              rw [← e6, ← e3]
+              exact List.map_congr_left (fun t ht => (val_prefix E p6 t (l3 t ht)).symm)
+            subst hvv
+            exact rend (.ret vals σ2') (out2 _ (reach_ret.mpr ⟨vals, hv2, rfl⟩)) rfl
+              (fun _ h => by cases h) (fun _ _ h => by cases h)
+          · exact absurd h7 not_ok_throw
+        iterate 5 (· simp only at h; exact absurd h thrown2)
+        · simp only at h; exact roassume c' org' rfl h
+    · -- a trap
+      simp only [guardSite?] at h
+      cases ib with
+      | none => simp only at h; exact absurd h thrown
+      | some j =>
+        rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', rfl⟩ |
+          ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+        · simp only at h; exact absurd h thrown2
+        · simp only at h
+          have ho2 : FlowSem.Reach (Inst.trap r k :: FlowSem.dropG (ksOf cfg 0) xs') σ1' o := ho1
+          have e1 := reach_trap.mp ho2; subst e1
+          split at h
+          · next hr =>
+            have hr : r = r' := trapReason_eq_of_beq hr
+            subst hr
+            exact rend (.trap r σ2') (out2 _ (reach_trap.mpr rfl)) rfl (fun _ h => by cases h)
+              (fun _ _ h => by cases h)
+          · exact absurd h not_ok_throw_bind
+        iterate 4 (· simp only at h; exact absurd h thrown2)
+        · simp only at h; exact roassume c' org' rfl h
+    · -- a branch: a guard the linear engine removed, or both sides branch
+      simp only at h
+      simp only [pushBack] at htx1 hbx1
+      have htx0 := htx1
+      unfold FlowSem.AllTy at htx1
+      obtain ⟨⟨vw, htc⟩, htx', htt, hte⟩ := htx1
+      have hbx0 := hbx1
+      unfold CfL CfI at hbx1
+      obtain ⟨⟨hbt, hbe⟩, hbx'⟩ := hbx1
+      rcases ok_guard h with ⟨k, hk, hlk, h⟩ | ⟨hng, h⟩
+      · -- removed: the run goes on only where it does not fire
+        obtain ⟨ca, st3, a2, st4, b2, st5, st6, h3, h4, h5, hs6, hn6, hx6, hw⟩ := ok_linstep h
+        obtain ⟨vc, hvc, mc⟩ := use_spec hinv2 hab2.ra h3
+        have hK : ksOf cfg 0 k = true := by simp [ksOf, hlk]
+        have hg : FlowSem.guardOf t e = some k := by rw [← guardSite_ite c]; exact hk
+        have ho2 : FlowSem.Reach (FlowSem.deadGuard c :: FlowSem.dropG (ksOf cfg 0) xs') σ1' o := by
+          have := ho1; simp only [pushBack, dropG_cons, dropGI_dead hg hK] at this; exact this
+        obtain ⟨hv0, ho3⟩ := (FlowSem.reach_deadGuard hvc).mp ho2
+        have hvb : vc ≤ 2 ^ 128 := by
+          have := opTy_lt hab2.ta htc hvc
+          have : vw.modulus ≤ 2 ^ 128 := Nat.pow_le_pow_right (by decide) (by cases vw <;> decide)
+          omega
+        obtain ⟨hs4, hv4, hr4, hw4, hp4⟩ := assumeCond_spec mc.inv mc.lt h4
+        subst st4
+        obtain ⟨hs5, hv5, hr5, hw5, hp5⟩ := assumeCond_spec mc.inv mc.lt h5
+        subst st5
+        obtain ⟨g3, -, -⟩ := use_ip hinv2 sa2.1 htc h3
+        have hs6' : st6.store = st3.store := hs6
+        refine rgo (Agrees.refl _ _) (by rw [hs6']; exact mc.inv) (by rw [hs6', hn6]; exact g3.fresh hfr2)
+          (by rw [hs6']; exact p02.trans mc.pre) ?_ hbx' hby1 htx' hty1 ho3 out2 hw
+        rw [hs6']
+        exact ⟨hp4 (hab2.pa.prefix mc.pre) (by rw [mc.eqv, hv0]; decide) (by rw [mc.eqv]; exact hvb),
+          hp5 (hab2.pb.prefix mc.pre) (by rw [mc.eqv, hv0]; decide) (by rw [mc.eqv]; exact hvb),
+          (hab2.ra.prefix mc.pre).of_vals hv4, (hab2.rb.prefix mc.pre).of_vals hv5, hab2.ta, hab2.tb,
+          by rw [hr4]; exact hab2.ga, by rw [hr5]; exact hab2.gb, by rw [hw4]; exact hab2.wa,
+          by rw [hw5]; exact hab2.wb⟩
+      · cases ib with
+        | none => simp only at h; exact absurd h thrown
+        | some j =>
+          rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', rfl⟩ |
+            ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+          iterate 2 (· simp only at h; exact absurd h thrown2)
+          · -- both branch on one condition: the arm the run takes, the other without a run, the join
+            simp only at h
+            simp only [pushBack] at hty1 hby1
+            unfold FlowSem.AllTy at hty1
+            obtain ⟨⟨vw', htc'⟩, hty', htt', hte'⟩ := hty1
+            unfold CfL CfI at hby1
+            obtain ⟨⟨hbt', hbe'⟩, hby'⟩ := hby1
+            have hng' : ∀ k, FlowSem.guardOf t e = some k → ksOf cfg 0 k = false := fun k hk => by
+              have := hng k (by rw [guardSite_ite]; exact hk); simp [ksOf, this]
+            have ho2 : FlowSem.Reach (Inst.ite c (FlowSem.dropG (ksOf cfg 0) t) (FlowSem.dropG (ksOf cfg 0) e) ::
+                FlowSem.dropG (ksOf cfg 0) xs') σ1' o := by
+              have := ho1; simp only [pushBack, dropG_cons, dropGI_keep hng'] at this; exact this
+            ok_step h as ca st3 h3
+            obtain ⟨vc, hvc, mc⟩ := use_spec hinv2 hab2.ra h3
+            obtain ⟨g3, -, -⟩ := use_ip hinv2 sa2.1 htc h3
+            ok_step h as cb st4 h4
+            obtain ⟨vc', hvc', mcb⟩ := use_spec mc.inv (hab2.rb.prefix mc.pre) h4
+            obtain ⟨g4, -, -⟩ := use_ip g3.inv (sb2.1.prefix g3.pre) htc' h4
+            have x4 : st4.exits = st2.exits := by
+              rw [(XK.use _ _ _).run _ _ _ _ h4, (XK.use _ _ _).run _ _ _ _ h3]
+            have p24 : Prefix st2.store.nodes st4.store.nodes := mc.pre.trans mcb.pre
+            have l3 : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le mc.lt mcb.pre.1
+            have vca : val E st4.store.nodes ca = vc := mc.prefix_val mcb.pre
+            have hvb : vc ≤ 2 ^ 128 := by
+              have := opTy_lt hab2.ta htc hvc
+              have : vw.modulus ≤ 2 ^ 128 := Nat.pow_le_pow_right (by decide) (by cases vw <;> decide)
+              omega
+            have hfr4 := (g3.trans g4).fresh hfr2
+            have inv4 : Inv E st4.store := mcb.inv
+            split at h
+            · next hcc =>
+              have hceq : ca = cb := by simpa using hcc
+              have hvv : vc' = vc := by rw [← mcb.eqv, ← hceq, vca]
+              ok_step h as aT st5 h5
+              obtain ⟨hs5, hv5, hr5, hw5, hp5⟩ := assumeCond_spec inv4 l3 h5
+              subst st5
+              ok_step h as bT st6 h6
+              obtain ⟨hs6, hv6, hr6, hw6, hp6⟩ := assumeCond_spec inv4 l3 h6
+              subst st6
+              ok_step h as pt st7 h7
+              ok_step h as aE st8 h8
+              ok_step h as bE st9 h9
+              ok_step h as pe st10 h10
+              ok_step h as kIn st11 h11
+              rw [RO.mutWrites 0 _ cfg st10 kIn st11 h11] at h
+              ok_step h as kOut st12 h12
+              rw [RO.mutWrites 1 _ cfg st10 kOut st12 h12] at h
+              ok_step h as jr st13 h13
+              have x13 := (XK.joinPaths _ _ _ _ _ _).run _ _ _ _ h13
+              -- the sides at the arms, under any environment agreeing on the branch's graph
+              have saT : ∀ E1 : Env, Agrees E E1 st4.store → SideOk E1 tm0 st4.store w aT ∧ SideOk E1 tm1 st4.store w bT :=
+                fun E1 hag => ⟨⟨((sa2.prefix p24).1.congr hag).of_vals hv5, by rw [hr5]; exact sa2.2.1, by rw [hw5]; exact sa2.2.2⟩,
+                  ⟨((sb2.prefix p24).1.congr hag).of_vals hv6, by rw [hr6]; exact sb2.2.1, by rw [hw6]; exact sb2.2.2⟩⟩
+              -- the arms and the join without a run, under `E1`
+              have arms : ∀ E1 : Env, Agrees E E1 st4.store →
+                  ∃ r7 : IPres E1 tm0 tm1 w t t' aT bT st4 st7 pt, ∃ r10 : IPres E1 tm0 tm1 w e e' aE bE st7 st10 pe,
+                    (∀ q ∈ [pt, pe].filterMap id, (SideOk E1 tm0 st10.store w q.1 ∧ SideOk E1 tm1 st10.store w q.2) ∧
+                      (∀ x, x ∉ writesOf (t ++ e) → q.1.vals[x]? = a1.vals[x]?) ∧
+                      (∀ x, x ∉ writesOf (t' ++ e') → q.2.vals[x]? = b1.vals[x]?)) ∧
+                    (val E1 st7.store.nodes ca = vc) ∧ True := by
+                intro E1 hag
+                have r7 := ipw E1 hbt hbt' htt htt' (inv4.congr hag) hfr4 (saT E1 hag).1 (saT E1 hag).2 h7
+                have l7 : ca < st7.store.nodes.size := Nat.lt_of_lt_of_le l3 r7.grown.pre.1
+                obtain ⟨hs8, hv8, hr8, hw8, -⟩ := assumeCond_spec r7.grown.inv l7 h8
+                subst st8
+                obtain ⟨hs9, hv9, hr9, hw9, -⟩ := assumeCond_spec r7.grown.inv l7 h9
+                subst st9
+                have p47 := r7.grown.pre
+                have r10 := ipw E1 hbe hbe' hte hte' r7.grown.inv r7.fresh
+                  ⟨(((sa2.prefix p24).1.congr hag).prefix p47).of_vals hv8, by rw [hr8]; exact sa2.2.1, by rw [hw8]; exact sa2.2.2⟩
+                  ⟨(((sb2.prefix p24).1.congr hag).prefix p47).of_vals hv9, by rw [hr9]; exact sb2.2.1, by rw [hw9]; exact sb2.2.2⟩ h10
+                refine ⟨r7, r10, fun q hq => ?_, by rw [val_prefix E1 p47 ca l3, hag ca, vca], trivial⟩
+                simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hq
+                obtain ⟨q', hq', hqq⟩ := hq
+                rcases hq' with rfl | rfl
+                · obtain ⟨sa, sb, fa, fb⟩ := r7.fall q.1 q.2 hqq
+                  refine ⟨⟨sa.prefix r10.grown.pre, sb.prefix r10.grown.pre⟩, fun x hx => ?_, fun x hx => ?_⟩
+                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.1, hv5]
+                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.1, hv6]
+                · obtain ⟨sa, sb, fa, fb⟩ := r10.fall q.1 q.2 hqq
+                  refine ⟨⟨sa, sb⟩, fun x hx => ?_, fun x hx => ?_⟩
+                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fa x hx.2, hv8]
+                  · rw [writesOf_append, List.mem_append, not_or] at hx; rw [fb x hx.2, hv9]
+              -- after the arms: the join and the rest keep the exits recorded until `st10`
+              have restx : ∀ E1 : Env, Agrees E E1 st4.store →
+                  Prefix st10.store.nodes st'.store.nodes ∧ ∀ l, ∃ new, ex st' l = ex st10 l ++ new := by
+                intro E1 hag
+                obtain ⟨r7, r10, hp, -, -⟩ := arms E1 hag
+                obtain ⟨g13, hfr13, hjr⟩ := joinPaths_ip htm0 htm1 r10.grown.inv r10.fresh
+                  (fun q hq => (hp q hq).1)
+                  (fun x hx q hq q' hq' => by rw [(hp q hq).2.1 x hx, (hp q' hq').2.1 x hx])
+                  (fun x hx q hq q' hq' => by rw [(hp q hq).2.2 x hx, (hp q' hq').2.2 x hx]) h13
+                rcases jr with _ | ⟨a2, b2⟩
+                · simp only at h
+                  rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+                  exact ⟨g13.pre, fun l => ⟨#[], by rw [ex_of_exits x13]; simp⟩⟩
+                · simp only at h
+                  obtain ⟨sa', sb', -, -⟩ := hjr a2 b2 rfl
+                  have r14 := ipw E1 hbx' hby' htx' hty' g13.inv hfr13 sa' sb' h
+                  refine ⟨g13.pre.trans r14.grown.pre, fun l => ?_⟩
+                  obtain ⟨nw, e, -⟩ := r14.exits l
+                  exact ⟨nw, by rw [e, ex_of_exits x13]⟩
+              -- the join on the path the run took, then the rest
+              have joined : ∀ (E1 : Env) (k : Nat) (aL bL : Side) (σa σb : FlowSem.State), Agrees E E1 st4.store →
+                  ([pt, pe].filterMap id)[k]? = some (aL, bL) →
+                  After E1 tm0 tm1 st10.store w aL bL σa σb false →
+                  FlowSem.Reach (FlowSem.dropG (ksOf cfg 0) xs') σa o →
+                  (∀ o', FlowSem.Reach ys' σb o' → FlowSem.Reach ys σ2 o') →
+                  RNres E tm0 tm1 w st st' res ys σ2 o := by
+                intro E1 k aL bL σa σb hag hk aft hrest hout
+                obtain ⟨r7, r10, hp, -, -⟩ := arms E1 hag
+                obtain ⟨a2, b2, rfl⟩ := joinPaths_some (by intro he; rw [he] at hk; simp at hk) h13
+                have p4_10 : Prefix st4.store.nodes st10.store.nodes := r7.grown.pre.trans r10.grown.pre
+                obtain ⟨E2, hag2, inv13, hfr13, aft2⟩ := join_live (k := k) htm0 htm1 r10.grown.inv r10.fresh
+                  hk (fun q hq => (hp q hq).1)
+                  (fun x hx q hq q' hq' => by rw [(hp q hq).2.1 x hx, (hp q' hq').2.1 x hx])
+                  (fun x hx q hq q' hq' => by rw [(hp q hq).2.2 x hx, (hp q' hq').2.2 x hx])
+                  aft.ra aft.rb aft.ta aft.tb aft.pa aft.pb
+                  (((hab2.pa.prefix p24).congr hag).prefix p4_10) (((hab2.pb.prefix p24).congr hag).prefix p4_10) h13
+                simp only at h
+                have p0_10 : Prefix st.store.nodes st10.store.nodes := (p02.trans p24).trans p4_10
+                exact rgo ((hag.prefix (p02.trans p24)).trans (hag2.prefix p0_10)) inv13 hfr13
+                  (p0_10.trans (joinPaths_ip htm0 htm1 r10.grown.inv r10.fresh (fun q hq => (hp q hq).1)
+                    (fun x hx q hq q' hq' => by rw [(hp q hq).2.1 x hx, (hp q' hq').2.1 x hx])
+                    (fun x hx q hq q' hq' => by rw [(hp q hq).2.2 x hx, (hp q' hq').2.2 x hx]) h13).1.pre)
+                  aft2 hbx' hby' htx' hty' hrest hout h
+              obtain ⟨r, hr, hcase⟩ := reach_ite_split hvc ho2
+              by_cases hv0 : vc ≠ 0
+              · -- the then arm runs; the else arm does not
+                simp only [hv0, ne_eq, not_false_eq_true, ↓reduceIte] at hr
+                have aftT : After E tm0 tm1 st4.store w aT bT σ1' σ2' false :=
+                  ⟨hp5 (hab2.pa.prefix p24) (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
+                   hp6 (hab2.pb.prefix p24) (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
+                   (hab2.ra.prefix p24).of_vals hv5, (hab2.rb.prefix p24).of_vals hv6, hab2.ta, hab2.tb,
+                   by rw [hr5]; exact hab2.ga, by rw [hr6]; exact hab2.gb, by rw [hw5]; exact hab2.wa,
+                   by rw [hw6]; exact hab2.wb⟩
+                obtain ⟨r', hr', heq, hn, hb⟩ := ihr E hbt hbt' htt htt' inv4 hfr4 aftT h7 r hr
+                have hout : ∀ o', (∃ σ', r' = .next σ' ∧ FlowSem.Reach ys' σ' o') ∨ (FlowSem.Stops r' ∧ r' = o') →
+                    FlowSem.Reach ys σ2 o' := fun o' hc =>
+                  out2 o' (reach_ite_join hvc' r' (by rw [hvv]; simpa [hv0] using hr') hc)
+                rcases hcase with ⟨σ'', rfl, hrest⟩ | ⟨hstop, rfl⟩
+                · obtain ⟨σ2'', aT', bT', E1, rfl, rfl, hag1, aft1⟩ := hn σ'' rfl
+                  obtain ⟨r7, r10, -, -, -⟩ := arms E1 hag1
+                  exact joined E1 0 aT' bT' σ'' σ2'' hag1 (by simp) (aft1.prefix r10.grown.pre) hrest
+                    (fun o' hro => hout o' (Or.inl ⟨σ2'', rfl, hro⟩))
+                · cases r with
+                  | br l2 σ'' =>
+                    obtain ⟨σ2'', E1, k, q, rfl, hk, hag1, aft1⟩ := hb l2 σ'' rfl
+                    obtain ⟨r7, r10, -, -, -⟩ := arms E1 hag1
+                    obtain ⟨p10, hx10⟩ := restx E1 hag1
+                    obtain ⟨n10, e10, -⟩ := r10.exits l2
+                    obtain ⟨n', e'⟩ := hx10 l2
+                    exact rexit (hag1.prefix (p02.trans p24)) hk aft1 (r10.grown.pre.trans p10)
+                      ⟨n10 ++ n', by rw [e', e10, Array.append_assoc]⟩ rfl
+                      (hout _ (Or.inr ⟨trivial, rfl⟩))
+                  | ret vs σ'' =>
+                    exact rend r' (hout r' (Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops], rfl⟩)) heq
+                      (fun _ h => by cases h) (fun _ _ h => by cases h)
+                  | trap rr σ'' =>
+                    exact rend r' (hout r' (Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops], rfl⟩)) heq
+                      (fun _ h => by cases h) (fun _ _ h => by cases h)
+                  | next σ'' => exact absurd hstop id
+                  | err => exact absurd hstop id
+              · -- the else arm runs; the then arm does not
+                have hv0' : vc = 0 := by simpa using hv0
+                simp only [hv0, ↓reduceIte] at hr
+                have r7 := ipw E hbt hbt' htt htt' inv4 hfr4 (saT E (Agrees.refl _ _)).1 (saT E (Agrees.refl _ _)).2 h7
+                have l7 : ca < st7.store.nodes.size := Nat.lt_of_lt_of_le l3 r7.grown.pre.1
+                have vca7 : val E st7.store.nodes ca = vc := by rw [val_prefix E r7.grown.pre ca l3, vca]
+                obtain ⟨hs8, hv8, hr8, hw8, hp8⟩ := assumeCond_spec r7.grown.inv l7 h8
+                subst st8
+                obtain ⟨hs9, hv9, hr9, hw9, hp9⟩ := assumeCond_spec r7.grown.inv l7 h9
+                subst st9
+                have p27 : Prefix st2.store.nodes st7.store.nodes := p24.trans r7.grown.pre
+                have aftE : After E tm0 tm1 st7.store w aE bE σ1' σ2' false :=
+                  ⟨hp8 (hab2.pa.prefix p27) (by rw [vca7, hv0']; decide) (by rw [vca7]; exact hvb),
+                   hp9 (hab2.pb.prefix p27) (by rw [vca7, hv0']; decide) (by rw [vca7]; exact hvb),
+                   (hab2.ra.prefix p27).of_vals hv8, (hab2.rb.prefix p27).of_vals hv9, hab2.ta, hab2.tb,
+                   by rw [hr8]; exact hab2.ga, by rw [hr9]; exact hab2.gb, by rw [hw8]; exact hab2.wa,
+                   by rw [hw9]; exact hab2.wb⟩
+                obtain ⟨r', hr', heq, hn, hb⟩ := ihr E hbe hbe' hte hte' r7.grown.inv r7.fresh aftE h10 r hr
+                have hout : ∀ o', (∃ σ', r' = .next σ' ∧ FlowSem.Reach ys' σ' o') ∨ (FlowSem.Stops r' ∧ r' = o') →
+                    FlowSem.Reach ys σ2 o' := fun o' hc =>
+                  out2 o' (reach_ite_join hvc' r' (by rw [hvv]; simpa [hv0'] using hr') hc)
+                rcases hcase with ⟨σ'', rfl, hrest⟩ | ⟨hstop, rfl⟩
+                · obtain ⟨σ2'', aE', bE', E1, rfl, rfl, hag1, aft1⟩ := hn σ'' rfl
+                  have hag1' : Agrees E E1 st4.store := hag1.prefix r7.grown.pre
+                  obtain ⟨k, hk⟩ : ∃ k, ([pt, some (aE', bE')].filterMap id)[k]? = some (aE', bE') := by
+                    cases pt with
+                    | none => exact ⟨0, rfl⟩
+                    | some p => exact ⟨1, rfl⟩
+                  exact joined E1 k aE' bE' σ'' σ2'' hag1' hk aft1 hrest
+                    (fun o' hro => hout o' (Or.inl ⟨σ2'', rfl, hro⟩))
+                · cases r with
+                  | br l2 σ'' =>
+                    obtain ⟨σ2'', E1, k, q, rfl, hk, hag1, aft1⟩ := hb l2 σ'' rfl
+                    have hag1' : Agrees E E1 st4.store := hag1.prefix r7.grown.pre
+                    obtain ⟨p10, hx10⟩ := restx E1 hag1'
+                    obtain ⟨n', e'⟩ := hx10 l2
+                    exact rexit (hag1'.prefix (p02.trans p24)) hk aft1 p10 ⟨n', e'⟩ rfl
+                      (hout _ (Or.inr ⟨trivial, rfl⟩))
+                  | ret vs σ'' =>
+                    exact rend r' (hout r' (Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops], rfl⟩)) heq
+                      (fun _ h => by cases h) (fun _ _ h => by cases h)
+                  | trap rr σ'' =>
+                    exact rend r' (hout r' (Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops], rfl⟩)) heq
+                      (fun _ h => by cases h) (fun _ _ h => by cases h)
+                  | next σ'' => exact absurd hstop id
+                  | err => exact absurd hstop id
+            · exact absurd h thrown2
+          iterate 3 (· simp only at h; exact absurd h thrown2)
+          · simp only at h; exact roassume c' org' rfl h
+    · -- a block: both sides, or ghost code of the input
+      simp only [guardSite?] at h
+      simp only [pushBack] at htx1 hbx1
+      unfold FlowSem.AllTy at htx1
+      obtain ⟨-, htx', htb⟩ := htx1
+      unfold CfL CfI at hbx1
+      obtain ⟨hbb, hbx'⟩ := hbx1
+      have ho2 : FlowSem.Reach (Inst.block l (FlowSem.dropG (ksOf cfg 0) bb) :: FlowSem.dropG (ksOf cfg 0) xs') σ1' o := ho1
+      obtain ⟨r, hr, hcase⟩ := FlowSem.reach_block.mp ho2
+      -- ghost code: its run falls through to the rest, changing only what it writes
+      have ghost : ghostPure [l] bb = true →
+          Ok (walk n xs' (pushBack ib ys') (eraseVals (writesOf bb) a1) b1) cfg st2 res st' →
+          RNres E tm0 tm1 w st st' res ys σ2 o := by
+        intro hgp hw
+        rw [dropG_ghost _ [l] bb hgp] at hr
+        obtain ⟨N, hN, hne⟩ := hr
+        obtain ⟨σb, hσb, hfb, htyb⟩ := ghost_exec N [l] bb σ1' r hgp htb hab2.ta hN hne
+        have hcont : FlowSem.Reach (FlowSem.dropG (ksOf cfg 0) xs') σb o := by
+          rcases hcase with ⟨σ'', hσ'', hrest⟩ | ⟨hs, hnb, _⟩
+          · rcases hσb with rfl | ⟨l'', hl'', rfl⟩ <;> rcases hσ'' with h' | h' <;> cases h' <;> exact hrest
+          · rcases hσb with rfl | ⟨l'', hl'', rfl⟩
+            · exact absurd hs id
+            · simp only [List.mem_singleton] at hl''; subst hl''; exact absurd rfl (hnb σb)
+        obtain ⟨hr0, hw0, hrg0, htr0, hrl0⟩ := eraseVals_fields (writesOf bb) a1
+        refine rgo (Agrees.refl _ _) hinv2 hfr2 p02 ?_ hbx' hby1 htx' hty1 hcont out2 hw
+        refine ⟨hab2.pa.of_fields hrg0 htr0 hrl0, hab2.pb, ⟨fun x t hx => ?_, fun h => by cases h⟩, hab2.rb,
+          htyb, hab2.tb, by rw [hr0]; exact hab2.ga, hab2.gb, by rw [hw0]; exact hab2.wa, hab2.wb⟩
+        rw [eraseVals_get] at hx
+        split at hx
+        · cases hx
+        · next hxw =>
+          obtain ⟨h1, h2⟩ := hab2.ra.vals x t hx
+          exact ⟨h1, by rw [hfb x hxw]; exact h2⟩
+      have ghost' : Ok (if isGhost l = true then
+          if ghostPure [l] bb = true then walk n xs' (pushBack ib ys') (eraseVals (writesOf bb) a1) b1
+          else do
+            throw (toString "ghost block " ++ toString l ++ toString " may be observed")
+            walk n xs' (pushBack ib ys') (eraseVals (writesOf bb) a1) b1
+        else do
+          throw (toString "block " ++ toString l ++ toString ": the sides differ")
+          if ghostPure [l] bb = true then walk n xs' (pushBack ib ys') (eraseVals (writesOf bb) a1) b1
+          else do
+            throw (toString "ghost block " ++ toString l ++ toString " may be observed")
+            walk n xs' (pushBack ib ys') (eraseVals (writesOf bb) a1) b1) cfg st2 res st' →
+          RNres E tm0 tm1 w st st' res ys σ2 o := by
+        intro hw
+        split at hw
+        · split at hw
+          · next hgp => exact ghost hgp hw
+          · exact absurd hw not_ok_throw_bind
+        · exact absurd hw not_ok_throw_bind
+      cases ib with
+      | none => simp only at h; exact ghost' h
+      | some j =>
+        rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', rfl⟩ |
+          ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+        iterate 3 (· simp only at h; exact ghost' h)
+        · simp only at h
+          split at h
+          · -- both sides: the block, then on from its join
+            next hll =>
+            have hl : l = l' := by simpa using hll
+            subst hl
+            simp only [pushBack] at hty1 hby1
+            unfold FlowSem.AllTy at hty1
+            obtain ⟨-, hty', htb'⟩ := hty1
+            unfold CfL CfI at hby1
+            obtain ⟨hbb', hby'⟩ := hby1
+            ok_step h as rb st3 h3
+            obtain ⟨r', hr', heq, hc1, hc2⟩ := ihb E hbb hbb' htb htb' hinv2 hfr2 hab2 h3 r hr
+            -- the block's run-free facts under an environment that agrees on its start
+            have under : ∀ E1 : Env, Agrees E E1 st2.store → IPres E1 tm0 tm1 w bb bb' a1 b1 st2 st3 rb := by
+              intro E1 hag
+              obtain ⟨sa, sb⟩ := (hab2.congr hag).sideOk
+              exact ipb E1 hbb hbb' htb htb' (hinv2.congr hag) hfr2 sa sb h3
+            rcases hcase with ⟨σ'', hσ'', hrest⟩ | ⟨hs, hnb, rfl⟩
+            · obtain ⟨σ2'', a', b', E', hr'', rfl, hag', aft'⟩ := hc1 σ'' hσ''
+              simp only at h
+              have u3 := under E' hag'
+              exact rgo ((hag'.prefix p02)) u3.grown.inv u3.fresh (p02.trans u3.grown.pre) aft' hbx' hby' htx' hty'
+                hrest (fun o' hro => out2 o' (FlowSem.reach_block.mpr ⟨r', hr', Or.inl ⟨σ2'', hr'', hro⟩⟩)) h
+            · cases r with
+              | br l2 σ'' =>
+                have hl2 : l2 ≠ l := fun he => hnb σ'' (by rw [he])
+                obtain ⟨σ2'', E', k, q, rfl, hk, hag', aft'⟩ := hc2 l2 σ'' hl2 rfl
+                have hout : FlowSem.Reach ys σ2 (.br l2 σ2'') := out2 _ (FlowSem.reach_block.mpr
+                  ⟨_, hr', Or.inr ⟨trivial, fun σ he => hl2 (by cases he; rfl), rfl⟩⟩)
+                have u3 := under E' hag'
+                rcases rb with _ | ⟨a', b'⟩
+                · simp only at h
+                  rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+                  exact rexit (hag'.prefix p02) hk aft' (Prefix.refl _) ⟨#[], by simp⟩ rfl hout
+                · simp only at h
+                  obtain ⟨sa', sb', -, -⟩ := u3.fall a' b' rfl
+                  have r4 := ipw E' hbx' hby' htx' hty' u3.grown.inv u3.fresh sa' sb' h
+                  exact rexit (hag'.prefix p02) hk aft' r4.grown.pre
+                    (by obtain ⟨nw, e, -⟩ := r4.exits l2; exact ⟨nw, e⟩) rfl hout
+              | ret vs σ'' =>
+                exact rend r' (out2 r' (FlowSem.reach_block.mpr ⟨r', hr', Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops],
+                  fun σ he => by subst he; simp [OutEq] at heq, rfl⟩⟩)) heq (fun _ h => by cases h) (fun _ _ h => by cases h)
+              | trap rr σ'' =>
+                exact rend r' (out2 r' (FlowSem.reach_block.mpr ⟨r', hr', Or.inr ⟨by cases r' <;> simp_all [OutEq, FlowSem.Stops],
+                  fun σ he => by subst he; simp [OutEq] at heq, rfl⟩⟩)) heq (fun _ h => by cases h) (fun _ _ h => by cases h)
+              | next σ'' => exact absurd hs id
+              | err => exact absurd hs id
+          · exact ghost' h
+        iterate 2 (· simp only at h; exact ghost' h)
+        · simp only at h; exact roassume c' org' rfl h
+    · -- a branch out
+      simp only [guardSite?] at h
+      cases ib with
+      | none => simp only at h; exact absurd h thrown
+      | some j =>
+        rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', rfl⟩ |
+          ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+        iterate 4 (· simp only at h; exact absurd h thrown2)
+        · simp only at h
+          split at h
+          · next hl =>
+            have hl : l = l' := by simpa using hl
+            subst hl
+            ok_step h as u st3 h3
+            obtain ⟨hs3, hn3, hx3⟩ := addExit_spec h3
+            rw [ok_pure] at h; obtain ⟨rfl, rfl⟩ := h
+            have ho2 : FlowSem.Reach (Inst.br l :: FlowSem.dropG (ksOf cfg 0) xs') σ1' o := ho1
+            have e1 := FlowSem.reach_br.mp ho2; subst e1
+            refine rexit (Agrees.refl _ _) (k := (ex st2 l).size) (q := (a1, b1)) ?_
+              (by rw [hs3]; exact hab2) (Prefix.refl _) ⟨#[], by simp⟩ rfl (out2 _ (FlowSem.reach_br.mpr rfl))
+            rw [hx3 l]; simp
+          · exact absurd h not_ok_throw_bind
+        · simp only at h; exact absurd h thrown2
+        · simp only at h; exact roassume c' org' rfl h
+    · -- a conditional branch out
+      simp only [guardSite?] at h
+      cases ib with
+      | none => simp only at h; exact absurd h thrown
+      | some j =>
+        rcases hst2 with ⟨vs', rfl⟩ | ⟨r', k', rfl⟩ | ⟨c', t', e', rfl⟩ | ⟨l', bb', rfl⟩ | ⟨l', rfl⟩ |
+          ⟨c', l', rfl⟩ | ⟨c', org', rfl⟩
+        iterate 5 (· simp only at h; exact absurd h thrown2)
+        · simp only at h
+          simp only [pushBack] at htx1 hty1 hbx1 hby1
+          unfold FlowSem.AllTy at htx1 hty1
+          obtain ⟨⟨vw, htc⟩, htx', -⟩ := htx1
+          obtain ⟨⟨vw', htc'⟩, hty', -⟩ := hty1
+          split at h
+          · next hl =>
+            have hl : l = l' := by simpa using hl
+            subst hl
+            ok_step h as ca st3 h3
+            obtain ⟨vc, hvc, mc⟩ := use_spec hinv2 hab2.ra h3
+            obtain ⟨g3, -, -⟩ := use_ip hinv2 sa2.1 htc h3
+            ok_step h as cb st4 h4
+            obtain ⟨vc', hvc', mcb⟩ := use_spec mc.inv (hab2.rb.prefix mc.pre) h4
+            obtain ⟨g4, -, -⟩ := use_ip g3.inv (sb2.1.prefix g3.pre) htc' h4
+            have x4 : st4.exits = st2.exits := by
+              rw [(XK.use _ _ _).run _ _ _ _ h4, (XK.use _ _ _).run _ _ _ _ h3]
+            have p24 : Prefix st2.store.nodes st4.store.nodes := mc.pre.trans mcb.pre
+            have l3 : ca < st4.store.nodes.size := Nat.lt_of_lt_of_le mc.lt mcb.pre.1
+            have vca : val E st4.store.nodes ca = vc := mc.prefix_val mcb.pre
+            have hvb : vc ≤ 2 ^ 128 := by
+              have := opTy_lt hab2.ta htc hvc
+              have : vw.modulus ≤ 2 ^ 128 := Nat.pow_le_pow_right (by decide) (by cases vw <;> decide)
+              omega
+            have hfr4 := (g3.trans g4).fresh hfr2
+            split at h
+            · next hcc =>
+              have hceq : ca = cb := by simpa using hcc
+              have hvv : vc' = vc := by rw [← mcb.eqv, ← hceq, vca]
+              ok_step h as aT st5 h5
+              obtain ⟨hs5, hv5, hr5, hw5, hp5⟩ := assumeCond_spec mcb.inv l3 h5
+              subst st5
+              ok_step h as bT st6 h6
+              obtain ⟨hs6, hv6, hr6, hw6, hp6⟩ := assumeCond_spec mcb.inv l3 h6
+              subst st6
+              ok_step h as u st7 h7
+              obtain ⟨hs7, hn7, hx7⟩ := addExit_spec h7
+              ok_step h as aE st8 h8
+              have inv7 : Inv E st7.store := by rw [hs7]; exact mcb.inv
+              have l7 : ca < st7.store.nodes.size := by rw [hs7]; exact l3
+              have vca7 : val E st7.store.nodes ca = vc := by rw [hs7]; exact vca
+              obtain ⟨hs8, hv8, hr8, hw8, hp8⟩ := assumeCond_spec inv7 l7 h8
+              subst st8
+              ok_step h as bE st9 h9
+              obtain ⟨hs9, hv9, hr9, hw9, hp9⟩ := assumeCond_spec inv7 l7 h9
+              subst st9
+              have ho2 : FlowSem.Reach (Inst.brIf c l :: FlowSem.dropG (ksOf cfg 0) xs') σ1' o := ho1
+              have hfr7 : Fresh st7.store st7.next := by rw [hs7, hn7]; exact hfr4
+              have p07 : Prefix st.store.nodes st7.store.nodes := by rw [hs7]; exact p02.trans p24
+              rcases (FlowSem.reach_brIf hvc).mp ho2 with ⟨hv0, rfl⟩ | ⟨hv0, ho3⟩
+              · -- taken: both branch out, through the exit just recorded
+                have aftT : After E tm0 tm1 st7.store w aT bT σ1' σ2' false := by
+                  rw [hs7]
+                  exact ⟨hp5 (hab2.pa.prefix p24) (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
+                    hp6 (hab2.pb.prefix p24) (by rw [vca]; simpa using hv0) (by rw [vca]; exact hvb),
+                    (hab2.ra.prefix p24).of_vals hv5, (hab2.rb.prefix p24).of_vals hv6, hab2.ta, hab2.tb,
+                    by rw [hr5]; exact hab2.ga, by rw [hr6]; exact hab2.gb, by rw [hw5]; exact hab2.wa,
+                    by rw [hw6]; exact hab2.wb⟩
+                have r9 := ipw E hbx1.2 hby1.2 htx' hty' inv7 hfr7
+                  ((sa2.prefix (p24.trans (by rw [hs7]; exact Prefix.refl _))).of_fields hv8 hr8 hw8)
+                  ((sb2.prefix (p24.trans (by rw [hs7]; exact Prefix.refl _))).of_fields hv9 hr9 hw9) h
+                refine rexit (Agrees.refl _ _) (k := (ex st4 l).size) (q := (aT, bT)) ?_ aftT r9.grown.pre
+                  (by obtain ⟨nw, e, -⟩ := r9.exits l; exact ⟨nw, e⟩) rfl (out2 _ ?_)
+                · rw [hx7 l]; simp
+                · show FlowSem.Reach (Inst.brIf c' l :: ys') σ2' _
+                  exact (FlowSem.reach_brIf hvc').mpr (Or.inl ⟨by rw [hvv]; exact hv0, rfl⟩)
+              · -- not taken: both go on, knowing the condition is false
+                refine rgo (Agrees.refl _ _) inv7 hfr7 p07 ?_ hbx1.2 hby1.2 htx' hty' ho3
+                  (fun o' hr => out2 o' ((FlowSem.reach_brIf hvc').mpr (Or.inr ⟨by rw [hvv]; exact hv0, hr⟩))) h
+                have p27 : Prefix st2.store.nodes st7.store.nodes := by rw [hs7]; exact p24
+                exact ⟨hp8 (hab2.pa.prefix p27) (by rw [vca7, hv0]; decide) (by rw [vca7]; exact hvb),
+                  hp9 (hab2.pb.prefix p27) (by rw [vca7, hv0]; decide) (by rw [vca7]; exact hvb),
+                  (hab2.ra.prefix p27).of_vals hv8, (hab2.rb.prefix p27).of_vals hv9, hab2.ta, hab2.tb,
+                  by rw [hr8]; exact hab2.ga, by rw [hr9]; exact hab2.gb, by rw [hw8]; exact hab2.wa,
+                  by rw [hw9]; exact hab2.wb⟩
+            · exact absurd h not_ok_throw_bind
+          · exact absurd h not_ok_throw_bind
+        · simp only at h; exact roassume c' org' rfl h
+    · -- an assumption of the input: the run goes on only where it holds
+      simp only [guardSite?] at h
+      simp only [pushBack] at htx1 hbx1
+      unfold FlowSem.AllTy at htx1
+      obtain ⟨⟨vw, htc⟩, htx', -⟩ := htx1
+      have ho2 : FlowSem.Reach (Inst.assume c org :: FlowSem.dropG (ksOf cfg 0) xs') σ1' o := ho1
+      ok_step h as ca st3 h3
+      obtain ⟨vc, hvc, mc⟩ := use_spec hinv2 hab2.ra h3
+      obtain ⟨g3, -, -⟩ := use_ip hinv2 sa2.1 htc h3
+      obtain ⟨hv0, ho3⟩ := (FlowSem.reach_assume hvc).mp ho2
+      have hvb : vc ≤ 2 ^ 128 := by
+        have := opTy_lt hab2.ta htc hvc
+        have : vw.modulus ≤ 2 ^ 128 := Nat.pow_le_pow_right (by decide) (by cases vw <;> decide)
+        omega
+      -- both sides assume `ca`, then on
+      have both : ∀ {st4 : St} {ys1 : List Inst} {aT bT : Side} {σb : FlowSem.State},
+          Made E st2 st4 ca vc → Grown E st3 st4 → After E tm0 tm1 st4.store w a1 b1 σ1' σb false →
+          Ok (assumeCond a1 ca true) cfg st4 aT st4 → Ok (assumeCond b1 ca true) cfg st4 bT st4 →
+          CfL ys1 → FlowSem.AllTy tm1 results ys1 → (∀ o', FlowSem.Reach ys1 σb o' → FlowSem.Reach ys σ2 o') →
+          Ok (walk n xs' ys1 aT bT) cfg st4 res st' → RNres E tm0 tm1 w st st' res ys σ2 o := by
+        intro st4 ys1 aT bT σb mc4 g4 aft4 h5 h6 c1 t1 hout hw
+        obtain ⟨-, hv5, hr5, hw5, hp5⟩ := assumeCond_spec mc4.inv mc4.lt h5
+        obtain ⟨-, hv6, hr6, hw6, hp6⟩ := assumeCond_spec mc4.inv mc4.lt h6
+        refine rgo (Agrees.refl _ _) mc4.inv (g4.fresh (g3.fresh hfr2)) (p02.trans mc4.pre) ?_ hbx1.2 c1 htx' t1
+          ho3 hout hw
+        exact ⟨hp5 aft4.pa (by rw [mc4.eqv]; simpa using hv0) (by rw [mc4.eqv]; exact hvb),
+          hp6 aft4.pb (by rw [mc4.eqv]; simpa using hv0) (by rw [mc4.eqv]; exact hvb),
+          aft4.ra.of_vals hv5, aft4.rb.of_vals hv6, aft4.ta, aft4.tb,
+          by rw [hr5]; exact aft4.ga, by rw [hr6]; exact aft4.gb, by rw [hw5]; exact aft4.wa,
+          by rw [hw6]; exact aft4.wb⟩
+      have st_of : ∀ {s s' : Side} {st4 st5 : St} {tr : Bool}, Made E st2 st4 ca vc →
+          Ok (assumeCond s ca tr) cfg st4 s' st5 → st5 = st4 := fun mc4 h5 =>
+        (assumeCond_spec mc4.inv mc4.lt h5).1
+      split at h
+      · -- the output assumes it too
+        next c' org' =>
+        ok_step h as cb st4 h4
+        have tyb : FlowSem.InstTy tm1 results (Inst.assume c' org') ∧ FlowSem.AllTy tm1 results ys' := by
+          simp only [pushBack] at hty1; unfold FlowSem.AllTy at hty1; exact ⟨hty1.1, hty1.2.1⟩
+        obtain ⟨vw', htc'⟩ := tyb.1
+        obtain ⟨vc', hvc', mcb⟩ := use_spec mc.inv (hab2.rb.prefix mc.pre) h4
+        obtain ⟨g4, -, -⟩ := use_ip g3.inv (sb2.1.prefix g3.pre) htc' h4
+        have cby : CfL ys' := by simp only [pushBack] at hby1; unfold CfL at hby1; exact hby1.2
+        have mc4 : Made E st2 st4 ca vc := mc.then mcb
+        split at h
+        · next hcc =>
+          have hceq : ca = cb := by simpa using hcc
+          have hvv : vc' = vc := by rw [← mcb.eqv, ← hceq, mc4.eqv]
+          ok_step h as aT st5 h5
+          have := st_of mc4 h5; subst st5
+          ok_step h as bT st6 h6
+          have := st_of mc4 h6; subst st6
+          exact both mc4 g4 (hab2.prefix mc4.pre) h5 h6 cby tyb.2
+            (fun o' hr => out2 o' ((FlowSem.reach_assume hvc').mpr ⟨by rw [hvv]; exact hv0, hr⟩)) h
+        · ok_step h as aT st5 h5
+          have := st_of mc4 h5; subst st5
+          ok_step h as bT st6 h6
+          have := st_of mc4 h6; subst st6
+          exact both mc4 g4 (hab2.prefix mc4.pre) h5 h6 hby1 hty1 out2 h
+      · ok_step h as aT st5 h5
+        have := st_of mc h5; subst st5
+        ok_step h as bT st6 h6
+        have := st_of mc h6; subst st6
+        exact both mc (Grown.refl g3.inv) (hab2.prefix mc.pre) h5 h6 hby1 hty1 out2 h
+
+/-- The run invariant of walks and blocks at every fuel. -/
+theorem walk_cf {cfg : Cfg} {tm0 tm1 : Std.HashMap LocalId VTy} {results : List VTy} {w : Nat}
+    (htm0 : cfg.ty[0]! = tm0) (htm1 : cfg.ty[1]! = tm1) :
+    ∀ n, RNw cfg tm0 tm1 results w n ∧ RNb cfg tm0 tm1 results w n := by
+  intro n
+  induction n with
+  | zero =>
+    refine ⟨fun E st st' xs ys a b res σ1 σ2 _ _ _ _ _ _ _ h => ?_,
+      fun E st st' l body body' a b res σ1 σ2 _ _ _ _ _ _ _ h => ?_⟩
+    · rw [walk.eq_def] at h; exact absurd h not_ok_throw
+    · rw [blockBoth.eq_def] at h; exact absurd h not_ok_throw
+  | succ n ih => exact ⟨walk_cf_step htm0 htm1 ih.1 ih.2, blockBoth_cf htm0 htm1 ih.1⟩
+
+/-! ### The whole function, with blocks, branches out, assumptions and removed guards -/
+
+theorem hashSet_foldl_contains (xs : List Nat) :
+    ∀ (s : Std.HashSet Nat) (k : Nat), (xs.foldl (fun s k => s.insert k) s).contains k = (s.contains k || xs.contains k) := by
+  induction xs with
+  | nil => intro s k; simp
+  | cons x xs ih =>
+    intro s k
+    rw [List.foldl_cons, ih, Std.HashSet.contains_insert, List.contains_cons]
+    have hxk : (x == k) = (k == x) := by
+      by_cases hx : x = k
+      · subst hx; rfl
+      · rw [beq_eq_false_iff_ne.mpr hx, beq_eq_false_iff_ne.mpr (Ne.symm hx)]
+    rw [hxk]
+    cases (k == x) <;> cases s.contains k <;> rfl
+
+/-- The guards the walker skips on the input side are the hints' removed sites. -/
+theorem ksOf_zero_eq (cfg : Cfg) (ks : List Nat) (hc : cfg.linSites = ks.foldl (fun s k => s.insert k) {}) :
+    ksOf cfg 0 = fun k => ks.contains k := by
+  funext k
+  simp only [ksOf, beq_self_eq_true, Bool.true_and, hc]
+  rw [hashSet_foldl_contains]; simp
+
+theorem reach_ks {cfg : Cfg} {ks : List Nat} (hc : cfg.linSites = ks.foldl (fun s k => s.insert k) {})
+    {xs : List Inst} {σ : FlowSem.State} {o : FlowSem.Out}
+    (h : FlowSem.Reach (FlowSem.dropG (fun k => ks.contains k) xs) σ o) :
+    FlowSem.Reach (FlowSem.dropG (ksOf cfg 0) xs) σ o := by
+  rw [ksOf_zero_eq cfg ks hc]; exact h
+
+/-- **The validator is sound on blocks, branches out, assumptions and the guards the linear
+engine removed.** When `checkFunc f g` accepts a pair of well-typed functions made of scalar
+instructions, `ret`, `trap`, `br`, `brIf`, `assume`, and nested `ite` and `block` of these
+(`CfL`, ghost blocks of the input included), with no inlining (`h.module = none`), `g` refines
+`f` with the guards at the sites `h.linSites` ruled out (`FlowSem.dropGuards`): the validator
+takes the linear engine's word that those guards never fire, and nothing else. -/
+theorem checkFunc_sound_cf (f g : Func) (h : Hints) (n : Nat) (hmod : h.module = none)
+    (hfx : CfL f.body) (hfy : CfL g.body)
+    (hwf : FlowSem.WellTyped f) (hwg : FlowSem.WellTyped g)
+    (hc : checkFunc f g h = .ok n) : FlowSem.Refines (FlowSem.dropGuards h.linSites f) g := by
+  intro args fuel r hrun
+  unfold checkFunc at hc
+  rw [hmod] at hc
+  simp only [pure_bind] at hc
+  split at hc
+  · next hsig =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hsig
+    obtain ⟨hps, hres⟩ := hsig
+    split at hc
+    · next hpty =>
+      split at hc
+      · next a st heq =>
+        -- the run of `f`, its removed guards ruled out
+        simp only [FlowSem.run, FlowSem.dropGuards] at hrun
+        change (if (!FlowSem.argsOk f args) = true then none else
+          match FlowSem.exec fuel (FlowSem.dropG (fun k => h.linSites.contains k) f.body)
+            { env := (f.params.zip args).foldl (fun m (p, v) => m.insert p v) {} } with
+          | .ret vs _ => some (.ret vs)
+          | .trap r _ => some (.trap r)
+          | .next _ => if f.results.isEmpty then some (.ret []) else none
+          | _ => none) = some r at hrun
+        split at hrun
+        · cases hrun
+        · next hargs =>
+          have hargs' : FlowSem.argsOk f args = true := by simpa using hargs
+          have hargs'' := hargs'
+          simp only [FlowSem.argsOk, Bool.and_eq_true, beq_iff_eq, List.all_eq_true,
+            decide_eq_true_eq] at hargs''
+          obtain ⟨hlen, htys⟩ := hargs''
+          -- the walker's run: the world, the parameters, the bodies
+          let E : Env := { arg := fun k => args.getD k 0 }
+          have hok : Ok _ _ {} a st := heq
+          ok_step hok as w st1 h1
+          obtain ⟨m1, m2, m3, -, -, -, -⟩ := mk_spec (E := E) (n := .op "world" [] []) (inv_empty E)
+            (by simp [Node.args]) (by simp [nodeVal, anyRng, Rng.Mem]) (by simp [UnOk]) h1
+          ok_step hok as sk st2 h2
+          obtain ⟨a0, k0⟩ := sk
+          obtain ⟨p1, p2, p3, p4⟩ := params_spec (E := E) (FlowSem.tyMap f) f.params args 0
+            { world := w } {} hlen (fun j _ => by simp [E])
+            (fun q hq => htys q hq) m1 (PathOK.empty w) ⟨fun x t hx => by simp at hx,
+              fun _ x _ => by simp⟩ h2
+          obtain ⟨gw, -, -, -⟩ := mk_grown (E := E) (n := .op "world" [] []) (inv_empty E)
+            (by simp [Node.args]) (by simp [nodeVal, anyRng, Rng.Mem]) (by simp [UnOk])
+            (by intro j ins h; cases h) h1
+          obtain ⟨gp, hreg, hwld⟩ := params_ip (E := E) (FlowSem.tyMap f) f.params args 0
+            { world := w } hlen (fun j _ => by simp [E]) (fun q hq => htys q hq) m1 h2
+          have hfr : Fresh st2.store st2.next :=
+            gp.fresh (gw.fresh (fun i j ins hi => by simp at hi))
+          ok_step hok as res st3 h3
+          -- the two runs from the same state
+          have hty0 : TyEnv (FlowSem.tyMap f)
+              ⟨(f.params.zip args).foldl (fun m (p, v) => m.insert p v) {}⟩ :=
+            tyEnv_foldl _ _ _ (fun x v hx => by simp at hx) htys
+          have hpty' : ∀ p ∈ f.params, (FlowSem.tyMap f).get? p = (FlowSem.tyMap g).get? p := by
+            simpa [FlowSem.tyMap] using hpty
+          have hty1 : TyEnv (FlowSem.tyMap g)
+              ⟨(f.params.zip args).foldl (fun m (p, v) => m.insert p v) {}⟩ :=
+            tyEnv_foldl _ _ _ (fun x v hx => by simp at hx)
+              (fun q hq => by rw [← hpty' q.1 (List.of_mem_zip hq).1]; exact htys q hq)
+          have hab : After E (FlowSem.tyMap f) (FlowSem.tyMap g) st2.store w a0 a0
+              ⟨(f.params.zip args).foldl (fun m (p, v) => m.insert p v) {}⟩
+              ⟨(f.params.zip args).foldl (fun m (p, v) => m.insert p v) {}⟩ false :=
+            ⟨p3, p3, p4.loose, p4.loose, hty0, hty1, hreg, hreg, hwld, hwld⟩
+          have hwalk := (walk_cf (results := f.results) (tm0 := FlowSem.tyMap f) (tm1 := FlowSem.tyMap g)
+            (w := w) rfl rfl _).1 E hfx hfy hwf (by rw [hres]; exact hwg) p1 hfr hab h3
+          -- the walker's removed guards are the hints'
+          -- `f`'s run ends; so does `g`'s, the same way
+          have hgargs : FlowSem.argsOk g args = true := by
+            simp only [FlowSem.argsOk, Bool.and_eq_true, beq_iff_eq, List.all_eq_true,
+              decide_eq_true_eq, ← hps]
+            exact ⟨hlen, fun q hq => by rw [← hpty' q.1 (List.of_mem_zip hq).1]; exact htys q hq⟩
+          revert hrun
+          cases ho : FlowSem.exec fuel (FlowSem.dropG (fun k => h.linSites.contains k) f.body)
+              { env := (f.params.zip args).foldl (fun m (p, v) => m.insert p v) {} } with
+          | err => intro hrun; cases hrun
+          | br l σ' => intro hrun; cases hrun
+          | ret vs σ' =>
+            intro hrun; cases hrun
+            obtain ⟨o', ⟨N', hN', hne⟩, hm, -⟩ := hwalk _ (reach_ks rfl ⟨fuel, ho, by intro h; cases h⟩)
+            refine ⟨N', ?_⟩
+            simp only [FlowSem.run, hgargs, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ← hps, hN']
+            revert hm
+            cases o' <;> simp [OutEq] <;> exact fun h => h.symm
+          | trap rr σ' =>
+            intro hrun; cases hrun
+            obtain ⟨o', ⟨N', hN', hne⟩, hm, -⟩ := hwalk _ (reach_ks rfl ⟨fuel, ho, by intro h; cases h⟩)
+            refine ⟨N', ?_⟩
+            simp only [FlowSem.run, hgargs, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ← hps, hN']
+            revert hm
+            cases o' <;> simp [OutEq] <;> exact fun h => h.symm
+          | next σ' =>
+            intro hrun
+            obtain ⟨o', ⟨N', hN', hne⟩, hm, -⟩ := hwalk _ (reach_ks rfl ⟨fuel, ho, by intro h; cases h⟩)
+            refine ⟨N', ?_⟩
+            simp only [FlowSem.run, hgargs, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ← hps, hN']
+            revert hm
+            cases o' <;> simp [OutEq]
+            simpa [← hres] using hrun
+      · cases hc
+    · rw [except_throw_bind] at hc; exact absurd hc except_throw_ne_ok
+  · rw [except_throw_bind] at hc; exact absurd hc except_throw_ne_ok
+
+/-- The same, end to end: when the linear engine's claim holds (its removed guards never
+fire, so that ruling them out loses no run), `g` refines `f`. -/
+theorem checkFunc_sound_lin (f g : Func) (h : Hints) (n : Nat) (hmod : h.module = none)
+    (hfx : CfL f.body) (hfy : CfL g.body)
+    (hwf : FlowSem.WellTyped f) (hwg : FlowSem.WellTyped g)
+    (hlin : FlowSem.Refines f (FlowSem.dropGuards h.linSites f))
+    (hc : checkFunc f g h = .ok n) : FlowSem.Refines f g :=
+  hlin.trans (checkFunc_sound_cf f g h n hmod hfx hfy hwf hwg hc)
+
+/-- Without removed guards: `g` refines `f`, for every function of the fragment. -/
+theorem checkFunc_sound_blocks (f g : Func) (h : Hints) (n : Nat) (hmod : h.module = none)
+    (hlins : h.linSites = []) (hfx : CfL f.body) (hfy : CfL g.body)
+    (hwf : FlowSem.WellTyped f) (hwg : FlowSem.WellTyped g)
+    (hc : checkFunc f g h = .ok n) : FlowSem.Refines f g := by
+  have := checkFunc_sound_cf f g h n hmod hfx hfy hwf hwg hc
+  rwa [hlins, FlowSem.dropGuards_nil] at this
 
 end Clever.Flow.Validate

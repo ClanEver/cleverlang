@@ -16,7 +16,10 @@ means "not described here": reading a local that was never written (an interpret
 a violated `assume` (an interpreter error), running out of fuel, or an instruction outside
 the part of Flow this file describes yet (memory, calls, primitives, the heap, `par`):
 `Clever/Flow/ValidateSound.lean` proves the validator sound for functions made of the
-instructions described here, and says nothing about a run that is `err`.
+instructions described here, and says nothing about a run that is `err`. The guards the
+linear engine removed are ruled out by `dropG` (an `assume` that fails where such a guard
+would fire): the soundness theorem is about the input with them ruled out, and the linear
+engine's certificate is what says nothing is lost.
 
 Why a semantics of its own: the interpreter's machine (`Interp.exec`, `Interp.runLoop`,
 `Interp.callF`) is a `partial def`, so Lean cannot reason about it. As for
@@ -205,6 +208,8 @@ def InstTy (tm : Std.HashMap LocalId VTy) (results : List VTy) : Inst → Prop
   | .mov d a => ∃ t, OpTy tm a t ∧ tm.get? d = some t
   | .ret vs => vs.length = results.length ∧ ∀ p ∈ vs.zip results, OpTy tm p.1 p.2
   | .ite c _ _ => ∃ v, OpTy tm c (.bv v)
+  | .brIf c _ => ∃ v, OpTy tm c (.bv v)
+  | .assume c _ => ∃ v, OpTy tm c (.bv v)
   | _ => True
 
 /-- Every instruction of `xs` (at any depth) is well typed. -/
@@ -592,5 +597,179 @@ theorem reach_append {xs ys : List Inst} {σ : State} {o : Out} :
       rw [hN]; exact hM
     · refine ⟨N + 0, exec_append_ge N 0 xs ys σ r (by rw [hN]; exact hr) ?_ hr, hr⟩
       rw [hN]; cases r <;> simp_all [Stops, thenK]
+
+/-! ## Blocks, branches out, assumptions -/
+
+theorem exec_succ_block {n : Nat} {l : String} {body rest : List Inst} {σ : State} :
+    exec (n + 1) (Inst.block l body :: rest) σ =
+      match exec n body σ with
+      | .next σ' => exec n rest σ'
+      | .br l' σ' => if l' = l then exec n rest σ' else .br l' σ'
+      | o => o := by
+  simp only [exec]
+
+/-- A `block`: its body ends in `r`; the rest runs when `r` falls through or branches to the
+block's label, and otherwise `r` is the outcome. -/
+theorem reach_block {l : String} {body rest : List Inst} {σ : State} {o : Out} :
+    Reach (Inst.block l body :: rest) σ o ↔ ∃ r, Reach body σ r ∧
+      ((∃ σ', (r = .next σ' ∨ r = .br l σ') ∧ Reach rest σ' o) ∨
+        (Stops r ∧ (∀ σ', r ≠ .br l σ') ∧ r = o)) := by
+  constructor
+  · rintro ⟨N, hN, ho⟩
+    cases N with
+    | zero => simp [exec] at hN; exact absurd hN.symm ho
+    | succ N =>
+      rw [exec_succ_block] at hN
+      cases hb : exec N body σ with
+      | next σ' => rw [hb] at hN; exact ⟨_, ⟨N, hb, by simp⟩, Or.inl ⟨σ', Or.inl rfl, N, hN, ho⟩⟩
+      | br l' σ' =>
+        rw [hb] at hN
+        by_cases hl : l' = l
+        · subst hl; simp only [↓reduceIte] at hN
+          exact ⟨_, ⟨N, hb, by simp⟩, Or.inl ⟨σ', Or.inr rfl, N, hN, ho⟩⟩
+        · simp only [hl, ↓reduceIte] at hN
+          exact ⟨_, ⟨N, hb, by simp⟩, Or.inr ⟨trivial, fun σ'' h => hl (by cases h; rfl), hN⟩⟩
+      | ret vs σ' => rw [hb] at hN; exact ⟨_, ⟨N, hb, by simp⟩, Or.inr ⟨trivial, fun _ h => (by cases h), hN⟩⟩
+      | trap r σ' => rw [hb] at hN; exact ⟨_, ⟨N, hb, by simp⟩, Or.inr ⟨trivial, fun _ h => (by cases h), hN⟩⟩
+      | err => rw [hb] at hN; exact absurd hN.symm ho
+  · rintro ⟨r, ⟨N, hN, hr⟩, ⟨σ', hσ, M, hM, ho⟩ | ⟨hs, hnb, rfl⟩⟩
+    · refine ⟨N + M + 1, ?_, ho⟩
+      rw [exec_succ_block, show N + M = N + M from rfl, exec_mono N M body σ (by rw [hN]; exact hr), hN]
+      rcases hσ with rfl | rfl
+      · simp only; rw [Nat.add_comm]; exact (exec_mono M N rest σ' (by rw [hM]; exact ho)).trans hM
+      · simp only [↓reduceIte]; rw [Nat.add_comm]; exact (exec_mono M N rest σ' (by rw [hM]; exact ho)).trans hM
+    · refine ⟨N + 1, ?_, hr⟩
+      rw [exec_succ_block, hN]
+      cases r with
+      | next σ' => exact absurd hs id
+      | err => exact absurd hs id
+      | br l' σ' =>
+        have : l' ≠ l := fun he => hnb σ' (by rw [he])
+        simp only [this, ↓reduceIte]
+      | ret vs σ' => rfl
+      | trap r σ' => rfl
+
+theorem reach_br {l : String} {rest : List Inst} {σ : State} {o : Out} :
+    Reach (Inst.br l :: rest) σ o ↔ o = .br l σ := by
+  constructor
+  · rintro ⟨N, hN, ho⟩
+    cases N with
+    | zero => simp [exec] at hN; exact absurd hN.symm ho
+    | succ N => simp only [exec] at hN; exact hN.symm
+  · rintro rfl; exact ⟨1, rfl, by simp⟩
+
+theorem reach_brIf {c : Operand} {l : String} {rest : List Inst} {σ : State} {v : Nat} {o : Out}
+    (hc : opnd σ c = some v) :
+    Reach (Inst.brIf c l :: rest) σ o ↔ (v ≠ 0 ∧ o = .br l σ) ∨ (v = 0 ∧ Reach rest σ o) := by
+  constructor
+  · rintro ⟨N, hN, ho⟩
+    cases N with
+    | zero => simp [exec] at hN; exact absurd hN.symm ho
+    | succ N =>
+      simp only [exec, hc] at hN
+      by_cases hv : v ≠ 0
+      · simp only [hv, ne_eq, not_false_eq_true, ↓reduceIte] at hN; exact Or.inl ⟨hv, hN.symm⟩
+      · simp only [hv, ↓reduceIte] at hN; exact Or.inr ⟨by simpa using hv, N, hN, ho⟩
+  · rintro (⟨hv, rfl⟩ | ⟨hv, N, hN, ho⟩)
+    · exact ⟨1, by simp [exec, hc, hv], by simp⟩
+    · exact ⟨N + 1, by simp [exec, hc, hv, hN], ho⟩
+
+theorem reach_assume {c : Operand} {org : String} {rest : List Inst} {σ : State} {v : Nat}
+    {o : Out} (hc : opnd σ c = some v) :
+    Reach (Inst.assume c org :: rest) σ o ↔ v ≠ 0 ∧ Reach rest σ o := by
+  constructor
+  · rintro ⟨N, hN, ho⟩
+    cases N with
+    | zero => simp [exec] at hN; exact absurd hN.symm ho
+    | succ N =>
+      simp only [exec, hc] at hN
+      by_cases hv : v ≠ 0
+      · simp only [hv, ne_eq, not_false_eq_true, ↓reduceIte] at hN; exact ⟨hv, N, hN, ho⟩
+      · simp only [hv, ↓reduceIte] at hN; exact absurd hN.symm ho
+  · rintro ⟨hv, N, hN, ho⟩
+    exact ⟨N + 1, by simp [exec, hc, hv, hN], ho⟩
+
+/-! ## Guards the linear engine removed
+
+The linear engine removes a guard `ite c [trap _ k] []` when its checked certificate shows
+that the trap never fires (SPEC-v2 §1.6). The validator relies on that: it skips the guard
+on the input side and lets both sides assume `c = 0` from there. `dropG ks xs` states the
+reliance as code: each guard whose site is in `ks` becomes `ite c [assume 0] []`, an error
+(constrains nothing) where the guard would fire, and nothing where it does not. The
+soundness theorem is about the input with its removed guards dropped; that this refines the
+input is what the linear engine's certificate says. -/
+
+/-- The site of a guard `ite c [trap _ k] []`, from its arms. -/
+def guardOf : List Inst → List Inst → Option Nat
+  | [.trap _ k], [] => some k
+  | _, _ => none
+
+/-- A guard whose firing is ruled out: an error where it would fire. -/
+def deadGuard (c : Operand) : Inst := .ite c [.assume (.imm .w1 0) "a guard the linear engine removed"] []
+
+mutual
+def dropGI (ks : Nat → Bool) : Inst → Inst
+  | .ite c t e =>
+    match guardOf t e with
+    | some k => if ks k then deadGuard c else .ite c t e
+    | none => .ite c (dropG ks t) (dropG ks e)
+  | .block l b => .block l (dropG ks b)
+  | .loop l b => .loop l (dropG ks b)
+  | i => i
+
+/-- `xs` with the guards at the sites `ks` ruled out (`deadGuard`). -/
+def dropG (ks : Nat → Bool) : List Inst → List Inst
+  | [] => []
+  | i :: rest => dropGI ks i :: dropG ks rest
+end
+
+/-- `f` with the guards at the sites `ks` (the linear engine's removals) ruled out. -/
+def dropGuards (ks : List Nat) (f : Func) : Func := { f with body := dropG (fun k => ks.contains k) f.body }
+
+theorem dropG_append (ks : Nat → Bool) : ∀ (xs ys : List Inst), dropG ks (xs ++ ys) = dropG ks xs ++ dropG ks ys
+  | [], _ => rfl
+  | i :: xs, ys => by simp only [List.cons_append, dropG, dropG_append ks xs ys]
+
+mutual
+theorem dropGI_none : ∀ (i : Inst), dropGI (fun _ => false) i = i
+  | .ite c t e => by
+    unfold dropGI
+    split
+    · rfl
+    · rw [dropG_none t, dropG_none e]
+  | .block l b => by unfold dropGI; rw [dropG_none b]
+  | .loop l b => by unfold dropGI; rw [dropG_none b]
+  | .bin .. | .not .. | .zext .. | .trunc .. | .sext .. | .select .. | .mov .. | .alloca ..
+  | .dataAddr .. | .addr .. | .load .. | .store .. | .memcpy .. | .memset .. | .prim ..
+  | .vload .. | .vstore .. | .assume .. | .par .. | .copyBytes .. | .fillBytes .. | .call ..
+  | .trap .. | .halloc .. | .hfree .. | .hrealloc .. | .br .. | .brIf .. | .ret .. => by
+    unfold dropGI; rfl
+
+/-- Ruling out no guard changes nothing. -/
+theorem dropG_none : ∀ (xs : List Inst), dropG (fun _ => false) xs = xs
+  | [] => rfl
+  | i :: rest => by simp only [dropG, dropGI_none i, dropG_none rest]
+end
+
+theorem dropGuards_nil (f : Func) : dropGuards [] f = f := by
+  simp only [dropGuards, List.contains_nil]
+  exact congrArg (fun b => { f with body := b }) (dropG_none f.body)
+
+/-- A guard ruled out: the run goes on only where it would not fire. -/
+theorem reach_deadGuard {c : Operand} {rest : List Inst} {σ : State} {v : Nat} {o : Out}
+    (hc : opnd σ c = some v) : Reach (deadGuard c :: rest) σ o ↔ v = 0 ∧ Reach rest σ o := by
+  unfold deadGuard
+  rw [reach_ite hc]
+  by_cases hv : v ≠ 0
+  · simp only [hv, ne_eq, not_false_eq_true, ↓reduceIte, List.cons_append, false_and, iff_false]
+    rw [reach_assume (v := 0) rfl]; simp
+  · simp only [hv, ↓reduceIte, List.nil_append, true_and]
+    simp only [ne_eq, Decidable.not_not] at hv; exact ⟨fun h => ⟨hv, h⟩, fun h => h.2⟩
+
+/-- `f` refines `g` and `g` refines `h`: `f` is refined by `h`. -/
+theorem Refines.trans {f g h : Func} (h1 : Refines f g) (h2 : Refines g h) : Refines f h := by
+  intro args fuel r hr
+  obtain ⟨fuel', h'⟩ := h1 args fuel r hr
+  exact h2 args fuel' r h'
 
 end Clever.Flow.FlowSem

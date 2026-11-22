@@ -128,6 +128,19 @@ def invariantSlot : Case :=
 
 /-! ## Wrong rewrites -/
 
+/-- A ghost block still runs on the input side: one that rewrites a live local (the slot
+`x1`) or that traps cannot be skipped as if it were not there (it once was, whatever it
+held: the input returns 7, or traps, where the output returns its argument). -/
+def ghostObserved (trap : Bool) : Case :=
+  let ls := [loc 0 b64, loc 1 b64 true, loc 2 b1]
+  { name := s!"ghost block that {if trap then "traps" else "rewrites a live local"}", accept := false
+    f := fn [0] [b64] ls
+      [.mov 1 (lv 0),
+       .block "ghost$0" (if trap then [.bin 2 .ugt .w64 (lv 0) (i64 9), grd 2 3 .overflow]
+                        else [.mov 1 (i64 7)]),
+       .ret [lv 1]]
+    g := fn [0] [b64] ls [.mov 1 (lv 0), .ret [lv 1]] }
+
 def wrongConst : Case :=
   { name := "wrong constant", accept := false
     f := fn [] [b64] [loc 1 b64] [.bin 1 .mul .w64 (i64 6) (i64 7), .ret [lv 1]]
@@ -360,7 +373,7 @@ def cases : List Case := [
   inlined (lv 0) 1 true, inlined (i64 0) 1 false, inlined (lv 0) 2 false,
   foldPrune, rangeGuard true 4 true, rangeGuard true 3 false, rangeGuard false 4 true,
   promoteLoop 8 true, promoteLoop 0 false, zeroFill false, zeroFill true,
-  ghostLinear [7] true, ghostLinear [] false, invariantSlot,
+  ghostLinear [7] true, ghostLinear [] false, invariantSlot, ghostObserved false, ghostObserved true,
   wrongConst, offByOne, storeOrder true false, storeOrder false true, cachedAcrossCall,
   loopCarried, trapReason, callArgs, oneArmTemp false, oneArmTemp true]
 
