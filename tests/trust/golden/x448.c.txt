@@ -535,10 +535,10 @@ function crypto::montLadderBitSecret  (lib/crypto/x448.clv:5311)
 function crypto::montMaskByteSecret  (lib/crypto/x448.clv:5314)
   checks      remaining      shift 1
   schedule    reordered      1 regions (7 items), validated
-function crypto::gcdSteps  (lib/crypto/x448.clv:7454)
+function crypto::gcdSteps  (lib/crypto/x448.clv:7491)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::gcdStepsSecret  (lib/crypto/x448.clv:7513)
+function crypto::gcdStepsSecret  (lib/crypto/x448.clv:7550)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
 function hwSha256Maj  (lib/crypto/x448.clv:23)

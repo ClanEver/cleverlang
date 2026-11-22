@@ -16,10 +16,10 @@ function montLadderBitSecret  (lib/crypto/montcurve.clv:19)
 function montMaskByteSecret  (lib/crypto/montcurve.clv:22)
   checks      remaining      shift 1
   schedule    reordered      1 regions (7 items), validated
-function crypto::gcdSteps  (lib/crypto/montcurve.clv:7384)
+function crypto::gcdSteps  (lib/crypto/montcurve.clv:7421)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::gcdStepsSecret  (lib/crypto/montcurve.clv:7443)
+function crypto::gcdStepsSecret  (lib/crypto/montcurve.clv:7480)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
 function hwSha256Maj  (lib/crypto/montcurve.clv:23)
