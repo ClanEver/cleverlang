@@ -791,7 +791,10 @@ def pairBin (op : BinOp) (a b : Pair) : LM Pair := do
   | .rotr => do pairRotl a (← bn .sub L (imm L 0) b.1)
   | _ => lfail s!"pairBin: {op.mnemonic}"
 
-partial def legInst (i : Inst) : LM Unit := do
+mutual
+
+/-- Rewrite one instruction (appending its rewrite to `LSt.code`). -/
+def legInst (i : Inst) : LM Unit := do
   let c ← read
   match i with
   | .bin dst op w a b =>
@@ -1015,15 +1018,15 @@ partial def legInst (i : Inst) : LM Unit := do
       emitL (.hrealloc d p' n')
   | .trap r k => emitL (.trap r k)
   | .block l body =>
-    let (_, b) ← collectL (body.forM legInst)
+    let (_, b) ← collectL (legInsts body)
     emitL (.block l b)
   | .loop l body =>
-    let (_, b) ← collectL (body.forM legInst)
+    let (_, b) ← collectL (legInsts body)
     emitL (.loop l b)
   | .ite cnd t e =>
     let cv ← cond cnd
-    let (_, t') ← collectL (t.forM legInst)
-    let (_, e') ← collectL (e.forM legInst)
+    let (_, t') ← collectL (legInsts t)
+    let (_, e') ← collectL (legInsts e)
     emitL (.ite cv t' e')
   | .br l => emitL (.br l)
   | .brIf cnd l =>
@@ -1032,6 +1035,13 @@ partial def legInst (i : Inst) : LM Unit := do
   | .ret vs =>
     let vs' ← vs.mapM fun v => do pure (← rd v).flat
     emitL (.ret vs'.flatten)
+
+/-- Rewrite a list of instructions, in order (`List.forM legInst`). -/
+def legInsts : List Inst → LM Unit
+  | [] => pure ()
+  | i :: is => do legInst i; legInsts is
+
+end
 
 def legFunc (f : Func) : LM Func := do
   let c ← read
@@ -1063,7 +1073,7 @@ def legFunc (f : Func) : LM Func := do
       modify fun s => { s with reps := s.reps.insert l.id (.vec l.id l.ty) }
   let params ← f.params.mapM fun p => do pure (← repOf p).flat
   let results ← f.results.mapM flatTy
-  let (_, body) ← collectL (f.body.forM legInst)
+  let (_, body) ← collectL (legInsts f.body)
   pure { f with params := params.flatten, results := results.flatten,
                 locals := (← get).locals.toList, body }
 
@@ -1152,30 +1162,33 @@ def legImport (c : Cfg) (i : Import) : Except String Import := do
 Flow). Both wasm routes do this before the limb rewrite, so a scalar primitive needs no
 wasm-specific code: wasm has no carry flag, and LLVM compiles the expansion of `addCarry` as
 it would the builtin. A primitive without a rewrite is left in place. -/
-partial def expandPrims (f : Func) : Func := Id.run do
-  let (body, locals) := go f.body (f.locals.toArray, f.nextLocalId) |>.run
-  { f with body, locals := locals.1.toList }
+def expandPrims (f : Func) : Func :=
+  let (body, locals) := go f.body (f.locals.toArray, f.nextLocalId) #[]
+  { f with body := body.toList, locals := locals.1.toList }
 where
-  go (is : List Inst) (st : Array Local × Nat) : Id (List Inst × (Array Local × Nat)) := do
-    let mut st := st
-    let mut out : Array Inst := #[]
-    for i in is do
+  /-- Rewrite `is` after the instructions `out` already emitted; `st` holds the locals and
+  the next free id. -/
+  go : List Inst → Array Local × Nat → Array Inst → Array Inst × (Array Local × Nat)
+    | [], st, out => (out, st)
+    | i :: is, st, out =>
       match i with
       | .prim ds p args =>
         match p.expand? ds args st.2 with
         | some x =>
-          st := (st.1 ++ x.locals.toArray, st.2 + x.locals.length)
-          out := out ++ (x.insts.map xinst).toArray
-        | none => out := out.push i
-      | .block l b => let (b', st') ← go b st; st := st'; out := out.push (.block l b')
-      | .loop l b => let (b', st') ← go b st; st := st'; out := out.push (.loop l b')
+          go is (st.1 ++ x.locals.toArray, st.2 + x.locals.length)
+            (out ++ (x.insts.map xinst).toArray)
+        | none => go is st (out.push i)
+      | .block l b =>
+        let (b', st') := go b st #[]
+        go is st' (out.push (.block l b'.toList))
+      | .loop l b =>
+        let (b', st') := go b st #[]
+        go is st' (out.push (.loop l b'.toList))
       | .ite c t e =>
-        let (t', st') ← go t st
-        let (e', st'') ← go e st'
-        st := st''
-        out := out.push (.ite c t' e')
-      | _ => out := out.push i
-    pure (out.toList, st)
+        let (t', st') := go t st #[]
+        let (e', st'') := go e st' #[]
+        go is st'' (out.push (.ite c t'.toList e'.toList))
+      | _ => go is st (out.push i)
 
 /-! ## Signed ops on targets without them (SPEC-v2 §2.4)
 
@@ -1204,32 +1217,35 @@ def dFresh (ty : VTy) : DM LocalId := do
   set { s with locals := s.locals.push { id := s.next, name := "sg", ty }, next := s.next + 1 }
   pure s.next
 
-partial def desugarSigned (native : BinOp → W → Bool) (nativeSext : W → W → Bool) (f : Func) :
-    Func := Id.run do
-  let (body, st) := (go f.body).run { locals := f.locals.toArray, next := f.nextLocalId }
+def desugarSigned (native : BinOp → W → Bool) (nativeSext : W → W → Bool) (f : Func) :
+    Func :=
+  let (body, st) := (go f.body #[]).run { locals := f.locals.toArray, next := f.nextLocalId }
   { f with body, locals := st.locals.toList }
 where
-  go (is : List Inst) : DM (List Inst) := do
-    let mut out : Array Inst := #[]
-    for i in is do
+  /-- Rewrite `is` after the instructions `out` already emitted. -/
+  go : List Inst → Array Inst → DM (List Inst)
+    | [], out => pure out.toList
+    | i :: is, out =>
       match i with
-      | .bin d op w a b =>
+      | .bin d op w a b => do
         if op.isSigned && !(native op w && op != .mulhiS) then
-          out := out ++ (← binOp d op w a b).toArray
-        else out := out.push i
-      | .sext d f t a =>
-        if nativeSext f t then out := out.push i
+          go is (out ++ (← binOp d op w a b).toArray)
+        else go is (out.push i)
+      | .sext d f t a => do
+        if nativeSext f t then go is (out.push i)
         else
           let z ← dFresh (.bv t)
           let x ← dFresh (.bv t)
           let m : Operand := .imm t f.minBits
-          out := out.push (if f == t then .mov z a else .zext z f t a)
-            |>.push (.bin x .xor t (.local z) m) |>.push (.bin d .sub t (.local x) m)
-      | .block l b => out := out.push (.block l (← go b))
-      | .loop l b => out := out.push (.loop l (← go b))
-      | .ite c t e => out := out.push (.ite c (← go t) (← go e))
-      | _ => out := out.push i
-    pure out.toList
+          go is (out.push (if f == t then .mov z a else .zext z f t a)
+            |>.push (.bin x .xor t (.local z) m) |>.push (.bin d .sub t (.local x) m))
+      | .block l b => do go is (out.push (.block l (← go b #[])))
+      | .loop l b => do go is (out.push (.loop l (← go b #[])))
+      | .ite c t e => do
+        let t' ← go t #[]
+        let e' ← go e #[]
+        go is (out.push (.ite c t' e'))
+      | _ => go is (out.push i)
   /-- `0 - (x >> (w-1))`: all ones iff `x` is negative. -/
   signMask (w : W) (x : Operand) : DM (LocalId × List Inst) := do
     let s ← dFresh (.bv w)

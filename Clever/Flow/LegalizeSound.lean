@@ -1,0 +1,1232 @@
+import Clever.Flow.Legalize
+import Clever.Flow.LegalizeProofs
+import Clever.Flow.CallSem
+
+/-!
+# Clever.Flow.LegalizeSound — the limb legalization is sound against `CallSem`
+
+Work in progress; see the end of the file for the main theorems.
+-/
+
+namespace Clever.Flow.LegalizeSound
+
+open Clever.Flow Clever.Flow.Legalize Clever.Flow.CallSem
+open Clever.Flow.FlowSem (State Out opnd Res truncNat argsOk tyMap TyVal)
+
+variable {α β γ : Type}
+
+/-! ## The rewriting monad -/
+
+theorem run_bind (k : LM α) (f : α → LM β) (c : Cfg) (s : LSt) :
+    (k >>= f) c s = (match k c s with
+      | .ok (a, s1) => f a c s1
+      | .error e => .error e) := by
+  show (do let (a, s1) ← k c s; f a c s1 : Except String (β × LSt)) = _
+  cases k c s <;> rfl
+
+theorem bind_ok {k : LM α} {f : α → LM β} {c : Cfg} {s s2 : LSt} {b : β} :
+    (k >>= f) c s = .ok (b, s2) ↔ ∃ a s1, k c s = .ok (a, s1) ∧ f a c s1 = .ok (b, s2) := by
+  rw [run_bind]
+  constructor
+  · intro h
+    cases hk : k c s with
+    | error e => rw [hk] at h; cases h
+    | ok p => rw [hk] at h; exact ⟨p.1, p.2, rfl, h⟩
+  · rintro ⟨a, s1, hk, hf⟩
+    rw [hk]; exact hf
+
+theorem pure_ok {a b : α} {c : Cfg} {s s' : LSt} :
+    (pure a : LM α) c s = .ok (b, s') ↔ b = a ∧ s' = s := by
+  show (Except.ok (a, s) : Except String (α × LSt)) = _ ↔ _
+  constructor
+  · intro h; cases h; exact ⟨rfl, rfl⟩
+  · rintro ⟨rfl, rfl⟩; rfl
+
+theorem read_ok {c c' : Cfg} {s s' : LSt} :
+    (read : LM Cfg) c s = .ok (c', s') ↔ c' = c ∧ s' = s := by
+  show (Except.ok (c, s) : Except String (Cfg × LSt)) = _ ↔ _
+  constructor
+  · intro h; cases h; exact ⟨rfl, rfl⟩
+  · rintro ⟨rfl, rfl⟩; rfl
+
+theorem get_ok {c : Cfg} {s s1 s' : LSt} :
+    (get : LM LSt) c s = .ok (s1, s') ↔ s1 = s ∧ s' = s := by
+  show (Except.ok (s, s) : Except String (LSt × LSt)) = _ ↔ _
+  constructor
+  · intro h; cases h; exact ⟨rfl, rfl⟩
+  · rintro ⟨rfl, rfl⟩; rfl
+
+theorem set_ok {c : Cfg} {s s1 s' : LSt} {u : PUnit} :
+    (set s1 : LM PUnit) c s = .ok (u, s') ↔ s' = s1 := by
+  show (Except.ok (PUnit.unit, s1) : Except String (PUnit × LSt)) = _ ↔ _
+  constructor
+  · intro h; cases h; rfl
+  · rintro rfl; rfl
+
+theorem modify_ok {c : Cfg} {s s' : LSt} {f : LSt → LSt} {u : PUnit} :
+    (modify f : LM PUnit) c s = .ok (u, s') ↔ s' = f s := by
+  show (Except.ok (PUnit.unit, f s) : Except String (PUnit × LSt)) = _ ↔ _
+  constructor
+  · intro h; cases h; rfl
+  · rintro rfl; rfl
+
+theorem throw_ok {e : String} {c : Cfg} {s s' : LSt} {a : α} :
+    ¬ (throw e : LM α) c s = .ok (a, s') := by
+  show ¬ (Except.error e : Except String (α × LSt)) = _
+  intro h; cases h
+
+theorem lfail_ok {msg : String} {c : Cfg} {s s' : LSt} {a : α} :
+    ¬ (lfail msg : LM α) c s = .ok (a, s') := by
+  unfold lfail
+  rw [bind_ok]
+  rintro ⟨c', s1, _, h⟩
+  exact throw_ok h
+
+/-! ## Derived equality tests -/
+
+theorem W.eq_of_beq' {a b : W} (h : (a == b) = true) : a = b := by
+  cases a <;> cases b <;> first | rfl | exact absurd h (by decide)
+
+theorem W.beq_self' (a : W) : (a == a) = true := by cases a <;> rfl
+
+instance : ReflBEq W where
+  rfl := W.beq_self' _
+
+instance : LawfulBEq W where
+  eq_of_beq := W.eq_of_beq'
+
+theorem Operand.eq_of_beq' {a b : Operand} (h : (a == b) = true) : a = b := by
+  cases a <;> cases b <;> simp_all [BEq.beq, Clever.Flow.instBEqOperand.beq]
+  exact W.eq_of_beq' h.1
+
+theorem Operand.beq_self' (a : Operand) : (a == a) = true := by
+  cases a <;> simp [BEq.beq, Clever.Flow.instBEqOperand.beq]
+  exact W.beq_self' _
+
+instance : ReflBEq Operand where
+  rfl := Operand.beq_self' _
+
+instance : LawfulBEq Operand where
+  eq_of_beq := Operand.eq_of_beq'
+
+/-! ## States -/
+
+theorem get_set (σ : State) (x y v : Nat) :
+    (σ.set x v).env[y]? = if x = y then some v else σ.env[y]? := by
+  simp [State.set, Std.TreeMap.getElem?_insert]
+
+theorem get_set_self (σ : State) (x v : Nat) : (σ.set x v).env[x]? = some v := by
+  simp [get_set]
+
+theorem get_set_ne (σ : State) {x y : Nat} (v : Nat) (h : x ≠ y) :
+    (σ.set x v).env[y]? = σ.env[y]? := by
+  simp [get_set, h]
+
+/-- `σ1` agrees with `σ` on every local outside `[lo, hi)`. -/
+def Agree (lo hi : Nat) (σ σ1 : State) : Prop :=
+  ∀ x, x < lo ∨ hi ≤ x → σ1.env[x]? = σ.env[x]?
+
+theorem Agree.refl (lo hi : Nat) (σ : State) : Agree lo hi σ σ := fun _ _ => rfl
+
+theorem Agree.trans {a b c d : Nat} {σ σ1 σ2 : State} (h1 : Agree a b σ σ1) (h2 : Agree c d σ1 σ2)
+    (hac : a ≤ c) (hbd : b ≤ d) : Agree a d σ σ2 := by
+  intro x hx
+  rw [h2 x (by omega), h1 x (by omega)]
+
+theorem Agree.set {lo hi : Nat} {σ : State} {x : Nat} (v : Nat) (h1 : lo ≤ x) (h2 : x < hi) :
+    Agree lo hi σ (σ.set x v) := by
+  intro y hy
+  exact get_set_ne σ v (by omega)
+
+theorem Agree.widen {lo hi lo' hi' : Nat} {σ σ1 : State} (h : Agree lo hi σ σ1)
+    (h1 : lo' ≤ lo) (h2 : hi ≤ hi') : Agree lo' hi' σ σ1 := by
+  intro x hx; exact h x (by omega)
+
+/-! ## Values of operands -/
+
+/-- Operands with the values they hold. -/
+abbrev Ins := List (Operand × Nat)
+
+def Holds (σ : State) (ins : Ins) : Prop := ∀ p ∈ ins, opnd σ p.1 = some p.2
+
+/-- An operand is an immediate or a local below `n`. -/
+def OpBelow (n : Nat) : Operand → Prop
+  | .local i => i < n
+  | .imm _ _ => True
+
+def BelowAll (n : Nat) (ins : Ins) : Prop := ∀ p ∈ ins, OpBelow n p.1
+
+theorem OpBelow.mono {n m : Nat} {o : Operand} (h : OpBelow n o) (hm : n ≤ m) : OpBelow m o := by
+  cases o with
+  | imm w k => trivial
+  | «local» i => exact Nat.lt_of_lt_of_le h hm
+
+theorem BelowAll.mono {n m : Nat} {ins : Ins} (h : BelowAll n ins) (hm : n ≤ m) :
+    BelowAll m ins := fun p hp => (h p hp).mono hm
+
+theorem opnd_agree {lo hi : Nat} {σ σ1 : State} {o : Operand} (h : Agree lo hi σ σ1)
+    (hb : OpBelow lo o) : opnd σ1 o = opnd σ o := by
+  cases o with
+  | imm w n => rfl
+  | «local» i => exact h i (Or.inl hb)
+
+theorem Holds.agree {lo hi : Nat} {σ σ1 : State} {ins : Ins} (h : Holds σ ins)
+    (ha : Agree lo hi σ σ1) (hb : BelowAll lo ins) : Holds σ1 ins := by
+  intro p hp
+  rw [opnd_agree ha (hb p hp)]; exact h p hp
+
+theorem Holds.cons {σ : State} {ins : Ins} {o : Operand} {v : Nat} (h : Holds σ ins)
+    (ho : opnd σ o = some v) : Holds σ ((o, v) :: ins) := by
+  intro p hp
+  cases hp with
+  | head => exact ho
+  | tail _ hp => exact h p hp
+
+/-- A value `v` an operand holds whenever `ins` does: an immediate of that value, or a listed
+operand. -/
+def Gets (ins : Ins) (o : Operand) (v : Nat) : Prop :=
+  (o, v) ∈ ins ∨ ∃ w, o = .imm w v
+
+theorem Gets.opnd {σ : State} {ins : Ins} {o : Operand} {v : Nat} (h : Gets ins o v)
+    (hs : Holds σ ins) : opnd σ o = some v := by
+  rcases h with h | ⟨w, rfl⟩
+  · exact hs _ h
+  · rfl
+
+theorem Gets.below {n : Nat} {ins : Ins} {o : Operand} {v : Nat} (h : Gets ins o v)
+    (hb : BelowAll n ins) : OpBelow n o := by
+  rcases h with h | ⟨w, rfl⟩
+  · exact hb _ h
+  · trivial
+
+/-! ## Emitted code -/
+
+/-- `s'` is `s` after appending `cs` to the code and allocating locals. -/
+structure Ext (s s' : LSt) (cs : List Inst) : Prop where
+  reps : s'.reps = s.reps
+  le : s.next ≤ s'.next
+  code : s'.code.toList = s.code.toList ++ cs
+  locals : ∃ l, s'.locals.toList = s.locals.toList ++ l
+  needDiv : s.needDiv = true → s'.needDiv = true
+
+theorem Ext.refl (s : LSt) : Ext s s [] :=
+  ⟨rfl, Nat.le_refl _, by simp, ⟨[], by simp⟩, id⟩
+
+theorem Ext.trans {s s1 s2 : LSt} {cs1 cs2 : List Inst} (h1 : Ext s s1 cs1) (h2 : Ext s1 s2 cs2) :
+    Ext s s2 (cs1 ++ cs2) where
+  reps := h2.reps.trans h1.reps
+  le := Nat.le_trans h1.le h2.le
+  code := by rw [h2.code, h1.code, List.append_assoc]
+  locals := by
+    obtain ⟨l1, e1⟩ := h1.locals
+    obtain ⟨l2, e2⟩ := h2.locals
+    exact ⟨l1 ++ l2, by rw [e2, e1, List.append_assoc]⟩
+  needDiv := fun h => h2.needDiv (h1.needDiv h)
+
+/-- An operand that is an immediate or a local at least `n` (allocated at or after `n`). -/
+def OpAbove (n : Nat) : Operand → Prop
+  | .local i => n ≤ i
+  | .imm _ _ => True
+
+/-- Every operand of `ins` is old (below `b`) or fresh (at least `n`). With `b ≤ n`, none
+is in `[b, n)`. -/
+def Split (b n : Nat) (ins : Ins) : Prop := ∀ p ∈ ins, OpBelow b p.1 ∨ OpAbove n p.1
+
+/-- `k` emits straight-line code over fresh locals. Run from any state `s` (allocated past
+`n`) in which the operands of the facts `old` and `new` are allocated, `k` succeeds only
+by appending code `cs` that runs, whatever the callee oracle, from every machine state
+where the facts hold to one where the facts `post a` hold, writing only locals `k`
+allocated; the facts `old` keep holding (they are below `s.next`). The operands of
+`post a` are old (below `b`) or fresh (at least `n`), as those of `new` are. -/
+def Sim (c : Cfg) (b n : Nat) (old new : Ins) (k : LM α) (post : α → Ins) : Prop :=
+  ∀ s a s', n ≤ s.next → BelowAll s.next old → BelowAll s.next new → Split b n new →
+    k c s = .ok (a, s') →
+    ∃ cs, Ext s s' cs ∧ BelowAll s'.next (post a) ∧ Split b n (post a) ∧
+      ∀ call σ, Holds σ old → Holds σ new → ∃ σ1, Reach call cs σ (.next σ1) ∧
+        Agree s.next s'.next σ σ1 ∧ Holds σ1 (post a)
+
+theorem Sim.bind {c : Cfg} {b n : Nat} {old new : Ins} {k : LM α} {f : α → LM β}
+    {post1 : α → Ins} {post : β → Ins} (h1 : Sim c b n old new k post1)
+    (h2 : ∀ a, Sim c b n old (post1 a) (f a) post) : Sim c b n old new (k >>= f) post := by
+  intro s r s2 hn ho hb hs hrun
+  obtain ⟨a, s1, hk, hf⟩ := bind_ok.1 hrun
+  obtain ⟨cs1, e1, b1, sp1, x1⟩ := h1 s a s1 hn ho hb hs hk
+  obtain ⟨cs2, e2, b2, sp2, x2⟩ :=
+    h2 a s1 r s2 (Nat.le_trans hn e1.le) (ho.mono e1.le) b1 sp1 hf
+  refine ⟨cs1 ++ cs2, e1.trans e2, b2, sp2, fun call σ hso hsn => ?_⟩
+  obtain ⟨σ1, r1, a1, h1'⟩ := x1 call σ hso hsn
+  obtain ⟨σ2, r2, a2, h2'⟩ := x2 call σ1 (hso.agree a1 ho) h1'
+  exact ⟨σ2, reach_seq r1 r2, a1.trans a2 e1.le e2.le, h2'⟩
+
+theorem Sim.pure {c : Cfg} {b n : Nat} {old new : Ins} {a : α} {post : α → Ins}
+    (h : ∀ p ∈ post a, p ∈ new ∨ ∃ w, p.1 = .imm w p.2) : Sim c b n old new (Pure.pure a) post := by
+  intro s r s' hn ho hb hs hrun
+  obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun
+  refine ⟨[], Ext.refl _, fun p hp => ?_, fun p hp => ?_, fun call σ hso hsn =>
+    ⟨σ, reach_nil, Agree.refl _ _ σ, fun p hp => ?_⟩⟩
+  · rcases h p hp with h | ⟨w, hw⟩
+    · exact hb p h
+    · rw [hw]; trivial
+  · rcases h p hp with h | ⟨w, hw⟩
+    · exact hs p h
+    · rw [hw]; exact Or.inl trivial
+  · rcases h p hp with h | ⟨w, hw⟩
+    · exact hsn p h
+    · rw [hw]; rfl
+
+/-- Weaken the postcondition (fewer operands, consequences of the facts). -/
+theorem Sim.weaken {c : Cfg} {b n : Nat} {old new : Ins} {k : LM α} {post1 post2 : α → Ins}
+    (h : Sim c b n old new k post1)
+    (hb : ∀ a, ∀ p ∈ post2 a, (∃ q ∈ post1 a, q.1 = p.1) ∨ ∃ w, p.1 = .imm w p.2)
+    (hv : ∀ a σ, Holds σ old → Holds σ (post1 a) → Holds σ (post2 a)) :
+    Sim c b n old new k post2 := by
+  intro s a s' hn ho hbs hs hrun
+  obtain ⟨cs, e, b1, sp1, x⟩ := h s a s' hn ho hbs hs hrun
+  refine ⟨cs, e, fun p hp => ?_, fun p hp => ?_, fun call σ hso hsn => ?_⟩
+  · rcases hb a p hp with ⟨q, hq, hq'⟩ | ⟨w, hw⟩
+    · rw [← hq']; exact b1 q hq
+    · rw [hw]; trivial
+  · rcases hb a p hp with ⟨q, hq, hq'⟩ | ⟨w, hw⟩
+    · rw [← hq']; exact sp1 q hq
+    · rw [hw]; exact Or.inl trivial
+  · obtain ⟨σ1, r, ag, h1⟩ := x call σ hso hsn
+    exact ⟨σ1, r, ag, hv a σ1 (hso.agree ag (ho.mono (Nat.le_refl _))) h1⟩
+
+/-! ## One instruction into a fresh local -/
+
+/-- A temp of type `ty`. -/
+def tmpL (d : Nat) (ty : VTy) : Local := { id := d, name := "lg", ty }
+
+/-- `s` after allocating `l` (the next id) and appending `i`. -/
+def push1 (s : LSt) (l : Local) (i : Inst) : LSt :=
+  { s with next := s.next + 1, locals := s.locals.push l, code := s.code.push i }
+
+theorem Ext.push1 (s : LSt) (l : Local) (i : Inst) : Ext s (push1 s l i) [i] where
+  reps := rfl
+  le := Nat.le_succ _
+  code := by show (s.code.push i).toList = _; simp
+  locals := ⟨[l], by show (s.locals.push l).toList = _; simp⟩
+  needDiv := id
+
+theorem Gets.head {ins : Ins} {o : Operand} {v : Nat} : Gets ((o, v) :: ins) o v :=
+  Or.inl (List.mem_cons_self ..)
+
+theorem Gets.tail {ins : Ins} {p : Operand × Nat} {o : Operand} {v : Nat} (h : Gets ins o v) :
+    Gets (p :: ins) o v := by
+  rcases h with h | h
+  · exact Or.inl (List.mem_cons_of_mem _ h)
+  · exact Or.inr h
+
+theorem Gets.imm' {ins : Ins} {w : W} {v : Nat} : Gets ins (.imm w v) v := Or.inr ⟨w, rfl⟩
+
+theorem Gets.sub {ins ins' : Ins} {o : Operand} {v : Nat} (h : Gets ins o v)
+    (hs : ∀ p ∈ ins, p ∈ ins') : Gets ins' o v := by
+  rcases h with h | h
+  · exact Or.inl (hs _ h)
+  · exact Or.inr h
+
+theorem Gets.left {ins ins' : Ins} {o : Operand} {v : Nat} (h : Gets ins o v) :
+    Gets (ins ++ ins') o v := h.sub fun _ hp => List.mem_append_left _ hp
+
+theorem Gets.right {ins ins' : Ins} {o : Operand} {v : Nat} (h : Gets ins' o v) :
+    Gets (ins ++ ins') o v := h.sub fun _ hp => List.mem_append_right _ hp
+
+theorem Holds.append {σ : State} {a b : Ins} (ha : Holds σ a) (hb : Holds σ b) :
+    Holds σ (a ++ b) := by
+  intro p hp
+  rcases List.mem_append.1 hp with h | h
+  · exact ha p h
+  · exact hb p h
+
+/-- An LM computation that allocates one fresh local, appends one instruction writing `v`
+to it, and returns it. -/
+theorem Sim.fresh1 {c : Cfg} {b n : Nat} {old new : Ins} {k : LM Operand} {v : Nat}
+    (l : Nat → Local) (mk : Nat → Inst)
+    (hrun : ∀ s, k c s = .ok (.local s.next, push1 s (l s.next) (mk s.next)))
+    (hex : ∀ call d σ, Holds σ (new ++ old) → exec call 2 [mk d] σ = .next (σ.set d v)) :
+    Sim c b n old new k (fun o => (o, v) :: new) := by
+  intro s a s' hn ho hb hs hr
+  rw [hrun] at hr
+  cases hr
+  refine ⟨[mk s.next], Ext.push1 s _ _, ?_, ?_, fun call σ hso hsn => ?_⟩
+  · intro p hp
+    cases hp with
+    | head => show s.next < s.next + 1; omega
+    | tail _ hp => exact (hb p hp).mono (Nat.le_succ _)
+  · intro p hp
+    cases hp with
+    | head => exact Or.inr hn
+    | tail _ hp => exact hs p hp
+  · refine ⟨σ.set s.next v, ⟨2, hex call s.next σ (hsn.append hso), by simp⟩,
+      Agree.set v (Nat.le_refl _) (by simp [push1]), ?_⟩
+    refine Holds.cons ?_ (by simp [opnd, get_set_self])
+    exact hsn.agree (Agree.set (hi := s.next + 1) v (Nat.le_refl _) (Nat.lt_succ_self _)) hb
+
+theorem bn_run (op : BinOp) (w : W) (a b : Operand) (c : Cfg) (s : LSt) :
+    bn op w a b c s = .ok (.local s.next, push1 s
+      (tmpL s.next (if op.isComparison then .bv c.boolW else .bv w))
+      (.bin s.next op w a b)) := rfl
+
+theorem sim_bn {c : Cfg} {b' n : Nat} {old new : Ins} {op : BinOp} {w : W} {a b : Operand}
+    {x y : Nat} (ha : Gets (new ++ old) a x) (hb : Gets (new ++ old) b y) :
+    Sim c b' n old new (bn op w a b) (fun d => (d, Interp.binNat op w x y) :: new) :=
+  Sim.fresh1 (fun d => tmpL d (if op.isComparison then .bv c.boolW else .bv w))
+    (fun d => .bin d op w a b) (bn_run op w a b c) fun call d σ hs => by
+      simp [exec, ha.opnd hs, hb.opnd hs]
+
+theorem sim_bnv {c : Cfg} {b' n : Nat} {old new : Ins} {op : BinOp} {w : W} {a b : Operand}
+    {x y v : Nat} (ha : Gets (new ++ old) a x) (hb : Gets (new ++ old) b y)
+    (hv : Interp.binNat op w x y = v) :
+    Sim c b' n old new (bn op w a b) (fun d => (d, v) :: new) := hv ▸ sim_bn ha hb
+
+theorem notL_run (w : W) (a : Operand) (c : Cfg) (s : LSt) :
+    notL w a c s = .ok (.local s.next, push1 s (tmpL s.next (.bv w)) (.not s.next w a)) := rfl
+
+theorem sim_notL {c : Cfg} {b n : Nat} {old new : Ins} {w : W} {a : Operand} {x : Nat}
+    (ha : Gets (new ++ old) a x) :
+    Sim c b n old new (notL w a) (fun d => (d, Interp.notNat w x) :: new) :=
+  Sim.fresh1 (fun d => tmpL d (.bv w)) (fun d => .not d w a)
+    (notL_run w a c) fun call d σ hs => by simp [exec, ha.opnd hs]
+
+theorem selL_run (ty : VTy) (cnd a b : Operand) (c : Cfg) (s : LSt) :
+    selL ty cnd a b c s = .ok (.local s.next, push1 s (tmpL s.next ty)
+      (.select s.next ty cnd a b)) := rfl
+
+theorem sim_selL {c : Cfg} {b' n : Nat} {old new : Ins} {ty : VTy} {cnd a b : Operand}
+    {vc va vb : Nat} (hc : Gets (new ++ old) cnd vc) (ha : Gets (new ++ old) a va)
+    (hb : Gets (new ++ old) b vb) :
+    Sim c b' n old new (selL ty cnd a b) (fun d => (d, if vc ≠ 0 then va else vb) :: new) :=
+  Sim.fresh1 (fun d => tmpL d ty) (fun d => .select d ty cnd a b)
+    (selL_run ty cnd a b c) fun call d σ hs => by
+      simp only [exec, hc.opnd hs, ha.opnd hs, hb.opnd hs]
+
+/-- A fact that holds of an operand which is either listed in `new` or an immediate. -/
+def NewOrImm (new : Ins) (o : Operand) (v : Nat) : Prop := (o, v) ∈ new ∨ ∃ w, o = .imm w v
+
+theorem sim_zextL {c : Cfg} {b n : Nat} {old new : Ins} {f t : W} {a : Operand} {x : Nat}
+    (ha : Gets (new ++ old) a x) (hfresh : f = t → NewOrImm new a x) :
+    Sim c b n old new (zextL f t a) (fun d => (d, x) :: new) := by
+  unfold Legalize.zextL
+  by_cases h : (f == t) = true
+  · simp only [h, ↓reduceIte]
+    exact Sim.pure fun p hp => by
+      cases hp with
+      | head => rcases hfresh (W.eq_of_beq' h) with h' | ⟨w, hw⟩
+                · exact Or.inl h'
+                · exact Or.inr ⟨w, hw⟩
+      | tail _ hp => exact Or.inl hp
+  · simp only [h, Bool.false_eq_true, ↓reduceIte]
+    exact Sim.fresh1 (fun d => tmpL d (.bv t)) (fun d => .zext d f t a)
+      (fun s => rfl) fun call d σ hs => by simp [exec, ha.opnd hs]
+
+theorem sim_truncL {c : Cfg} {b n : Nat} {old new : Ins} {f t : W} {a : Operand} {x : Nat}
+    (ha : Gets (new ++ old) a x) (hx : x < f.modulus) (hfresh : f = t → NewOrImm new a x) :
+    Sim c b n old new (truncL f t a) (fun d => (d, truncNat t x) :: new) := by
+  unfold Legalize.truncL
+  by_cases h : (f == t) = true
+  · have := W.eq_of_beq' h; subst this
+    simp only [h, ↓reduceIte]
+    exact Sim.pure fun p hp => by
+      cases hp with
+      | head =>
+        simp only [truncNat, Nat.mod_eq_of_lt hx]
+        rcases hfresh rfl with h' | ⟨w, hw⟩
+        · exact Or.inl h'
+        · exact Or.inr ⟨w, hw⟩
+      | tail _ hp => exact Or.inl hp
+  · simp only [h, Bool.false_eq_true, ↓reduceIte]
+    exact Sim.fresh1 (fun d => tmpL d (.bv t)) (fun d => .trunc d f t a)
+      (fun s => rfl) fun call d σ hs => by simp [exec, ha.opnd hs]
+
+/-! ## The limb operations, and the agreement lemmas of `LegalizeProofs`
+
+`limbOps` is a record of `LM` actions; `opsOf c` is that record for configuration `c`. An
+`Id` instance `o` *agrees* with configuration `c` when each of its operations is, on
+`toNat`, what the instruction `limbOps` emits for it computes (`Interp.binNat`): these are
+the lemmas `limb_*` / `limb32_*` / `bool_*` of `Clever/Flow/LegalizeProofs.lean`, collected
+in `agrees64` (`bvOps`, limb `bv 64`) and `agrees32` (`bvOps32`, limb `bv 32`). -/
+
+open Clever.Flow.Interp (binNat notNat)
+
+/-- The record `limbOps` returns. -/
+def opsOf (c : Cfg) : LimbOps LM Operand Operand := {
+    bits := c.limb.bits, const := imm c.limb, same := fun a b => a == b
+    add := bn .add c.limb, sub := bn .sub c.limb, mul := bn .mul c.limb
+    and := bn .and c.limb, or := bn .or c.limb, shl := bn .shl c.limb, lshr := bn .lshr c.limb
+    eq := bn .eq c.limb, ne := bn .ne c.limb, ult := bn .ult c.limb, ule := bn .ule c.limb
+    band := band, bor := bor, ofBool := boolToLimb, ite2 := ite2L }
+
+theorem limbOps_run (c : Cfg) (s : LSt) : limbOps c s = .ok (opsOf c, s) := rfl
+
+structure Agrees (c : Cfg) (n : Nat) (o : LimbOps Id (BitVec n) (BitVec 32)) : Prop where
+  bits : o.bits = c.limb.bits
+  width : n = c.limb.bits
+  boolW : c.boolW = .w32
+  const : ∀ k, (o.const k).toNat = k % c.limb.modulus
+  add : ∀ x y : BitVec n, (o.add x y).toNat = binNat .add c.limb x.toNat y.toNat
+  sub : ∀ x y : BitVec n, (o.sub x y).toNat = binNat .sub c.limb x.toNat y.toNat
+  mul : ∀ x y : BitVec n, (o.mul x y).toNat = binNat .mul c.limb x.toNat y.toNat
+  and : ∀ x y : BitVec n, (o.and x y).toNat = binNat .and c.limb x.toNat y.toNat
+  or : ∀ x y : BitVec n, (o.or x y).toNat = binNat .or c.limb x.toNat y.toNat
+  shl : ∀ x y : BitVec n, (o.shl x y).toNat = binNat .shl c.limb x.toNat y.toNat
+  lshr : ∀ x y : BitVec n, (o.lshr x y).toNat = binNat .lshr c.limb x.toNat y.toNat
+  eq : ∀ x y : BitVec n, (o.eq x y).toNat = binNat .eq c.limb x.toNat y.toNat
+  ne : ∀ x y : BitVec n, (o.ne x y).toNat = binNat .ne c.limb x.toNat y.toNat
+  ult : ∀ x y : BitVec n, (o.ult x y).toNat = binNat .ult c.limb x.toNat y.toNat
+  ule : ∀ x y : BitVec n, (o.ule x y).toNat = binNat .ule c.limb x.toNat y.toNat
+  band : ∀ x y : BitVec 32, (o.band x y).toNat = binNat .and .w32 x.toNat y.toNat
+  bor : ∀ x y : BitVec 32, (o.bor x y).toNat = binNat .or .w32 x.toNat y.toNat
+  ofBool : ∀ x : BitVec 32, (o.ofBool x).toNat = x.toNat
+  ite2 : ∀ (x : BitVec 32) (t e : BitVec n × BitVec n), o.ite2 x t e = if x.toNat ≠ 0 then t else e
+  same : ∀ x y : BitVec n, o.same x y = true ↔ x = y
+  /-- The two expansions of the high limb of a limb product (`LegalizeProofs`). -/
+  mulhiShort : ∀ x y : BitVec n,
+    (Limb.mulhiShort o x y : BitVec n).toNat = binNat .mulhiU c.limb x.toNat y.toNat
+  mulhiSum : ∀ x y : BitVec n,
+    (Limb.mulhiSum o x y : BitVec n).toNat = binNat .mulhiU c.limb x.toNat y.toNat
+
+section Agree64
+open Clever.Flow.Legalize.Proofs
+
+theorem agrees64 (c : Cfg) (hl : c.limb = .w64) (hb : c.boolW = .w32) : Agrees c 64 bvOps := by
+  obtain ⟨t, L, wd, bw, nr, nt, km, kv, kf, fn, sm⟩ := c
+  simp only at hl hb; subst hl hb
+  exact {
+    bits := rfl, width := rfl, boolW := rfl, const := limb_const, add := limb_add,
+    sub := limb_sub, mul := limb_mul, and := limb_and, or := limb_or, shl := limb_shl,
+    lshr := limb_lshr, eq := limb_eq, ne := limb_ne, ult := limb_ult, ule := limb_ule,
+    band := bool_and, bor := bool_or, ofBool := bool_zext
+    ite2 := fun x t e => by
+      simp only [bvOps, bne_iff_ne, ne_eq]
+      congr 1; apply propext; rw [← BitVec.toNat_inj]; rfl
+    same := fun x y => by simp [bvOps]
+    mulhiShort := fun x y => by rw [mulhiShort_correct]; exact limb_mulhi x y
+    mulhiSum := fun x y => by rw [mulhiSum_correct]; exact limb_mulhi x y }
+
+theorem limb32_const (k : Nat) : (bvOps32.const k).toNat = k % W.w32.modulus := by
+  simp [bvOps32, m32]
+
+theorem limb32_and (a b : BitVec 32) :
+    (bvOps32.and a b : BitVec 32).toNat = binNat .and .w32 a.toNat b.toNat := by
+  simp [bvOps32, binNat]
+
+theorem limb32_or (a b : BitVec 32) :
+    (bvOps32.or a b : BitVec 32).toNat = binNat .or .w32 a.toNat b.toNat := by
+  simp [bvOps32, binNat]
+
+theorem limb32_ne (a b : BitVec 32) :
+    (bvOps32.ne a b : BitVec 32).toNat = binNat .ne .w32 a.toNat b.toNat := by
+  simp only [bvOps32, binNat, ofB_toNat]; congr 1; rw [Bool.eq_iff_iff]; simp [BitVec.toNat_inj]
+
+theorem limb32_ule (a b : BitVec 32) :
+    (bvOps32.ule a b : BitVec 32).toNat = binNat .ule .w32 a.toNat b.toNat := by
+  simp only [bvOps32, binNat, ofB_toNat, BitVec.ule]
+
+theorem agrees32 (c : Cfg) (hl : c.limb = .w32) (hb : c.boolW = .w32) : Agrees c 32 bvOps32 := by
+  obtain ⟨t, L, wd, bw, nr, nt, km, kv, kf, fn, sm⟩ := c
+  simp only at hl hb; subst hl hb
+  exact {
+    bits := rfl, width := rfl, boolW := rfl, const := limb32_const, add := limb32_add,
+    sub := limb32_sub, mul := limb32_mul, and := limb32_and, or := limb32_or,
+    shl := limb32_shl, lshr := limb32_lshr, eq := limb32_eq, ne := limb32_ne,
+    ult := limb32_ult, ule := limb32_ule,
+    band := fun x y => by simp [bvOps32, binNat], bor := fun x y => by simp [bvOps32, binNat]
+    ofBool := fun x => rfl
+    ite2 := fun x t e => by
+      simp only [bvOps32, bne_iff_ne, ne_eq]
+      congr 1; apply propext; rw [← BitVec.toNat_inj]; rfl
+    same := fun x y => by simp [bvOps32]
+    mulhiShort := fun x y => by rw [mulhiShort32_correct]; exact limb32_mulhi x y
+    mulhiSum := fun x y => by rw [mulhiSum32_correct]; exact limb32_mulhi x y }
+
+end Agree64
+
+/-! ## Collected code, slots, `ite2L` -/
+
+theorem collectL_run (k : LM α) (c : Cfg) (s : LSt) :
+    collectL k c s = (match k c { s with code := #[] } with
+      | .ok (r, s1) => .ok ((r, s1.code.toList), { s1 with code := s.code })
+      | .error e => .error e) := by
+  show (do let (r, s1) ← k c { s with code := #[] }
+           pure ((r, s1.code.toList), { s1 with code := s.code }) : Except String _) = _
+  cases k c { s with code := #[] } <;> rfl
+
+theorem collectL_ok {k : LM α} {c : Cfg} {s s' : LSt} {r : α} {body : List Inst} :
+    collectL k c s = .ok ((r, body), s') ↔
+      ∃ s1, k c { s with code := #[] } = .ok (r, s1) ∧ body = s1.code.toList ∧
+        s' = { s1 with code := s.code } := by
+  rw [collectL_run]
+  cases hk : k c { s with code := #[] } with
+  | error e => simp
+  | ok p =>
+    obtain ⟨r1, s1⟩ := p
+    simp only [Except.ok.injEq, Prod.mk.injEq]
+    constructor
+    · rintro ⟨⟨rfl, rfl⟩, rfl⟩; exact ⟨s1, ⟨rfl, rfl⟩, rfl, rfl⟩
+    · rintro ⟨s2, ⟨rfl, rfl⟩, rfl, rfl⟩; exact ⟨⟨rfl, rfl⟩, rfl⟩
+
+/-- `s` after allocating the mutable limb slot `nm`. -/
+def slotSt (s : LSt) (nm : String) (L : W) : LSt :=
+  { s with next := s.next + 1,
+           locals := s.locals.push { id := s.next, name := nm, ty := .bv L, mutable := true } }
+
+theorem slotL_run (nm : String) (c : Cfg) (s : LSt) :
+    slotL nm c s = .ok (s.next, slotSt s nm c.limb) := rfl
+
+theorem emitL_run (i : Inst) (c : Cfg) (s : LSt) :
+    emitL i c s = .ok (PUnit.unit, { s with code := s.code.push i }) := rfl
+
+/-- One step of a single instruction that writes `d := v`. -/
+theorem reach_one {call : Oracle} {i : Inst} {σ : State} {d v : Nat}
+    (h : exec call 2 [i] σ = .next (σ.set d v)) : Reach call [i] σ (.next (σ.set d v)) :=
+  ⟨2, h, by simp⟩
+
+/-- A one-armed run of `ite`: the arm the condition selects. -/
+theorem reach_ite1 {call : Oracle} {cnd : Operand} {t e : List Inst} {σ : State} {v : Nat}
+    {o : Out} (hc : opnd σ cnd = some v) (h : Reach call (if v ≠ 0 then t else e) σ o) :
+    Reach call [.ite cnd t e] σ o := by
+  obtain ⟨N, hN, ho⟩ := h
+  refine ⟨N + 1, ?_, ho⟩
+  simp only [exec, hc]
+  rw [hN]
+  cases o with
+  | next σ' =>
+    cases N with
+    | zero => simp [exec] at hN
+    | succ N => rfl
+  | err => exact absurd rfl ho
+  | _ => rfl
+
+theorem arm_ok {k : LM (Operand × Operand)} {r0 r1 : Nat} {c : Cfg} {s s' : LSt}
+    {body : List Inst}
+    (h : (do
+            let __x ← collectL (do
+              let p ← k
+              emitL (Inst.mov r0 p.fst)
+              emitL (Inst.mov r1 p.snd))
+            match __x with
+            | (_, body) => pure body : LM (List Inst)) c s = .ok (body, s')) :
+    ∃ p s1, k c { s with code := #[] } = .ok (p, s1) ∧
+      body = s1.code.toList ++ [.mov r0 p.1, .mov r1 p.2] ∧ s' = { s1 with code := s.code } := by
+  obtain ⟨x, s2, hx, hp⟩ := bind_ok.1 h
+  obtain ⟨u, bd⟩ := x
+  obtain ⟨rfl, rfl⟩ := pure_ok.1 hp
+  obtain ⟨s3, h3, rfl, rfl⟩ := collectL_ok.1 hx
+  obtain ⟨p, s4, h4, h5⟩ := bind_ok.1 h3
+  obtain ⟨u1, s5, h6, h7⟩ := bind_ok.1 h5
+  rw [emitL_run] at h6 h7
+  cases h6; cases h7
+  exact ⟨p, s4, h4, by simp, rfl⟩
+
+theorem reach_movs {call : Oracle} {σ : State} {r0 r1 : Nat} {p : Operand × Operand}
+    {v1 v2 : Nat} (h1 : opnd σ p.1 = some v1) (h2 : opnd (σ.set r0 v1) p.2 = some v2) :
+    Reach call [.mov r0 p.1, .mov r1 p.2] σ (.next ((σ.set r0 v1).set r1 v2)) :=
+  ⟨3, by simp [exec, h1, h2], by simp⟩
+
+theorem opnd_set_ne {σ : State} {d v : Nat} {o : Operand} (h : o ≠ .local d) :
+    opnd (σ.set d v) o = opnd σ o := by
+  cases o with
+  | imm w k => rfl
+  | «local» x =>
+    simp only [opnd]
+    exact get_set_ne σ v (fun e => h (by rw [e]))
+
+theorem split_ne {b n : Nat} {o : Operand} (h : OpBelow b o ∨ OpAbove n o) {d : Nat}
+    (h1 : b ≤ d) (h2 : d < n) : o ≠ .local d := by
+  intro e; subst e
+  rcases h with h | h
+  · exact absurd h (by simp [OpBelow]; omega)
+  · exact absurd h (by simp [OpAbove]; omega)
+
+theorem sim_ite2L {c : Cfg} {b n : Nat} {old new : Ins} {cnd : Operand} {vc : Nat}
+    {t e : LM (Operand × Operand)} {t1 t2 e1 e2 : Nat}
+    (hc : Gets (new ++ old) cnd vc)
+    (ht : ∀ m, Sim c m (m + 2) [] (new ++ old) t (fun p => [(p.1, t1), (p.2, t2)]))
+    (he : ∀ m, Sim c m (m + 2) [] (new ++ old) e (fun p => [(p.1, e1), (p.2, e2)])) :
+    Sim c b n old new (ite2L cnd t e)
+      (fun r => (r.1, if vc ≠ 0 then t1 else e1) :: (r.2, if vc ≠ 0 then t2 else e2) :: new) := by
+  intro s r s' hn ho hb hs hrun
+  unfold ite2L at hrun
+  obtain ⟨r0, s1, h0, hrun⟩ := bind_ok.1 hrun
+  rw [slotL_run] at h0
+  obtain ⟨rfl, rfl⟩ : r0 = s.next ∧ s1 = slotSt s "sel_lo" c.limb := by
+    cases h0; exact ⟨rfl, rfl⟩
+  obtain ⟨r1, s2, h1, hrun⟩ := bind_ok.1 hrun
+  rw [slotL_run] at h1
+  obtain ⟨rfl, rfl⟩ : r1 = (slotSt s "sel_lo" c.limb).next ∧
+      s2 = slotSt (slotSt s "sel_lo" c.limb) "sel_hi" c.limb := by
+    cases h1; exact ⟨rfl, rfl⟩
+  obtain ⟨tb, s3, h3, hrun⟩ := bind_ok.1 hrun
+  obtain ⟨pt, st, hT, rfl, rfl⟩ := arm_ok h3
+  obtain ⟨eb, s4, h4, hrun⟩ := bind_ok.1 hrun
+  obtain ⟨pe, se, hE, rfl, rfl⟩ := arm_ok h4
+  obtain ⟨u, s5, h5, hrun⟩ := bind_ok.1 hrun
+  rw [emitL_run] at h5; cases h5
+  obtain ⟨rfl, rfl⟩ := pure_ok.1 hrun
+  generalize hS2 : slotSt (slotSt s "sel_lo" c.limb) "sel_hi" c.limb = S2 at *
+  have n2 : S2.next = s.next + 2 := by rw [← hS2]; rfl
+  have r1e : (slotSt s "sel_lo" c.limb).next = s.next + 1 := rfl
+  rw [r1e] at *
+  have c2 : S2.code = s.code := by rw [← hS2]; rfl
+  have rp2 : S2.reps = s.reps := by rw [← hS2]; rfl
+  have nd2 : S2.needDiv = s.needDiv := by rw [← hS2]; rfl
+  have lc2 : ∃ l, S2.locals.toList = s.locals.toList ++ l := by
+    rw [← hS2]
+    exact ⟨[{ id := s.next, name := "sel_lo", ty := .bv c.limb, mutable := true },
+      { id := s.next + 1, name := "sel_hi", ty := .bv c.limb, mutable := true }],
+      by simp [slotSt]⟩
+  have pre : ∀ q : LSt, s.next + 2 ≤ q.next →
+      BelowAll q.next (new ++ old) ∧ Split s.next (s.next + 2) (new ++ old) := by
+    intro q hq
+    refine ⟨fun p hp => ?_, fun p hp => Or.inl ?_⟩
+    · rcases List.mem_append.1 hp with h | h
+      · exact (hb p h).mono (by omega)
+      · exact (ho p h).mono (by omega)
+    · rcases List.mem_append.1 hp with h | h
+      · exact hb p h
+      · exact ho p h
+  obtain ⟨csT, eT, bT, spT, xT⟩ := ht s.next { S2 with code := #[] } pt st
+    (show s.next + 2 ≤ S2.next by omega)
+    (fun _ h => by cases h) (pre { S2 with code := #[] } (show s.next + 2 ≤ S2.next by omega)).1
+    (pre { S2 with code := #[] } (show s.next + 2 ≤ S2.next by omega)).2 hT
+  have tle : S2.next ≤ st.next := eT.le
+  have stn : s.next + 2 ≤ st.next := by omega
+  obtain ⟨csE, eE, bE, spE, xE⟩ := he s.next { { st with code := S2.code } with code := #[] } pe se
+    (show s.next + 2 ≤ st.next by omega) (fun _ h => by cases h)
+    (pre { { st with code := S2.code } with code := #[] } (show s.next + 2 ≤ st.next by omega)).1
+    (pre { { st with code := S2.code } with code := #[] } (show s.next + 2 ≤ st.next by omega)).2 hE
+  have sen : st.next ≤ se.next := eE.le
+  have cT : st.code.toList = csT := by have := eT.code; simpa using this
+  have cE : se.code.toList = csE := by have := eE.code; simpa using this
+  refine ⟨[.ite cnd (st.code.toList ++ [.mov s.next pt.1, .mov (s.next + 1) pt.2])
+      (se.code.toList ++ [.mov s.next pe.1, .mov (s.next + 1) pe.2])], ⟨?_, ?_, ?_, ?_, ?_⟩,
+      ?_, ?_, fun call σ hso hsn => ?_⟩
+  · show se.reps = s.reps
+    rw [eE.reps]; show st.reps = s.reps; rw [eT.reps]; exact rp2
+  · show s.next ≤ se.next; omega
+  · show (S2.code.push _).toList = _; rw [c2]; simp
+  · obtain ⟨l2, e2⟩ := lc2; obtain ⟨lt, et⟩ := eT.locals; obtain ⟨le, ee⟩ := eE.locals
+    refine ⟨l2 ++ lt ++ le, ?_⟩
+    show se.locals.toList = _
+    rw [ee]; show st.locals.toList ++ le = _; rw [et]; show S2.locals.toList ++ lt ++ le = _
+    rw [e2]; simp
+  · intro h; exact eE.needDiv (eT.needDiv (by rw [nd2]; exact h))
+  · intro p hp
+    simp only [List.mem_cons] at hp
+    rcases hp with rfl | rfl | hp
+    · show s.next < se.next; omega
+    · show s.next + 1 < se.next; omega
+    · exact (hb p hp).mono (show s.next ≤ se.next by omega)
+  · intro p hp
+    simp only [List.mem_cons] at hp
+    rcases hp with rfl | rfl | hp
+    · exact Or.inr hn
+    · exact Or.inr (show n ≤ s.next + 1 by omega)
+    · exact hs p hp
+  · have hsa : Holds σ (new ++ old) := hsn.append hso
+    have hcv := hc.opnd hsa
+    by_cases hv : vc ≠ 0
+    · obtain ⟨σT, rT, aT, hT'⟩ := xT call σ (fun _ h => by cases h) hsa
+      have h1 : opnd σT pt.1 = some t1 := hT' _ (List.mem_cons_self ..)
+      have h2 : opnd σT pt.2 = some t2 := hT' _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))
+      have h2' : opnd (σT.set s.next t1) pt.2 = some t2 := by
+        rw [opnd_set_ne (split_ne (spT _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))
+          (Nat.le_refl _) (by omega))]; exact h2
+      refine ⟨(σT.set s.next t1).set (s.next + 1) t2, reach_ite1 hcv ?_, ?_, ?_⟩
+      · simp only [hv, ne_eq, not_false_eq_true, ↓reduceIte]
+        rw [cT]; exact reach_seq rT (reach_movs h1 h2')
+      · intro x hx
+        have hx' : x < s.next ∨ se.next ≤ x := hx
+        rw [get_set_ne _ _ (by omega), get_set_ne _ _ (by omega)]
+        exact aT x (show x < S2.next ∨ st.next ≤ x by omega)
+      · simp only [hv, ne_eq, not_false_eq_true, ↓reduceIte]
+        refine Holds.cons (Holds.cons ?_ ?_) ?_
+        · intro p hp
+          have hb' := hb p hp
+          have ne0 : p.1 ≠ .local s.next := fun e => by
+            rw [e] at hb'; exact absurd hb' (by simp [OpBelow])
+          have ne1 : p.1 ≠ .local (s.next + 1) := fun e => by
+            rw [e] at hb'; exact absurd hb' (by simp [OpBelow])
+          rw [opnd_set_ne ne1, opnd_set_ne ne0, opnd_agree aT (hb'.mono (show s.next ≤ S2.next by omega))]
+          exact hsn p hp
+        · simp [opnd, get_set_self]
+        · simp [opnd, get_set_ne _ _ (show s.next + 1 ≠ s.next by omega), get_set_self]
+    · have hv0 : vc = 0 := by omega
+      obtain ⟨σE, rE, aE, hE'⟩ := xE call σ (fun _ h => by cases h) hsa
+      have h1 : opnd σE pe.1 = some e1 := hE' _ (List.mem_cons_self ..)
+      have h2 : opnd σE pe.2 = some e2 := hE' _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))
+      have h2' : opnd (σE.set s.next e1) pe.2 = some e2 := by
+        rw [opnd_set_ne (split_ne (spE _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))
+          (Nat.le_refl _) (by omega))]; exact h2
+      refine ⟨(σE.set s.next e1).set (s.next + 1) e2, reach_ite1 hcv ?_, ?_, ?_⟩
+      · simp only [hv0, ne_eq, not_true_eq_false, ↓reduceIte]
+        rw [cE]; exact reach_seq rE (reach_movs h1 h2')
+      · intro x hx
+        have hx' : x < s.next ∨ se.next ≤ x := hx
+        rw [get_set_ne _ _ (by omega), get_set_ne _ _ (by omega)]
+        exact aE x (show x < st.next ∨ se.next ≤ x by omega)
+      · simp only [hv0, ne_eq, not_true_eq_false, ↓reduceIte]
+        refine Holds.cons (Holds.cons ?_ ?_) ?_
+        · intro p hp
+          have hb' := hb p hp
+          have ne0 : p.1 ≠ .local s.next := fun e => by
+            rw [e] at hb'; exact absurd hb' (by simp [OpBelow])
+          have ne1 : p.1 ≠ .local (s.next + 1) := fun e => by
+            rw [e] at hb'; exact absurd hb' (by simp [OpBelow])
+          rw [opnd_set_ne ne1, opnd_set_ne ne0, opnd_agree aE (hb'.mono (show s.next ≤ st.next by omega))]
+          exact hsn p hp
+        · simp [opnd, get_set_self]
+        · simp [opnd, get_set_ne _ _ (show s.next + 1 ≠ s.next by omega), get_set_self]
+
+/-! ## The limb operations as `Sim`s
+
+Each operation of `opsOf c` emits the instruction whose value the agreeing `Id` operation
+computes. -/
+
+theorem Sim.read_bind {c : Cfg} {b n : Nat} {old new : Ins} {f : Cfg → LM α} {post : α → Ins}
+    (h : Sim c b n old new (f c) post) : Sim c b n old new (read >>= f) post := by
+  intro s a s' hn ho hb hs hrun
+  exact h s a s' hn ho hb hs (by rw [run_bind] at hrun; exact hrun)
+
+section LimbSim
+variable {c : Cfg} {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} {b n : Nat}
+  {old new : Ins} {a a' : Operand} {x y : BitVec nb}
+
+theorem lsim_add (hA : Agrees c nb o) (ha : Gets (new ++ old) a x.toNat)
+    (hb : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new ((opsOf c).add a a') (fun d => (d, (o.add x y).toNat) :: new) :=
+  sim_bnv ha hb (hA.add x y).symm
+
+theorem lsim_sub (hA : Agrees c nb o) (ha : Gets (new ++ old) a x.toNat)
+    (hb : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new ((opsOf c).sub a a') (fun d => (d, (o.sub x y).toNat) :: new) :=
+  sim_bnv ha hb (hA.sub x y).symm
+
+theorem lsim_mul (hA : Agrees c nb o) (ha : Gets (new ++ old) a x.toNat)
+    (hb : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new ((opsOf c).mul a a') (fun d => (d, (o.mul x y).toNat) :: new) :=
+  sim_bnv ha hb (hA.mul x y).symm
+
+theorem lsim_and (hA : Agrees c nb o) (ha : Gets (new ++ old) a x.toNat)
+    (hb : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new ((opsOf c).and a a') (fun d => (d, (o.and x y).toNat) :: new) :=
+  sim_bnv ha hb (hA.and x y).symm
+
+theorem lsim_or (hA : Agrees c nb o) (ha : Gets (new ++ old) a x.toNat)
+    (hb : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new ((opsOf c).or a a') (fun d => (d, (o.or x y).toNat) :: new) :=
+  sim_bnv ha hb (hA.or x y).symm
+
+theorem lsim_shl (hA : Agrees c nb o) (ha : Gets (new ++ old) a x.toNat)
+    (hb : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new ((opsOf c).shl a a') (fun d => (d, (o.shl x y).toNat) :: new) :=
+  sim_bnv ha hb (hA.shl x y).symm
+
+theorem lsim_lshr (hA : Agrees c nb o) (ha : Gets (new ++ old) a x.toNat)
+    (hb : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new ((opsOf c).lshr a a') (fun d => (d, (o.lshr x y).toNat) :: new) :=
+  sim_bnv ha hb (hA.lshr x y).symm
+
+theorem lsim_eq (hA : Agrees c nb o) (ha : Gets (new ++ old) a x.toNat)
+    (hb : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new ((opsOf c).eq a a') (fun d => (d, (o.eq x y).toNat) :: new) :=
+  sim_bnv ha hb (hA.eq x y).symm
+
+theorem lsim_ne (hA : Agrees c nb o) (ha : Gets (new ++ old) a x.toNat)
+    (hb : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new ((opsOf c).ne a a') (fun d => (d, (o.ne x y).toNat) :: new) :=
+  sim_bnv ha hb (hA.ne x y).symm
+
+theorem lsim_ult (hA : Agrees c nb o) (ha : Gets (new ++ old) a x.toNat)
+    (hb : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new ((opsOf c).ult a a') (fun d => (d, (o.ult x y).toNat) :: new) :=
+  sim_bnv ha hb (hA.ult x y).symm
+
+theorem lsim_ule (hA : Agrees c nb o) (ha : Gets (new ++ old) a x.toNat)
+    (hb : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new ((opsOf c).ule a a') (fun d => (d, (o.ule x y).toNat) :: new) :=
+  sim_bnv ha hb (hA.ule x y).symm
+
+theorem lsim_band (hA : Agrees c nb o) {p q : BitVec 32} (ha : Gets (new ++ old) a p.toNat)
+    (hb : Gets (new ++ old) a' q.toNat) :
+    Sim c b n old new ((opsOf c).band a a') (fun d => (d, (o.band p q).toNat) :: new) :=
+  Sim.read_bind (by rw [hA.boolW]; exact sim_bnv ha hb (hA.band p q).symm)
+
+theorem lsim_bor (hA : Agrees c nb o) {p q : BitVec 32} (ha : Gets (new ++ old) a p.toNat)
+    (hb : Gets (new ++ old) a' q.toNat) :
+    Sim c b n old new ((opsOf c).bor a a') (fun d => (d, (o.bor p q).toNat) :: new) :=
+  Sim.read_bind (by rw [hA.boolW]; exact sim_bnv ha hb (hA.bor p q).symm)
+
+theorem lsim_ofBool (hA : Agrees c nb o) {p : BitVec 32} (ha : (a, p.toNat) ∈ new) :
+    Sim c b n old new ((opsOf c).ofBool a) (fun d => (d, (o.ofBool p).toNat) :: new) :=
+  Sim.read_bind (by
+    rw [hA.ofBool p]
+    exact sim_zextL (Or.inl (List.mem_append_left _ ha)) (fun _ => Or.inl ha))
+
+theorem Gets.const (hA : Agrees c nb o) (k : Nat) {ins : Ins} :
+    Gets ins ((opsOf c).const k) (o.const k).toNat := by
+  rw [hA.const]; exact Gets.imm'
+
+theorem lsim_ite2 (hA : Agrees c nb o) {cnd : Operand} {z : BitVec 32}
+    {t e : LM (Operand × Operand)} {tv ev : BitVec nb × BitVec nb}
+    (hc : Gets (new ++ old) cnd z.toNat)
+    (ht : ∀ m, Sim c m (m + 2) [] (new ++ old) t
+      (fun p => [(p.1, tv.1.toNat), (p.2, tv.2.toNat)]))
+    (he : ∀ m, Sim c m (m + 2) [] (new ++ old) e
+      (fun p => [(p.1, ev.1.toNat), (p.2, ev.2.toNat)])) :
+    Sim c b n old new ((opsOf c).ite2 cnd t e)
+      (fun r => (r.1, (o.ite2 z tv ev).1.toNat) :: (r.2, (o.ite2 z tv ev).2.toNat) :: new) := by
+  rw [hA.ite2]
+  have := sim_ite2L (b := b) (n := n) hc ht he
+  by_cases hz : z.toNat ≠ 0
+  · simp only [hz, ne_eq, not_false_eq_true, ↓reduceIte] at this ⊢; exact this
+  · simp only [hz, ne_eq, not_false_eq_true, ↓reduceIte, Decidable.not_not] at this ⊢; exact this
+
+end LimbSim
+
+theorem Sim.final {c : Cfg} {b n : Nat} {old new new' : Ins} {k : LM Operand} {v : Nat}
+    (h : Sim c b n old new' k (fun d => (d, v) :: new')) (hs : ∀ p ∈ new, p ∈ new') :
+    Sim c b n old new' k (fun d => (d, v) :: new) :=
+  Sim.weaken h (fun a p hp => by
+      rcases List.mem_cons.1 hp with rfl | hp
+      · exact Or.inl ⟨_, List.mem_cons_self .., rfl⟩
+      · exact Or.inl ⟨p, List.mem_cons_of_mem _ (hs p hp), rfl⟩)
+    (fun a σ _ h1 p hp => by
+      rcases List.mem_cons.1 hp with rfl | hp
+      · exact h1 _ (List.mem_cons_self ..)
+      · exact h1 p (List.mem_cons_of_mem _ (hs p hp)))
+
+theorem Sim.final2 {c : Cfg} {b n : Nat} {old new new' : Ins} {k : LM (Operand × Operand)}
+    {v1 v2 : Nat} (h : Sim c b n old new' k (fun r => (r.1, v1) :: (r.2, v2) :: new'))
+    (hs : ∀ p ∈ new, p ∈ new') :
+    Sim c b n old new' k (fun r => (r.1, v1) :: (r.2, v2) :: new) :=
+  Sim.weaken h (fun a p hp => by
+      rcases List.mem_cons.1 hp with rfl | hp
+      · exact Or.inl ⟨_, List.mem_cons_self .., rfl⟩
+      rcases List.mem_cons.1 hp with rfl | hp
+      · exact Or.inl ⟨_, List.mem_cons_of_mem _ (List.mem_cons_self ..), rfl⟩
+      · exact Or.inl ⟨p, List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (hs p hp)), rfl⟩)
+    (fun a σ _ h1 p hp => by
+      rcases List.mem_cons.1 hp with rfl | hp
+      · exact h1 _ (List.mem_cons_self ..)
+      rcases List.mem_cons.1 hp with rfl | hp
+      · exact h1 _ (List.mem_cons_of_mem _ (List.mem_cons_self ..))
+      · exact h1 p (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (hs p hp))))
+
+theorem Sim.ret {c : Cfg} {b n : Nat} {old new : Ins} {a : Operand} {v : Nat}
+    (h : (a, v) ∈ new) : Sim c b n old new (Pure.pure a) (fun d => (d, v) :: new) :=
+  Sim.pure fun p hp => by
+    rcases List.mem_cons.1 hp with rfl | hp
+    · exact Or.inl h
+    · exact Or.inl hp
+
+theorem Gets.nil_right {ins : Ins} {o : Operand} {v : Nat} (h : Gets ins o v) :
+    Gets (ins ++ []) o v := by rw [List.append_nil]; exact h
+
+theorem post_imm {new' : Ins} {a : Operand × Nat} {l : Ins} (h : ∃ w, a.1 = .imm w a.2)
+    (hl : ∀ p ∈ l, p ∈ new' ∨ ∃ w, p.1 = .imm w p.2) :
+    ∀ p ∈ a :: l, p ∈ new' ∨ ∃ w, p.1 = .imm w p.2 := by
+  intro p hp
+  rcases List.mem_cons.1 hp with rfl | hp
+  · exact Or.inr h
+  · exact hl p hp
+
+theorem const_imm {c : Cfg} {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)}
+    (hA : Agrees c nb o) (k : Nat) : ∃ w, (opsOf c).const k = .imm w (o.const k).toNat :=
+  ⟨c.limb, by rw [hA.const]; rfl⟩
+
+/-- Find a fact: the newest first, then the hypotheses, immediates and constants. -/
+local macro "gets" : tactic => `(tactic| (repeat (first
+  | exact Gets.head
+  | assumption
+  | exact Gets.imm'
+  | (apply Gets.const; assumption)
+  | (apply Gets.left; assumption)
+  | apply Gets.nil_right
+  | apply Gets.tail)))
+
+/-- A fact listed in the current facts (up to unfolding the values). -/
+local macro "mem" : tactic => `(tactic| (
+  repeat (first
+    | exact List.mem_cons_self ..
+    | assumption
+    | apply List.mem_cons_of_mem)
+  done))
+
+/-- The postcondition of a chain: its facts are among the current ones. -/
+theorem post_cons {new' : Ins} {a : Operand × Nat} {l : Ins} (h : a ∈ new')
+    (hl : ∀ p ∈ l, p ∈ new' ∨ ∃ w, p.1 = .imm w p.2) :
+    ∀ p ∈ a :: l, p ∈ new' ∨ ∃ w, p.1 = .imm w p.2 := by
+  intro p hp
+  rcases List.mem_cons.1 hp with rfl | hp
+  · exact Or.inl h
+  · exact hl p hp
+
+local macro "posts" : tactic => `(tactic| (
+  refine Sim.pure ?_
+  try dsimp only
+  repeat (first
+    | (refine post_cons ?_ ?_; focus mem)
+    | (refine post_imm (const_imm (by assumption) _) ?_))
+  intro _ hp
+  first
+    | (left; mem)
+    | nomatch hp))
+
+/-- The last operation of a chain (no bind after it). -/
+local macro "finalop" t:term : tactic => `(tactic| (
+  refine Sim.final ($t (by gets) (by gets)) fun _ hp => by mem))
+
+/-! ## The pair algorithms of `LegalizeLimb`, emitted
+
+Each `Limb.*` algorithm run with `opsOf c` emits code that computes what the same
+definition run with an agreeing `Id` instance computes, operation by operation. -/
+
+section LimbAlg
+variable {c : Cfg} {nb : Nat} {o : LimbOps Id (BitVec nb) (BitVec 32)} {b n : Nat}
+  {old new : Ins}
+
+theorem lsim_pairAdd (hA : Agrees c nb o) {p q : Operand × Operand} {x y : BitVec nb × BitVec nb}
+    (h1 : Gets (new ++ old) p.1 x.1.toNat) (h2 : Gets (new ++ old) p.2 x.2.toNat)
+    (h3 : Gets (new ++ old) q.1 y.1.toNat) (h4 : Gets (new ++ old) q.2 y.2.toNat) :
+    Sim c b n old new (Limb.pairAdd (opsOf c) p q)
+      (fun r => (r.1, (Limb.pairAdd o x y).1.toNat) :: (r.2, (Limb.pairAdd o x y).2.toNat) :: new) := by
+  unfold Limb.pairAdd
+  refine Sim.bind (lsim_add hA (by gets) (by gets)) fun lo => ?_
+  refine Sim.bind (lsim_ult hA (by gets) (by gets)) fun cc => ?_
+  refine Sim.bind (lsim_ofBool hA (List.mem_cons_self ..)) fun cz => ?_
+  refine Sim.bind (lsim_add hA (by gets) (by gets)) fun h => ?_
+  refine Sim.bind (lsim_add hA (by gets) (by gets)) fun hi => ?_
+  posts
+
+theorem lsim_pairSub (hA : Agrees c nb o) {p q : Operand × Operand} {x y : BitVec nb × BitVec nb}
+    (h1 : Gets (new ++ old) p.1 x.1.toNat) (h2 : Gets (new ++ old) p.2 x.2.toNat)
+    (h3 : Gets (new ++ old) q.1 y.1.toNat) (h4 : Gets (new ++ old) q.2 y.2.toNat) :
+    Sim c b n old new (Limb.pairSub (opsOf c) p q)
+      (fun r => (r.1, (Limb.pairSub o x y).1.toNat) :: (r.2, (Limb.pairSub o x y).2.toNat) :: new) := by
+  unfold Limb.pairSub
+  refine Sim.bind (lsim_sub hA (by gets) (by gets)) fun lo => ?_
+  refine Sim.bind (lsim_ult hA (by gets) (by gets)) fun cc => ?_
+  refine Sim.bind (lsim_ofBool hA (List.mem_cons_self ..)) fun cz => ?_
+  refine Sim.bind (lsim_sub hA (by gets) (by gets)) fun h => ?_
+  refine Sim.bind (lsim_sub hA (by gets) (by gets)) fun hi => ?_
+  posts
+
+theorem lsim_mulhiSum (hA : Agrees c nb o) {a a' : Operand} {x y : BitVec nb}
+    (h1 : Gets (new ++ old) a x.toNat) (h2 : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new (Limb.mulhiSum (opsOf c) a a')
+      (fun r => (r, (Limb.mulhiSum o x y).toNat) :: new) := by
+  unfold Limb.mulhiSum
+  rw [show (opsOf c).bits = o.bits from hA.bits.symm]
+  refine Sim.bind (lsim_and hA (by gets) (by gets)) fun al => ?_
+  refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun ah => ?_
+  refine Sim.bind (lsim_and hA (by gets) (by gets)) fun bl => ?_
+  refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun bh => ?_
+  refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun ll => ?_
+  refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun lh => ?_
+  refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun hl => ?_
+  refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun hh => ?_
+  refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun llh => ?_
+  refine Sim.bind (lsim_and hA (by gets) (by gets)) fun lhl => ?_
+  refine Sim.bind (lsim_and hA (by gets) (by gets)) fun hll => ?_
+  refine Sim.bind (lsim_add hA (by gets) (by gets)) fun mid0 => ?_
+  refine Sim.bind (lsim_add hA (by gets) (by gets)) fun mid => ?_
+  refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun lhh => ?_
+  refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun hlh => ?_
+  refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun midh => ?_
+  refine Sim.bind (lsim_add hA (by gets) (by gets)) fun r0 => ?_
+  refine Sim.bind (lsim_add hA (by gets) (by gets)) fun r1 => ?_
+  finalop lsim_add hA
+
+theorem lsim_pairLess (hA : Agrees c nb o) (orEq : Bool) {p q : Operand × Operand}
+    {x y : BitVec nb × BitVec nb}
+    (h1 : Gets (new ++ old) p.1 x.1.toNat) (h2 : Gets (new ++ old) p.2 x.2.toNat)
+    (h3 : Gets (new ++ old) q.1 y.1.toNat) (h4 : Gets (new ++ old) q.2 y.2.toNat) :
+    Sim c b n old new (Limb.pairLess (opsOf c) orEq p q)
+      (fun r => (r, (Limb.pairLess o orEq x y).toNat) :: new) := by
+  cases orEq <;> simp only [Limb.pairLess, Bool.false_eq_true, ↓reduceIte]
+  · refine Sim.bind (lsim_ult hA (by gets) (by gets)) fun hl => ?_
+    refine Sim.bind (lsim_eq hA (by gets) (by gets)) fun he => ?_
+    refine Sim.bind (lsim_ult hA (by gets) (by gets)) fun ll => ?_
+    refine Sim.bind (lsim_band hA (by gets) (by gets)) fun t => ?_
+    finalop lsim_bor hA
+  · refine Sim.bind (lsim_ult hA (by gets) (by gets)) fun hl => ?_
+    refine Sim.bind (lsim_eq hA (by gets) (by gets)) fun he => ?_
+    refine Sim.bind (lsim_ule hA (by gets) (by gets)) fun ll => ?_
+    refine Sim.bind (lsim_band hA (by gets) (by gets)) fun t => ?_
+    finalop lsim_bor hA
+
+theorem lsim_pairCmp (hA : Agrees c nb o) (op : Cmp) {p q : Operand × Operand}
+    {x y : BitVec nb × BitVec nb}
+    (h1 : Gets (new ++ old) p.1 x.1.toNat) (h2 : Gets (new ++ old) p.2 x.2.toNat)
+    (h3 : Gets (new ++ old) q.1 y.1.toNat) (h4 : Gets (new ++ old) q.2 y.2.toNat) :
+    Sim c b n old new (Limb.pairCmp (opsOf c) op p q)
+      (fun r => (r, (Limb.pairCmp o op x y).toNat) :: new) := by
+  cases op
+  · unfold Limb.pairCmp
+    refine Sim.bind (lsim_eq hA (by gets) (by gets)) fun e1 => ?_
+    refine Sim.bind (lsim_eq hA (by gets) (by gets)) fun e2 => ?_
+    finalop lsim_band hA
+  · unfold Limb.pairCmp
+    refine Sim.bind (lsim_ne hA (by gets) (by gets)) fun e1 => ?_
+    refine Sim.bind (lsim_ne hA (by gets) (by gets)) fun e2 => ?_
+    finalop lsim_bor hA
+  · exact lsim_pairLess hA false h1 h2 h3 h4
+  · exact lsim_pairLess hA true h1 h2 h3 h4
+  · exact lsim_pairLess hA false h3 h4 h1 h2
+  · exact lsim_pairLess hA true h3 h4 h1 h2
+
+
+theorem ops_same {r : Operand} {v1 v2 : Nat} {l : Ins} :
+    ∀ p ∈ (r, v2) :: l, (∃ q ∈ (r, v1) :: l, q.1 = p.1) ∨ ∃ w, p.1 = .imm w p.2 := by
+  intro p hp
+  rcases List.mem_cons.1 hp with rfl | hp
+  · exact Or.inl ⟨_, List.mem_cons_self .., rfl⟩
+  · exact Or.inl ⟨p, List.mem_cons_of_mem _ hp, rfl⟩
+
+/-- Multiplication of agreeing limbs commutes. -/
+theorem Agrees.mul_comm (hA : Agrees c nb o) (x y : BitVec nb) : o.mul x y = o.mul y x := by
+  apply BitVec.eq_of_toNat_eq
+  rw [hA.mul, hA.mul]; simp only [Interp.binNat, Nat.mul_comm]
+
+/-- The square shortcut of `mulhiShort` does not change its value. -/
+theorem mulhiShort_noSquare (hA : Agrees c nb o) (x y : BitVec nb) :
+    Limb.mulhiShort o x y = Limb.mulhiShort { o with same := fun _ _ => false } x y := by
+  cases h : o.same x y
+  · simp only [Limb.mulhiShort, h, Bool.false_eq_true, ↓reduceIte]
+  · obtain rfl := (hA.same x y).1 h
+    apply Id.ext
+    simp only [Limb.mulhiShort, h, ↓reduceIte, Bool.false_eq_true, Id.run_bind, Id.run_pure]
+    rw [hA.mul_comm (Id.run (o.lshr x _)) (Id.run (o.and x _))]
+
+theorem lsim_mulhiShort (hA : Agrees c nb o) {a a' : Operand} {x y : BitVec nb}
+    (h1 : Gets (new ++ old) a x.toNat) (h2 : Gets (new ++ old) a' y.toNat) :
+    Sim c b n old new (Limb.mulhiShort (opsOf c) a a')
+      (fun r => (r, (Limb.mulhiShort o x y).toNat) :: new) := by
+  by_cases hs : (a == a') = true
+  · obtain rfl := eq_of_beq hs
+    refine Sim.weaken
+      (post1 := fun r => (r, (Limb.mulhiShort { o with same := fun _ _ => true } x x).toNat) :: new)
+      ?_ (fun r => ops_same) ?_
+    · clear h2
+      unfold Limb.mulhiShort
+      rw [show (opsOf c).bits = o.bits from hA.bits.symm,
+        show (opsOf c).same a a = true from hs]
+      simp only [↓reduceIte]
+      refine Sim.bind (lsim_and hA (by gets) (by gets)) fun al => ?_
+      refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun ah => ?_
+      refine Sim.bind (Sim.ret (List.mem_cons_of_mem _ (List.mem_cons_self ..))) fun bl => ?_
+      refine Sim.bind (Sim.ret (List.mem_cons_of_mem _ (List.mem_cons_self ..))) fun bh => ?_
+      refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun ll => ?_
+      refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun lh => ?_
+      refine Sim.bind (Sim.ret (List.mem_cons_self ..)) fun hl => ?_
+      refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun hh => ?_
+      refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun llh => ?_
+      refine Sim.bind (lsim_add hA (by gets) (by gets)) fun t => ?_
+      refine Sim.bind (lsim_and hA (by gets) (by gets)) fun tl => ?_
+      refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun th => ?_
+      refine Sim.bind (lsim_add hA (by gets) (by gets)) fun u => ?_
+      refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun uh => ?_
+      refine Sim.bind (lsim_add hA (by gets) (by gets)) fun r => ?_
+      finalop lsim_add hA
+    · intro r σ ho hp
+      have hn : Holds σ new := fun q hq => hp q (List.mem_cons_of_mem _ hq)
+      have e1 := h1.opnd (hn.append ho)
+      have e2 := h2.opnd (hn.append ho)
+      rw [e1] at e2
+      obtain rfl : x = y := BitVec.eq_of_toNat_eq (Option.some.inj e2)
+      have hsq : o.same x x = true := (hA.same x x).2 rfl
+      have : Limb.mulhiShort { o with same := fun _ _ => true } x x = Limb.mulhiShort o x x := by
+        simp only [Limb.mulhiShort, hsq, ↓reduceIte]
+      rw [← this]; exact hp
+  · refine Sim.weaken
+      (post1 := fun r => (r, (Limb.mulhiShort { o with same := fun _ _ => false } x y).toNat) :: new)
+      ?_ (fun r => ops_same) ?_
+    · unfold Limb.mulhiShort
+      rw [show (opsOf c).bits = o.bits from hA.bits.symm]
+      rw [show (opsOf c).same a a' = false from Bool.eq_false_iff.2 hs]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      refine Sim.bind (lsim_and hA (by gets) (by gets)) fun al => ?_
+      refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun ah => ?_
+      refine Sim.bind (lsim_and hA (by gets) (by gets)) fun bl => ?_
+      refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun bh => ?_
+      refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun ll => ?_
+      refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun lh => ?_
+      refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun hl => ?_
+      refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun hh => ?_
+      refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun llh => ?_
+      refine Sim.bind (lsim_add hA (by gets) (by gets)) fun t => ?_
+      refine Sim.bind (lsim_and hA (by gets) (by gets)) fun tl => ?_
+      refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun th => ?_
+      refine Sim.bind (lsim_add hA (by gets) (by gets)) fun u => ?_
+      refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun uh => ?_
+      refine Sim.bind (lsim_add hA (by gets) (by gets)) fun r => ?_
+      finalop lsim_add hA
+    · intro r σ _ hp
+      rw [mulhiShort_noSquare hA]; exact hp
+
+theorem lsim_pairMul (hA : Agrees c nb o) {mulhi : Operand → Operand → LM Operand}
+    {mh : BitVec nb → BitVec nb → Id (BitVec nb)}
+    (hmh : ∀ (new' : Ins) (a a' : Operand) (x y : BitVec nb), Gets (new' ++ old) a x.toNat →
+      Gets (new' ++ old) a' y.toNat →
+      Sim c b n old new' (mulhi a a') (fun d => (d, (mh x y).toNat) :: new'))
+    {p q : Operand × Operand} {x y : BitVec nb × BitVec nb}
+    (h1 : Gets (new ++ old) p.1 x.1.toNat) (h2 : Gets (new ++ old) p.2 x.2.toNat)
+    (h3 : Gets (new ++ old) q.1 y.1.toNat) (h4 : Gets (new ++ old) q.2 y.2.toNat) :
+    Sim c b n old new (Limb.pairMul (opsOf c) mulhi p q)
+      (fun r => (r.1, (Limb.pairMul o mh x y).1.toNat) ::
+        (r.2, (Limb.pairMul o mh x y).2.toNat) :: new) := by
+  unfold Limb.pairMul
+  refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun lo => ?_
+  refine Sim.bind (hmh _ _ _ _ _ (by gets) (by gets)) fun h => ?_
+  refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun xx => ?_
+  refine Sim.bind (lsim_mul hA (by gets) (by gets)) fun yy => ?_
+  refine Sim.bind (lsim_add hA (by gets) (by gets)) fun ss => ?_
+  refine Sim.bind (lsim_add hA (by gets) (by gets)) fun hi => ?_
+  posts
+
+theorem lsim_pairShift (hA : Agrees c nb o) (left : Bool) {p : Operand × Operand} {k : Operand}
+    {x : BitVec nb × BitVec nb} {kv : BitVec nb}
+    (h1 : Gets (new ++ old) p.1 x.1.toNat) (h2 : Gets (new ++ old) p.2 x.2.toNat)
+    (h3 : Gets (new ++ old) k kv.toNat) :
+    Sim c b n old new (Limb.pairShift (opsOf c) left p k)
+      (fun r => (r.1, (Limb.pairShift o left x kv).1.toNat) ::
+        (r.2, (Limb.pairShift o left x kv).2.toNat) :: new) := by
+  unfold Limb.pairShift
+  rw [show (opsOf c).bits = o.bits from hA.bits.symm]
+  refine Sim.bind (lsim_eq hA (by gets) (by gets)) fun z => ?_
+  refine Sim.final2 (lsim_ite2 hA (by gets) (fun m => ?_) (fun m => ?_))
+    (fun _ hp => List.mem_cons_of_mem _ hp)
+  · refine Sim.pure ?_
+    intro pp hp
+    rcases List.mem_cons.1 hp with rfl | hp
+    · exact (Gets.tail (ins := new ++ old) h1 : Gets (_ :: (new ++ old)) _ _)
+    rcases List.mem_cons.1 hp with rfl | hp
+    · exact (Gets.tail (ins := new ++ old) h2 : Gets (_ :: (new ++ old)) _ _)
+    · nomatch hp
+  · refine Sim.bind (lsim_ult hA (by gets) (by gets)) fun small => ?_
+    refine Sim.final2 (lsim_ite2 hA (by gets) (fun m' => ?_) (fun m' => ?_)) (fun _ hp => nomatch hp)
+    · cases left <;> simp only [Bool.false_eq_true, ↓reduceIte]
+      · refine Sim.bind (lsim_sub hA (by gets) (by gets)) fun s => ?_
+        refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun l1 => ?_
+        refine Sim.bind (lsim_shl hA (by gets) (by gets)) fun l2 => ?_
+        refine Sim.bind (lsim_or hA (by gets) (by gets)) fun lo => ?_
+        refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun hi => ?_
+        posts
+      · refine Sim.bind (lsim_sub hA (by gets) (by gets)) fun s => ?_
+        refine Sim.bind (lsim_shl hA (by gets) (by gets)) fun h1' => ?_
+        refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun h2' => ?_
+        refine Sim.bind (lsim_or hA (by gets) (by gets)) fun hi => ?_
+        refine Sim.bind (lsim_shl hA (by gets) (by gets)) fun lo => ?_
+        posts
+    · cases left <;> simp only [Bool.false_eq_true, ↓reduceIte]
+      · refine Sim.bind (lsim_sub hA (by gets) (by gets)) fun s => ?_
+        refine Sim.bind (lsim_lshr hA (by gets) (by gets)) fun lo => ?_
+        posts
+      · refine Sim.bind (lsim_sub hA (by gets) (by gets)) fun s => ?_
+        refine Sim.bind (lsim_shl hA (by gets) (by gets)) fun hi => ?_
+        posts
+
+end LimbAlg
+
+end Clever.Flow.LegalizeSound
