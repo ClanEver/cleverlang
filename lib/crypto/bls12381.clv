@@ -244,17 +244,16 @@ inline fun blsDecompress(c: &BlsComp, z1: &Array<U64, 12>): Array<U64, 72> {
   Bls12Fp12.join(Bls12Fp6.join3(z0, c.z4, c.z3), Bls12Fp6.join3(c.z2, z1, c.z5))
 }
 
-// The product of the six elements whose compressed forms are c, decompressed together
-// (Aranha, Karabina, Longa, Gebotys and Lopez, "Faster explicit formulas for computing
-// pairings over ordinary curves", EUROCRYPT 2011, §5): z1 = ((1 + u) z5^2 + 3 z4^2 - 2 z3)
-// / (4 z2), or 2 z4 z5 / z3 when z2 = 0 (chosen without a branch), the six divisions by one
-// inversion (Montgomery's trick). z2 = z3 = 0 only for f = 1, and the elements here are
-// powers of one element (`blsPowX`): all are 1, every denominator is 0, so every z1 is 0
-// (1 / 0 = 0 in `inv`) and every z0 is 1.
-fun blsChainProduct(c: &Array<BlsComp, 6>): Array<U64, 72> {
-  var num: Array<Array<U64, 12>, 6> = [Bls12Fp2.ZERO; 6]
-  var den: Array<Array<U64, 12>, 6> = [Bls12Fp2.ZERO; 6]
-  for (i in 0u32 until 6) {
+// The elements whose compressed forms are c, decompressed together (Aranha, Karabina, Longa,
+// Gebotys and Lopez, "Faster explicit formulas for computing pairings over ordinary curves",
+// EUROCRYPT 2011, §5): z1 = ((1 + u) z5^2 + 3 z4^2 - 2 z3) / (4 z2), or 2 z4 z5 / z3 when
+// z2 = 0 (chosen without a branch), the divisions by one inversion (Montgomery's trick).
+// z2 = z3 = 0 only for f = 1, and the elements here are powers of one element (`blsPowX`):
+// all are 1, every denominator is 0, so every z1 is 0 (1 / 0 = 0 in `inv`) and every z0 is 1.
+fun blsDecompress3(c: &Array<BlsComp, 3>): Array<Array<U64, 72>, 3> {
+  var num: Array<Array<U64, 12>, 3> = [Bls12Fp2.ZERO; 3]
+  var den: Array<Array<U64, 12>, 3> = [Bls12Fp2.ZERO; 3]
+  for (i in 0u32 until 3) {
     val z2 = c[i].z2
     val z3 = c[i].z3
     val z4 = c[i].z4
@@ -272,35 +271,51 @@ fun blsChainProduct(c: &Array<BlsComp, 6>): Array<U64, 72> {
     den[i] = Bls12Fp2.choose(zero, z3, Bls12Fp2.dbl(Bls12Fp2.dbl(z2)))
   }
   var pre = den                                      // pre[i] = den[0] ... den[i]
-  for (i in 1u32 until 6) { pre[i] = Bls12Fp2.mul(pre[i - 1], den[i]) }
-  var inv = Bls12Fp2.inv(pre[5])                     // 1 / pre[i], from i = 5 down
-  var z1 = num
-  for (k in 0u32 until 5) {
-    val i = 5 - k
-    z1[i] = Bls12Fp2.mul(num[i], Bls12Fp2.mul(inv, pre[i - 1]))
+  for (i in 1u32 until 3) { pre[i] = Bls12Fp2.mul(pre[i - 1], den[i]) }
+  var inv = Bls12Fp2.inv(pre[2])                     // 1 / pre[i], from i = 2 down
+  var r: Array<Array<U64, 72>, 3> = [Bls12Fp12.ZERO; 3]
+  for (k in 0u32 until 2) {
+    val i = 2 - k
+    r[i] = blsDecompress(c[i], Bls12Fp2.mul(num[i], Bls12Fp2.mul(inv, pre[i - 1])))
     inv = Bls12Fp2.mul(inv, den[i])
   }
-  z1[0] = Bls12Fp2.mul(num[0], inv)
-  var r = blsDecompress(c[0], z1[0])
-  for (i in 1u32 until 6) { r = Bls12Fp12.mul(r, blsDecompress(c[i], z1[i])) }
+  r[0] = blsDecompress(c[0], Bls12Fp2.mul(num[0], inv))
   r
 }
 
-// The squarings between the bits of |x| = 2^16 + 2^48 + 2^57 + 2^60 + 2^62 + 2^63, low to
-// high (law bls_x_bits)
-const BLS_X_RUNS: Array<U32, 6> = [16, 32, 9, 3, 2, 1]
+// f^2 for f in the cyclotomic subgroup: Granger and Scott's squaring, the compressed one
+// and the Fp4 squaring of (z0, z1)
+fun blsCycSq(f: &Array<U64, 72>): Array<U64, 72> {
+  val c = blsCompSq(blsCompress(f))
+  val z0 = Bls12Fp6.part(Bls12Fp12.c0(f), 0)
+  val z1 = Bls12Fp6.part(Bls12Fp12.c1(f), 1)
+  val a = blsFp4Sq(z0, z1)
+  Bls12Fp12.join(Bls12Fp6.join3(blsCycMinus(blsHalf(a, 0), z0), c.z4, c.z3),
+    Bls12Fp6.join3(c.z2, blsCycPlus(blsHalf(a, 1), z1), c.z5))
+}
 
-// t^x for t in the cyclotomic subgroup, x = -|x|: the conjugate (the inverse there) of the
-// product of t^(2^k) over the bits k of |x|, from one chain of 63 compressed squarings
-// (and the 5 multiplications of square and multiply)
+// The squarings to the bits 16, 48 and 57 of |x| = 2^16 + 2^48 + 2^57 + 2^60 + 2^62 + 2^63
+// (law bls_x_bits)
+const BLS_X_RUNS: Array<U32, 3> = [16, 32, 9]
+
+// t^x for t in the cyclotomic subgroup, x = -|x|: t^(2^16), t^(2^48) and s = t^(2^57) from
+// one chain of 57 compressed squarings, decompressed together; s^(|x| >> 57) by square and
+// multiply (6 squarings, 3 multiplications) times the other two, then the conjugate, which
+// is the inverse there.
 fun blsPowX(t: &Array<U64, 72>): Array<U64, 72> {
   var c = blsCompress(t)
-  var chain: Array<BlsComp, 6> = [c; 6]
-  for (j in 0u32 until 6) {
+  var chain: Array<BlsComp, 3> = [c; 3]
+  for (j in 0u32 until 3) {
     for (i in 0u32 until BLS_X_RUNS[j]) { c = blsCompSq(c) }
     chain[j] = c
   }
-  Bls12Fp12.conj(blsChainProduct(chain))
+  val d = blsDecompress3(chain)
+  var r = d[2]
+  for (k in 0u32 until 6) {
+    r = blsCycSq(r)
+    if (((BLS_X >> (62 - k).toU64()) & 1) == 1u64) { r = Bls12Fp12.mul(r, d[2]) }
+  }
+  Bls12Fp12.conj(Bls12Fp12.mul(Bls12Fp12.mul(r, d[1]), d[0]))
 }
 
 // (v^i w^j)^(p^2 - 1) = w6^(2 i + j) for w6 = w^(p^2 - 1) = (1 + u)^((p^2 - 1) / 6), the
@@ -424,7 +439,7 @@ law bls_x_param_shape(k: U32):
     (k >= 62u32 || (61u32 - k) < 62u32)
   proof by bv
 
-// The bits of |x| that BLS_X_RUNS spells out
+// The bits of |x| that blsPowX follows
 law bls_x_bits():
   BLS_X == (1u64 << 16u64) + (1u64 << 48u64) + (1u64 << 57u64) + (1u64 << 60u64) +
     (1u64 << 62u64) + (1u64 << 63u64)
