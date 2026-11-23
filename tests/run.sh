@@ -158,6 +158,10 @@ python3 tests/models/crypto/blake2b_ref.py consts || exit 1
 inputs: tools/check_asm.py tests/asm/ tests/cases/
 python3 tools/check_asm.py
 
+@@ wasm --direct: modules with vector reductions validate (tests/wasm_direct)
+inputs: tests/wasm_direct/ tests/cases/vec_lanemask_u64.clv Clever/Backend/WasmIsel.lean
+python3 tests/wasm_direct/check.py
+
 @@ hardware intrinsics: prelude checks, instruction = reference (tests/hw)
 inputs: Clever/Tests/Hw.lean tests/hw/
 lake env lean Clever/Tests/Hw.lean
