@@ -330,15 +330,21 @@ static uint8_t clv_fdtbl_clear(_Atomic(clv_fd_chunk_t *) *chunks, uint64_t h) {
   return atomic_exchange_explicit(&ch->entries[idx & CLV_FD_CHUNK_MASK], 0, memory_order_acq_rel);
 }
 
+typedef struct {
+  _Atomic int fds[CLV_FD_CHUNK_SIZE]; /* stored as dirfd + 1; 0 = unassigned */
+} clv_dir_chunk_t;
+
 static pthread_mutex_t clv_fs_mu = PTHREAD_MUTEX_INITIALIZER;
-static int *clv_fs_dirfds;             /* directory handle -> pinned dirfd (0 is root) */
-static size_t clv_fs_ndirs;
-static char *clv_fs_root_cached;
+static _Atomic(clv_dir_chunk_t *) clv_fs_dir_chunks[CLV_FD_MAX_CHUNKS]; /* dir handle -> pinned dirfd + 1 */
+static _Atomic size_t clv_fs_ndirs = 0;
 static _Atomic(clv_fd_chunk_t *) clv_fs_mode_chunks[CLV_FD_MAX_CHUNKS]; /* fd -> mode + 1 */
 
-/* Directory listing cache to avoid O(N^2 log N) re-scans when iterating entries k = 0..N-1. */
+/* Per-thread directory listing cache (pthread TLS) to avoid O(N^2 log N) re-scans when
+ * iterating entries k = 0..N-1 with zero lock contention or cross-thread eviction under
+ * concurrent Fs.split() walks. Invalidated lock-free by bumping clv_fs_dcache_gen. */
 typedef struct {
   int valid;
+  uint64_t gen;
   uint64_t dir;
   char *path;
   size_t path_len;
@@ -349,20 +355,63 @@ typedef struct {
   char **names;
   size_t count;
 } clv_fs_dir_cache_t;
-static clv_fs_dir_cache_t clv_fs_dcache;
 
-static void clv_fs_dcache_clear_locked(void) {
-  if (!clv_fs_dcache.valid) return;
-  free(clv_fs_dcache.path);
-  for (size_t i = 0; i < clv_fs_dcache.count; i++) free(clv_fs_dcache.names[i]);
-  free(clv_fs_dcache.names);
-  memset(&clv_fs_dcache, 0, sizeof clv_fs_dcache);
+static _Atomic uint64_t clv_fs_dcache_gen = 1;
+static pthread_key_t clv_fs_dcache_key;
+static pthread_once_t clv_fs_dcache_once = PTHREAD_ONCE_INIT;
+static int clv_fs_dcache_key_ok = 0;
+
+static void clv_fs_dcache_clear(clv_fs_dir_cache_t *c) {
+  if (!c || !c->valid) return;
+  free(c->path);
+  for (size_t i = 0; i < c->count; i++) free(c->names[i]);
+  free(c->names);
+  memset(c, 0, sizeof *c);
 }
 
-static void clv_fs_dcache_invalidate(void) {
-  pthread_mutex_lock(&clv_fs_mu);
-  clv_fs_dcache_clear_locked();
-  pthread_mutex_unlock(&clv_fs_mu);
+static void clv_fs_dcache_destroy(void *p) {
+  clv_fs_dir_cache_t *c = (clv_fs_dir_cache_t *)p;
+  if (!c) return;
+  clv_fs_dcache_clear(c);
+  free(c);
+}
+
+static void clv_fs_dcache_init_key(void) {
+  if (pthread_key_create(&clv_fs_dcache_key, clv_fs_dcache_destroy) == 0)
+    clv_fs_dcache_key_ok = 1;
+}
+
+static clv_fs_dir_cache_t *clv_fs_dcache_tls(void) {
+  pthread_once(&clv_fs_dcache_once, clv_fs_dcache_init_key);
+  if (!clv_fs_dcache_key_ok) return NULL;
+  clv_fs_dir_cache_t *c = (clv_fs_dir_cache_t *)pthread_getspecific(clv_fs_dcache_key);
+  if (!c) {
+    c = calloc(1, sizeof *c);
+    if (!c) return NULL;
+    if (pthread_setspecific(clv_fs_dcache_key, c) != 0) {
+      free(c);
+      return NULL;
+    }
+  }
+  return c;
+}
+
+static inline void clv_fs_dcache_invalidate(void) {
+  atomic_fetch_add_explicit(&clv_fs_dcache_gen, 1, memory_order_release);
+}
+
+static int clv_fs_dir_set_locked(size_t idx, int fd) {
+  if (fd < 0) return 0;
+  size_t c = idx >> CLV_FD_CHUNK_SHIFT;
+  if (c >= CLV_FD_MAX_CHUNKS) return 0;
+  clv_dir_chunk_t *ch = atomic_load_explicit(&clv_fs_dir_chunks[c], memory_order_relaxed);
+  if (!ch) {
+    ch = calloc(1, sizeof(clv_dir_chunk_t));
+    if (!ch) return 0;
+    atomic_store_explicit(&clv_fs_dir_chunks[c], ch, memory_order_release);
+  }
+  atomic_store_explicit(&ch->fds[idx & CLV_FD_CHUNK_MASK], fd + 1, memory_order_release);
+  return 1;
 }
 
 static int clv_fs_set_mode(int fd, uint64_t mode) {
@@ -380,48 +429,42 @@ static const char *clv_fs_root(void) {
   return r && *r ? r : ".";
 }
 
-/* Return an owned dup'd dirfd for directory handle `dir`, or -1. */
-static int clv_fs_dup_dirfd(uint64_t dir) {
+static int clv_fs_init_root(void) {
   pthread_mutex_lock(&clv_fs_mu);
-  const char *r = clv_fs_root();
-  if (clv_fs_ndirs == 0 || !clv_fs_root_cached || strcmp(clv_fs_root_cached, r) != 0) {
+  if (atomic_load_explicit(&clv_fs_ndirs, memory_order_relaxed) == 0) {
+    const char *r = clv_fs_root();
     int rfd = open(r, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (rfd < 0) {
       pthread_mutex_unlock(&clv_fs_mu);
       return -1;
     }
-    char *rcopy = clv_io_strdup(r);
-    if (!rcopy) {
+    if (!clv_fs_dir_set_locked(0, rfd)) {
       close(rfd);
       pthread_mutex_unlock(&clv_fs_mu);
       return -1;
     }
-    int *nfds = clv_fs_dirfds ? clv_fs_dirfds : malloc(sizeof(int));
-    if (!nfds) {
-      free(rcopy);
-      close(rfd);
-      pthread_mutex_unlock(&clv_fs_mu);
-      return -1;
-    }
-    for (size_t i = 0; i < clv_fs_ndirs; i++) {
-      if (clv_fs_dirfds[i] >= 0) close(clv_fs_dirfds[i]);
-    }
-    free(clv_fs_root_cached);
-    clv_fs_dcache_clear_locked();
-    clv_fs_dirfds = nfds;
-    clv_fs_dirfds[0] = rfd;
-    clv_fs_ndirs = 1;
-    clv_fs_root_cached = rcopy;
-  }
-  int out = -1;
-  if (dir < clv_fs_ndirs && clv_fs_dirfds[dir] >= 0) {
-    /* Open a fresh file description so concurrent Fs.split() readers do not share a
-     * directory seek offset (dup/F_DUPFD_CLOEXEC shares the open file description). */
-    out = openat(clv_fs_dirfds[dir], ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (out < 0) out = fcntl(clv_fs_dirfds[dir], F_DUPFD_CLOEXEC, 0);
+    atomic_store_explicit(&clv_fs_ndirs, 1, memory_order_release);
   }
   pthread_mutex_unlock(&clv_fs_mu);
-  return out;
+  return 0;
+}
+
+/* Return a borrowed (never-closed) pinned dirfd for directory handle `dir`, or -1.
+ * Completely lock-free on the hot path (zero mutexes, zero syscalls). */
+static inline int clv_fs_pin_dirfd(uint64_t dir) {
+  size_t n = atomic_load_explicit(&clv_fs_ndirs, memory_order_acquire);
+  if (n == 0) {
+    if (clv_fs_init_root() != 0) return -1;
+    n = atomic_load_explicit(&clv_fs_ndirs, memory_order_acquire);
+  }
+  if (dir >= n) return -1;
+  size_t idx = (size_t)dir;
+  size_t c = idx >> CLV_FD_CHUNK_SHIFT;
+  if (c >= CLV_FD_MAX_CHUNKS) return -1;
+  clv_dir_chunk_t *ch = atomic_load_explicit(&clv_fs_dir_chunks[c], memory_order_acquire);
+  if (!ch) return -1;
+  int v = atomic_load_explicit(&ch->fds[idx & CLV_FD_CHUNK_MASK], memory_order_acquire);
+  return v > 0 ? v - 1 : -1;
 }
 
 /* Validate relative path `rel` (n bytes): non-empty, no NUL, no leading/trailing/double '/',
@@ -456,30 +499,36 @@ static char *clv_fs_copy_comp(const uint8_t *p, uint64_t len, char *stack_buf, s
   return buf;
 }
 
-/* Step-by-step traversal from owned `base_fd` (consumed on return) to the parent dirfd of
- * `rel` (n bytes), storing the final component in *leaf_out (using leaf_stack if it fits).
+/* Step-by-step traversal from `base_fd` to the parent dirfd of `rel` (n bytes), storing
+ * the final component in *leaf_out (using leaf_stack if it fits).
  * Every intermediate component is opened with O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC.
- * Returns parent dirfd >= 0 (caller must close) on success, or -1 (errno preserved) on error. */
-static int clv_fs_resolve_parent_from(int base_fd, const uint8_t *rel, uint64_t n,
-                                      char *leaf_stack, size_t leaf_stack_sz, char **leaf_out) {
+ * If `own_base` is non-zero, `base_fd` is owned and consumed; if 0, `base_fd` is borrowed
+ * and never closed. Sets *own_out = 1 iff the caller must close the returned dirfd.
+ * Returns parent dirfd >= 0 on success, or -1 (errno preserved) on error. */
+static int clv_fs_resolve_parent_from(int base_fd, int own_base, const uint8_t *rel, uint64_t n,
+                                      char *leaf_stack, size_t leaf_stack_sz,
+                                      char **leaf_out, int *own_out) {
   *leaf_out = 0;
+  *own_out = 0;
   if (base_fd < 0 || !clv_fs_valid_rel(rel, n)) {
-    if (base_fd >= 0) close(base_fd);
+    if (own_base && base_fd >= 0) close(base_fd);
     errno = EINVAL;
     return -1;
   }
   int cur = base_fd;
+  int own = own_base;
   uint64_t start = 0;
   for (uint64_t i = 0; i <= n; i++) {
     if (i == n) {
       uint64_t len = i - start;
       char *leaf = clv_fs_copy_comp(rel + start, len, leaf_stack, leaf_stack_sz);
       if (!leaf) {
-        close(cur);
+        if (own) close(cur);
         errno = ENOMEM;
         return -1;
       }
       *leaf_out = leaf;
+      *own_out = own;
       return cur;
     }
     if (rel[i] == '/') {
@@ -487,50 +536,53 @@ static int clv_fs_resolve_parent_from(int base_fd, const uint8_t *rel, uint64_t 
       char cstack[256];
       char *comp = clv_fs_copy_comp(rel + start, len, cstack, sizeof cstack);
       if (!comp) {
-        close(cur);
+        if (own) close(cur);
         errno = ENOMEM;
         return -1;
       }
       int next = openat(cur, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
       int saved = errno;
       if (comp != cstack) free(comp);
-      close(cur);
+      if (own) close(cur);
       if (next < 0) {
         errno = saved;
         return -1;
       }
       cur = next;
+      own = 1;
       start = i + 1;
     }
   }
-  close(cur);
+  if (own) close(cur);
   errno = EINVAL;
   return -1;
 }
 
 static int clv_fs_resolve_parent(uint64_t dir, const uint8_t *rel, uint64_t n,
-                                 char *leaf_stack, size_t leaf_stack_sz, char **leaf_out) {
+                                 char *leaf_stack, size_t leaf_stack_sz,
+                                 char **leaf_out, int *own_out) {
   *leaf_out = 0;
+  *own_out = 0;
   if (!clv_fs_valid_rel(rel, n)) {
     errno = EINVAL;
     return -1;
   }
-  int base = clv_fs_dup_dirfd(dir);
+  int base = clv_fs_pin_dirfd(dir);
   if (base < 0) return -1;
-  return clv_fs_resolve_parent_from(base, rel, n, leaf_stack, leaf_stack_sz, leaf_out);
+  return clv_fs_resolve_parent_from(base, 0, rel, n, leaf_stack, leaf_stack_sz, leaf_out, own_out);
 }
 
-/* Open the directory at `p` (n bytes) below `dir`, or `dir` itself when allow_self and p == ".".
- * Every component uses O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC. Returns owned dirfd >= 0 or -1. */
-static int clv_fs_open_subdir(uint64_t dir, const uint8_t *p, uint64_t n, int allow_self) {
-  if (allow_self && n == 1 && p && p[0] == '.') return clv_fs_dup_dirfd(dir);
+/* Open the directory at `p` (n bytes) strictly below `dir` with O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC.
+ * Returns owned dirfd >= 0 or -1. */
+static int clv_fs_open_subdir_owned(uint64_t dir, const uint8_t *p, uint64_t n) {
   char lstack[256], *leaf = 0;
-  int pfd = clv_fs_resolve_parent(dir, p, n, lstack, sizeof lstack, &leaf);
+  int own_pfd = 0;
+  int pfd = clv_fs_resolve_parent(dir, p, n, lstack, sizeof lstack, &leaf, &own_pfd);
   if (pfd < 0) return -1;
   int dfd = openat(pfd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   int saved = errno;
   if (leaf != lstack) free(leaf);
-  close(pfd);
+  if (own_pfd) close(pfd);
   if (dfd < 0) errno = saved;
   return dfd;
 }
@@ -544,7 +596,8 @@ uint64_t clever_fs_open(uint8_t *fs, uint8_t *p, uint64_t n, uint64_t mode) {
   uint64_t ro = clv_fs_op(fs);
   if (mode > 3 || (mode != 0 && ro)) return 0;
   char lstack[256], *leaf = 0;
-  int pfd = clv_fs_resolve_parent(clv_io_ld(fs), p, n, lstack, sizeof lstack, &leaf);
+  int own_pfd = 0;
+  int pfd = clv_fs_resolve_parent(clv_io_ld(fs), p, n, lstack, sizeof lstack, &leaf, &own_pfd);
   if (pfd < 0) return 0;
   int flags;
   if (mode == 0) flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
@@ -555,15 +608,18 @@ uint64_t clever_fs_open(uint8_t *fs, uint8_t *p, uint64_t n, uint64_t mode) {
   do fd = openat(pfd, leaf, flags, 0666);
   while (fd < 0 && errno == EINTR);
   if (leaf != lstack) free(leaf);
-  close(pfd);
+  if (own_pfd) close(pfd);
   if (fd < 0) return 0;
   struct stat st;
   if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
     close(fd);
     return 0;
   }
-  int fl = fcntl(fd, F_GETFL, 0);
-  if (fl >= 0 && (fl & O_NONBLOCK)) (void)fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+  /* O_NONBLOCK has no effect on regular-file read/pread; skip 2 fcntl syscalls for mode == 0. */
+  if (mode != 0) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0 && (fl & O_NONBLOCK)) (void)fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+  }
   int ok = clv_fs_set_mode(fd, mode + 1);
   if (ok && mode != 0) clv_fs_dcache_invalidate();
   if (!ok) {
@@ -672,7 +728,13 @@ uint64_t clever_fs_sync(uint8_t *fs, uint64_t h) {
 
 uint64_t clever_fs_sync_dir(uint8_t *fs, uint8_t *p, uint64_t n) {
   clv_fs_op(fs);
-  int fd = clv_fs_open_subdir(clv_io_ld(fs), p, n, 1);
+  uint64_t dir = clv_io_ld(fs);
+  if (n == 1 && p && p[0] == '.') {
+    int fd = clv_fs_pin_dirfd(dir);
+    if (fd < 0) return CLV_FAIL;
+    return clv_fs_fsync(fd) == 0 ? 0 : CLV_FAIL;
+  }
+  int fd = clv_fs_open_subdir_owned(dir, p, n);
   if (fd < 0) return CLV_FAIL;
   uint64_t r = clv_fs_fsync(fd) == 0 ? 0 : CLV_FAIL;
   close(fd);
@@ -684,10 +746,12 @@ uint64_t clever_fs_rename(uint8_t *fs, uint8_t *p, uint64_t n, uint8_t *q, uint6
   if (ro) return CLV_FAIL;
   uint64_t dir = clv_io_ld(fs);
   char fstack[256], *fleaf = 0;
-  int fdir = clv_fs_resolve_parent(dir, p, n, fstack, sizeof fstack, &fleaf);
+  int own_fdir = 0;
+  int fdir = clv_fs_resolve_parent(dir, p, n, fstack, sizeof fstack, &fleaf, &own_fdir);
   if (fdir < 0) return CLV_FAIL;
   char tstack[256], *tleaf = 0;
-  int tdir = clv_fs_resolve_parent(dir, q, m, tstack, sizeof tstack, &tleaf);
+  int own_tdir = 0;
+  int tdir = clv_fs_resolve_parent(dir, q, m, tstack, sizeof tstack, &tleaf, &own_tdir);
   uint64_t r = CLV_FAIL;
   if (tdir >= 0) {
     struct stat st, st2;
@@ -704,10 +768,10 @@ uint64_t clever_fs_rename(uint8_t *fs, uint8_t *p, uint64_t n, uint8_t *q, uint6
       }
     }
     if (tleaf != tstack) free(tleaf);
-    close(tdir);
+    if (own_tdir) close(tdir);
   }
   if (fleaf != fstack) free(fleaf);
-  close(fdir);
+  if (own_fdir) close(fdir);
   return r;
 }
 
@@ -724,20 +788,19 @@ uint64_t clever_fs_mtime(uint8_t *fs, uint8_t *p, uint64_t n) {
   uint64_t dir = clv_io_ld(fs);
   struct stat st;
   if (n == 1 && p && p[0] == '.') {
-    int fd = clv_fs_dup_dirfd(dir);
+    int fd = clv_fs_pin_dirfd(dir);
     if (fd < 0) return CLV_FAIL;
-    uint64_t r = fstat(fd, &st) == 0 ? clv_fs_stat_mtime(&st) : CLV_FAIL;
-    close(fd);
-    return r;
+    return fstat(fd, &st) == 0 ? clv_fs_stat_mtime(&st) : CLV_FAIL;
   }
   char lstack[256], *leaf = 0;
-  int pfd = clv_fs_resolve_parent(dir, p, n, lstack, sizeof lstack, &leaf);
+  int own_pfd = 0;
+  int pfd = clv_fs_resolve_parent(dir, p, n, lstack, sizeof lstack, &leaf, &own_pfd);
   if (pfd < 0) return CLV_FAIL;
   uint64_t r = CLV_FAIL;
   if (fstatat(pfd, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISLNK(st.st_mode))
     r = clv_fs_stat_mtime(&st);
   if (leaf != lstack) free(leaf);
-  close(pfd);
+  if (own_pfd) close(pfd);
   return r;
 }
 
@@ -747,16 +810,17 @@ uint64_t clever_fs_close(uint8_t *fs, uint64_t h) {
   return close((int)(h - 1)) == 0 ? 0 : CLV_FAIL;
 }
 
-/* Stat a relative path strictly confined inside `base_fd` (consumed). Intermediate
- * directories never follow symlinks. If the final component is a symlink whose target is a
- * valid downward-only relative path (no leading '/', no '.'/'..'), resolve it recursively
- * inside `parent_fd` (capped at depth 16). Sets *was_missing = 1 only if a real ENOENT
- * occurred before encountering any symlink. Returns 0 on success, -1 on failure. */
-static int clv_fs_stat_confined_from(int base_fd, const uint8_t *p, uint64_t n,
+/* Stat a relative path strictly confined inside `base_fd` (consumed iff `own_base`).
+ * Intermediate directories never follow symlinks. If the final component is a symlink
+ * whose target is a valid downward-only relative path (no leading '/', no '.'/'..'),
+ * resolve it recursively inside `parent_fd` (capped at depth 16). Sets *was_missing = 1
+ * only if a real ENOENT occurred before encountering any symlink. Returns 0 or -1. */
+static int clv_fs_stat_confined_from(int base_fd, int own_base, const uint8_t *p, uint64_t n,
                                      struct stat *st, int *was_missing, int depth) {
   if (depth == 0) *was_missing = 0;
   char lstack[256], *leaf = 0;
-  int pfd = clv_fs_resolve_parent_from(base_fd, p, n, lstack, sizeof lstack, &leaf);
+  int own_pfd = 0;
+  int pfd = clv_fs_resolve_parent_from(base_fd, own_base, p, n, lstack, sizeof lstack, &leaf, &own_pfd);
   if (pfd < 0) {
     if (depth == 0 && errno == ENOENT) *was_missing = 1;
     return -1;
@@ -764,7 +828,7 @@ static int clv_fs_stat_confined_from(int base_fd, const uint8_t *p, uint64_t n,
   if (fstatat(pfd, leaf, st, AT_SYMLINK_NOFOLLOW) != 0) {
     int saved = errno;
     if (leaf != lstack) free(leaf);
-    close(pfd);
+    if (own_pfd) close(pfd);
     if (depth == 0 && saved == ENOENT) *was_missing = 1;
     errno = saved;
     return -1;
@@ -772,7 +836,7 @@ static int clv_fs_stat_confined_from(int base_fd, const uint8_t *p, uint64_t n,
   if (S_ISLNK(st->st_mode)) {
     if (depth >= 16) {
       if (leaf != lstack) free(leaf);
-      close(pfd);
+      if (own_pfd) close(pfd);
       errno = ELOOP;
       return -1;
     }
@@ -781,27 +845,27 @@ static int clv_fs_stat_confined_from(int base_fd, const uint8_t *p, uint64_t n,
     if (leaf != lstack) free(leaf);
     if (tlen <= 0 || (size_t)tlen >= sizeof target ||
         !clv_fs_valid_rel((const uint8_t *)target, (uint64_t)tlen)) {
-      close(pfd);
+      if (own_pfd) close(pfd);
       errno = ELOOP;
       return -1;
     }
-    /* Pass ownership of pfd to the recursive confined lookup (always inside sandbox). */
-    return clv_fs_stat_confined_from(pfd, (const uint8_t *)target, (uint64_t)tlen,
+    /* Pass pfd (and its ownership flag) to the recursive confined lookup inside sandbox. */
+    return clv_fs_stat_confined_from(pfd, own_pfd, (const uint8_t *)target, (uint64_t)tlen,
                                      st, was_missing, depth + 1);
   }
   if (leaf != lstack) free(leaf);
-  close(pfd);
+  if (own_pfd) close(pfd);
   return 0;
 }
 
 uint64_t clever_fs_size(uint8_t *fs, uint8_t *p, uint64_t n) {
   clv_fs_op(fs);
   if (!clv_fs_valid_rel(p, n)) return CLV_FAIL;
-  int base = clv_fs_dup_dirfd(clv_io_ld(fs));
+  int base = clv_fs_pin_dirfd(clv_io_ld(fs));
   if (base < 0) return CLV_FAIL;
   struct stat st;
   int missing = 0;
-  if (clv_fs_stat_confined_from(base, p, n, &st, &missing, 0) == 0 &&
+  if (clv_fs_stat_confined_from(base, 0, p, n, &st, &missing, 0) == 0 &&
       S_ISREG(st.st_mode) && st.st_size >= 0)
     return (uint64_t)st.st_size;
   return CLV_FAIL;
@@ -810,11 +874,11 @@ uint64_t clever_fs_size(uint8_t *fs, uint8_t *p, uint64_t n) {
 uint64_t clever_fs_file_size(uint8_t *fs, uint8_t *p, uint64_t n) {
   clv_fs_op(fs);
   if (!clv_fs_valid_rel(p, n)) return CLV_FAIL;
-  int base = clv_fs_dup_dirfd(clv_io_ld(fs));
+  int base = clv_fs_pin_dirfd(clv_io_ld(fs));
   if (base < 0) return CLV_FAIL;
   struct stat st;
   int missing = 0;
-  if (clv_fs_stat_confined_from(base, p, n, &st, &missing, 0) == 0) {
+  if (clv_fs_stat_confined_from(base, 0, p, n, &st, &missing, 0) == 0) {
     if (S_ISREG(st.st_mode) && st.st_size >= 0) return (uint64_t)st.st_size;
     return CLV_FAIL;
   }
@@ -824,12 +888,13 @@ uint64_t clever_fs_file_size(uint8_t *fs, uint8_t *p, uint64_t n) {
 uint64_t clever_fs_is_dir(uint8_t *fs, uint8_t *p, uint64_t n) {
   clv_fs_op(fs);
   char lstack[256], *leaf = 0;
-  int pfd = clv_fs_resolve_parent(clv_io_ld(fs), p, n, lstack, sizeof lstack, &leaf);
+  int own_pfd = 0;
+  int pfd = clv_fs_resolve_parent(clv_io_ld(fs), p, n, lstack, sizeof lstack, &leaf, &own_pfd);
   if (pfd < 0) return 0;
   struct stat st;
   uint64_t r = fstatat(pfd, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode) ? 1 : 0;
   if (leaf != lstack) free(leaf);
-  close(pfd);
+  if (own_pfd) close(pfd);
   return r;
 }
 
@@ -837,11 +902,12 @@ uint64_t clever_fs_mkdir(uint8_t *fs, uint8_t *p, uint64_t n) {
   uint64_t ro = clv_fs_op(fs);
   if (ro) return CLV_FAIL;
   char lstack[256], *leaf = 0;
-  int pfd = clv_fs_resolve_parent(clv_io_ld(fs), p, n, lstack, sizeof lstack, &leaf);
+  int own_pfd = 0;
+  int pfd = clv_fs_resolve_parent(clv_io_ld(fs), p, n, lstack, sizeof lstack, &leaf, &own_pfd);
   if (pfd < 0) return CLV_FAIL;
   uint64_t r = mkdirat(pfd, leaf, 0777) == 0 ? 0 : CLV_FAIL;
   if (leaf != lstack) free(leaf);
-  close(pfd);
+  if (own_pfd) close(pfd);
   if (r == 0) clv_fs_dcache_invalidate();
   return r;
 }
@@ -850,14 +916,15 @@ uint64_t clever_fs_remove(uint8_t *fs, uint8_t *p, uint64_t n) {
   uint64_t ro = clv_fs_op(fs);
   if (ro) return CLV_FAIL;
   char lstack[256], *leaf = 0;
-  int pfd = clv_fs_resolve_parent(clv_io_ld(fs), p, n, lstack, sizeof lstack, &leaf);
+  int own_pfd = 0;
+  int pfd = clv_fs_resolve_parent(clv_io_ld(fs), p, n, lstack, sizeof lstack, &leaf, &own_pfd);
   if (pfd < 0) return CLV_FAIL;
   struct stat st;
   uint64_t r = CLV_FAIL;
   if (fstatat(pfd, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISLNK(st.st_mode))
     r = unlinkat(pfd, leaf, S_ISDIR(st.st_mode) ? AT_REMOVEDIR : 0) == 0 ? 0 : CLV_FAIL;
   if (leaf != lstack) free(leaf);
-  close(pfd);
+  if (own_pfd) close(pfd);
   if (r == 0) clv_fs_dcache_invalidate();
   return r;
 }
@@ -877,38 +944,81 @@ static void clv_fs_stat_times(const struct stat *st, int64_t *ms, int64_t *mn,
 #endif
 }
 
+static int clv_fs_dcache_lookup(clv_fs_dir_cache_t *c, uint64_t gen, uint64_t dir,
+                                const uint8_t *p, size_t n, const struct stat *st,
+                                int64_t ms, int64_t mn, int64_t cs, int64_t cn,
+                                uint64_t k, uint8_t *name, uint64_t m, uint64_t *out) {
+  if (!c || !c->valid || c->gen != gen || c->dir != dir || c->path_len != n) return 0;
+  if (n && memcmp(c->path, p, n) != 0) return 0;
+  if (c->dev != st->st_dev || c->ino != st->st_ino ||
+      c->mtime_sec != ms || c->mtime_nsec != mn ||
+      c->ctime_sec != cs || c->ctime_nsec != cn)
+    return 0;
+  uint64_t r = CLV_FAIL;
+  if (k < c->count) {
+    r = strlen(c->names[k]);
+    size_t cp = (size_t)(r < m ? r : m);
+    if (cp) memcpy(name, c->names[k], cp);
+  }
+  *out = r;
+  return 1;
+}
+
 uint64_t clever_fs_entry(uint8_t *fs, uint8_t *p, uint64_t n, uint64_t k, uint8_t *name, uint64_t m) {
   clv_fs_op(fs);
   uint64_t dir = clv_io_ld(fs);
   if (n > (uint64_t)SIZE_MAX) return CLV_FAIL;
-  int fd = clv_fs_open_subdir(dir, p, n, 1);
-  if (fd < 0) return CLV_FAIL;
+  /* Sample invalidation generation BEFORE scanning so concurrent writes invalidate this cache. */
+  uint64_t gen = atomic_load_explicit(&clv_fs_dcache_gen, memory_order_acquire);
+  clv_fs_dir_cache_t *c = clv_fs_dcache_tls();
+  int fd = -1;
+
+  if (n == 1 && p && p[0] == '.') {
+    int base = clv_fs_pin_dirfd(dir);
+    if (base < 0) return CLV_FAIL;
+    if (k > 0 && c && c->valid) {
+      struct stat st;
+      if (fstat(base, &st) == 0) {
+        int64_t ms = 0, mn = 0, cs = 0, cn = 0;
+        clv_fs_stat_times(&st, &ms, &mn, &cs, &cn);
+        uint64_t r;
+        if (clv_fs_dcache_lookup(c, gen, dir, p, (size_t)n, &st, ms, mn, cs, cn, k, name, m, &r))
+          return r;
+      }
+    }
+    /* Open a fresh file description outside any mutex so concurrent Fs.split() readers
+     * never share a directory seek offset during fdopendir/readdir. */
+    fd = openat(base, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) fd = fcntl(base, F_DUPFD_CLOEXEC, 0);
+    if (fd < 0) return CLV_FAIL;
+  } else {
+    char lstack[256], *leaf = 0;
+    int own_pfd = 0;
+    int pfd = clv_fs_resolve_parent(dir, p, n, lstack, sizeof lstack, &leaf, &own_pfd);
+    if (pfd < 0) return CLV_FAIL;
+    if (k > 0 && c && c->valid) {
+      struct stat st;
+      if (fstatat(pfd, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode)) {
+        int64_t ms = 0, mn = 0, cs = 0, cn = 0;
+        clv_fs_stat_times(&st, &ms, &mn, &cs, &cn);
+        uint64_t r;
+        if (clv_fs_dcache_lookup(c, gen, dir, p, (size_t)n, &st, ms, mn, cs, cn, k, name, m, &r)) {
+          if (leaf != lstack) free(leaf);
+          if (own_pfd) close(pfd);
+          return r;
+        }
+      }
+    }
+    fd = openat(pfd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (leaf != lstack) free(leaf);
+    if (own_pfd) close(pfd);
+    if (fd < 0) return CLV_FAIL;
+  }
+
   struct stat st;
   int has_st = fstat(fd, &st) == 0;
   int64_t ms = 0, mn = 0, cs = 0, cn = 0;
   if (has_st) clv_fs_stat_times(&st, &ms, &mn, &cs, &cn);
-
-  /* Serve k > 0 from cache when the directory identity and timestamps match. */
-  if (k > 0 && has_st) {
-    pthread_mutex_lock(&clv_fs_mu);
-    if (clv_fs_dcache.valid && clv_fs_dcache.dir == dir &&
-        clv_fs_dcache.path_len == (size_t)n &&
-        memcmp(clv_fs_dcache.path, p, (size_t)n) == 0 &&
-        clv_fs_dcache.dev == st.st_dev && clv_fs_dcache.ino == st.st_ino &&
-        clv_fs_dcache.mtime_sec == ms && clv_fs_dcache.mtime_nsec == mn &&
-        clv_fs_dcache.ctime_sec == cs && clv_fs_dcache.ctime_nsec == cn) {
-      uint64_t r = CLV_FAIL;
-      if (k < clv_fs_dcache.count) {
-        r = strlen(clv_fs_dcache.names[k]);
-        size_t cp = (size_t)(r < m ? r : m);
-        if (cp) memcpy(name, clv_fs_dcache.names[k], cp);
-      }
-      pthread_mutex_unlock(&clv_fs_mu);
-      close(fd);
-      return r;
-    }
-    pthread_mutex_unlock(&clv_fs_mu);
-  }
 
   DIR *d = fdopendir(fd);
   if (!d) {
@@ -947,26 +1057,25 @@ uint64_t clever_fs_entry(uint8_t *fs, uint8_t *p, uint64_t n, uint64_t k, uint8_
     if (cp) memcpy(name, names[k], cp);
   }
 
-  if (has_st) {
+  if (has_st && c) {
     char *pcopy = malloc((size_t)n + 1);
     if (pcopy) {
-      memcpy(pcopy, p, (size_t)n);
+      if (n) memcpy(pcopy, p, (size_t)n);
       pcopy[n] = 0;
-      pthread_mutex_lock(&clv_fs_mu);
-      clv_fs_dcache_clear_locked();
-      clv_fs_dcache.valid = 1;
-      clv_fs_dcache.dir = dir;
-      clv_fs_dcache.path = pcopy;
-      clv_fs_dcache.path_len = (size_t)n;
-      clv_fs_dcache.dev = st.st_dev;
-      clv_fs_dcache.ino = st.st_ino;
-      clv_fs_dcache.mtime_sec = ms;
-      clv_fs_dcache.mtime_nsec = mn;
-      clv_fs_dcache.ctime_sec = cs;
-      clv_fs_dcache.ctime_nsec = cn;
-      clv_fs_dcache.names = names;
-      clv_fs_dcache.count = count;
-      pthread_mutex_unlock(&clv_fs_mu);
+      clv_fs_dcache_clear(c);
+      c->valid = 1;
+      c->gen = gen;
+      c->dir = dir;
+      c->path = pcopy;
+      c->path_len = (size_t)n;
+      c->dev = st.st_dev;
+      c->ino = st.st_ino;
+      c->mtime_sec = ms;
+      c->mtime_nsec = mn;
+      c->ctime_sec = cs;
+      c->ctime_nsec = cn;
+      c->names = names;
+      c->count = count;
       return r;
     }
   }
@@ -978,25 +1087,18 @@ uint64_t clever_fs_entry(uint8_t *fs, uint8_t *p, uint64_t n, uint64_t k, uint8_
 uint64_t clever_fs_open_dir(uint8_t *fs, uint8_t *p, uint64_t n) {
   clv_fs_op(fs);
   uint64_t dir = clv_io_ld(fs);
-  int fd = clv_fs_open_subdir(dir, p, n, 0);
+  int fd = clv_fs_open_subdir_owned(dir, p, n);
   if (fd < 0) return CLV_FAIL;
   pthread_mutex_lock(&clv_fs_mu);
-  if (clv_fs_ndirs >= SIZE_MAX / sizeof(int) - 1) {
+  size_t id = atomic_load_explicit(&clv_fs_ndirs, memory_order_relaxed);
+  if (!clv_fs_dir_set_locked(id, fd)) {
     pthread_mutex_unlock(&clv_fs_mu);
     close(fd);
     return CLV_FAIL;
   }
-  int *nfds = realloc(clv_fs_dirfds, (clv_fs_ndirs + 1) * sizeof(int));
-  if (!nfds) {
-    pthread_mutex_unlock(&clv_fs_mu);
-    close(fd);
-    return CLV_FAIL;
-  }
-  clv_fs_dirfds = nfds;
-  uint64_t id = (uint64_t)clv_fs_ndirs;
-  clv_fs_dirfds[clv_fs_ndirs++] = fd;
+  atomic_store_explicit(&clv_fs_ndirs, id + 1, memory_order_release);
   pthread_mutex_unlock(&clv_fs_mu);
-  return id;
+  return (uint64_t)id;
 }
 
 /* ---- network ------------------------------------------------------------------------ */
