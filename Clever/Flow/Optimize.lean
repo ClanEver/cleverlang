@@ -224,7 +224,10 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
         -- nor a callee that calls a function of `keep` (`Options.inlineKeep`): the copy
         -- would keep those calls (`inlineAlways` has run), where the callee's own body has
         -- them inlined
-        let partial_ := !st.keep.isEmpty && callsAny st.keep f.body
+        let mmioKeep := m.funcs.filterMap fun g =>
+          if g.name.startsWith "Mmio$withWindow" then some g.name else none
+        let keepAll := st.keep ++ mmioKeep
+        let partial_ := !keepAll.isEmpty && callsAny keepAll f.body
         if depth > 0 && f.hw.isNone && !f.noinline && !lockName && !coldName && !partial_ && cost f.body ≤ 180 &&
             cost f.body ≤ st.budget && f.paramTys.contains .ptr && !hasStackOrLoop f.body then
           let base := st.next

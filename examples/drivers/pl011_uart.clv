@@ -1,0 +1,278 @@
+// ARM64 PrimeCell PL011 UART Freestanding Verified Driver.
+//
+// Real ARM PrimeCell PL011 (DDI 0183G) register map, baud-rate divider arithmetic,
+// initialization, polled TX/RX byte and buffer I/O, and `Mmio.subWindow` attenuation.
+// Zero `unsafe`, zero heap allocation, zero runtime traps (`@noabort(strict)`), compiles
+// with `clever c --freestanding --require-noabort` and `clang -ffreestanding -nostdlib`.
+
+// ---- ARM PrimeCell PL011 Register Map ----
+const PL011_DR: U64    = 0x00u64  // Data Register
+const PL011_RSR: U64   = 0x04u64  // Receive Status / Error Clear Register
+const PL011_FR: U64    = 0x18u64  // Flag Register
+const PL011_IBRD: U64  = 0x24u64  // Integer Baud Rate Divisor (16-bit)
+const PL011_FBRD: U64  = 0x28u64  // Fractional Baud Rate Divisor (6-bit)
+const PL011_LCR_H: U64 = 0x2Cu64  // Line Control Register
+const PL011_CR: U64    = 0x30u64  // Control Register
+const PL011_IMSC: U64  = 0x38u64  // Interrupt Mask Set/Clear Register
+const PL011_ICR: U64   = 0x44u64  // Interrupt Clear Register
+
+const PL011_WINDOW_MIN: U64 = 0x48u64
+
+// Flag Register (FR) bits
+const PL011_FR_BUSY: U32 = 0x08u32
+const PL011_FR_RXFE: U32 = 0x10u32
+const PL011_FR_TXFF: U32 = 0x20u32
+const PL011_FR_RXFF: U32 = 0x40u32
+const PL011_FR_TXFE: U32 = 0x80u32
+
+// Line Control Register (LCR_H) bits
+const PL011_LCR_FEN: U32    = 0x10u32
+const PL011_LCR_WLEN_8: U32 = 0x60u32
+
+// Control Register (CR) bits
+const PL011_CR_UARTEN: U32 = 0x0001u32
+const PL011_CR_TXE: U32    = 0x0100u32
+const PL011_CR_RXE: U32    = 0x0200u32
+
+const PL011_ICR_ALL: U32 = 0x07FFu32
+const PL011_RX_NONE: U32 = 0x0100u32
+
+// Computed PL011 baud-rate divisors (`ibrd` in 1..65535, `fbrd` in 0..63).
+data Pl011Baud(val ibrd: U32, val fbrd: U32, val valid: Bool)
+
+// Pure scalar PL011 baud-rate divisor functions (kernel-verifiable with `proof by bv`):
+//   BAUDDIV = uartClk / (16 * baud) = (4 * uartClk / baud) / 64
+//   IBRD = div_x64 >> 6, FBRD = div_x64 & 63
+// Rejects baud == 0, clock overflow, or IBRD outside 1..0xFFFF without trapping.
+@noabort(strict)
+fun pl011_baud_div64(uartClk: U64, baud: U64): U64 =
+  if (baud == 0u64 || uartClk == 0u64 || uartClk > 0x3FFF_FFFF_FFFF_FFFFu64) {
+    0u64
+  } else {
+    (uartClk << 2u64) / baud
+  }
+
+@noabort(strict)
+export fun pl011_baud_ibrd_of_div(div64: U64): U32 {
+  val ibrd64 = div64 >> 6u64
+  if (ibrd64 == 0u64 || ibrd64 > 0xFFFFu64) { 0u32 } else { ibrd64.truncU32() }
+}
+
+@noabort(strict)
+export fun pl011_baud_fbrd_of_div(div64: U64): U32 {
+  val ibrd64 = div64 >> 6u64
+  if (ibrd64 == 0u64 || ibrd64 > 0xFFFFu64) { 0u32 } else { (div64 & 63u64).truncU32() }
+}
+
+@noabort(strict)
+export fun pl011_baud_div_valid(div64: U64): Bool {
+  val ibrd64 = div64 >> 6u64
+  ibrd64 >= 1u64 && ibrd64 <= 0xFFFFu64
+}
+
+@noabort(strict)
+export fun pl011_calc_baud(uartClk: U64, baud: U64): Pl011Baud {
+  val d = pl011_baud_div64(uartClk, baud)
+  Pl011Baud(pl011_baud_ibrd_of_div(d), pl011_baud_fbrd_of_div(d), pl011_baud_div_valid(d))
+}
+
+@noabort(strict)
+export fun pl011_tx_full(fr: U32): Bool = (fr & PL011_FR_TXFF) != 0u32
+
+@noabort(strict)
+export fun pl011_rx_empty(fr: U32): Bool = (fr & PL011_FR_RXFE) != 0u32
+
+@noabort(strict)
+export fun pl011_is_busy(fr: U32): Bool = (fr & PL011_FR_BUSY) != 0u32
+
+@noabort(strict)
+export fun pl011_tx_empty(fr: U32): Bool = (fr & PL011_FR_TXFE) != 0u32
+
+@noabort(strict)
+export fun pl011_make_lcr_8n1(enableFifo: Bool): U32 =
+  if (enableFifo) { PL011_LCR_WLEN_8 | PL011_LCR_FEN } else { PL011_LCR_WLEN_8 }
+
+@noabort(strict)
+export fun pl011_make_cr_enable(): U32 =
+  PL011_CR_UARTEN | PL011_CR_TXE | PL011_CR_RXE
+
+// Initialize PL011 UART for 8N1 with FIFOs enabled at `baud` Hz.
+@noabort(strict)
+export fun pl011_init(mmio: &mut Mmio, uartClk: U64, baud: U64): Bool {
+  val cfg = pl011_calc_baud(uartClk, baud)
+  if (!cfg.valid) { return false }
+  mmio.withWindowBool(0u64, PL011_WINDOW_MIN, false) { dev ->
+    // 1. Disable UART before modifying line/baud control registers
+    dev.write32(PL011_CR, 0u32)
+    dev.fenceFull()
+    // 2. Clear pending interrupts and mask all IRQs (polled mode)
+    dev.write32(PL011_ICR, PL011_ICR_ALL)
+    dev.write32(PL011_IMSC, 0u32)
+    // 3. Program integer and fractional baud divisors
+    dev.write32(PL011_IBRD, cfg.ibrd)
+    dev.write32(PL011_FBRD, cfg.fbrd)
+    // 4. Configure 8-bit word length, no parity, 1 stop bit, FIFOs enabled
+    dev.write32(PL011_LCR_H, pl011_make_lcr_8n1(true))
+    dev.fenceWrite()
+    // 5. Enable UART, TX, and RX
+    dev.write32(PL011_CR, pl011_make_cr_enable())
+    dev.fenceFull()
+    true
+  }
+}
+
+// Non-blocking TX: transmit one byte if TX FIFO has space.
+@noabort(strict)
+export fun pl011_try_tx(mmio: &mut Mmio, byte: U8): Bool {
+  mmio.withWindowBool(0u64, PL011_WINDOW_MIN, false) { dev ->
+    val fr = dev.read32(PL011_FR)
+    if (pl011_tx_full(fr)) {
+      false
+    } else {
+      dev.write32(PL011_DR, byte.toU32())
+      dev.fenceWrite()
+      true
+    }
+  }
+}
+
+// Bounded-spin polled TX of one byte. Returns false on timeout or undersized window.
+@noabort(strict)
+export fun pl011_tx_poll(mmio: &mut Mmio, byte: U8, maxSpins: U32): Bool {
+  var sent = false
+  for (s in 0u32 until maxSpins) {
+    if (!sent) {
+      if (pl011_try_tx(mmio, byte)) {
+        sent = true
+      }
+    }
+  }
+  sent
+}
+
+// Transmit a byte buffer with bounded polling per byte; returns number of bytes written.
+@noabort(strict)
+export fun pl011_tx_buf(mmio: &mut Mmio, buf: &Slice<U8>, maxSpinsPerByte: U32): U64 {
+  var count = 0u64
+  var stalled = false
+  for (i in 0u64 until buf.len) {
+    if (!stalled) {
+      if (pl011_tx_poll(mmio, buf[i], maxSpinsPerByte)) {
+        count = count +% 1u64
+      } else {
+        stalled = true
+      }
+    }
+  }
+  count
+}
+
+// Non-blocking RX: returns received byte in `0..255`, or `PL011_RX_NONE` (256) if empty.
+@noabort(strict)
+export fun pl011_try_rx(mmio: &mut Mmio): U32 {
+  mmio.withWindowU32(0u64, PL011_WINDOW_MIN, PL011_RX_NONE) { dev ->
+    val fr = dev.read32(PL011_FR)
+    if (pl011_rx_empty(fr)) {
+      PL011_RX_NONE
+    } else {
+      dev.fenceRead()
+      dev.read32(PL011_DR) & 0xFFu32
+    }
+  }
+}
+
+// Drain up to `dst.len` available RX bytes; returns number of bytes received.
+@noabort(strict)
+export fun pl011_rx_buf(mmio: &mut Mmio, dst: &mut Slice<U8>): U64 {
+  var count = 0u64
+  var empty = false
+  for (i in 0u64 until dst.len) {
+    if (!empty) {
+      val v = pl011_try_rx(mmio)
+      if (v < PL011_RX_NONE) {
+        dst[i] = v.truncU8()
+        count = count +% 1u64
+      } else {
+        empty = true
+      }
+    }
+  }
+  count
+}
+
+// Non-blocking check: true iff TX FIFO is empty and transmitter is not busy.
+@noabort(strict)
+export fun pl011_is_tx_idle(mmio: &mut Mmio): Bool {
+  mmio.withWindowBool(0u64, PL011_WINDOW_MIN, false) { dev ->
+    val fr = dev.read32(PL011_FR)
+    pl011_tx_empty(fr) && !pl011_is_busy(fr)
+  }
+}
+
+// Bounded-spin flush waiting until TX FIFO is empty and transmitter is idle.
+@noabort(strict)
+export fun pl011_flush(mmio: &mut Mmio, maxSpins: U32): Bool {
+  var done = false
+  for (s in 0u32 until maxSpins) {
+    if (!done) {
+      if (pl011_is_tx_idle(mmio)) {
+        done = true
+      }
+    }
+  }
+  done
+}
+
+// Capability attenuation demo: narrow the PL011 MMIO window to ONLY the 4-byte Flag Register
+// at `PL011_FR` (`0x18`) and read it at offset 0 of the attenuated sub-window.
+@noabort(strict)
+export fun pl011_read_flags_attenuated(mmio: Mmio): U32 {
+  var m = mmio
+  m.withWindowU32(PL011_FR, 4u64, 0u32) { frWin ->
+    frWin.read32(0u64)
+  }
+}
+
+// ---- Kernel-Verified Hardware Laws (`proof by bv`) ----
+
+law pl011_baud_fbrd_6bit(div64: U64):
+  pl011_baud_fbrd_of_div(div64) < 64u32
+  proof by bv
+
+law pl011_baud_ibrd_16bit(div64: U64):
+  !pl011_baud_div_valid(div64) ||
+  (pl011_baud_ibrd_of_div(div64) >= 1u32 && pl011_baud_ibrd_of_div(div64) <= 0xFFFFu32)
+  proof by bv
+
+law pl011_baud_div_reconstructs(div64: U64):
+  !pl011_baud_div_valid(div64) ||
+  ((pl011_baud_ibrd_of_div(div64).toU64() << 6u64) | pl011_baud_fbrd_of_div(div64).toU64()) == div64
+  proof by bv
+
+law pl011_baud_zero_rejected(clk: U64):
+  pl011_baud_div64(clk, 0u64) == 0u64 && !pl011_baud_div_valid(0u64)
+  proof by bv
+
+law pl011_baud_qemu_virt_115200():
+  pl011_baud_div_valid(pl011_baud_div64(24000000u64, 115200u64)) &&
+  pl011_baud_ibrd_of_div(pl011_baud_div64(24000000u64, 115200u64)) == 13u32 &&
+  pl011_baud_fbrd_of_div(pl011_baud_div64(24000000u64, 115200u64)) == 1u32
+  proof by bv
+
+law pl011_txff_rxfe_flag_exact(fr: U32):
+  (pl011_tx_full(fr) == (((fr >> 5u32) & 1u32) == 1u32)) &&
+  (pl011_rx_empty(fr) == (((fr >> 4u32) & 1u32) == 1u32)) &&
+  (pl011_is_busy(fr) == (((fr >> 3u32) & 1u32) == 1u32)) &&
+  (pl011_tx_empty(fr) == (((fr >> 7u32) & 1u32) == 1u32))
+  proof by bv
+
+law pl011_txff_independent_of_rxfe(fr: U32):
+  pl011_tx_full(fr ^ PL011_FR_RXFE) == pl011_tx_full(fr) &&
+  pl011_rx_empty(fr ^ PL011_FR_TXFF) == pl011_rx_empty(fr)
+  proof by bv
+
+law pl011_ctrl_encodings():
+  pl011_make_lcr_8n1(true) == 0x70u32 &&
+  pl011_make_lcr_8n1(false) == 0x60u32 &&
+  pl011_make_cr_enable() == 0x0301u32
+  proof by bv

@@ -1,0 +1,8 @@
+// Negative test: out-of-bounds MMIO access must be rejected by `clever c --freestanding`.
+@noabort(strict)
+export fun mmio_oob_bad(mmio: &mut Mmio): U32 {
+  mmio.withWindowU32(0u64, 0x10u64, 0u32) { dev ->
+    // 0x10 is out of bounds for a 16-byte window [0x00..0x0F]
+    dev.read32(0x10u64)
+  }
+}

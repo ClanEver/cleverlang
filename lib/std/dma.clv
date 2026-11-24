@@ -1,0 +1,116 @@
+package std
+
+// Linear DMA buffer ownership primitives for freestanding hardware drivers.
+//
+// Models exclusive CPU vs. device ownership over fixed-size DMA descriptor pools with zero
+// heap allocation and zero runtime traps (`@noabort(strict)`). A slot in `DMA_DEV_OWNED`
+// state is owned by the hardware DMA engine: the CPU is forbidden from reading or writing
+// its backing buffer until the device returns it via the completion/used ring.
+
+const DMA_SLOT_FREE: U8 = 0u8
+const DMA_SLOT_CPU: U8 = 1u8
+const DMA_SLOT_DEV: U8 = 2u8
+
+const DMA_POOL_CAP: U64 = 16u64
+const DMA_POOL_MASK: U16 = 15u16
+const DMA_NO_SLOT: U32 = 0xFFFFu32
+
+// Cacheline-aligned linear ownership table for a 16-slot DMA descriptor pool.
+@align(64)
+data DmaSlotPool(
+  val state: Array<U8, 16>,
+  val freeCount: U16,
+  val cpuCount: U16,
+  val devCount: U16
+)
+
+@noabort(strict)
+fun dmaPoolInit(): DmaSlotPool =
+  DmaSlotPool([0u8; 16], 16u16, 0u16, 0u16)
+
+@noabort(strict)
+inline fun dmaSlotValid(slot: U32): Bool = slot < 16u32
+
+@noabort(strict)
+inline fun dmaStateCanCpuAccess(st: U8): Bool = st == DMA_SLOT_CPU
+
+@noabort(strict)
+fun dmaCanCpuAccess(pool: &DmaSlotPool, slot: U32): Bool {
+  if (slot >= 16u32) { return false }
+  pool.state[slot.toU64()] == DMA_SLOT_CPU
+}
+
+@noabort(strict)
+fun dmaIsInflight(pool: &DmaSlotPool, slot: U32): Bool {
+  if (slot >= 16u32) { return false }
+  pool.state[slot.toU64()] == DMA_SLOT_DEV
+}
+
+// Acquire a free slot for CPU population (`FREE -> CPU`).
+// Returns slot index in `0..15`, or `DMA_NO_SLOT` (`0xFFFF`) when full.
+@noabort(strict)
+fun dmaPoolAlloc(pool: &mut DmaSlotPool): U32 {
+  if (pool.freeCount == 0u16) { return DMA_NO_SLOT }
+  var found = DMA_NO_SLOT
+  for (i in 0u64 until 16u64) {
+    if (found == DMA_NO_SLOT && pool.state[i] == DMA_SLOT_FREE) {
+      pool.state[i] = DMA_SLOT_CPU
+      pool.freeCount = pool.freeCount -% 1u16
+      pool.cpuCount = pool.cpuCount +% 1u16
+      found = i.truncU32()
+    }
+  }
+  found
+}
+
+// Hand an owned slot to the DMA device (`CPU -> DEV`). Fails if not CPU-owned.
+@noabort(strict)
+fun dmaPoolSubmit(pool: &mut DmaSlotPool, slot: U32): Bool {
+  if (slot >= 16u32) { return false }
+  val idx = slot.toU64()
+  if (pool.state[idx] != DMA_SLOT_CPU) { return false }
+  pool.state[idx] = DMA_SLOT_DEV
+  pool.cpuCount = pool.cpuCount -% 1u16
+  pool.devCount = pool.devCount +% 1u16
+  true
+}
+
+// Reclaim a completed slot from the DMA device (`DEV -> CPU`). Fails if not device-owned.
+@noabort(strict)
+fun dmaPoolComplete(pool: &mut DmaSlotPool, slot: U32): Bool {
+  if (slot >= 16u32) { return false }
+  val idx = slot.toU64()
+  if (pool.state[idx] != DMA_SLOT_DEV) { return false }
+  pool.state[idx] = DMA_SLOT_CPU
+  pool.devCount = pool.devCount -% 1u16
+  pool.cpuCount = pool.cpuCount +% 1u16
+  true
+}
+
+// Return a CPU-owned slot back to the free pool (`CPU -> FREE`).
+@noabort(strict)
+fun dmaPoolRelease(pool: &mut DmaSlotPool, slot: U32): Bool {
+  if (slot >= 16u32) { return false }
+  val idx = slot.toU64()
+  if (pool.state[idx] != DMA_SLOT_CPU) { return false }
+  pool.state[idx] = DMA_SLOT_FREE
+  pool.cpuCount = pool.cpuCount -% 1u16
+  pool.freeCount = pool.freeCount +% 1u16
+  true
+}
+
+// Ring index helpers for power-of-two 16-entry DMA rings with 16-bit wraparound counters.
+@noabort(strict)
+inline fun dmaRingSlot(idx: U16): U16 = idx & DMA_POOL_MASK
+
+@noabort(strict)
+inline fun dmaRingNext(idx: U16): U16 = idx +% 1u16
+
+@noabort(strict)
+inline fun dmaRingPending(prodIdx: U16, consIdx: U16): U16 = prodIdx -% consIdx
+
+// Pure conservation predicate: `free + cpu + dev == 16` without overflow.
+@noabort(strict)
+fun dmaCountsConserved(freeC: U16, cpuC: U16, devC: U16): Bool =
+  freeC <= 16u16 && cpuC <= 16u16 && devC <= 16u16 &&
+  (freeC.toU32() + cpuC.toU32() + devC.toU32()) == 16u32

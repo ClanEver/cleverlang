@@ -486,8 +486,8 @@ def lexAttr (s : LState) : Except String LState :=
       | some k => .ok ((s.advTo (k + 1)).push (.attr name (some (sliceStr src (j + 1) k))) p)
     else
     if src[j]? == some '(' then
-      -- `@name(word)` (`@noabort(strict)`, SPEC-v3 §4.3): the argument is the bare word
-      if ((src[j + 1]?).map isIdentStart).getD false then
+      -- `@name(word)` (`@noabort(strict)`, SPEC-v3 §4.3) or `@name(digits)` (`@align(64)`)
+      if ((src[j + 1]?).map fun c => isIdentStart c || c.isDigit).getD false then
         let k := wordEnd src (j + 1)
         if src[k]? == some ')' then .ok ((s.advTo (k + 1)).push (.attr name (some (sliceStr src (j + 1) k))) p)
         else .error (p.errorAt s!"`@{name}(`: expected `)` after the argument")

@@ -40,6 +40,10 @@ structure Reach where
   hostCalls  : Nat := 0
   deriving Inhabited
 
+/-- Hardware MMIO ops (`Clever/Prelude/mmio.clv`) are emitted inline as volatile accesses and
+CPU fences by the C backend, not external hosted runtime calls. -/
+def isMmioSymbol (n : String) : Bool := n.startsWith "clever_mmio_"
+
 /-- Is this trap reason excluded from the plain `@noabort` obligation (resource and boundary traps)? -/
 def excluded : TrapReason → Bool
   | .outOfMemory | .boundary => true
@@ -59,8 +63,10 @@ partial def scan (m : Module) (fn : String) (acc : Reach × List String) :
         else
           let info := (m.sites[site]?).getD {}
           ({ r with sites := r.sites ++ [{ func := fn, reason, info }] }, seen, [])
-      | .call .extern _ _ _ => ({ r with hostCalls := r.hostCalls + 1 }, seen, [])
-      | .halloc .. | .hrealloc .. => ({ r with allocates := true }, seen, [])
+      | .call .extern _ callee _ =>
+        if isMmioSymbol callee then (r, seen, [])
+        else ({ r with hostCalls := r.hostCalls + 1 }, seen, [])
+      | .halloc .. | .hfree .. | .hrealloc .. => ({ r with allocates := true }, seen, [])
       | .call .direct _ callee _ => (r, seen, [callee])
       | .par callee _ _ => (r, seen, [callee])
       | .block _ b | .loop _ b =>
@@ -115,5 +121,25 @@ def report (core : Core.Program) (m : Module) : List String × Bool := Id.run do
       lines := lines ++
         [s!"noabort     {f.name}: noabort (excluding resource, boundary and host traps): proven ({counts})"]
   return (lines, ok)
+
+/-- Check every exported function (and everything reachable from it in `m`) for `--freestanding`:
+zero remaining traps (including boundary/resource traps), zero heap allocations, zero `par`/task
+runtime calls, and zero non-MMIO external calls. -/
+def checkFreestanding (m : Module) : List String × Bool := Id.run do
+  let mut errs : List String := []
+  for (_, f) in m.exports do
+    let r := reach m [f.name]
+    if !r.sites.isEmpty then
+      let sites := r.sites.map fun s =>
+        let whereAt := if s.info.pos.line == 0 then "" else s!" at {s.info.pos.line}:{s.info.pos.col}"
+        s!"{s.func}: {s.reason}{whereAt}"
+      errs := errs ++ [s!"freestanding {f.name}: remaining trap sites ({" ; ".intercalate sites})"]
+    if r.allocates then
+      errs := errs ++ [s!"freestanding {f.name}: heap allocation is forbidden in `--freestanding` mode"]
+    if r.checkPoints > 0 then
+      errs := errs ++ [s!"freestanding {f.name}: boundary/stack traps ({r.checkPoints}) are forbidden in `--freestanding` mode"]
+    if r.hostCalls > 0 then
+      errs := errs ++ [s!"freestanding {f.name}: external host calls ({r.hostCalls}) are forbidden in `--freestanding` mode"]
+  return (errs, errs.isEmpty)
 
 end Clever.Flow.NoAbort

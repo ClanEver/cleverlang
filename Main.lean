@@ -58,7 +58,7 @@ def usage : String :=
   clever check F
   clever run F fn args... [--target c|wasm|js [--no-opt]] [--interp=fast|spec] [--stats]
   clever run F --calls CALLS [--target c|wasm|js [--no-opt]] [--interp=fast|spec]
-  clever c F [-o out.c] [--no-opt] [--opt-off P1,P2,...] [--count-checks]
+  clever c F [-o out.c] [--no-opt] [--opt-off P1,P2,...] [--count-checks] [--freestanding]
   clever wasm F -o out.wasm [--no-opt] [--opt-off P1,P2,...] [--via-c | --direct]
   clever wasm-c F [-o out.c] [--no-opt]
     c, wasm, wasm-c: [--caps=host] [--trap=return] [--heap=host (wasm)]
@@ -150,6 +150,7 @@ where
     | "--trap=abort" :: rest, pos, o => go rest pos { o with host := { o.host with trapReturn := false } }
     | "--heap=host" :: rest, pos, o => go rest pos { o with host := { o.host with heapHost := true } }
     | "--heap=builtin" :: rest, pos, o => go rest pos { o with host := { o.host with heapHost := false } }
+    | "--freestanding" :: rest, pos, o => go rest pos { o with host := { o.host with freestanding := true } }
     | "--clock" :: s :: rest, pos, o =>
       go rest pos { o with clock := (Driver.parseNat? s).getD o.clock }
     | "--exe" :: rest, pos, o => go rest pos { o with exe := true }
@@ -505,6 +506,15 @@ def mainCompiler (argv : List String) : IO UInt32 := do
     else pure none
   if countChecks && pos.head? != some "c" then
     IO.eprintln "clever: --count-checks is an option of `clever c` (SPEC-v2 §7.3)"
+    return 2
+  if o.host.freestanding && pos.head? != some "c" then
+    IO.eprintln "clever: --freestanding is an option of `clever c`"
+    return 2
+  if o.host.freestanding && o.exe then
+    IO.eprintln "clever c: --freestanding cannot be combined with --exe"
+    return 2
+  if o.host.freestanding && countChecks then
+    IO.eprintln "clever c: --freestanding cannot be combined with --count-checks"
     return 2
   let debugCFile := match out with
     | some p => if p.endsWith ".c" then p else p ++ ".c"

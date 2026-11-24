@@ -1866,6 +1866,17 @@ partial def parseDecl : P Decl := do
     | .data d => return .data { d with derives := d.derives ++ ds }
     | .enum d => return .enum { d with derives := d.derives ++ ds }
     | d => failAt d.pos "`@derive` must be followed by a `data` or `enum` declaration"
+  | .attr "align" arg =>
+    -- `@align(N)` on a `data` declaration: minimum alignment in bytes (power of two, <= 4096)
+    bump_
+    let some s := arg | failAt t.pos "`@align` needs a power-of-two byte alignment, e.g. `@align(64)`"
+    let some n := s.toNat? | failAt t.pos s!"`@align({s})`: alignment must be a power of two (1..4096)"
+    let pow2 (k : Nat) : Bool := k ≥ 1 && k ≤ 4096 && (k &&& (k - 1)) == 0
+    unless pow2 n do failAt t.pos s!"`@align({n})`: alignment must be a power of two between 1 and 4096"
+    skipNls
+    match ← parseDecl with
+    | .data d => return .data { d with align := max d.align n }
+    | d => failAt d.pos "`@align` must be followed by a `data` declaration"
   | .attr "noabort" arg =>
     -- `@noabort` / `@noabort(strict)` on the next function declaration (SPEC-v3 §4.3)
     bump_
@@ -1907,13 +1918,14 @@ partial def parseDecl : P Decl := do
         skipNls
         n ← peek
       -- an `extern fun` member (its host symbol by `@symbol("sym")` or `= "sym"`), or an
-      -- ordinary function: an attenuation or a helper over the capability (SPEC-v3 §4.4)
+      -- ordinary (optionally `inline`) function: an attenuation or helper over the capability
       let ext := n.tok == .kw .extern
-      unless ext || n.tok == .kw .fun do
-        failAt n.pos s!"a member of `cap class {name}` is `extern fun m(&this, ...)` or `fun m(this, ...)`"
-      if ext then bump_
+      let inl := !ext && n.tok == .ident "inline"
+      unless ext || inl || n.tok == .kw .fun do
+        failAt n.pos s!"a member of `cap class {name}` is `extern fun m(&this, ...)` or `[inline] fun m(this, ...)`"
+      if ext || inl then bump_
       if !ext && sym.isSome then failAt n.pos "`@symbol` names the host symbol of an `extern fun` member"
-      let f ← parseFun n.pos false ext false (some name)
+      let f ← parseFun n.pos false ext inl (some name)
       let ok := match f.params.head? with
         | some q => q.name == "this"
         | none => false

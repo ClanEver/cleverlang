@@ -1435,8 +1435,10 @@ partial def go (C : Ctx) (frs : Array Frame) (fi : Nat) (f : FFunc) (pc bp : USi
         let vs := (imp.params.zip vals.toList).map fun (t, r) => r.toVal t
         let M : Mem := { b := B, h := H, out := X.out, err := X.err, ws := X.ws }
         let size := B.size
+        let builtIn := (mmioCall imp.name vs M sp.toNat C.P.roLo C.P.roHi).orElse fun _ =>
+          C.P.world.bind (ioCall · imp.name vs M sp.toNat C.P.roLo C.P.roHi)
         let res : Option (Outcome × Mem) :=
-          match C.P.world.bind (ioCall · imp.name vs M sp.toNat C.P.roLo C.P.roHi) with
+          match builtIn with
           | some (.error _) => none
           | some (.ok r) => some r
           | none =>

@@ -2566,7 +2566,7 @@ partial def getData (p : Pos) (n : String) : ElabM DataDef := do
     if ← mentionsBusyEnum t then
       throwAt f.pos s!"not implemented yet: a record field (`{n}.{f.name}`) inside the definition of a recursive enum; hold the value in an enum variant instead"
     fields := fields ++ [{ name := f.name, ty := t, labels, priv := f.priv, privLines := f.privLines }]
-  let dd : DataDef := { name := n, fields, tparams := d.tparams.map (·.2) }
+  let dd : DataDef := { name := n, fields, tparams := d.tparams.map (·.2), align := d.align }
   modify fun s => { s with datas := s.datas ++ [dd], dataBusy := s.dataBusy.erase n }
   return dd
 
@@ -4594,7 +4594,8 @@ partial def elabTemplateCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.
         tplBusy := if once then d.name :: s.tplBusy else s.tplBusy
         tplCtx := some { extra, binds := cbinds, tsubst := σ, tvars := tvs, bounds := tbs, name := c } }
       let valueParams := ps.filterMap fun (q, prm?, _) => prm?.map fun _ => q
-      elabFunc { d with name := c, params := valueParams, tparams := [], bounds := [] }
+      elabFunc { d with name := c, params := valueParams, tparams := [], bounds := [],
+                        isInline := d.isInline || d.name.startsWith "Mmio$withWindow" }
       modify fun s => { s with tplBusy := s.tplBusy.erase d.name }
       pure c
   let callee ← if tvs.isEmpty then pure copy else do
@@ -4735,8 +4736,9 @@ partial def elabLambda (lp : Pos) (ps? : Option (List (Pos × String))) (body : 
     caps.map (fun c => { pos := lp, name := c.name, ty := c.ty, mode := c.mode, labels := capLabel c.name }) ++
     (locals.zipIdx.map fun ((n, t, m), k) =>
       { pos := lp, name := n, ty := t, mode := m, labels := (want.labels[k]?).getD .pub })
+  let isMmioLam := stored.isNone && params.any (fun p => p.ty == .record "Mmio")
   let lf : Func := { pos := lp, name, params, ret := want.ret, body := some e', tparams := tvs,
-                     bounds := (← get).tbounds, retLabels := want.retLabels }
+                     isInline := isMmioLam, bounds := (← get).tbounds, retLabels := want.retLabels }
   modify fun s => { s with funcs := s.funcs ++ [lf], genFuncs := s.genFuncs ++ [name],
                            sigs := (name, { params, ret := want.ret, tparams := tvs }) :: s.sigs }
   let target ← if tvs.isEmpty then pure name else do

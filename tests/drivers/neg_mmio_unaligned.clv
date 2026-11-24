@@ -1,0 +1,8 @@
+// Negative test: misaligned 32-bit MMIO access must be rejected by `clever c --freestanding`.
+@noabort(strict)
+export fun mmio_unaligned_bad(mmio: &mut Mmio): U32 {
+  mmio.withWindowU32(0u64, 0x40u64, 0u32) { dev ->
+    // offset 0x02 is NOT 4-byte aligned
+    dev.read32(0x02u64)
+  }
+}

@@ -107,7 +107,9 @@ def emitType (l : Lang) (env : RecordEnv) (t : Ty) : Except String (List String)
     let offs := fieldOffsets env d
     match l with
     | .c =>
-      let fs ← d.fields.mapM fun f => do pure s!"  {← cDecl f.ty (ident .c f.name)};"
+      let fs ← d.fields.zipIdx.mapM fun (f, i) => do
+        let al := if i == 0 && d.align > 1 then s!"_Alignas({align}) " else ""
+        pure s!"  {al}{← cDecl f.ty (ident .c f.name)};"
       pure ([s!"/* data {r} */", s!"struct {r} \{"] ++ fs ++ ["};",
         s!"_Static_assert(sizeof(struct {r}) == {size}, \"{r}: size\");",
         s!"_Static_assert(_Alignof(struct {r}) == {align}, \"{r}: alignment\");"] ++
@@ -115,7 +117,8 @@ def emitType (l : Lang) (env : RecordEnv) (t : Ty) : Except String (List String)
           s!"_Static_assert(offsetof(struct {r}, {ident .c f.name}) == {o}, \"{r}.{f.name}: offset\");") ++ [""])
     | .rust =>
       let fs ← d.fields.mapM fun f => do pure s!"    pub {ident .rust f.name}: {← fieldTy .rust f.ty},"
-      pure ([s!"/// `data {r}`", "#[repr(C)]", "#[derive(Clone, Copy, Debug, PartialEq, Eq)]",
+      let reprAttr := if d.align > 1 then s!"#[repr(C, align({align}))]" else "#[repr(C)]"
+      pure ([s!"/// `data {r}`", reprAttr, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]",
         s!"pub struct {r} \{"] ++ fs ++ ["}",
         s!"const _: () = assert!(core::mem::size_of::<{r}>() == {size});",
         s!"const _: () = assert!(core::mem::align_of::<{r}>() == {align});"] ++

@@ -37,6 +37,9 @@ def requireNoabort (argv : List String) (k : List String → IO UInt32) : IO UIn
     | "c" :: f :: _ => some f
     | _ => none
   let some file := file? | k rest
+  -- When `--freestanding` is also set, `Driver.compileCWarn` runs both `@noabort` and
+  -- freestanding checks on the exact Flow module built with the user's `--tv` / `--use-proofs`.
+  if rest.contains "--freestanding" then return ← k rest
   let some src ← readSrc file | return 2
   match (do Driver.buildFlow (← Driver.frontend src) .c) with
   | .error e => IO.eprintln (Driver.formatError file e); return 1

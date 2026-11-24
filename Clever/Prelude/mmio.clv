@@ -1,0 +1,128 @@
+// Hardware MMIO capability and memory barriers (freestanding & simulated drivers).
+// Embedded in the compiler: a program that names `Mmio` or `MmioRegion` gets it (`Driver.parse`).
+//
+// `Mmio` is an affine capability granting exclusive authority over a bounded physical register
+// window `[base, base + size)`. Every access carries compile-time checked bounds and natural
+// alignment contracts (`@noabort(strict)` eliminates every check when proven statically):
+//   - 8-bit:  `off < size`
+//   - 32-bit: `size >= 4 && off <= size -% 4 && (off & 3) == 0`
+//   - 64-bit: `size >= 8 && off <= size -% 8 && (off & 7) == 0`
+//
+// Under the C backend (both normal and `--freestanding`), the compiler emits inline `volatile`
+// memory accesses and `__atomic_thread_fence` barriers with zero runtime library dependency and
+// zero external symbols (`nm -u` clean). In the interpreter and Lean model, accesses run against
+// a deterministic host-simulated register map / pure oracle model so drivers can be formally
+// verified and simulated without physical hardware.
+
+pure extern fun mmioOracle8(base: U64, off: U64, op: U64): U8
+pure extern fun mmioOracle32(base: U64, off: U64, op: U64): U32
+pure extern fun mmioOracle64(base: U64, off: U64, op: U64): U64
+
+data MmioRegion(val base: U64, val size: U64, val ops: U64)
+
+fun MmioRegion.read8(&mut this, off: U64): U8 {
+  val v = mmioOracle8(this.base, off, this.ops)
+  this = MmioRegion(this.base, this.size, this.ops +% 1u64)
+  v
+}
+fun MmioRegion.write8(&mut this, off: U64, v: U8) {
+  this = MmioRegion(this.base, this.size, this.ops +% 1u64)
+}
+fun MmioRegion.read32(&mut this, off: U64): U32 {
+  val v = mmioOracle32(this.base, off, this.ops)
+  this = MmioRegion(this.base, this.size, this.ops +% 1u64)
+  v
+}
+fun MmioRegion.write32(&mut this, off: U64, v: U32) {
+  this = MmioRegion(this.base, this.size, this.ops +% 1u64)
+}
+fun MmioRegion.read64(&mut this, off: U64): U64 {
+  val v = mmioOracle64(this.base, off, this.ops)
+  this = MmioRegion(this.base, this.size, this.ops +% 1u64)
+  v
+}
+fun MmioRegion.write64(&mut this, off: U64, v: U64) {
+  this = MmioRegion(this.base, this.size, this.ops +% 1u64)
+}
+fun MmioRegion.fenceRead(&mut this) {
+  this = MmioRegion(this.base, this.size, this.ops +% 1u64)
+}
+fun MmioRegion.fenceWrite(&mut this) {
+  this = MmioRegion(this.base, this.size, this.ops +% 1u64)
+}
+fun MmioRegion.fenceFull(&mut this) {
+  this = MmioRegion(this.base, this.size, this.ops +% 1u64)
+}
+
+@world
+cap class Mmio models MmioRegion {
+  extern fun read8(&mut this, off: U64): U8
+    requires off < this.size
+    = "clever_mmio_read8"
+
+  extern fun write8(&mut this, off: U64, v: U8)
+    requires off < this.size
+    = "clever_mmio_write8"
+
+  extern fun read32(&mut this, off: U64): U32
+    requires this.size >= 4u64 && off <= this.size -% 4u64 && (off & 3u64) == 0u64
+    = "clever_mmio_read32"
+
+  extern fun write32(&mut this, off: U64, v: U32)
+    requires this.size >= 4u64 && off <= this.size -% 4u64 && (off & 3u64) == 0u64
+    = "clever_mmio_write32"
+
+  extern fun read64(&mut this, off: U64): U64
+    requires this.size >= 8u64 && off <= this.size -% 8u64 && (off & 7u64) == 0u64
+    = "clever_mmio_read64"
+
+  extern fun write64(&mut this, off: U64, v: U64)
+    requires this.size >= 8u64 && off <= this.size -% 8u64 && (off & 7u64) == 0u64
+    = "clever_mmio_write64"
+
+  extern fun fenceRead(&mut this) = "clever_mmio_fence_read"
+  extern fun fenceWrite(&mut this) = "clever_mmio_fence_write"
+  extern fun fenceFull(&mut this) = "clever_mmio_fence_full"
+
+  // Byte length of this MMIO register window.
+  inline fun windowSize(&this): U64 = this.size
+
+  // Capability attenuation: restrict this window to `[off, off + len)`.
+  fun subWindow(this, off: U64, len: U64): Mmio
+    requires off <= this.size && len <= this.size -% off
+  {
+    Mmio(this.base +% off, len, this.ops)
+  }
+
+  // Checked borrowed attenuation: runs `body` on a local sub-window `[off, off + len)` of
+  // statically known size `len`, returning `fallback` if out of bounds (zero traps).
+  fun withWindowBool(&mut this, off: U64, len: U64, fallback: Bool, body: (&mut Mmio) -> Bool): Bool {
+    val sz = this.size
+    if (off > sz || len > sz -% off) { return fallback }
+    val b = this.base
+    var sub = Mmio(b +% off, len, this.ops)
+    val r = body(sub)
+    this = Mmio(b, sz, sub.ops)
+    r
+  }
+
+  fun withWindowU32(&mut this, off: U64, len: U64, fallback: U32, body: (&mut Mmio) -> U32): U32 {
+    val sz = this.size
+    if (off > sz || len > sz -% off) { return fallback }
+    val b = this.base
+    var sub = Mmio(b +% off, len, this.ops)
+    val r = body(sub)
+    this = Mmio(b, sz, sub.ops)
+    r
+  }
+
+  fun withWindowU64(&mut this, off: U64, len: U64, fallback: U64, body: (&mut Mmio) -> U64): U64 {
+    val sz = this.size
+    if (off > sz || len > sz -% off) { return fallback }
+    val b = this.base
+    var sub = Mmio(b +% off, len, this.ops)
+    val r = body(sub)
+    this = Mmio(b, sz, sub.ops)
+    r
+  }
+}

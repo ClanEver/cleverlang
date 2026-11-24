@@ -409,6 +409,8 @@ structure DataDef where
   /-- An instance of a generic type made by Mono, named `Pair<U32, U64>`: the generic and
   its type arguments. -/
   instOf : Option (String × List Ty) := none
+  /-- `@align(N)`: explicit minimum alignment in bytes (`0` = natural). -/
+  align : Nat := 0
   deriving Repr, BEq, Inhabited
 
 namespace VariantDef
@@ -520,7 +522,7 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
     | some d =>
       let (end_, al) := d.fields.foldl (fun (off, al) f =>
         let fa := Ty.alignOf env f.ty
-        (alignUp off fa + Ty.sizeOf env f.ty, max al fa)) (0, 1)
+        (alignUp off fa + Ty.sizeOf env f.ty, max al fa)) (0, max d.align 1)
       alignUp end_ al
   | t@(.adt ..) =>
     match env.enumDef? t with
@@ -552,7 +554,7 @@ partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
   | .record r =>
     match env.find? r with
     | none => 1
-    | some d => d.fields.foldl (fun al f => max al (Ty.alignOf env f.ty)) 1
+    | some d => d.fields.foldl (fun al f => max al (Ty.alignOf env f.ty)) (max d.align 1)
   | t@(.adt ..) =>
     match env.enumDef? t with
     | none => 1
