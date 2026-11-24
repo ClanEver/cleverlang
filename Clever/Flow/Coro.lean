@@ -399,13 +399,11 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
       let masked ← newLocal (.bv .w64) "masked"
       let key ← newLocal (.bv .w64) "key"
       let wstatus ← newLocal (.bv .w64) "wstatus"
-      let lk ← lockI
-      let ul ← unlockI
       let maskVal : Nat := (1 <<< 60) - 1
       let suspBody : List Inst :=
         [.bin masked .and .w64 v (.imm .w64 maskVal),
          .bin key .or .w64 (.local masked) (.imm .w64 tag),
-         lk, .call .direct [] waitIdFn [.local st.s, .local key], ul,
+         .call .direct [] waitIdFn [.local st.s, .local key],
          .call .direct [wstatus] waitStatusFn [.local st.s],
          .call .direct [] saveMarker [],
          .store .w64 { base := .local st.fr, offset := frState } (.imm .w64 k),

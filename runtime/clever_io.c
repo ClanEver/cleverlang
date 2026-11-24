@@ -1992,6 +1992,9 @@ uint64_t clever_net_close(uint8_t *net, uint64_t h) {
     return 0;
   }
   if (!clv_fdtbl_clear(clv_net_chunks, h)) return CLV_FAIL;
+#if defined(CLV_TASKS_RUNTIME) && !defined(CLEVER_SIM) && !defined(CLEVER_RT_SEQUENTIAL)
+  clv_tasks_fd_closed((int)(h - 1));
+#endif
   return close((int)(h - 1)) == 0 ? 0 : CLV_FAIL;
 }
 
@@ -2489,5 +2492,8 @@ uint64_t clever_net_udp_close(uint8_t *net, uint64_t s) {
     if (atomic_compare_exchange_weak_explicit(slot, &cur, 0, memory_order_acq_rel, memory_order_acquire))
       break;
   }
+#if defined(CLV_TASKS_RUNTIME) && !defined(CLEVER_SIM) && !defined(CLEVER_RT_SEQUENTIAL)
+  clv_tasks_fd_closed((int)idx);
+#endif
   return close((int)idx) == 0 ? 0 : CLV_FAIL;
 }

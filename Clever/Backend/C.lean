@@ -924,7 +924,7 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
 /-- The heap runtime (`runtime/clever_heap.h`, SPEC-v3 §2.4: size-class slabs and calloc
 natively, calloc under sanitizers, free lists on wasm32), printed into every unit that allocates, after its limit.
 Lake does not track the file: a change to it needs a change here (or a clean build of this
-module) to reach the binary (rev 3). -/
+module) to reach the binary (rev 4). -/
 def heapRuntime : String := include_str "../../runtime/clever_heap.h"
 
 def heapPrelude (m : Flow.Module) : List String :=
@@ -1091,10 +1091,12 @@ def parPrelude : List String := [
 `CLV_HEAP_TASKS` makes the heap counter atomic (`runtime/clever_heap.h`). -/
 def tasksPrelude : List String := [
   "#if !defined(CLEVER_SIM) && !defined(CLEVER_RT_SEQUENTIAL)",
+  "#define CLV_TASKS_RUNTIME 1",
   "void clv_tasks_lock(void *s);",
   "void clv_tasks_unlock(void *s);",
   "void clv_tasks_wait_key(uint64_t key);",
   "void clv_tasks_signal(uint64_t key);",
+  "void clv_tasks_fd_closed(int fd);",
   "void clv_tasks_run(uint8_t *s, uint64_t (*dispatch)(uint64_t fn, uint8_t *frame, uint8_t *s));",
   "#endif"]
 

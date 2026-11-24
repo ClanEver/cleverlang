@@ -1523,7 +1523,7 @@ def runWorld (core : Core.Program) (clock seed : Nat) (engine : Flow.InterpFast.
     | .error reason => IO.eprintln s!"trap: {reason}"; return .ok 3
 
 /-- `runtime/clever_io.c`: the C host of the standard capabilities. Lake does not track
-`include_str`: change this comment when the file changes (rev 7). -/
+`include_str`: change this comment when the file changes (rev 8). -/
 def ioRuntimeC : String := include_str "../runtime/clever_io.c"
 
 /-- A native executable's C (`clever c F --exe`): the program's C, the standard
