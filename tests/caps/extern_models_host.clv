@@ -1,0 +1,11 @@
+// SPEC-v3 §4.7: `pure extern fun f(..) models g` calls `g` in model mode (default / interp /
+// proofs) and calls the foreign C symbol `f` in `--caps=host` mode!
+
+fun slowMix(x: U64, y: U64): U64 = x *% 3u64 +% y +% 100u64
+
+pure extern fun fastMix(x: U64, y: U64): U64 models slowMix
+
+export fun compute(x: U64, y: U64): U64 = fastMix(x, y)
+
+law fastMix_matches_model(x: U64, y: U64): fastMix(x, y) == x *% 3u64 +% y +% 100u64
+  proof by bv

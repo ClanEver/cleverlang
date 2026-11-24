@@ -1219,10 +1219,15 @@ def netCall (name : String) (args : List Val) (M : Mem)
     match (ws.netH[l - 1]?).join with
     | some (.listener port) | some (.udp port) => ret ws M (if l == 0 then 0 else port)
     | _ => ret ws M 0
-  | "clever_net_accept", [.bv _ l] =>
+  | "clever_net_accept", [.bv _ l]
+  | "clever_net_accept_nb", [.bv _ l] =>
     match (ws.netH[l - 1]?).join with
     | some (.listener _) => if l == 0 then ret ws M 0 else peer ws
     | _ => ret ws M 0
+  | "clever_net_set_nonblock", [.bv _ h] =>
+    match (ws.netH[h - 1]?).join with
+    | some (.listener _) | some (.conn _ _ _ _) | some (.udp _) => ret ws M (if h == 0 then fsFail else 0)
+    | _ => ret ws M fsFail
   | "clever_net_recv", [.bv _ c, .ptr x, .bv _ n]
   | "clever_net_recv_timeout", [.bv _ c, .ptr x, .bv _ n, .bv _ _] =>
     match (ws.netH[c - 1]?).join with
@@ -1240,6 +1245,23 @@ def netCall (name : String) (args : List Val) (M : Mem)
       let line := s!"net {c}: {netEscape bs}\n"
       ret ws { M with err := M.err ++ line.toUTF8 } n
     | _ => ret ws M fsFail
+  | "clever_net_send2", [.bv _ c, .ptr a, .bv _ an, .ptr b, .bv _ bn] =>
+    match (ws.netH[c - 1]?).join with
+    | some (.conn _ _ _ sh) =>
+      if c == 0 || sh then return ← ret ws M fsFail
+      let bs := (← rd a an) ++ (← rd b bn)
+      let line := s!"net {c}: {netEscape bs}\n"
+      ret ws { M with err := M.err ++ line.toUTF8 } (an + bn)
+    | _ => ret ws M fsFail
+  | "clever_net_send_file", [.bv _ c, .bv _ fh, .bv _ off, .bv _ len] =>
+    match (ws.netH[c - 1]?).join, (if fh == 0 then none else (ws.fileH[fh - 1]?).join) with
+    | some (.conn _ _ _ sh), some (p, _, m) =>
+      if c == 0 || sh || (m != 0 && m != 3) then return ← ret ws M fsFail
+      let content := ((ws.files.find? (·.1 == p)).map (·.2)).getD .empty
+      let bs := content.extract (min off content.size) (min content.size (off + len))
+      let line := s!"net {c}: {netEscape bs}\n"
+      ret ws { M with err := M.err ++ line.toUTF8 } bs.size
+    | _, _ => ret ws M fsFail
   | "clever_net_close", [.bv _ h] =>
     if h ≥ 1 && ((ws.netH[h - 1]?).join).isSome then
       ret { ws with netH := ws.netH.set! (h - 1) none, netW := ws.netW.filter (·.1 != h) } M 0
@@ -1249,10 +1271,32 @@ def netCall (name : String) (args : List Val) (M : Mem)
   | "clever_net_watch", [.bv _ p, .bv _ h, .bv _ i] =>
     match (ws.netH[p - 1]?).join, (ws.netH[h - 1]?).join with
     | some .poller, some (.listener _) | some .poller, some (.conn _ _ _ _) | some .poller, some (.udp _) =>
-      if p == 0 || h == 0 || i > 3 then return ← ret ws M fsFail
+      if p == 0 || h == 0 || i > 7 then return ← ret ws M fsFail
+      let rw := i % 4
       let netW := ws.netW.filter (·.1 != h)
-      ret { ws with netW := if i == 0 then netW else netW.push (h, p, i) } M 0
+      ret { ws with netW := if rw == 0 then netW else netW.push (h, p, rw) } M 0
     | _, _ => ret ws M fsFail
+  | "clever_net_watch_batch", [.bv _ p, .ptr x, .bv _ n] =>
+    match (ws.netH[p - 1]?).join with
+    | some .poller =>
+      if p == 0 then return ← ret ws M fsFail
+      let bs ← rd x n
+      let cnt := n / 16
+      let mut netW := ws.netW
+      let mut applied := 0
+      for k in List.range cnt do
+        let h := le64 bs (16 * k)
+        let i := le64 bs (16 * k + 8)
+        if h ≥ 1 && i ≤ 7 then
+          match (ws.netH[h - 1]?).join with
+          | some (.listener _) | some (.conn _ _ _ _) | some (.udp _) =>
+            let rw := i % 4
+            netW := netW.filter (·.1 != h)
+            if rw != 0 then netW := netW.push (h, p, rw)
+            applied := applied + 1
+          | _ => pure ()
+      ret { ws with netW } M applied
+    | _ => ret ws M fsFail
   | "clever_net_wait", [.bv _ p, .ptr x, .bv _ n, .bv _ _] =>
     match (ws.netH[p - 1]?).join with
     | some .poller =>
@@ -1274,9 +1318,17 @@ def netCall (name : String) (args : List Val) (M : Mem)
       ret ws M evs.size
     | _ => ret ws M fsFail
   | "clever_net_pair", [] => ret ws M 0
-  | "clever_net_listen_on", [.ptr _, .bv _ _, .bv _ port] =>
+  | "clever_net_listen_on", [.ptr _, .bv _ _, .bv _ port]
+  | "clever_net_listen_reuseport", [.ptr _, .bv _ _, .bv _ port] =>
     ret { ws with netH := ws.netH.push (some (.listener (if port == 0 then 40000 else port))) } M (ws.netH.size + 1)
-  | "clever_net_connect_timeout", [.ptr _, .bv _ _, .bv _ _, .bv _ _] => peer ws
+  | "clever_net_connect_timeout", [.ptr _, .bv _ _, .bv _ _, .bv _ _]
+  | "clever_net_connect_start", [.ptr _, .bv _ _, .bv _ _] => peer ws
+  | "clever_net_connect_check", [.bv _ c] =>
+    match (ws.netH[c - 1]?).join with
+    | some (.conn _ _ _ _) => ret ws M (if c == 0 then fsFail else 0)
+    | _ => ret ws M fsFail
+  | "clever_net_trap_signals", [] => ret ws M 0
+  | "clever_net_stopped", [] => ret ws M 0
   | "clever_net_shutdown", [.bv _ c] =>
     match (ws.netH[c - 1]?).join with
     | some (.conn b pos i _) =>
@@ -1375,6 +1427,9 @@ def ioCall (w : World) (name : String) (args : List Val) (M : Mem) (sp roLo roHi
   | "clever_io_clock_now", [.ptr o] | "clever_io_wall_now", [.ptr o] => some do
     let (n, M) ← next o
     pure (.returned [.bv .w64 ((w.clock + n) % 2 ^ 64)], M)
+  | "clever_io_clock_deadline", [.ptr o, .bv _ ms] => some do
+    let (n, M) ← next o
+    pure (.returned [.bv .w64 ((w.clock + n + ms * 1000000) % 2 ^ 64)], M)
   | "clever_io_read", [.ptr o, .ptr x, .bv _ n] => some do
     let st ← rd o 16
     let pos := le64 st 8
@@ -1392,8 +1447,27 @@ def ioCall (w : World) (name : String) (args : List Val) (M : Mem) (sp roLo roHi
     let v := ((w.env.find? (·.1.toUTF8.toList == k.toList)).bind (·.2[i]?)).map (·.toNat)
     pure (.returned [.bv .w64 (v.getD 0)], M)
   | "clever_io_random", [.ptr o] => some do
-    let (n, M) ← next o
-    pure (.returned [.bv .w64 (splitMix64 w.seed n)], M)
+    let st ← rd o 16
+    let n := le64 st 0
+    let stream := le64 st 8
+    let seed := if stream == 0 then w.seed else w.seed ^^^ ((stream * 0xD1B54A32D192ED03) % 2 ^ 64)
+    let M ← wr M o (le64Bytes ((n + 1) % 2 ^ 64))
+    pure (.returned [.bv .w64 (splitMix64 seed n)], M)
+  | "clever_io_random_fill", [.ptr o, .ptr bp, .bv _ len] => some do
+    let st ← rd o 16
+    let n := le64 st 0
+    let stream := le64 st 8
+    let seed := if stream == 0 then w.seed else w.seed ^^^ ((stream * 0xD1B54A32D192ED03) % 2 ^ 64)
+    let words := if len == 0 then 0 else (len - 1) / 8 + 1
+    let M ← wr M o (le64Bytes ((n + words) % 2 ^ 64))
+    let mut out := ByteArray.emptyWithCapacity len
+    for k in List.range words do
+      let v := splitMix64 seed (n + k)
+      let wb := le64Bytes v
+      let rem := len - out.size
+      out := out ++ wb.extract 0 (min 8 rem)
+    let M ← wr M bp out
+    pure (.returned [.bv .w64 len], M)
   | "ioArgCount", [] => some (pure (.returned [.bv .w64 w.args.size], M))
   | "ioArgLen", [.bv _ i] => some (pure (.returned [.bv .w64 ((w.args[i]?).map (·.size) |>.getD 0)], M))
   | "ioArgByte", [.bv _ i, .bv _ k] =>

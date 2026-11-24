@@ -1504,6 +1504,13 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
       let elseIgnores := if (call0.splitOn "STATE").length > 1 then [] else [s!"  (void){st};"]
       bodies := bodies ++ [s!"/* Flow function {f.name}: the task mutex (SPEC-v3 §10.9 C5) */",
         sig ++ " {", simGuard] ++ ignores ++ ["#else"] ++ elseIgnores ++ ["  " ++ call, "#endif", "}", ""]
+    else if tasksPar && f.name == "clv$sched$waitstatus" then
+      let sig ← signature cname f locals
+      let st := match f.params[0]? with
+        | some k => ((locals.get? k).map lname).getD "0"
+        | none => "0"
+      bodies := bodies ++ ["/* Flow function clv$sched$waitstatus: 1 in sim/seq, 3 in native OS reactor */",
+        sig ++ " {", s!"  (void){st};", simGuard, "  return 1u;", "#else", "  return 3u;", "#endif", "}", ""]
     else if tasksPar && f.name == "clv$sched$run" then
       let some (dname, _) := funcs.get? "clv$dispatch" | throw "C backend: a scheduler without `clv$dispatch`"
       let simName := cname ++ "_sim"

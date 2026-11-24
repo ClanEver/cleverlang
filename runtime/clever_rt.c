@@ -35,9 +35,299 @@
 #endif
 #include "clever_rt.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#else
+#include <sys/event.h>
+#endif
+
+/* ---- shared OS reactor (kqueue/epoll) & min-heap timer wheel for clv_tasks_run ---- */
+
+#define CLV_KEY_TAG_SHIFT 60u
+#define CLV_KEY_VAL_MASK  (((uint64_t)1 << 60) - 1u)
+#define CLV_KEY_TASK      1u
+#define CLV_KEY_SCOPE     2u
+#define CLV_KEY_CHAN      3u
+#define CLV_KEY_CHANSPACE 4u
+#define CLV_KEY_IOREAD    5u
+#define CLV_KEY_IOWRITE   6u
+#define CLV_KEY_TIMER     7u
+#define CLV_WAKE_IDENT    0xC1E7E0u
+
+static uint64_t clv_mono_ns(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  uint64_t ns = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+  return ns & CLV_KEY_VAL_MASK;
+}
+
+typedef struct {
+  uint64_t deadline;
+  uint64_t id;
+} clv_timer_t;
+
+typedef struct {
+  clv_timer_t *v;
+  uint64_t len, cap;
+} clv_timer_heap;
+
+static void clv_timer_push(clv_timer_heap *h, uint64_t deadline, uint64_t id) {
+  if (h->len == h->cap) {
+    if (h->cap > (uint64_t)(SIZE_MAX / (2 * sizeof *h->v))) abort();
+    uint64_t nc = h->cap ? 2 * h->cap : 64;
+    clv_timer_t *nv = realloc(h->v, (size_t)nc * sizeof *nv);
+    if (!nv) abort();
+    h->v = nv;
+    h->cap = nc;
+  }
+  uint64_t i = h->len++;
+  while (i > 0) {
+    uint64_t p = (i - 1) >> 1;
+    if (h->v[p].deadline <= deadline) break;
+    h->v[i] = h->v[p];
+    i = p;
+  }
+  h->v[i].deadline = deadline;
+  h->v[i].id = id;
+}
+
+static clv_timer_t clv_timer_pop(clv_timer_heap *h) {
+  clv_timer_t top = h->v[0];
+  clv_timer_t last = h->v[--h->len];
+  uint64_t i = 0;
+  for (;;) {
+    uint64_t l = (i << 1) + 1;
+    if (l >= h->len) break;
+    uint64_t r = l + 1;
+    uint64_t c = (r < h->len && h->v[r].deadline < h->v[l].deadline) ? r : l;
+    if (last.deadline <= h->v[c].deadline) break;
+    h->v[i] = h->v[c];
+    i = c;
+  }
+  if (h->len > 0) h->v[i] = last;
+  return top;
+}
+
+typedef struct {
+  uint64_t *rv;
+  uint64_t rlen, rcap;
+  uint64_t *wv;
+  uint64_t wlen, wcap;
+  uint8_t armed; /* bit 0: read armed, bit 1: write armed */
+} clv_io_slot;
+
+typedef struct {
+  int fd;
+  uint8_t mask; /* bit 0: readable/eof/err, bit 1: writable/eof/err */
+} clv_io_ev;
+
+static clv_io_slot *clv_io_slot_at(clv_io_slot **slots, uint64_t *cap, int fd) {
+  if (fd < 0) return 0;
+  uint64_t idx = (uint64_t)fd;
+  if (idx >= *cap) {
+    if (idx >= (uint64_t)(SIZE_MAX / sizeof(clv_io_slot))) abort();
+    uint64_t nc = *cap ? *cap : 64;
+    while (nc <= idx) {
+      if (nc > (uint64_t)(SIZE_MAX / (2 * sizeof(clv_io_slot)))) { nc = idx + 1; break; }
+      nc *= 2;
+    }
+    clv_io_slot *ns = realloc(*slots, (size_t)nc * sizeof(clv_io_slot));
+    if (!ns) abort();
+    __builtin_memset(ns + *cap, 0, (size_t)(nc - *cap) * sizeof(clv_io_slot));
+    *slots = ns;
+    *cap = nc;
+  }
+  return &(*slots)[idx];
+}
+
+static void clv_io_waiter_push(uint64_t **arr, uint64_t *len, uint64_t *cap, uint64_t id) {
+  if (*len == *cap) {
+    uint64_t nc = *cap ? 2 * (*cap) : 4;
+    uint64_t *nv = realloc(*arr, (size_t)nc * sizeof(uint64_t));
+    if (!nv) abort();
+    *arr = nv;
+    *cap = nc;
+  }
+  (*arr)[(*len)++] = id;
+}
+
+static void clv_io_slots_free(clv_io_slot *slots, uint64_t cap) {
+  for (uint64_t i = 0; i < cap; i++) {
+    free(slots[i].rv);
+    free(slots[i].wv);
+  }
+  free(slots);
+}
+
+static int clv_reactor_open(int *rfd, int *wfd) {
+  if (*rfd >= 0) return 1;
+#ifdef __linux__
+  int ep = epoll_create1(EPOLL_CLOEXEC);
+  if (ep < 0) return 0;
+  int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  if (efd < 0) {
+    close(ep);
+    return 0;
+  }
+  struct epoll_event ev = {0};
+  ev.events = EPOLLIN;
+  ev.data.fd = efd;
+  if (epoll_ctl(ep, EPOLL_CTL_ADD, efd, &ev) != 0) {
+    close(efd);
+    close(ep);
+    return 0;
+  }
+  *rfd = ep;
+  *wfd = efd;
+  return 1;
+#else
+  int kq = kqueue();
+  if (kq < 0) return 0;
+  if (fcntl(kq, F_SETFD, FD_CLOEXEC) != 0) {
+    close(kq);
+    return 0;
+  }
+  struct kevent ch;
+  EV_SET(&ch, CLV_WAKE_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, 0);
+  if (kevent(kq, &ch, 1, 0, 0, 0) != 0) {
+    close(kq);
+    return 0;
+  }
+  *rfd = kq;
+  *wfd = -1;
+  return 1;
+#endif
+}
+
+static void clv_reactor_wake(int rfd, int wfd) {
+  if (rfd < 0) return;
+#ifdef __linux__
+  if (wfd >= 0) {
+    uint64_t one = 1;
+    ssize_t r = write(wfd, &one, sizeof one);
+    (void)r;
+  }
+#else
+  (void)wfd;
+  struct kevent ch;
+  EV_SET(&ch, CLV_WAKE_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, 0);
+  (void)kevent(rfd, &ch, 1, 0, 0, 0);
+#endif
+}
+
+static int clv_reactor_arm(int rfd, int fd, clv_io_slot *slot, int want_write) {
+  if (rfd < 0 || fd < 0) return 0;
+#ifdef __linux__
+  uint8_t want = (uint8_t)(slot->armed | (want_write ? 2u : 1u));
+  if (want == slot->armed) return 1;
+  struct epoll_event ev = {0};
+  ev.events = ((want & 1u) ? (EPOLLIN | EPOLLRDHUP) : 0u) |
+              ((want & 2u) ? EPOLLOUT : 0u) | EPOLLONESHOT;
+  ev.data.fd = fd;
+  if (epoll_ctl(rfd, EPOLL_CTL_MOD, fd, &ev) != 0) {
+    if (errno != ENOENT || epoll_ctl(rfd, EPOLL_CTL_ADD, fd, &ev) != 0) return 0;
+  }
+  slot->armed = want;
+  return 1;
+#else
+  uint8_t bit = want_write ? 2u : 1u;
+  if (slot->armed & bit) return 1;
+  struct kevent ch;
+  EV_SET(&ch, fd, want_write ? EVFILT_WRITE : EVFILT_READ, EV_ADD | EV_ENABLE | EV_ONESHOT, 0, 0, 0);
+  if (kevent(rfd, &ch, 1, 0, 0, 0) != 0) return 0;
+  slot->armed |= bit;
+  return 1;
+#endif
+}
+
+static int clv_reactor_wait(int rfd, int wfd, uint64_t deadline, clv_io_ev *out, int max_out, int nonblock) {
+  if (rfd < 0 || max_out <= 0) return 0;
+  if (max_out > 256) max_out = 256;
+#ifdef __linux__
+  struct epoll_event ev[256];
+  int timeout = -1;
+  if (nonblock) {
+    timeout = 0;
+  } else if (deadline != UINT64_MAX) {
+    uint64_t now = clv_mono_ns();
+    if (deadline <= now) {
+      timeout = 0;
+    } else {
+      uint64_t rem_ns = deadline - now;
+      uint64_t ms = (rem_ns + 999999u) / 1000000u;
+      timeout = ms > (uint64_t)INT32_MAX ? INT32_MAX : (int)ms;
+    }
+  }
+  int r;
+  do r = epoll_wait(rfd, ev, max_out, timeout);
+  while (r < 0 && errno == EINTR && !nonblock && deadline == UINT64_MAX);
+  if (r <= 0) return 0;
+  int n = 0;
+  for (int i = 0; i < r; i++) {
+    int fd = ev[i].data.fd;
+    if (fd == wfd) {
+      uint64_t tmp;
+      ssize_t dr = read(wfd, &tmp, sizeof tmp);
+      (void)dr;
+      continue;
+    }
+    uint8_t m = 0;
+    if (ev[i].events & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) m |= 1u;
+    if (ev[i].events & (EPOLLOUT | EPOLLHUP | EPOLLERR)) m |= 2u;
+    if (m) {
+      out[n].fd = fd;
+      out[n].mask = m;
+      n++;
+    }
+  }
+  return n;
+#else
+  (void)wfd;
+  struct kevent ev[256];
+  struct timespec ts, *tp = 0;
+  if (nonblock) {
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    tp = &ts;
+  } else if (deadline != UINT64_MAX) {
+    uint64_t now = clv_mono_ns();
+    if (deadline <= now) {
+      ts.tv_sec = 0;
+      ts.tv_nsec = 0;
+    } else {
+      uint64_t rem = deadline - now;
+      ts.tv_sec = (time_t)(rem / 1000000000u);
+      ts.tv_nsec = (long)(rem % 1000000000u);
+    }
+    tp = &ts;
+  }
+  int r;
+  do r = kevent(rfd, 0, 0, ev, max_out, tp);
+  while (r < 0 && errno == EINTR && !nonblock && deadline == UINT64_MAX);
+  if (r <= 0) return 0;
+  int n = 0;
+  for (int i = 0; i < r; i++) {
+    if (ev[i].filter == EVFILT_USER) continue;
+    uint8_t m = 0;
+    if (ev[i].filter == EVFILT_READ) m |= 1u;
+    if (ev[i].filter == EVFILT_WRITE) m |= 2u;
+    if (m) {
+      out[n].fd = (int)ev[i].ident;
+      out[n].mask = m;
+      n++;
+    }
+  }
+  return n;
+#endif
+}
 
 #ifndef CLEVER_RT_SEQUENTIAL
 
@@ -507,6 +797,13 @@ typedef struct {
   clv_keymap sigs;  /* the last signal of each other wait key */
   clv_dense tsig, ssig; /* the last signal of each task's and each scope's end */
   clv_dense live;   /* scope id -> its tasks not done */
+  clv_timer_heap timers; /* min-heap of pending keyTimer waiters */
+  clv_io_slot *io_slots; /* fd-indexed I/O readiness waiters */
+  uint64_t io_cap, nio;  /* nio: total tasks currently blocked on I/O */
+  int reactor_fd, wake_fd;
+  int reactor_polling;   /* 1 while a thread is inside kevent/epoll_wait */
+  uint64_t reactor_deadline;
+  uint64_t poll_ticks;
   uint64_t known, epoch, sigseq, running;
   int stop, multi; /* multi: other threads poll too */
   /* what an idle thread looks at without the lock, published by every unlock */
@@ -560,6 +857,13 @@ static void clv_tasks_wake_parked(clv_tasks_t *t) {
   if (!atomic_load_explicit(&t->sleepers, memory_order_seq_cst)) return;
   pthread_mutex_lock(&t->pm);
   pthread_cond_signal(&t->pc);
+  pthread_mutex_unlock(&t->pm);
+}
+
+static void clv_tasks_wake_all_parked(clv_tasks_t *t) {
+  if (!atomic_load_explicit(&t->sleepers, memory_order_seq_cst)) return;
+  pthread_mutex_lock(&t->pm);
+  pthread_cond_broadcast(&t->pc);
   pthread_mutex_unlock(&t->pm);
 }
 
@@ -695,6 +999,93 @@ void clv_tasks_signal(uint64_t key) {
   else clv_tasks_wake(t, key);
 }
 
+/* Wake only tasks with key == 0 (`nany`); never collides with any tagged wait key. */
+static void clv_tasks_wake_any(clv_tasks_t *t) {
+  uint8_t *tbl = clv_tbl(t->s);
+  uint64_t k = 0;
+  for (uint64_t i = 0; i < t->blocked.len; i++) {
+    uint64_t id = t->blocked.v[i], bk = t->bkey[i];
+    if (bk == 0) {
+      clv_st(tbl + 32 * id + 24, 0);
+      clv_ids_push(&t->ready, id);
+    } else {
+      t->blocked.v[k] = id;
+      t->bkey[k++] = bk;
+    }
+  }
+  t->blocked.len = k;
+  t->nany = 0;
+}
+
+static uint64_t clv_tasks_fire_timers(clv_tasks_t *t, uint64_t now) {
+  uint8_t *tbl = clv_tbl(t->s);
+  uint64_t woke = 0;
+  while (t->timers.len > 0 && t->timers.v[0].deadline <= now) {
+    clv_timer_t tm = clv_timer_pop(&t->timers);
+    clv_st(tbl + 32 * tm.id + 24, 0);
+    clv_ids_push(&t->ready, tm.id);
+    woke++;
+  }
+  return woke;
+}
+
+static void clv_tasks_deliver_io(clv_tasks_t *t, const clv_io_ev *evs, int nev) {
+  if (nev <= 0) return;
+  uint8_t *tbl = clv_tbl(t->s);
+  for (int i = 0; i < nev; i++) {
+    int fd = evs[i].fd;
+    if (fd < 0 || (uint64_t)fd >= t->io_cap) continue;
+    clv_io_slot *slot = &t->io_slots[fd];
+    uint8_t m = evs[i].mask;
+#ifdef __linux__
+    /* EPOLLONESHOT disarmed both directions on delivery. */
+    slot->armed = 0;
+#else
+    if (m & 1u) slot->armed &= (uint8_t)~1u;
+    if (m & 2u) slot->armed &= (uint8_t)~2u;
+#endif
+    if (m & 1u) {
+      for (uint64_t j = 0; j < slot->rlen; j++) {
+        uint64_t id = slot->rv[j];
+        clv_st(tbl + 32 * id + 24, 0);
+        clv_ids_push(&t->ready, id);
+      }
+      t->nio -= slot->rlen;
+      slot->rlen = 0;
+    }
+    if (m & 2u) {
+      for (uint64_t j = 0; j < slot->wlen; j++) {
+        uint64_t id = slot->wv[j];
+        clv_st(tbl + 32 * id + 24, 0);
+        clv_ids_push(&t->ready, id);
+      }
+      t->nio -= slot->wlen;
+      slot->wlen = 0;
+    }
+#ifdef __linux__
+    /* Full-duplex: if the other direction still has waiters, re-arm EPOLLONESHOT. */
+    if (slot->rlen > 0 && !clv_reactor_arm(t->reactor_fd, fd, slot, 0)) {
+      for (uint64_t j = 0; j < slot->rlen; j++) {
+        uint64_t id = slot->rv[j];
+        clv_st(tbl + 32 * id + 24, 0);
+        clv_ids_push(&t->ready, id);
+      }
+      t->nio -= slot->rlen;
+      slot->rlen = 0;
+    }
+    if (slot->wlen > 0 && !clv_reactor_arm(t->reactor_fd, fd, slot, 1)) {
+      for (uint64_t j = 0; j < slot->wlen; j++) {
+        uint64_t id = slot->wv[j];
+        clv_st(tbl + 32 * id + 24, 0);
+        clv_ids_push(&t->ready, id);
+      }
+      t->nio -= slot->wlen;
+      slot->wlen = 0;
+    }
+#endif
+  }
+}
+
 static void clv_tasks_loop(clv_tasks_t *t) {
   clv_tcur = t;
   clv_tasks_lock(t->s);
@@ -703,10 +1094,55 @@ static void clv_tasks_loop(clv_tasks_t *t) {
     clv_tasks_absorb(t);
     if (clv_ld(clv_tbl(t->s) + 24) >= 2) { /* task 0, the entry, is done */
       t->stop = 1;
+      if (t->reactor_polling) clv_reactor_wake(t->reactor_fd, t->wake_fd);
       break;
     }
+    /* Periodic non-blocking reactor & timer tick to prevent I/O starvation under CPU load. */
+    if (t->ready.len > 0 && (++t->poll_ticks & 63u) == 0 &&
+        (t->nio > 0 || t->timers.len > 0) && !t->reactor_polling) {
+      if (t->timers.len > 0) clv_tasks_fire_timers(t, clv_mono_ns());
+      if (t->nio > 0 && t->reactor_fd >= 0) {
+        t->reactor_polling = 1;
+        t->running++;
+        int rfd = t->reactor_fd, wfd = t->wake_fd;
+        clv_tasks_unlock(t->s);
+        clv_io_ev evs[256];
+        int nev = clv_reactor_wait(rfd, wfd, UINT64_MAX, evs, 256, 1);
+        clv_tasks_lock(t->s);
+        t->reactor_polling = 0;
+        t->running--;
+        clv_tasks_deliver_io(t, evs, nev);
+        if (t->ready.len > 1) clv_tasks_wake_all_parked(t);
+      }
+    }
     if (t->ready.len == 0) {
-      if (t->running == 0) __builtin_trap(); /* deadlock */
+      if (t->timers.len > 0 && clv_tasks_fire_timers(t, clv_mono_ns()) > 0) continue;
+      if (t->nio == 0 && t->timers.len == 0) {
+        if (t->running == 0) __builtin_trap(); /* true deadlock */
+        clv_tasks_unlock(t->s);
+        int searching = clv_tasks_idle(t);
+        clv_tasks_lock(t->s);
+        if (searching) atomic_fetch_sub_explicit(&t->searching, 1, memory_order_acq_rel);
+        continue;
+      }
+      if (!t->reactor_polling) {
+        if (!clv_reactor_open(&t->reactor_fd, &t->wake_fd)) abort();
+        t->reactor_polling = 1;
+        t->running++;
+        uint64_t dl = t->timers.len > 0 ? t->timers.v[0].deadline : UINT64_MAX;
+        t->reactor_deadline = dl;
+        int rfd = t->reactor_fd, wfd = t->wake_fd;
+        clv_tasks_unlock(t->s);
+        clv_io_ev evs[256];
+        int nev = clv_reactor_wait(rfd, wfd, dl, evs, 256, 0);
+        clv_tasks_lock(t->s);
+        t->reactor_polling = 0;
+        t->running--;
+        clv_tasks_deliver_io(t, evs, nev);
+        if (t->timers.len > 0) clv_tasks_fire_timers(t, clv_mono_ns());
+        if (t->ready.len > 1) clv_tasks_wake_all_parked(t);
+        continue;
+      }
       clv_tasks_unlock(t->s);
       int searching = clv_tasks_idle(t);
       clv_tasks_lock(t->s);
@@ -725,26 +1161,59 @@ static void clv_tasks_loop(clv_tasks_t *t) {
     clv_tasks_lock(t->s);
     t->running--;
     tbl = clv_tbl(t->s); /* the poll may have grown the table */
-    if (res == 2) {
-      /* blocked, unless what it waits on changed after it looked (or, waiting on nothing
-       * in particular, anything progressed meanwhile) */
-      int changed = clv_twait ? clv_sig_get(t, clv_twait) != clv_twait_seq
-                              : t->epoch != epoch;
-      if (changed) {
-        clv_ids_push(&t->ready, id);
-      } else {
-        clv_st(tbl + 32 * id + 24, 1);
-        if (t->blocked.len == t->bkeycap) {
-          if (t->bkeycap > (uint64_t)(SIZE_MAX / (2 * sizeof(uint64_t)))) abort();
-          uint64_t nc = t->bkeycap ? 2 * t->bkeycap : 256;
-          uint64_t *nb = realloc(t->bkey, (size_t)nc * sizeof(uint64_t));
-          if (!nb) abort();
-          t->bkey = nb;
-          t->bkeycap = nc;
+    if (res == 2 || res == 3) {
+      if (res == 3) {
+        t->epoch++;
+        if (t->nany) clv_tasks_wake_any(t);
+      }
+      uint64_t tag = clv_twait >> CLV_KEY_TAG_SHIFT;
+      if (tag == CLV_KEY_TIMER) {
+        uint64_t dl = clv_twait & CLV_KEY_VAL_MASK;
+        if (dl == 0 || dl <= clv_mono_ns()) {
+          clv_ids_push(&t->ready, id);
+        } else {
+          clv_st(tbl + 32 * id + 24, 1);
+          clv_timer_push(&t->timers, dl, id);
+          if (t->reactor_polling && dl < t->reactor_deadline) {
+            t->reactor_deadline = dl;
+            clv_reactor_wake(t->reactor_fd, t->wake_fd);
+          }
         }
-        t->bkey[t->blocked.len] = clv_twait;
-        if (!clv_twait) t->nany++;
-        clv_ids_push(&t->blocked, id);
+      } else if (tag == CLV_KEY_IOREAD || tag == CLV_KEY_IOWRITE) {
+        int fd = (int)(clv_twait & CLV_KEY_VAL_MASK);
+        int want_write = (tag == CLV_KEY_IOWRITE);
+        clv_io_slot *slot = clv_reactor_open(&t->reactor_fd, &t->wake_fd)
+          ? clv_io_slot_at(&t->io_slots, &t->io_cap, fd) : 0;
+        if (!slot || !clv_reactor_arm(t->reactor_fd, fd, slot, want_write)) {
+          /* Closed/invalid fd: wake immediately so caller observes error instead of hanging. */
+          clv_ids_push(&t->ready, id);
+        } else {
+          clv_st(tbl + 32 * id + 24, 1);
+          if (want_write) clv_io_waiter_push(&slot->wv, &slot->wlen, &slot->wcap, id);
+          else clv_io_waiter_push(&slot->rv, &slot->rlen, &slot->rcap, id);
+          t->nio++;
+        }
+      } else {
+        /* blocked, unless what it waits on changed after it looked (or, waiting on nothing
+         * in particular, anything progressed meanwhile) */
+        int changed = clv_twait ? clv_sig_get(t, clv_twait) != clv_twait_seq
+                                : t->epoch != epoch;
+        if (changed) {
+          clv_ids_push(&t->ready, id);
+        } else {
+          clv_st(tbl + 32 * id + 24, 1);
+          if (t->blocked.len == t->bkeycap) {
+            if (t->bkeycap > (uint64_t)(SIZE_MAX / (2 * sizeof(uint64_t)))) abort();
+            uint64_t nc = t->bkeycap ? 2 * t->bkeycap : 256;
+            uint64_t *nb = realloc(t->bkey, (size_t)nc * sizeof(uint64_t));
+            if (!nb) abort();
+            t->bkey = nb;
+            t->bkeycap = nc;
+          }
+          t->bkey[t->blocked.len] = clv_twait;
+          if (!clv_twait) t->nany++;
+          clv_ids_push(&t->blocked, id);
+        }
       }
     } else {
       t->epoch++;
@@ -760,7 +1229,7 @@ static void clv_tasks_loop(clv_tasks_t *t) {
         clv_ids_push(&t->ready, id);
       }
       /* tasks that wait on nothing in particular wake on any progress */
-      if (t->nany) clv_tasks_wake(t, ((uint64_t)7 << 60));
+      if (t->nany) clv_tasks_wake_any(t);
     }
   }
   clv_tasks_unlock(t->s);
@@ -817,6 +1286,9 @@ void clv_tasks_run(uint8_t *s, clv_dispatch_fn dispatch) {
   __builtin_memset(&t, 0, sizeof t);
   t.s = s;
   t.dispatch = dispatch;
+  t.reactor_fd = -1;
+  t.wake_fd = -1;
+  t.reactor_deadline = UINT64_MAX;
   atomic_init(&t.avail, 0);
   atomic_init(&t.nrun, 1);
   atomic_init(&t.astop, 0);
@@ -843,6 +1315,10 @@ void clv_tasks_run(uint8_t *s, clv_dispatch_fn dispatch) {
     pthread_mutex_unlock(&clv_tq_mu);
     pthread_mutex_unlock(&clv_tq_root);
   }
+  if (t.wake_fd >= 0) close(t.wake_fd);
+  if (t.reactor_fd >= 0) close(t.reactor_fd);
+  clv_io_slots_free(t.io_slots, t.io_cap);
+  free(t.timers.v);
   free(t.ready.v);
   free(t.blocked.v);
   free(t.bkey);
@@ -970,6 +1446,10 @@ typedef struct {
   uint64_t bkeycap, nany;
   clv_seq_keymap sigs;
   clv_seq_dense tsig, ssig, live;
+  clv_timer_heap timers;
+  clv_io_slot *io_slots;
+  uint64_t io_cap, nio;
+  int reactor_fd, wake_fd;
   uint64_t known, epoch, sigseq;
 } clv_seq_tasks_t;
 
@@ -1061,17 +1541,113 @@ void clv_tasks_signal(uint64_t key) {
   else clv_seq_wake(t, key);
 }
 
+static void clv_seq_wake_any(clv_seq_tasks_t *t) {
+  uint8_t *tbl = clv_seq_tbl(t->s);
+  uint64_t k = 0;
+  for (uint64_t i = 0; i < t->blocked.len; i++) {
+    uint64_t id = t->blocked.v[i], bk = t->bkey[i];
+    if (bk == 0) {
+      clv_seq_st(tbl + 32 * id + 24, 0);
+      clv_seq_ids_push(&t->ready, id);
+    } else {
+      t->blocked.v[k] = id;
+      t->bkey[k++] = bk;
+    }
+  }
+  t->blocked.len = k;
+  t->nany = 0;
+}
+
+static uint64_t clv_seq_fire_timers(clv_seq_tasks_t *t, uint64_t now) {
+  uint8_t *tbl = clv_seq_tbl(t->s);
+  uint64_t woke = 0;
+  while (t->timers.len > 0 && t->timers.v[0].deadline <= now) {
+    clv_timer_t tm = clv_timer_pop(&t->timers);
+    clv_seq_st(tbl + 32 * tm.id + 24, 0);
+    clv_seq_ids_push(&t->ready, tm.id);
+    woke++;
+  }
+  return woke;
+}
+
+static void clv_seq_deliver_io(clv_seq_tasks_t *t, const clv_io_ev *evs, int nev) {
+  if (nev <= 0) return;
+  uint8_t *tbl = clv_seq_tbl(t->s);
+  for (int i = 0; i < nev; i++) {
+    int fd = evs[i].fd;
+    if (fd < 0 || (uint64_t)fd >= t->io_cap) continue;
+    clv_io_slot *slot = &t->io_slots[fd];
+    uint8_t m = evs[i].mask;
+#ifdef __linux__
+    slot->armed = 0;
+#else
+    if (m & 1u) slot->armed &= (uint8_t)~1u;
+    if (m & 2u) slot->armed &= (uint8_t)~2u;
+#endif
+    if (m & 1u) {
+      for (uint64_t j = 0; j < slot->rlen; j++) {
+        uint64_t id = slot->rv[j];
+        clv_seq_st(tbl + 32 * id + 24, 0);
+        clv_seq_ids_push(&t->ready, id);
+      }
+      t->nio -= slot->rlen;
+      slot->rlen = 0;
+    }
+    if (m & 2u) {
+      for (uint64_t j = 0; j < slot->wlen; j++) {
+        uint64_t id = slot->wv[j];
+        clv_seq_st(tbl + 32 * id + 24, 0);
+        clv_seq_ids_push(&t->ready, id);
+      }
+      t->nio -= slot->wlen;
+      slot->wlen = 0;
+    }
+#ifdef __linux__
+    if (slot->rlen > 0 && !clv_reactor_arm(t->reactor_fd, fd, slot, 0)) {
+      for (uint64_t j = 0; j < slot->rlen; j++) {
+        uint64_t id = slot->rv[j];
+        clv_seq_st(tbl + 32 * id + 24, 0);
+        clv_seq_ids_push(&t->ready, id);
+      }
+      t->nio -= slot->rlen;
+      slot->rlen = 0;
+    }
+    if (slot->wlen > 0 && !clv_reactor_arm(t->reactor_fd, fd, slot, 1)) {
+      for (uint64_t j = 0; j < slot->wlen; j++) {
+        uint64_t id = slot->wv[j];
+        clv_seq_st(tbl + 32 * id + 24, 0);
+        clv_seq_ids_push(&t->ready, id);
+      }
+      t->nio -= slot->wlen;
+      slot->wlen = 0;
+    }
+#endif
+  }
+}
+
 void clv_tasks_run(uint8_t *s, clv_dispatch_fn dispatch) {
   clv_seq_tasks_t t;
   __builtin_memset(&t, 0, sizeof t);
   t.s = s;
   t.dispatch = dispatch;
+  t.reactor_fd = -1;
+  t.wake_fd = -1;
   clv_seq_tasks_t *prev = clv_seq_tcur;
   clv_seq_tcur = &t;
   for (;;) {
     clv_seq_absorb(&t);
     if (clv_seq_ld(clv_seq_tbl(t.s) + 24) >= 2) break;
-    if (t.ready.len == 0) __builtin_trap(); /* deadlock */
+    if (t.ready.len == 0) {
+      if (t.timers.len > 0 && clv_seq_fire_timers(&t, clv_mono_ns()) > 0) continue;
+      if (t.nio == 0 && t.timers.len == 0) __builtin_trap(); /* deadlock */
+      if (!clv_reactor_open(&t.reactor_fd, &t.wake_fd)) abort();
+      uint64_t dl = t.timers.len > 0 ? t.timers.v[0].deadline : UINT64_MAX;
+      clv_io_ev evs[256];
+      int nev = clv_reactor_wait(t.reactor_fd, t.wake_fd, dl, evs, 256, 0);
+      clv_seq_deliver_io(&t, evs, nev);
+      if (t.timers.len > 0) clv_seq_fire_timers(&t, clv_mono_ns());
+      continue;
+    }
     uint64_t id = clv_seq_ids_pop(&t.ready);
     uint8_t *tbl = clv_seq_tbl(t.s);
     uint64_t epoch = t.epoch;
@@ -1080,24 +1656,52 @@ void clv_tasks_run(uint8_t *s, clv_dispatch_fn dispatch) {
     clv_seq_twait = 0;
     uint64_t res = t.dispatch(fn, frame, t.s);
     tbl = clv_seq_tbl(t.s);
-    if (res == 2) {
-      int changed = clv_seq_twait ? clv_seq_sig_get(&t, clv_seq_twait) != clv_seq_twait_seq
-                                  : t.epoch != epoch;
-      if (changed) {
-        clv_seq_ids_push(&t.ready, id);
-      } else {
-        clv_seq_st(tbl + 32 * id + 24, 1);
-        if (t.blocked.len == t.bkeycap) {
-          if (t.bkeycap > (uint64_t)(SIZE_MAX / (2 * sizeof(uint64_t)))) abort();
-          uint64_t nc = t.bkeycap ? 2 * t.bkeycap : 256;
-          uint64_t *nb = realloc(t.bkey, (size_t)nc * sizeof(uint64_t));
-          if (!nb) abort();
-          t.bkey = nb;
-          t.bkeycap = nc;
+    if (res == 2 || res == 3) {
+      if (res == 3) {
+        t.epoch++;
+        if (t.nany) clv_seq_wake_any(&t);
+      }
+      uint64_t tag = clv_seq_twait >> CLV_KEY_TAG_SHIFT;
+      if (tag == CLV_KEY_TIMER) {
+        uint64_t dl = clv_seq_twait & CLV_KEY_VAL_MASK;
+        if (dl == 0 || dl <= clv_mono_ns()) {
+          clv_seq_ids_push(&t.ready, id);
+        } else {
+          clv_seq_st(tbl + 32 * id + 24, 1);
+          clv_timer_push(&t.timers, dl, id);
         }
-        t.bkey[t.blocked.len] = clv_seq_twait;
-        if (!clv_seq_twait) t.nany++;
-        clv_seq_ids_push(&t.blocked, id);
+      } else if (tag == CLV_KEY_IOREAD || tag == CLV_KEY_IOWRITE) {
+        int fd = (int)(clv_seq_twait & CLV_KEY_VAL_MASK);
+        int want_write = (tag == CLV_KEY_IOWRITE);
+        clv_io_slot *slot = clv_reactor_open(&t.reactor_fd, &t.wake_fd)
+          ? clv_io_slot_at(&t.io_slots, &t.io_cap, fd) : 0;
+        if (!slot || !clv_reactor_arm(t.reactor_fd, fd, slot, want_write)) {
+          clv_seq_ids_push(&t.ready, id);
+        } else {
+          clv_seq_st(tbl + 32 * id + 24, 1);
+          if (want_write) clv_io_waiter_push(&slot->wv, &slot->wlen, &slot->wcap, id);
+          else clv_io_waiter_push(&slot->rv, &slot->rlen, &slot->rcap, id);
+          t.nio++;
+        }
+      } else {
+        int changed = clv_seq_twait ? clv_seq_sig_get(&t, clv_seq_twait) != clv_seq_twait_seq
+                                    : t.epoch != epoch;
+        if (changed) {
+          clv_seq_ids_push(&t.ready, id);
+        } else {
+          clv_seq_st(tbl + 32 * id + 24, 1);
+          if (t.blocked.len == t.bkeycap) {
+            if (t.bkeycap > (uint64_t)(SIZE_MAX / (2 * sizeof(uint64_t)))) abort();
+            uint64_t nc = t.bkeycap ? 2 * t.bkeycap : 256;
+            uint64_t *nb = realloc(t.bkey, (size_t)nc * sizeof(uint64_t));
+            if (!nb) abort();
+            t.bkey = nb;
+            t.bkeycap = nc;
+          }
+          t.bkey[t.blocked.len] = clv_seq_twait;
+          if (!clv_seq_twait) t.nany++;
+          clv_seq_ids_push(&t.blocked, id);
+        }
       }
     } else {
       t.epoch++;
@@ -1110,10 +1714,14 @@ void clv_tasks_run(uint8_t *s, clv_dispatch_fn dispatch) {
       } else {
         clv_seq_ids_push(&t.ready, id);
       }
-      if (t.nany) clv_seq_wake(&t, ((uint64_t)7 << 60));
+      if (t.nany) clv_seq_wake_any(&t);
     }
   }
   clv_seq_tcur = prev;
+  if (t.wake_fd >= 0) close(t.wake_fd);
+  if (t.reactor_fd >= 0) close(t.reactor_fd);
+  clv_io_slots_free(t.io_slots, t.io_cap);
+  free(t.timers.v);
   free(t.ready.v);
   free(t.blocked.v);
   free(t.bkey);

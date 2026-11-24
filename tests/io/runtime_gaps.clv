@@ -1,0 +1,251 @@
+// Comprehensive verification of all Part A runtime gaps:
+// 1. Lock-free Net/Fs fd tables under multi-threaded load
+// 2. Net.listenReusePort (SO_REUSEPORT) across multiple concurrent worker loops
+// 3. Net.send2 (writev) & Net.sendFile (sendfile)
+// 4. Fast Net.watch + netEdge + Net.watchBatch + Net.connectStart / Net.connectCheck
+// 5. Fs.split() + Rng.split() + Rng.fill(&mut buf)
+// 6. Net.trapSignals() + Net.stopped()
+
+suspend fun fsWorker(fs: Fs, idx: U64, ch: Channel<U64>) {
+  val fh = fs.open(b"sample.txt", 0u64)
+  if (fh == 0u64) {
+    ch.send(0u64)
+    return
+  }
+  var buf = Bytes.zeros(32u64)
+  val n = fs.read(fh, buf)
+  fs.close(fh)
+  var name = Bytes.zeros(64u64)
+  val nl = fs.entry(b".", 0u64, name)
+  val ok = n == 20u64 && buf[0u64] == 72u8 && nl != fsFail
+  ch.send(if (ok) { 1u64 + idx } else { 0u64 })
+}
+
+suspend fun rngWorker(rng: Rng, ch: Channel<U64>) {
+  var buf = Bytes.zeros(512u64)
+  val n = rng.fill(buf)
+  var acc = 0u64
+  var i = 0u64
+  while (i < n) {
+    acc = acc | buf[i].toU64()
+    i = i + 1u64
+  }
+  ch.send(if (n == 512u64 && acc != 0u64) { 1u64 } else { 0u64 })
+}
+
+suspend fun reuseWorker(net: Net, l: U64, ch: Channel<U64>) {
+  var cur = net
+  var served = 0u64
+  while (true) {
+    val c = cur.acceptAsync(l)
+    if (c == 0u64) { break }
+    var buf = Bytes.zeros(16u64)
+    val n = cur.recvAsync(c, buf)
+    if (n > 0u64 && n != fsFail) {
+      val pfx = b"RP:"
+      cur.send2Async(c, pfx, buf.sub(0u64, n))
+      served = served + 1u64
+    }
+    cur.close(c)
+    if (served >= 4u64) { break }
+  }
+  cur.close(l)
+  ch.send(served)
+}
+
+suspend fun main(io: Io): U8 {
+  val (out, err, inp, fs0, clock, rng0, net0, args) = io
+  var fs = fs0
+  var rng = rng0
+  var net = net0
+
+  // 0. Create sample file for Fs.split + sendFile
+  val wf = fs.open(b"sample.txt", 1u64)
+  if (wf == 0u64) { err.println(b"open write failed"); return 1u8 }
+  fs.write(wf, b"HelloSendfileWorld!\n")
+  fs.close(wf)
+
+  // 1. Multi-threaded Fs.split() + Rng.split() + Rng.fill()
+  val fsCh = Channel<U64>(4u64)
+  val rngCh = Channel<U64>(4u64)
+  val (fs1, fs2) = fs.split()
+  val (fsA, fsB) = fs1.split()
+  val (fsC, fsD) = fs2.split()
+  val (rng1, rng2) = rng.split()
+  val (rngA, rngB) = rng1.split()
+  val (rngC, rngD) = rng2.split()
+
+  scope {
+    spawn { fsWorker(fsA, 0u64, fsCh) }
+    spawn { fsWorker(fsB, 1u64, fsCh) }
+    spawn { fsWorker(fsC, 2u64, fsCh) }
+    spawn { rngWorker(rngA, rngCh) }
+    spawn { rngWorker(rngB, rngCh) }
+    spawn { rngWorker(rngC, rngCh) }
+    spawn { rngWorker(rngD, rngCh) }
+  }
+  var fsSum = 0u64
+  var i = 0u64
+  while (i < 3u64) { fsSum = fsSum + fsCh.receive(); i = i + 1u64 }
+  var rngOk = 0u64
+  i = 0u64
+  while (i < 4u64) { rngOk = rngOk + rngCh.receive(); i = i + 1u64 }
+  if (fsSum != 6u64 || rngOk != 4u64) {
+    err.write(b"fs.split or rng.split failed: fsSum=")
+    err.printU64(fsSum)
+    err.write(b"rngOk=")
+    err.printU64(rngOk)
+    return 1u8
+  }
+
+  // 2. Net.trapSignals + Net.stopped
+  if (net.trapSignals() != 0u64 || net.stopped() != 0u64) {
+    err.println(b"trapSignals/stopped failed")
+    return 1u8
+  }
+
+  // 3. Net.send2 (writev), Net.sendFile (sendfile), Net.connectStart/connectCheck,
+  //    fast Net.watch + netEdge + Net.watchBatch
+  val l1 = net.listenOn(b"127.0.0.1", 0u64)
+  val p1 = net.port(l1)
+  val p = net.poller()
+  if (l1 == 0u64 || p == 0u64) { err.println(b"listen/poller failed"); return 1u8 }
+  if (net.watch(p, l1, 1u64 | netEdge) != 0u64) { err.println(b"watch netEdge failed"); return 1u8 }
+
+  // Non-blocking connectStart + connectCheck
+  val cli = net.connectStart(b"127.0.0.1", p1)
+  if (cli == 0u64) { err.println(b"connectStart failed"); return 1u8 }
+  var evs = Bytes.zeros(64u64)
+  // Batched watch for both cli (write) and l1 (read)
+  var chg = Bytes.zeros(32u64)
+  chg[0u64] = (cli & 255u64).truncU8()
+  chg[1u64] = ((cli >> 8u64) & 255u64).truncU8()
+  chg[8u64] = 2u8
+  chg[16u64] = (l1 & 255u64).truncU8()
+  chg[17u64] = ((l1 >> 8u64) & 255u64).truncU8()
+  chg[24u64] = 1u8
+  if (net.watchBatch(p, chg) != 2u64) { err.println(b"watchBatch failed"); return 1u8 }
+  net.wait(p, evs, 1000u64)
+  var st = net.connectCheck(cli)
+  var tries = 0u64
+  while (st == netAgain && tries < 100u64) {
+    net.wait(p, evs, 50u64)
+    st = net.connectCheck(cli)
+    tries = tries + 1u64
+  }
+  if (st != 0u64) { err.println(b"connectCheck failed"); return 1u8 }
+  var srv = net.acceptNonBlock(l1)
+  var atries = 0u64
+  while (srv == netAgain && atries < 100u64) {
+    net.wait(p, evs, 50u64)
+    srv = net.acceptNonBlock(l1)
+    atries = atries + 1u64
+  }
+  if (srv == 0u64 || srv == netAgain) { err.println(b"acceptNonBlock failed"); return 1u8 }
+
+  // send2 (writev)
+  val s2 = net.send2(srv, b"HDR:", b"BODY")
+  if (s2 != 8u64) { err.println(b"send2 failed"); return 1u8 }
+  // sendFile (offset 5, len 8 -> "Sendfile")
+  val sfh = fsD.open(b"sample.txt", 0u64)
+  if (sfh == 0u64) { err.println(b"open sample failed"); return 1u8 }
+  val sfSent = net.sendFile(srv, sfh, 5u64, 8u64)
+  fsD.close(sfh)
+  if (sfSent != 8u64) { err.println(b"sendFile failed"); return 1u8 }
+
+  // Read all 16 bytes on client: "HDR:BODYSendfile"
+  var rbuf = Bytes.zeros(32u64)
+  var got = 0u64
+  while (got < 16u64) {
+    val n = net.recvAsync(cli, rbuf.sub(got, 16u64 - got))
+    if (n == 0u64 || n == fsFail) { break }
+    got = got + n
+  }
+  net.close(cli)
+  net.close(srv)
+  net.close(l1)
+  net.close(p)
+  val want = b"HDR:BODYSendfile"
+  if (got != 16u64 || rbuf.sub(0u64, 16u64).toBuf() != want) {
+    err.println(b"send2/sendFile mismatch")
+    return 1u8
+  }
+
+  // 4. SO_REUSEPORT: bind two listeners on the exact same port, verify BOTH accept traffic!
+  val rp1 = net.listenReusePort(b"127.0.0.1", 0u64)
+  if (rp1 == 0u64) { err.println(b"listenReusePort 1 failed"); return 1u8 }
+  val rpPort = net.port(rp1)
+  val rp2 = net.listenReusePort(b"127.0.0.1", rpPort)
+  if (rp2 == 0u64) { err.println(b"listenReusePort 2 failed"); return 1u8 }
+
+  // Watch both SO_REUSEPORT listeners on a poller; connect client 1, accept on whichever
+  // socket the kernel routes to, close that listener, then connect client 2 so the other
+  // SO_REUSEPORT socket accepts it too (works deterministically on both macOS and Linux).
+  val rpp = net.poller()
+  if (net.watch(rpp, rp1, 1u64) != 0u64 || net.watch(rpp, rp2, 1u64) != 0u64) {
+    err.println(b"watch reuseport failed")
+    return 1u8
+  }
+  val (rpSrvNet, rpCliNet0) = net.split()
+  var rpCliNet = rpCliNet0
+  val rpCh = Channel<U64>(4u64)
+  val stepCh = Channel<U64>(2u64)
+  scope {
+    spawn {
+      var sn = rpSrvNet
+      var ev = Bytes.zeros(64u64)
+      var open1 = true
+      var open2 = true
+      var served = 0u64
+      while (served < 2u64) {
+        val nev = sn.wait(rpp, ev, 0u64)
+        if (nev == fsFail) { break }
+        if (nev == 0u64) {
+          clvWaitRead(rpp - 1u64)
+        } else {
+          val h = ev[0u64].toU64() | (ev[1u64].toU64() << 8u64) | (ev[2u64].toU64() << 16u64) | (ev[3u64].toU64() << 24u64)
+          val c = sn.acceptNonBlock(h)
+          if (c != 0u64 && c != netAgain) {
+            var b = Bytes.zeros(8u64)
+            val r = sn.recvAsync(c, b)
+            if (r > 0u64 && r != fsFail) { sn.send2Async(c, b"RP:", b.sub(0u64, r)) }
+            sn.close(c)
+            served = served + 1u64
+            if (h == rp1 && open1) { sn.close(rp1); open1 = false }
+            else if (h == rp2 && open2) { sn.close(rp2); open2 = false }
+            stepCh.send(1u64)
+          }
+        }
+      }
+      if (open1) { sn.close(rp1) }
+      if (open2) { sn.close(rp2) }
+      sn.close(rpp)
+    }
+    spawn {
+      var cn = rpCliNet
+      var k = 0u64
+      while (k < 2u64) {
+        val c = cn.connectAsync(b"127.0.0.1", rpPort)
+        if (c != 0u64) {
+          cn.sendAllAsync(c, b"hi")
+          var rb = Bytes.zeros(8u64)
+          val n = cn.recvAsync(c, rb)
+          cn.close(c)
+          rpCh.send(if (n == 5u64 && rb[0u64] == 82u8 && rb[1u64] == 80u8 && rb[3u64] == 104u8) { 1u64 } else { 0u64 })
+        } else {
+          rpCh.send(0u64)
+        }
+        val _ = stepCh.receive()
+        k = k + 1u64
+      }
+    }
+  }
+  val rpOk = rpCh.receive() + rpCh.receive()
+  if (rpOk != 2u64) {
+    err.println(b"SO_REUSEPORT clients failed")
+    return 1u8
+  }
+
+  out.println(b"runtime_gaps ok: lockfree+reuseport+send2+sendFile+connectStart+fsSplit+rngFill+signals")
+  0u8
+}

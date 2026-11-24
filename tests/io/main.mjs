@@ -303,10 +303,17 @@ const imports = { env: {
   },
   clever_net_port: (o, l) => { netOp(o); const h = netGet(l); return h && (h.listener || h.udp) ? h.port : 0n; },
   clever_net_accept: (o, l) => { netOp(o); const h = netGet(l); return h && h.listener ? peer() : 0n; },
+  clever_net_accept_nb: (o, l) => { netOp(o); const h = netGet(l); return h && h.listener ? peer() : 0n; },
+  clever_net_set_nonblock: (o, h) => { netOp(o); const x = netGet(h); return x && !x.poller ? 0n : FAIL; },
   clever_net_recv: (o, c, b, n) => recv(o, c, b, n),
   clever_net_recv_timeout: (o, c, b, n) => recv(o, c, b, n),
   clever_net_listen_on: (o, a, an, port) => imports.env.clever_net_listen(o, port),
+  clever_net_listen_reuseport: (o, a, an, port) => imports.env.clever_net_listen(o, port),
   clever_net_connect_timeout: (o) => { netOp(o); return peer(); },
+  clever_net_connect_start: (o) => { netOp(o); return peer(); },
+  clever_net_connect_check: (o, c) => { netOp(o); const h = netGet(c); return h && !h.listener && !h.poller && !h.udp ? 0n : FAIL; },
+  clever_net_trap_signals: (o) => { netOp(o); return 0n; },
+  clever_net_stopped: (o) => { netOp(o); return 0n; },
   clever_net_shutdown: (o, c) => {
     netOp(o);
     const h = netGet(c);
@@ -334,6 +341,23 @@ const imports = { env: {
     writeSync(2, `net ${c}: ${escape(bytes(b, n))}\n`);
     return n;
   },
+  clever_net_send2: (o, c, a, an, b, bn) => {
+    netOp(o);
+    const h = netGet(c);
+    if (!h || h.listener || h.poller || h.udp || h.shut) return FAIL;
+    writeSync(2, `net ${c}: ${escape(bytes(a, an))}${escape(bytes(b, bn))}\n`);
+    return an + bn;
+  },
+  clever_net_send_file: (o, c, fh, off, len) => {
+    netOp(o);
+    const h = netGet(c);
+    const f = fdOf.get(Number(fh));
+    if (!h || h.listener || h.poller || h.udp || h.shut || f === undefined || (f.mode !== 0 && f.mode !== 3)) return FAIL;
+    const buf = Buffer.alloc(Number(len));
+    const got = preadAll(f.fd, buf, Number(off));
+    writeSync(2, `net ${c}: ${escape(buf.subarray(0, got))}\n`);
+    return BigInt(got);
+  },
   clever_net_close: (o, h) => {
     netOp(o);
     const x = netGet(h);
@@ -350,10 +374,30 @@ const imports = { env: {
   clever_net_watch: (o, p, h, i) => {
     netOp(o);
     const x = netGet(p), y = netGet(h);
-    if (!x || !x.poller || !y || y.poller || i > 3n) return FAIL;
-    y.watch = i === 0n ? 0n : p;
-    y.interest = i;
+    if (!x || !x.poller || !y || y.poller || i > 7n) return FAIL;
+    const rw = i & 3n;
+    y.watch = rw === 0n ? 0n : p;
+    y.interest = rw;
     return 0n;
+  },
+  clever_net_watch_batch: (o, p, b, n) => {
+    netOp(o);
+    const x = netGet(p);
+    if (!x || !x.poller) return FAIL;
+    const cnt = Number(n / 16n);
+    const ch = new DataView(memory.buffer, b, Number(n));
+    let applied = 0n;
+    for (let k = 0; k < cnt; k++) {
+      const h = ch.getBigUint64(16 * k, true);
+      const i = ch.getBigUint64(16 * k + 8, true);
+      const y = netGet(h);
+      if (!y || y.poller || i > 7n) continue;
+      const rw = i & 3n;
+      y.watch = rw === 0n ? 0n : p;
+      y.interest = rw;
+      applied++;
+    }
+    return applied;
   },
   clever_net_wait: (o, p, b, n) => {
     netOp(o);
@@ -440,6 +484,12 @@ const imports = { env: {
     const t0 = env("CLEVER_CLOCK");
     return t0 !== null ? BigInt.asUintN(64, t0 + n) : BigInt(Date.now()) * 1000000n;
   },
+  clever_io_clock_deadline: (o, ms) => {
+    const n = ld(o); st(o, n + 1n);
+    const t0 = env("CLEVER_CLOCK");
+    const base = t0 !== null ? BigInt.asUintN(64, t0 + n) : process.hrtime.bigint() & M64;
+    return BigInt.asUintN(64, base + ms * 1000000n);
+  },
   clever_io_read: (o, d, n) => {
     const pos = ld(o + 8);
     if (ld(o) !== 0n) return 0n;
@@ -449,10 +499,29 @@ const imports = { env: {
     return BigInt(k);
   },
   clever_io_random: (o) => {
-    const n = ld(o); st(o, n + 1n);
-    const seed = env("CLEVER_SEED");
-    if (seed === null) throw new Error("set CLEVER_SEED");
+    const n = ld(o); const stream = ld(o + 8); st(o, n + 1n);
+    const seed0 = env("CLEVER_SEED");
+    if (seed0 === null) throw new Error("set CLEVER_SEED");
+    const seed = stream === 0n ? seed0 : BigInt.asUintN(64, seed0 ^ BigInt.asUintN(64, stream * 0xD1B54A32D192ED03n));
     return splitmix(seed, n);
+  },
+  clever_io_random_fill: (o, bp, len) => {
+    const n = ld(o); const stream = ld(o + 8);
+    const words = len === 0n ? 0n : (len - 1n) / 8n + 1n;
+    st(o, n + words);
+    const seed0 = env("CLEVER_SEED");
+    if (seed0 === null) throw new Error("set CLEVER_SEED");
+    const seed = stream === 0n ? seed0 : BigInt.asUintN(64, seed0 ^ BigInt.asUintN(64, stream * 0xD1B54A32D192ED03n));
+    const dst = bytes(bp, len);
+    const tmp = Buffer.alloc(8);
+    let off = 0;
+    for (let w = 0n; w < words; w++) {
+      tmp.writeBigUInt64LE(splitmix(seed, n + w), 0);
+      const cp = Math.min(8, Number(len) - off);
+      dst.set(tmp.subarray(0, cp), off);
+      off += cp;
+    }
+    return len;
   },
 } };
 const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2]), imports);

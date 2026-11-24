@@ -1,0 +1,124 @@
+package std
+
+// Ergonomic M:N async I/O, timer, and structured concurrency utilities built on Clever's
+// `suspend` coroutines, OS kqueue/epoll + timer wheel reactor (`clv_tasks_run`), and
+// `Channel`s. Deterministic under `-DCLEVER_SIM` and the reference interpreter.
+
+// Yield control once to the task scheduler so other runnable tasks can make progress.
+suspend fun yieldNow() {
+  clvWaitTimer(0u64)
+}
+
+// Sleep until a monotonic deadline in nanoseconds (from `Clock.deadlineMs` or `Clock.now`).
+suspend fun sleepUntil(deadlineNs: U64) {
+  clvWaitTimer(deadlineNs)
+}
+
+// Send all bytes of `src` asynchronously over TCP connection `c`, looping across short writes.
+// Returns `src.len` on success, or fewer bytes if the peer closed or an error occurred.
+suspend fun sendAllAsync(net: &mut Net, c: U64, src: &Bytes): U64 {
+  var off = 0u64
+  while (off < src.len) {
+    val n = net.sendAsync(c, src.sub(off, src.len - off))
+    if (n == 0u64 || n == fsFail) { return off }
+    off = off + n
+  }
+  off
+}
+
+// Send both buffers `a` and `b` completely using `writev` (`send2Async`) for the first
+// scatter-gather write and `sendAllAsync` for any remaining tail bytes.
+// Returns `a.len + b.len` on success, or fewer bytes on error/close.
+suspend fun send2AllAsync(net: &mut Net, c: U64, a: &Bytes, b: &Bytes): U64 {
+  val total = a.len + b.len
+  if (total == 0u64) { return 0u64 }
+  val first = net.send2Async(c, a, b)
+  if (first == 0u64 || first == fsFail) { return 0u64 }
+  if (first >= total) { return first }
+  if (first < a.len) {
+    val remA = a.len - first
+    val sentA = sendAllAsync(net, c, a.sub(first, remA))
+    if (sentA < remA) { return first + sentA }
+    val sentB = sendAllAsync(net, c, b)
+    return a.len + sentB
+  }
+  val bOff = first - a.len
+  val remB = b.len - bOff
+  first + sendAllAsync(net, c, b.sub(bOff, remB))
+}
+
+// Fill `buf` completely from connection `c`, looping across short reads until `buf.len`
+// bytes arrive, EOF (0), or error (`fsFail`). Returns total bytes read.
+suspend fun recvExactAsync(net: &mut Net, c: U64, buf: &mut Bytes): U64 {
+  var got = 0u64
+  while (got < buf.len) {
+    val n = net.recvAsync(c, buf.sub(got, buf.len - got))
+    if (n == 0u64 || n == fsFail) { return got }
+    got = got + n
+  }
+  got
+}
+
+// Receive up to `buf.len` bytes from connection `c` with a deadline timeout in milliseconds.
+// Returns bytes received (0 on EOF), `netAgain` on timeout, or `fsFail` on error.
+suspend fun recvWithTimeoutAsync(net: &mut Net, clock: &mut Clock, c: U64, buf: &mut Bytes, ms: U64): U64 {
+  if (net.setNonBlock(c) == fsFail) { return fsFail }
+  val dl = clock.deadlineMs(ms)
+  while (true) {
+    val n = net.recv(c, buf)
+    if (n != netAgain) { return n }
+    if (dl == 0u64) { return netAgain }
+    val now = clock.now()
+    if (now >= dl) { return netAgain }
+    val remMs = (dl - now) / 1000000u64
+    val step = if (remMs > 5u64) { 5u64 } else if (remMs == 0u64) { 1u64 } else { remMs }
+    clock.sleepMs(step)
+  }
+  netAgain
+}
+
+// Copy all bytes asynchronously from connection `src` (on `netIn`) to connection `dst` (on `netOut`)
+// until EOF or error. Returns total bytes copied.
+suspend fun copyConnAsync(netIn: &mut Net, src: U64, netOut: &mut Net, dst: U64): U64 {
+  var buf = Bytes.zeros(8192u64)
+  var total = 0u64
+  while (true) {
+    val n = netIn.recvAsync(src, buf)
+    if (n == 0u64 || n == fsFail) { break }
+    val sent = sendAllAsync(netOut, dst, buf.sub(0u64, n))
+    total = total + sent
+    if (sent < n) { break }
+  }
+  total
+}
+
+// Collect `count` U64 values from a fan-in `Channel<U64>` into a `Buf<U64>`.
+suspend fun collectChannelU64(ch: Channel<U64>, count: U64): Buf<U64> {
+  var out = Buf<U64>.withCapacity(count)
+  var i = 0u64
+  while (i < count) {
+    out.push(ch.receive())
+    i = i + 1u64
+  }
+  out
+}
+
+// Sum `count` U64 values received from a fan-in `Channel<U64>` (wrapping addition).
+suspend fun sumChannelU64(ch: Channel<U64>, count: U64): U64 {
+  var sum = 0u64
+  var i = 0u64
+  while (i < count) {
+    sum = sum +% ch.receive()
+    i = i + 1u64
+  }
+  sum
+}
+
+// Send `value` to `ch` exactly `count` times (e.g., broadcasting shutdown tokens to workers).
+suspend fun sendN(ch: Channel<U64>, value: U64, count: U64) {
+  var i = 0u64
+  while (i < count) {
+    ch.send(value)
+    i = i + 1u64
+  }
+}

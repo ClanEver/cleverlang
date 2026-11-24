@@ -224,9 +224,10 @@ def affine (aff : Ty → Bool) (f : Func) : Except String Unit := do
 def modelFn (c m member : String) : String := m ++ "$" ++ (member.drop (c.length + 1)).toString
 
 /-- `pure extern fun f(..) models g` (SPEC-v3 §4.7): `g` is a logic function with `f`'s
-signature, and in model mode (the default for every target) every call of `f` is a call of
-`g`, so `f = g` holds by construction there and is assumed of the foreign symbol. -/
-def externModels (p : Program) : Except String Program := do
+signature. In model mode (the default for every target) every call of `f` is a call of `g`,
+so `f = g` holds by construction there and is assumed of the foreign symbol. In `--caps=host`
+mode (`host = true`), calls keep the foreign symbol `f` so native C builds link against it. -/
+def externModels (p : Program) (host : Bool := false) : Except String Program := do
   let ms := p.funcs.filterMap fun f => f.models.map (f, ·)
   if ms.isEmpty then return p
   for (f, g) in ms do
@@ -240,6 +241,8 @@ def externModels (p : Program) : Except String Program := do
     let got := gf.params.map fun q => (q.mode, q.ty)
     if want != got || f.ret != gf.ret then
       throw (f.pos.errorAt s!"pure extern fun {f.name}: model signature mismatch: `{g}` must take {", ".intercalate (want.map fun (md, t) => md.toString ++ toString t)} and return {f.ret}")
+  if host then
+    return { p with laws := [] }
   let callee : String → String := fun n => ((ms.find? (·.1.name == n)).map (·.2)).getD n
   pure { p with
     funcs := p.funcs.map (substFunc id callee id id)
@@ -352,7 +355,7 @@ def run (p : Program) (host : Bool := false) : Except String Program := do
   for f in p.funcs do
     if f.existsProof.isSome && !f.isPure then
       throw (f.pos.errorAt s!"extern fun {f.name}: `exists by` is only allowed on a `pure extern fun` (SPEC-v3 §4.7)")
-  let p ← externModels p
+  let p ← externModels p host
   if p.caps.isEmpty then return p
   let caps := p.caps
   let toModel : Ty → Ty := fun t => match t with

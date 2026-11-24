@@ -65,7 +65,8 @@ def captures (isCap : Ty → Bool) (body : Expr) : Except String (List Capture) 
         | .buf e => e.isScalar
         | _ => false
       let mode : BorrowMode :=
-        if writes.contains n then .refMut
+        if m == .own && isCap t && Moves.movesE isCap n body then .own
+        else if writes.contains n then .refMut
         else if m == .own && !t.isAggregate && !t.isSlice && !t.isHeap && !isCap t then .own
         else if m == .own && flatHeap && Moves.movesE Ty.isHeap n body then .own
         else .ref

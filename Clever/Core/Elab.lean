@@ -4363,6 +4363,18 @@ partial def elabCall (p : Pos) (f : String) (args : List Syntax.Arg) (exp : Opti
     | [.mk _ none b@(.block ..)] =>
       return ← (if f == "scope" then elabScope p b exp else elabSpawn p b exp)
     | _ => throwAt p s!"`{f}` takes a block: `{f} {"{"} .. {"}"}`"
+  if (f == "clvWaitRead" || f == "clvWaitWrite" || f == "clvWaitTimer") && (← findDecl? f).isNone then
+    unless (← get).f.inSuspend do
+      throwAt p s!"`{f}` is only available in a `suspend fun` (SPEC-v3 §10.2)"
+    let [a] := args | throwAt p s!"`{f}` takes one `U64` argument"
+    if a.name.isSome then throwAt p s!"`{f}` takes a positional argument"
+    let e ← elabExpr a.value (some .u64)
+    expectTy p exp .unit
+    let ext := if f == "clvWaitRead" then "clv$io$waitRead"
+      else if f == "clvWaitWrite" then "clv$io$waitWrite"
+      else "clv$timer$wait"
+    addConcExtern ext [{ name := "arg", ty := .u64 }] .unit
+    return .call .unit p ext [.val e]
   if let some op := Intrinsic.ofName? f then return ← elabIntrinsic p op args exp
   if Prim.names.contains f then
     if args.any (·.name.isSome) then throwAt p s!"`{f}` takes positional arguments"
@@ -8542,7 +8554,7 @@ partial def elabStmt (s : Syntax.Stmt) : ElabM (List Stmt) := withTupleOk false 
     pure [.forRange p l.uname w lo' hi' body']
   | .whileLoop p c none body =>
     -- an unmeasured loop: only in the program fragment (SPEC-v3 §4.2)
-    unless (← get).f.inPartial do
+    unless (← get).f.inPartial || (← get).f.inSuspend do
       throwAt p "a `while` loop needs a termination measure: `while (c) decreases (m) { ... }`, where `m` is an unsigned integer that every iteration makes smaller (or declare the function `partial fun`, which may diverge)"
     let c' ← elabExpr c (some .bool)
     if (← get).f.invsAst.any (·.1 == p) then

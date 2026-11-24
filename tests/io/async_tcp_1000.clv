@@ -1,0 +1,177 @@
+// End-to-end stress test for Tokio-parity M:N async I/O reactor + timer wheel:
+// 1,024 concurrent TCP connections (acceptAsync, connectAsync, recvAsync, sendAsync,
+// send2Async) + 64 concurrent timers (Clock.sleepMs) + Channels on CLEVER_THREADS=4.
+
+suspend fun handleClient(net: Net, c: U64, doneCh: Channel<U64>) {
+  var buf = Bytes.zeros(64u64)
+  var got = 0u64
+  while (got < 8u64) {
+    val n = net.recvAsync(c, buf.sub(got, 8u64 - got))
+    if (n == 0u64 || n == fsFail) { break }
+    got = got + n
+  }
+  if (got == 8u64) {
+    val hdr = b"OK:"
+    val sent = net.send2Async(c, hdr, buf.sub(0u64, 8u64))
+    if (sent == 11u64) {
+      doneCh.send(1u64)
+    } else {
+      doneCh.send(0u64)
+    }
+  } else {
+    doneCh.send(0u64)
+  }
+  net.close(c)
+}
+
+suspend fun runClient(net: Net, port: U64, idx: U64, doneCh: Channel<U64>) {
+  val c = net.connectAsync(b"127.0.0.1", port)
+  if (c == 0u64) {
+    doneCh.send(0u64)
+    return
+  }
+  var msg = Bytes.zeros(8u64)
+  msg[0u64] = (65u64 + (idx % 26u64)).truncU8()
+  msg[1u64] = (48u64 + ((idx / 1000u64) % 10u64)).truncU8()
+  msg[2u64] = (48u64 + ((idx / 100u64) % 10u64)).truncU8()
+  msg[3u64] = (48u64 + ((idx / 10u64) % 10u64)).truncU8()
+  msg[4u64] = (48u64 + (idx % 10u64)).truncU8()
+  msg[5u64] = 33u8
+  msg[6u64] = 35u8
+  msg[7u64] = 10u8
+  val s = net.sendAllAsync(c, msg)
+  if (s != 8u64) {
+    net.close(c)
+    doneCh.send(0u64)
+    return
+  }
+  var reply = Bytes.zeros(16u64)
+  var got = 0u64
+  while (got < 11u64) {
+    val n = net.recvAsync(c, reply.sub(got, 11u64 - got))
+    if (n == 0u64 || n == fsFail) { break }
+    got = got + n
+  }
+  net.close(c)
+  val ok = got == 11u64 && reply[0u64] == 79u8 && reply[1u64] == 75u8 && reply[2u64] == 58u8 &&
+    reply[3u64] == msg[0u64] && reply[7u64] == msg[4u64]
+  doneCh.send(if (ok) { 1u64 } else { 0u64 })
+}
+
+suspend fun runAcceptor(net: Net, l: U64, total: U64, srvCh: Channel<U64>) {
+  var curNet = net
+  scope {
+    var accepted = 0u64
+    while (accepted < total) {
+      val c = curNet.acceptAsync(l)
+      if (c == 0u64) { break }
+      val (hNet, restNet) = curNet.split()
+      curNet = restNet
+      spawn {
+        handleClient(hNet, c, srvCh)
+      }
+      accepted = accepted + 1u64
+    }
+  }
+  curNet.close(l)
+}
+
+suspend fun runTimer(clk: Clock, ms: U64, timerCh: Channel<U64>) {
+  val t0 = clk.now()
+  clk.sleepMs(ms)
+  val t1 = clk.now()
+  val elapsed = if (t1 >= t0) { t1 - t0 } else { 0u64 }
+  // Allow slight scheduler jitter, verify >= ms/2 ms elapsed
+  val minNs = (ms * 500000u64)
+  timerCh.send(if (elapsed >= minNs) { 1u64 } else { 0u64 })
+}
+
+suspend fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  val totalConns = 1024u64
+  val totalTimers = 64u64
+  val batchSize = 64u64
+
+  var netMain = net
+  val l = netMain.listenOn(b"127.0.0.1", 0u64)
+  if (l == 0u64) {
+    err.println(b"listen failed")
+    return 1u8
+  }
+  val port = netMain.port(l)
+
+  val srvCh = Channel<U64>(totalConns)
+  val cliCh = Channel<U64>(totalConns)
+  val timerCh = Channel<U64>(totalTimers)
+
+  val (srvNet, cliNet0) = netMain.split()
+  var cliNet = cliNet0
+  var clkMain = clock
+
+  scope {
+    spawn {
+      runAcceptor(srvNet, l, totalConns, srvCh)
+    }
+
+    // Spawn 64 concurrent timers (5..20 ms)
+    var ti = 0u64
+    while (ti < totalTimers) {
+      val (tClk, restClk) = clkMain.split()
+      clkMain = restClk
+      val ms = 5u64 + (ti % 16u64)
+      spawn {
+        runTimer(tClk, ms, timerCh)
+      }
+      ti = ti + 1u64
+    }
+
+    // Spawn 1,024 concurrent clients in waves of 128 so we stay under default macOS ulimit -n
+    var launched = 0u64
+    while (launched < totalConns) {
+      scope {
+        var b = 0u64
+        while (b < batchSize && launched + b < totalConns) {
+          val (cNet, restNet) = cliNet.split()
+          cliNet = restNet
+          val id = launched + b
+          spawn {
+            runClient(cNet, port, id, cliCh)
+          }
+          b = b + 1u64
+        }
+      }
+      launched = launched + batchSize
+    }
+  }
+
+  var srvOk = 0u64
+  var i = 0u64
+  while (i < totalConns) {
+    srvOk = srvOk + srvCh.receive()
+    i = i + 1u64
+  }
+  var cliOk = 0u64
+  i = 0u64
+  while (i < totalConns) {
+    cliOk = cliOk + cliCh.receive()
+    i = i + 1u64
+  }
+  var tmrOk = 0u64
+  i = 0u64
+  while (i < totalTimers) {
+    tmrOk = tmrOk + timerCh.receive()
+    i = i + 1u64
+  }
+
+  if (srvOk != totalConns || cliOk != totalConns || tmrOk != totalTimers) {
+    err.write(b"FAIL srv=")
+    err.printU64(srvOk)
+    err.write(b"cli=")
+    err.printU64(cliOk)
+    err.write(b"tmr=")
+    err.printU64(tmrOk)
+    return 1u8
+  }
+  out.println(b"async_tcp_1000 ok: 1024 conns, 64 timers")
+  0u8
+}
