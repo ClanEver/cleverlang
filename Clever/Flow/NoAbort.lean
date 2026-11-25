@@ -20,7 +20,9 @@ externs and capability members: those are counted separately (`allocates`, `chec
 `check points` counts the `boundary` traps and the reachable functions of recursive
 strongly connected components of the call graph (SPEC-v3 §2.5: each is a stack check point;
 `decreases` bounds termination, not depth, so a recursive function's stack is not bounded
-at compile time). No Flow instruction marks them: they are counted from the call graph.
+at compile time). The C printer puts its stack check at the entry of exactly these functions
+(`Backend.C`, "Stack checks"); they are no Flow instructions, so they are counted here from
+the call graph.
 
 Owner: `effects`.
 -/
@@ -148,10 +150,12 @@ def report (core : Core.Program) (m : Module) : List String × Bool := Id.run do
   return (lines, ok)
 
 /-- Check every exported function (and everything reachable from it in `m`) for `--freestanding`:
-zero remaining traps (including boundary/resource traps), zero heap allocations, zero `par`/task
-runtime calls, and zero non-MMIO external calls. -/
+zero remaining traps (including boundary/resource traps), no recursion (a stack check point:
+freestanding code has no thread stack bounds to check against and no trap to take), zero heap
+allocations, zero `par`/task runtime calls, and zero non-MMIO external calls. -/
 def checkFreestanding (m : Module) : List String × Bool := Id.run do
   let mut errs : List String := []
+  let recSet := CallGraph.recursive m
   for (_, f) in m.exports do
     let r := reach m [f.name]
     if !r.sites.isEmpty then
@@ -161,6 +165,9 @@ def checkFreestanding (m : Module) : List String × Bool := Id.run do
       errs := errs ++ [s!"freestanding {f.name}: remaining trap sites ({" ; ".intercalate sites})"]
     if r.allocates then
       errs := errs ++ [s!"freestanding {f.name}: heap allocation is forbidden in `--freestanding` mode"]
+    let recs := r.funcs.filter recSet.contains
+    unless recs.isEmpty do
+      errs := errs ++ [s!"freestanding {f.name}: recursion is forbidden in `--freestanding` mode, there is no stack check (recursive: {", ".intercalate recs})"]
     if r.checkPoints > 0 then
       errs := errs ++ [s!"freestanding {f.name}: boundary/stack traps ({r.checkPoints}) are forbidden in `--freestanding` mode"]
     if r.hostCalls > 0 then

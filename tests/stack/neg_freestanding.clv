@@ -1,0 +1,7 @@
+// `--freestanding` (SPEC-v3 §2.5): no thread stack bounds and no trap, so no recursion.
+fun down(n: U64, x: U64): U64 decreases (n) {
+  if (n == 0u64) { return x }
+  val a = down(n - 1u64, x ^ n)
+  a *% a
+}
+export fun f(n: U64): U64 = down(n & 7u64, 1u64)

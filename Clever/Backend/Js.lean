@@ -40,7 +40,7 @@ open Clever.Flow
 
 /-- The runtime (`runtime/clever_rt.mjs`): its module-level part and its instance part.
 Lake does not track `include_str`: after editing the runtime, rebuild this file (any edit
-here, or `lake build` after removing its `.olean`; rev 3: canonical int32 floats, per-instance clvFV/clvFH). -/
+here, or `lake build` after removing its `.olean`; rev 4: an exhausted stack is the trap `stack overflow`). -/
 def runtimeText : String := include_str "../../runtime/clever_rt.mjs"
 
 def runtimeParts : String × String :=

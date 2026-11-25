@@ -965,7 +965,7 @@ Flow gains (foundation F4), with these interpreter semantics:
 | `Inst.hrealloc dst p? size` | (2026-11-17) Resize: `dst : ptr` := a block of `size : bv 64` bytes whose first `min(size, size(p))` bytes are those of the live block `p` and whose other bytes are **unspecified** (below), and `p` is released. With no `p`: a fresh block whose bytes are all unspecified. Traps `out of memory` iff `heapUsed + cost(size) > limits.heap` checked while `p` is still counted, exactly where `halloc(size)` followed by `hfree p` traps; else `heapUsed += cost(size) - cost(size(p))`. Backends may resize in place (`realloc`). The interpreter makes the unspecified bytes zero. Arena blocks: not defined yet. Flow has no arena instructions today, so no `hrealloc` meets an arena block; when arenas are lowered, `hrealloc` of an arena block must allocate in the same arena and copy (the old block, like `hfree` of one, has no effect until `arenaExit`), and the interpreter must check this |
 | `Inst.arenaEnter dst` | push a new arena; `dst : bv 64` := its id |
 | `Inst.arenaExit a` | `a` must be the innermost arena (else error). Every block of the arena must have reference count 0 (else **error**: escape bug). `heapUsed -= Σ cost` of its blocks; pop |
-| `Func.stackCost c` (`c > 0`) | at entry: if `stackUsed + c > limits.stack`, trap `stack overflow`; else `stackUsed += c`; at return `stackUsed -= c` |
+| `Func.stackCost c` (`c > 0`; not built, §2.5) | at entry: if `stackUsed + c > limits.stack`, trap `stack overflow`; else `stackUsed += c`; at return `stackUsed -= c` |
 | `Module.limits` | `{heap, stack : Nat}`, from `@limits` or the defaults heap 64 MiB, stack 1 MiB; printed into C and wasm as constants |
 
 Addresses are not observable (no surface operation compares, prints or hashes them), so
@@ -1184,7 +1184,8 @@ every backend computes identically:
 - **Heap**: `heapUsed` as in §2.4. It depends only on the sequence of `halloc`/`hfree`/arena
   operations, which the reference semantics fixes (strict left-to-right evaluation, drops
   at specified points, specified growth policy).
-- **Stack**: a check point is (a) every `export` and `main`, and (b) every function in a
+- **Stack** (designed, **not built** as an abstract limit; what is built is below): a check
+  point is (a) every `export` and `main`, and (b) every function in a
   recursive strongly connected component of the Core call graph. `frameCost(f) = 32 +
   alignUp(Σ sizeOf(t), 16)` over `f`'s parameters and local bindings (Core types; a heap
   handle is 8). `chainCost(f)` for a check point `f` is the maximum, over call paths that
@@ -1207,6 +1208,43 @@ every backend computes identically:
 - **Lean model**: resources are not modelled (a law says nothing about runs that trap
   `out of memory` or `stack overflow`). `tools/difftest.py` reports the lean target as
   `skip: resource trap` when the interpreter's result is one of these traps.
+
+**Stack: what is built** (2026-11-25). The heap limit is built as above. The abstract stack
+limit is not: there is no `@limits(stack = ..)`, no `frameCost`, `chainCost`, `stackCost` or
+`stackUsed`, no `--check-stack`, and no check at an `export` or `main` (a chain without
+recursion is not checked against the real stack). The trap `stack overflow` exists, at (b) the
+recursive functions; **where it happens is not deterministic**: it depends on the target, the
+C compiler's frames and the thread's stack size, so it is not consensus-safe, and a law says
+nothing about it. A *recursive function* is one on a cycle of the Flow call graph (direct calls
+and `par` thunks) of the emitted module, after optimization (`Flow/CallGraph.lean`).
+
+| Target | An unbounded recursion |
+|---|---|
+| interpreter | the call that makes more than 100000 nested Flow calls traps `stack overflow` (the limit is the interpreter's own) |
+| native C | every recursive function compares its frame's address with the thread's limit at entry, and takes the ordinary trap: `__builtin_trap()`, or status 14 with `--trap=return`. No other function has any code for it |
+| wasm | no check in the module. The engine's call stack limit ends the call (V8: `RangeError`), which the wasm specification leaves to the engine. A function with stack memory also meets the end of the module's stack: in linear memory it comes first (`--stack-first`) on the LLVM route, so an overflow is an out-of-bounds access, and `--direct` checks it at entry of every such function (`unreachable`); data segments and the heap are not reached. After it the instance must be discarded, also with `--trap=return` (the engine unwinds without setting the status or restoring the stack pointer). On the `--direct` route a self tail call is a loop |
+| JS | the engine's `RangeError`; the runtime's stack memory ends in the trap `stack overflow` |
+| freestanding C | recursion is a compile error (no thread bounds, no trap) |
+| GPU kernels | recursion is a compile error (§5.2) |
+
+The native check: the limit is the lowest address of the thread's stack (asked from the system
+once per thread: macOS, Linux (there the main thread's lowest 1 MiB is left to the kernel's
+guard gap); main thread, the runtime's 64 MiB workers of `par for` and of
+tasks, any host thread) plus a **reserve**, and is passed to the recursive functions as a hidden
+parameter, so a recursive call costs one compare; a call from outside the recursion reads a
+thread-local. Suspend tasks run on the worker's stack, so they need nothing else (and a
+`suspend` function cannot recurse). The reserve covers the code that runs without a check:
+twice an estimate of the largest frames along any path from a recursive function to the next
+check, plus 64 KiB (256 KiB if the module calls the host or runs tasks), times 4 under a
+sanitizer, and at most half of the stack. Under ThreadSanitizer, which records at most 65536
+nested calls, at most 2 MiB of the stack are used. On a stack the thread does not know (a host's
+coroutines, a system without such a call) an entry may use `CLV_STACK_FOREIGN` (default
+256 KiB) below its frame, which the host must provide. The check is **tested, not proven**
+(`tests/stack/`, `tests/cases/stack_overflow`): an extern that needs more than the reserve, a
+host stack smaller than it needs, or frames above the estimate still end in a stack fault.
+
+Difftest: an expected `trap: stack overflow` is the trap on the interpreter and native C, and
+the engine's error on wasm and JS; that error stands for no other expectation.
 
 ### 2.6 Arenas
 
@@ -1263,8 +1301,8 @@ write into a block another reference sees.
 |---|---|
 | RC is exact: no use after free, no double free, no leak, arenas never escape | tested (interp errors on every violation, on every test); proof target of §11.4 |
 | The heap runtime (Flow helpers + allocator) refines the `Array T` model | tested (differential); proof target of §11.4 (until then the trust report lists `heap runtime refines model: tested`) |
-| `out of memory` and `stack overflow` at the same point on every backend | tested (`tests/cases/mem_limit_*` on interp, C, wasm-c with `-O0` and `-O3`) |
-| Real stack ≥ abstract stack | checked per build by `--check-stack` (§6.6), else tested |
+| `out of memory` at the same point on every backend | tested (`tests/cases/mem_limit_*` on interp, C, wasm-c with `-O0` and `-O3`) |
+| Unbounded recursion ends in `stack overflow`, not in a stack fault (§2.5; at a build-dependent point) | tested (`tests/cases/stack_overflow`, `tests/stack/`: C `-O0`..`-O3`, ASan, threads, `--trap=return`, wasm, JS) |
 | `Map` operations keep keys sorted; `get` after `set` | (built: proven of `Clever/Model/Map.lean`; the compiled map is tested against the same laws, `tests/cases/heap_map_laws`) proven in the model prelude (`Clever.Map` lemmas, under the hypothesis that `K`'s `Ord` is a lawful total order, which a `Map<K, _>` requires to be proven, §2.2) and laws in `lib/std/map.clv` |
 | `--trap=return` + `clv_reset` restores the post-init state | tested (`tests/heap/reset/`) |
 
@@ -1284,8 +1322,8 @@ drop flags (moved on one branch); arenas with heavy allocation; every getter at 
 vectors (overlong, surrogates, truncated sequences); templates of every formatter;
 `Map` with 0, 1, 1000 keys inserted in random and sorted order, iteration order, `range`,
 `remove`; `Set`. `mem_limit_*`: `out of memory` exactly at the allocation the Python model
-predicts, for heap limits 1 KiB..1 MiB; `stack overflow` for recursion at depth limits;
-both traps identical across interp, C and wasm-c. `err_heap_*.clv`: use after move,
+predicts, for heap limits 1 KiB..1 MiB, identical across interp, C and wasm-c; `stack
+overflow` for unbounded recursion (§2.5; its point is not compared). `err_heap_*.clv`: use after move,
 `share` of a moved value, moving a field out of a record, heap value escaping an arena
 (result and assignment), `push` to an outer `&mut Buf` inside an arena, allocation in a
 `par for` body (direct and through a call), `&mut Bytes` used to `push` (error points to
@@ -1323,8 +1361,9 @@ nested heap values such as `Buf<Bytes>`); the `T?` results (`get`, `pop`, `copyR
 2026-11-12, `lang-data`: a new buffer, `None` out of range),
 `toArray`, the `getLe…` getters), which need `data`'s `Option`; `for (x in b)`; `==` and
 `<` on buffers; heap values in records, arrays, tuples, constants and laws; iterative drops
-of recursive values (none exist before `data` D4); `@limits(stack = ..)` and stack check
-points, arenas, `--heap=host`, `--trap=return` and `clv_reset` (B2); `Map`, `Set`,
+of recursive values (none exist before `data` D4); `@limits(stack = ..)` and the abstract
+stack limit (the stack checks of recursive functions are built, 2026-11-25, §2.5), arenas,
+`--heap=host`, `--trap=return` and `clv_reset` (B2); `Map`, `Set`,
 `String` and templates (B3); yield accessors (B4). Each is rejected with `not implemented
 yet: ..` where the surface allows writing it.
 Added 2026-11-11 (stream `v3c-bytes`, on the macOS host): `for (x in b)` over a `Buf`,
@@ -2069,7 +2108,8 @@ check with `clever checks`.
      clause may not call a member of its own group.
 - Without either: error `recursive function needs a structural argument or decreases (..);
   or make it partial fun` (§4.2).
-- The stack limit applies (§2.5): recursive functions are check points.
+- Recursive functions are stack check points (§2.5): `decreases` bounds termination, not
+  depth, and a recursion deeper than the stack traps `stack overflow`.
 
 ### 3.8 Lowering
 
@@ -2077,7 +2117,7 @@ check with `clever checks`.
 |---|---|
 | Core | `Ty.tvar`, generic `Func`/`AdtDef`/`Impl` with bounds; trait method calls as `Expr.traitCall tr method tyArgs args` until Mono; lambdas as `Expr.lam` only as template arguments |
 | Mono | instances, impl selection, template specialisation, derived code (already Core) |
-| Flow, interp, C, wasm-c | unchanged (monomorphic, first-order); recursion is ordinary calls with `stackCost`; `recMeasure` checks are ordinary guards |
+| Flow, interp, C, wasm-c | unchanged (monomorphic, first-order); recursion is ordinary calls, with the stack checks of §2.5 in native code; `recMeasure` checks are ordinary guards |
 | wasm-direct | skip (frozen) for programs using heap or recursion; monomorphic scalar code may pass |
 | lean | **generic** definitions: a trait ↦ Lean `class` whose fields are the methods only; each trait law ↦ a separate generic theorem statement, and an impl's law ↦ a theorem about that instance, emitted only when proven (an unproven law is a statement listed as tested/assumed, never a class field filled with `sorry`); an impl ↦ `instance` (Lean's instance resolution is used only inside the model, where coherence is already guaranteed); `==` ↦ the `BEq` instance built from the Clever `Eq` method, and `Eq.lawful` ↦ `LawfulBEq`; a generic function ↦ a Lean def with instance-implicit arguments, so laws can be stated and proven generically. Each Mono instance used by the program also gets its own definition `f$U64`, **printed from Mono's output Core** (never an abbreviation of the generic), and a theorem `f$U64.mono : f$U64 = @f UInt64 _` (§6.3): proven by `rfl` for non-recursive definitions, by `funext` and the equation lemmas (`f.eq_def`/`unfold`, functional induction for structural and well-founded recursion) otherwise. Structural recursion ↦ Lean structural recursion; `decreases` ↦ `termination_by` with `decreasing_by` discharged from the `recMeasure` guard (`if h : m' < m then .. else throw Trap.recMeasure`); templates ↦ Lean higher-order functions (the lambda is a Lean `fun`), `&mut` captures by state passing through the lambda's result |
 
@@ -2377,14 +2417,21 @@ and host traps): proven`, followed by the count of each excluded kind of site th
 can reach (`allocates: yes/no`, `check points: n`, `host calls: n`), or
 `noabort: FAILED (sites ...)`. `check points` counts the `boundary` traps and the functions
 of recursive strongly connected components the function can reach (each a stack check
-point, §2.5: `decreases` bounds termination, not depth); an export's own entry is not
-counted, its chain being bounded at compile time. `@noabort(strict)` additionally requires
+point, §2.5: `decreases` bounds termination, not depth). So a function reported `noabort
+(excluding resource, boundary and host traps): proven` with `check points: n > 0` can still
+trap `stack overflow` (its native code has the check; on wasm and JS the engine ends it). The
+chain of a function without recursion has a size known at compile time; nothing checks it
+against the real stack (§2.5). The obligation is checked on the code of the build, so it fails
+(`no code in this build to check`) for a `suspend` function that no entry point, task or actor
+makes the build compile; that of a `suspend` function covers its frame's allocation and its
+step function. `@noabort(strict)` additionally requires
 all three counts to be zero, and only then is the report line plain `noabort: proven` (a
 strict failure on recursion names the functions: `recursive: f, g`). `clever c` and
 `clever wasm` with `--require-noabort` fail the build on a failed obligation, checked on the
 build the command makes: the same route (`--direct` included), optimizer options and proof
 manifest (`--use-proofs`), so the obligation agrees with `clever trust --use-proofs` and the
-emitted code; any other command rejects the flag.
+emitted code; any other command rejects the flag. With `--direct` that build has turned self
+tail calls into loops, which are no recursion; the LLVM and C routes count them.
 
 What `noabort: proven` rests on (2026-11-17, stream `std-proofs`; the word is the report's,
 the obligation is a check of the build, not a theorem of the Lean model): the obligation is
@@ -3705,10 +3752,13 @@ Built (2026-11-11), on every route the report covers (`c`, `wasm-c`, `wasm-direc
 Not built: T3 beyond what `poly` P1 already emits (`.mono` theorems; P2 has not landed);
 the rest of T5 (the cache and `--split`, profiler attribution by line (`-g`/`#line` is
 built, §6.6),
-`--check-stack` (also needs bytes' stack limits), per-function sizes in `--json`); T6 (translation validation: not attempted,
+`--check-stack` (needs the abstract stack limit of §2.5), per-function sizes in `--json`); T6 (translation validation: not attempted,
 clang/LLVM stay trusted); `clever trust --surface`; the `stack` limit row (no stack limits
 yet); per-law `extern.*` axioms come from the manifest's axiom lists (written by
-`tools/proof_audit.lean`), so they appear only with `--use-proofs`.
+`tools/proof_audit.lean`), so they appear only with `--use-proofs`. Recursion (2026-11-25): a
+native build with recursive functions has the row `checked  stack checks  N recursive functions
+..`, which names them (§2.5: the same functions `@noabort` counts as check points); a wasm build
+has the row `trusted  engine call stack`.
 
 ### 6.11 The fast interpreter (stream `interp-fast`)
 
@@ -6563,7 +6613,7 @@ in the commit.
   results through a last pointer parameter; the statuses are 1 overflow, 2 division by zero,
   3 index out of bounds, 4 shift, 5 unreachable, 6 precondition, 7 overlap, 8 loop measure,
   9 recursion measure, 10 unwrap, 11 out of memory, 12 deadlock, 13 boundary (an invalid
-  value at an export boundary, §1.3) and 255 "trapped, reset
+  value at an export boundary, §1.3), 14 stack overflow (native C, §2.5) and 255 "trapped, reset
   required"; the heap ABI functions (`clv_bytes_new`, ...) keep their signatures and return 0
   after a trap. `--heap=host` is a wasm-c option only (on native C there is no Substrate
   allocator). Building in host mode drops the program's laws: they are about the model.

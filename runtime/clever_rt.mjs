@@ -9,7 +9,7 @@
 //
 // Memory. One ArrayBuffer, little-endian, accessed through a DataView (out-of-range accesses
 // throw RangeError, never a trap). Layout: [0, 16) unused; the data segments; the stack
-// (`alloca`, `stackSize` bytes, freed on return); then `__heap_base`, above which a host
+// (`alloca`, `stackSize` bytes, freed on return; more is the trap `stack overflow`); then `__heap_base`, above which a host
 // places its buffers; the heap starts at the end of memory at the first `halloc`, as on
 // wasm32 (runtime/clever_heap.h), so host buffers are never reused. Growing memory replaces
 // the buffer, and `u8`/`dv` with it.
@@ -384,7 +384,7 @@ function clvInstanceTemplate(L) {
   /** Fresh zero-filled stack memory, freed when the calling function returns. */
   function alloca(size, align) {
     const p = Math.ceil(SP / align) * align;
-    if (p + size > stackEnd) throw new Error("clever: stack exhausted");
+    if (p + size > stackEnd) throw new CleverTrap("stack overflow");
     SP = p + size;
     u8.fill(0, p, p + size);
     return p;

@@ -1,0 +1,11 @@
+// `clever c --exe` (SPEC-v3 §4.5): the stack checks and the capabilities' C host in one
+// translation unit. Exit status 7 without arguments, the trap with one.
+fun deep(n: U64, x: U64): U64 decreases (n) {
+  if (n == 0u64) { return x }
+  val a = deep(n - 1u64, x +% n)
+  a *% a +% n
+}
+fun main(io: Io): U8 {
+  val n = if (io.args.len() > 0u64) 100000000u64 else 9u64
+  if (deep(n, 1u64) == 15869106424277013577u64) 7u8 else 1u8
+}

@@ -270,6 +270,10 @@ tests/macro/run.sh
 inputs: tests/checks/
 tests/checks/run.sh
 
+@@ stack checks of recursive functions: native trap, --trap=return, threads, wasm, JS (SPEC-v3 §2.5)
+inputs: tests/stack/ Clever/Flow/CallGraph.lean Clever/Backend/C.lean runtime/clever_rt.c runtime/clever_rt.mjs
+python3 tests/stack/check.py
+
 @@ effect inference: `clever check --effects` (SPEC-v3 §4.3)
 inputs: tests/effects/ tests/cases/
 tests/effects/check.sh

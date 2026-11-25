@@ -619,3 +619,55 @@ def register(m):
         ("total", names_total, [[5, 4], [2**64 - 1, 3], [0, 0]]),
         ("bag", lambda x: wadd(64, 9, wadd(64, x, 1)), [[10], [2**64 - 1]]),
     ]
+
+    # ------------------------------------------- stack overflow (SPEC-v3 §2.5)
+
+    # where the trap happens is not specified: the depths are small or far above any stack
+    def depth(n):
+        if n > 10**6:
+            raise Trap("stack overflow")
+
+    def so_deep(n, x):
+        depth(n)
+        for k in range(n, 0, -1):
+            x = wadd(64, x, k)
+        for k in range(1, n + 1):
+            x = wadd(64, wmul(64, x, x), k)
+        return x
+
+    def so_mutual(n):
+        depth(n)
+        # the callee at argument 0 is `ping` for an even depth
+        a = 1 if n % 2 == 0 else 2
+        for k in range(1, n + 1):
+            if (n - k) % 2 == 0:
+                a = wadd(64, wmul(64, a, a), k)
+            else:
+                a = wadd(64, wmul(64, a ^ k, a), 1)
+        return a
+
+    def so_entry(n):
+        depth(n)
+        a = 7
+        for k in range(1, n + 1):
+            a = wadd(64, wmul(64, a, a), k)
+        return a
+
+    def so_in_par(n):
+        return wadd(64, so_deep(n + 3, 3), so_deep(n + 15, 15))
+
+    def so_via_par(n):
+        depth(n)
+        a = 5
+        for k in range(1, n + 1):
+            a = wadd(64, wmul(64, a, a), k)
+        return a
+
+    so_args = [[0], [1], [2], [9], [1000], [10**8]]
+    CASE["stack_overflow"] = [
+        ("self", lambda n: so_deep(n, 1), so_args),
+        ("mutual", so_mutual, so_args),
+        ("entry", so_entry, so_args),
+        ("inPar", so_in_par, so_args),
+        ("viaPar", so_via_par, [[0], [1], [2], [9], [100], [10**8]]),
+    ]

@@ -1,0 +1,71 @@
+// SPEC-v3 §2.5: recursion deeper than the stack (tests/stack/check.py). Every result is used
+// after the call, so no compiler can make a loop of the recursion.
+
+const TABLE: Array<U64, 8> = [3u64, 1u64, 4u64, 1u64, 5u64, 9u64, 2u64, 6u64]
+
+// self recursion, a small frame
+fun deep(n: U64, x: U64): U64 decreases (n) {
+  if (n == 0u64) { return x }
+  val a = deep(n - 1u64, x +% n)
+  a *% a +% n
+}
+
+// mutual recursion
+fun ping(n: U64): U64 decreases (n) {
+  if (n == 0u64) { return 1u64 }
+  val a = pong(n - 1u64)
+  a *% a +% n
+}
+fun pong(n: U64): U64 decreases (n) {
+  if (n == 0u64) { return 2u64 }
+  val a = ping(n - 1u64)
+  (a ^ n) *% a +% 1u64
+}
+
+// a frame of 512 bytes in the linear memory of wasm
+fun wide(n: U64, s: U64): U64 decreases (n) {
+  var b = [n; 64]
+  b[s & 63u64] = s
+  if (n == 0u64) { return b[(s +% 1u64) & 63u64] }
+  val a = wide(n - 1u64, s +% 3u64)
+  a *% a +% b[a & 63u64]
+}
+
+// recursion that calls functions with large frames and no check of their own: 32 KiB each
+fun leaf(s: U64): U64 {
+  var b = [s; 4096]
+  for (i in 0u64 until 4096u64) { b[i] = b[(i *% 7u64 +% s) & 4095u64] ^ i }
+  b[s & 4095u64]
+}
+fun mid(s: U64): U64 {
+  var b = [s; 4096]
+  for (i in 1u64 until 4096u64) { b[i] = b[i - 1u64] *% 3u64 +% i }
+  leaf(b[s & 4095u64]) +% b[(s >> 5u32) & 4095u64]
+}
+fun tall(n: U64): U64 decreases (n) {
+  if (n == 0u64) { return 1u64 }
+  val h = if (n % 64u64 == 1u64) mid(n) else n
+  val a = tall(n - 1u64)
+  a *% a +% h
+}
+
+export fun self(n: U64): U64 = deep(n, 1u64)
+export fun mutual(n: U64): U64 = ping(n)
+export fun frames(n: U64): U64 = wide(n, 5u64)
+export fun reserve(n: U64): U64 = tall(n)
+export fun direct(n: U64): U64 decreases (n) {
+  if (n == 0u64) { return 11u64 }
+  val a = direct(n - 1u64)
+  a *% a +% n
+}
+export fun inPar(n: U64): U64 {
+  var a = [0u64; 16]
+  par for (i, c in a.chunks(1)) { if (c.len > 0u64) { c[0u64] = deep(n +% i, i) } }
+  a[3] +% a[15]
+}
+// no recursion
+export fun flat(n: U64): U64 {
+  var x = 1u64
+  for (i in 0u64 until n) { x = x *% x +% TABLE[i & 7u64] }
+  x
+}

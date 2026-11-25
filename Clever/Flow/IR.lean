@@ -171,7 +171,8 @@ inductive TrapReason where
   no discriminant, a `Bool` byte above 1 inside an enum; §1.2: a value-class invariant). -/
   | boundary
   /-- The call stack is exhausted at a stack check point, a recursive function (SPEC-v3 §2.5).
-  No Flow instruction has this reason: the interpreter takes it at its call depth limit. -/
+  No Flow instruction has this reason: the interpreter takes it at its call depth limit, the
+  C printer at the stack check of a recursive function. -/
   | stackOverflow
   deriving Repr, BEq, Inhabited, DecidableEq
 

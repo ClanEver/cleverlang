@@ -8,9 +8,9 @@ import Std.Data.HashSet
 The call graph has an edge for every direct call and every `par` (its thunk runs on the
 caller's behalf). A function is **recursive** when it lies on a cycle: it calls itself, or its
 strongly connected component has two or more members. These are the stack check points of
-§2.5, which `NoAbort` counts.
+§2.5: `NoAbort` counts them, and the C printer puts a stack check at their entry.
 
-Linear in the size of the module (Tarjan's algorithm).
+Linear in the size of the module (Tarjan's algorithm), since every `clever c` runs it.
 -/
 
 namespace Clever.Flow.CallGraph

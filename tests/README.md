@@ -90,7 +90,8 @@ the table):
 4. **wasm**: `clever wasm NAME.clv -o out/difftest/NAME.wasm` (the default LLVM route:
    wasm32 C linked by clang; `CLEVER_CC` picks the clang), check it with `wasm-validate`
    restricted to MVP + multi-value (if WABT is installed), run each call with Node 24 (fresh
-   instance per call, `unreachable` ⇒ trap), compare.
+   instance per call, `unreachable` ⇒ trap; V8's call stack
+   error ⇒ the expected `trap: stack overflow`, and nothing else), compare.
 5. **lean**: `clever lean NAME.clv -o out/difftest/lean/NAME.lean --calls CALLS` and
    `lake env lean` it. The model must check with no diagnostics except a `sorry` warning on
    each law it lists as unproved (laws without a proof), and its `#eval` of every call must

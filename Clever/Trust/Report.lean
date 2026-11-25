@@ -564,6 +564,12 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
   rs := add { sec := "checked", label := "trap sites",
               text := if sites.isEmpty then "0" else s!"{sites.length} ({countBy sites})",
               items := [countJ sites] } rs
+  -- SPEC-v3 §2.5: the recursive functions of the emitted unit, its stack check points
+  let recs := Flow.CallGraph.recursiveNames (Backend.C.dropUnreachable m)
+  if i.route == .c && !recs.isEmpty then
+    rs := add { sec := "checked", label := "stack checks",
+                text := s!"{recs.length} recursive functions compare the stack at entry and trap `stack overflow` (tested; where depends on the build): {", ".intercalate recs}",
+                items := recs.map .str } rs
   let sched := built.sched.filter (·.regions > 0)
   unless sched.isEmpty do
     rs := add { sec := "checked", label := "scheduled order",
@@ -750,6 +756,8 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
     tr := tr ++ [("host allocator", "ext_allocator_malloc_version_1 / ext_allocator_free_version_1 return usable, disjoint blocks")]
   if i.route != .c then
     tr := tr ++ [("wasm engine", "the host engine runs the module as the wasm specification says")]
+  if i.route != .c && !recs.isEmpty then
+    tr := tr ++ [("engine call stack", s!"ends an unbounded recursion; no stack check in the module: {", ".intercalate recs}")]
   tr := tr ++ [("CPU", "executes the instructions as documented")]
   for (l, t) in tr do
     rs := add { sec := "trusted", label := l, text := t } rs
