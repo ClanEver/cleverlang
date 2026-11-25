@@ -53,7 +53,7 @@ export const contextual = {
 };
 
 // ---- attributes (Lexer.lean `lexAttr`, Parser.lean `parseDecl`, statement attributes) ------
-export const attributes = ["hw", "native", "limits", "budget", "derive", "noabort", "world",
+export const attributes = ["hw", "align", "native", "limits", "budget", "derive", "noabort", "world",
   "consensus", "symbol", "unroll", "rolled"];
 
 // ---- literal suffixes (Lexer.lean `suffixOf?`, `floatAt?`) --------------------------------

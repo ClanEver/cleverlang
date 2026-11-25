@@ -44,6 +44,7 @@ def stdFiles : List (String × String) := [
   ("bignum.clv", include_str "../../lib/std/bignum.clv"),
   ("clever.toml", include_str "../../lib/std/clever.toml"),
   ("collections.clv", include_str "../../lib/std/collections.clv"),
+  ("dma.clv", include_str "../../lib/std/dma.clv"),
   ("floattext.clv", include_str "../../lib/std/floattext.clv"),
   ("hash.clv", include_str "../../lib/std/hash.clv"),
   ("hashmap.clv", include_str "../../lib/std/hashmap.clv"),
