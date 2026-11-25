@@ -1911,6 +1911,12 @@ partial def parseDecl : P Decl := do
       -- `@symbol("sym")`: the member's host symbol (SPEC-v3 §4.6)
       let mut sym : Option String := none
       let mut n := n
+      let mut priv := false
+      if n.tok == .ident "private" then
+        -- a member only the class's own members call (SPEC-v3 §4.4)
+        priv := true
+        bump_
+        n ← peek
       if let .attr "symbol" arg := n.tok then
         let some a := arg | failAt n.pos "`@symbol` needs the host symbol: `@symbol(\"name\")`"
         sym := some a
@@ -1940,7 +1946,7 @@ partial def parseDecl : P Decl := do
         bump_
         if sym.isSome then failAt st.pos s!"member `{f.name}` has two host symbols (`@symbol` and `= \"..\"`)"
         sym := some (String.mk (txt.map Char.ofNat))
-      ms := ms.push { f with capOf := some name, hostSymbol := sym }
+      ms := ms.push { f with capOf := some name, hostSymbol := sym, capPrivate := priv }
     return .data { pos := t.pos, name, fields := [], capModel := some (mp, model), capMembers := ms.toList }
   | .ident "value" =>
     -- `value class C(val v: T)` (SPEC-v3 §1.1); `value` is contextual here

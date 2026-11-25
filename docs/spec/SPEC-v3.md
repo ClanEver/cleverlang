@@ -1961,7 +1961,7 @@ without an annotation is therefore an error; `val b: Buf<U8> = Buf()` and `Buf<U
   - **Captures are copies.** A stored lambda outlives its scope, so every capture is by
     value, taken when the lambda is evaluated (a later assignment of the variable does not
     change the function); assigning a captured variable is an error, and so is capturing a
-    capability. Not built: capturing a heap value (the environment would hold a heap value
+    capability or a slice (a borrow: `err_fs_map_closure`). Not built: capturing a heap value (the environment would hold a heap value
     in an enum, which waits for heap payloads in enums, §1.7), capturing a function of the
     lambda's own type (a recursive environment, which needs the heap environment the
     first bullet describes), stored functions inside generic functions and signatures that
@@ -2433,6 +2433,11 @@ walker, Lower and the backends are right.
   built from it, as above). For every `extern` member, an extension function of `M` with
   the same name and the same signature (with `M` for `C`) must exist: it is the member's
   meaning.
+- **Private members** (2026-11-25): `private extern fun m(..)` or `private fun m(..)` in a
+  `cap class C` is called only by the members of `C` themselves (not by extension functions
+  `fun C.f(..)`, lambdas passed to a member, contracts or laws): ``m is a private member of
+  `cap class C` ``. It is for the host half of a member whose pieces are not safe alone
+  (`Fs.withMappedFile`, §4.13).
 - **Two kinds of model**:
   - *state* models (storage, output logs, counters): the model is the state itself
     (`MapStorage`); the host implementation is assumed to refine it (§4.7).

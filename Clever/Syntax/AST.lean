@@ -429,6 +429,9 @@ structure FunDecl where
   /-- A member of `cap class C` (SPEC-v3 §4.4): `some C`. Its first parameter is the
   receiver `this`. -/
   capOf    : Option String := none
+  /-- `private` on a member of a `cap class` (SPEC-v3 §4.4): only the class's own members
+  call it. -/
+  capPrivate : Bool := false
   /-- `fun <T, U> f(..)` (SPEC-v3 §3.2): the type parameters, with their positions. -/
   tparams : List (Pos × String) := []
   /-- `<T: A + B>` (SPEC-v3 §3.4): the traits each type parameter must implement. -/
