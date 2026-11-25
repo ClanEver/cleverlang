@@ -521,11 +521,16 @@ writable in source.
   `Buf<T>` with poly). The receiver parameter is `this` (by value), `&this` or
   `&mut this`; inside, fields are reachable unqualified. Members written inside a `data`,
   `enum` or `value class` body are extension functions of that type. `x.f(args)` resolves
-  by one table lookup, in this order: builtin method of `x`'s type; field of function
-  type (none in v3); extension `(head(typeof x), f)`. Declaring an extension whose name is
-  a builtin method of that head, or two extensions with the same head and name, is an
-  error at the declaration. No implicit borrowing beyond the v0 rule: a `&this` receiver
-  borrows the place `x`, a `&mut this` receiver needs a writable place.
+  by the type of `x`, the same in every position (an argument, an operand, a condition, a
+  law, ..): a field of function type (§3.5); a method `f` of a trait `x`'s type implements
+  (or of its bounds); extension `(head(typeof x), f)`; a builtin method of `x`'s type. A
+  method may have any name: `sub`, `len` or `parse` of a record is the record's method.
+  Declaring an extension whose name is a builtin method of that head (`copy` of records,
+  value classes and enums, `discriminant` of enums), or two extensions with the same head
+  and name, is an error at the declaration. The compiler's own desugarings (a string template,
+  derived code) call the builtin methods whatever the program declares. No implicit borrowing
+  beyond the v0 rule: a `&this` receiver borrows the place `x`, a `&mut this` receiver needs a
+  writable place.
 - **Value classes.** `value class C(val v: T)`: a distinct type with exactly the
   representation of `T` (Flow, C, ABI, Lean `structure` with one field). No implicit
   conversion either way; `C(e)` constructs, `c.v` reads. Its `requires` clauses are checked

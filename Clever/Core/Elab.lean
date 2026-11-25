@@ -149,6 +149,12 @@ partial def placeExpr (pl : Place) : Expr :=
   | .variantField t b v k => .variantField t (placeExpr b) v k
   | .sub t .. | .records t .. => .ofPlace t pl
 
+/-- The built-in method a call of `m` names. Elab and Derive write the built-in calls of their
+own desugarings with a `$` after the name (`e.toU64$()` for `"${e}"`), so they mean the
+built-in method whatever methods the program declares; no identifier of a source has a `$`. -/
+def builtinCall (m : String) : String :=
+  if m.endsWith "$" then (m.dropEnd 1).toString else m
+
 /-- Surface text of an expression, for messages and reports (contract clauses). -/
 partial def exprText : Syntax.Expr → String
   | .intLit _ v suf => s!"{v}" ++ (suf.map toString).getD ""
@@ -168,7 +174,7 @@ partial def exprText : Syntax.Expr → String
   | .call _ f args => s!"{f}({", ".intercalate (args.map fun a => exprText a.value)})"
   | .tyCall _ f _ args => s!"{f}<..>({", ".intercalate (args.map fun a => exprText a.value)})"
   | .methodCall _ r m args =>
-    s!"{exprText r}.{m}({", ".intercalate (args.map fun a => exprText a.value)})"
+    s!"{exprText r}.{builtinCall m}({", ".intercalate (args.map fun a => exprText a.value)})"
   | .field _ r n => s!"{exprText r}.{n}"
   | .tupleField _ r k => s!"{exprText r}.{k}"
   | .index _ a i => s!"{exprText a}[{exprText i}]"
@@ -1885,8 +1891,7 @@ def builtinMethod (h m : String) : Bool :=
   ((h == "Bytes" || h == "Buf") && (m == "swap" || m == "makeUnique")) ||
   ((h == "Option" || h == "Result") &&
     ["isSome", "isNull", "isOk", "isErr", "ok", "unwrapOr"].contains m) ||
-  (h == "String" && ["len", "utf8", "share", "compareTo", "codepoints"].contains m) ||
-  m == "copy" || m == "discriminant"
+  (h == "String" && ["len", "utf8", "share", "compareTo", "codepoints"].contains m)
 
 /-- Name of the root variable of a syntactic place (for messages). -/
 partial def syntaxRoot : Syntax.Expr → String
@@ -5334,6 +5339,7 @@ partial def isPlaceSyntax (e : Syntax.Expr) : ElabM Bool := do
       | some (.slice _) | some (.array ..) | some (.buf _) => false
       | _ => true)
   | .methodCall _ r "sub" _ => subViewSyntax r
+  | .methodCall _ r "sub$" _ => isPlaceSyntax r
   | .methodCall _ r m _ => if m.startsWith "records<" then isPlaceSyntax r else pure false
   | .call _ "old" [a] => do
     pure ((← get).f.inEnsures && (← findDecl? "old").isNone && (← isPlaceSyntax a.value))
@@ -5342,14 +5348,23 @@ partial def isPlaceSyntax (e : Syntax.Expr) : ElabM Bool := do
 /-- Is `r.sub(..)` the view `X.sub(offset, count)` of the place `r`? Only when `r` is a
 place with elements (a slice, an array, a `Buf` or a `String`): on any other type `sub` is
 a method, such as a trait's `sub(&this, o)` on a record or a type parameter, also in
-argument position. A receiver whose type is unknown here stays a view, so `elabSub`
-reports what is wrong with it. -/
+argument position. A type with elements whose impl of a trait has a method `sub` calls that
+one, in every position (`elabMethod` tries trait methods first). A receiver whose type is
+unknown here stays a view, so `elabSub` reports what is wrong with it. -/
 partial def subViewSyntax (r : Syntax.Expr) : ElabM Bool := do
   unless ← isPlaceSyntax r do return false
+  let st ← get
   let bt ← tryCatch (do pure (some (← elabPlaceExpr r).1.ty)) (fun _ => pure none)
-  pure (match bt with
-    | some (.slice _) | some (.array ..) | some (.buf _) | some .str | none => true
-    | some _ => false)
+  set st
+  match bt with
+  | some t@(.slice _) | some t@(.array ..) | some t@(.buf _) | some t@.str =>
+    -- (a borrowed `Bytes` is a byte view, whose impls are `Bytes`'s)
+    let t := if t == .slice .u8 then .buf .u8 else t
+    let hidden ← (st.traits.filter fun tr => tr.methods.any (·.1 == "sub")).anyM fun tr =>
+      implements t tr.name
+    pure !hidden
+  | none => pure true
+  | some _ => pure false
 
 /-- Does the syntactic place go through a slice (a slice parameter or a `sub`)? -/
 partial def viaSliceSyntax : Syntax.Expr → ElabM Bool
@@ -5359,6 +5374,7 @@ partial def viaSliceSyntax : Syntax.Expr → ElabM Bool
     if ← viaSliceSyntax b then return true
     bufFieldSyntax? e
   | .methodCall _ r "sub" _ => subViewSyntax r
+  | .methodCall _ r "sub$" _ => isPlaceSyntax r
   | .methodCall _ r m _ => if m.startsWith "records<" then isPlaceSyntax r else pure false
   | .call _ "old" [a] => do
     if (← get).f.inEnsures && (← findDecl? "old").isNone then viaSliceSyntax a.value
@@ -5487,7 +5503,8 @@ where
 parameter, and `X.sub(off, N)` for an `Array<T, N>` parameter (v1 §3.2). -/
 partial def elabBorrow (v : Syntax.Expr) (want : Ty) : ElabM (Place × Option LocalKind) := do
   let (pl, k) ← match v, want with
-    | .methodCall p r "sub" args, .array e n => elabSub p r args (some (e, n))
+    | .methodCall p r "sub" args, .array e n | .methodCall p r "sub$" args, .array e n =>
+      elabSub p r args (some (e, n))
     | _, _ => elabPlaceExpr v
   let ok := pl.ty == want || match want, pl.ty with
     | .slice e, .array e' _ => e == e'
@@ -5569,14 +5586,14 @@ partial def elabParReduce (p : Pos) (gpu : Bool) (grain : Option Syntax.Expr) (i
     | .bool => ite e (N 1) (N 0)
     -- a float as its bits (SPEC-v3 §5.7: `toBits` canonicalises a NaN, whose payload is
     -- never observable)
-    | .float _ _ => mc (mc e "toBits" []) "toU64" []
-    | _ => mc e "toU64" []
+    | .float _ _ => mc (mc e "toBits$" []) "toU64$" []
+    | _ => mc e "toU64$" []
   let fromW (e : Syntax.Expr) (t : Ty) : Syntax.Expr := match t with
     | .bool => B .ne e (N 0)
-    | .float .w32 _ => .methodCall p (I "F32") "fromBits" [arg (mc e "truncU32" [])]
+    | .float .w32 _ => .methodCall p (I "F32") "fromBits" [arg (mc e "truncU32$" [])]
     | .float _ _ => .methodCall p (I "F64") "fromBits" [arg e]
     | .uint .w64 => e
-    | .uint w => mc e s!"truncU{w.bits}" []
+    | .uint w => mc e s!"truncU{w.bits}$" []
     | _ => e
   let empty := mc (I mn) "empty" []
   let comb (a b : Syntax.Expr) : Syntax.Expr := mc (I mn) "combine" [a, b]
@@ -5610,7 +5627,7 @@ partial def elabParReduce (p : Pos) (gpu : Bool) (grain : Option Syntax.Expr) (i
           (B .add (.index p (I "r$sz") top2) (.index p (I "r$sz") top1)),
         .assign p (.var p "r$top") none top1])
       (some (.block p [.brk p])))]
-  let src : Syntax.ChunkSrc := .mk p "r$c" (mc (I "r$part") "sub" [N 0, B .mul (I "r$cnt") (N k)]) (N k) true false
+  let src : Syntax.ChunkSrc := .mk p "r$c" (mc (I "r$part") "sub$" [N 0, B .mul (I "r$cnt") (N k)]) (N k) true false
   let desugared : Syntax.Expr := .block p [
     .valDecl p "r$n" none (.field p X "len"),
     .valDecl p "r$g" none (ceilDiv (I "r$n") g),
@@ -5684,13 +5701,13 @@ partial def elabParReduce (p : Pos) (gpu : Bool) (grain : Option Syntax.Expr) (i
           (comb (.index p (I "r$bst") (B .sub (B .sub (I "r$btop") (N 1)) (I "r$bq"))) (I "r$bv"))]] ++
       (accWOf "r$bv").zipIdx.map fun (w, j) => .assign p (.index p (.var p "r$c") (N j)) none w
   let gpuSrc : Syntax.ChunkSrc :=
-    .mk p "r$c" (mc (I "r$part") "sub" [N 0, B .mul (I "r$nb") (N k)]) (N k) true false
+    .mk p "r$c" (mc (I "r$part") "sub$" [N 0, B .mul (I "r$nb") (N k)]) (N k) true false
   let gpuDesugared : Syntax.Expr := .block p [
     .valDecl p "r$n" none (.field p X "len"),
     .valDecl p "r$g" none (ceilDiv (I "r$n") g),
     .valDecl p "r$nb" none (ceilDiv (I "r$g") tb),
     .varDecl p "r$part" none (.bufCons p (.named p "U64") none []),
-    .expr p (mc (I "r$part") "resize" [B .mul (I "r$nb") (N k), N 0]),
+    .expr p (mc (I "r$part") "resize$" [B .mul (I "r$nb") (N k), N 0]),
     .forChunks p .gpu "r$j" [gpuSrc] blockLoop,
     .varDecl p "r$st" (some (.array p (.named p mn) (.lit 65))) (.arrayRepeat p empty (.lit 65)),
     .varDecl p "r$sz" (some (.array p (.named p "U64") (.lit 65))) (.arrayRepeat p (N 0) (.lit 65)),
@@ -5759,7 +5776,7 @@ partial def elabPlaceExpr (e : Syntax.Expr) : ElabM (Place × Option LocalKind) 
       let i' ← elabIndex i
       pure (.index et p b' i' true, k)
     | t => throwAt p s!"cannot index a value of type {t}"
-  | .methodCall p r "sub" args => elabSub p r args none
+  | .methodCall p r "sub" args | .methodCall p r "sub$" args => elabSub p r args none
   | .methodCall p r m args =>
     if m.startsWith "records<" then elabRecords p r ((m.drop 8).dropEnd 1).toString args
     else throwAt p "internal error: not a place"
@@ -6407,7 +6424,7 @@ partial def peekTy? (e : Syntax.Expr) : ElabM (Option Ty) := do
 /-- An element `e` (an index place of a `Buf` with elements of type `et`) read as a value:
 a second reference for a heap element (SPEC-v3 §2.13), the element itself otherwise. -/
 partial def elemReadSyntax (p : Pos) (et : Ty) (e : Syntax.Expr) : ElabM Syntax.Expr := do
-  if ← heapTyE et then pure (.methodCall p e "share" []) else pure e
+  if ← heapTyE et then pure (.methodCall p e "share$" []) else pure e
 
 /-- `getLe32` ↦ `(false, w32)`, `getBe16` ↦ `(true, w16)`. -/
 partial def bufGetInt? (m : String) : Option (Bool × Width) :=
@@ -6453,7 +6470,7 @@ partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
       .expr p (.ifE p (.binary p .gt (I "pop$n") (N 0))
         (.block p [
           .valDecl p "pop$x" none (← elemReadSyntax p et (.index p recv (.binary p .sub (I "pop$n") (N 1)))),
-          .expr p (.methodCall p recv "truncate" [.mk p none (.binary p .sub (I "pop$n") (N 1))]),
+          .expr p (.methodCall p recv "truncate$" [.mk p none (.binary p .sub (I "pop$n") (N 1))]),
           .expr p (.call p "Some" [.mk p none (I "pop$x")])])
         (some (.null p)))]
     some <$> elabExpr body (some (exp.getD (.adt "Option" [et])))
@@ -6467,7 +6484,7 @@ partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
       .expr p (.ifE p (.binary p .and (.binary p .le (I "cr$o") len)
           (.binary p .le (I "cr$n") (.binary p .sub len (I "cr$o"))))
         (.call p "Some" [.mk p none
-          (.methodCall p (.methodCall p recv "sub" [.mk p none (I "cr$o"), .mk p none (I "cr$n")]) "toBuf" [])])
+          (.methodCall p (.methodCall p recv "sub$" [.mk p none (I "cr$o"), .mk p none (I "cr$n")]) "toBuf$" [])])
         (some (.null p)))]
     some <$> elabExpr body (some (exp.getD (.adt "Option" [.buf et])))
   | "compareTo" =>
@@ -6481,13 +6498,13 @@ partial def elabBufRead? (p : Pos) (recv : Syntax.Expr) (m : String) (args : Lis
     let k := w.bits / 8
     -- `{ val o = off; if (o <= b.len && k <= b.len - o) Some(b.loadLe<w>(o)) else null }`
     let load (bits : Nat) (off : Syntax.Expr) : Syntax.Expr :=
-      .methodCall p recv ((if be then "loadBe" else "loadLe") ++ toString bits) [.mk p none off]
+      .methodCall p recv ((if be then "loadBe" else "loadLe") ++ toString bits ++ "$") [.mk p none off]
     -- 128 bits: two 64-bit loads (the v1 loads stop at 64)
     let value : Syntax.Expr := if w != .w128 then load w.bits (I "get$o") else
       let lo := load 64 (if be then .binary p .add (I "get$o") (N 8) else I "get$o")
       let hi := load 64 (if be then I "get$o" else .binary p .add (I "get$o") (N 8))
-      .binary p .bor (.methodCall p lo "toU128" [])
-        (.binary p .shl (.methodCall p hi "toU128" []) (.intLit p 64 (some .u128)))
+      .binary p .bor (.methodCall p lo "toU128$" [])
+        (.binary p .shl (.methodCall p hi "toU128$" []) (.intLit p 64 (some .u128)))
     let body : Syntax.Expr := .block p [
       .valDecl p "get$o" (some (.named p "U64")) o,
       .expr p (.ifE p (.binary p .and (.binary p .le (I "get$o") len)
@@ -6512,7 +6529,7 @@ partial def bufCompareSyntax (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.
   -- second reference (SPEC-v3 §2.13)
   let bindOf (x : Syntax.Expr) : ElabM Syntax.Expr := do
     if x matches .index .. then
-      if ← isPlaceSyntax x then return .methodCall p x "share" []
+      if ← isPlaceSyntax x then return .methodCall p x "share$" []
     pure x
   unless ← bufPlaceSyntax? a do
     pre := pre ++ [.valDecl p "cmp$a" none (← bindOf a)]; a' := I "cmp$a"
@@ -6534,7 +6551,7 @@ partial def bufCompareSyntax (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.
   -- (`bytes`: the caller knows both are byte sequences; `<` and `compareTo` use the
   -- big-endian word loop below)
   if (op == some .eq || op == some .ne) && (bytes || ((← isBytes a) && (← isBytes b))) then
-    let ld (x : Syntax.Expr) (o : Syntax.Expr) : Syntax.Expr := .methodCall p x "loadLe64" [.mk p none o]
+    let ld (x : Syntax.Expr) (o : Syntax.Expr) : Syntax.Expr := .methodCall p x "loadLe64$" [.mk p none o]
     let w8 : Syntax.Expr := .binary p .mul (I "cmp$w") (N 8)
     let tail : Syntax.Expr := .binary p .sub la (N 8)
     let r : Syntax.Expr := .block p (pre ++ [
@@ -6557,7 +6574,7 @@ partial def bufCompareSyntax (p : Pos) (op : Option Syntax.BinOp) (a b : Syntax.
   -- rest byte by byte from `cmp$s` (2026-11-17, stream `std-vec-sort`). The loops are bounded by
   -- `n / 8` and `n <= len`, so the linear fact engine removes their checks.
   let word (x : Syntax.Expr) : Syntax.Expr :=
-    .methodCall p x "loadBe64" [.mk p none (.binary p .mul (N 8) (I "cmp$k"))]
+    .methodCall p x "loadBe64$" [.mk p none (.binary p .mul (N 8) (I "cmp$k"))]
   let wordLoop (n : Syntax.Expr) (onDiff : List Syntax.Stmt) : List Syntax.Stmt :=
     if !bytes then [] else [
       .forRange p "cmp$k" (some (.named p "U64")) (N 0) (.binary p .div n (N 8)) [
@@ -6806,10 +6823,10 @@ partial def elabTemplate (p : Pos) (texts : List (List Nat)) (es : List Syntax.E
         ss := ss ++ [.let p l.uname (.buf .u8) false e', ← call "strFmtHex" (.ident p v)]
     | some (.uint w) =>
       ss := ss ++ [← if w == .w128 then call "strFmtU128" e
-        else call "strFmtU64" (.methodCall e.pos e "toU64" [])]
+        else call "strFmtU64" (.methodCall e.pos e "toU64$" [])]
     | some (.sint w) =>
       ss := ss ++ [← if w == .w128 then call "strFmtI128" e
-        else call "strFmtI64" (.methodCall e.pos e "toI64" [])]
+        else call "strFmtI64" (.methodCall e.pos e "toI64$" [])]
     | some .bool => ss := ss ++ [← call "strFmtBool" e]
     | some .unit =>
       ss := ss ++ [.expr p (← elabExpr e (some .unit))] ++
@@ -6948,16 +6965,16 @@ partial def elabCodepointsFor (p : Pos) (vs : List String) (s : Syntax.Expr)
   let B (k : Nat) : Syntax.Expr := .intLit p k (some .u8)
   let V := I "cp$v"
   let cont (k : Nat) : Syntax.Expr :=
-    .methodCall p (.binary p .band (.index p V (.binary p .add (I "cp$i") (N k))) (B 0x3f)) "toU32" []
+    .methodCall p (.binary p .band (.index p V (.binary p .add (I "cp$i") (N k))) (B 0x3f)) "toU32$" []
   let shl (e : Syntax.Expr) (k : Nat) : Syntax.Expr := .binary p .shl e (.intLit p k (some .u32))
   let orr (a b : Syntax.Expr) : Syntax.Expr := .binary p .bor a b
   let b0 : Syntax.Expr := I "cp$b"
-  let lead (mask : Nat) : Syntax.Expr := .methodCall p (.binary p .band b0 (B mask)) "toU32" []
+  let lead (mask : Nat) : Syntax.Expr := .methodCall p (.binary p .band b0 (B mask)) "toU32$" []
   let ite (c : Syntax.Expr) (a b : Syntax.Expr) : Syntax.Expr := .ifE p c a (some b)
   -- width and value of the sequence at `cp$i`
   let w : Syntax.Expr := ite (.binary p .lt b0 (B 0x80)) (N 1)
     (ite (.binary p .lt b0 (B 0xe0)) (N 2) (ite (.binary p .lt b0 (B 0xf0)) (N 3) (N 4)))
-  let value : Syntax.Expr := ite (.binary p .eq (I "cp$w") (N 1)) (.methodCall p b0 "toU32" [])
+  let value : Syntax.Expr := ite (.binary p .eq (I "cp$w") (N 1)) (.methodCall p b0 "toU32$" [])
     (ite (.binary p .eq (I "cp$w") (N 2)) (orr (shl (lead 0x1f) 6) (cont 1))
       (ite (.binary p .eq (I "cp$w") (N 3)) (orr (orr (shl (lead 0x0f) 12) (shl (cont 1) 6)) (cont 2))
         (orr (orr (orr (shl (lead 0x07) 18) (shl (cont 1) 12)) (shl (cont 2) 6)) (cont 3))))
@@ -7180,8 +7197,8 @@ partial def elabVecLoadPartial (p : Pos) (w : Width) (n : Nat) (args : List Synt
     .valDecl p "vp$o" (some u64) o,
     .valDecl p "vp$c" (some u64) k,
     .varDecl p "vp$t" (some (.array p lane (.lit n))) (.arrayRepeat p zero (.lit n)),
-    .expr p (.methodCall p (.methodCall p (I "vp$t") "sub" [A zero, A (I "vp$c")]) "copyFrom"
-      [A (.methodCall p b "sub" [A (I "vp$o"), A (I "vp$c")])]),
+    .expr p (.methodCall p (.methodCall p (I "vp$t") "sub$" [A zero, A (I "vp$c")]) "copyFrom$"
+      [A (.methodCall p b "sub$" [A (I "vp$o"), A (I "vp$c")])]),
     .expr p (.vecCons p lane (.intArg p n) (some "load") [A (I "vp$t"), A zero])]) exp
 
 /-- `v.storePartial(s, i, k)` (v1 §7.1): the elements `i .. i+k-1` of `s` become the lanes
@@ -7218,9 +7235,9 @@ partial def elabVecStorePartial (p : Pos) (recv : Syntax.Expr) (args : List Synt
     .valDecl p "vp$o" (some u64) o,
     .valDecl p "vp$c" (some u64) k,
     .varDecl p "vp$t" (some (.array p lane (.lit n))) (.arrayRepeat p zero (.lit n)),
-    .expr p (.methodCall p (I "vp$v") "store" [A (I "vp$t"), A zero]),
-    .expr p (.methodCall p (.methodCall p b "sub" [A (I "vp$o"), A (I "vp$c")]) "copyFrom"
-      [A (.methodCall p (I "vp$t") "sub" [A zero, A (I "vp$c")])])]) exp
+    .expr p (.methodCall p (I "vp$v") "store$" [A (I "vp$t"), A zero]),
+    .expr p (.methodCall p (.methodCall p b "sub$" [A (I "vp$o"), A (I "vp$c")]) "copyFrom$"
+      [A (.methodCall p (I "vp$t") "sub$" [A zero, A (I "vp$c")])])]) exp
 
 /-- `recv.m(args)` on a value whose type head `H` has an extension function `H.m` (`H$m`), or on a
 capability whose member `m` exists (SPEC-v3 §4.4): the call `R$m(recv, args)`. -/
@@ -7319,6 +7336,14 @@ partial def elabFloatMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args :
 
 partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
+  unless m.endsWith "$" do
+    if let some e ← elabUserMethod? p recv m args exp then return e
+  elabBuiltinMethod p recv (builtinCall m) args exp
+
+/-- `r.m(args)` where `m` is the program's: a stored function, a member of a lock, actor,
+channel or atomic, a trait's or extension's method. -/
+partial def elabUserMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
+    (exp : Option Ty) : ElabM (Option Expr) := do
   -- `r.f(args)` where `f` is a field holding a stored function (SPEC-v3 §3.5 P6)
   if !(← get).fnTypes.isEmpty then
     let st ← get
@@ -7326,20 +7351,24 @@ partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List 
       (fun _ => pure none)
     set st
     if let some t := ft then
-      if (← fnSig? t).isSome then return ← elabStoredCall p (.field p recv m) t args exp
+      if (← fnSig? t).isSome then return some (← elabStoredCall p (.field p recv m) t args exp)
   if m == "await" then
-    if let some e ← elabAwait? p recv args exp then return e
+    if let some e ← elabAwait? p recv args exp then return some e
   if m == "start" then
-    if let some e ← elabActorStart? p recv args exp then return e
+    if let some e ← elabActorStart? p recv args exp then return some e
   if m == "share" then
-    if let some e ← elabLockedNew? p recv args exp then return e
-  if let some e ← elabLockedCall? p recv m args exp then return e
-  if let some e ← elabActorSend? p recv m args exp then return e
+    if let some e ← elabLockedNew? p recv args exp then return some e
+  if let some e ← elabLockedCall? p recv m args exp then return some e
+  if let some e ← elabActorSend? p recv m args exp then return some e
   if m == "send" || m == "receive" then
-    if let some e ← elabChannelOp? p recv m args exp then return e
-  if let some e ← elabAtomicOp? p recv m args exp then return e
-  if let some e ← elabTraitMethod? p recv m args exp then return e
-  if let some e ← elabExtMethod? p recv m args exp then return e
+    if let some e ← elabChannelOp? p recv m args exp then return some e
+  if let some e ← elabAtomicOp? p recv m args exp then return some e
+  if let some e ← elabTraitMethod? p recv m args exp then return some e
+  elabExtMethod? p recv m args exp
+
+/-- `r.m(args)` where `m` is a built-in method (SPEC-v3 §1.2). -/
+partial def elabBuiltinMethod (p : Pos) (recv : Syntax.Expr) (m : String)
+    (args : List Syntax.Arg) (exp : Option Ty) : ElabM Expr := do
   if let some e ← elabFloatMethod? p recv m args exp then return e
   if m == "copy" then return ← elabCopy p recv args exp
   if let .ident _ "Bytes" := recv then
@@ -8677,7 +8706,12 @@ def checkExtension (f : Syntax.FunDecl) : ElabM Unit := do
   unless q.name == "this" do return
   match f.name.splitOn "$" with
   | [h, m] =>
-    if builtinMethod h m then
+    -- `copy` is a built-in of records, value classes and enum variants, `discriminant` of enums
+    let ofDecl ← match ← findDecl? h with
+      | some (.data _) => pure (m == "copy")
+      | some (.enum _) => pure (m == "copy" || m == "discriminant")
+      | _ => pure false
+    if builtinMethod h m || ofDecl then
       throwAt f.pos s!"extension `{h}.{m}` would hide the built-in method `{m}` of {h}; choose another name"
   | _ => pure ()
 

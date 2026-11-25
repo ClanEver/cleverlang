@@ -162,6 +162,10 @@ python3 tools/check_asm.py
 inputs: tests/wasm_direct/ tests/cases/vec_lanemask_u64.clv Clever/Backend/WasmIsel.lean
 python3 tests/wasm_direct/check.py
 
+@@ method names: a method may have any name, in every position (tests/names)
+inputs: tests/names/ Clever/Core/
+python3 tests/names/check.py
+
 @@ hardware intrinsics: prelude checks, instruction = reference (tests/hw)
 inputs: Clever/Tests/Hw.lean tests/hw/
 lake env lean Clever/Tests/Hw.lean

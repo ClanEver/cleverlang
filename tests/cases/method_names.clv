@@ -1,0 +1,48 @@
+// A method may have any name (SPEC-v3 §1.2): `parse` on a record is a call, also as the only
+// statement of a loop from 0 (the shape an outlined `par for` body has; it ran in parallel),
+// `sub` is the record's method and the slice view in one function, and a trait method `toU64`
+// of `U64` is not the conversion a string template uses.
+
+data Acc(val v: U64) {
+  fun parse(&mut this, i: U64) { this = Acc(this.v *% 3u64 +% i) }
+  fun par0(&this, o: U64): U64 = this.v ^ o
+  fun sub(&this, a: U64, b: U64): U64 = this.v -% a *% b
+}
+
+export fun loop(n: U64): U64 {
+  var w = Acc(1u64)
+  for (i in 0u64 until n) { w.parse(i) }
+  w.v
+}
+
+fun step(w: &mut Acc, i: U64) { w.parse(i) }
+export fun both(n: U64): U64 {
+  var w = Acc(n)
+  var z = [0u64, 0u64, 0u64, 0u64]
+  for (i in 0u64 until 5u64) { step(w, i) }
+  par for (i, e in z.elements()) { e = w.par0(i) }
+  z[0] +% z[3] *% 2u64
+}
+
+fun sum(s: &Slice<U64>): U64 {
+  var t = 0u64
+  for (x in s) { t = t +% x }
+  t
+}
+export fun views(s: &Slice<U64>, k: U64): U64 {
+  val a = Acc(k)
+  sum(s.sub(1u64, a.sub(k, 1u64) +% 2u64)) +% a.sub(sum(s.sub(0u64, 1u64)), a.sub(1u64, 2u64))
+}
+
+trait Conv { fun toU64(&this, o: &This): U64 }
+impl Conv for U64 { fun toU64(&this, o: &U64): U64 = this +% o *% 2u64 }
+fun <T: Conv> conv(a: T, b: T): U64 = a.toU64(b)
+export fun template(x: U64, y: U64): U64 {
+  val s = "${x}/${y}"
+  s.len +% 100u64 *% conv<U64>(x, y)
+}
+
+// `discriminant` is a built-in of enums only, `copy` of records and enums only
+data Code(val v: U64) { fun discriminant(&this): U64 = this.v +% 1u64 }
+fun U64.copy(this, k: U64): U64 = this *% 2u64 +% k
+export fun reserved(x: U64, k: U64): U64 = Code(x).discriminant() +% x.copy(k).copy(1u64)

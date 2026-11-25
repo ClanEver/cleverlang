@@ -336,3 +336,37 @@ def register(m):
         ("goDefault", go_default, [[SEQ7], [[M64, 1]], [[]]]),
         ("goStamp", go_stamp, [[[9] * 5], [[0]], [[]]]),
     ]
+
+    # ------------------------------------------------------------- method_names
+    def acc_loop(v, n):
+        for i in range(n):
+            v = wadd(64, wmul(64, v, 3), i)
+        return v
+
+    def mn_both(n):
+        v = acc_loop(n, 5)
+        return wadd(64, v, wmul(64, v ^ 3, 2))
+
+    def mn_views(s, k):
+        def part(off, n):
+            if off + n > len(s):
+                raise Trap(m.OOB)
+            t = 0
+            for x in s[off:off + n]:
+                t = wadd(64, t, x)
+            return t
+
+        def sub(a, b):
+            return wsub(64, k, wmul(64, a, b))
+        one = part(1, wadd(64, sub(k, 1), 2))
+        return wadd(64, one, sub(part(0, 1), sub(1, 2)))
+
+    CASE["method_names"] = [
+        ("loop", lambda n: acc_loop(1, n), [[0], [1], [7], [1000]]),
+        ("both", mn_both, [[0], [5], [M64]]),
+        ("views", mn_views, [[[10, 20, 30, 40], 7], [[M64, 2, 3], 0], [[1, 2], 5]]),
+        ("template", lambda x, y: wadd(64, len(f"{x}/{y}"), wmul(64, 100, wadd(64, x, wmul(64, y, 2)))),
+         [[1, 22], [M64, 0]]),
+        ("reserved", lambda x, k: wadd(64, wadd(64, x, 1), wadd(64, wmul(64, wadd(64, wmul(64, x, 2), k), 2), 1)),
+         [[5, 2], [M64, 1]]),
+    ]
