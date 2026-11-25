@@ -1,0 +1,2 @@
+// The GPU intrinsics are ordinary functions to the checker.
+fun f(h: Secret<U16>): Bool = f16ToF32(h) < 1.0f32

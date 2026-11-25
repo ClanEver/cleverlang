@@ -1,0 +1,2 @@
+// The result of an intrinsic on a secret is secret: it cannot decide a branch.
+export fun f(k: Secret<U32>): U64 = if (aesSubWord(k) == 0u32) { 1u64 } else { 2u64 }

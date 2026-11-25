@@ -140,7 +140,14 @@ Hardware instructions such as AES rounds on Arm and x86 (`aesEncRound`, `aesEncR
 - Every `@hw` function carries a **pure Clever reference body**.
 - The interpreter, Lean 4 model, Wasm, JS, and `-DCLEVER_NO_HW` C builds execute that exact reference body.
 - Optimized native C emits the hardware instruction when the CPU supports it, and `clever trust` explicitly lists each used intrinsic under `assumed intrinsics`.
+- Every intrinsic is constant time, checked on its reference body with all values secret, so it takes `Secret<..>` operands directly. One secret operand makes every result secret (and every `&mut` argument must then be secret memory); no `declassify` is needed around the call. A function of your own that wraps an intrinsic still declares its labels.
 - `@hw` is reserved for the compiler prelude so user packages cannot quietly smuggle unchecked inline assembly.
+
+```clever
+// One AES round of a public counter block under a secret round key: the result is secret.
+fun aesStep(block: Vec<U8, 16>, key: Secret<Vec<U8, 16>>): Secret<Vec<U8, 16>> =
+  aesEncRound(block, key)
+```
 
 ### `@native(fastFn)` Alternatives (Standard Library)
 

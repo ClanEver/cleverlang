@@ -6,10 +6,21 @@ the `sec_` cases are plain integer code: a `select` is a Python conditional, nev
 mask formula the compiler emits. `par for` means the sequential loop (§10.3), so the models
 of the `par_` cases are sequential loops. Nothing here is derived from `clever run`.
 """
+import importlib.util
+import pathlib
 import random
 
 M8, M16, M32, M64, M128 = (2**w - 1 for w in (8, 16, 32, 64, 128))
 GOLD = 0x9E3779B97F4A7C15
+
+
+def load(path):
+    """The module at `path` (relative to the repository root)."""
+    p = pathlib.Path(__file__).resolve().parents[3] / path
+    spec = importlib.util.spec_from_file_location("model_" + p.stem, p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def register(m):
@@ -104,6 +115,68 @@ def register(m):
         ("condSub", cond_sub, PAIRS + [[M64 - 3, M64 - 4294967295]]),
         ("arith", arith, [[x, y, k] for x, y in PAIRS[:6] for k in (0, 1, 63, 64, 200)]),
         ("classify", classify, [[0], [1], [2], [M64], [M64 - 1]]),
+    ]
+
+    # ------------------------------------------------------------------ sec_hw (§8.3)
+
+    hw = load("tests/hw/check.py")                     # the models of the intrinsics
+    aes = hw.aes_model
+    keccak_f = load("tests/models/crypto/keccak_ref.py")._keccak_f
+    rnd = random.Random(0x5EC)
+
+    def u8s(n):
+        return [rnd.getrandbits(8) for _ in range(n)]
+
+    def words(n, w):
+        return [rnd.getrandbits(w) for _ in range(n)]
+
+    def le(ws, w):
+        return hw.pack(ws, w // 8)
+
+    def aes_secret(out, block, rk):
+        s = aes.xor(block, rk[:16])
+        for r in range(1, 10):
+            s = aes.enc_round(s, rk[16 * r:16 * r + 16])
+        return Out(None, ("out", aes.enc_last(s, rk[160:176])))
+
+    def aes_secret4(out, inp, key):
+        return Out(None, ("out", sum([aes.enc_round(inp[16 * j:16 * j + 16], key) for j in range(4)], [])))
+
+    def clmul_secret(out, h, x):
+        a, b = le(h, 64), le(x, 64)
+        return Out(None, ("out", hw.words(hw.m_clmulLo(a + b) + hw.m_clmulHi(b + a), 8)))
+
+    def sha256_secret(st, wk):
+        r = hw.words(hw.m_sha256Rounds4(le(st, 32) + le(wk, 32)), 4)
+        sched = hw.words(hw.m_sha256Sched4(le(r[0:4] + 3 * wk, 32)), 4)
+        return Out(None, ("st", sched + r[4:8]))
+
+    def sha512_secret(st, wk):
+        r = hw.words(hw.m_sha512Rounds2(le(st, 64) + le(wk, 64)), 8)
+        sched = hw.words(hw.m_sha512Sched2(le(r[0:4] + 3 * wk, 64)), 8)
+        return Out(None, ("st", sched + r[2:8]))
+
+    def crc_secret(c, b, w, x):
+        return hw.crc32_raw(c, bytes([b]) + le([w], 32) + le([x], 64))
+
+    KEY = list(aes.FIPS197[0][0])
+    RK = sum(aes.key_expansion(KEY), [])
+    CASE["sec_hw"] = [
+        ("aesSecret", aes_secret, [[[0] * 16, list(p), RK] for p in (aes.FIPS197[0][1], aes.SP_PT[:16])] +
+         [[[0] * 16, u8s(16), u8s(176)]]),
+        ("aesSecret4", aes_secret4, [[[0] * 64, u8s(64), u8s(16)], [[0] * 64, [255] * 64, [0] * 16]]),
+        ("subWords", lambda a, b: Tup((aes.sub_word(a), aes.sub_word(b))), [[0, M32], [0x00010253, 1]]),
+        ("clmulSecret", clmul_secret, [[[0] * 4, words(2, 64), words(2, 64)], [[0] * 4, [M64] * 2, [M64] * 2]]),
+        ("sha256Secret", sha256_secret, [[words(8, 32), words(4, 32)], [[M32] * 8, [0] * 4]]),
+        ("sha512Secret", sha512_secret, [[words(8, 64), words(2, 64)], [[M64] * 8, [0] * 2]]),
+        ("keccakSecret", lambda s: Out(None, ("s", list(keccak_f(s)))), [[[0] * 25], [words(25, 64)]]),
+        ("keccakSecret2", lambda s, t: Out(None, ("s", list(keccak_f(s))), ("t", list(keccak_f(t)))),
+         [[[0] * 25, words(25, 64)]]),
+        ("keccakPublic", lambda s: Out(keccak_f(s)[0] == 0xF1258F7940E1DDE7, ("s", list(keccak_f(s)))),
+         [[[0] * 25], [[1] * 25]]),
+        ("crcSecret", crc_secret, [[0, 0, 0, 0], [M32, 0x61, 0x64636261, 0x6867666564636261]]),
+        ("dotSecret", lambda acc, a, b: (acc + 4 * a * b) & M32, [[0, 255, 255], [M32, 2, 3]]),
+        ("branchPublic", lambda w: int(w == 0), [[0], [1]]),
     ]
 
     # ------------------------------------------------------------------ sec_agg (§9)

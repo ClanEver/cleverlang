@@ -1,0 +1,1 @@
+no leak by typing: public memory borrowed as the `&mut` parameter `s1` of the intrinsic `keccakP1600x2`, which also takes a secret

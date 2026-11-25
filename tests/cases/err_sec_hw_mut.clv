@@ -1,0 +1,2 @@
+// An intrinsic that reads a secret state must not write a public one.
+export fun f(s: &mut Array<Secret<U64>, 25>, t: &mut Array<U64, 25>) { keccakP1600x2(s, t) }

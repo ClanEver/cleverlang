@@ -1114,7 +1114,15 @@ functions, because their references are one-line expressions.
 ### 8.3 Constant time
 
 Every intrinsic of `Clever/Prelude/hw.clv` is constant time: there is no variable-time
-exemption. `Secrecy.checkConstantTime` checks the body of each intrinsic a program uses, and the
+exemption. A call takes secrets in any parameter, without `declassify`. **If one argument is
+secret** (a value, or memory borrowed by `&` or `&mut`), **every result is secret**, each
+component of a tuple too, and all memory the call borrows by `&mut` must be declared secret.
+With only public arguments the results are public. Labels have no run-time form, so both
+calls are the same instruction (`tests/sec/run.sh` compares the C). Only the intrinsic
+itself is label-polymorphic: a function that wraps one declares its labels (§9.2), and so do
+the prelude's helpers (`hw...`), the GPU intrinsics and a function value.
+
+`Secrecy.checkConstantTime` makes this sound: it checks the body of each intrinsic a program uses, and the
 helpers it calls, with **every parameter, result and annotated variable secret**. It rejects
 what §9.2 rejects, and also a `declassify` and a secret `Bool` that becomes data (§9.5: the body
 is compiled without the barrier such a place needs). `Clever/Tests/Hw.lean` runs it on the whole
@@ -1175,6 +1183,12 @@ body runs at the speed of the scalar code. Status of the tests below:
   model; the interpreter on 518), `tests/cases/hw_aes` (every target: the FIPS 197 and SP
   800-38A vectors for the three key sizes, both directions, the whole S-box) and the two
   assembly checks above. `clever prove tests/hw/aes_kernel.clv` proves `@noabort(strict)`.
+- **Secret operands (2026-11-25).** `tests/cases/sec_hw` (every intrinsic family on secrets,
+  every target) and `err_sec_hw_*`: a result that decides a branch, indexes, is returned as
+  public, is stored in public memory or enters checked arithmetic; one secret operand of
+  several; a tuple component; a public `&mut` state beside a secret one; a wrapper, a helper
+  and a GPU intrinsic, which stay monomorphic. ML-KEM-768 hashes its secrets this way
+  (`lib/crypto/keccak.clv`, the `..Secret` functions).
 - Not done: x86 arms of the SHA, CRC and dot product intrinsics; AES on a GPU (`Vec` values
   and CPU intrinsics are outside the kernel profile, §10.5).
 
@@ -1318,7 +1332,9 @@ never emitted as an `assume` (§6.4), because an assume is code in the build and
 `CLEVER_CHECK_ASSUMES` form is a branch to a trap.
 
 Functions are not polymorphic in secrecy in v1: a function over `Secret<U64>` accepts public
-arguments and returns secret results. Builtins and intrinsics are label-polymorphic (join).
+arguments and returns secret results. Builtins are label-polymorphic (join), and so are the
+hardware intrinsics: one secret argument makes every result secret and requires every `&mut`
+argument to be secret memory (§8.3).
 
 ### 9.3 Semantics
 

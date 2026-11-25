@@ -1,0 +1,4 @@
+// One secret operand is enough: the round key is secret, the block public.
+export fun f(out: &mut Array<U8, 16>, block: &Array<U8, 16>, key: &Array<Secret<U8>, 16>) {
+  aesEncRound(Vec<U8, 16>.loadLe(block, 0), Vec<U8, 16>.loadLe(key, 0)).storeLe(out, 0)
+}

@@ -1,0 +1,4 @@
+// The result of an intrinsic on a secret is secret: it cannot be an index.
+const T: Array<U8, 16> = [0; 16]
+
+export fun f(k: Secret<U32>): Secret<U8> = T[aesSubWord(k) & 15u32]

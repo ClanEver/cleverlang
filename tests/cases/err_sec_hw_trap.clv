@@ -1,0 +1,2 @@
+// The result of an intrinsic on a secret is secret: no checked arithmetic on it.
+export fun f(k: Secret<U32>): Secret<U32> = aesSubWord(k) + 1u32

@@ -1,0 +1,4 @@
+// The helpers of the intrinsics are ordinary functions.
+fun g(w: U32): U32 = aesSubWord(w)
+
+export fun f(k: Secret<U64>): Secret<U64> = hwClmul64(k, k).lane(0)
