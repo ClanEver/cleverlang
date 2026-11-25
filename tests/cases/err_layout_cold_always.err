@@ -1,0 +1,1 @@
+function `f`: `@cold` (kept out of its callers) cannot be combined with `@inline(always)`

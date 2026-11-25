@@ -1,0 +1,1 @@
+the call of `g` is not a tail call: its result (i32) is not the caller's (i64)

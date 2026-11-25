@@ -1,0 +1,1 @@
+the call of `g` is not a tail call: the function still has something to do after it

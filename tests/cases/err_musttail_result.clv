@@ -1,0 +1,6 @@
+// the results differ: a conversion runs after the call
+@musttail
+fun f(n: U64): U64 decreases (n) = if (n == 0u64) { 0u64 } else { g(n - 1u64).toU64() }
+@musttail
+fun g(n: U64): U32 decreases (n) = if (n == 0u64) { 1u32 } else { f(n - 1u64).truncU32() }
+export fun h(n: U64): U64 = f(n)

@@ -1,0 +1,1 @@
+`@inline(always) fun f` is recursive; a recursive function cannot be inlined at every call

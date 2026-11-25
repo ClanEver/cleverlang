@@ -1,0 +1,2 @@
+@inline
+fun f(x: U64): U64 = x

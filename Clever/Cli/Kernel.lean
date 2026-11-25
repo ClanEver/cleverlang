@@ -39,7 +39,7 @@ def usage : List String :=
 
 def load (file : String) : IO (Except String Core.Program) := do
   let src ← Driver.loadSource file
-  pure (Driver.frontend src)
+  pure ((Driver.frontend src).map Core.Hints.erase)
 
 /-- An assignment giving variable `i` the `i`-th value. -/
 def envOf : List (Σ w, BitVec w) → Env
@@ -438,7 +438,7 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
       let as := ", ".intercalate (f.params.map (·.name))
       s!"fun kdiff_{f.name}({ps}): {f.ret} = {f.name}({as})\n"
     let core := match Driver.frontend (src ++ "\n" ++ String.join wrappers) with
-      | .ok c => c
+      | .ok c => Core.Hints.erase c
       | .error _ => core0
     let m ← match Driver.toFlow core .interp false with
       | .ok m => pure m

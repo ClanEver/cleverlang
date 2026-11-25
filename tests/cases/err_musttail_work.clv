@@ -1,0 +1,4 @@
+// the result is used after the call
+@musttail
+fun f(n: U64): U64 decreases (n) = if (n == 0u64) { 1u64 } else { f(n - 1u64) *% 3u64 }
+export fun g(n: U64): U64 = f(n)

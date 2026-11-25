@@ -306,7 +306,7 @@ other source's root.
 |---|---|
 | Core | Slice parameters have `Ty.slice e`. `Place` gains `sub` (base, off, n, checked) and array-as-slice / slice-as-array views. Load/store helpers are Core nodes with a `checked` flag, like `index` |
 | Flow | A slice is two values: `ptr` and `len : bv 64`. No new instruction. Checks are the usual `ult`/`ugt` + `trap outOfBounds`. `loadLe64` is one `load w64` at `base + off` (scale 1); big-endian adds `byteSwap` (§5). `copyFrom` is the length check, then `copyBytes`; `fill` of `U8` is `fillBytes`, wider elements are a loop. A chunk loop is a counted loop over `ptr + i * N * size` |
-| C | Two parameters, `uint8_t *` and `uint64_t`. `copyBytes` / `fillBytes` are `__builtin_memcpy` / `__builtin_memset`. **`restrict` is mandatory** (printed from the foundation on): every `&mut` parameter is `uint8_t *restrict`, every `&` parameter `const uint8_t *restrict`, exports included, except the pointers below. Without it every store through a byte pointer forces round keys and tables to be reloaded. It is licensed by the ownership rule of §3.2 inside Clever and by §3.5 at exports; two `&` arguments with one root stay legal C because neither is written. The trust report lists it once as `noalias: ownership checker (tested), host (assumed)`. **Not `restrict`** (`Func.aliased`, 2026-11-25): memory that may be written through another pointer during the call. A `&` or `&mut` of a type that holds a `Locked<A>` (SPEC-v3 §10.12: a member call writes through a shared borrow, so `f(c, c)` writes the object through both parameters; the LLVM wasm route, where the lock is no code, moved a read across the write); a heap handle passed by value (two may be shares of one block, whose count both write); and the parameters of the runtime helpers (blocks, locks, atomics, the scheduler's state and task frames). An `&Atomic<T>` stays `restrict`: the parameter points at the handle, which nothing writes while it is shared, and the word is behind it. The scheduler (SPEC-v2 §6.1) gives an `aliased` parameter no root |
+| C | Two parameters, `uint8_t *` and `uint64_t`. `copyBytes` / `fillBytes` are `__builtin_memcpy` / `__builtin_memset`. **`restrict` is mandatory** (printed from the foundation on): every `&mut` parameter is `uint8_t *restrict`, every `&` parameter `const uint8_t *restrict`, exports included, except the pointers below. Without it every store through a byte pointer forces round keys and tables to be reloaded. It is licensed by the ownership rule of §3.2 inside Clever and by §3.5 at exports; two `&` arguments with one root stay legal C because neither is written. The trust report lists it once as `noalias: ownership checker (tested), host (assumed)`. **Not `restrict`** (`Func.aliased`, 2026-11-25): memory that may be written through another pointer during the call. A `&` or `&mut` of a type that holds a `Locked<A>` (SPEC-v3 §10.12: a member call writes through a shared borrow, so `f(c, c)` writes the object through both parameters; the LLVM wasm route, where the lock is no code, moved a read across the write); a heap handle passed by value (two may be shares of one block, whose count both write); the parameters of the runtime helpers (blocks, locks, atomics, the scheduler's state and task frames); and a pointer parameter the body assigns (a `@musttail` self call made a loop, SPEC-v3 §6.13). An `&Atomic<T>` stays `restrict`: the parameter points at the handle, which nothing writes while it is shared, and the word is behind it. The scheduler (SPEC-v2 §6.1) gives an `aliased` parameter no root |
 | wasm-c | Same, `(i32, i64)` |
 | wasm-direct | Same, `(i32, i64)`; the index is truncated to `i32` after its bounds check |
 | lean | `&Slice<T>` is a Lean `Array`; `&mut Slice<T>` is state passing (the function returns the array). `X.sub` for `&` is `extract` after the check; for `&mut` it is extract, call, splice back. `sub` as an array borrow converts to `Vector` |
@@ -360,7 +360,9 @@ sources, the source root named in the body; slice in `val`, in a record, as a re
 of a `val`; same root passed twice; `Slice<U128>`; store through `&`. A wasm test that calls
 an export with a buffer placed above `__heap_base`. One Flow-optimizer test that counts trap
 sites for the two loops of §3.6, `xorInto` and a `chunksExact` block loop (expected: zero).
-`tests/cases/shared_locked_alias`: two borrows of one locked object.
+`tests/asm/restrict.toml`: a cursor behind `&mut` is loaded once and stored once around a loop
+that stores bytes behind another `&mut`. `tests/cases/shared_locked_alias` and
+`tests/layout/run.sh`: the pointers that are not `restrict`.
 
 ---
 
@@ -458,6 +460,7 @@ Owner: Core. All of these are primitives (§2 F3): pure, total, never trap.
 | `select(c, x, y)` | `(Bool, T, T) → T`, `T` scalar or `Vec` | `x` if `c` else `y`. **Both** `x` and `y` are evaluated, in order, before the choice |
 | `byteSwap(x)` | `U16`, `U32`, `U64` | Bytes reversed |
 | `ctz(x)`, `clz(x)` | `U8` .. `U64`, result the same type | Trailing / leading zero bits; the width for `x = 0` (2026-11-10, `perf`) |
+| `likely(c)`, `unlikely(c)` | `Bool` → `Bool` | `c`; a branch on it is laid out for `true` / `false` (SPEC-v3 §6.13) |
 | `mulWide(a, b)`, `mulHi(a, b)` | exist in v0 | unchanged |
 
 ```kotlin

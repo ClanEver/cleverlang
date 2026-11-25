@@ -1,0 +1,3 @@
+@musttail
+fun f(n: U64): U64 = n +% 1u64
+export fun h(n: U64): U64 = f(n)

@@ -2378,7 +2378,9 @@ can reach (`allocates: yes/no`, `check points: n`, `host calls: n`), or
 `noabort: FAILED (sites ...)`. `check points` counts the `boundary` traps and the functions
 of recursive strongly connected components the function can reach (each a stack check
 point, §2.5: `decreases` bounds termination, not depth); an export's own entry is not
-counted, its chain being bounded at compile time. `@noabort(strict)` additionally requires
+counted, its chain being bounded at compile time. A self call of a `@musttail` function
+(§6.13) is a loop in the build, hence no check point; the functions of a mutual cycle are
+check points with or without it. `@noabort(strict)` additionally requires
 all three counts to be zero, and only then is the report line plain `noabort: proven` (a
 strict failure on recursion names the functions: `recursive: f, g`). `clever c` and
 `clever wasm` with `--require-noabort` fail the build on a failed obligation, checked on the
@@ -4003,6 +4005,84 @@ and `--tv=on`, load below 3, Apple M5 Max): 26.0 s without the validator, 30.8 s
 lowering without expansion to compare with), of the wasm-only steps and of `cleanup`; a
 proof of the walker beyond scalar code with branches and joins (`checkFunc_sound` against
 `FlowSem`, 6.12.3: loops, memory, calls, `assume`, ghost code and inlining are not proven).
+
+### 6.13 Code layout: branch hints, cold functions, tail calls
+
+What the programmer knows about where a program spends its time, and nothing about what it
+computes: the reference interpreter, the Lean model, the kernel and every backend give the same
+results with and without these.
+
+| Form | Meaning |
+|---|---|
+| `likely(c)`, `unlikely(c)` | `c` (`Bool`), and a branch on it is expected to find `true` / `false` |
+| `@cold fun f` | calls of `f` are rare: never inlined, and kept away from the code of its callers |
+| `@inline(always) fun f` | the C compiler inlines every call of `f` |
+| `@musttail fun f` | the calls `f` makes inside its own recursive group take no stack |
+
+**Hints.** `likely` and `unlikely` are reserved names, the primitive `ScalarPrim.expect` in
+Core, whose `eval` is its argument. `Lower` erases it: the operand is the value, and the Flow
+local that holds it carries the hint (`Local.hint`; a mutable variable is copied first, a
+negation carries the opposite, two hints that disagree cancel). No Flow instruction, fact, range
+or certificate changes, so check elimination, the translation validator and every backend see
+the program without it; only the C printer reads the hint, at an `if` or a conditional jump on
+that local, as `__builtin_expect(!!(c), k)`, which is `c` whatever `k` is. A pass that replaces
+the condition loses the hint (constant folding, common subexpressions, the wasm legalization of
+`Bool`s, `--direct`, JS and the GPU targets, which have no use for one). `x != null` and `is`
+under a hint smart-cast as without it. A `Secret` operand stays secret: `if (likely(s))` is
+rejected as `if (s)` is, and `select(likely(s), a, b)` is masked as without it. Hints in laws,
+contract clauses, invariants and measures are removed after elaboration
+(`Core.Hints.eraseClaims`), and the kernel translations see programs without any
+(`Core.Hints.erase`), so `proof by bv` and Lean proofs state what they state without them; the
+Lean model prints the argument.
+
+**Trap arms.** clang lays out a path to `__builtin_trap()` as cold by itself. Under
+`--trap=return` (§2.4) a trap is an ordinary call and `return`, so the printer marks the arm of
+a guard that traps as unlikely. The default build's text is unchanged.
+
+**`@cold`, `@inline(always)`.** On a plain `fun` (not `extern`, `@hw`, `suspend`, `kernel`,
+`comptime` or `macro`). In C a `@cold` function is `__attribute__((cold, noinline))`, an export
+included, and an `@inline(always)` one is `static inline` with `always_inline`; the Flow
+optimizer inlines no `@cold` function on any target; otherwise both do nothing on the other
+targets. `inline fun` is separate: the compiler itself expands it, before its fact analysis.
+Errors: `@cold` with `inline` or `@inline(always)`; `@inline(always)` with `inline`, `export` or
+on a recursive function. Of a function with `requires` they concern the body, not the checks its
+callers inline.
+
+**`@musttail`.** For interpreters and decoders written as functions that call each other. The
+function must be recursive, every function of its recursive group must be `@musttail` (one that
+is not would grow the stack each time round), and every call it makes into the group must be a
+tail call, which `clever check` decides on the unoptimized Flow code of the function
+(`Flow/TailCall.lean`), the same for every target and option:
+
+- nothing is left to do after the call but to return its result: no operation on it, no drop of
+  an owned value, no copy of an aggregate (aggregate results are rejected);
+- no argument points into the caller's frame (a borrow of a local, a by-value aggregate, which
+  is a copy there); a borrow the caller was itself given may be handed on;
+- caller and callee have the same parameter and result types in Flow, and no `Vec`.
+
+C prints `__attribute__((musttail)) return g(..);`, which clang (13) and gcc (15) either compile
+to a jump at every optimization level or reject. A compiler without the attribute is an
+`#error`; `-DCLEVER_NO_MUSTTAIL` accepts ordinary calls, whose stack is not bounded. Under
+`--trap=return` the trap check after the call is the caller's own: the value of a trapped call
+is never read, and whoever called the function checks the flag. A **self** call is a loop
+instead (`TailCall.loops`, the pass `--direct` uses, §11) on C, both wasm routes and JS, so it
+needs no C compiler support; a pointer parameter the loop assigns is not `restrict`. A function
+the loop cannot express (it has an `alloca`) keeps the C tail call. `decreases` and its check
+stay as they are: they bound the number of calls, `@musttail` the stack.
+
+**Not built.** Tail calls on wasm (the tail-call proposal) and JS: a mutual cycle is ordinary
+calls there, on the interpreter and in the Lean model. A check of the optimized build that fails
+(`the call of g is not a tail call in this build`) is a compile error; no program is known to
+reach it. `@noabort(strict)` still rejects a mutual cycle (§4.3).
+
+**Trusted.** The C printer (the hint and the attributes, and that `return g(..)` after
+`TailCall.normalize` is the call and the `ret` that follows it), `TailRec`'s argument (its
+module doc; not a theorem), and the C compiler's `musttail`.
+
+**Tests.** `tests/cases/layout_hints`, `musttail_cycle` (every target, against a Python model),
+`err_layout_*`, `err_musttail_*`; `tests/layout/run.sh`: the attributes in the C, cycles and a
+dispatcher 10^8 calls deep at `-O0`, the `#error`, `--trap=return`, the laws;
+`tests/asm/layout_*.toml`, `musttail.toml`; `tests/effects/noabort_musttail`.
 
 ---
 

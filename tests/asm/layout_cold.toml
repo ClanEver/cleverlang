@@ -1,0 +1,9 @@
+# SPEC-v3 §6.13: the single call of a `@cold` function is still a call (its body has the
+# second multiply), and the branch to it is not turned into a select.
+source = "tests/layout/layout.clv"
+function = "coldCall"
+arch = "arm64"
+forbid = ["csel"]
+[count]
+mul = 1
+b = 1

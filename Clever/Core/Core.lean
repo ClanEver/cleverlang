@@ -810,6 +810,12 @@ structure Func where
   noabort  : Bool := false
   /-- `@noabort(strict)` (SPEC-v3 §4.3). -/
   noabortStrict : Bool := false
+  /-- `@cold` (SPEC-v3 §6.13): no meaning, only how the code is laid out. -/
+  cold     : Bool := false
+  /-- `@inline(always)` (SPEC-v3 §6.13): no meaning, only how the code is laid out. -/
+  inlineAlways : Bool := false
+  /-- `@musttail` (SPEC-v3 §6.13): no meaning; a stack bound (`Flow.TailCall`). -/
+  musttail : Bool := false
   /-- `pure extern fun` (SPEC-v3 §4.5): deterministic, no side effects. -/
   isPure   : Bool := false
   /-- `pure extern fun f(..) models g` (SPEC-v3 §4.7): in model mode (the default) every

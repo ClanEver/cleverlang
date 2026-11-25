@@ -14,6 +14,8 @@ import Clever.Flow.Lower
 import Clever.Flow.Legalize
 import Clever.Flow.Optimize
 import Clever.Flow.TailRec
+import Clever.Flow.TailCall
+import Clever.Core.Hints
 import Clever.Flow.CopySplit
 import Clever.Flow.DataFold
 import Clever.Flow.Sched
@@ -572,6 +574,33 @@ def checkLemmaGraph (core : Core.Program) : Except String Unit := do
     done := start :: done
   pure ()
 
+/-- `@inline(always)` and `@musttail` (SPEC-v3 §6.13) against the call graph. An always-inlined
+function is not recursive. A `musttail` function is recursive, every function of its group is
+`musttail` too (one that is not would grow the stack each time round), and every call it makes
+into the group is a tail call, decided on its unoptimized Flow code (`Flow.TailCall.check`),
+so that the verdict depends neither on the target nor on the build's options. -/
+def checkLayoutAttrs (core : Core.Program) : Except String Unit := do
+  for f in core.funcs do
+    if f.inlineAlways && !f.recGroup.isEmpty then
+      throw (f.pos.errorAt s!"`@inline(always) fun {f.name}` is recursive; a recursive function cannot be inlined at every call")
+  let ms := core.funcs.filter (·.musttail)
+  if ms.isEmpty then return
+  for f in ms do
+    if f.recGroup.isEmpty then
+      throw (f.pos.errorAt s!"`@musttail fun {f.name}` is not recursive: its stack is bounded as it is; remove `@musttail`")
+    for n in f.recGroup do
+      let some g := core.funcs.find? (·.name == n) | continue
+      unless g.musttail do
+        let p := ((f.body.map Core.Recursion.callsOf).getD []).find? (·.1 == n) |>.map (·.2)
+        throw ((p.getD f.pos).errorAt s!"`@musttail fun {f.name}`: `{n}` is in the same recursive group and is not `@musttail`, so the stack would still grow; mark it too")
+  let (m, _) ← Flow.Lower.lowerProgramWith core false false false []
+  for (fn, b) in Flow.TailCall.check m do
+    let base (n : String) : String := if n.endsWith "$impl" then (n.dropEnd 5).toString else n
+    let some f := core.funcs.find? (·.name == base fn) | continue
+    let callee := base b.callee
+    let p := ((f.body.map Core.Recursion.callsOf).getD []).find? (·.1 == callee) |>.map (·.2)
+    throw ((p.getD f.pos).errorAt s!"`@musttail fun {f.name}`: the call of `{callee}` is not a tail call: {b.why}")
+
 /-- The checks of `frontend` after parsing: surface AST → checked Core. `index` turns on the
 position index (SPEC-v3 §7.6) and `script` script mode (§7.1). Comptime functions (§7.3)
 are removed at the end. -/
@@ -580,6 +609,8 @@ def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.I
     Except String (Core.Program × Array Core.Index.Entry) := do
   let (core, ix) ← Core.Elab.elabProgramWith ast index script
   Core.Kernel.check core
+  -- SPEC-v3 §6.13: a branch hint outside compiled code says nothing
+  let core := Core.Hints.eraseClaims core
   let core ← Core.Caps.run core hostCaps
   let core ← Core.Effects.run core
   -- SPEC-v1 §8.5: each `@native(g) fun f` is a well-formed pair
@@ -595,6 +626,7 @@ def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.I
   let core ← Core.ParOutline.run core
   Core.Ownership.checkProgram core
   Core.Moves.checkProgram core
+  checkLayoutAttrs core
   if Flow.GpuKernel.programHasGpu core then
     let (_, ks) ← buildMetal core
     for (k, _) in ks do Flow.GpuWarp.check k
@@ -711,6 +743,8 @@ def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     | some l => l m
     | none => Flow.Legalize.legalize t m optimize
   let m ← if enabled && wasmLike then Flow.Optimize.cleanup m else pure m
+  -- `@musttail` self calls are loops on every compiled target (SPEC-v3 §6.13)
+  let m := if t == .interp then m else Flow.TailCall.loops m
   pure { module := m, notes, elisions, linear, sched, tvLog := opts.tvLog }
 
 def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
@@ -795,7 +829,8 @@ def toFlowWasmC (core : Core.Program) (optimize : Bool := true)
     (if optimize then proven else [])
   let m ← if optimize then Flow.Optimize.optimize m false opts else pure m
   let m ← Flow.Legalize.legalizeWasmC m
-  if optimize then Flow.Optimize.cleanup m else pure m
+  let m ← if optimize then Flow.Optimize.cleanup m else pure m
+  pure (Flow.TailCall.loops m)
 
 /-- Freestanding wasm32 C for the LLVM wasm route (`Backend.C.emitCWith .wasm32`). -/
 def compileWasmC (src : String) (optimize : Bool := true)

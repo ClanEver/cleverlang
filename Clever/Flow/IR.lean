@@ -337,6 +337,13 @@ structure Func where
   /-- Never inlined: a backend calls this function by name (the lane body of a GPU warp
   reduction, `Flow.GpuWarp`). -/
   noinline : Bool := false
+  /-- `@cold` (SPEC-v3 §6.13): never inlined by the optimizer; `cold, noinline` in C. -/
+  cold     : Bool := false
+  /-- `@inline(always)` (SPEC-v3 §6.13): `always_inline` in C. -/
+  alwaysInline : Bool := false
+  /-- `@musttail` (SPEC-v3 §6.13): every call into the function's own recursive group is a
+  tail call (`Flow.TailCall`). -/
+  musttail : Bool := false
   deriving Repr, BEq, Inhabited
 
 namespace Func

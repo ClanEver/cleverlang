@@ -391,6 +391,35 @@ def bin (op : BinOp) (w : W) (a b : Operand) (name : String := "t") : M Operand 
   emit (.bin d op w a b)
   pure (.local d)
 
+/-- Record that a branch on `o` is expected to find `v` (`likely` / `unlikely`, SPEC-v3 §6.13).
+The hint goes on the local that holds the condition; a variable of the program (which other
+branches may read) is copied first. Two hints that disagree cancel. -/
+def hinted (v : Bool) (o : Operand) : M Operand := do
+  let .local id := o | return o
+  let s ← get
+  let some l := s.locals[id]? | return o
+  if l.mutable && s.varSlots.contains id then
+    let d ← fresh l.ty "hint"
+    emit (.mov d o)
+    modify fun s => { s with locals := s.locals.modify d ({ · with hint := some v }) }
+    return .local d
+  let h := match l.hint with
+    | none => some v
+    | some u => if u == v then some v else none
+  set { s with locals := s.locals.modify id ({ · with hint := h }) }
+  return o
+
+/-- The hints of negated conditions: `d := not c` expects the opposite of `c`. -/
+partial def negHints (xs : List Inst) (ls : Array Local) : Array Local :=
+  xs.foldl (fun ls i => match i with
+    | .not d .w1 (.local c) =>
+      match (ls[c]?).bind (·.hint) with
+      | some v => ls.modify d fun l => if l.hint.isNone then { l with hint := some !v } else l
+      | none => ls
+    | .block _ b | .loop _ b => negHints b ls
+    | .ite _ t e => negHints e (negHints t ls)
+    | _ => ls) ls
+
 /-- A fresh trap site for a check with reason `r` at the current position (`St.here`). -/
 def newSite (r : TrapReason) : M Nat := do
   let s ← get
@@ -1801,6 +1830,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
     dummy t
   | .record .. | .arrayLit .. | .arrayRepeat .. =>
     fail "aggregate expression in scalar position"
+  | .prim _ (.scalar (.expect v)) [a] => some <$> (do hinted v (← need (← scalar a)))
   | .prim t p args =>
     let rs ← primE p args
     if t.isUnit then pure none
@@ -3568,13 +3598,18 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
       emit (.ret (if sret then [] else rs.map Operand.local))
     pure (ps.toList, ro.toList, al.toList)
   let ((ps, readOnly, aliased), st) ← (act.run ctx).run {}
+  let locals := if st.locals.any (·.hint.isSome) then negHints st.code.toList st.locals else st.locals
   pure ({
     name
     readOnly
     aliased
+    -- `@cold` and `@inline(always)` are about the body, not the checks in front of it
+    cold := f.cold && part matches .body _
+    alwaysInline := f.inlineAlways && part matches .body _
+    musttail := f.musttail
     params := ps
     results := if sret then [] else resultVTys f.ret
-    locals := st.locals.toList
+    locals := locals.toList
     body := st.prologue.toList ++ st.code.toList
     export_ := if exported then some f.name else none
     -- an `inline fun`, and the checking wrapper of a function with `requires`, whose

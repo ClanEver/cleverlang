@@ -2,6 +2,7 @@ import Std.Data.HashMap
 import Clever.Flow.Atomic
 import Clever.Flow.Locked
 import Clever.Flow.IR
+import Clever.Flow.TailCall
 import Clever.Prim.Hw
 import Clever.Prim.GpuHw
 
@@ -241,6 +242,9 @@ structure FCtx where
   alignment of those segments: a scaled index from them is printed as typed pointer
   arithmetic (`addrExpr`). -/
   aligned : Std.HashMap LocalId Nat := {}
+  /-- `@musttail`: the calls of these functions, each followed by its `ret`
+  (`TailCall.normalize`), are printed as guaranteed tail calls. -/
+  tailCalls : List String := []
 
 /-- Module-level context. -/
 structure MCtx where
@@ -264,6 +268,8 @@ structure MCtx where
   mayTrap : Std.HashMap String Unit := {}
   /-- `-g`: the file of the `#line` directives (`HostOpts.debugFile`). -/
   debugFile : Option String := none
+  /-- The functions of the module, for `TailCall.normalize`; empty when none is `musttail`. -/
+  funcList : List Func := []
 
 structure PState where
   out       : Array String := #[]
@@ -358,6 +364,25 @@ def cond (fc : FCtx) (o : Operand) : M String := do
   match ← opndTy fc o with
   | .bv _ => plain fc o
   | _ => fail s!"C backend: function {fc.fname}: pointer or vector used as a condition"
+
+/-- A branch condition: `cond`, with the hint of the local that holds it (`Local.hint`,
+SPEC-v3 §6.13). `__builtin_expect` is its first argument, so any hint is sound. -/
+def branchCond (fc : FCtx) (o : Operand) : M String := do
+  let c ← cond fc o
+  match o with
+  | .local id => match (← localOf fc id).hint with
+    | some v => return s!"__builtin_expect(!!({c}), {if v then 1 else 0})"
+    | none => return c
+  | _ => return c
+
+/-- The condition of an `ite` with the given arms. With `--trap=return` a trap is a call and a
+`return`, which nothing tells the C compiler apart from any other path, so the arm that
+traps is marked unlikely; without it the arm ends in `__builtin_trap()`, which is. -/
+def iteCond (fc : FCtx) (o : Operand) (t e : List Inst) : M String := do
+  let traps (xs : List Inst) : Bool := xs.getLast? matches some (.trap ..)
+  if fc.trapRet && (traps t != traps e) then
+    return s!"__builtin_expect(!!({← cond fc o}), {if traps t then 0 else 1})"
+  branchCond fc o
 
 def expectDst (fc : FCtx) (id : LocalId) (t : VTy) (what : String) : M String := do
   let l ← localOf fc id
@@ -509,7 +534,27 @@ def guardSites (xs : List Inst) : List Nat := xs.filterMap fun | .trap _ k => so
 mutual
 partial def insts (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) (is : List Inst) :
     M Unit :=
-  is.forM fun i => inst mc fc ind encl i
+  match is with
+  | [] => pure ()
+  | .call .direct ds callee args :: .ret vs :: rest => do
+    if fc.tailCalls.contains callee then
+      unless vs == ds.map .local do
+        fail s!"C backend: function {fc.fname}: the tail call of {callee} does not return its results"
+      let some (cname, f) := mc.funcs.get? callee
+        | fail s!"C backend: function {fc.fname}: call to unknown function {callee}"
+      unless f.results == fc.results do
+        fail s!"C backend: function {fc.fname}: tail call of {callee}: the results differ"
+      let as_ ← callArgs fc callee f.paramTys args
+      -- (`return f();` in a `void` function is a GNU extension)
+      if fc.results.isEmpty then emit s!"{ind}CLV_MUSTTAIL_VOID(return {cname}({as_}))"
+      else emit s!"{ind}CLV_MUSTTAIL return {cname}({as_});"
+    else
+      inst mc fc ind encl (.call .direct ds callee args)
+      inst mc fc ind encl (.ret vs)
+    insts mc fc ind encl rest
+  | i :: rest => do
+    inst mc fc ind encl i
+    insts mc fc ind encl rest
 
 partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : Inst → M Unit
   | .bin dst op w a b => do
@@ -761,7 +806,7 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
       -- atomic: guards inside `par for` bodies run on several threads
       for k in guardSites t ++ guardSites e do
         emit s!"{ind}__atomic_fetch_add(&clv_cnt[{k}], 1, __ATOMIC_RELAXED);"
-    emit s!"{ind}if ({← cond fc c}) \{"
+    emit s!"{ind}if ({← iteCond fc c t e}) \{"
     insts mc fc (ind ++ "  ") encl t
     if e.isEmpty then emit s!"{ind}}"
     else
@@ -775,7 +820,7 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
   | .brIf c lab => do
     unless encl.contains lab do
       fail s!"C backend: function {fc.fname}: br_if to {lab}, which is not an enclosing block/loop"
-    emit s!"{ind}if ({← cond fc c}) goto {fc.labels.getD lab "?"};"
+    emit s!"{ind}if ({← branchCond fc c}) goto {fc.labels.getD lab "?"};"
   | .ret vals => do
     unless vals.length == fc.results.length do
       fail s!"C backend: function {fc.fname}: ret with {vals.length} values, function returns {fc.results.length}"
@@ -855,11 +900,27 @@ partial def mayFallOff (is : List Inst) : Bool :=
   | some (.ite _ t e) => mayFallOff t || mayFallOff e
   | _ => true
 
+/-- The pointer parameters of `f` printed without `restrict`: `Func.aliased`, and one the body
+assigns (`TailCall.loops`): it may be given another parameter's value, which C allows
+between two `restrict` pointers of one scope in no case. -/
+def aliasedParams (f : Func) : List LocalId :=
+  let isPtr (id : LocalId) : Bool := (f.findLocal? id).any (·.ty == .ptr)
+  let ptrs := f.params.filter isPtr
+  if ptrs.all f.aliased.contains then ptrs else
+  -- only `TailCall.loops` assigns parameters
+  let written := if f.musttail then (usesDefs f.body).2 else []
+  ptrs.filter fun id => f.aliased.contains id || written.contains id
+
+/-- The `__attribute__`s of `@cold` and `@inline(always)` (SPEC-v3 §6.13), after `unused`. -/
+def layoutAttrs (f : Func) : List String :=
+  (if f.cold then ["cold", "noinline"] else []) ++ (if f.alwaysInline then ["always_inline"] else [])
+
 /-- C prototype of a function. -/
 def signature (cname : String) (f : Func) (locals : Std.HashMap LocalId Local) :
     Except String String := do
+  let aliased := aliasedParams f
   let ps ← f.params.mapM fun id => match locals.get? id with
-    | some l => .ok (declareParam l.ty (lname l) (f.readOnly.contains id) (f.aliased.contains id))
+    | some l => .ok (declareParam l.ty (lname l) (f.readOnly.contains id) (aliased.contains id))
     | none => .error s!"C backend: function {f.name}: parameter {id} is not a declared local"
   let ps := if ps.isEmpty then "void" else ", ".intercalate ps
   return s!"{retTyName f.results} {cname}({ps})"
@@ -883,6 +944,15 @@ partial def dataAligned (mc : MCtx) (f : Func) : Std.HashMap LocalId Nat := Id.r
   return bad.foldl (fun m d => m.erase d) m
 
 def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List String) := do
+  -- `@musttail`: each call into the recursive group followed by its `ret`. Front end errors
+  -- (`Driver.checkMusttail`) come first; a build that lost a tail position is an error, never
+  -- an ordinary call. wasm has no tail calls: there they stay calls.
+  let (f, tailCalls) ← if f.musttail && !mc.wasm then
+      let m : Flow.Module := { funcs := mc.funcList }
+      match Flow.TailCall.normalize m f with
+      | .ok f' => pure (f', Flow.TailCall.group m f)
+      | .error bs => throw s!"C backend: `@musttail` function {f.name}: {"; ".intercalate (bs.map fun b => s!"the call of {b.callee} is not a tail call in this build: {b.why}")}"
+    else pure (f, [])
   let mut locals : Std.HashMap LocalId Local := {}
   for l in f.locals do
     if locals.contains l.id then throw s!"C backend: function {f.name}: duplicate local id {l.id}"
@@ -907,7 +977,7 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
   let fc : FCtx := { fname := f.name, locals, results := f.results, labels, used, wasm := mc.wasm,
                      freestanding := mc.freestanding,
                      readOnly := f.readOnly, trapRet := mc.trapRet, mayTrap := mc.mayTrap,
-                     aligned := dataAligned mc f }
+                     aligned := dataAligned mc f, tailCalls }
   let body : M Unit := do
     if let some k := mc.count.bind (·.get? f.name) then emit s!"  __atomic_fetch_add(&clv_fcnt[{k}], 1, __ATOMIC_RELAXED);"
     insts mc fc "  " [] f.body
@@ -1231,6 +1301,27 @@ def assumePrelude (freestanding : Bool := false) : List String :=
    "#define CLV_ASSUME(c) ((void)(c))",
    "#endif"]
 
+/-- `@musttail` (SPEC-v3 §6.13). A compiler without the attribute is an error rather than an
+ordinary call, which would grow the stack with the length of the run; `-DCLEVER_NO_MUSTTAIL`
+accepts that. -/
+def musttailPrelude : List String :=
+  ["#if defined(CLEVER_NO_MUSTTAIL)",
+   "#define CLV_MUSTTAIL",
+   "#define CLV_MUSTTAIL_VOID(call) { call; }",
+   "#elif defined(__has_attribute)",
+   "#if __has_attribute(musttail)",
+   "#define CLV_MUSTTAIL __attribute__((musttail))",
+   "#if defined(__clang__)",
+   "#define CLV_MUSTTAIL_VOID(call) _Pragma(\"clang diagnostic push\") _Pragma(\"clang diagnostic ignored \\\"-Wpedantic\\\"\") { __attribute__((musttail)) call; } _Pragma(\"clang diagnostic pop\")",
+   "#else",
+   "#define CLV_MUSTTAIL_VOID(call) { __attribute__((musttail)) call; }",
+   "#endif",
+   "#endif",
+   "#endif",
+   "#if !defined(CLV_MUSTTAIL)",
+   "#error \"@musttail: this C compiler has no __attribute__((musttail)) (clang 13, gcc 15); -DCLEVER_NO_MUSTTAIL makes ordinary calls, whose stack is not bounded\"",
+   "#endif"]
+
 /-- `Inst.par` (SPEC-v1 §10.4): the runtime entry point of `runtime/clever_rt.c`. Declared
 only in modules that use `par for`, so every other program stays self-contained. -/
 def parPrelude : List String := [
@@ -1457,7 +1548,7 @@ the results through `clv_out` on success. Returns the prototype and the definiti
 def trapWrapper (name cname : String) (f : Func) : Except String (String × List String) := do
   let locals : Std.HashMap LocalId Local := f.locals.foldl (fun h l => h.insert l.id l) {}
   let ps ← f.params.mapM fun id => match locals.get? id with
-    | some l => .ok (declareParam l.ty (lname l) (f.readOnly.contains id) (f.aliased.contains id), lname l)
+    | some l => .ok (declareParam l.ty (lname l) (f.readOnly.contains id) ((aliasedParams f).contains id), lname l)
     | none => .error s!"C backend: function {f.name}: parameter {id} is not a declared local"
   let out := match f.results with
     | [] => []
@@ -1570,7 +1661,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
   let mc : MCtx := { funcs, imports, datas, dataAlign, wasm, freestanding,
                      debugFile := host.debugFile,
                      count := if count then some fidx else none,
-                     trapRet := host.trapReturn, mayTrap }
+                     trapRet := host.trapReturn, mayTrap
+                     funcList := if m.funcs.any (·.musttail) then m.funcs else [] }
   -- structs for multi-result functions / imports
   let multi := (m.funcs.map (·.results) ++ m.imports.map (·.results)).filter (·.length ≥ 2)
   let mut structNames : List String := []
@@ -1592,10 +1684,11 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
     match f.export_ with
     | some e =>
       if wasm then
-        protos := protos ++ [s!"__attribute__((export_name(\"{e}\"))) {sig};"]
+        let cold := if f.cold then "cold, noinline, " else ""
+        protos := protos ++ [s!"__attribute__(({cold}export_name(\"{e}\"))) {sig};"]
         exportSigs := exportSigs ++ [s!"{e}: {sig};" ++ (if f.sret then "  (sret)" else "")]
       else
-        protos := protos ++ [fsAttr ++ sig ++ ";"]
+        protos := protos ++ [fsAttr ++ sig ++ (if f.cold then " __attribute__((cold, noinline));" else ";")]
         exportSigs := exportSigs ++ [sig ++ ";" ++ (if f.sret then "  (sret)" else "")]
     | none =>
       -- a function that takes or returns a `Vec` is always inlined (SPEC-v1 §4.7): a call
@@ -1606,7 +1699,10 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
       let hwInline := f.hw.any fun n => (Prim.Hw.find? n).any (·.alwaysInline)
       if f.results.any isVec || f.paramTys.any isVec || hwInline then
         protos := protos ++ ["static inline " ++ fsAttr ++ sig ++ " __attribute__((unused, always_inline));"]
-      else protos := protos ++ ["static " ++ fsAttr ++ sig ++ " __attribute__((unused));"]
+      else
+        let attrs := ", ".intercalate ("unused" :: layoutAttrs f)
+        protos := protos ++ [(if f.alwaysInline then "static inline " else "static ") ++ fsAttr ++ sig ++
+          s!" __attribute__(({attrs}));"]
   let allInsts0 := m.funcs.flatMap fun f => flatInsts f.body
   let usedExt : Std.HashMap String Unit := allInsts0.foldl (fun h i => match i with
     | .call .extern _ n _ => h.insert n () | _ => h) {}
@@ -1738,6 +1834,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
       vecTys.flatMap (fun (l, n) => VecPrim.cTypedefs l n) ++ [""]) ++
     (let p := Prim.cPrelude wasm prims; if p.isEmpty then [] else p ++ [""]) ++
     (if allInsts.any (· matches .assume ..) then assumePrelude freestanding ++ [""] else []) ++
+    (if !wasm && m.funcs.any (·.musttail) && bodies.any (fun l => (l.splitOn "CLV_MUSTTAIL").length > 1) then
+      musttailPrelude ++ [""] else []) ++
     (if host.trapReturn then trapPrelude wasm else []) ++
     (if allInsts.any (fun | .halloc .. | .hfree .. | .hrealloc .. => true | _ => false) then
       if host.trapReturn || host.heapHost then heapHostPrelude m host

@@ -24,8 +24,8 @@ private def hasAlloca (f : Func) : Bool := f.body.any fun
 
 private def buffer (body : List Inst) : Func := {
   name := "buffer", params := [], results := [.bv .w64]
-  locals := [⟨0, "buf", .ptr, false⟩, ⟨1, "value", .bv .w64, false⟩,
-    ⟨2, "byte", .bv .w8, false⟩, ⟨3, "index", .bv .w64, false⟩]
+  locals := [⟨0, "buf", .ptr, false, none⟩, ⟨1, "value", .bv .w64, false, none⟩,
+    ⟨2, "byte", .bv .w8, false, none⟩, ⟨3, "index", .bv .w64, false, none⟩]
   body := .alloca 0 16 8 :: body }
 
 private def memoryTests : IO Unit := do
@@ -54,8 +54,8 @@ private def memoryTests : IO Unit := do
   check (hasAlloca (Optimize.promote tooLarge)) "promotion exceeded its size budget"
 
 private def shLocals : List Local :=
-  [⟨0, "rec", .ptr, false⟩, ⟨1, "a", .bv .w64, false⟩, ⟨2, "b", .bv .w64, false⟩, ⟨3, "p", .ptr, false⟩,
-   ⟨4, "s", .bv .w64, true⟩, ⟨5, "arg", .ptr, false⟩, ⟨6, "x", .bv .w64, true⟩]
+  [⟨0, "rec", .ptr, false, none⟩, ⟨1, "a", .bv .w64, false, none⟩, ⟨2, "b", .bv .w64, false, none⟩, ⟨3, "p", .ptr, false, none⟩,
+   ⟨4, "s", .bv .w64, true, none⟩, ⟨5, "arg", .ptr, false, none⟩, ⟨6, "x", .bv .w64, true, none⟩]
 
 /-- `h(p)`: `p[8] += 5` through its parameter; it keeps nothing. -/
 private def shH : Func := {
@@ -374,8 +374,8 @@ private def noAbortAndChecksTests : IO Unit := do
   -- 3. `Checks.report` backward slice includes `.sext`, `.load`, and `.prim`
   let fSlice : Func := {
     name := "slice", params := [0], results := [],
-    locals := [⟨0, "p", .ptr, false⟩, ⟨1, "x", .bv .w32, false⟩, ⟨2, "s", .bv .w64, false⟩,
-               ⟨3, "c", .bv .w64, false⟩, ⟨4, "g", .bv .w1, false⟩],
+    locals := [⟨0, "p", .ptr, false, none⟩, ⟨1, "x", .bv .w32, false, none⟩, ⟨2, "s", .bv .w64, false, none⟩,
+               ⟨3, "c", .bv .w64, false, none⟩, ⟨4, "g", .bv .w1, false, none⟩],
     body := [
       .load 1 .w32 { base := .local 0 },
       .sext 2 .w32 .w64 (.local 1),
@@ -398,13 +398,13 @@ private def noAbortAndChecksTests : IO Unit := do
   let vty : VTy := .vec .w64 4
   let actorMember : Func := {
     name := "A$mix", params := [0, 1, 2], results := [vty],
-    locals := [⟨0, "st", .ptr, false⟩, ⟨1, "v", vty, false⟩, ⟨2, "tag", .bv .w64, false⟩],
+    locals := [⟨0, "st", .ptr, false, none⟩, ⟨1, "v", vty, false, none⟩, ⟨2, "tag", .bv .w64, false, none⟩],
     body := [.store .w64 { base := .local 0 } (.local 2), .ret [.local 1]]
   }
   let sender : Func := {
     name := "runActor", params := [0, 1], results := [vty], export_ := some "runActor",
-    locals := [⟨0, "v", vty, false⟩, ⟨1, "tag", .bv .w64, false⟩, ⟨2, "st", .ptr, false⟩,
-               ⟨3, "aid", .bv .w64, false⟩, ⟨4, "res", vty, false⟩],
+    locals := [⟨0, "v", vty, false, none⟩, ⟨1, "tag", .bv .w64, false, none⟩, ⟨2, "st", .ptr, false, none⟩,
+               ⟨3, "aid", .bv .w64, false, none⟩, ⟨4, "res", vty, false, none⟩],
     body := [
       .alloca 2 8 8,
       .call .extern [3] "clv$start$A" [.local 2],
@@ -432,7 +432,7 @@ private def noAbortAndChecksTests : IO Unit := do
   -- Channel with >16-byte element must be rejected cleanly
   let badChan : Func := {
     name := "badCh", params := [0, 1], results := [], export_ := some "badCh",
-    locals := [⟨0, "ch", .bv .w64, false⟩, ⟨1, "v", vty, false⟩],
+    locals := [⟨0, "ch", .bv .w64, false, none⟩, ⟨1, "v", vty, false, none⟩],
     body := [.call .extern [] "clv$chsend$v" [.local 0, .local 1], .ret []]
   }
   let badChanMod : Module := {

@@ -1,0 +1,3 @@
+@inline(always)
+inline fun f(n: U64): U64 = n
+export fun g(x: U64): U64 = f(x)

@@ -1,0 +1,2 @@
+fun likely(b: Bool): Bool = !b
+export fun f(a: Bool): Bool = likely(a)

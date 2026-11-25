@@ -155,8 +155,12 @@ python3 tests/models/crypto/sha256_ref.py consts && python3 tests/models/crypto/
 python3 tests/models/crypto/blake2b_ref.py consts || exit 1
 
 @@ assembly expectations (tests/asm/*.toml)
-inputs: tools/check_asm.py tests/asm/ tests/cases/
+inputs: tools/check_asm.py tests/asm/ tests/cases/ tests/layout/layout.clv
 python3 tools/check_asm.py
+
+@@ code layout: branch hints, cold and inlined functions, tail calls 10^8 deep (SPEC-v3 §6.13)
+inputs: tests/layout/ tests/cases/layout_hints.clv tests/cases/shared_locked_alias.clv Clever/Flow/TailCall.lean Clever/Flow/TailRec.lean Clever/Backend/C.lean
+tests/layout/run.sh
 
 @@ wasm --direct: modules with vector reductions validate (tests/wasm_direct)
 inputs: tests/wasm_direct/ tests/cases/vec_lanemask_u64.clv Clever/Backend/WasmIsel.lean

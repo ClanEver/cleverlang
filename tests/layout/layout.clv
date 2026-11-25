@@ -1,0 +1,151 @@
+// SPEC-v3 §6.13: what run.sh checks in the generated C, and the functions of tests/asm's
+// layout_* and musttail_*.
+
+@cold
+fun rare(x: U64): U64 = (x *% 0x9E3779B97F4A7C15u64) ^ (x >> 7u64)
+
+@inline(always)
+fun mix(x: U64): U64 = (x ^ (x >> 31u64)) *% 0xBF58476D1CE4E5B9u64
+
+// a single call site: without `@cold` clang inlines `rare` here
+export fun coldCall(x: U64): U64 {
+  if (x % 1024u64 == 0u64) { return rare(x) }
+  return mix(x)
+}
+
+// the division is the path laid out of the way, after the fall-through
+export fun hot(a: U64, b: U64): U64 {
+  if (unlikely(a > b)) { return a / (b | 1u64) +% (a % (b | 3u64)) }
+  return mix(b)
+}
+
+export fun hinted(a: U64, b: U64): U64 {
+  var r = 0u64
+  if (likely(a < b)) { r = r +% 1u64 }
+  if (unlikely(a == 77u64)) { r = r +% 2u64 }
+  if (!likely(b == 5u64)) { r = r +% 4u64 }
+  return r
+}
+
+@cold
+export fun coldExport(x: U64): U64 = x +% 1u64
+
+@musttail
+fun evenStep(n: U64, acc: U64): U64 decreases (n) {
+  if (n == 0u64) { return acc }
+  return oddStep(n - 1u64, acc +% n)
+}
+
+@musttail
+fun oddStep(n: U64, acc: U64): U64 decreases (n) {
+  if (n == 0u64) { return acc ^ 1u64 }
+  return evenStep(n - 1u64, acc ^ n)
+}
+
+export fun cycle(n: U64): U64 = evenStep(n, 7u64)
+
+// `Unit` results, state behind `&mut`
+@musttail
+fun push(n: U64, s: &mut Array<U64, 2>) decreases (n) {
+  if (n == 0u64) { return }
+  s[0u64] = s[0u64] +% n
+  pull(n - 1u64, s)
+}
+
+@musttail
+fun pull(n: U64, s: &mut Array<U64, 2>) decreases (n) {
+  if (n == 0u64) { return }
+  s[1u64] = s[1u64] ^ s[0u64]
+  push(n - 1u64, s)
+}
+
+export fun unitCycle(n: U64): U64 {
+  var s: Array<U64, 2> = [1u64, 2u64]
+  push(n, s)
+  return s[0u64] *% 31u64 +% s[1u64]
+}
+
+// a table-driven interpreter without function pointers: dispatch, handler, dispatch
+@musttail
+fun dispatch(fuel: U64, code: &Slice<U8>, pc: U64, acc: U64): U64 decreases (fuel) {
+  if (unlikely(fuel == 0u64)) { return acc }
+  val at = if (pc < code.len) { pc } else { 0u64 }
+  return when (code[at]) {
+    0u8 -> opInc(fuel - 1u64, code, at, acc)
+    1u8 -> opMul(fuel - 1u64, code, at, acc)
+    else -> opXor(fuel - 1u64, code, at, acc)
+  }
+}
+
+@musttail
+fun opInc(fuel: U64, code: &Slice<U8>, pc: U64, acc: U64): U64 decreases (fuel) =
+  if (fuel == 0u64) { acc } else { dispatch(fuel - 1u64, code, pc +% 1u64, acc +% 1u64) }
+
+@musttail
+fun opMul(fuel: U64, code: &Slice<U8>, pc: U64, acc: U64): U64 decreases (fuel) =
+  if (fuel == 0u64) { acc } else { dispatch(fuel - 1u64, code, pc +% 1u64, acc *% 3u64) }
+
+@musttail
+fun opXor(fuel: U64, code: &Slice<U8>, pc: U64, acc: U64): U64 decreases (fuel) =
+  if (fuel == 0u64) { acc } else { dispatch(fuel - 1u64, code, pc +% 1u64, acc ^ pc) }
+
+export fun interpret(code: &Slice<U8>, fuel: U64): U64 =
+  if (code.len == 0u64) { 0u64 } else { dispatch(fuel, code, 0u64, 1u64) }
+
+// a self call
+@musttail
+fun self(n: U64, acc: U64): U64 decreases (n) =
+  if (n == 0u64) { acc } else { self(n - 1u64, acc *% 5u64 +% n) }
+
+export fun selfCall(n: U64): U64 = self(n, 1u64)
+
+// with --trap=return: a trap at the bottom of a cycle
+@musttail
+fun trapEven(n: U64, d: U64): U64 decreases (n) =
+  if (n == 0u64) { 10u64 / d } else { trapOdd(n - 1u64, d) }
+
+@musttail
+fun trapOdd(n: U64, d: U64): U64 decreases (n) =
+  if (n == 0u64) { 20u64 / d } else { trapEven(n - 1u64, d) }
+
+export fun trapCycle(n: U64, d: U64): U64 = trapEven(n, d) +% 1u64
+
+// two handles passed by value: they may be shares of one block (SPEC-v1 §3.4)
+fun sumLens(a: Buf<U8>, b: Buf<U8>, n: U64): U64 {
+  var s = a.len +% b.len
+  for (i in 0u64 until n) { s = s *% 3u64 +% a.len }
+  return s
+}
+
+export fun handles(n: U64): U64 {
+  var b = Buf<U8>()
+  for (i in 0u64 until n) { b.push(1u8) }
+  return sumLens(b.share(), b.share(), n)
+}
+
+// the cursor behind `&mut` stays in a register while bytes are stored behind `out`: the
+// `restrict` of both (SPEC-v1 §3.4)
+data Cursor(val pos: U64, val err: U64)
+
+export fun copyXor(c: &mut Cursor, src: &Slice<U8>, out: &mut Slice<U8>): U64 {
+  var i = 0u64
+  while (c.pos < src.len && i < out.len) decreases (out.len -% i) {
+    out[i] = src[c.pos] ^ 1u8
+    c.pos = c.pos + 1u64
+    i = i + 1u64
+  }
+  return i
+}
+
+// an exported pair, whose symbols tests/asm/musttail.toml finds
+@musttail
+export fun evenExport(n: U64, acc: U64): U64 decreases (n) {
+  if (n == 0u64) { return acc }
+  return oddExport(n - 1u64, acc +% n)
+}
+
+@musttail
+export fun oddExport(n: U64, acc: U64): U64 decreases (n) {
+  if (n == 0u64) { return acc ^ 1u64 }
+  return evenExport(n - 1u64, acc ^ n)
+}

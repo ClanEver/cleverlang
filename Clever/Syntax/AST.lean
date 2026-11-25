@@ -416,6 +416,12 @@ structure FunDecl where
   noabort  : Bool := false
   /-- `@noabort(strict)`: also no allocation, check point or host call (SPEC-v3 §4.3). -/
   noabortStrict : Bool := false
+  /-- `@cold` (SPEC-v3 §6.13): a path the caller does not expect to take. -/
+  cold     : Bool := false
+  /-- `@inline(always)` (SPEC-v3 §6.13): the C compiler inlines every call. -/
+  inlineAlways : Bool := false
+  /-- `@musttail` (SPEC-v3 §6.13): calls into the recursive group are tail calls. -/
+  musttail : Bool := false
   /-- `pure extern fun` (SPEC-v3 §4.5, §4.7): deterministic, no side effects. -/
   isPure   : Bool := false
   /-- `models g` on a `pure extern` (SPEC-v3 §4.7): `g` is its meaning. -/
