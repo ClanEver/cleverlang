@@ -1122,7 +1122,7 @@ component of a tuple too, and all memory the call borrows by `&mut` must be decl
 With only public arguments the results are public. Labels have no run-time form, so both
 calls are the same instruction (`tests/sec/run.sh` compares the C). Only the intrinsic
 itself is label-polymorphic: a function that wraps one declares its labels (§9.2), and so do
-the prelude's helpers (`hw...`), the GPU intrinsics and a function value.
+the prelude's helpers (`hw...`) and the GPU intrinsics.
 
 `Secrecy.checkConstantTime` makes this sound: it checks the body of each intrinsic a program uses, and the
 helpers it calls, with **every parameter, result and annotated variable secret**. It rejects
@@ -2137,7 +2137,7 @@ anything after them was not seen.
 | S2 forged `proven` | only kernel-only proofs license an assume (`proven-native` never does); statements precede all proof text; verdict from an import-free audit script; extra declarations fail; `manifest not re-verified`; Lean version source stated | §11.4, §12 |
 | S3 model untested per primitive | `emitLean` and `expand?` differentials against `eval` required for every primitive | §2 F3, §5.3, §7.6, §9.6 |
 | S4 any crash counted as a trap | only the `__builtin_trap` signal / wasm `unreachable` is `TRAP`; ASan+UBSan builds of `sl_`, `vec_`, `req_`, `par_` | §1.2, §2 F6 |
-| S5 AES guard, prelude secrecy | guard also covers `CLEVER_NO_HW`; prelude checked with all parameters secret at build time; AES exception stated | §8.3, §9.4 |
+| S5 AES guard, prelude secrecy | guard also covers `CLEVER_NO_HW`; prelude checked with all parameters secret at build time; AES exception stated (guard and exception dropped 2026-11-25: the AES references are constant time) | §8.3, §9.4 |
 | S6a/b hand-written masks, wasm-c | `ctBool` barrier on secret comparisons, select conditions and Bool casts, in both C dialects; asm checks extended | §9.5, §9.6 |
 | S7 trapping hardware reference | build fails if an `@hw` body keeps a trap site after `Optimize` | §8.1 |
 | S8 splitting `&&` in `ensures` | only `requires` is split; one `ensures`, one law | §6.1, §6.2 |
