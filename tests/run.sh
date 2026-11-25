@@ -158,8 +158,23 @@ python3 tests/models/crypto/blake2b_ref.py consts || exit 1
 inputs: tools/check_asm.py tests/asm/ tests/cases/
 python3 tools/check_asm.py
 
+@@ tbl16 with secret operands: values, branches and addresses of every lowering (tests/sec/check_tbl16.py)
+inputs: tests/sec/check_tbl16.py tests/cases/sec_tbl16.clv tests/cases/vec_tbl16.clv Clever/Prim/Vec.lean Clever/Flow/Scalarize.lean
+python3 tests/sec/check_tbl16.py
+
+@@ secret data: labels leave the code alone, the checker's unit tests, barriers (tests/sec)
+tier: full
+inputs: tests/sec/ tests/cases/sec_basic.clv tests/cases/sec_agg.clv tests/cases/sec_tbl16.clv Clever/Tests/Secrecy.lean
+SKIP_BUILD=1 SKIP_TBL16=1 tests/sec/run.sh
+
+@@ tbl16 and eor3: proven laws (tests/cases/vec_tbl16.clv)
+tier: full
+inputs: tests/cases/vec_tbl16.clv Clever/Prim/Vec.lean Clever/Backend/LeanModel.lean Clever/Kernel/ Clever/Proof/
+out=$(.lake/build/bin/clever prove tests/cases/vec_tbl16.clv) || { echo "$out"; exit 1; }
+[[ $(grep -c '^proven' <<<"$out") == 6 ]] || { echo "$out"; echo "expected 6 proven laws"; exit 1; }
+
 @@ wasm --direct: modules with vector reductions validate (tests/wasm_direct)
-inputs: tests/wasm_direct/ tests/cases/vec_lanemask_u64.clv Clever/Backend/WasmIsel.lean
+inputs: tests/wasm_direct/ tests/cases/vec_lanemask_u64.clv tests/cases/sec_tbl16.clv Clever/Backend/WasmIsel.lean
 python3 tests/wasm_direct/check.py
 
 @@ hardware intrinsics: prelude checks, instruction = reference (tests/hw)

@@ -1,0 +1,10 @@
+# SPEC-v1 §7.1: eor3 of secret Vec<U64, 2> on an arm64 CPU with the SHA3 extension is one EOR3.
+source = "tests/cases/sec_tbl16.clv"
+function = "eorVec"
+arch = "arm64"
+flags = ["-O3", "-march=armv8.2-a+sha3"]
+no_branches = true
+forbid = ["bl", "eor"]
+report = ["eor3", "ldr", "str"]
+[count]
+eor3 = 1

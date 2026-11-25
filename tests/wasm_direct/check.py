@@ -18,7 +18,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 CLEVER = os.environ.get("CLEVER", os.path.join(ROOT, ".lake", "build", "bin", "clever"))
 OUT = os.path.join(ROOT, "out", "wasm_direct")
 BITMASK = bytes([0xFD, 0x64])   # i8x16.bitmask
-DIRECT = [("vec_lanemask_u64", [BITMASK])]
+SWIZZLE = bytes([0xFD, 0x0E])   # i8x16.swizzle: `tbl16`
+DIRECT = [("vec_lanemask_u64", [BITMASK]), ("sec_tbl16", [SWIZZLE])]
 NODE = "WebAssembly.Module(require('fs').readFileSync(process.argv[1]))"
 
 
