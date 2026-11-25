@@ -1025,9 +1025,11 @@ programs are unaffected. `@hw` is rejected in user files.
 - The C backend prints, for each used intrinsic,
 
   ```c
-  static inline clv_v16u8 clv_hw_aesEnc(clv_v16u8 s, clv_v16u8 k) {
+  static inline clv_v16u8 clv_hw_aesEncRound(clv_v16u8 s, clv_v16u8 k) {
   #if defined(__ARM_FEATURE_AES) && !defined(CLEVER_NO_HW)
     return (clv_v16u8)veorq_u8(vaesmcq_u8(vaeseq_u8((uint8x16_t)s, vdupq_n_u8(0))), (uint8x16_t)k);
+  #elif defined(__AES__) && !defined(CLEVER_NO_HW)
+    return (clv_v16u8)_mm_aesenc_si128((__m128i)s, (__m128i)k);
   #else
     /* the compiled reference body */
   #endif
@@ -1038,8 +1040,7 @@ programs are unaffected. `@hw` is rejected in user files.
   wrapper is `always_inline` (§4.7).
 - **A reference body cannot trap**, because the instruction cannot. `Clever/Tests/Hw.lean`
   fails the compiler build if any `@hw` function has a trap site left after `Optimize`
-  (write the bodies with `+%`, constant loop bounds and `U8` indices into 256-entry
-  tables). "No trap site" rests on interval analysis, so it is *tested*.
+  (write the bodies with `+%`, constant loop bounds and constant shifts). "No trap site" rests on interval analysis, so it is *tested*.
 - The instruction is chosen at C compile time from the target's feature macros. There is no
   run-time dispatch in v1.
 - **"The instruction computes the reference" is assumed.** It is tested (§8.4) and listed in
@@ -1051,13 +1052,16 @@ Byte and lane conventions: lane `i` of a `Vec<U8, 16>` is byte `i` of the AES bl
 lies in memory (FIPS 197 `in[i]`, state `s[r][c] = in[r + 4c]`). In SHA state vectors lane 0
 is the first variable named.
 
-| Intrinsic | Type | Reference | arm64 lowering (to be confirmed by §8.4 before it lands) | Feature macro |
+| Intrinsic | Type | Reference | arm64 lowering | Feature macro |
 |---|---|---|---|---|
-| `aesEnc(s, k)` | `(Vec<U8,16>, Vec<U8,16>) → Vec<U8,16>` | `MixColumns(SubBytes(ShiftRows(s))) ^ k` | `veorq_u8(vaesmcq_u8(vaeseq_u8(s, 0)), k)` | `__ARM_FEATURE_AES` |
-| `aesEncLast(s, k)` | same | `SubBytes(ShiftRows(s)) ^ k` | `veorq_u8(vaeseq_u8(s, 0), k)` | `__ARM_FEATURE_AES` |
-| `aesDec(s, k)` | same | `InvMixColumns(InvSubBytes(InvShiftRows(s))) ^ k` | `veorq_u8(vaesimcq_u8(vaesdq_u8(s, 0)), k)` | `__ARM_FEATURE_AES` |
-| `aesDecLast(s, k)` | same | `InvSubBytes(InvShiftRows(s)) ^ k` | `veorq_u8(vaesdq_u8(s, 0), k)` | `__ARM_FEATURE_AES` |
+| `aesEncRound(s, k)` | `(Vec<U8,16>, Vec<U8,16>) → Vec<U8,16>` | `MixColumns(ShiftRows(SubBytes(s))) ^ k` | `veorq_u8(vaesmcq_u8(vaeseq_u8(s, 0)), k)` | `__ARM_FEATURE_AES` |
+| `aesEncLastRound(s, k)` | same | `ShiftRows(SubBytes(s)) ^ k` | `veorq_u8(vaeseq_u8(s, 0), k)` | `__ARM_FEATURE_AES` |
+| `aesDecRound(s, k)` | same | `InvMixColumns(InvSubBytes(InvShiftRows(s))) ^ k` | `veorq_u8(vaesimcq_u8(vaesdq_u8(s, 0)), k)` | `__ARM_FEATURE_AES` |
+| `aesDecLastRound(s, k)` | same | `InvSubBytes(InvShiftRows(s)) ^ k` | `veorq_u8(vaesdq_u8(s, 0), k)` | `__ARM_FEATURE_AES` |
 | `aesInvMixColumns(s)` | `Vec<U8,16> → Vec<U8,16>` | `InvMixColumns(s)` | `vaesimcq_u8(s)` | `__ARM_FEATURE_AES` |
+| `aesEncRound4(s0, s1, s2, s3, k)` | `(Vec<U8,16>)⁵ → (Vec<U8,16>)⁴` | `aesEncRound(s_i, k)` for each block | four times the above | `__ARM_FEATURE_AES` |
+| `aesEncLastRound4(s0, s1, s2, s3, k)` | same | `aesEncLastRound(s_i, k)` for each block | four times the above | `__ARM_FEATURE_AES` |
+| `aesSubWord(w)` | `U32 → U32` | the S-box on each byte of `w` (FIPS 197 §5.2 SubWord) | `vaeseq_u8(vdupq_n_u32(w), 0)`, lane 0 | `__ARM_FEATURE_AES` |
 | `clmulLo(a, b)` | `(Vec<U64,2>, Vec<U64,2>) → Vec<U64,2>` | carry-less product of lane 0 of `a` and lane 0 of `b`; low 64 bits in lane 0, high in lane 1 | `vmull_p64` | `__ARM_FEATURE_AES` |
 | `clmulHi(a, b)` | same | the same for lane 1 of each | `vmull_high_p64` | `__ARM_FEATURE_AES` |
 | `crc32u8(crc, data)` | `(U32, U8) → U32` | IEEE 802.3 CRC-32 (reflected polynomial `0xEDB88320`) update with 1 byte | `__crc32b(crc, data)` | `__ARM_FEATURE_CRC32` |
@@ -1083,45 +1087,45 @@ old `(a, b)` and the new `(g, h)` the old `(e, f)`. SHA-256 needs no such work:
 `vsha256hq_u32(abcd, efgh, wk)` and `vsha256h2q_u32(efgh, abcd, wk)` are four rounds on the
 named state, both from the old `abcd`.
 
-The AES shape is the x86 one (round key added last) so one source maps to both instruction
-sets. On arm64 the extra `eor` should fold into the next `aese` (LLVM has that combine);
-`tools/check_asm.py` must confirm it on an AES-256 block function, and if it does not fold,
-report the gap rather than change the surface. x86 mappings (`__AES__`, `__PCLMUL__`,
-`__SHA__`) are optional this week; without them x86 gets the reference body, which is
-correct and slow.
+**The AES rounds.** The shape is the x86 one (round key added last), so one source maps to
+both instruction sets. On arm64 the `EOR` of a round folds into the `AESE` of the next one
+(`AESE(x ^ k, 0)` is `AESE(x, k)`; LLVM has that rewrite), and the compiled rounds are adjacent
+`AESE`/`AESMC` pairs: eight blocks of AES-128-CTR through `aesEncRound4` are 80 `AESE` and 72
+`AESMC` with no `EOR` between them (`tests/asm/aes_ctr.toml`), and one block of decryption is
+10 `AESD` and 9 `AESIMC` (`aes_dec.toml`). Decryption is the equivalent inverse cipher of FIPS
+197 §5.3.5: `aesDecRound` takes `aesInvMixColumns` of the middle round keys. Key expansion uses
+`aesSubWord`; RotWord and Rcon are ordinary code.
+
+The reference is constant time: no table, no branch. SubBytes is the 115-gate Boolean circuit of
+Boyar and Peralta on bit planes in `U64` words. One block fills a quarter of the word bits and
+four blocks fill them all, so `aesEncRound4` costs about a third of four `aesEncRound` where the
+reference is the code. AES-128-ECB over 16 KiB on an Apple M5, MB/s, one block and four blocks
+per round call: `-DCLEVER_NO_HW` 95 and 294, `clever wasm` (Node 24) 93 and 272, `clever wasm
+--direct` 88 and 266.
+
+**x86.** The AES intrinsics use `AESENC`, `AESENCLAST`, `AESDEC`, `AESDECLAST` and `AESIMC`
+(`<wmmintrin.h>`) under `__AES__`, and `clmulLo` / `clmulHi` use `PCLMULQDQ` (selectors `0x00`,
+`0x11`) under `__PCLMUL__`. The other intrinsics have no x86 arm; x86 runs their reference
+bodies.
 
 The SHA-3 helpers (`eor3`, `rax1`, `xar`, `bcax`) are vector primitives (§7), not prelude
 functions, because their references are one-line expressions.
 
-AES key expansion needs no extra intrinsic: `SubWord(w)` is any column of
-`aesEncLast(Vec<U8,16>.from(Vec<U32,4>.splat(w)), Vec<U8,16>.splat(0))`, since `ShiftRows` does nothing to a state
-whose four columns are equal.
-
 ### 8.3 Constant time
 
-At a call site an intrinsic is a label-polymorphic builtin (§9.2); `Secrecy` does not look
-into the prelude there. Instead the prelude is checked once: `Clever/Tests/Hw.lean` runs
-`Secrecy` on every prelude function with **all parameters secret** and fails the compiler
-build unless it passes (`clmul` with masks, not `if`). The only exemption is the AES
-family, marked `@hw("..", vartime)`: its reference uses an S-box table and is **not**
-constant time. Therefore applying a `vartime` intrinsic to `Secret` data makes the
-generated C contain a guard with the same condition that selects the fallback body:
-
-```c
-#if (!defined(__ARM_FEATURE_AES) || defined(CLEVER_NO_HW)) && !defined(CLEVER_ALLOW_VARTIME_AES)
-#error "AES on secret data needs AES instructions on this target"
-#endif
-```
-
-and `clever wasm` rejects the program unless `--allow-vartime-aes` is given. Either
-override is recorded in the trust report as an assumed item. `tests/hw/run.sh` checks that
-a secret-AES program fails to compile with `-DCLEVER_NO_HW` alone.
+Every intrinsic of `Clever/Prelude/hw.clv` is constant time: there is no variable-time
+exemption. `Secrecy.checkConstantTime` checks the body of each intrinsic a program uses, and the
+helpers it calls, with **every parameter, result and annotated variable secret**. It rejects
+what §9.2 rejects, and also a `declassify` and a secret `Bool` that becomes data (§9.5: the body
+is compiled without the barrier such a place needs). `Clever/Tests/Hw.lean` runs it on the whole
+prelude and on mutants that it must reject. That the instructions take data-independent time is
+assumed (§9.4).
 
 ### 8.4 Status and required tests
 
 | Claim | Status |
 |---|---|
-| Reference body is the AES / SHA / GHASH / CRC / DotProd primitive | SHA: tested against an independent FIPS 180-4 model and, through `lib/crypto`, the NIST vectors. `clmulLo`/`clmulHi`: tested against a schoolbook GF(2) product. `crc32u8`/`crc32u32`/`crc32u64`: tested against `zlib.crc32`. `udotU8`: tested against exact integer lane dot products. AES, GHASH: not implemented |
+| Reference body is the AES / SHA / CRC / DotProd primitive | AES: tested against a FIPS 197 model built from the definition of the S-box, which is checked against FIPS 197 appendices B and C and SP 800-38A F.1 and F.5. SHA: tested against an independent FIPS 180-4 model and, through `lib/crypto`, the NIST vectors. `clmulLo`/`clmulHi`: tested against a schoolbook GF(2) product. `crc32u8`/`crc32u32`/`crc32u64`: tested against `zlib.crc32`. `udotU8`: tested against exact integer lane dot products |
 | Instruction equals reference | **assumed**, tested as below; listed by `clever trust` (C target) |
 | Fallback is used when the feature is absent | tested with `-DCLEVER_NO_HW` |
 
@@ -1165,17 +1169,21 @@ body runs at the speed of the scalar code. Status of the tests below:
   `&mut` array parameters rather than the one-line vector primitives the paragraph above
   §8.3 names: a reference body that is the scalar round keeps wasm, JS and the Lean model
   on exactly the code they had (the vector primitives' fallbacks cost 2x there).
-- Not done: the AES and GHASH intrinsics, their vectors and the secret-AES guard; x86
-  mappings.
+- **AES (2026-11-25).** The eight intrinsics above, with Arm and x86 arms. Tested by
+  `tests/hw/check.py` (10,000 records each: every byte value in every lane, then random ones;
+  the Arm build, the `-DCLEVER_NO_HW` build, an x86-64 build run by Rosetta 2 on a Mac, the
+  model; the interpreter on 518), `tests/cases/hw_aes` (every target: the FIPS 197 and SP
+  800-38A vectors for the three key sizes, both directions, the whole S-box) and the two
+  assembly checks above. `clever prove tests/hw/aes_kernel.clv` proves `@noabort(strict)`.
+- Not done: x86 arms of the SHA, CRC and dot product intrinsics; AES on a GPU (`Vec` values
+  and CPU intrinsics are outside the kernel profile, §10.5).
 
 `tests/hw/run.sh`: every intrinsic is exported through a byte-buffer wrapper and built
-twice, default and `-DCLEVER_NO_HW`. Both builds must agree with each other on 10,000 seeded
-random inputs, with the interpreter on 200 of them, and with known answers: FIPS 197
-appendix C (AES-128/192/256 through `examples/aes.clv`), the NIST SHA-256 and SHA-512 short
-and long message vectors (`examples/sha256_hw.clv`, `examples/sha512_hw.clv`), and the GCM
-specification's GHASH vectors (`examples/ghash.clv`). The build log must show which path
-each build took (a `#pragma message` under `CLEVER_HW_REPORT`). An intrinsic's hardware
-mapping does not merge without this test passing on the M5.
+with the instructions and with `-DCLEVER_NO_HW`. The builds must agree with each other and with
+an independent model on 10,000 seeded random inputs, with the interpreter on at least 200 of
+them, and with known answers (above). The build log must show which path each build took (a
+`#pragma message` under `CLEVER_HW_REPORT`). An intrinsic's hardware mapping does not merge
+without this test passing on the M5.
 
 ### 8.5 Native alternatives: `@native(g)` (2026-11-17, stream `utf8-native`)
 
@@ -1322,10 +1330,6 @@ identity. The interpreter, the Lean model and the ABI do not know about labels.
 > In a program accepted by the checker, the sequence of branches taken, the memory addresses
 > accessed and whether and where the program traps are the same for any two runs that differ
 > only in secret inputs, **as executed by the reference interpreter**, up to `declassify`.
-
-**Exception:** the reference bodies of the AES intrinsics index an S-box with secret bytes
-(§8.3). For a program that applies them to secrets the statement holds only for the
-hardware-instruction build, where the instruction replaces that body; the report says so.
 
 Not claimed, and listed as trusted or assumed in the report: that clang preserves this
 property; that the CPU's multiply, shift and vector instructions take data-independent time
@@ -1736,8 +1740,8 @@ function add  (examples/goldilocks_contracts.clv:12)
 ```
 
 followed once by: every `extern` and its contract; every `declassify` with its position;
-every hardware intrinsic used ("instruction = reference, tested by tests/hw"); every
-override (`--allow-vartime-aes`); host obligations for each export with borrows (§3.5:
+every hardware intrinsic used ("instruction = reference, tested by tests/hw");
+host obligations for each export with borrows (§3.5:
 valid non-overlapping buffers; discard `&mut` memory and the wasm instance after a trap);
 `noalias: ownership checker (tested), host (assumed)`; with `--use-proofs`, either
 `manifest verified` or `manifest not re-verified`; and the fixed trusted base (§1.2).

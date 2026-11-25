@@ -1,4 +1,5 @@
-import Clever.Core.Core
+import Clever.Core.Walk
+import Clever.Prim.Hw
 import Std.Data.HashMap
 
 /-!
@@ -630,10 +631,67 @@ def checkLaw (prog : Program) (l : Law) : Except String Law := do
   let (l', _) ← (act.run ctx).run {}
   pure l'
 
+/-! ## Constant-time intrinsics (§8.3)
+
+An intrinsic of the CPU table (`Prim.Hw.table`) is written without `Secret`: its parameters
+and helpers are declared public. `checkConstantTime` checks its body once more with every
+parameter, result and annotated variable of it and of the functions it calls labelled
+secret. -/
+
+/-- Is `f` a CPU intrinsic (`Clever/Prelude/hw.clv`)? The GPU intrinsics also carry `hw`;
+they compute on public values only. -/
+def isCpuIntrinsic (f : Func) : Bool := f.hw.any fun n => (Prim.Hw.find? n).isSome
+
+/-- The functions that run when a CPU intrinsic does. -/
+def intrinsicClosure (p : Program) : List Func := Id.run do
+  let mut out : List Func := []
+  let mut work := p.funcs.filter isCpuIntrinsic
+  while !work.isEmpty do
+    let f := work.head!
+    work := work.tail
+    if out.any (·.name == f.name) then continue
+    out := out ++ [f]
+    work := work ++ (((f.body.map Expr.callees).getD []).filterMap p.findFunc?)
+  return out
+
+/-- A type whose labels are all its own: a record's are those of its declaration. -/
+partial def labelledHere : Ty → Bool
+  | .bool | .uint _ | .sint _ | .float .. | .vec .. | .unit => true
+  | .array e _ | .slice e => labelledHere e
+  | .tuple ts => ts.all labelledHere
+  | _ => false
+
+def secretCopy (f : Func) : Func :=
+  { f with
+    params := f.params.map fun q => { q with labels := .leaf true }
+    retLabels := .leaf true
+    bindLabels := f.bindLabels.map fun (n, _) => (n, .leaf true) }
+
+/-- Every CPU intrinsic of `p` accepts secrets: its body, with every value secret, obeys
+§9.2, removes no label and needs no barrier (the body is compiled without one, as code over
+public values is). -/
+def checkConstantTime (p : Program) : Except String Unit := do
+  let fs := intrinsicClosure p
+  if fs.isEmpty then return
+  let names := fs.map (·.name)
+  let p' := { p with funcs := p.funcs.map fun f => if names.contains f.name then secretCopy f else f }
+  for f in fs do
+    let bad {α : Type} (m : String) : Except String α :=
+      throw (f.pos.errorAt s!"`{f.name}` is (part of) a hardware intrinsic, which must be constant time (SPEC-v1 §8.3): {m}")
+    unless (f.ret :: f.params.map (·.ty)).all labelledHere do
+      bad "a parameter or result whose labels come from a declaration"
+    if f.body.isNone then bad "it has no body"
+    match runFunc p' (secretCopy f) (some []) with
+    | .error e => bad e
+    | .ok (_, _, rep) =>
+      unless rep.declassify.isEmpty do bad "`declassify`"
+      unless rep.barriers == 0 && rep.ctSelects == 0 do bad "a `Bool` becomes data"
+
 /-- Check the secrecy rules and return the program with `declassify` removed and the
 barriers inserted, and what was done per function. A program without any `Secret<..>` and
 without `declassify` comes back unchanged. -/
 def checkWithReport (p : Program) : Except String (Program × List FuncReport) := do
+  checkConstantTime p
   let rs ← p.funcs.mapM (checkFunc p)
   let laws ← p.laws.mapM (checkLaw p)
   pure ({ p with funcs := rs.map (·.1), laws }, rs.map (·.2))

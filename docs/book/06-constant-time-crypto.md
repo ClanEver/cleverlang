@@ -135,7 +135,7 @@ export fun xorBlock16(out: &mut Bytes, a: &Bytes, b: &Bytes)
 
 ### `@hw` Hardware Intrinsics (Compiler Prelude)
 
-Hardware instructions such as Arm SHA-256 (`sha256Rounds4`, `sha256Sched4`), Arm SHA-512 (`sha512Rounds2`, `sha512Sched2`), and Arm Keccak (`keccakP1600`) live in [`Clever/Prelude/hw.clv`](../../Clever/Prelude/hw.clv) with `@hw("...")`:
+Hardware instructions such as AES rounds on Arm and x86 (`aesEncRound`, `aesEncRound4`, `aesDecRound`, `aesSubWord`, ...), carry-less multiplication (`clmulLo`, `clmulHi`), Arm SHA-256 (`sha256Rounds4`, `sha256Sched4`), Arm SHA-512 (`sha512Rounds2`, `sha512Sched2`), and Arm Keccak (`keccakP1600`) live in [`Clever/Prelude/hw.clv`](../../Clever/Prelude/hw.clv) with `@hw("...")`:
 
 - Every `@hw` function carries a **pure Clever reference body**.
 - The interpreter, Lean 4 model, Wasm, JS, and `-DCLEVER_NO_HW` C builds execute that exact reference body.

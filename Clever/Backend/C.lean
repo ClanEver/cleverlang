@@ -948,8 +948,8 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     let some i := Prim.Hw.find? n
       | throw s!"C backend: function {f.name}: unknown hardware intrinsic `{n}`"
     let ps := f.params.filterMap fun p => (locals.get? p).map lname
-    return [hdr, sig ++ " {", Prim.Hw.cond i] ++ i.body ps (retTyName f.results) ++
-      ["#else"] ++ reference ++ ["#endif", "}", ""]
+    return [hdr, sig ++ " {"] ++
+      Prim.Hw.selectArm i (·.body ps (retTyName f.results)) reference ++ ["}", ""]
 
 /-- The heap runtime (`runtime/clever_heap.h`, SPEC-v3 §2.4: size-class slabs and calloc
 natively, calloc under sanitizers, free lists on wasm32), printed into every unit that allocates, after its limit.
@@ -1751,6 +1751,7 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
      if hws.isEmpty then [] else
        (if hws.any (·.usesNeon) then VecPrim.neonInclude else []) ++
        (if hws.any (·.usesAcle) then Prim.Hw.acleInclude else []) ++
+       (if hws.any (!·.x86.isEmpty) then Prim.Hw.wmmInclude else []) ++
        Prim.Hw.report hws ++ [""])
   let parTramps := if wasm then [] else parNames.flatMap fun c =>
     [s!"static void clv_par_{c}(void *ctx, uint64_t lo, uint64_t hi) \{ {c}((uint8_t *)ctx, lo, hi); }", ""]

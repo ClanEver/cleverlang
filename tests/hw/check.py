@@ -8,11 +8,17 @@ is built twice:
          so each intrinsic is its instruction
   no-hw  the same with -DCLEVER_NO_HW, so each intrinsic is its reference body
 
-Both builds run on N seeded random records per intrinsic (edge records first: all-zero,
-all-one, single top bits) and must agree with each other byte for byte and with the
-independent Python model below (FIPS 180-4 rounds and schedule, written from the
-standard). The interpreter (`clever run`, the reference semantics) must agree on the first
-INTERP records. With -DCLEVER_HW_REPORT each build prints one `#pragma message` per
+and on a Mac whose CPU is arm64, once more:
+
+  x86    clang -O2 -target x86_64-apple-macos -maes -mpclmul, run by Rosetta 2: the x86 arm
+         of the AES and carry-less intrinsics (the others have none)
+
+All builds run on N seeded random records per intrinsic (edge records first: all-zero,
+all-one, single top bits; for the AES ones also every byte value, in every lane) and must
+agree with each other byte for byte and with the independent Python model below (FIPS 180-4
+rounds and schedule, written from the standard) or in tests/models/crypto/aes_model.py
+(FIPS 197, checked against its published vectors). The interpreter (`clever run`, the reference semantics) must agree on the first
+INTERP records (all the edge records of an AES intrinsic). With -DCLEVER_HW_REPORT each build prints one `#pragma message` per
 intrinsic naming the arm it took; the hw build must take the instructions on arm64 and the
 no-hw build must take the reference body everywhere.
 
@@ -35,6 +41,10 @@ OUT = os.path.join(ROOT, "out", "hw")
 CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
 ARM64 = platform.machine() in ("arm64", "aarch64")
 HW_ARCH = ["-march=armv8.2-a+sha2+sha3+aes+crc+dotprod"] if ARM64 else []
+X86_ARCH = ["-maes", "-mpclmul"]
+X86_64 = platform.machine() in ("x86_64", "AMD64")
+sys.path.insert(0, os.path.join(ROOT, "tests", "models", "crypto"))
+import aes_model  # noqa: E402
 
 # ---- FIPS 180-4 model ------------------------------------------------------------------
 
@@ -157,6 +167,22 @@ def m_udotU8(r):
     return pack(out, 4)
 
 
+def m_aes2(f):
+    return lambda r: bytes(f(list(r[0:16]), list(r[16:32])))
+
+
+def m_aes4(f):
+    return lambda r: b"".join(bytes(f(list(r[16 * j:16 * j + 16]), list(r[64:80]))) for j in range(4))
+
+
+def m_aesInvMixColumns(r):
+    return bytes(aes_model.inv_mix_columns(list(r)))
+
+
+def m_aesSubWord(r):
+    return bytes(aes_model.SBOX[x] for x in r)
+
+
 # (name, input bytes per record, output bytes per record, model, lane bytes)
 INTRINSICS = [
     ("sha256Rounds4", 48, 32, m_sha256Rounds4, 4),
@@ -169,16 +195,29 @@ INTRINSICS = [
     ("crc32u32", 8, 4, m_crc32u32, 4),
     ("crc32u64", 12, 4, m_crc32u64, 4),
     ("udotU8", 48, 16, m_udotU8, 1),
+    ("aesEncRound", 32, 16, m_aes2(aes_model.enc_round), 1),
+    ("aesEncLastRound", 32, 16, m_aes2(aes_model.enc_last), 1),
+    ("aesDecRound", 32, 16, m_aes2(aes_model.dec_round), 1),
+    ("aesDecLastRound", 32, 16, m_aes2(aes_model.dec_last), 1),
+    ("aesInvMixColumns", 16, 16, m_aesInvMixColumns, 1),
+    ("aesSubWord", 4, 4, m_aesSubWord, 1),
+    ("aesEncRound4", 80, 64, m_aes4(aes_model.enc_round), 1),
+    ("aesEncLastRound4", 80, 64, m_aes4(aes_model.enc_last), 1),
 ]
+X86 = {n for n, *_ in INTRINSICS if n.startswith(("aes", "clmul"))}
 
 
-def records(rng, n, size, lane):
-    """Edge records (every lane 0, 1, all ones, top bit; alternating), then random ones."""
+def records(rng, n, size, lane, aes):
+    """Edge records (every lane 0, 1, all ones, top bit; alternating), then random ones. For
+    an AES intrinsic also 512 records with the byte value v in every lane, and v + lane."""
     bits = 8 * lane
     edge = [0, 1, (1 << bits) - 1, 1 << (bits - 1)]
     out = [pack([x] * (size // lane), lane) for x in edge]
     out.append(pack([edge[i % 4] for i in range(size // lane)], lane))
     out.append(pack([edge[(i * 3 + 1) % 4] for i in range(size // lane)], lane))
+    if aes:
+        out += [bytes([v] * size) for v in range(256)]
+        out += [bytes((v + i) & 255 for i in range(size)) for v in range(256)]
     while len(out) < n:
         out.append(bytes(rng.getrandbits(8) for _ in range(size)))
     return out[:n]
@@ -191,9 +230,9 @@ def sh(cmd, **kw):
     return p.returncode, p.stdout, p.stderr
 
 
-def build(cfile, label, flags, arm):
-    """Compile the driver with `flags`; check the build log names `arm` for every
-    intrinsic (None: no requirement). Returns (exe, error)."""
+def build(cfile, label, flags, arm, only=None):
+    """Compile the driver with `flags`; check the build log names `arm` for every intrinsic
+    (None: no requirement) or, with `only`, for exactly those. Returns (exe, error)."""
     exe = os.path.join(OUT, "driver_" + label)
     cc = os.environ.get("CC", "clang")
     code, _, err = sh([cc, "-std=c11", "-O2", *flags, "-DCLEVER_HW_REPORT", "-Wno-everything",
@@ -206,8 +245,8 @@ def build(cfile, label, flags, arm):
         return None, f"{label}: the build log names {sorted(took)}, expected {names}"
     print(f"  build {label:<6} {' '.join(flags) or '(default flags)'}: " +
           ", ".join(f"{k} {v.strip()}" for k, v in sorted(took.items())))
-    if arm is not None and any(v.strip() != arm for v in took.values()):
-        return None, f"{label}: expected every intrinsic to take the {arm} arm"
+    if arm is not None and {k for k, v in took.items() if v.strip() == arm} != set(only or names):
+        return None, f"{label}: expected {sorted(only) if only else 'every intrinsic'} to take the {arm} arm"
     return exe, None
 
 
@@ -234,30 +273,41 @@ def main(argv):
     if code != 0:
         print(f"clever c failed: {err}")
         return 1
-    hw, e1 = build(cfile, "hw", HW_ARCH, "instructions" if ARM64 else None)
+    if ARM64:
+        hw, e1 = build(cfile, "hw", HW_ARCH, "instructions")
+    else:
+        hw, e1 = build(cfile, "hw", X86_ARCH if X86_64 else [], "instructions" if X86_64 else None,
+                       X86 if X86_64 else None)
     nohw, e2 = build(cfile, "no-hw", [*HW_ARCH, "-DCLEVER_NO_HW"], "reference body")
-    if e1 or e2:
-        print("\n".join(e for e in (e1, e2) if e))
+    x86, e3 = None, None
+    if ARM64 and platform.system() == "Darwin":
+        if sh(["arch", "-x86_64", "/usr/bin/true"])[0] == 0:
+            x86, e3 = build(cfile, "x86", ["-target", "x86_64-apple-macos", *X86_ARCH], "instructions", X86)
+        else:
+            print("  note: Rosetta 2 is not installed; the x86 arms are not run")
+    if e1 or e2 or e3:
+        print("\n".join(e for e in (e1, e2, e3) if e))
         return 1
-    if not ARM64:
-        print(f"  note: {platform.machine()} has no hardware arm; both builds use the reference body")
+    builds = [("hw", hw), ("no-hw", nohw)] + ([("x86", x86)] if x86 else [])
     rng = random.Random(o.seed)
     bad = 0
     for name, insize, outsize, model, lane in INTRINSICS:
-        recs = records(rng, o.n, insize, lane)
+        aes = name.startswith("aes")
+        recs = records(rng, o.n, insize, lane, aes)
+        ninterp = 512 + 6 if aes else o.interp
         inpath = os.path.join(OUT, name + ".in")
         open(inpath, "wb").write(b"".join(recs))
         outs = {}
-        for label, exe in (("hw", hw), ("no-hw", nohw)):
+        for label, exe in builds:
             outpath = os.path.join(OUT, f"{name}.{label}.out")
             code, _, se = sh([exe, name, inpath, outpath])
             outs[label] = open(outpath, "rb").read() if code == 0 else None
             if code != 0:
                 print(f"  {name}: {label} driver failed: {se}")
         want = b"".join(model(r) for r in recs)
-        interp = run_interp(name, recs[:o.interp], insize, outsize)
+        interp = run_interp(name, recs[:ninterp], insize, outsize)
         problems = []
-        for label in ("hw", "no-hw"):
+        for label, _ in builds:
             got = outs[label]
             if got != want:
                 k = next((i for i in range(o.n) if got is None or
@@ -265,11 +315,11 @@ def main(argv):
                 problems.append(f"{label} differs from the model at record {k}: input {recs[k].hex() if k is not None else '?'}")
         if outs["hw"] != outs["no-hw"]:
             problems.append("the two builds differ")
-        if interp is None or interp != (outs["hw"] or b"")[:o.interp * outsize]:
+        if interp is None or interp != (outs["hw"] or b"")[:ninterp * outsize]:
             problems.append("the interpreter differs from the C builds")
         bad |= bool(problems)
-        print(f"  {name:<14} {'ok' if not problems else 'FAIL'}  {o.n} records, hw = no-hw = model; "
-              f"interpreter on {o.interp}" + "".join("\n      " + p for p in problems))
+        print(f"  {name:<16} {'ok' if not problems else 'FAIL'}  {o.n} records, {' = '.join(l for l, _ in builds)} = model; "
+              f"interpreter on {len(recs[:ninterp])}" + "".join("\n      " + p for p in problems))
     return 1 if bad else 0
 
 

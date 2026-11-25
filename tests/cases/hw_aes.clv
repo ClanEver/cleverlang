@@ -1,0 +1,120 @@
+// The AES round intrinsics (SPEC-v1 §8.2), one by one and as the cipher of FIPS 197 with its
+// three key sizes: the rounds, the S-box on every byte value, the key expansion, the cipher
+// and the equivalent inverse cipher (§5.3.5).
+
+inline fun v16(b: &Bytes, off: U64): Vec<U8, 16> = Vec<U8, 16>.loadLe(b, off)
+
+// inp = s | k
+export fun encRound(out: &mut Bytes, inp: &Bytes) {
+  aesEncRound(v16(inp, 0), v16(inp, 16)).storeLe(out, 0)
+}
+
+export fun encLastRound(out: &mut Bytes, inp: &Bytes) {
+  aesEncLastRound(v16(inp, 0), v16(inp, 16)).storeLe(out, 0)
+}
+
+export fun decRound(out: &mut Bytes, inp: &Bytes) {
+  aesDecRound(v16(inp, 0), v16(inp, 16)).storeLe(out, 0)
+}
+
+export fun decLastRound(out: &mut Bytes, inp: &Bytes) {
+  aesDecLastRound(v16(inp, 0), v16(inp, 16)).storeLe(out, 0)
+}
+
+export fun invMixColumns(out: &mut Bytes, inp: &Bytes) {
+  aesInvMixColumns(v16(inp, 0)).storeLe(out, 0)
+}
+
+// inp = s0 | s1 | s2 | s3 | k
+export fun encRound4(out: &mut Bytes, inp: &Bytes) {
+  val (a, b, c, d) = aesEncRound4(v16(inp, 0), v16(inp, 16), v16(inp, 32), v16(inp, 48),
+    v16(inp, 64))
+  a.storeLe(out, 0)
+  b.storeLe(out, 16)
+  c.storeLe(out, 32)
+  d.storeLe(out, 48)
+}
+
+export fun encLastRound4(out: &mut Bytes, inp: &Bytes) {
+  val (a, b, c, d) = aesEncLastRound4(v16(inp, 0), v16(inp, 16), v16(inp, 32), v16(inp, 48),
+    v16(inp, 64))
+  a.storeLe(out, 0)
+  b.storeLe(out, 16)
+  c.storeLe(out, 32)
+  d.storeLe(out, 48)
+}
+
+export fun subWord(w: U32): U32 = aesSubWord(w)
+
+// The S-box on all 256 bytes, four at a time.
+export fun sbox(out: &mut Array<U8, 256>) {
+  for (i in 0u32 until 64) {
+    val b = 4 * i
+    out.storeLe32(b.toU64(), aesSubWord(b | ((b + 1) << 8) | ((b + 2) << 16) | ((b + 3) << 24)))
+  }
+}
+
+// FIPS 197 §5.2 for a 16, 24 or 32 byte key; the words are little-endian, so RotWord is a
+// rotation to the right. Returns the number of rounds (0 for another key length).
+fun expand(w: &mut Array<U32, 60>, key: &Bytes): U32 {
+  val nk = (key.len / 4).truncU32()
+  if (key.len % 4 != 0 || (nk != 4 && nk != 6 && nk != 8)) { return 0 }
+  for (i in 0u32 until nk) { w[i] = key.loadLe32(4 * i.toU64()) }
+  var rcon = 1u32
+  for (i in nk until 4 * (nk + 7)) {
+    var t = w[i - 1]
+    if (i % nk == 0) {
+      t = aesSubWord(rotr(t, 8)) ^ rcon
+      rcon = ((rcon << 1) ^ (0x1B * (rcon >> 7))) & 0xFF
+    } else if (nk > 6 && i % nk == 4) {
+      t = aesSubWord(t)
+    }
+    w[i] = w[i - nk] ^ t
+  }
+  nk + 6
+}
+
+inline fun roundKey(w: &Array<U32, 60>, r: U32): Vec<U8, 16> =
+  Vec<U8, 16>.from(Vec<U32, 4>.load(w, 4 * r.toU64()))
+
+export fun cipher(out: &mut Array<U8, 16>, key: &Bytes, pt: &Array<U8, 16>): U32 {
+  var w: Array<U32, 60> = [0; 60]
+  val nr = expand(w, key)
+  if (nr == 0) { return 0 }
+  var s = v16(pt, 0) ^ roundKey(w, 0)
+  for (r in 1u32 until nr) { s = aesEncRound(s, roundKey(w, r)) }
+  aesEncLastRound(s, roundKey(w, nr)).storeLe(out, 0)
+  nr
+}
+
+export fun invCipher(out: &mut Array<U8, 16>, key: &Bytes, ct: &Array<U8, 16>): U32 {
+  var w: Array<U32, 60> = [0; 60]
+  val nr = expand(w, key)
+  if (nr == 0) { return 0 }
+  var s = v16(ct, 0) ^ roundKey(w, nr)
+  for (r in 1u32 until nr) { s = aesDecRound(s, aesInvMixColumns(roundKey(w, nr - r))) }
+  aesDecLastRound(s, roundKey(w, 0)).storeLe(out, 0)
+  nr
+}
+
+// Four blocks of one ECB call.
+export fun cipher4(out: &mut Array<U8, 64>, key: &Bytes, pt: &Array<U8, 64>): U32 {
+  var w: Array<U32, 60> = [0; 60]
+  val nr = expand(w, key)
+  if (nr == 0) { return 0 }
+  val k0 = roundKey(w, 0)
+  var s0 = v16(pt, 0) ^ k0
+  var s1 = v16(pt, 16) ^ k0
+  var s2 = v16(pt, 32) ^ k0
+  var s3 = v16(pt, 48) ^ k0
+  for (r in 1u32 until nr) {
+    val (a, b, c, d) = aesEncRound4(s0, s1, s2, s3, roundKey(w, r))
+    s0 = a; s1 = b; s2 = c; s3 = d
+  }
+  val (a, b, c, d) = aesEncLastRound4(s0, s1, s2, s3, roundKey(w, nr))
+  a.storeLe(out, 0)
+  b.storeLe(out, 16)
+  c.storeLe(out, 32)
+  d.storeLe(out, 48)
+  nr
+}

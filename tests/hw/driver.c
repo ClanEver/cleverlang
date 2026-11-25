@@ -16,6 +16,14 @@ void hw_crc32u8(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp
 void hw_crc32u32(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
 void hw_crc32u64(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
 void hw_udotU8(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
+void hw_aesEncRound(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
+void hw_aesEncLastRound(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
+void hw_aesDecRound(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
+void hw_aesDecLastRound(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
+void hw_aesInvMixColumns(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
+void hw_aesSubWord(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
+void hw_aesEncRound4(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
+void hw_aesEncLastRound4(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
 
 static const struct {
   const char *name;
@@ -32,6 +40,14 @@ static const struct {
   {"crc32u32", hw_crc32u32, 8, 4},
   {"crc32u64", hw_crc32u64, 12, 4},
   {"udotU8", hw_udotU8, 48, 16},
+  {"aesEncRound", hw_aesEncRound, 32, 16},
+  {"aesEncLastRound", hw_aesEncLastRound, 32, 16},
+  {"aesDecRound", hw_aesDecRound, 32, 16},
+  {"aesDecLastRound", hw_aesDecLastRound, 32, 16},
+  {"aesInvMixColumns", hw_aesInvMixColumns, 16, 16},
+  {"aesSubWord", hw_aesSubWord, 4, 4},
+  {"aesEncRound4", hw_aesEncRound4, 80, 64},
+  {"aesEncLastRound4", hw_aesEncLastRound4, 80, 64},
 };
 
 int main(int argc, char **argv) {

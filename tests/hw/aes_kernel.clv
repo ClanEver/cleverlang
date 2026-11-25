@@ -1,0 +1,44 @@
+// AES kernels (tests/asm/aes_*.toml): the round intrinsics inline to their instructions.
+
+inline fun k(rk: &Array<U8, 176>, r: U64): Vec<U8, 16> = Vec<U8, 16>.loadLe(rk, 16u64 * r)
+
+// Eight CTR blocks of AES-128 (a counter block per lane group, big-endian 32-bit counter in
+// bytes 12..15): 80 rounds, interleaved.
+@noabort(strict)
+export fun aes128_ctr8(out: &mut Array<U8, 128>, inp: &Array<U8, 128>, rk: &Array<U8, 176>,
+  iv: &Array<U8, 16>, ctr: U32) {
+  val base = Vec<U32, 4>.loadLe(iv, 0)
+  val k0 = k(rk, 0)
+  var a0 = Vec<U8, 16>.from(base.withLane(3, byteSwap(ctr))) ^ k0
+  var a1 = Vec<U8, 16>.from(base.withLane(3, byteSwap(ctr +% 1))) ^ k0
+  var a2 = Vec<U8, 16>.from(base.withLane(3, byteSwap(ctr +% 2))) ^ k0
+  var a3 = Vec<U8, 16>.from(base.withLane(3, byteSwap(ctr +% 3))) ^ k0
+  var b0 = Vec<U8, 16>.from(base.withLane(3, byteSwap(ctr +% 4))) ^ k0
+  var b1 = Vec<U8, 16>.from(base.withLane(3, byteSwap(ctr +% 5))) ^ k0
+  var b2 = Vec<U8, 16>.from(base.withLane(3, byteSwap(ctr +% 6))) ^ k0
+  var b3 = Vec<U8, 16>.from(base.withLane(3, byteSwap(ctr +% 7))) ^ k0
+  for (r in 1u64 until 10u64) {
+    val (c0, c1, c2, c3) = aesEncRound4(a0, a1, a2, a3, k(rk, r))
+    val (d0, d1, d2, d3) = aesEncRound4(b0, b1, b2, b3, k(rk, r))
+    a0 = c0; a1 = c1; a2 = c2; a3 = c3
+    b0 = d0; b1 = d1; b2 = d2; b3 = d3
+  }
+  val (c0, c1, c2, c3) = aesEncLastRound4(a0, a1, a2, a3, k(rk, 10))
+  val (d0, d1, d2, d3) = aesEncLastRound4(b0, b1, b2, b3, k(rk, 10))
+  (c0 ^ Vec<U8, 16>.loadLe(inp, 0)).storeLe(out, 0)
+  (c1 ^ Vec<U8, 16>.loadLe(inp, 16)).storeLe(out, 16)
+  (c2 ^ Vec<U8, 16>.loadLe(inp, 32)).storeLe(out, 32)
+  (c3 ^ Vec<U8, 16>.loadLe(inp, 48)).storeLe(out, 48)
+  (d0 ^ Vec<U8, 16>.loadLe(inp, 64)).storeLe(out, 64)
+  (d1 ^ Vec<U8, 16>.loadLe(inp, 80)).storeLe(out, 80)
+  (d2 ^ Vec<U8, 16>.loadLe(inp, 96)).storeLe(out, 96)
+  (d3 ^ Vec<U8, 16>.loadLe(inp, 112)).storeLe(out, 112)
+}
+
+// One block through the equivalent inverse cipher.
+@noabort(strict)
+export fun aes128_dec(out: &mut Array<U8, 16>, inp: &Array<U8, 16>, dk: &Array<U8, 176>) {
+  var s = Vec<U8, 16>.loadLe(inp, 0) ^ k(dk, 10)
+  for (r in 0u64 until 9u64) { s = aesDecRound(s, k(dk, 9 - r)) }
+  aesDecLastRound(s, k(dk, 0)).storeLe(out, 0)
+}

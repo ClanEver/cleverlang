@@ -7,6 +7,17 @@ code with the compiler (`Clever/Prim/Vec.lean`). `tests/vec/gen.py` uses the sam
 for its generated per-type programs. Nothing here is derived from `clever run`.
 """
 import functools
+import importlib.util
+import pathlib
+
+
+def aes_model():
+    """tests/models/crypto/aes_model.py (FIPS 197, checked against its published vectors)."""
+    path = pathlib.Path(__file__).resolve().parents[1] / "crypto" / "aes_model.py"
+    spec = importlib.util.spec_from_file_location("aes_model", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 def mask(b):
@@ -1175,6 +1186,58 @@ def register(m):
         ("prefixXor", cl_prefix, [[x] for x in CL + rnd + [1 << i for i in range(0, 64, 7)]]),
         ("high", lambda a, b, j: clm(a, b) >> 64,
          [[a, b, j] for a, b, j in zip(CL + rnd, rnd + CL, rnd[3:] + CL + rnd[:3])]),
+    ]
+
+    # ------------------------------------------------------------------ hw_aes
+
+    aes = aes_model()
+
+    def ae(f):
+        def run(out, inp):
+            if len(inp) < 32 or len(out) < 16:
+                raise Trap(OOB)
+            return Out(None, ("out", f(inp[:16], inp[16:32]) + out[16:]))
+        return run
+
+    def ae4(f):
+        def run(out, inp):
+            if len(inp) < 80 or len(out) < 64:
+                raise Trap(OOB)
+            return Out(None, ("out", sum([f(inp[16 * j:16 * j + 16], inp[64:80]) for j in range(4)],
+                                         []) + out[64:]))
+        return run
+
+    def ae_imc(out, inp):
+        return Out(None, ("out", aes.inv_mix_columns(inp[:16])))
+
+    def ae_cipher(f):
+        def run(out, key, b):
+            if len(key) not in (16, 24, 32):
+                return Out(0, ("out", out))
+            return Out(len(key) // 4 + 6,
+                       ("out", sum([list(f(bytes(key), bytes(x))) for x in aes.blocks(b)], [])))
+        return run
+
+    AE = [[0] * 80, [255] * 80, list(range(80)), [0x53] * 80] + [lcg_bytes(1200 + i, 80) for i in range(4)]
+    AE32 = [[[0] * 16, x[:32]] for x in AE]
+    KEYS = [bytes(lcg_bytes(1300 + n, n)) for n in (16, 24, 32)]
+    KAT = [([0] * 16, list(k), list(pt), list(ct)) for k, pt, ct in aes.FIPS197]
+    CASE["hw_aes"] = [
+        ("encRound", ae(aes.enc_round), AE32),
+        ("encLastRound", ae(aes.enc_last), AE32),
+        ("decRound", ae(aes.dec_round), AE32),
+        ("decLastRound", ae(aes.dec_last), AE32),
+        ("invMixColumns", ae_imc, [[[0] * 16, x[:16]] for x in AE]),
+        ("encRound4", ae4(aes.enc_round), [[[0] * 64, x] for x in AE]),
+        ("encLastRound4", ae4(aes.enc_last), [[[0] * 64, x] for x in AE]),
+        ("subWord", aes.sub_word, [[0], [0xFFFFFFFF], [0x00010253], [0x53CAED01]]),
+        ("sbox", lambda out: Out(None, ("out", aes.SBOX)), [[[0] * 256]]),
+        ("cipher", ae_cipher(aes.encrypt),
+         [[o, k, p] for o, k, p, _ in KAT] + [[[0] * 16, list(k), lcg_bytes(1400, 16)] for k in KEYS] +
+         [[[7] * 16, [0] * 20, [0] * 16], [[7] * 16, [], [0] * 16]]),
+        ("invCipher", ae_cipher(aes.decrypt),
+         [[o, k, c] for o, k, _, c in KAT] + [[[0] * 16, list(k), lcg_bytes(1410, 16)] for k in KEYS]),
+        ("cipher4", ae_cipher(aes.encrypt), [[[0] * 64, list(k), list(aes.SP_PT)] for k in aes.SP_KEYS]),
     ]
 
     # ------------------------------------------------------------------ vec_maskbits
