@@ -1464,6 +1464,15 @@ def assumeEnsures (f : Core.Func) (ops : List Operand) (results : List Operand) 
       unless used do
         modify fun s => { s with notUsed := s.notUsed.push (law, unusableWhy c) }
 
+/-- The operands `assumeEnsures` reads for the arguments `ops` of a call of `f`: a clause is
+about the values passed, and `post`, the code that writes `&mut` scalars back after the call,
+may change the slot a by-value argument was read from (`f(v, v)` with a `&mut` second
+parameter). Such slots are copied before the call; without a proven clause nothing is. -/
+def ensuresOps (f : Core.Func) (ops : List Operand) (post : List Inst) : M (List Operand) := do
+  let ctx ← read
+  if !ctx.assumes || post.isEmpty || !ctx.proven.any (·.1 == f.name) then return ops
+  ops.mapM stabilize
+
 /-- The callees' parameters and copy-on-write summaries. -/
 def cowLookM : M CowLook := do
   let ctx ← read
@@ -1955,9 +1964,10 @@ partial def callMulti (ts : List Ty) (callee : String) (args : List Core.CallArg
     fail s!"call of {callee}: expected {f.params.length} arguments, got {args.length}"
   let (ops, post) ← callArgs (f.params.zip args)
   let ds ← ts.mapM fun t => do fresh (← vtyOf t) "call"
+  let aops ← ensuresOps f ops post
   emit (.call (callKind f) ds (callTarget f) ops)
   post.forM emit
-  assumeEnsures f ops (ds.map Operand.local)
+  assumeEnsures f aops (ds.map Operand.local)
   pure (ds.map Operand.local)
 
 /-- Evaluate a slice place (v1 §3.3): address of its first element and its element count
@@ -2795,6 +2805,7 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
   else pure ops
   if (← read).recGroup.contains callee && !f.decreases.isEmpty then recCheck f ops
   let kind := callKind f
+  let aops ← ensuresOps f ops post
   if t.isAggregate then
     let p ← match dst with
       | some d => materialize d
@@ -2802,20 +2813,20 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
     emit (.call kind [] (callTarget f) (p :: ops))
     post.forM emit
     cowAfterCall callee args
-    assumeEnsures f ops []
+    assumeEnsures f aops []
     pure (some p)
   else if t.isUnit then
     emit (.call kind [] (callTarget f) ops)
     post.forM emit
     cowAfterCall callee args
-    assumeEnsures f ops []
+    assumeEnsures f aops []
     pure none
   else
     let d ← fresh (← vtyOf t) "call"
     emit (.call kind [d] (callTarget f) ops)
     post.forM emit
     cowAfterCall callee args
-    assumeEnsures f ops [.local d]
+    assumeEnsures f aops [.local d]
     if callee.startsWith "clv$await$" && t.isHeap then
       -- every `await` of a task gets its own copy of the result (SPEC-v3 §10.11): several
       -- tasks may await one task, and the result stays in its frame until its scope ends

@@ -77,6 +77,13 @@ grep -q '"name": "p::ix.ensures.0".*"status": "proven (clever kernel)"' "$OUT/pk
   || { echo "clever prove tests/effects/pkg_ensures/main.clv: p::ix.ensures.0 not proven"; bad=1; }
 expect_exit 0 c tests/effects/pkg_ensures/main.clv --use-proofs "$OUT/pkg_ensures.proofs.json" --require-noabort -o "$OUT/pk.c"
 expect_exit 1 c tests/effects/pkg_ensures/main.clv --require-noabort -o "$OUT/pk.c"
+# an assumption is about the values passed: `f(v, v)` writes its by-value argument's variable
+A=tests/effects/ensures_alias.clv
+expect_exit 0 prove "$A" -o "$OUT/ea.proofs.json" --cache "$OUT/cache"
+for t in "" "--target c --use-proofs $OUT/ea.proofs.json" "--target wasm --use-proofs $OUT/ea.proofs.json"; do
+  got=$("$CLEVER" run "$A" g 5 $t 2>&1)
+  [[ $got == 111 ]] || { echo "clever run $A g 5 $t: $got, want 111"; bad=1; }
+done
 # `--consensus` (SPEC-v3 §5.7): the build is consensus code, so a program with floats fails
 # exactly as if it declared `@consensus`, and one without them is unaffected
 set +e
