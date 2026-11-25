@@ -1,0 +1,17 @@
+// `--verify` compares what a manifest licenses, not only its verdicts (SPEC-v1 §11.4): whether
+// an invariant's start is proven on every path is in the entry's message
+// (tests/effects/check.sh).
+
+fun lastBelow(n: U64, x: U64): U64
+  requires n > 0u64
+{
+  var i = 0u64
+  while (i + 1u64 < n && i < x)
+    invariant (i < n)
+    decreases (n - i)
+  {
+    i = i + 1u64
+  }
+  i
+}
+export fun f(n: U64, x: U64): U64 = if (n == 0u64) 0u64 else lastBelow(n, x)

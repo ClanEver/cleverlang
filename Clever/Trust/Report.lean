@@ -231,6 +231,8 @@ structure Input where
   /-- The combined source text the program was elaborated from (for `source_sha256` verification
   of Clever kernel verdicts and `unsafe fun` / `unsafe { .. }` reporting). -/
   src       : Option String := none
+  /-- `--verify`: the manifest was proven again and compared before the build used it. -/
+  verified  : Bool := false
 
 /-- Each law of the program with its status from the manifest: `proven`, `proven
 (assuming ..)`, `proven-native`, `proven (clever kernel)`, `proven (clever kernel + lean)`,
@@ -760,7 +762,8 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
   if let some (what, n) := i.size then
     rs := add { sec := "size", label := what, text := s!"{n} B", items := [.num n] } rs
   if let some (p, _) := i.manifest then
-    rs := add { sec := "manifest", label := "proofs", text := s!"{p} (not re-verified: `clever prove --verify {p}`)" } rs
+    let how := if i.verified then "re-verified" else s!"not re-verified: `clever prove --verify {p}`"
+    rs := add { sec := "manifest", label := "proofs", text := s!"{p} ({how})" } rs
   return rs
 
 def renderText (rs : List Row) (blocks : List String) : String := Id.run do

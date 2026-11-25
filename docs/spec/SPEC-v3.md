@@ -2387,9 +2387,10 @@ counted, its chain being bounded at compile time. `@noabort(strict)` additionall
 all three counts to be zero, and only then is the report line plain `noabort: proven` (a
 strict failure on recursion names the functions: `recursive: f, g`). `clever c` and
 `clever wasm` with `--require-noabort` fail the build on a failed obligation, checked on the
-build the command makes: the same route (`--direct` included), optimizer options and proof
-manifest (`--use-proofs`), so the obligation agrees with `clever trust --use-proofs` and the
-emitted code; any other command rejects the flag.
+module the command emits (after its route's passes: C, `--exe`, `--freestanding`, wasm by C or
+`--direct`), so with its optimizer options, validator mode and proof manifest, whatever the order of
+the arguments; the obligation agrees with `clever trust --use-proofs` and the emitted code. Any
+other command rejects the flag. The manifest is trusted input unless `--verify` is given (SPEC-v1 §11.4).
 
 What `noabort: proven` rests on (2026-11-17, stream `std-proofs`; the word is the report's,
 the obligation is a check of the build, not a theorem of the Lean model): the obligation is

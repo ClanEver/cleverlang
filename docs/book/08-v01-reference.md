@@ -118,8 +118,8 @@ Other top-level declarations:
 clever check F.clv [--effects]                       # Parse, elaborate, ownership, secrecy check
 clever run F.clv fn args... [--target c|wasm|js] [--interp=fast|spec|check] [--stats]
 clever run F.clv main [--clock T] [--seed S] [--root DIR] [--net FILE] [--env K=V] [-- ARGS...]
-clever c F.clv [-o out.c] [--exe -o prog] [--use-proofs M] [--require-noabort] [--trust-report R] [-g]
-clever wasm F.clv -o out.wasm [--use-proofs M] [--caps=host] [--trap=return] [--heap=host] [--trust-report R]
+clever c F.clv [-o out.c] [--exe -o prog] [--use-proofs M [--verify]] [--require-noabort] [--trust-report R] [-g]
+clever wasm F.clv -o out.wasm [--direct] [--use-proofs M [--verify]] [--require-noabort] [--caps=host] [--trap=return] [--heap=host] [--trust-report R]
 clever wasm-c F.clv [-o out.c]                       # Freestanding wasm32 C fed to clang
 clever js F.clv [-o out.mjs] [-g]                    # ES module (32-bit limb legalization)
 clever metal F.clv [-o out.c] [--msl | --msl-source] # Metal Shading Language / host C stubs

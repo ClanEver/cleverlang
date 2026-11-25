@@ -607,7 +607,9 @@ to `clever lean`):
    unchecked operation computes the same value; division and remainder are not usable (no
    instruction that can fault is emitted). Such a conjunct has no call, no load and no trap
    site, and splitting is sound because the
-   proven clause is true and `&&` then implies every conjunct. Every other conjunct
+   proven clause is true and `&&` then implies every conjunct. The operands are the values
+   passed: a by-value argument whose variable the call also writes (`f(v, v)` with a `&mut`
+   second parameter) is copied before the call. Every other conjunct
    (anything with `old`, a call, an index, division, or a secret) is logged as
    `proven, not used: <reason>` and emits nothing. Without the flag, or without a matching
    entry, nothing is emitted. So an `assume` never adds code, calls or trap sites that the
@@ -1694,9 +1696,11 @@ Owner: Core. Runs Lean on the model and writes the **proof manifest**.
   only entries with that exact key and `status: proven`. A stale or edited manifest
   therefore cannot apply to changed code. The manifest's and the cache's honesty (that Lean
   really ran) is **trusted input**: a hand-written entry with the right key is accepted.
-  `clever prove --verify M` reruns Lean ignoring the cache and fails on any difference;
-  `clever c|wasm|trust --use-proofs M --verify` does that first. Without `--verify` the
-  trust report says `manifest not re-verified` (§12).
+  `clever prove --verify M` reruns Lean and the kernel ignoring the cache and fails on any
+  difference in a verdict or in what the manifest licenses; `clever
+  c|wasm|wasm-c|js|wgsl|trust --use-proofs M --verify` does that first. Without `--verify` the
+  trust report says `manifest not re-verified` (§12). An entry for a clause without a
+  `proof by` is never accepted.
 
 Exit 0 if no law is `failed`; 4 if any is.
 
