@@ -43,7 +43,7 @@ static void *worker(void *arg) {
   for (int k = 0; k < 300; k++) {
     uint64_t w = clever_fs_open(fs, (uint8_t *)"shared.bin", 10, 1);
     if (w) {
-      uint8_t page[20000];
+      uint8_t page[80000];
       memset(page, 7, sizeof page);
       assert(clever_fs_write(fs, w, page, sizeof page) == sizeof page);
       assert(clever_fs_close(fs, w) == 0);

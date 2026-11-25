@@ -904,7 +904,7 @@ static void clv_map_release(clv_map_t *m) {
 
 /* a file of up to this many bytes is read into memory: cheaper than mapping it */
 #ifndef CLV_MAP_MIN
-#define CLV_MAP_MIN 16384u
+#define CLV_MAP_MIN 65536u
 #endif
 
 /* Fill in `m` for the open regular file `fd` (kept open on return only when m->fd == fd).

@@ -2875,7 +2875,7 @@ an ordinary model.
     program's behaviour is then undefined. `MAP_PRIVATE` does not prevent it. Where the
     assumption does not hold, read the file (`readAt`, `BufReader`): the copy is the program's.
     Files whose size the host does not report (`/proc`) are empty here.
-  - **Hosts.** C: files of more than 16 KiB (`CLV_MAP_MIN`) are mapped (`PROT_READ`,
+  - **Hosts.** C: files of more than 64 KiB (`CLV_MAP_MIN`) are mapped (`PROT_READ`,
     `MAP_PRIVATE`; one page more for the block header, so the bytes are the block of an
     immortal `Bytes`, §2.4; the descriptor is closed at once), smaller ones are read into
     memory, which is cheaper. Neither counts against `@limits(heap)`. `-DCLEVER_SIM` builds,

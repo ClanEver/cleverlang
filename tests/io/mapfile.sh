@@ -5,7 +5,8 @@
 # other (Linux allows 65530 at a time). mapfile_rt.c calls the runtime directly: descriptors
 # and mappings on every error path, stale ids, threads (ASan + UBSan, TSan, -DCLEVER_SIM).
 # mapscan.clv: the mapped bytes equal what readAt gives. The trust report names the host
-# assumption only for a program that maps on the C target.
+# assumption only for a program that maps on the C target. `--quick` (tests/io/run.sh, the
+# fast tier) leaves out the second runs and sanitizer builds marked `full` below.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 CLEVER=${CLEVER:-.lake/build/bin/clever}
@@ -18,6 +19,9 @@ mkdir -p "$OUT"
 export ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1
 export TSAN_OPTIONS="halt_on_error=1 exitcode=66"
 fail() { echo "io map: $*"; exit 1; }
+full=1; [ "${1:-}" = --quick ] && full=0
+hosts="native native-asan sim interp wasm"
+[ $full = 1 ] && hosts="$hosts interp2 sim-asan"
 tree() {  # tree <dir> [posix]: the files; with posix also entries only a real file system has
   python3 - "$@" <<'PY'
 import os, sys
@@ -30,7 +34,7 @@ def gen(n, seed):
         x = (x * 6364136223846793005 + 1442695040888963407) % 2**64
         out += (x >> 32).to_bytes(4, "little")
     return bytes(out[:n])
-files = {"big.bin": gen(5 * 2**20 + 123, 1), "exact.bin": gen(65536, 2), "mid.bin": gen(20001, 3),
+files = {"big.bin": gen(5 * 2**20 + 123, 1), "exact.bin": gen(131072, 2), "mid.bin": gen(100001, 3),
          "small.txt": b"hello mapped\n", "empty.bin": b"", "dir/inner.txt": b"inner"}
 for name, data in files.items():
     with open(d + "/" + name, "wb") as f: f.write(data)
@@ -80,9 +84,9 @@ RT=(); [ -f runtime/clever_rt.c ] && RT=(runtime/clever_rt.c)
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 "$CC" -std=c11 -O1 -g -w $SAN "$OUT/mapfile.c" "${RT[@]}" -o "$OUT/mapfile_asan" -lpthread
 "$CC" -std=c11 -O2 -w -DCLEVER_SIM "$OUT/mapfile.c" "${RT[@]}" -o "$OUT/mapfile_sim" -lpthread
-"$CC" -std=c11 -O1 -g -w -DCLEVER_SIM $SAN "$OUT/mapfile.c" "${RT[@]}" -o "$OUT/mapfile_sim_asan" -lpthread
+[ $full = 0 ] || "$CC" -std=c11 -O1 -g -w -DCLEVER_SIM $SAN "$OUT/mapfile.c" "${RT[@]}" -o "$OUT/mapfile_sim_asan" -lpthread
 n=0
-for h in native native-asan sim sim-asan interp interp2 wasm; do
+for h in $hosts; do
   d=$OUT/$h
   tree "$d"
   reps=3
@@ -107,9 +111,11 @@ rt() {  # rt <name> <flags>: the runtime alone
   n=$((n + 1))
 }
 rt asan -O1 -g $SAN
-rt asan-map -O1 -g $SAN -DCLV_MAP_MIN=0
-rt tsan -O1 -g -fsanitize=thread
-rt sim -O1 -g $SAN -DCLEVER_SIM
+if [ $full = 1 ]; then
+  rt asan-map -O1 -g $SAN -DCLV_MAP_MIN=0
+  rt tsan -O1 -g -fsanitize=thread
+  rt sim -O1 -g $SAN -DCLEVER_SIM
+fi
 "$CLEVER" c tests/io/mapscan.clv --exe -o "$OUT/mapscan"
 for f in big.bin exact.bin mid.bin empty.bin; do
   a=$(CLEVER_ROOT=$OUT/want "$OUT/mapscan" map $f 2 2> /dev/null)
@@ -121,4 +127,4 @@ done
 "$CLEVER" trust tests/io/wc.clv --no-env > "$OUT/trust.none"
 grep -q 'mapped files .*no other process writes it' "$OUT/trust.c" || fail "the trust report does not name the mapping"
 ! grep -q 'mapped files' "$OUT/trust.wasm" "$OUT/trust.none" || fail "a trust report names a mapping where there is none"
-echo "io map: $n runs agree (native, ASan + UBSan, -DCLEVER_SIM, interpreter twice, wasm, the runtime under ASan, TSan and simulated); 70000 mappings released"
+echo "io map: $n runs agree ($hosts; the runtime under sanitizers); 70000 mappings released"

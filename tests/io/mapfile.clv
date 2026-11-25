@@ -28,7 +28,7 @@ fun sum(b: &Bytes): U64 {
 fun parSum(b: &Bytes): U64 {
   var parts: Array<U64, 4> = [0u64, 0u64, 0u64, 0u64]
   par for (i, p in parts.chunksExact(1)) {
-    p[0] = if (b.len >= 65536u64) { sum(b.sub(i * 16384u64, 16384u64)) } else { 0u64 }
+    p[0] = if (b.len >= 131072u64) { sum(b.sub(i * 32768u64, 32768u64)) } else { 0u64 }
   }
   parts[0] +% parts[1] +% parts[2] +% parts[3]
 }
