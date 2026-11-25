@@ -9,7 +9,7 @@
 # RSS after loading 1,000,000 keys (`key:N` -> 16-byte value, pipelined with redis-cli --pipe)
 # minus RSS before, divided by the keys. Results: OUT_DIR/results.csv and memory.csv.
 set -u
-W=/Users/betterclever/projects/cleverlang-wt
+W=${CLEVER_WT:-$(cd "$(dirname "$0")/../../../.." && pwd)}
 KV=${1:-$W/kv/out/kv-bench/kv}
 OUT=${2:-$W/kv/out/kv-bench}
 mkdir -p "$OUT"

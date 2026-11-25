@@ -145,9 +145,9 @@ These are why the comparison with `bendtt.lean` below is done on paper, and why
 
 ## Against `bendtt.lean`
 
-Compared with `/Users/betterclever/projects/zecathon/bend-fork/bend2/bendtt.lean` (4016 lines,
+Compared with `zecathon/bend-fork/bend2/bendtt.lean` (4016 lines,
 md5 `7af0435b…`, the copy most zecathon forks carry). The copy in
-`/Users/betterclever/projects/bend/bend2/bendtt.lean` (4043 lines, md5 `645c7115…`) adds a
+`bend/bend2/bendtt.lean` (4043 lines, md5 `645c7115…`) adds a
 rigid first pass to `fits` and a `Book.nil`; the chain the argument below follows
 (`wnf_pars` → `conv_sound` → `fits_sound` → `chk` → `book_check` → `consistent`) is the same
 in both. Line numbers are for the first file. Rechecked for this report with Lean 4.34.0

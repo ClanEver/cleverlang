@@ -147,7 +147,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--clever", default=CLEVER)
     ap.add_argument("--runs", type=int, default=3)
-    ap.add_argument("--bend", default="/Users/betterclever/projects/bend")
+    ap.add_argument("--bend", default=os.environ.get("BEND", "../bend"))
     ap.add_argument("--compile-against", default=None)
     ap.add_argument("--no-laws", action="store_true", help="skip measurement 1's laws (translation only)")
     ap.add_argument("--json", default=None)

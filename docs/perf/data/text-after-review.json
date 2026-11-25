@@ -4,8 +4,8 @@
   25.39990234375,
   56.01416015625
  ],
- "clever": "/Users/betterclever/projects/cleverlang-wt/std-text/.lake/build/bin/clever",
- "std": "/Users/betterclever/projects/cleverlang-wt/std-text/lib/std",
+ "clever": ".lake/build/bin/clever",
+ "std": "lib/std",
  "rows": [
   {
    "row": "fmt_f64 random bits",
