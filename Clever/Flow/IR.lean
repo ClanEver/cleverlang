@@ -325,8 +325,13 @@ structure Func where
   /-- Marks a hardware-intrinsic reference function (v1 §8). Ignored by the interpreter. -/
   hw      : Option String := none
   /-- Pointer parameters that are `&` borrows: never written through. The C printer
-  declares them `const`. (Every pointer parameter is `restrict`, v1 §3.4.) -/
+  declares them `const`. (Every pointer parameter not in `aliased` is `restrict`, v1 §3.4.) -/
   readOnly : List LocalId := []
+  /-- Pointer parameters whose memory may be written through another pointer during the call
+  (v1 §3.4): heap handles passed by value (two of them may be shares of one block, whose count
+  both write), borrows of a `Locked<A>` (a member call writes through `&`) and the pointers of
+  the runtime helpers. The C printer declares them neither `restrict` nor `const`. -/
+  aliased : List LocalId := []
   /-- `inline fun` (v1 §4.7): the optimized pipeline replaces every call by the body. -/
   inline_ : Bool := false
   /-- Never inlined: a backend calls this function by name (the lane body of a GPU warp

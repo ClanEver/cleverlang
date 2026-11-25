@@ -116,12 +116,15 @@ def declare (t : VTy) (name : String) : String :=
   | .ptr => "uint8_t *" ++ name
   | t => vTy t ++ " " ++ name
 
-/-- A pointer parameter (SPEC-v1 §3.4): always `restrict`, and `const` for a `&` borrow.
+/-- A pointer parameter (SPEC-v1 §3.4): `restrict`, and `const` for a `&` borrow, except
+for an `aliased` one (`Func.aliased`: its memory may be written through another pointer).
 `restrict` is licensed by the ownership rule inside Clever (tested) and is a host
 obligation at exports (assumed); see the ABI comment. -/
-def declareParam (t : VTy) (name : String) (readOnly : Bool) : String :=
+def declareParam (t : VTy) (name : String) (readOnly aliased : Bool) : String :=
   match t with
-  | .ptr => (if readOnly then "const " else "") ++ "uint8_t *restrict " ++ name
+  | .ptr =>
+    if aliased then "uint8_t *" ++ name
+    else (if readOnly then "const " else "") ++ "uint8_t *restrict " ++ name
   | t => declare t name
 
 /-- Short tag used in generated struct names. -/
@@ -856,7 +859,7 @@ partial def mayFallOff (is : List Inst) : Bool :=
 def signature (cname : String) (f : Func) (locals : Std.HashMap LocalId Local) :
     Except String String := do
   let ps ← f.params.mapM fun id => match locals.get? id with
-    | some l => .ok (declareParam l.ty (lname l) (f.readOnly.contains id))
+    | some l => .ok (declareParam l.ty (lname l) (f.readOnly.contains id) (f.aliased.contains id))
     | none => .error s!"C backend: function {f.name}: parameter {id} is not a declared local"
   let ps := if ps.isEmpty then "void" else ", ".intercalate ps
   return s!"{retTyName f.results} {cname}({ps})"
@@ -1198,7 +1201,7 @@ def abiComment (exports : List String) (imports : List String) : List String :=
    " *     - aggregate result (sret): an extra FIRST parameter pointing to caller-allocated",
    " *       storage of the result's size; the function returns void.",
    " *   Several results are returned by value in a struct clv_ret_... { r0; r1; ... }.",
-   " *   Every pointer parameter is `restrict` (noalias): the memory behind a &mut or sret
+   " *   A pointer parameter declared `restrict` is noalias: the memory behind a &mut or sret
  *   pointer must not overlap the memory behind any other pointer argument of the call.
  *   Inside Clever the ownership checker enforces this; at an export it is the host's
  *   obligation. If a call traps, the memory behind its &mut pointers is unspecified.",
@@ -1454,7 +1457,7 @@ the results through `clv_out` on success. Returns the prototype and the definiti
 def trapWrapper (name cname : String) (f : Func) : Except String (String × List String) := do
   let locals : Std.HashMap LocalId Local := f.locals.foldl (fun h l => h.insert l.id l) {}
   let ps ← f.params.mapM fun id => match locals.get? id with
-    | some l => .ok (declareParam l.ty (lname l) (f.readOnly.contains id), lname l)
+    | some l => .ok (declareParam l.ty (lname l) (f.readOnly.contains id) (f.aliased.contains id), lname l)
     | none => .error s!"C backend: function {f.name}: parameter {id} is not a declared local"
   let out := match f.results with
     | [] => []
@@ -1641,9 +1644,9 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
     let some (cname, _) := funcs.get? f.name | throw "C backend: internal error"
     let locals : Std.HashMap LocalId Local := f.locals.foldl (fun h l => h.insert l.id l) {}
     let rtCall : Option String := match f.name with
-      -- the state is passed on: every pointer parameter is `restrict`, and only a call that
-      -- may write through `s` keeps the compiler from moving loads of the shared state
-      -- across the lock
+      -- the state is passed on: a call that may write through `s` keeps the compiler from
+      -- moving loads of the shared state across the lock (`s` is `aliased`, so any opaque call
+      -- would; this one says so)
       | "clv$sched$lock" => some "clv_tasks_lock(STATE);"
       | "clv$sched$unlock" => some "clv_tasks_unlock(STATE);"
       | "clv$sched$waitid" => some "clv_tasks_wait_key(KEY);"

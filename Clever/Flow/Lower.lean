@@ -3386,6 +3386,23 @@ partial def checkHostValue (inAdt : Bool) (t : Ty) (a : Addr) : M Unit := do
 def hostChecked (env : RecordEnv) (f : Core.Func) : Bool :=
   f.isExport && f.params.any fun q => hostChecks env false q.ty
 
+/-- Does a value of type `t` hold a `Locked<A>` (the record `Locked$A`, SPEC-v3 §10.12)? -/
+partial def holdsLocked (env : RecordEnv) (t : Ty) : Bool :=
+  -- (the common case: the program has no locked class)
+  env.any (·.name.startsWith "Locked$") && go [] t
+where
+  go (seen : List String) : Ty → Bool
+    | .record r => r.startsWith "Locked$" || inDef seen r (env.find? r)
+    | t@(.adt n ts) => ts.any (go seen) || inDef seen n (env.enumDef? t)
+    | .array e _ | .buf e | .slice e => go seen e
+    | .tuple ts => ts.any (go seen)
+    | _ => false
+  inDef (seen : List String) (n : String) : Option Core.DataDef → Bool
+    | some d => !seen.contains n &&
+        (d.fields.any (go (n :: seen) ·.ty) ||
+          d.variants.any fun v => v.fields.any (go (n :: seen) ·.ty))
+    | none => false
+
 /-- What a Flow function for `f` contains. -/
 inductive Part where
   /-- The body (a function without `requires`, or the `$impl` of one with). -/
@@ -3415,9 +3432,10 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
                             if ctx.provenInvs.contains (f.name, k) then
                               some (li.pos, li.claim, s!"invariant {f.name}.invariant.{k}")
                             else none }
-  let act : M (List LocalId × List LocalId) := do
+  let act : M (List LocalId × List LocalId × List LocalId) := do
     let mut ps : Array LocalId := #[]
     let mut ro : Array LocalId := #[]
+    let mut al : Array LocalId := #[]
     if sret then ps := ps.push (← fresh .ptr "sret")
     -- the function's own heap scope: its by-value heap parameters (SPEC-v3 §2.3)
     modify fun s => { s with heapScopes := [#[]] }
@@ -3426,12 +3444,15 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
         let id ← fresh .ptr p.name
         bindVar p.name (.mem (← newCell (.local id) p.name p.ty))
         ps := ps.push id
+        -- another handle may be a share of the same block, whose count both write
+        al := al.push id
         continue
       -- an address of unsafe code is a value, not a pointer to one (SPEC-v3 §11.4)
       if p.mode == .own && p.ty == .rawPtr then
         let id ← fresh .ptr p.name
         bindVar p.name (.val (some (.local id)))
         ps := ps.push id
+        al := al.push id
         continue
       match paramVTys p with
       | [] => bindVar p.name (.val none)
@@ -3454,6 +3475,8 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
         modify fun s => { s with ptrExtents := s.ptrExtents.push (id, .imm .w64 1, sz) }
         -- `&` parameters are never written through (the C printer declares them `const`)
         if p.mode == .ref then ro := ro.push id
+        -- a member call writes a locked object through any of its `&` borrows
+        if holdsLocked (← read).env p.ty then al := al.push id
       | [ty] =>
         let id ← fresh ty p.name
         bindVar p.name (.val (some (.local id)))
@@ -3543,11 +3566,12 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
       else
         emit (.call kind (if sret then [] else rs) target (ps.toList.map Operand.local))
       emit (.ret (if sret then [] else rs.map Operand.local))
-    pure (ps.toList, ro.toList)
-  let ((ps, readOnly), st) ← (act.run ctx).run {}
+    pure (ps.toList, ro.toList, al.toList)
+  let ((ps, readOnly, aliased), st) ← (act.run ctx).run {}
   pure ({
     name
     readOnly
+    aliased
     params := ps
     results := if sret then [] else resultVTys f.ret
     locals := st.locals.toList

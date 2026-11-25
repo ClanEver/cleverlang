@@ -548,7 +548,7 @@ def transform (c : Ctx) (f : Func) : Except String (Func × Func) := do
                 .bin st.moved .eq .w64 (.local st.rs) (.imm .w64 0)] ++ restore
   let stepBody := entry ++ replaceSave save body ++ [.ret [.imm .w64 0]]
   let step : Func := { name := name ++ "$step", params := [st.fr, st.s], results := [.bv .w64],
-                       locals := st.locals.toList, body := stepBody }
+                       locals := st.locals.toList, body := stepBody, aliased := [st.fr, st.s] }
   -- `f$new(params) -> frame`
   let newLocals := (f.params.map fun p =>
     ((f.findLocal? p).map fun l => { l with mutable := false }).getD { id := p, name := "p", ty := .ptr })
@@ -560,7 +560,8 @@ def transform (c : Ctx) (f : Func) : Except String (Func × Func) := do
     (slots.find? (·.1 == p)).map fun (_, ty, o) => storeAt ty { base := .local nf, offset := o } (.local p)
   let newF : Func := { name := name ++ "$new", params := f.params, results := [.ptr],
                        locals := newLocals ++ [frL],
-                       body := [.halloc nf (.imm .w64 size) 16] ++ copies ++ stores ++ [.ret [.local nf]] }
+                       body := [.halloc nf (.imm .w64 size) 16] ++ copies ++ stores ++ [.ret [.local nf]]
+                       aliased := f.aliased }
   pure (newF, step)
 
 /-- `f$seeded(seed, params..)` and the export `f(params..)` of an entry `f` (its body is
@@ -576,6 +577,7 @@ def entryFuncs (f : Func) (seed : Nat) (fid : Nat) : List Func :=
   let resL : List Local := f.results.zipIdx.map fun (t, k) => { id := base + 4 + k, name := "result", ty := t }
   let seeded : Func :=
     { name := f.name ++ "$seeded", params := base :: f.params, results := f.results
+      aliased := f.aliased
       locals := paramLocals ++ [seedL, sL, frL, idL] ++ resL
       body := [.call .direct [sL.id] newFn [.local base],
                .call .direct [frL.id] (f.name ++ "$body$new") (f.params.map .local),
@@ -649,7 +651,7 @@ def actorStep (m : Module) (a : ActorInfo) : Except String Func := do
   body := body ++ [lk, .store .w64 { base := .local msg, offset := 16 } (.imm .w64 1),
                    .call .direct [] sigPtrFn [.local 1, .local msg], ul, .ret [.imm .w64 1]]
   pure { name := a.name ++ "$actor$step", params := [0, 1], results := [.bv .w64],
-         locals := locals.toList, body }
+         locals := locals.toList, body, aliased := [0, 1] }
 
 /-- Transform a lowered module. `susp`: the `suspend` functions with bodies (task bodies
 included); `tasks`: the task functions (spawn bodies); `seed`: the entry points' seed. -/
@@ -705,7 +707,8 @@ def run (m : Module) (susp tasks : List String) (seed : Nat) (actors : List Acto
         drops := drops ++ [.load h .w64 { base := .local 1, offset := 32 + off },
                            .call .direct [] Heap.dropFn [.local h]]
       body := body ++ [.bin hit .eq .w64 (.local 0) (.imm .w64 fid), .ite (.local hit) drops []]
-    out := out ++ [{ name := dropStateFn, params := [0, 1], results := [], locals, body := body ++ [.ret []] }]
+    out := out ++ [{ name := dropStateFn, params := [0, 1], results := [], locals
+                     body := body ++ [.ret []], aliased := [1] }]
   let site := m.sites.size
   let sites := m.sites.push { reason := .deadlock, text := "scheduler" }
     |>.push { reason := .unreachable, text := "task dispatch" }
@@ -724,7 +727,7 @@ def run (m : Module) (susp tasks : List String) (seed : Nat) (actors : List Acto
                        .ite (.local hit.id) [.call .direct [res.id] (r ++ "$step") [.local 1, .local 2],
                                             .ret [.local res.id]] []]
   let dispatch : Func := { name := dispatchFn, params := [0, 1, 2], results := [.bv .w64],
-                           locals := dlocals, body := dbody ++ [.trap .unreachable (site + 1)] }
+                           locals := dlocals, body := dbody ++ [.trap .unreachable (site + 1)], aliased := [1, 2] }
   let heap := m.funcs.any (·.name == Heap.dropFn)
   pure { m with funcs := out ++ helpers site heap (!heapActors.isEmpty) ++ [dispatch], sites
                 imports := m.imports.filter (!isConc ·.name) }

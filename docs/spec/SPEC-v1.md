@@ -306,7 +306,7 @@ other source's root.
 |---|---|
 | Core | Slice parameters have `Ty.slice e`. `Place` gains `sub` (base, off, n, checked) and array-as-slice / slice-as-array views. Load/store helpers are Core nodes with a `checked` flag, like `index` |
 | Flow | A slice is two values: `ptr` and `len : bv 64`. No new instruction. Checks are the usual `ult`/`ugt` + `trap outOfBounds`. `loadLe64` is one `load w64` at `base + off` (scale 1); big-endian adds `byteSwap` (§5). `copyFrom` is the length check, then `copyBytes`; `fill` of `U8` is `fillBytes`, wider elements are a loop. A chunk loop is a counted loop over `ptr + i * N * size` |
-| C | Two parameters, `uint8_t *` and `uint64_t`. `copyBytes` / `fillBytes` are `__builtin_memcpy` / `__builtin_memset`. **`restrict` is mandatory** (printed from the foundation on): every `&mut` parameter is `uint8_t *restrict`, every `&` parameter `const uint8_t *restrict`, exports included. Without it every store through a byte pointer forces round keys and tables to be reloaded. It is licensed by the ownership rule of §3.2 inside Clever and by §3.5 at exports; two `&` arguments with one root stay legal C because neither is written. The trust report lists it once as `noalias: ownership checker (tested), host (assumed)` |
+| C | Two parameters, `uint8_t *` and `uint64_t`. `copyBytes` / `fillBytes` are `__builtin_memcpy` / `__builtin_memset`. **`restrict` is mandatory** (printed from the foundation on): every `&mut` parameter is `uint8_t *restrict`, every `&` parameter `const uint8_t *restrict`, exports included, except the pointers below. Without it every store through a byte pointer forces round keys and tables to be reloaded. It is licensed by the ownership rule of §3.2 inside Clever and by §3.5 at exports; two `&` arguments with one root stay legal C because neither is written. The trust report lists it once as `noalias: ownership checker (tested), host (assumed)`. **Not `restrict`** (`Func.aliased`, 2026-11-25): memory that may be written through another pointer during the call. A `&` or `&mut` of a type that holds a `Locked<A>` (SPEC-v3 §10.12: a member call writes through a shared borrow, so `f(c, c)` writes the object through both parameters; the LLVM wasm route, where the lock is no code, moved a read across the write); a heap handle passed by value (two may be shares of one block, whose count both write); and the parameters of the runtime helpers (blocks, locks, atomics, the scheduler's state and task frames). An `&Atomic<T>` stays `restrict`: the parameter points at the handle, which nothing writes while it is shared, and the word is behind it. The scheduler (SPEC-v2 §6.1) gives an `aliased` parameter no root |
 | wasm-c | Same, `(i32, i64)` |
 | wasm-direct | Same, `(i32, i64)`; the index is truncated to `i32` after its bounds check |
 | lean | `&Slice<T>` is a Lean `Array`; `&mut Slice<T>` is state passing (the function returns the array). `X.sub` for `&` is `extract` after the check; for `&mut` it is extract, call, splice back. `sub` as an array borrow converts to `Vector` |
@@ -360,7 +360,7 @@ sources, the source root named in the body; slice in `val`, in a record, as a re
 of a `val`; same root passed twice; `Slice<U128>`; store through `&`. A wasm test that calls
 an export with a buffer placed above `__heap_base`. One Flow-optimizer test that counts trap
 sites for the two loops of §3.6, `xorInto` and a `chunksExact` block loop (expected: zero).
-`tests/asm/restrict.toml`: in an AES-256-CTR loop no round key is loaded inside the loop.
+`tests/cases/shared_locked_alias`: two borrows of one locked object.
 
 ---
 
@@ -1998,7 +1998,7 @@ the text: if a rule turns out wrong or unimplementable, amend first, then implem
   - §11.5, §12: `clever trust` has no `--json` and no `--lines` yet; discharged
     preconditions are listed per function with their justification, not per call site.
   - Not done in the Core part: §4.6 (small arrays by value: no measurement was made, so
-    nothing was merged), `tests/asm/restrict.toml`, the unit-test modules
+    nothing was merged), the unit-test modules
     `Clever/Tests/{Slices,Tuples,Carry,Contracts,Facts,Inline}.lean` (the differential
     cases cover the features; the `emitLean` and `expand?` forms of the scalar primitives
     are checked against the Python models through the lean and wasm targets of

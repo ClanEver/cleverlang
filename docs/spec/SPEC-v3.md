@@ -5831,10 +5831,11 @@ unit of such a program links `runtime/clever_rt.c`. How:
   task table, scopes, actor mailboxes, a message's `done` word, channels — is generated
   between `clv$sched$lock(s)` and `clv$sched$unlock(s)`, Flow functions that do nothing in
   Flow and that the C backend prints as the runtime's task lock (a test-and-test-and-set
-  lock that yields after a short spin). The lock calls take the state pointer: every C
-  pointer parameter is `restrict`, and without it clang moved loads of the task table across
+  lock that yields after a short spin). The lock calls take the state pointer: while every C
+  pointer parameter was `restrict`, clang without it moved loads of the task table across
   the lock (found as crashes of `bench/tasks` at `-O3` on 4 threads; `tests/sim/run.sh`
-  now runs those programs at `-O3`). A task's own frame is touched only by the poll that
+  now runs those programs at `-O3`). The state and frame parameters are no longer `restrict`
+  (SPEC-v1 §3.4). A task's own frame is touched only by the poll that
   runs it; a parent reads a child's result after `taskDone` under the lock.
 - **Scheduling.** Runnable tasks wait in a FIFO queue; each thread takes one, polls it
   outside the lock (`clv$dispatch`) and records the outcome as the seeded run loop does
