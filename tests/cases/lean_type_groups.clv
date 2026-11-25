@@ -1,0 +1,81 @@
+// The order of type declarations in the Lean model (SPEC-v3 §3.8): dependencies first through
+// every type a field mentions, with the uses declared before what they use. Type arguments of
+// a generic record or enum (`Pair<Leaf, ..>`, `L<Leaf>`), options, results, arrays and buffers
+// nested in each other; records that hold themselves or each other through buffers, also with
+// enums between them (one group of mutual structures); an enum that is recursive through a
+// generic record; types that only a signature or a constant mentions. And the rendering of
+// each, which needs the prelude's instances for types no function names.
+
+data Top(val p: Pair<Leaf, U64>, val l: List<Leaf>, val b: Buf<Pair<Leaf, Mid>>?)
+data Mid(val m: Buf<Array<Leaf, 2>>, val o: Array<Leaf?, 2>, val r: Result<Last, Leaf>)
+data Pair<A, B>(val a: A, val b: B)
+enum List<T> { Nil, Cons(val h: T, val t: List<T>) }
+data Leaf(val v: U64)
+data Last(val v: U32)
+
+// a group of records and enums through buffers
+data Node(val kids: Buf<Edge>, val n: U64)
+data Edge(val to: Buf<Step>, val w: U64)
+enum Step { Stop, Back(val n: Node), Far(val ns: Buf<Node>) }
+// a record of itself
+data Rose(val kids: Buf<Rose>, val n: U64)
+// an enum recursive through a generic record, and a type holding both
+enum Chain { End, Link(val p: Pair<Chain, U64>) }
+data Both(val c: Chain, val r: Rose)
+
+// only in a signature, only in a constant; a type with parts no function names
+data Sig(val s: Pair<U8, Last>)
+data Conf(val ls: Array<Last, 2>)
+data Parts(val s: String?, val b: Buf<Bytes>, val e: Result<U8, Buf<I32>>)
+const CONF: Conf = Conf([Last(3u32), Last(4u32)])
+fun sig(s: &Sig): U64 = s.s.a.toU64() +% CONF.ls[1].v.toU64()
+
+fun head(l: &List<Leaf>): U64 = when (l) {
+  is List.Cons -> l.h.v
+  else -> 0u64
+}
+
+fun count(c: &Chain): U64 = when (c) {
+  is Chain.Link -> c.p.b
+  else -> 0u64
+}
+
+fun top(x: U64): Top = Top(Pair(Leaf(x), 2u64), List.Cons(Leaf(x +% 1u64), List.Nil), null)
+
+export fun goTop(x: U64): U64 {
+  val t = top(x)
+  val m = Mid(Buf<Array<Leaf, 2>>(), [Leaf(x), null], Err(Leaf(5u64)))
+  t.p.a.v +% t.p.b +% head(t.l) +% m.m.len +% sig(Sig(Pair(7u8, Last(1u32))))
+}
+
+// results that the model renders (the interpreter reads no buffer of records from memory, so
+// no call of them is compared): a member of the group, a recursive record
+fun node(n: U64): Node {
+  var es = Buf<Edge>()
+  var st = Buf<Step>()
+  st.push(Step.Stop)
+  st.push(Step.Back(Node(Buf<Edge>(), n +% 1u64)))
+  es.push(Edge(st, 9u64))
+  Node(es, n)
+}
+
+fun rose(n: U64): Rose {
+  var ks = Buf<Rose>()
+  ks.push(Rose(Buf<Rose>(), n))
+  Rose(ks, 4u64)
+}
+
+fun back(s: &Step): U64 = when (s) {
+  is Step.Back -> s.n.n
+  else -> 0u64
+}
+
+export fun goNode(n: U64): U64 {
+  val d = node(n)
+  d.n +% d.kids[0].w +% back(d.kids[0].to[1])
+}
+
+export fun goBoth(n: U64): U64 {
+  val b = Both(Chain.Link(Pair(Chain.End, n)), rose(n))
+  count(b.c) +% b.r.kids[0].n +% b.r.n
+}

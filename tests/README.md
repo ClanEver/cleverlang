@@ -22,6 +22,9 @@ tests/
   run.sh                 the test suite: its sections in parallel, then tiers (see "Tiers")
   bench.sh               Poseidon2 benchmark: C, wasm, Rust oracle (bench/poseidon2/bench.py)
   c/ wasm/ leanmodel/    backend unit tests on hand-built modules (see each run script)
+  leanmodel/names.py     the program's names in the Lean model: every word Lean reads
+                         specially, in every position that declares a name (--fast: chosen
+                         words, in the fast tier)
   par/run.sh             the `par for` thread runtime: examples/par_hash.clv with and
                          without threads and under ThreadSanitizer, and a runtime unit test
   hw/run.sh              hardware intrinsics (SPEC-v1 §8.4): each intrinsic with its

@@ -221,6 +221,16 @@ tier: full
 inputs: tests/leanmodel/packages.sh tests/leanmodel/packages/ Clever/Backend/LeanModel.lean Clever/Pkg/Resolve.lean Clever/Core/Derive.lean Clever/Proof/
 tests/leanmodel/packages.sh
 
+@@ Lean model: names of the program (SPEC-v3 §3.8)
+inputs: tests/leanmodel/names.py Clever/Backend/LeanModel.lean Clever/Backend/LeanKeywords.lean
+python3 tests/leanmodel/names.py --fast
+
+@@ Lean model: every word in every position that declares a name (SPEC-v3 §3.8)
+tier: full
+inputs: tests/leanmodel/names.py Clever/Backend/LeanModel.lean Clever/Backend/LeanKeywords.lean
+weight: 300
+python3 tests/leanmodel/names.py
+
 @@ scheduler: validator cases, interpreter agreement, every suite function (SPEC-v2 §6.6)
 tier: full
 inputs: Clever/Tests/Sched.lean tests/sched/

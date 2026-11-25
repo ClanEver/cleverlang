@@ -158,7 +158,7 @@ def cmdEquiv (file fName gName : String) (n seed timeout : Nat) : IO UInt32 := d
     IO.println s!"unknown: {agreeText}; functions with slice parameters are not sent to Lean"
     return 6
   -- 2. prove
-  let model ← match LeanModel.modelParts core Proof.modelName, LeanModel.buildEnv core Proof.modelName with
+  let model ← match LeanModel.modelParts core Proof.modelName, LeanModel.buildEnv (LeanModel.modelProgram core) Proof.modelName with
     | .ok m, .ok (env, _) => pure (m, env)
     | .error e, _ | _, .error e => IO.eprintln s!"clever equiv: {e}"; return 1
   let (parts, env) := model

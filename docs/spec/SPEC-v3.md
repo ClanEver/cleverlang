@@ -2081,6 +2081,29 @@ check with `clever checks`.
 | wasm-direct | skip (frozen) for programs using heap or recursion; monomorphic scalar code may pass |
 | lean | **generic** definitions: a trait ↦ Lean `class` whose fields are the methods only; each trait law ↦ a separate generic theorem statement, and an impl's law ↦ a theorem about that instance, emitted only when proven (an unproven law is a statement listed as tested/assumed, never a class field filled with `sorry`); an impl ↦ `instance` (Lean's instance resolution is used only inside the model, where coherence is already guaranteed); `==` ↦ the `BEq` instance built from the Clever `Eq` method, and `Eq.lawful` ↦ `LawfulBEq`; a generic function ↦ a Lean def with instance-implicit arguments, so laws can be stated and proven generically. Each Mono instance used by the program also gets its own definition `f$U64`, **printed from Mono's output Core** (never an abbreviation of the generic), and a theorem `f$U64.mono : f$U64 = @f UInt64 _` (§6.3): proven by `rfl` for non-recursive definitions, by `funext` and the equation lemmas (`f.eq_def`/`unfold`, functional induction for structural and well-founded recursion) otherwise. Structural recursion ↦ Lean structural recursion; `decreases` ↦ `termination_by` with `decreasing_by` discharged from the `recMeasure` guard (`if h : m' < m then .. else throw Trap.recMeasure`); templates ↦ Lean higher-order functions (the lambda is a Lean `fun`), `&mut` captures by state passing through the lambda's result |
 
+**Names in the Lean model.** A `proof by lean` text names the program's definitions as the
+model spells them, which is their Clever name except where Lean cannot read it:
+
+| Clever name | In the model |
+|---|---|
+| spelled like a token of Lean, or `rec` (`end`, `at`, `open`) | quoted: `«end»` |
+| a global or a type parameter spelled like a name the emitted code mentions (`Array`, `pure`) or that the prelude part of this model declares (`aidxU`, when the program indexes slices), or starting with `_` | `u_Array` (a type parameter: `T_Array`) |
+| a local spelled like one of those or like a global, or starting with `_` | `l_Array` |
+| a field or a trait method spelled like a declaration Lean generates (`mk`, `rec`), or like a name the types of the same record or trait mention (for a trait with default methods: or like a name of the emitted code) | `f_mk` |
+| a variant spelled like a declaration Lean generates (`casesOn`, `ofNat`) | `v_casesOn` |
+| a name already taken | a `_` is added |
+| an instance `f<U64>`, a definition of another package | `«f$U64»`, `«pkg::f»` |
+
+The keyword table is generated (`tools/gen_lean_keywords.lean`), and what the prelude declares
+is read from its text, so neither is a list to keep. Inside a helper (`f.run`, `L.stmt`,
+`f.measure`) or a member (`X.f` of an instance, a default method), where the namespace of its
+owner is open, a global that would be taken for the owner's is written with the model's module.
+The model declares types in dependency order, whatever file or package they come from, through
+every type a field mentions (type arguments, `Buf`, arrays, `Option`, `Result`); records that
+hold themselves or each other through `Buf` fields are one group of mutual Lean `structure`s,
+without `DecidableEq`. Tests: `tests/leanmodel/names.py` (every such word in every position
+that declares a name), `tests/cases/lean_*`, `tests/leanmodel/packages.sh`.
+
 ### 3.9 Proven, tested, trusted
 
 | Claim | Status |
