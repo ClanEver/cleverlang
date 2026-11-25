@@ -4709,7 +4709,8 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   3.5 GB) is refused before it is bit-blasted.
 - **`fromCore`** (`Clever/Kernel/FromCore.lean`), Core to kernel terms for the scalar
   fragment: `Bool` and `U8`..`U128`, every unsigned and Boolean operator with its trap,
-  casts, `mulHi`/`mulWide`/`rotl`/`rotr`, `if`, blocks, `val`/`var`/assignment to locals,
+  casts, `mulHi`/`mulWide`/`rotl`/`rotr`, `clz`/`ctz` (2026-11-26; an `if` per bit), `if`,
+  blocks, `val`/`var`/assignment to locals,
   calls of non-recursive functions with by-value scalar parameters (unfolded; `requires`
   traps), `for` over literal bounds (unrolled, at most 64 iterations), `return` as the last
   statement. Terms above 100,000 nodes are refused. Signed integers, arrays, records,
@@ -5000,7 +5001,7 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
   `CoreSem.ensures`: the call `f(x̄)`, then the clause with `result`; a trapping call satisfies
   it). Covered: every construct `fromCore` accepts (literals, constants, locals, every
   unsigned and Boolean operator with its trap, short-circuit `&&`/`||`, casts, `mulHi`,
-  `mulWide`, `rotl`, `rotr`, `if` with the merge of its locals, blocks, `val`/`var`/assignment,
+  `mulWide`, `rotl`, `rotr`, `clz`, `ctz`, `if` with the merge of its locals, blocks, `val`/`var`/assignment,
   calls with `requires`, `for` over literal bounds, `return` last). `#print axioms`: `propext`,
   `Classical.choice`, `Quot.sound` (`tests/kernel/audit.lean`); no `sorry`, no
   `native_decide`. The proof found two faults of the old translation, both fixed: the trap of
