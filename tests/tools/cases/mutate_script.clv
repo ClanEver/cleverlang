@@ -1,0 +1,20 @@
+// Fixture for `clever mutate`: a loop, outside the word fragment, proved by script. A mutant
+// whose law is false is found by an input; the law still holds where the change is dead.
+
+fun copyTo(n: U64, out: &mut Array<U8, 4>): Unit {
+  for (i in 0u64 until 4u64) {
+    if (i < n) { out[i] = 7u8 }
+  }
+}
+
+fun firstOf(n: U64): U8 {
+  var out: Array<U8, 4> = [0u8; 4]
+  copyTo(n, out)
+  out[0]
+}
+
+law firstOf_one(): firstOf(1u64) == 7u8
+  proof by decide
+
+law firstOf_none(): firstOf(0u64) == 0u8
+  proof by decide

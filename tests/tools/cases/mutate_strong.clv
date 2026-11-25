@@ -1,0 +1,18 @@
+// Fixture for `clever mutate` (SPEC-v1 §11.2): laws that pin their functions completely, so
+// every mutant is killed or proved equal to the original.
+
+fun canon(x: U8): U8 = if (x >= 251u8) { x -% 251u8 } else { x }
+
+// condition -> `false` gives the same function: an equivalent mutant
+fun same(x: U8): U8 = if (x == 0u8) { 0u8 } else { x }
+
+fun field(x: U32): U32 = (x >> 4u32) & 60u32
+
+law canon_spec(x: U8): canon(x) == x % 251u8
+  proof by bv
+
+law same_spec(x: U8): same(x) == x
+  proof by bv
+
+law field_spec(x: U32): field(x) == ((x / 16u32) % 64u32) / 4u32 * 4u32
+  proof by bv
