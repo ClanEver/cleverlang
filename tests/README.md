@@ -25,6 +25,8 @@ tests/
   leanmodel/names.py     the program's names in the Lean model: every word Lean reads
                          specially, in every position that declares a name (--fast: chosen
                          words, in the fast tier)
+  leanmodel/packages.sh  the Lean model and `clever prove` of the files of a package and of
+                         programs that import one (--fast: the models only)
   par/run.sh             the `par for` thread runtime: examples/par_hash.clv with and
                          without threads and under ThreadSanitizer, and a runtime unit test
   hw/run.sh              hardware intrinsics (SPEC-v1 §8.4): each intrinsic with its

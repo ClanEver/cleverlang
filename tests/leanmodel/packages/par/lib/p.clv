@@ -1,0 +1,42 @@
+package parlib
+
+trait Op {
+  fun ap(&this, x: U64): U64
+  // a default method: generic in `This`
+  fun fill(&this, out: &mut Slice<U64>) {
+    par for (i, x in out.elements()) { x = this.ap(x +% i) }
+  }
+}
+data Add(val k: U64)
+impl Op for Add { fun ap(&this, x: U64): U64 = x +% this.k }
+// an impl method with a type parameter of its own
+trait Run { fun <B: Op> run(&this, b: &B, out: &mut Slice<U64>) }
+data Two(val z: U64)
+impl Run for Two {
+  fun <B: Op> run(&this, b: &B, out: &mut Slice<U64>) {
+    par for (c, ch in out.chunks(5u64)) { for (j in 0u64 until ch.len) { ch[j] = b.ap(this.z +% c) } }
+  }
+}
+private const K: U64 = 3
+private fun <A: Op> inner(a: &A, out: &mut Slice<U64>) {
+  par for (c, ch in out.chunks(K)) { for (j in 0u64 until ch.len) { ch[j] = a.ap(ch[j] +% c) } }
+}
+fun <A: Op, B: Op> outer(a: &A, b: &B, out: &mut Slice<U64>, o2: &mut Slice<U64>) {
+  inner(a, out)
+  par for (c, x in out.chunks(4u64), y in o2.chunks(4u64)) {
+    inner(b, x)
+    for (j in 0u64 until y.len) { y[j] = a.ap(c) }
+  }
+}
+// recursive, with the recursion inside the `par for` body
+fun <A: Op> walk(a: &A, d: U64, out: &mut Slice<U64>) decreases (d) {
+  if (d == 0u64) { par for (i, x in out.elements()) { x = a.ap(x +% i) } } else {
+    par for (c, ch in out.chunks(3u64)) { walk(a, d - 1u64, ch) }
+  }
+}
+fun <A: Op> steps(a: &A, n: U64): U64 decreases (n) =
+  if (n == 0u64) { a.ap(0u64) } else { a.ap(steps(a, n - 1u64)) }
+// the body calls a recursive generic
+fun <A: Op> useSteps(a: &A, out: &mut Slice<U64>) {
+  par for (c, ch in out.chunks(2u64)) { for (j in 0u64 until ch.len) { ch[j] = steps(a, c) +% j } }
+}

@@ -642,7 +642,7 @@ def sealPackages (src : String) (core : Core.Program) (r? : Option Pkg.Resolved 
   let sealed := core.funcs.filterMap fun f =>
     if f.isExtern || f.body.isNone || !f.tparams.isEmpty || f.instOf.isSome ||
         !f.recGroup.isEmpty || r.transparent.contains f.name then none
-    else match Pkg.pkgOf r.owner f.name with
+    else match Pkg.pkgOf r core f.name with
       | some k => if k != r.rootPkg then some f.name else none
       | none => none
   return { core with sealed }

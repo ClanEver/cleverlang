@@ -4522,7 +4522,16 @@ sources, the `[build]` limits and budget of the manifest (parsed, not applied).
   its type (for a built-in type, with any kept declaration of its package), an extension
   function or operator with its receiver type. Only the entry file's `export`s are exports.
   Another file's laws are not part of it and its `ensures` proofs are dropped (the claims
-  stay): proofs are checked where they are written, when that file is the entry. `clever
+  stay): proofs are checked where they are written, when that file is the entry. The laws of
+  an `impl` come with it, whoever declares it, because they say what a generic bound on its
+  trait may assume; the proofs of another file's impl (derived or written) are dropped in the
+  same way. `clever prove` lists such a law as `unproven`, not as `proven`: nothing in this run
+  checked it, and a Lean proof here that uses it is FAILED (it rests on `sorryAx`). It is no
+  failure of this file, so the exit code stays 0; `clever prove` of the declaring file decides
+  it. When a type of the entry file derives `Eq` over a type of a sibling file or of `std`, that
+  type's derived laws are proven here too, since the entry's need them; over a type of another
+  package, whose definitions are sealed, the entry's derived `Eq` laws are stated and tested,
+  not proven. `clever
   build` builds a whole package: every file is a root and every file's exports are exports.
 - **Names.** The entry file keeps its source names, so single-file programs compile exactly
   as before. Every other declaration is `pkg::name` (`pkg::file::name` when `private`; a
@@ -4581,6 +4590,9 @@ sources, the `[build]` limits and budget of the manifest (parsed, not applied).
   with `@[implemented_by f.impl]`. The kernel has no definition of `f` to unfold, so no
   tactic sees the body (`native_decide` included: `f` is noncomputable), while `#eval` and
   `#guard` run `f.impl`, so the lean target still computes what the program computes.
+  The methods of an impl belong to the package of the impl, not to that of its trait or its
+  head: the root package's `impl geom::Area for Mine` is not sealed, and the lock lists an
+  impl's methods and laws under the dependency that declares the impl.
   Tested by `tests/packages/opacity/app` (a law needing geom's `area` fails; one using the
   `transparent` `double`, and one using the package's own function, are proven). Limits of
   sealing: the other package's contracts are not usable either (their proofs are checked

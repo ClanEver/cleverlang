@@ -1,0 +1,5 @@
+package dep3
+import dep2.*
+
+// two packages away from R
+export fun f(v: U64): U64 = mkFar(v).z

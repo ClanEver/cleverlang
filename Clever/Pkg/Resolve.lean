@@ -551,6 +551,12 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
   let env : Env := { t, file := f.idx }
   let root := isRoot opts rootPkg f
   let keepProofs := f.seg.isEntry && !opts.wholePackage
+  -- the lock's surface (`depLaws`) records which laws have a proof where they are declared
+  let derived : DerivedProofs :=
+    { pkg := f.seg.pkg
+      role := if keepProofs || opts.depLaws then .own
+        else if (f.seg.pkg == rootPkg && !opts.wholePackage) || f.seg.pkg == "std" then .support
+        else .foreign }
   let gn (n : String) : String :=
     match t.decls.find? (fun g => g.file == f.idx && g.name == n) with
     | some g => g.gname
@@ -579,13 +585,13 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
         let r ← env.func { m with params := st ++ m.params } m.name keepProofs
         return { r with params := r.params.drop k }
       return .data { dd with name := gn dd.name, fields, capModel, capMembers, actorMembers
-                             derivedProofs := dd.derivedProofs && (keepProofs || opts.depLaws) }
+                             derivedProofs := derived }
     | .enum e => do
       let variants ← e.variants.mapM fun v => do
         return { v with fields := ← v.fields.mapM fun fd => return { fd with ty := ← env.ty fd.ty } }
       let repr ← e.repr.mapM env.ty
       return .enum { e with name := gn e.name, repr, variants,
-                            derivedProofs := e.derivedProofs && (keepProofs || opts.depLaws) }
+                            derivedProofs := derived }
     | .func fd => do
       -- `@native` (SPEC-v1 §8.5) is the standard library's
       if let some (np, _) := fd.native then

@@ -1,0 +1,12 @@
+package mid
+import leaf.*
+
+data Holder(val p: Pair<Cell, Node>, val o: Wrap<Pair<Cell, Cell>>?, val r: Result<Top2, Cell>)
+data Solo(val arr: Array<Cell, 2>, val rs: Buf<Array<Cell, 2>>)
+
+fun holder(x: U64): Holder =
+  Holder(Pair(Cell(x), node(x +% 1u64)), null, Err(Cell(x)))
+// `Solo` is reached only through this signature and the constant
+const KEY: Pair<Cell, Cell> = Pair(Cell(3), Cell(4))
+fun solo(s: &Solo): U64 = s.arr[0].v +% KEY.b.v
+fun mkSolo(x: U64): Solo = Solo([Cell(x), Cell(x +% 1u64)], Buf<Array<Cell, 2>>())

@@ -719,10 +719,10 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
 
 /-- The types whose derived `Eq` is equality (SPEC-v3 §3.4 `Eq.lawful`): non-generic records
 and enums deriving `Eq` whose fields are integers, `Bool` or such types (a recursive type is
-never added: its own field is not in the set yet), declared where this build keeps
-proofs (`DataDecl.derivedProofs`: another file's type, renamed and with its `eq` possibly
-sealed, SPEC-v3 §8.1, is proven where that file is the entry). Their `Eq` laws are proven in the Lean model
-by `clever_eq_laws`, from the model's `Eq.lawful<T>`. Nothing is added unless `Eq` is the
+never added: its own field is not in the set yet), declared in the
+entry file (`DataDecl.derivedProofs`), with the types of the package's other files and of `std`
+that the fields of those name. Their `Eq` laws are proven in the Lean model by `clever_eq_laws`, from
+the model's `Eq.lawful<T>`. Nothing is added unless `Eq` is the
 standard one (`Clever/Prelude/ord.clv`: the method `eq` and the laws `reflexive`, `symmetric`,
 `transitive`). -/
 def lawfulEq (prog : Program) : List String := Id.run do
@@ -732,21 +732,36 @@ def lawfulEq (prog : Program) : List String := Id.run do
     | _ => false
   unless std do return []
   let scalars := ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128"]
-  let cands : List (String × List TypeExpr) := prog.decls.filterMap fun
+  let cands : List (String × List TypeExpr × DerivedProofs) := prog.decls.filterMap fun
     | .data d =>
-      if d.tparams.isEmpty && d.capModel.isNone && d.derives.any (·.2 == "Eq") && d.derivedProofs
-      then some (d.name, d.fields.map (·.ty)) else none
+      if d.tparams.isEmpty && d.capModel.isNone && d.derives.any (·.2 == "Eq")
+          && d.derivedProofs.role != .foreign
+      then some (d.name, d.fields.map (·.ty), d.derivedProofs) else none
     | .enum e =>
-      if e.tparams.isEmpty && e.derives.any (·.2 == "Eq") && e.derivedProofs
-      then some (e.name, e.variants.flatMap fun v => v.fields.map (·.ty)) else none
+      if e.tparams.isEmpty && e.derives.any (·.2 == "Eq") && e.derivedProofs.role != .foreign
+      then some (e.name, e.variants.flatMap fun v => v.fields.map (·.ty), e.derivedProofs) else none
     | _ => none
+  -- the proof about a type unfolds the `eq` of its fields' types: visible in one package, and
+  -- `std`'s everywhere
+  let visible (pkg x : String) : Bool := cands.any fun (n, _, dp) =>
+    n == x && (dp.pkg == pkg || dp.pkg == "std")
   let mut ok : List String := []
   for _ in cands do
-    for (n, tys) in cands do
+    for (n, tys, dp) in cands do
       if ok.contains n then continue
-      if tys.all fun | .named _ x => scalars.contains x || ok.contains x | _ => false then
+      if tys.all fun
+          | .named _ x => scalars.contains x || (ok.contains x && visible dp.pkg x)
+          | _ => false then
         ok := ok ++ [n]
-  return ok
+  -- the entry file's types and what their proofs use
+  let mut used : List String := (cands.filter (·.2.2.role == .own)).map (·.1)
+  for _ in cands do
+    for (n, tys, _) in cands do
+      if used.contains n then
+        for t in tys do
+          if let .named _ x := t then
+            unless used.contains x do used := used ++ [x]
+  return ok.filter used.contains
 
 /-- The derived `Eq` impl of a type in `lawfulEq` proves its three laws in the Lean model. -/
 private def withEqLaws (lawful : List String) (n : String) : Decl → Decl

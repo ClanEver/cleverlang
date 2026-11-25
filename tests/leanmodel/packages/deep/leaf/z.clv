@@ -1,0 +1,6 @@
+package leaf
+
+// declared first, used last: the types below hold it through every kind of field
+data Top2(val t: Wrap<Cell>, val u: Choice)
+enum Choice { None2, One(val c: Cell), Many(val cs: Buf<Cell>) }
+data Wrap<T>(val x: T, val xs: Buf<T>)

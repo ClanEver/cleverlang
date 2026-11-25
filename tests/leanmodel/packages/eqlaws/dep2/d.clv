@@ -1,0 +1,8 @@
+package dep2
+import eq.*
+
+// a derived `Eq` over a type of another package: stated, not proven
+@derive(Eq)
+data Far(val r: R, val z: U64)
+
+fun mkFar(x: U64): Far = Far(mkR(x), x)

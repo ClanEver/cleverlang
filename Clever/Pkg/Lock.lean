@@ -89,12 +89,35 @@ structure Item where
 def Item.render (i : Item) : String :=
   s!"  {i.kind} {i.name}" ++ (if i.rest.isEmpty then "" else " " ++ i.rest)
 
-/-- The package a gname belongs to: `a/b::x` is package `a.b`; anything else (an extern, a
-prelude function, the root package's own names) is looked up in `owner`. -/
-def pkgOf (owner : List (String × String)) (n : String) : Option String :=
-  match n.splitOn "::" with
-  | p :: _ :: _ => some (p.replace "/" ".")
-  | _ => (owner.find? (·.1 == n)).map (·.2)
+/-- The package whose file holds line `ln` of the combined source. -/
+def pkgOfLine (r : Resolved) (ln : Nat) : Option String :=
+  (r.segs.find? fun s => s.start ≤ ln && ln < s.start + (s.text.splitOn "\n").length).map (·.pkg)
+
+/-- The package a definition of the program belongs to. A gname `a/b::x` is in package `a.b`;
+anything else (an extern, a prelude function, the root package's own names) is looked up in
+`owner`. What a `<..>` names does not count: an instance `f<a::T>` belongs to its generic's
+package. A method or a law of an impl (`Tr.m<H>`) belongs to the package of the impl, which
+neither its trait nor its head tells (`impl a::Tr for Mine` is the root package's, `impl Eq
+for a::T` written in `a` is `a`'s): the impl's position does. -/
+def pkgOf (r : Resolved) (p : Program) (n : String) : Option String :=
+  let plain (n : String) : Option String :=
+    match ((n.splitOn "<").headD n).splitOn "::" with
+    | q :: _ :: _ => some (q.replace "/" ".")
+    | _ => (r.owner.find? (·.1 == n)).map (·.2)
+  -- an impl without a package's name in it is the root package's or the prelude's
+  if (n.splitOn "::").length ≤ 1 || !n.contains '<' then plain n else
+  let n := (n.splitOn "$par").headD n
+  let impls := p.impls ++ p.genericImpls.map fun (tr, h, _, _) => (tr, h)
+  match impls.find? fun (tr, h) => n.startsWith s!"{tr}." && n.endsWith s!"<{toString h}>" with
+  | none => plain n
+  | some (tr, h) =>
+    -- a method of the impl itself (a default method's instance is the trait's)
+    let fs := (p.funcs ++ p.generics).filter fun f =>
+      f.name.startsWith s!"{tr}." && f.name.endsWith s!"<{toString h}>" &&
+        (f.instOf.map (·.1 |>.endsWith ">")).getD true
+    match fs.find? (·.name == n) <|> fs.head? with
+    | some f => pkgOfLine r f.pos.line <|> plain n
+    | none => plain n
 
 /-- One line, flattened (a statement spanning lines becomes one). -/
 def oneLine (s : String) : String :=
@@ -206,9 +229,8 @@ private partial def visitSyntaxDecls (r : Resolved) (dep : String → Option Str
 
 /-- The surface of every dependency used by the root package (see the module doc). -/
 def surface (r : Resolved) (p : Program) : List (String × List Item) := Id.run do
-  let owner := r.owner
   let dep (n : String) : Option String :=
-    match pkgOf owner n with
+    match pkgOf r p n with
     | some k => if k == r.rootPkg || k == "" then none else some k
     | none => none
   let hashes := defHashes p

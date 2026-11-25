@@ -1,0 +1,5 @@
+[package]
+name = "app"
+
+[deps]
+mid = { path = "../mid" }

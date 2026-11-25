@@ -1,0 +1,5 @@
+[package]
+name = "dep2"
+
+[deps]
+eq = { path = "../src" }
