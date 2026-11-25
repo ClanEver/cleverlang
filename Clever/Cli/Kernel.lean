@@ -540,8 +540,10 @@ def cmdRecDiff (file : String) (n : Nat) : IO UInt32 := do
           | .error e => (none, s!" (error: {e})")
         -- not run by the interpreter (a host limitation, not a result)
         -- (and memory exhaustion: the kernel's meaning, like the Lean model's, has no heap
-        -- limit, SPEC-v3 §2.9; a program that declares one traps where the kernel does not)
-        if note.startsWith " (error" || note == " (trap Clever.Flow.TrapReason.outOfMemory)" then
+        -- limit and no call depth limit, SPEC-v3 §2.9, §2.5; a program traps where the kernel
+        -- does not)
+        if note.startsWith " (error" || note == " (trap Clever.Flow.TrapReason.outOfMemory)" ||
+            note == " (trap Clever.Flow.TrapReason.stackOverflow)" then
           calls := calls - 1
           undecided := undecided + 1
           continue

@@ -55,7 +55,7 @@ def isMmioSymbol (n : String) : Bool := n.startsWith "clever_mmio_"
 
 /-- Is this trap reason excluded from the plain `@noabort` obligation (resource and boundary traps)? -/
 def excluded : TrapReason → Bool
-  | .outOfMemory | .boundary => true
+  | .outOfMemory | .stackOverflow | .boundary => true
   | _ => false
 
 mutual

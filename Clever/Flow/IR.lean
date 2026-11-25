@@ -170,6 +170,9 @@ inductive TrapReason where
   /-- A value received from the host violates its type (SPEC-v3 §1.3: an enum tag that is
   no discriminant, a `Bool` byte above 1 inside an enum; §1.2: a value-class invariant). -/
   | boundary
+  /-- The call stack is exhausted at a stack check point, a recursive function (SPEC-v3 §2.5).
+  No Flow instruction has this reason: the interpreter takes it at its call depth limit. -/
+  | stackOverflow
   deriving Repr, BEq, Inhabited, DecidableEq
 
 def TrapReason.toString : TrapReason → String
@@ -184,6 +187,7 @@ def TrapReason.toString : TrapReason → String
   | .outOfMemory => "out of memory"
   | .deadlock => "deadlock"
   | .boundary => "invalid value at a boundary"
+  | .stackOverflow => "stack overflow"
 
 instance : ToString TrapReason := ⟨TrapReason.toString⟩
 

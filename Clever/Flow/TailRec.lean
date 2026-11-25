@@ -18,8 +18,8 @@ Why the loop computes what the recursion does, for a function without `alloca`:
 * every Flow function reads only locals it wrote before in the same invocation (reading an
   uninitialized local is an interpreter error, IR.lean *Locals*), so the values the previous
   iteration left in the locals are never observed;
-* the call depth is a limit of the interpreter (`Config.maxDepth`, an error), never an
-  outcome of a program.
+* the call depth is a resource (SPEC-v3 §2.5): where `stack overflow` traps is not part of a
+  program's meaning, and a loop only traps later, or never.
 
 The arguments are assigned in parallel: an argument that reads a parameter is first copied
 to a fresh temp. The parameters written become slots (`mutable := true`).

@@ -101,6 +101,7 @@ def code : TrapReason → BitVec 8
   | .overflow => 1 | .divByZero => 2 | .outOfBounds => 3 | .badShift => 4
   | .unreachable => 5 | .contract => 6 | .overlap => 7 | .measure => 8 | .recMeasure => 9
   | .unwrap => 10 | .outOfMemory => 11 | .deadlock => 12 | .boundary => 13
+  | .stackOverflow => 14
 
 structure St where
   env  : Nat → V

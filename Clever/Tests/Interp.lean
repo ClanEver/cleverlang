@@ -321,8 +321,8 @@ def illFormed (f : Func) (fn : String := f.name) (args : List Val := []) : Strin
   expectHas "unknown data" (illFormed (mkFn "f" [] [] [lc 0 .ptr] [.dataAddr 0 "Q"]))
     "unknown data segment"
   expectHas "unknown local" (illFormed (mkFn "f" [] [] [] [.mov 3 (k64 0)])) "unknown local 3"
-  expectHas "depth limit" (illFormed (mkFn "f" [] [] [] [.call .direct [] "f" []]))
-    "call depth limit"
+  expect "depth limit" (illFormed (mkFn "f" [] [] [] [.call .direct [] "f" []]))
+    "trap: stack overflow"
   expect "trap reason" (illFormed (mkFn "f" [] [] [] [.trap .outOfBounds 0])) "trap: index out of bounds"
   expect "unreachable" (illFormed (mkFn "f" [] [.i64] [] [.trap .unreachable 0, .ret [k64 1]]))
     "trap: unreachable"
