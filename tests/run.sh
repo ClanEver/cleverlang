@@ -300,6 +300,16 @@ tier: full
 inputs: tests/sim/ tests/cases/
 tests/sim/run.sh
 
+@@ async runtime: extern models, non-blocking Net and Fs, 1,024 TCP connections, ASan/UBSan/TSan (tests/io/async_runtime.sh)
+tier: full
+inputs: tests/io/ tests/caps/extern_models_host.clv runtime/ Clever/Prelude/io.clv lib/std/async.clv
+bash tests/io/async_runtime.sh
+
+@@ freestanding C and drivers: no libc, no heap, no traps, MMIO laws, device emulators (tests/drivers)
+tier: full
+inputs: tests/drivers/ examples/drivers/ Clever/Prelude/mmio.clv lib/std/dma.clv Clever/Backend/C.lean
+bash tests/drivers/run.sh
+
 @@ thread runtime: par for, nested fork-join, work stealing, TSan (SPEC-v1 §10.7, SPEC-v3 §10.9)
 tier: full
 inputs: tests/par/ runtime/ examples/par_hash.clv tests/cases/conc_nested.clv
