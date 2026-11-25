@@ -5507,7 +5507,7 @@ scheduler are heap allocations):
   without sources over the component index; `ParOutline.outlineParLet` checks each
   component (no assignment, `&mut` borrow or write of an outer place, no `return`, no
   nested `par for` or parallel `let`, no non-`pure` extern reached) and outlines it into
-  `f$parK(k, &mut cells.., captures..)`, which Lower runs through `Inst.par` like a
+  `f$$parK(k, &mut cells.., captures..)`, which Lower runs through `Inst.par` like a
   `par for`; `Moves.lean`'s par-body rule refuses heap work (reads through `&` are
   allowed, §10.9). (The "no nested `par for` or
   parallel `let`" check was dropped on 2026-11-12: nested fork-join, §10.4, §10.9.) `val (a, b) = par(..)` binds
@@ -5598,8 +5598,8 @@ scheduler are heap allocations):
 **Front end** (`Core/ParOutline.lean`, `Core/Recursion.lean`, `Core/Elab.lean`).
 
 - `ParOutline` no longer refuses a `par for` or parallel `let` inside a body, nor one
-  reached through a call. Outlining recurses: the body of `f$parK` is rewritten in turn,
-  so a nested construct becomes `f$parJ` called from `f$parK`. The arguments and chunk
+  reached through a call. Outlining recurses: the body of `f$$parK` is rewritten in turn,
+  so a nested construct becomes `f$$parJ` called from `f$$parK`. The arguments and chunk
   sources left in the enclosing body are rewritten with that body's capture modes (a
   variable captured by the outer body is a `&` parameter there), and the outer modes are
   restored after the inner body is outlined; so the ownership checker checks every level.

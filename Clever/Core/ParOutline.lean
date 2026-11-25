@@ -12,7 +12,7 @@ ownership checker. For every `par for` it
    `return`; and, transitively through every function the body calls, no `extern` call.
    A nested `par for` or parallel `let` is allowed (SPEC-v3 §10.4, nested fork-join): it
    is outlined in turn, with the same checks on its own body;
-2. moves the body into a function `f$parK(i, chunks.., captures..)`. A capture is a
+2. moves the body into a function `f$$parK(i, chunks.., captures..)`. A capture is a
    variable the body reads: a scalar or `Vec` is passed by value, anything in memory as a
    `&` borrow. The outlined function is ordinary Core, so the ownership checker, the Lean
    model and every backend handle it unchanged;
@@ -25,13 +25,13 @@ ownership checker. For every `par for` it
          val c$len = X.len                 // X with its checks
          val c$n   = n
          val c$cnt = c$len / c$n + (c$len % c$n != 0).toU64()     // n == 0: division by zero
-         for (i in 0 until c$cnt) { f$parK(i, X.sub(i * c$n, min(c$n, c$len - i * c$n)), ..) }
+         for (i in 0 until c$cnt) { f$$parK(i, X.sub(i * c$n, min(c$n, c$len - i * c$n)), ..) }
 
      The `sub` is unchecked: `i < c$cnt` gives `i * c$n < c$len`, and the length is the
      minimum of what is left.
 
 The **meaning** of the result is the sequential loop that is written there, on every
-target. That its body is a call of a function named `..$par..` (`isParBody`; `$` cannot
+target. That its body is a call of a function named `..$$par..` (`isParBody`; `$` cannot
 occur in a source name) is the licence for Lower to run the iterations through
 `Inst.par`. The licence rests on the checks of step 1 and on the ownership checker, which
 are tested, not proven (SPEC-v1 §10.6).
@@ -52,8 +52,14 @@ namespace Clever.Core.ParOutline
 
 open Clever (Pos)
 
+/-- What ends the enclosing function's name in the name of an outlined `par for` body. Lower
+runs a loop over such a call in parallel without further checks, so no name of the source may
+contain it: a method's name is `Head$m` with one `$` (a method `parse` or `par0` is not an
+outlined body), and `$` is no part of an identifier. -/
+def parMark : String := "$$par"
+
 /-- Is `n` the name of an outlined `par for` body? -/
-def isParName (n : String) : Bool := (n.splitOn "$par").length > 1
+def isParName (n : String) : Bool := (n.splitOn parMark).length > 1
 
 /-- Is this loop body the call a `par for` was outlined to? -/
 def isParBody : List Stmt → Bool
@@ -302,7 +308,7 @@ partial def parLetArms : Expr → Option (List (String × Expr))
 /-- A parallel `let` (SPEC-v3 §10.4): Elab leaves `par for` without sources whose body
 writes component `k` into result `k` when the index is `k`. Each component may read what
 is declared outside it and may not write it, return, contain a `par for` or call a
-non-`pure` extern; it becomes `f$parK(k, &mut r1, .., &mut rn, captures..)` run for
+non-`pure` extern; it becomes `f$$parK(k, &mut r1, .., &mut rn, captures..)` run for
 `k = 0 .. n-1`, which Lower runs through `Inst.par` like a `par for`. -/
 partial def outlineParLet (p : Pos) (idx : String) (body : List Stmt) : M (List Stmt) := do
   let c ← read
@@ -464,17 +470,17 @@ partial def outline (p : Pos) (idx : String) (srcs : List ChunkBind) (body : Lis
     if srcs.any (·.n == 0) then fail p "`chunks(n)` takes the only source of a `par for`"
     pure [.forChunks p .cpu idx srcs [.expr p (.call .unit p name (args ++ capArgs))]]
 
-/-- Add the outlined body `f$parK(params) = body` (with `modes` for its captured
+/-- Add the outlined body `f$$parK(params) = body` (with `modes` for its captured
 variables) and return the name its call uses. The body is rewritten in turn, so a `par for`
 or a parallel `let` inside it is outlined too (nested fork-join, SPEC-v3 §10.4); the
 enclosing body's modes are restored afterwards. In a generic definition the body is generic
-in the same type parameters and is called as the instance `f$parK<T, ..>` at them, so the
+in the same type parameters and is called as the instance `f$$parK<T, ..>` at them, so the
 model names its type arguments (a body may use one only in static calls, `V.lit(..)`). -/
 partial def emitOutlined (p : Pos) (params : List Param) (body : List Stmt)
     (modes : Std.HashMap String BorrowMode) : M String := do
   let c ← read
   let k := (← get).next
-  let name := s!"{c.fname}$par{k}"
+  let name := s!"{c.fname}{parMark}{k}"
   let outer := (← get).modes
   modify fun s => { s with next := k + 1, modes }
   let body' ← withReader ({ · with depth := c.depth + 1 }) (rwS body)
@@ -509,7 +515,7 @@ def run (p : Program) : Except String Program := do
     | some b =>
       if evs.any (· matches .par) then
         if (p.funcs.any fun g => isParName g.name) then
-          throw s!"ParOutline: a function name contains `$par`"
+          throw s!"ParOutline: a function name contains `{parMark}`"
         let measureVars := if f.recGroup.isEmpty then [] else
           (f.decreases.flatMap fun m => (evE m).filterMap fun
             | .use n t _ => if f.params.any (·.name == n) then some (n, t) else none
@@ -541,7 +547,7 @@ def run (p : Program) : Except String Program := do
                   decreases := f.decreases ++ [.lit u top] }
   -- an outlined body carries its function's written measure
   let outlined := recOut.filterMap fun (g, h, d) => do
-    let owner := (h.name.splitOn "$par").headD ""
+    let owner := (h.name.splitOn parMark).headD ""
     let o ← p.funcs.find? (·.name == owner)
     pure { h with recGroup := g ++ extra g
                   decreases := o.decreases ++ [.lit u (top - d)] }
@@ -550,7 +556,7 @@ def run (p : Program) : Except String Program := do
 
 /-- `run` for the generic definitions (SPEC-v3 §3.8), which only the Lean model reads: each
 `par for` body of a generic function is outlined like its instances' bodies are, into a
-generic `f$parK`, so the generic is the same program as each instance (its `.mono` theorem
+generic `f$$parK`, so the generic is the same program as each instance (its `.mono` theorem
 unfolds both sides to the same code) and a `chunks(n)` source becomes the sequential loop
 of §10.3 here too (a generic body kept the `n = 0` bind of Elab). The checks of §10.2 ran
 on the instances. A generic in a recursive group is left as it is. -/
