@@ -1,11 +1,16 @@
-// `proof by bv` refuses a claim whose bit-blasted formula would be too large (SPEC-v3 §9.3
-// K2), before building it: a bit length through `clz` expands to a tree far beyond the
-// host's memory (it grew by about 1 GB per second). tests/kernel/run.sh runs `clever prove`
-// under a memory and time limit and expects `c1` FAILED and `c2` proven.
+// `proof by bv` refuses a claim whose circuit would be too large for the host (SPEC-v3 §9.3
+// K2), before bit-blasting it: 48 divisions of 128 bits, each 120 MB in the bit-blaster alone.
+// tests/kernel/run.sh runs `clever prove` under a memory and time limit and expects `c1` FAILED
+// and `c2` proven.
 
-inline fun bitLen(x: U64): U64 = 64u64 - clz(x).toU64()
+fun divs(x: U128, y: U128): U128 {
+  var a = x
+  val d = y | 1u128
+  for (i in 0u64 until 48u64) { a = (a / d) +% x }
+  a
+}
 
-law c1(x: U64): bitLen(x) <= 64u64
+law c1(x: U128, y: U128): divs(x, y) >= x
   proof by bv
 
 // a small claim beside it still proves

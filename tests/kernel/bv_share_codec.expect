@@ -1,0 +1,4 @@
+proven (clever kernel)  roundtrip [hash; bv]
+FAILED         roundtrip_false  false: the SAT solver found inputs for which the claim is false or traps
+proven (clever kernel)  roundtrip_if [hash; bv]
+FAILED         roundtrip_if_false  false: the SAT solver found inputs for which the claim is false or traps

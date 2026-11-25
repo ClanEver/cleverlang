@@ -1,4 +1,5 @@
 import Clever.Kernel.Kernel
+import Clever.Kernel.FromCore
 
 /-!
 # Clever.Proof.Tactic.BV — the untrusted half of `bv` (SPEC-v3 §9.3 K2, K3)
@@ -29,140 +30,44 @@ def cadical : IO String := do
 
 /-! ## A size bound before bit-blasting
 
-`goal` (the kernel's translation, `Kernel/BV.lean`) builds a tree: a word-valued `if` copies
-its continuation, a call is unfolded by substitution, and `norm` renders operands to compare
-them. A claim whose term is a small DAG (a value used twice, a loop unrolled over a
-reassigned variable, a composition of functions) can expand to a tree far larger than the
-host's memory before the solver starts. So the tactic first bounds the size of what `goal`
-would build, visiting at most `bvMaxVisits` nodes of the term, and refuses the law past it.
-Refusing is always sound: the law is reported not proven, nothing is assumed. -/
+The kernel's translation (`Kernel/BV.lean`) is linear in the term and shares equal subterms,
+but a circuit can still be too large for the host: a 128-bit division alone is hundreds of
+thousands of gates. So the tactic first translates the claim, adds up the gates of the
+distinct expressions, and refuses the law past a bound. Refusing is always sound: the law is
+reported not proven, nothing is assumed. -/
 
-/-- The most nodes of the expanded formula a `bv` proof may build. Measured 2026-11-23: the
-largest `bv` goal in the repository, lib/std/log.clv's `log_crc_register_decomposition`
-(two eight-round CRC loops compared), estimates at 28 million nodes and proves in 34 s with
-a 0.93 GB peak, so this bound allows about 7 GB. A `clz`-based bit length estimates past
-10^15 after under 2 000 visits; it grew by about 1 GB per second before being refused.
-The bound counts formula nodes, not their bit-blasting cost: a word expression with several
-variable shifts (a six-step binary-search bit length estimates at 33 million nodes) still
-grows past 3 GB in the bit-blaster. -/
-def bvMaxNodes : Nat := 200000000
+/-- The most gates a `bv` proof may bit-blast (`gates`). Measured 2026-11-26: the bit-blaster and
+the CNF take about 370 bytes per gate of this estimate (a 128-bit division: 327,680 gates,
+120 MB), so this bound allows about 3.5 GB. The largest `bv` goals of the repository are below
+2 million. -/
+def bvMaxGates : Nat := 10000000
 
-/-- The most nodes of the term (unshared) the estimate walks. -/
-def bvMaxVisits : Nat := 4000000
+/-- The largest term (as a tree) the translation walks; `fromCore` refuses far smaller ones
+(`FromCore.maxSize`), the claims of the data kernel come here unbounded. -/
+def bvMaxNodes : Nat := 4000000
 
-/-- Saturating arithmetic at `bvMaxNodes + 1` (anything past the bound is "too large"). -/
-private def capN (n : Nat) : Nat := min n (bvMaxNodes + 1)
-private def addC (a b : Nat) : Nat := capN (a + b)
-private def mulC (a b : Nat) : Nat := capN (a * b)
+/-- An upper estimate of the and-gates the bit-blaster makes for one expression. -/
+def gates {w : Nat} : BVExpr w → Nat
+  | .bin _ .mul _ => 14 * w * w
+  | .bin _ .udiv _ | .bin _ .umod _ => 20 * w * w
+  | .bin _ .add _ => 14 * w
+  | .bin .. => 3 * w
+  | .shiftLeft .. | .shiftRight .. | .arithShiftRight .. => 3 * w * (w.log2 + 1)
+  | .un .clz _ | .un .cpop _ => 14 * w * w
+  | _ => 1
 
-/-- What `tr` makes of a word term: the number of paths through its word-valued `if`s
-(the continuation is copied once per path), the largest word expression on one path, and
-the size of the conditions it lifts to the Boolean level. -/
-structure WordCost where
-  paths : Nat
-  leaf : Nat
-  conds : Nat
-
-/-- The sizes of `tr t` and `okT t` for a Boolean term. -/
-structure BoolCost where
-  val : Nat
-  ok : Nat
-
-/-- Visits so far; the walk stops at `bvMaxVisits` (the tree of the term itself is too large). -/
-abbrev CostM := StateT Nat (Except Unit)
-
-private def visit : CostM Unit := do
-  let n ← get
-  if n ≥ bvMaxVisits then throw ()
-  set (n + 1)
-
-mutual
-/-- `WordCost` of a word term and the size of its `okT`. -/
-private partial def wordCost : Tm (.bv w) → CostM (WordCost × Nat)
-  | .var .. | .lit .. => do visit; pure (⟨1, 1, 0⟩, 1)
-  | .bin _ a b => do
-    visit
-    let (x, ox) ← wordCost a
-    let (y, oy) ← wordCost b
-    pure (⟨mulC x.paths y.paths, addC (addC x.leaf y.leaf) 1, addC x.conds (mulC x.paths y.conds)⟩,
-      addC (addC ox oy) 1)
-  | .not a | .cast _ a | .extract _ _ a => do
-    visit
-    let (x, ox) ← wordCost a
-    pure (⟨x.paths, addC x.leaf 1, x.conds⟩, ox)
-  | .ite c a b => do
-    visit
-    let cc ← boolCost c
-    let (x, ox) ← wordCost a
-    let (y, oy) ← wordCost b
-    pure (⟨addC x.paths y.paths, max x.leaf y.leaf, addC (addC cc.val (addC x.conds y.conds)) 1⟩,
-      addC (addC cc.ok cc.val) (addC (addC ox oy) 2))
-  | .assert c a => do
-    visit
-    let cc ← boolCost c
-    let (x, ox) ← wordCost a
-    pure (x, addC (addC cc.ok cc.val) (addC ox 2))
-  | .seq a b => do
-    visit
-    let oa ← anyOk a
-    let (x, ox) ← wordCost b
-    pure (x, addC (addC oa ox) 1)
-
-/-- `BoolCost` of a Boolean term. -/
-private partial def boolCost : Tm .bool → CostM BoolCost
-  | .blit _ => do visit; pure ⟨1, 1⟩
-  | .cmp _ a b => do
-    visit
-    let (x, ox) ← wordCost a
-    let (y, oy) ← wordCost b
-    let leaves := mulC (mulC x.paths y.paths) (addC (addC x.leaf y.leaf) 1)
-    pure ⟨addC leaves (addC x.conds (mulC x.paths y.conds)), addC (addC ox oy) 1⟩
-  | .bnot a => do visit; let x ← boolCost a; pure ⟨addC x.val 1, x.ok⟩
-  | .band a b | .bor a b => do
-    visit
-    let x ← boolCost a
-    let y ← boolCost b
-    pure ⟨addC (addC x.val y.val) 1, addC (addC x.ok x.val) (addC y.ok 2)⟩
-  | .beq a b => do
-    visit
-    let x ← boolCost a
-    let y ← boolCost b
-    pure ⟨addC (addC x.val y.val) 1, addC (addC x.ok y.ok) 1⟩
-  | .ite c a b => do
-    visit
-    let cc ← boolCost c
-    let x ← boolCost a
-    let y ← boolCost b
-    pure ⟨addC (addC cc.val (addC x.val y.val)) 1,
-      addC (addC cc.ok cc.val) (addC (addC x.ok y.ok) 2)⟩
-  | .assert c a => do
-    visit
-    let cc ← boolCost c
-    let x ← boolCost a
-    pure ⟨x.val, addC (addC cc.ok cc.val) (addC x.ok 2)⟩
-  | .seq a b => do
-    visit
-    let oa ← anyOk a
-    let x ← boolCost b
-    pure ⟨x.val, addC (addC oa x.ok) 1⟩
-
-private partial def anyOk : {t : Kernel.Ty} → Tm t → CostM Nat
-  | .bool, t => do pure (← boolCost t).ok
-  | .bv _, t => do pure (← wordCost t).2
-end
-
-/-- An upper estimate of the number of nodes `goal claim` builds, or `none` past
-`bvMaxNodes` (also when the term itself, unshared, has more than `bvMaxVisits` nodes). -/
-def goalSize? (claim : Tm .bool) : Option Nat :=
-  match (boolCost claim).run 0 with
-  | .ok (c, _) => let n := addC c.val c.ok; if n > bvMaxNodes then none else some n
-  | .error _ => none
+/-- The gates of `goal claim`, or `none` when the term itself has more than `bvMaxNodes` nodes. -/
+def goalGates? (claim : Tm .bool) : Option Nat :=
+  if Tm.sizeUpTo bvMaxNodes claim > bvMaxNodes then none
+  else some ((Blast.claimBit claim {}).2.fold (fun n k => n + gates k.expr) 0)
 
 /-- The refusal of a claim too large for `bv`, or `none`. -/
 def tooLarge? (claim : Tm .bool) : Option String :=
-  match goalSize? claim with
-  | some _ => none
-  | none => some s!"too large for `bv`: bit-blasting would expand the claim past {bvMaxNodes} nodes (a value used several times, a word-valued `if` or an unrolled loop is copied for every use); split the law into lemmas over smaller functions"
+  match goalGates? claim with
+  | none => some s!"too large for `bv`: a term of more than {bvMaxNodes} nodes; split the law into lemmas over smaller functions"
+  | some n =>
+    if n ≤ bvMaxGates then none
+    else some s!"too large for `bv`: a circuit of about {n} gates (at most {bvMaxGates}); split the law into lemmas over smaller functions"
 
 /-- The CNF the kernel will rebuild, in DIMACS. -/
 def dimacsOf (claim : Tm .bool) : String :=

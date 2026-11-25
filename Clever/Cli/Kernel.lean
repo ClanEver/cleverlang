@@ -266,7 +266,7 @@ def cmdBench (files : List String) : IO UInt32 := do
           let tk ← usSince t4
           let verdict := if ok then "proven" else "REJECTED"
           if !ok then bad := true
-          IO.println s!"law {file} {l.name} {verdict} nodes {n} vars {v} clauses {c} lrat_bytes {cert.utf8ByteSize} translate_us {ttr} cnf_us {tcnf} solve_us {tsolve} kernel_us {tk}"
+          IO.println s!"law {file} {l.name} {verdict} nodes {n} gates {(Proof.Tactic.goalGates? kl.claim).getD 0} vars {v} clauses {c} lrat_bytes {cert.utf8ByteSize} translate_us {ttr} cnf_us {tcnf} solve_us {tsolve} kernel_us {tk}"
         | _ =>
           bad := true
           IO.println s!"law {file} {l.name} FAILED solver did not refute nodes {n} vars {v} clauses {c} solve_us {tsolve}"

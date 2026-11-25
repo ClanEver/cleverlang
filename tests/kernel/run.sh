@@ -9,6 +9,9 @@
 #  2b. `clever prove --via lean` proves the kernel laws of examples/u128.clv in Lean too, against
 #     the model, and the two verdicts agree;
 #  3. planted false laws are refused (tests/kernel/false_laws.clv vs .expect);
+#  3a. `bv` shares equal subterms: bit lengths and composed codecs prove under a memory and time
+#     limit and their false variants are refused (tests/kernel/bv_share_*.clv vs .expect); a
+#     circuit too large for the host is refused before it is built (tests/kernel/bv_too_large.clv);
 #  3b. Clever proof scripts (SPEC-v3 §9.3 K2): laws used as lemmas, rewrite, simp, use, cases,
 #     induction, decide, ensures clauses, a Lean proof using kernel laws, and planted wrong
 #     proofs refused (tests/kernel/lemmas.clv vs .expect);
@@ -73,18 +76,38 @@ if vout=$("$CLEVER" prove examples/u128.clv -o "$OUT/u128.via.proofs.json" --cac
   echo "ok examples/u128.clv (2 laws both ways)"
 else echo "$vout"; echo "FAIL: --via lean"; fail=1; fi
 
-echo "== bv: a claim too large to bit-blast is refused, under a 1.5 GB / 60 s watchdog"
-"$CLEVER" prove tests/kernel/bv_too_large.clv -o "$OUT/bvbig.json" --cache "$OUT/cache-bvbig" > "$OUT/bvbig.out" 2>&1 &
-pid=$!; t0=$SECONDS; killed=""
-while kill -0 $pid 2>/dev/null; do
-  rss=$(/bin/ps -o rss= -p $pid 2>/dev/null | tr -d ' ')
-  if (( ${rss:-0} > 1536000 || SECONDS - t0 > 60 )); then kill -9 $pid; killed="at ${rss:-0} KB after $((SECONDS - t0)) s"; fi
-  sleep 0.2
+echo "== bv: shared subterms, under a 512 MB / 30 s watchdog"
+# `limited MB SECONDS OUT CMD..`: run CMD, its output in OUT; killed past MB (with its solver) or
+# SECONDS. Sets `killed` (empty, or why) and `took`.
+limited() {
+  local mb=$1 secs=$2 log=$3 pid t0=$SECONDS rss kb
+  shift 3
+  "$@" > "$log" 2>&1 & pid=$!
+  killed=""
+  while kill -0 $pid 2>/dev/null; do
+    rss=0
+    for kb in $(/bin/ps -o rss= -p "$(echo $pid $(pgrep -P $pid || true) | tr ' ' ,)" 2>/dev/null); do rss=$((rss + kb)); done
+    if (( rss > mb * 1024 || SECONDS - t0 > secs )); then
+      pkill -9 -P $pid || true; kill -9 $pid || true; killed="at $rss KB after $((SECONDS - t0)) s"
+    fi
+    sleep 0.05
+  done
+  wait $pid 2>/dev/null || true
+  took=$((SECONDS - t0))
+}
+for f in bv_share_clz bv_share_codec; do
+  limited 512 30 "$OUT/$f.out" "$CLEVER" prove tests/kernel/$f.clv -o "$OUT/$f.json" --cache "$OUT/cache-$f"
+  got=$(grep -E '^(proven|FAILED)' "$OUT/$f.out" | sed 's/  \[sha256:[0-9a-f]*…/ [hash/' || true)
+  if [[ -n $killed ]]; then echo "FAIL: clever prove tests/kernel/$f.clv killed $killed"; fail=1
+  elif ! diff <(echo "$got") tests/kernel/$f.expect; then echo "FAIL: tests/kernel/$f.clv"; fail=1
+  else echo "ok $f ($(grep -c '^proven' <<<"$got") proven, $(grep -c '^FAILED' <<<"$got") refused, $took s)"; fi
 done
-wait $pid 2>/dev/null || true
+
+echo "== bv: a circuit too large to bit-blast is refused, under a 512 MB / 30 s watchdog"
+limited 512 30 "$OUT/bvbig.out" "$CLEVER" prove tests/kernel/bv_too_large.clv -o "$OUT/bvbig.json" --cache "$OUT/cache-bvbig"
 if [[ -n $killed ]]; then echo "FAIL: clever prove tests/kernel/bv_too_large.clv killed $killed"; fail=1
-elif grep -qE '^FAILED +c1 ' "$OUT/bvbig.out" && grep -qE '^proven \(clever kernel\) +c2 ' "$OUT/bvbig.out"; then
-  echo "ok (c1 refused in $((SECONDS - t0)) s, c2 proven)"
+elif grep -qE '^FAILED +c1 +too large for `bv`' "$OUT/bvbig.out" && grep -qE '^proven \(clever kernel\) +c2 ' "$OUT/bvbig.out"; then
+  echo "ok (c1 refused, c2 proven, $took s)"
 else echo "FAIL: tests/kernel/bv_too_large.clv: $(cat "$OUT/bvbig.out")"; fail=1; fi
 
 echo "== planted false laws are refused"

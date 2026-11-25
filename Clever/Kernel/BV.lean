@@ -1,4 +1,5 @@
 import Clever.Kernel.Term
+import Std.Data.HashSet.Lemmas
 
 /-!
 # Clever.Kernel.BV — the `bv` rule: certificate-checked bit-blasting (SPEC-v3 §9.3 K2)
@@ -6,7 +7,7 @@ import Clever.Kernel.Term
 A law `∀ x̄. claim` over machine words is proved by refuting its negation. The kernel
 translates the claim into a formula of Lean's verified bit-blaster (`BVLogicalExpr`):
 
-    goal(claim) = ¬ (ok(claim) ∧ val(claim))
+    goal(claim) = (ok(claim) & val(claim) == 0)
 
 where `ok` says "evaluation does not trap" and `val` is the Boolean value (`Term.lean`). An
 untrusted SAT solver (`Clever/Proof/Tactic/BV.lean`) refutes the CNF of `goal(claim)` and
@@ -16,337 +17,417 @@ accepted certificate makes the law valid. Its proof uses only:
 
 * Lean's own soundness theorem for bit-blasting plus LRAT checking
   (`Std.Tactic.BVDecide.Reflect.unsat_of_verifyBVExpr_eq_true`), and
-* `tr_correct` / `okT_correct` below: the translation means what the term means.
+* the meaning every expression of the translation carries in its type (`Meaning`): an
+  expression built for a term denotes the term's value in every assignment.
 
-The translation is in continuation-passing style so that a word-valued `if` (which the
-bit-blaster's word expressions cannot express) is lifted to the Boolean level around the
-smallest enclosing predicate: `tr (ite c a b) k = ite (tr c) (tr a k) (tr b k)`. That
-duplicates the context `k`, which the bit-blaster's cache and the AIG's structural hashing
-share again.
+## Sharing
+
+A claim is a small graph: a value is used twice, a function is unfolded for every call. Its
+circuit has the size of the graph only if equal subterms become one expression, so:
+
+* **Everything is a word expression** (`BVExpr`); a Boolean is a 1-bit word. The bit-blaster
+  caches word expressions and only those: it walks a `BVLogicalExpr` and a word-valued `if`
+  lifted to the Boolean level once per use. A word-valued `if` is `(c̄ & a) | (~c̄ & b)`, `c̄` the
+  condition's bit repeated (`iteE`), a comparison the carry of an addition (`ultE`) or a
+  conjunction of bits (`eqE`).
+* **Equal expressions are one object** (`share`). The bit-blaster's cache compares a key with
+  its stored copy; two copies of a graph would be compared as trees, which is exponential in
+  their depth, and one object is a pointer comparison.
+* The value and the trap condition are built in one pass over the term (`trans`), so a value
+  that a trap condition mentions is not built again.
+
+So the work is linear in the size of the term as a tree, which `fromCore` bounds
+(`FromCore.maxSize`), and the circuit is linear in its size as a graph.
 -/
 
 namespace Clever.Kernel
 
+namespace Blast
+
 open Std.Tactic.BVDecide
 
-/-- What a term translates to: a formula for a Boolean, and for a word a function from the
-continuation (what the context does with the word) to a formula. -/
-abbrev Res : Ty → Type
-  | .bool => BVLogicalExpr
-  | .bv w => (BVExpr w → BVLogicalExpr) → BVLogicalExpr
+/-! ## Facts about words -/
 
-def BOp.expr : BOp → BVExpr w → BVExpr w → BVExpr w
-  | .and, a, b => .bin a .and b
-  | .or, a, b => .bin a .or b
-  | .xor, a, b => .bin a .xor b
-  | .add, a, b => .bin a .add b
-  | .sub, a, b => .bin a .add (.bin (.un .not b) .add (.const 1#w))
-  | .mul, a, b => .bin a .mul b
-  | .udiv, a, b => .bin a .udiv b
-  | .urem, a, b => .bin a .umod b
-  | .shl, a, b => .shiftLeft a b
-  | .lshr, a, b => .shiftRight a b
-
-def COp.expr : COp → BVExpr w → BVExpr w → BVLogicalExpr
-  | .eq, a, b => .literal (.bin a .eq b)
-  | .ult, a, b => .literal (.bin a .ult b)
-  | .ule, a, b => .not (.literal (.bin b .ult a))
-
-def castExpr (v : Nat) (e : BVExpr w) : BVExpr v :=
-  if h : w ≤ v then .append (.const (0#(v - w))) e (by omega) else .extract 0 v e
-
-def iteRes : {t : Ty} → BVLogicalExpr → Res t → Res t → Res t
-  | .bool, c, a, b => .ite c a b
-  | .bv _, c, a, b => fun k => .ite c (a k) (b k)
-
-/-- The value half of the translation. -/
-def tr : Tm t → Res t
-  | .var i _ => fun k => k (.var i)
-  | .lit w n => fun k => k (.const (BitVec.ofNat w n))
-  | .blit b => .const b
-  | .bin op a b => fun k => tr a (fun x => tr b (fun y => k (op.expr x y)))
-  | .not a => fun k => tr a (fun x => k (.un .not x))
-  | .cast v a => fun k => tr a (fun x => k (castExpr v x))
-  | .extract lo len a => fun k => tr a (fun x => k (.extract lo len x))
-  | .cmp op a b => tr a (fun x => tr b (fun y => op.expr x y))
-  | .bnot a => .not (tr a)
-  | .band a b => .gate .and (tr a) (tr b)
-  | .bor a b => .gate .or (tr a) (tr b)
-  | .beq a b => .gate .beq (tr a) (tr b)
-  | .ite c a b => iteRes (tr c) (tr a) (tr b)
-  | .assert _ a => tr a
-  | .seq _ b => tr b
-
-def andE (a b : BVLogicalExpr) : BVLogicalExpr := .gate .and a b
-
-/-- The trap half: true iff evaluation does not trap. -/
-def okT : Tm t → BVLogicalExpr
-  | .var .. | .lit .. | .blit _ => .const true
-  | .bin _ a b => andE (okT a) (okT b)
-  | .not a => okT a
-  | .cast _ a => okT a
-  | .extract _ _ a => okT a
-  | .cmp _ a b => andE (okT a) (okT b)
-  | .bnot a => okT a
-  | .band a b => andE (okT a) (.gate .or (.not (tr a)) (okT b))
-  | .bor a b => andE (okT a) (.gate .or (tr a) (okT b))
-  | .beq a b => andE (okT a) (okT b)
-  | .ite c a b => andE (okT c) (.ite (tr c) (okT a) (okT b))
-  | .assert c a => andE (okT c) (andE (tr c) (okT a))
-  | .seq a b => andE (okT a) (okT b)
-
-/-! ## Correctness of the translation -/
-
-section
-variable (A : Env)
-
-/-- A continuation that only looks at the value of the word it is given. -/
-def Ext (k : BVExpr w → BVLogicalExpr) : Prop :=
-  ∀ e, (k e).eval A = (k (.const (e.eval A))).eval A
-
-/-- What `tr` must satisfy, by the type of the term. -/
-def Good : {t : Ty} → Tm t → Prop
-  | .bool, x => BVLogicalExpr.eval A (tr x) = val A x
-  | .bv _, x => ∀ k, Ext A k → BVLogicalExpr.eval A (tr x k) = (k (.const (val A x))).eval A
-
-theorem BOp.expr_eval (op : BOp) (x y : BVExpr w) :
-    (op.expr x y).eval A = op.eval (x.eval A) (y.eval A) := by
-  cases op <;> simp [BOp.expr, BOp.eval, BVBinOp.eval, BVUnOp.eval, BitVec.sub_eq_add_neg,
-    BitVec.neg_eq_not_add]
-
-theorem COp.expr_eval (op : COp) (x y : BVExpr w) :
-    (op.expr x y).eval A = op.eval (x.eval A) (y.eval A) := by
-  cases op <;> simp [COp.expr, COp.eval, BVPred.eval, BVBinPred.eval, BitVec.ule_eq_not_ult]
-
-private theorem toNat_rec {a b : Nat} (h : a = b) (x : BitVec b) :
-    (h ▸ x : BitVec a).toNat = x.toNat := by subst h; rfl
-
-theorem castExpr_eval (v : Nat) (e : BVExpr w) :
-    (castExpr v e).eval A = (e.eval A).setWidth v := by
-  unfold castExpr
-  split
-  · rename_i h
-    apply BitVec.eq_of_toNat_eq
-    simp only [BVExpr.eval]
-    rw [toNat_rec, BitVec.toNat_append, BitVec.toNat_setWidth]
-    have hx := (e.eval A).isLt
-    have : 2 ^ w ≤ 2 ^ v := Nat.pow_le_pow_right (by omega) h
-    simp only [BitVec.toNat_ofNat, Nat.zero_mod, Nat.zero_shiftLeft, Nat.zero_or]
-    rw [Nat.mod_eq_of_lt (by omega)]
+theorem sub_eq_not (x y : BitVec w) : ~~~(~~~x + y) = x - y := by
+  apply BitVec.eq_of_toNat_eq
+  have := x.isLt
+  have := y.isLt
+  simp only [BitVec.toNat_not, BitVec.toNat_add, BitVec.toNat_sub]
+  by_cases h : y.toNat ≤ x.toNat
+  · rw [Nat.mod_eq_of_lt (a := _ + y.toNat) (by omega), Nat.mod_eq_sub_mod (by omega),
+      Nat.mod_eq_of_lt (by omega)]
     omega
-  · rename_i h
-    simp only [BVExpr.eval_extract]
-    rw [BitVec.setWidth_eq_extractLsb' (by omega)]
+  · rw [Nat.mod_eq_sub_mod (a := _ + y.toNat) (by omega),
+      Nat.mod_eq_of_lt (a := _ - 2 ^ w) (by omega), Nat.mod_eq_of_lt (by omega)]
+    omega
 
-theorem ext_comp {k : BVExpr v → BVLogicalExpr} (hk : Ext A k) (f : BVExpr w → BVExpr v)
-    (hf : ∀ e, (f e).eval A = (f (.const (e.eval A))).eval A) : Ext A (fun e => k (f e)) := by
-  intro e
-  simp only
-  rw [hk (f e), hk (f (.const _)), hf e]
+/-- The carry out of `~x + y` is `x < y`. -/
+theorem carry_ult (x y : BitVec w) :
+    ((0#1 ++ ~~~x) + (0#1 ++ y)).extractLsb' w 1 = BitVec.ofBool (x.ult y) := by
+  apply BitVec.eq_of_toNat_eq
+  have hx := x.isLt
+  have hy := y.isLt
+  have h2 : 2 ^ (1 + w) = 2 * 2 ^ w := by rw [Nat.pow_add]
+  have e1 : (0#1 ++ ~~~x).toNat = 2 ^ w - 1 - x.toNat := by simp
+  have e2 : (0#1 ++ y).toNat = y.toNat := by simp
+  have e3 : (BitVec.ofBool (x.ult y)).toNat = if x.toNat < y.toNat then 1 else 0 := by
+    simp only [BitVec.ult, BitVec.toNat_ofBool]
+    by_cases h : x.toNat < y.toNat <;> simp [h]
+  simp only [BitVec.extractLsb'_toNat, BitVec.toNat_add, e1, e2, e3, Nat.shiftRight_eq_div_pow,
+    Nat.pow_one]
+  rw [Nat.mod_eq_of_lt (a := _ + y.toNat) (by omega)]
+  split
+  · rw [show 2 ^ w - 1 - x.toNat + y.toNat = (y.toNat - x.toNat - 1) + 2 ^ w from by omega,
+      Nat.add_div_right _ (by omega), Nat.div_eq_of_lt (by omega)]
+  · rw [Nat.div_eq_of_lt (by omega)]
 
-theorem good : ∀ {t : Ty} (x : Tm t), Good A x := by
-  intro t x
-  induction x with
-  | var i w =>
-    intro k hk
-    simp only [tr]
-    rw [hk]
-    simp [val]
-  | lit w n => intro k hk; simp [tr, val]
-  | blit b => simp [Good, tr, val]
-  | bin op a b iha ihb =>
-    intro k hk
-    simp only [tr]
-    have hb : ∀ x, Ext A (fun y => k (op.expr x y)) := fun x =>
-      ext_comp A hk _ (fun e => by simp [BOp.expr_eval])
-    have h1 : Ext A (fun x => tr b (fun y => k (op.expr x y))) := by
-      intro e
-      simp only
-      rw [ihb _ (hb e), ihb _ (hb _), hk, hk (op.expr (.const _) _)]
-      simp [BOp.expr_eval]
-    rw [iha _ h1, ihb _ (hb _), hk]
-    simp [BOp.expr_eval, val]
-  | not a ih =>
-    intro k hk
-    simp only [tr]
-    rw [ih _ (ext_comp A hk _ (fun e => by simp [BVUnOp.eval])), hk]
-    simp [val, BVUnOp.eval]
-  | cast v a ih =>
-    intro k hk
-    simp only [tr]
-    rw [ih _ (ext_comp A hk _ (fun e => by simp [castExpr_eval])), hk]
-    simp [val, castExpr_eval]
-  | extract lo len a ih =>
-    intro k hk
-    simp only [tr]
-    rw [ih _ (ext_comp A hk _ (fun e => by simp)), hk]
-    simp [val]
-  | cmp op a b iha ihb =>
-    rename_i w
-    show BVLogicalExpr.eval A (tr a (fun x => tr b (fun y => op.expr x y))) = _
-    have hb : ∀ x : BVExpr w, Ext A (fun y => op.expr x y) := fun x e => by simp [COp.expr_eval]
-    have h1 : Ext A (fun x : BVExpr w => tr b (fun y => op.expr x y)) := by
-      intro e
-      simp only
-      rw [ihb _ (hb e), ihb _ (hb _)]
-      simp [COp.expr_eval]
-    rw [iha _ h1, ihb _ (hb _)]
-    simp [COp.expr_eval, val]
-  | bnot a ih =>
-    show BVLogicalExpr.eval A (.not (tr a)) = _
-    simp only [BVLogicalExpr.eval_not]
-    rw [show BVLogicalExpr.eval A (tr a) = val A a from ih]
-    rfl
-  | band a b iha ihb =>
-    show BVLogicalExpr.eval A (.gate .and (tr a) (tr b)) = _
-    simp only [BVLogicalExpr.eval_gate]
-    rw [show BVLogicalExpr.eval A (tr a) = val A a from iha,
-      show BVLogicalExpr.eval A (tr b) = val A b from ihb]
-    rfl
-  | bor a b iha ihb =>
-    show BVLogicalExpr.eval A (.gate .or (tr a) (tr b)) = _
-    simp only [BVLogicalExpr.eval_gate]
-    rw [show BVLogicalExpr.eval A (tr a) = val A a from iha,
-      show BVLogicalExpr.eval A (tr b) = val A b from ihb]
-    rfl
-  | beq a b iha ihb =>
-    show BVLogicalExpr.eval A (.gate .beq (tr a) (tr b)) = _
-    simp only [BVLogicalExpr.eval_gate]
-    rw [show BVLogicalExpr.eval A (tr a) = val A a from iha,
-      show BVLogicalExpr.eval A (tr b) = val A b from ihb]
-    rfl
-  | ite c a b ihc iha ihb =>
-    rename_i ty
-    have hc : BVLogicalExpr.eval A (tr c) = val A c := ihc
-    cases ty with
-    | bool =>
-      show BVLogicalExpr.eval A (.ite (tr c) (tr a) (tr b)) = _
-      have ha : BVLogicalExpr.eval A (tr a) = val A a := iha
-      have hb : BVLogicalExpr.eval A (tr b) = val A b := ihb
-      simp only [BVLogicalExpr.eval_ite, hc, ha, hb, val]
-      cases val A c <;> rfl
-    | bv w =>
-      intro k hk
-      show BVLogicalExpr.eval A (.ite (tr c) (tr a k) (tr b k)) = _
-      simp only [BVLogicalExpr.eval_ite, hc, iha k hk, ihb k hk, val]
-      cases val A c <;> rfl
-  | assert c a _ iha =>
-    rename_i ty _
-    cases ty with
-    | bool => exact iha
-    | bv w => exact iha
-  | seq a b _ ihb =>
-    rename_i _ ty _
-    cases ty with
-    | bool => exact ihb
-    | bv w => exact ihb
+/-- A word is all ones iff two halves that cover it are. -/
+theorem halves (x : BitVec w) (h : Nat) (h1 : w ≤ 2 * h) (h2 : h ≤ w) :
+    x.extractLsb' 0 h &&& x.extractLsb' (w - h) h = BitVec.allOnes h ↔ x = BitVec.allOnes w := by
+  constructor
+  · intro H
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have := fun j => congrArg (fun (y : BitVec h) => y.getLsbD j) H
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_extractLsb', BitVec.getLsbD_allOnes] at this
+    simp only [BitVec.getLsbD_allOnes, hi, decide_true]
+    by_cases hh : i < h
+    · have := this i
+      simp [hh] at this
+      exact this.1
+    · have := this (i - (w - h))
+      have hlt : i - (w - h) < h := by omega
+      simp [hlt] at this
+      rw [show w - h + (i - (w - h)) = i by omega] at this
+      exact this.2
+  · intro H
+    subst H
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+    omega
 
-theorem tr_correct (x : Tm .bool) : BVLogicalExpr.eval A (tr x) = val A x := good A x
+theorem not_xor_all (x y : BitVec w) : ~~~(x ^^^ y) = BitVec.allOnes w ↔ x = y := by
+  constructor
+  · intro H
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have := congrArg (fun z => z.getLsbD i) H
+    simp [hi] at this
+    simpa [hi] using this
+  · intro H; subst H; simp
 
-theorem okT_correct : ∀ {t : Ty} (x : Tm t), (okT x).eval A = ok A x := by
-  intro t x
-  induction x with
-  | var | lit | blit => rfl
-  | bin _ a b iha ihb => simp [okT, andE, ok, iha, ihb, Gate.eval]
-  | not a ih => simpa [okT, ok] using ih
-  | cast _ a ih => simpa [okT, ok] using ih
-  | extract _ _ a ih => simpa [okT, ok] using ih
-  | cmp _ a b iha ihb => simp [okT, andE, ok, iha, ihb, Gate.eval]
-  | bnot a ih => simpa [okT, ok] using ih
-  | band a b iha ihb => simp [okT, andE, ok, iha, ihb, Gate.eval, tr_correct]
-  | bor a b iha ihb => simp [okT, andE, ok, iha, ihb, Gate.eval, tr_correct]
-  | beq a b iha ihb => simp [okT, andE, ok, iha, ihb, Gate.eval]
-  | ite c a b ihc iha ihb =>
-    simp only [okT, andE, ok, BVLogicalExpr.eval_gate, BVLogicalExpr.eval_ite, ihc, iha, ihb,
-      tr_correct, Gate.eval]
-    cases val A c <;> rfl
-  | assert c a ihc iha =>
-    simp only [okT, andE, ok, BVLogicalExpr.eval_gate, ihc, iha, tr_correct, Gate.eval]
-    cases ok A c <;> cases val A c <;> rfl
-  | seq a b iha ihb => simp [okT, andE, ok, iha, ihb, Gate.eval]
+/-- The bit-blaster casts along an equation of widths with `▸`. -/
+theorem rec_eq_cast {a b : Nat} (h : a = b) (x : BitVec b) :
+    (h ▸ x : BitVec a) = x.cast h.symm := by subst h; rfl
 
-end
+theorem append_eq_setWidth (x : BitVec w) (v : Nat) (h : w ≤ v) (hv : v - w + w = v) :
+    (0#(v - w) ++ x).cast hv = x.setWidth v := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_cast, BitVec.toNat_append, BitVec.toNat_setWidth]
+  have hx := x.isLt
+  have : 2 ^ w ≤ 2 ^ v := Nat.pow_le_pow_right (by omega) h
+  simp only [BitVec.toNat_ofNat, Nat.zero_mod, Nat.zero_shiftLeft, Nat.zero_or]
+  rw [Nat.mod_eq_of_lt (by omega)]
 
-/-! ## Normalization: operands of commutative operators in a fixed order
+/-- The word whose every bit is `b`. -/
+def rep (w : Nat) (b : Bool) : BitVec w := (BitVec.replicate w (BitVec.ofBool b)).cast (Nat.one_mul w)
 
-SAT solvers cannot see that `a * b` and `b * a` are the same circuit (multiplier
-commutativity is a classic hard instance). Before bit-blasting, the kernel orders the
-operands of `& | ^ +% *%` by their rendering, so both become one AIG node. `norm_val` and
-`norm_ok` prove this changes neither the value nor whether the term traps. -/
+theorem rep_getLsbD (b : Bool) (w i : Nat) : (rep w b).getLsbD i = (b && decide (i < w)) := by
+  rw [rep, BitVec.getLsbD_cast, BitVec.getLsbD_replicate, Nat.one_mul]
+  cases b <;> simp [Nat.mod_one]
 
-def BOp.comm : BOp → Bool
-  | .and | .or | .xor | .add | .mul => true
+/-! ## Word expressions that carry their meaning, shared in memory -/
+
+/-- A word expression of the bit-blaster that denotes `f`. -/
+def Meaning (f : Env → BitVec w) : Type := { e : BVExpr w // ∀ A, e.eval A = f A }
+
+/-- The same expression, under another description of its meaning. -/
+@[inline] def Meaning.as {f g : Env → BitVec w} (e : Meaning f) (h : ∀ A, f A = g A) : Meaning g :=
+  ⟨e.1, fun A => (e.2 A).trans (h A)⟩
+
+/-- The expressions built so far. -/
+abbrev Seen := Std.HashSet BVExpr.Cache.Key
+
+abbrev Build := StateM Seen
+
+/-- The expression built earlier that equals `e`, if there is one. -/
+def share {f : Env → BitVec w} (e : Meaning f) : Build (Meaning f) := fun s =>
+  match h : s.get? ⟨w, e.1⟩ with
+  | some ⟨v, e'⟩ =>
+    have hk : (⟨v, e'⟩ : BVExpr.Cache.Key) = ⟨w, e.1⟩ := by
+      have := Std.HashSet.get?_beq (m := s) (k := (⟨w, e.1⟩ : BVExpr.Cache.Key))
+      rw [h] at this
+      simpa using this
+    have hv : v = w := congrArg BVExpr.Cache.Key.w hk
+    (⟨hv ▸ e', by subst hv; cases hk; exact e.2⟩, s)
+  | none => (e, s.insert ⟨w, e.1⟩)
+
+/-! ### Words -/
+
+def varE (i w : Nat) : Build (Meaning fun A => (A.get i).bv.truncate w) :=
+  share ⟨.var i, fun _ => by simp⟩
+
+def constE (x : BitVec w) : Build (Meaning fun _ => x) := share ⟨.const x, fun _ => rfl⟩
+
+def notE {f : Env → BitVec w} (a : Meaning f) : Build (Meaning fun A => ~~~(f A)) :=
+  share ⟨.un .not a.1, fun A => by simp [BVUnOp.eval, a.2]⟩
+
+def binE (op : BVBinOp) {f g : Env → BitVec w} (a : Meaning f) (b : Meaning g) :
+    Build (Meaning fun A => op.eval (f A) (g A)) :=
+  share ⟨.bin a.1 op b.1, fun A => by simp [a.2, b.2]⟩
+
+/-- The operands of a commutative operator in one order (by hash), so that `a * b` and `b * a`
+become one circuit: a SAT solver cannot see that they are equal (multiplier commutativity is a
+classic hard instance). -/
+def commE (op : BVBinOp) (hop : ∀ x y : BitVec w, op.eval x y = op.eval y x)
+    {f g : Env → BitVec w} (a : Meaning f) (b : Meaning g) :
+    Build (Meaning fun A => op.eval (f A) (g A)) :=
+  if hash b.1 < hash a.1 then do return (← binE op b a).as fun _ => hop _ _ else binE op a b
+
+def andE {f g : Env → BitVec w} (a : Meaning f) (b : Meaning g) :
+    Build (Meaning fun A => f A &&& g A) :=
+  commE .and (BitVec.and_comm · ·) a b
+
+def orE {f g : Env → BitVec w} (a : Meaning f) (b : Meaning g) :
+    Build (Meaning fun A => f A ||| g A) :=
+  commE .or (BitVec.or_comm · ·) a b
+
+def xorE {f g : Env → BitVec w} (a : Meaning f) (b : Meaning g) :
+    Build (Meaning fun A => f A ^^^ g A) :=
+  commE .xor (BitVec.xor_comm · ·) a b
+
+def addE {f g : Env → BitVec w} (a : Meaning f) (b : Meaning g) :
+    Build (Meaning fun A => f A + g A) :=
+  commE .add (BitVec.add_comm · ·) a b
+
+/-- `a - b`, as `~(~a + b)`. -/
+def subE {f g : Env → BitVec w} (a : Meaning f) (b : Meaning g) :
+    Build (Meaning fun A => f A - g A) := do
+  return (← notE (← addE (← notE a) b)).as fun _ => sub_eq_not _ _
+
+def extractE (lo len : Nat) {f : Env → BitVec w} (a : Meaning f) :
+    Build (Meaning fun A => (f A).extractLsb' lo len) :=
+  share ⟨.extract lo len a.1, fun A => by simp [a.2]⟩
+
+def opE (op : BOp) {f g : Env → BitVec w} (a : Meaning f) (b : Meaning g) :
+    Build (Meaning fun A => op.eval (f A) (g A)) :=
+  match op with
+  | .and => andE a b
+  | .or => orE a b
+  | .xor => xorE a b
+  | .add => addE a b
+  | .sub => subE a b
+  | .mul => commE .mul (BitVec.mul_comm · ·) a b
+  | .udiv => binE .udiv a b
+  | .urem => binE .umod a b
+  | .shl => share ⟨.shiftLeft a.1 b.1, fun A => by simp [BOp.eval, a.2, b.2]⟩
+  | .lshr => share ⟨.shiftRight a.1 b.1, fun A => by simp [BOp.eval, a.2, b.2]⟩
+
+/-- Zero-extend or truncate to `v` bits. -/
+def castE (v : Nat) {f : Env → BitVec w} (a : Meaning f) :
+    Build (Meaning fun A => (f A).setWidth v) :=
+  if hw : w = v then pure ⟨hw ▸ a.1, fun A => by subst hw; simp [a.2]⟩
+  else if h : w ≤ v then do
+    let z ← constE (0#(v - w))
+    have hv : v = v - w + w := by omega
+    share ⟨.append z.1 a.1 hv, fun A => by
+      simp only [BVExpr.eval, z.2, a.2]
+      exact (rec_eq_cast hv _).trans (append_eq_setWidth _ _ h hv.symm)⟩
+  else do
+    return (← extractE 0 v a).as fun A => by rw [BitVec.setWidth_eq_extractLsb' (by omega)]
+
+/-! ### Booleans: 1-bit words -/
+
+/-- A 1-bit expression that denotes the Boolean `p`. -/
+abbrev Bit (p : Env → Bool) : Type := Meaning fun A => BitVec.ofBool (p A)
+
+def bitE (b : Bool) : Build (Bit fun _ => b) := constE (BitVec.ofBool b)
+
+/-- The constant 1 (most subterms cannot trap). -/
+def isTrue (e : BVExpr 1) : Bool :=
+  match e with
+  | .const x => x == 1#1
   | _ => false
 
-def norm : Tm t → Tm t
-  | .bin op a b =>
-    let a' := norm a
-    let b' := norm b
-    if op.comm && decide (b'.render < a'.render) then .bin op b' a' else .bin op a' b'
-  | .var i w => .var i w
-  | .lit w n => .lit w n
-  | .blit b => .blit b
-  | .not a => .not (norm a)
-  | .cast v a => .cast v (norm a)
-  | .extract lo len a => .extract lo len (norm a)
-  | .cmp op a b => .cmp op (norm a) (norm b)
-  | .bnot a => .bnot (norm a)
-  | .band a b => .band (norm a) (norm b)
-  | .bor a b => .bor (norm a) (norm b)
-  | .beq a b => .beq (norm a) (norm b)
-  | .ite c a b => .ite (norm c) (norm a) (norm b)
-  | .assert c a => .assert (norm c) (norm a)
-  | .seq a b => .seq (norm a) (norm b)
+theorem isTrue_bit {p : Env → Bool} (a : Bit p) (h : isTrue a.1 = true) : p A = true := by
+  have h1 : a.1.eval A = 1#1 := by
+    generalize a.1 = e at h
+    unfold isTrue at h
+    split at h <;> simp_all
+  have h2 := h1.symm.trans (a.2 A)
+  cases hp : p A
+  · simp [hp] at h2
+  · rfl
 
-theorem BOp.eval_comm (op : BOp) (h : op.comm = true) (x y : BitVec w) :
-    op.eval x y = op.eval y x := by
-  cases op <;> simp [BOp.comm] at h <;> simp only [BOp.eval]
-  · exact BitVec.and_comm x y
-  · exact BitVec.or_comm x y
-  · exact BitVec.xor_comm x y
-  · exact BitVec.add_comm x y
-  · exact BitVec.mul_comm x y
+def bandE {p q : Env → Bool} (a : Bit p) (b : Bit q) : Build (Bit fun A => p A && q A) :=
+  if ha : isTrue a.1 then pure (b.as fun A => by simp [isTrue_bit a ha])
+  else if hb : isTrue b.1 then pure (a.as fun A => by simp [isTrue_bit b hb])
+  else do return (← andE a b).as fun A => by cases h : p A <;> cases h' : q A <;> simp [h, h']
 
-theorem norm_val_ok (A : Env) : ∀ {t : Ty} (x : Tm t),
-    val A (norm x) = val A x ∧ ok A (norm x) = ok A x := by
-  intro t x
-  induction x with
-  | var | lit | blit => exact ⟨rfl, rfl⟩
-  | bin op a b iha ihb =>
-    simp only [norm]
-    split
-    · rename_i h
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-      refine ⟨?_, ?_⟩
-      · simp only [val, iha.1, ihb.1]; exact BOp.eval_comm op h.1 _ _
-      · simp only [ok, iha.2, ihb.2]; exact Bool.and_comm _ _
-    · exact ⟨by simp only [val, iha.1, ihb.1], by simp only [ok, iha.2, ihb.2]⟩
-  | not a ih => exact ⟨by simp only [norm, val, ih.1], by simp only [norm, ok, ih.2]⟩
-  | cast v a ih => exact ⟨by simp only [norm, val, ih.1], by simp only [norm, ok, ih.2]⟩
-  | extract lo len a ih => exact ⟨by simp only [norm, val, ih.1], by simp only [norm, ok, ih.2]⟩
-  | cmp op a b iha ihb =>
-    exact ⟨by simp only [norm, val, iha.1, ihb.1], by simp only [norm, ok, iha.2, ihb.2]⟩
-  | bnot a ih => exact ⟨by simp only [norm, val, ih.1], by simp only [norm, ok, ih.2]⟩
-  | band a b iha ihb =>
-    exact ⟨by simp only [norm, val, iha.1, ihb.1], by simp only [norm, ok, iha.1, iha.2, ihb.2]⟩
-  | bor a b iha ihb =>
-    exact ⟨by simp only [norm, val, iha.1, ihb.1], by simp only [norm, ok, iha.1, iha.2, ihb.2]⟩
-  | beq a b iha ihb =>
-    exact ⟨by simp only [norm, val, iha.1, ihb.1], by simp only [norm, ok, iha.2, ihb.2]⟩
-  | ite c a b ihc iha ihb =>
-    exact ⟨by simp only [norm, val, ihc.1, iha.1, ihb.1],
-      by simp only [norm, ok, ihc.1, ihc.2, iha.2, ihb.2]⟩
-  | assert c a ihc iha =>
-    exact ⟨by simp only [norm, val, iha.1], by simp only [norm, ok, ihc.1, ihc.2, iha.2]⟩
-  | seq a b iha ihb =>
-    exact ⟨by simp only [norm, val, ihb.1], by simp only [norm, ok, iha.2, ihb.2]⟩
+def borE {p q : Env → Bool} (a : Bit p) (b : Bit q) : Build (Bit fun A => p A || q A) :=
+  if hb : isTrue b.1 then pure (b.as fun A => by simp [isTrue_bit b hb])
+  else do return (← orE a b).as fun A => by cases h : p A <;> cases h' : q A <;> simp [h, h']
+
+def bnotE {p : Env → Bool} (a : Bit p) : Build (Bit fun A => !p A) := do
+  return (← notE a).as fun A => by cases h : p A <;> simp [h]
+
+def beqE {p q : Env → Bool} (a : Bit p) (b : Bit q) : Build (Bit fun A => p A == q A) := do
+  return (← notE (← xorE a b)).as fun A => by
+    cases h : p A <;> cases h' : q A <;> simp only [h, h'] <;> rfl
+
+/-- Are all bits set? Both halves are (they overlap when the width is odd). -/
+def allE : {w : Nat} → {f : Env → BitVec w} → Meaning f →
+    Build (Bit fun A => f A == BitVec.allOnes w)
+  | 0, f, _ => do
+    return (← bitE true).as fun A => by
+      have : f A = BitVec.allOnes 0 := BitVec.eq_of_zero_length rfl
+      simp [this]
+  | 1, f, a => pure (a.as fun A =>
+      (by decide : ∀ x : BitVec 1, x = BitVec.ofBool (x == BitVec.allOnes 1)) (f A))
+  | w + 2, f, a => do
+    let lo ← extractE 0 ((w + 3) / 2) a
+    let hi ← extractE (w + 2 - (w + 3) / 2) ((w + 3) / 2) a
+    return (← allE (← andE lo hi)).as fun A => by
+      have := halves (f A) ((w + 3) / 2) (by omega) (by omega)
+      congr 1
+      rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
+      exact this
+termination_by w => w
+
+def eqE {f g : Env → BitVec w} (a : Meaning f) (b : Meaning g) :
+    Build (Bit fun A => f A == g A) := do
+  return (← allE (← notE (← xorE a b))).as fun A => by
+    congr 1
+    rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
+    exact not_xor_all _ _
+
+/-- `a < b`: the carry out of `~a + b`. -/
+def ultE {f g : Env → BitVec w} (a : Meaning f) (b : Meaning g) :
+    Build (Bit fun A => (f A).ult (g A)) := do
+  let z ← constE 0#1
+  let na ← notE a
+  let x : Meaning fun A => 0#1 ++ ~~~(f A) ←
+    share ⟨.append z.1 na.1 rfl, fun A => by simp [z.2, na.2]⟩
+  let y : Meaning fun A => 0#1 ++ g A ←
+    share ⟨.append z.1 b.1 rfl, fun A => by simp [z.2, b.2]⟩
+  return (← extractE w 1 (← addE x y)).as fun _ => carry_ult _ _
+
+def cmpE (op : COp) {f g : Env → BitVec w} (a : Meaning f) (b : Meaning g) :
+    Build (Bit fun A => op.eval (f A) (g A)) :=
+  match op with
+  | .eq => eqE a b
+  | .ult => ultE a b
+  | .ule => do
+    return (← bnotE (← ultE b a)).as fun A => by simp [COp.eval, BitVec.ule_eq_not_ult]
+
+/-- `if c then a else b`, bit by bit: `(c̄ & a) | (~c̄ & b)`, `c̄` the bit `c` repeated. -/
+def iteE {p : Env → Bool} {f g : Env → BitVec w} (c : Bit p) (a : Meaning f) (b : Meaning g) :
+    Build (Meaning fun A => if p A then f A else g A) :=
+  if h : a.1 = b.1 then pure (a.as fun A => by
+    have := (a.2 A).symm.trans ((congrArg (·.eval A) h).trans (b.2 A))
+    cases p A <;> simp [this])
+  else do
+  let m : Meaning fun A => rep w (p A) ←
+    share ⟨.replicate w c.1 (Nat.one_mul w).symm, fun A => by
+      simp only [BVExpr.eval, c.2]
+      exact rec_eq_cast (Nat.one_mul w).symm _⟩
+  let x ← andE m a
+  let y ← andE (← notE m) b
+  return (← orE x y).as fun A => by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_not, rep_getLsbD, hi]
+    cases p A <;> simp
+
+/-! ## The translation -/
+
+/-- The width of the word a value of the type is translated to. -/
+abbrev width : Ty → Nat
+  | .bool => 1
+  | .bv w => w
+
+/-- The word a value is translated to. -/
+abbrev enc : (t : Ty) → t.den → BitVec (width t)
+  | .bool, b => BitVec.ofBool b
+  | .bv _, x => x
+
+theorem enc_ite (t : Ty) (c : Bool) (x y : t.den) :
+    enc t (if c then x else y) = if c then enc t x else enc t y := by cases c <;> rfl
+
+/-- The value of a term, and whether its evaluation does not trap, as word expressions. -/
+def trans : {t : Ty} → (x : Tm t) →
+    Build (Meaning (fun A => enc t (val A x)) × Bit (fun A => ok A x))
+  | _, .var i w => return (← varE i w, ← bitE true)
+  | _, .lit w n => return (← constE (BitVec.ofNat w n), ← bitE true)
+  | _, .blit b => return (← bitE b, ← bitE true)
+  | _, .bin op a b => do
+    let (va, oa) ← trans a
+    let (vb, ob) ← trans b
+    return (← opE op va vb, ← bandE oa ob)
+  | _, .not a => do
+    let (va, oa) ← trans a
+    return (← notE va, oa)
+  | _, .cast v a => do
+    let (va, oa) ← trans a
+    return (← castE v va, oa)
+  | _, .extract lo len a => do
+    let (va, oa) ← trans a
+    return (← extractE lo len va, oa)
+  | _, .cmp op a b => do
+    let (va, oa) ← trans a
+    let (vb, ob) ← trans b
+    return (← cmpE op va vb, ← bandE oa ob)
+  | _, .bnot a => do
+    let (va, oa) ← trans a
+    return (← bnotE va, oa)
+  | _, .band a b => do
+    let (va, oa) ← trans a
+    let (vb, ob) ← trans b
+    return (← bandE va vb, ← bandE oa (← borE (← bnotE va) ob))
+  | _, .bor a b => do
+    let (va, oa) ← trans a
+    let (vb, ob) ← trans b
+    return (← borE va vb, ← bandE oa (← borE va ob))
+  | _, .beq a b => do
+    let (va, oa) ← trans a
+    let (vb, ob) ← trans b
+    return (← beqE va vb, ← bandE oa ob)
+  | t, .ite c a b => do
+    let (vc, oc) ← trans c
+    let (va, oa) ← trans a
+    let (vb, ob) ← trans b
+    return ((← iteE vc va vb).as fun _ => (enc_ite t _ _ _).symm,
+      ← bandE oc ((← iteE vc oa ob).as fun _ => (apply_ite BitVec.ofBool _ _ _).symm))
+  | _, .assert c a => do
+    let (vc, oc) ← trans c
+    let (va, oa) ← trans a
+    return (va, ← bandE (← bandE oc vc) oa)
+  | _, .seq a b => do
+    let (_, oa) ← trans a
+    let (vb, ob) ← trans b
+    return (vb, ← bandE oa ob)
+
+/-- One bit: the claim evaluates, without trapping, to `true`. -/
+def claimBit (claim : Tm .bool) : Build (Bit fun A => ok A claim && val A claim) := do
+  let (v, o) ← trans claim
+  bandE o v
+
+end Blast
 
 /-! ## The rule -/
 
+open Std.Tactic.BVDecide Blast
+
 /-- The formula whose unsatisfiability proves `claim` valid. -/
 def goal (claim : Tm .bool) : BVLogicalExpr :=
-  let c := norm claim
-  .not (andE (okT c) (tr c))
+  .literal (.bin (claimBit claim {}).1.1 .eq (.const 0#1))
+
+theorem goal_eval (A : Env) (claim : Tm .bool) :
+    (goal claim).eval A = !(ok A claim && val A claim) := by
+  simp only [goal, BVLogicalExpr.eval_literal, BVPred.eval_bin, BVExpr.eval_const,
+    (claimBit claim {}).1.2 A, BVBinPred.eval_eq]
+  cases ok A claim && val A claim <;> rfl
 
 /-- The kernel's check of a `bv` proof: the certificate refutes `goal claim`. -/
 def checkBV (claim : Tm .bool) (cert : String) : Bool :=
@@ -358,8 +439,7 @@ theorem checkBV_sound (claim : Tm .bool) (cert : String) (h : checkBV claim cert
   rw [valid_iff]
   intro A
   have := hu A
-  simp only [goal, andE, BVLogicalExpr.eval_not, BVLogicalExpr.eval_gate, Gate.eval,
-    okT_correct, tr_correct, (norm_val_ok A claim).1, (norm_val_ok A claim).2] at this
+  rw [goal_eval] at this
   simpa using this
 
 end Clever.Kernel

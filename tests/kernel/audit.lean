@@ -18,9 +18,10 @@ tests/kernel/run.sh, which accepts only `propext`, `Classical.choice` and `Quot.
 #print axioms Clever.Kernel.consistent_kernel
 #print axioms Clever.Kernel.derives_valid
 #print axioms Clever.Kernel.kernel
-#print axioms Clever.Kernel.tr_correct
-#print axioms Clever.Kernel.okT_correct
-#print axioms Clever.Kernel.norm_val_ok
+#print axioms Clever.Kernel.Blast.share
+#print axioms Clever.Kernel.Blast.iteE
+#print axioms Clever.Kernel.Blast.trans
+#print axioms Clever.Kernel.goal_eval
 #print axioms Clever.Kernel.den_eq
 #print axioms Clever.Kernel.inferP_sound
 #print axioms Clever.Kernel.checkLaws_sound
