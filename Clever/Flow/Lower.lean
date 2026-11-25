@@ -1344,15 +1344,21 @@ partial def argText (d : Nat) : Core.CallArg → String
   | .refTemp e => "&" ++ exprText d e
 end
 
+/-- Is `f` an inline hardware MMIO extern (`Clever/Prelude/mmio.clv`)? Every MMIO extern gets
+a checking/state-preserving wrapper so `Optimize` and translation validation know `base` and
+`size` are unchanged across volatile MMIO calls and fences. -/
+def isMmioExtern (f : Core.Func) : Bool :=
+  f.isExtern && f.name.startsWith "clever_mmio_"
+
 /-- How a call of `f` is emitted. A function with `requires` clauses is called through its
 checking wrapper, which is a Flow function even for an `extern` (v1 §6.3). -/
 def callKind (f : Core.Func) : CallKind :=
-  if f.isExtern && f.requires.isEmpty then .extern else .direct
+  if f.isExtern && f.requires.isEmpty && !isMmioExtern f then .extern else .direct
 
 /-- The Flow function a call of `f` goes to: `f`, or for an `extern` with `requires` its
 checking wrapper `f$checked` (the import itself keeps the name `f`). -/
 def callTarget (f : Core.Func) : String :=
-  if f.isExtern && !f.requires.isEmpty then f.name ++ "$checked" else f.name
+  if f.isExtern && (!f.requires.isEmpty || isMmioExtern f) then f.name ++ "$checked" else f.name
 
 /-- The operand of a usable conjunct's side: a literal, a scalar constant, or a name that
 `var` resolves (a by-value scalar parameter, the result) or whose length `len` resolves (a
@@ -3517,8 +3523,25 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
         atSite (if r.pos.isNone then f.pos else r.pos) s!"requires {r.text}" do
           let c ← negated r.clause
           trapIf c (if r.boundary then .boundary else .contract)
+      let isMmio := kind == .extern && target.startsWith "clever_mmio_"
       let rs ← (resultVTys f.ret).mapM fun t => fresh t "ret"
-      emit (.call kind (if sret then [] else rs) target (ps.toList.map Operand.local))
+      if isMmio then
+        -- Pass `base` by value (zero pointer arguments to the extern!) and increment `ops`
+        -- in Flow, so local `Mmio` windows never escape and stay fully scalar-shadowed.
+        let p0 := ps[0]!
+        let ops ← fresh (.bv .w64) "mmio_ops"
+        emit (.load ops .w64 { base := .local p0, offset := 16 })
+        let isFence := target.startsWith "clever_mmio_fence_"
+        let callArgs ← if isFence then pure [] else do
+          let b ← fresh (.bv .w64) "mmio_base"
+          emit (.load b .w64 { base := .local p0, offset := 0 })
+          pure (.local b :: (ps.toList.drop 1).map Operand.local)
+        emit (.call .extern (if sret then [] else rs) target callArgs)
+        let ops1 ← fresh (.bv .w64) "mmio_ops1"
+        emit (.bin ops1 .add .w64 (.local ops) (.imm .w64 1))
+        emit (.store .w64 { base := .local p0, offset := 16 } (.local ops1))
+      else
+        emit (.call kind (if sret then [] else rs) target (ps.toList.map Operand.local))
       emit (.ret (if sret then [] else rs.map Operand.local))
     pure (ps.toList, ro.toList)
   let ((ps, readOnly), st) ← (act.run ctx).run {}
@@ -3539,11 +3562,18 @@ def lowerFunc (ctx : Ctx) (f : Core.Func) (name : String) (part : Part) (exporte
     st.thunks.toList, st.sites)
 
 /-- An `extern` function. An aggregate result uses the same hidden first `ptr` parameter as
-`Func.sret` (the `Import` record has no flag for it; see `docs/internals/lower.md`). -/
+`Func.sret` (the `Import` record has no flag for it; see `docs/internals/lower.md`).
+Hardware MMIO externs (`clever_mmio_*`) take `base: U64` by value instead of `&mut Mmio`. -/
 def lowerImport (f : Core.Func) : Import :=
-  { name := f.name
-    params := (if f.ret.isAggregate then [VTy.ptr] else []) ++ f.params.flatMap paramVTys
-    results := resultVTys f.ret }
+  if isMmioExtern f then
+    let ps :=
+      if f.name.startsWith "clever_mmio_fence_" then []
+      else .bv .w64 :: (f.params.drop 1).flatMap paramVTys
+    { name := f.name, params := ps, results := resultVTys f.ret }
+  else
+    { name := f.name
+      params := (if f.ret.isAggregate then [VTy.ptr] else []) ++ f.params.flatMap paramVTys
+      results := resultVTys f.ret }
 
 /-- Serialize a folded value with the layout of `Types.lean`. -/
 partial def writeValue (env : RecordEnv) (buf : Array UInt8) (off : Nat) (v : Value) :
@@ -3659,8 +3689,8 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
   for f in p.funcs do
     if f.isExtern then
       imps := imps.push (lowerImport f)
-      -- an extern with `requires` is called through a wrapper that checks them
-      unless f.requires.isEmpty do
+      -- an extern with `requires` (or an inline MMIO op) is called through a wrapper
+      unless f.requires.isEmpty && !isMmioExtern f do
         (fs, sites) := add fs sites (← lowerFunc ctx f (callTarget f) (.wrapper f.name .extern) false)
     else match f.body with
       | some b =>

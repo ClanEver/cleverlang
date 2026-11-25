@@ -1,0 +1,2 @@
+// Negative test: unproven runtime trap must be rejected by `clever c --freestanding`.
+export fun div_bad(a: U64, b: U64): U64 = a / b

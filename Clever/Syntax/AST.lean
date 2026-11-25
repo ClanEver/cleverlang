@@ -493,6 +493,8 @@ structure DataDecl where
   `requires` clauses are checked at every construction (the function `Name$new`). -/
   isValue : Bool := false
   requires : List (Pos × Expr) := []
+  /-- `@align(N)`: explicit minimum alignment in bytes (power of two, `0` = natural). -/
+  align : Nat := 0
   /-- Member functions written in the body (`data R(..) { fun f(this) .. }`): the parser
   lifts them to the top-level functions `R$f` (`Decl.expandMembers`), so this is `[]` after
   parsing. -/

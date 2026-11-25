@@ -17,6 +17,7 @@ import Clever.Flow.TailRec
 import Clever.Flow.CopySplit
 import Clever.Flow.DataFold
 import Clever.Flow.Sched
+import Clever.Flow.NoAbort
 import Clever.Flow.Interp
 import Clever.Flow.InterpFast
 import Clever.Backend.C
@@ -425,6 +426,20 @@ def withUnsafePrelude (prog : Syntax.Program) (toks : Array Syntax.Token) :
   unless (identsOf toks).any (["Perm", "RawPtr", "unsafe"].contains ·) do return prog
   return ⟨prog.decls ++ pre.decls⟩
 
+/-- The text of `Clever/Prelude/mmio.clv`: hardware MMIO capability and barriers.
+Lake does not track `include_str`: change this file when the prelude changes (rev 4). -/
+def mmioPrelude : String := include_str "Prelude/mmio.clv"
+
+/-- `prog` with the declarations of the MMIO prelude when it names `Mmio` or `MmioRegion`
+(and declares none of the prelude's names itself). -/
+def withMmioPrelude (prog : Syntax.Program) (toks : Array Syntax.Token) :
+    Except String Syntax.Program := do
+  let pre ← (Syntax.Parser.parseProgram mmioPrelude).mapError (s!"Clever/Prelude/mmio.clv:" ++ ·)
+  let names := pre.decls.map (·.name)
+  if prog.decls.any (names.contains ·.name) then return prog
+  unless (identsOf toks).any (["Mmio", "MmioRegion"].contains ·) do return prog
+  return ⟨prog.decls ++ pre.decls⟩
+
 /-- A resolved package build (`Pkg.resolve`) as a surface AST with the prelude
 declarations it uses, checked for `@hw` outside the prelude and for `@native` outside the
 prelude and package `std` (`Pkg.resolve` checked the packages of a combined source). -/
@@ -439,11 +454,11 @@ def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
     if let .data dd := d then
       if dd.capWorld then
         throw (dd.pos.errorAt "`@world` is reserved for the standard capabilities (Clever/Prelude/io.clv)")
-  -- the source is lexed once for the four preludes
+  -- the source is lexed once for the preludes
   let toks ← Syntax.Lexer.tokenize src
   let (prog, toks) ← withJsonPrelude prog toks
   withOrdPrelude (← withShowPrelude (← withCodecPrelude
-    (← withIoPrelude (← withUnsafePrelude (← withPrelude prog src toks) toks) src toks) src toks) src toks) src toks
+    (← withMmioPrelude (← withIoPrelude (← withUnsafePrelude (← withPrelude prog src toks) toks) src toks) toks) src toks) src toks) src toks
 
 /-- `parse`, also returning the package resolution of a combined source (`sealPackages`
 needs it; resolving lexes and parses every file again). -/
@@ -703,11 +718,24 @@ def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     Except String Flow.Module := do
   pure (← buildFlow core t optimize proven opts).module
 
+/-- Check `--freestanding` obligations: every `@noabort` obligation holds, AND every exported
+and reachable function has zero traps, zero heap allocations, and zero hosted extern calls. -/
+def checkFreestandingBuild (core : Core.Program) (m : Flow.Module) : Except String Unit := do
+  let (naLines, naOk) := Flow.NoAbort.report core m
+  unless naOk do
+    throw ("--freestanding (--require-noabort): an `@noabort` obligation failed:\n" ++
+      "\n".intercalate naLines)
+  let (fsErrs, fsOk) := Flow.NoAbort.checkFreestanding m
+  unless fsOk do
+    throw ("--freestanding: freestanding check failed:\n" ++ "\n".intercalate fsErrs)
+
 def compileC (src : String) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
     (count : Bool := false) (host : Backend.C.HostOpts := {}) : Except String String := do
   let core ← frontend src host.caps
-  Backend.C.emitCWith .native (← toFlow core .c optimize proven opts) count host
+  let m ← toFlow core .c optimize proven opts
+  if host.freestanding then checkFreestandingBuild core m
+  Backend.C.emitCWith .native m count host
 
 /-- The warnings of a build (SPEC-v1 §12.1): every check the optimizer proved fails whenever
 execution reaches it (an index or offset that is always out of bounds, a `requires` a call
@@ -751,6 +779,7 @@ def compileCWarn (file src : String) (optimize : Bool := true)
     Except String (String × List String) := do
   let core ← frontend src host.caps
   let b ← buildFlow core .c optimize proven opts
+  if host.freestanding then checkFreestandingBuild core b.module
   pure (← Backend.C.emitCWith .native b.module count host,
     frontWarnings file src core ++ b.warnings file)
 

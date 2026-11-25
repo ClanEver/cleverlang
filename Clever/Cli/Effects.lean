@@ -46,6 +46,9 @@ def requireNoabort (argv : List String) (k : List String → IO UInt32) : IO UIn
     return 2
   let some file := Cli.Trust.sourceOf (rest.drop 1)
     | IO.eprintln s!"clever {cmd}: --require-noabort: no source file"; return 2
+  -- With `--freestanding`, `Driver.compileCWarn` runs both the `@noabort` and the freestanding
+  -- checks on the exact Flow module of the build (the command's `--tv` and `--use-proofs`).
+  if cmd == "c" && rest.contains "--freestanding" then return ← k rest
   let some src ← readSrc file | return 2
   let core ← match Driver.frontend src (rest.contains "--caps=host") with
     | .ok c => pure c

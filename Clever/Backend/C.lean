@@ -193,6 +193,8 @@ structure HostOpts where
   caps       : Bool := false
   trapReturn : Bool := false
   heapHost   : Bool := false
+  /-- `--freestanding`: pure freestanding C11 with zero libc/heap/trap/runtime dependencies. -/
+  freestanding : Bool := false
   /-- `-g` (SPEC-v3 §6.6): the `.clv` file the `#line` directives name. A Flow block whose
   label starts with `line$N` (`Lower`, `Ctx.debugLines`) is printed after `#line N "file"`,
   so clang's DWARF maps its code to line `N` of the Clever source. -/
@@ -224,6 +226,8 @@ structure FCtx where
   used    : Std.HashMap String Unit
   /-- Printing the `wasm32` dialect. -/
   wasm    : Bool := false
+  /-- Printing freestanding C11 (`--freestanding`). -/
+  freestanding : Bool := false
   /-- `&` parameters, declared `const`: uses cast the qualifier away (they are only read). -/
   readOnly : List LocalId := []
   /-- `--trap=return`: a trap sets the trap flag and returns; so does every call of a function
@@ -247,6 +251,8 @@ structure MCtx where
   dataAlign : Std.HashMap String Nat := {}
   /-- Printing the `wasm32` dialect. -/
   wasm    : Bool := false
+  /-- Printing freestanding C11 (`--freestanding`). -/
+  freestanding : Bool := false
   /-- The counting build (`clever c --count-checks`, SPEC-v2 §7.3): a counter increment
   before every guard and at every function entry. Function name ↦ entry-counter index. -/
   count   : Option (Std.HashMap String Nat) := none
@@ -574,7 +580,9 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     let al := nextPow2 (max align 1)
     set { st with nStack := st.nStack + 1,
                   stackDecl := st.stackDecl.push s!"  _Alignas({al}) uint8_t {buf}[{max size 1}];" }
-    if size > 0 then emit s!"{ind}__builtin_memset({buf}, 0, {size});"
+    if size > 0 then
+      let fn := if fc.freestanding then "clv_memset" else "__builtin_memset"
+      emit s!"{ind}{fn}({buf}, 0, {size});"
     emit s!"{ind}{d} = {buf};"
   | .dataAddr dst seg => do
     let d ← expectDst fc dst .ptr "dataAddr"
@@ -613,11 +621,13 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
   | .memcpy dst src size => do
     let d ← addrExpr fc dst
     let s ← addrExpr fc src
-    if size > 0 then emit s!"{ind}__builtin_memmove({d}, {s}, {size});"
+    let fn := if fc.freestanding then "clv_memmove" else "__builtin_memmove"
+    if size > 0 then emit s!"{ind}{fn}({d}, {s}, {size});"
   | .memset dst byte size => do
     unless byte < 256 do fail s!"C backend: function {fc.fname}: memset byte {byte} > 255"
     let d ← addrExpr fc dst
-    if size > 0 then emit s!"{ind}__builtin_memset({d}, {byte}, {size});"
+    let fn := if fc.freestanding then "clv_memset" else "__builtin_memset"
+    if size > 0 then emit s!"{ind}{fn}({d}, {byte}, {size});"
   | .prim dsts p args => do
     let sig := p.flowSig
     unless sig.params.length == args.length && sig.results.length == dsts.length do
@@ -638,15 +648,19 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     | .error e => fail e
   | .vload dst lane n a => do
     let d ← expectDst fc dst (.vec lane n) "vload"
-    emit s!"{ind}__builtin_memcpy(&{d}, {← addrExpr fc a}, {n * lane.bytes});"
+    let fn := if fc.freestanding then "clv_memcpy" else "__builtin_memcpy"
+    emit s!"{ind}{fn}(&{d}, {← addrExpr fc a}, {n * lane.bytes});"
   | .vstore lane n a v => do
     let t ← opndTy fc v
     unless t == .vec lane n do
       fail s!"C backend: function {fc.fname}: vstore of {t}, expected {VTy.vec lane n}"
-    emit s!"{ind}__builtin_memcpy({← addrExpr fc a}, &{← plain fc v}, {n * lane.bytes});"
+    let fn := if fc.freestanding then "clv_memcpy" else "__builtin_memcpy"
+    emit s!"{ind}{fn}({← addrExpr fc a}, &{← plain fc v}, {n * lane.bytes});"
   | .assume c origin => do
     emit s!"{ind}CLV_ASSUME({← cond fc c}); /* {commentSafe origin} */"
   | .par callee ctx count => do
+    if fc.freestanding then
+      fail s!"C backend (--freestanding): function {fc.fname}: `par for` is forbidden in freestanding mode"
     let some (cname, f) := mc.funcs.get? callee
       | fail s!"C backend: function {fc.fname}: par over unknown function {callee}"
     unless f.paramTys == [.ptr, .bv .w64, .bv .w64] && f.results.isEmpty do
@@ -660,17 +674,25 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
   | .copyBytes dst src n => do
     let d ← addrExpr fc dst
     let s ← addrExpr fc src
-    emit s!"{ind}\{ size_t clv_n = (size_t){← plain fc n}; if (clv_n > 0) __builtin_memcpy({d}, {s}, clv_n); }"
+    let fn := if fc.freestanding then "clv_memcpy" else "__builtin_memcpy"
+    emit s!"{ind}\{ size_t clv_n = (size_t){← plain fc n}; if (clv_n > 0) {fn}({d}, {s}, clv_n); }"
   | .fillBytes dst byte n => do
     let d ← addrExpr fc dst
-    emit s!"{ind}\{ size_t clv_n = (size_t){← plain fc n}; if (clv_n > 0) __builtin_memset({d}, (int){← plain fc byte}, clv_n); }"
+    let fn := if fc.freestanding then "clv_memset" else "__builtin_memset"
+    emit s!"{ind}\{ size_t clv_n = (size_t){← plain fc n}; if (clv_n > 0) {fn}({d}, (uint8_t){← plain fc byte}, clv_n); }"
   | .halloc dst size al => do
+    if fc.freestanding then
+      fail s!"C backend (--freestanding): function {fc.fname}: heap allocation is forbidden in freestanding mode"
     let d ← expectDst fc dst .ptr "halloc"
     emit s!"{ind}{d} = clv_halloc((uint64_t){← plain fc size}, {al}u);"
     if fc.trapRet then emit s!"{ind}if (CLV_TRAPPED) {zeroReturn fc.results}"
   | .hfree p => do
+    if fc.freestanding then
+      fail s!"C backend (--freestanding): function {fc.fname}: heap free is forbidden in freestanding mode"
     emit s!"{ind}clv_hfree({← plain fc p});"
   | .hrealloc dst p size => do
+    if fc.freestanding then
+      fail s!"C backend (--freestanding): function {fc.fname}: heap reallocation is forbidden in freestanding mode"
     let d ← expectDst fc dst .ptr "hrealloc"
     let q ← match p with
       | some p => plain fc p
@@ -700,7 +722,9 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     if fc.trapRet && kind == .direct && fc.mayTrap.contains callee then
       emit s!"{ind}if (CLV_TRAPPED) {zeroReturn fc.results}"
   | .trap r _ =>
-    if fc.trapRet then emit s!"{ind}\{ clv_trap_set({r.status}u); {zeroReturn fc.results} } /* {r} */"
+    if fc.freestanding then
+      fail s!"C backend (--freestanding): function {fc.fname} has a remaining trap ({r})"
+    else if fc.trapRet then emit s!"{ind}\{ clv_trap_set({r.status}u); {zeroReturn fc.results} } /* {r} */"
     else emit s!"{ind}__builtin_trap(); /* {r} */"
   | .block lab body => do
     let some cl := fc.labels.get? lab
@@ -821,10 +845,11 @@ partial def usesDefs : List Inst → List LocalId × List LocalId
     (r' ++ r, w' ++ w)
 
 /-- May control fall off the end of this instruction list? (Conservative: `true` unless the
-last instruction is `ret` / `trap` / `br`.) -/
-def mayFallOff (is : List Inst) : Bool :=
+last instruction is `ret` / `trap` / `br`, or an `ite` whose arms both exit.) -/
+partial def mayFallOff (is : List Inst) : Bool :=
   match is.getLast? with
   | some (.ret _) | some (.trap ..) | some (.br _) => false
+  | some (.ite _ t e) => mayFallOff t || mayFallOff e
   | _ => true
 
 /-- C prototype of a function. -/
@@ -877,15 +902,20 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     labels := labels.insert l s!"L{k}_{sanitize l}"
   let used : Std.HashMap String Unit := uses.foldl (fun m l => m.insert l ()) {}
   let fc : FCtx := { fname := f.name, locals, results := f.results, labels, used, wasm := mc.wasm,
+                     freestanding := mc.freestanding,
                      readOnly := f.readOnly, trapRet := mc.trapRet, mayTrap := mc.mayTrap,
                      aligned := dataAligned mc f }
   let body : M Unit := do
     if let some k := mc.count.bind (·.get? f.name) then emit s!"  __atomic_fetch_add(&clv_fcnt[{k}], 1, __ATOMIC_RELAXED);"
     insts mc fc "  " [] f.body
     if !f.results.isEmpty && mayFallOff f.body then
-      emit "  __builtin_trap(); /* unreachable: fell off the end */"
+      if fc.freestanding then
+        emit "  __builtin_unreachable(); /* unreachable: fell off the end */"
+      else
+        emit "  __builtin_trap(); /* unreachable: fell off the end */"
   let ((), st) ← body.run {}
-  let sig ← signature cname f locals
+  let sig0 ← signature cname f locals
+  let sig := if mc.freestanding then "CLV_FREESTANDING_FN " ++ sig0 else sig0
   let (reads, writes) := usesDefs f.body
   let readSet : Std.HashMap LocalId Unit := reads.foldl (fun m i => m.insert i ()) {}
   let writeSet : Std.HashMap LocalId Unit := writes.foldl (fun m i => m.insert i ()) {}
@@ -958,6 +988,107 @@ def runtimePrelude : List String := [
   "static inline __attribute__((unused)) void clv_st32(uint8_t *p, uint32_t v) { __builtin_memcpy(p, &v, 4); }",
   "static inline __attribute__((unused)) void clv_st64(uint8_t *p, uint64_t v) { __builtin_memcpy(p, &v, 8); }",
   "static inline __attribute__((unused)) void clv_st128(uint8_t *p, clv_u128 v) { __builtin_memcpy(p, &v, 16); }",
+  ""]
+
+/-- Freestanding C11 prelude (`clever c --freestanding`): only `<stdint.h>`, `<stdbool.h>`,
+`<stddef.h>`, self-contained `clv_memcpy`/`clv_memmove`/`clv_memset`/`clv_memcmp` with
+`no_builtin`, and `no_stack_protector` so `clang -ffreestanding -nostdlib -fno-builtin` links
+with 0 undefined external symbols. -/
+def freestandingPrelude : List String := [
+  "#include <stdint.h>",
+  "#include <stdbool.h>",
+  "#include <stddef.h>",
+  "",
+  "#if !defined(__SIZEOF_INT128__)",
+  "#error \"Clever C backend: the C compiler must support unsigned __int128\"",
+  "#endif",
+  "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__",
+  "#error \"Clever C backend: little-endian target required\"",
+  "#endif",
+  "",
+  "#if defined(__clang__)",
+  "#define CLV_NO_BUILTIN __attribute__((no_builtin))",
+  "#else",
+  "#define CLV_NO_BUILTIN",
+  "#endif",
+  "#if defined(__has_attribute)",
+  "#if __has_attribute(no_stack_protector)",
+  "#define CLV_FREESTANDING_FN __attribute__((no_stack_protector))",
+  "#else",
+  "#define CLV_FREESTANDING_FN",
+  "#endif",
+  "#else",
+  "#define CLV_FREESTANDING_FN",
+  "#endif",
+  "",
+  "__extension__ typedef unsigned __int128 clv_u128;",
+  "__extension__ typedef __int128 clv_i128;",
+  "",
+  "static inline __attribute__((unused)) CLV_NO_BUILTIN void clv_memcpy(void *d, const void *s, size_t n) {",
+  "  uint8_t *p = (uint8_t *)d; const uint8_t *q = (const uint8_t *)s;",
+  "  for (size_t i = 0; i < n; i++) p[i] = q[i];",
+  "}",
+  "static inline __attribute__((unused)) CLV_NO_BUILTIN void clv_memmove(void *d, const void *s, size_t n) {",
+  "  uint8_t *p = (uint8_t *)d; const uint8_t *q = (const uint8_t *)s;",
+  "  if ((__UINTPTR_TYPE__)p <= (__UINTPTR_TYPE__)q) { for (size_t i = 0; i < n; i++) p[i] = q[i]; }",
+  "  else { while (n--) p[n] = q[n]; }",
+  "}",
+  "static inline __attribute__((unused)) CLV_NO_BUILTIN void clv_memset(void *d, uint8_t v, size_t n) {",
+  "  uint8_t *p = (uint8_t *)d;",
+  "  for (size_t i = 0; i < n; i++) p[i] = v;",
+  "}",
+  "static inline __attribute__((unused)) CLV_NO_BUILTIN int clv_memcmp(const void *a, const void *b, size_t n) {",
+  "  const uint8_t *p = (const uint8_t *)a; const uint8_t *q = (const uint8_t *)b;",
+  "  for (size_t i = 0; i < n; i++) { if (p[i] != q[i]) return (int)p[i] - (int)q[i]; }",
+  "  return 0;",
+  "}",
+  "",
+  "static inline __attribute__((unused)) bool clv_ld1(const uint8_t *p) { return *p != 0; }",
+  "static inline __attribute__((unused)) uint8_t clv_ld8(const uint8_t *p) { return *p; }",
+  "static inline __attribute__((unused)) uint16_t clv_ld16(const uint8_t *p) { uint16_t v; clv_memcpy(&v, p, 2); return v; }",
+  "static inline __attribute__((unused)) uint32_t clv_ld32(const uint8_t *p) { uint32_t v; clv_memcpy(&v, p, 4); return v; }",
+  "static inline __attribute__((unused)) uint64_t clv_ld64(const uint8_t *p) { uint64_t v; clv_memcpy(&v, p, 8); return v; }",
+  "static inline __attribute__((unused)) clv_u128 clv_ld128(const uint8_t *p) { clv_u128 v; clv_memcpy(&v, p, 16); return v; }",
+  "static inline __attribute__((unused)) void clv_st1(uint8_t *p, bool v) { *p = (uint8_t)v; }",
+  "static inline __attribute__((unused)) void clv_st8(uint8_t *p, uint8_t v) { *p = v; }",
+  "static inline __attribute__((unused)) void clv_st16(uint8_t *p, uint16_t v) { clv_memcpy(p, &v, 2); }",
+  "static inline __attribute__((unused)) void clv_st32(uint8_t *p, uint32_t v) { clv_memcpy(p, &v, 4); }",
+  "static inline __attribute__((unused)) void clv_st64(uint8_t *p, uint64_t v) { clv_memcpy(p, &v, 8); }",
+  "static inline __attribute__((unused)) void clv_st128(uint8_t *p, clv_u128 v) { clv_memcpy(p, &v, 16); }",
+  ""]
+
+def isMmioSymbol (s : String) : Bool := s.startsWith "clever_mmio_"
+
+/-- Inline volatile MMIO accessors and atomic thread fences (`Clever/Prelude/mmio.clv`). -/
+def mmioPrelude : List String := [
+  "/* Hardware MMIO volatile accessors and memory barriers (Clever/Prelude/mmio.clv) */",
+  "static inline __attribute__((unused)) uint8_t clever_mmio_read8(uint64_t base, uint64_t off) {",
+  "  return *(volatile uint8_t *)(__UINTPTR_TYPE__)(base + off);",
+  "}",
+  "static inline __attribute__((unused)) void clever_mmio_write8(uint64_t base, uint64_t off, uint8_t v) {",
+  "  *(volatile uint8_t *)(__UINTPTR_TYPE__)(base + off) = v;",
+  "}",
+  "static inline __attribute__((unused)) uint32_t clever_mmio_read32(uint64_t base, uint64_t off) {",
+  "  return *(volatile uint32_t *)(__UINTPTR_TYPE__)(base + off);",
+  "}",
+  "static inline __attribute__((unused)) void clever_mmio_write32(uint64_t base, uint64_t off, uint32_t v) {",
+  "  *(volatile uint32_t *)(__UINTPTR_TYPE__)(base + off) = v;",
+  "}",
+  "static inline __attribute__((unused)) uint64_t clever_mmio_read64(uint64_t base, uint64_t off) {",
+  "  return *(volatile uint64_t *)(__UINTPTR_TYPE__)(base + off);",
+  "}",
+  "static inline __attribute__((unused)) void clever_mmio_write64(uint64_t base, uint64_t off, uint64_t v) {",
+  "  *(volatile uint64_t *)(__UINTPTR_TYPE__)(base + off) = v;",
+  "}",
+  "static inline __attribute__((unused)) void clever_mmio_fence_read(void) {",
+  "  __atomic_thread_fence(__ATOMIC_ACQUIRE);",
+  "}",
+  "static inline __attribute__((unused)) void clever_mmio_fence_write(void) {",
+  "  __atomic_thread_fence(__ATOMIC_RELEASE);",
+  "}",
+  "static inline __attribute__((unused)) void clever_mmio_fence_full(void) {",
+  "  __atomic_thread_fence(__ATOMIC_SEQ_CST);",
+  "}",
   ""]
 
 /-- Prelude of a `wasm32` translation unit: freestanding headers, the memory helpers without
@@ -1040,6 +1171,18 @@ def wasm32AbiComment (exports : List String) (imports : List String) : List Stri
   (if imports.isEmpty then [" *   (none)"] else imports.map (" *   " ++ · ++ ";")) ++
   [" */", ""]
 
+def freestandingAbiComment (exports : List String) : List String :=
+  ["/* Generated by the Clever Zero compiler (C backend, --freestanding). Do not edit.",
+   " *",
+   " * Freestanding C11 ABI",
+   " *   Zero libc dependencies (<stdint.h>, <stdbool.h>, <stddef.h> only).",
+   " *   Zero heap allocations, zero runtime traps, zero external symbols.",
+   " *   Compiles cleanly with: clang -std=c11 -ffreestanding -nostdlib -fno-builtin -O2 -Wall -Wextra -Werror -c",
+   " *",
+   " * Exported functions:"] ++
+  (if exports.isEmpty then [" *   (none)"] else exports.map (" *   " ++ ·)) ++
+  [" */", ""]
+
 def abiComment (exports : List String) (imports : List String) : List String :=
   ["/* Generated by the Clever Zero compiler (C backend). Do not edit.",
    " *",
@@ -1071,16 +1214,19 @@ def abiComment (exports : List String) (imports : List String) : List String :=
 
 /-- `Inst.assume` (SPEC-v1 §6.4). `-DCLEVER_CHECK_ASSUMES` turns every assumption into a
 check, so a wrong one is a trap in tests instead of undefined behaviour. -/
-def assumePrelude : List String := [
-  "#ifdef CLEVER_CHECK_ASSUMES",
-  "#define CLV_ASSUME(c) ((c) ? (void)0 : __builtin_trap())",
-  "#elif defined(__clang__)",
-  "#define CLV_ASSUME(c) __builtin_assume(c)",
-  "#elif defined(__GNUC__)",
-  "#define CLV_ASSUME(c) do { if (!(c)) __builtin_unreachable(); } while (0)",
-  "#else",
-  "#define CLV_ASSUME(c) ((void)(c))",
-  "#endif"]
+def assumePrelude (freestanding : Bool := false) : List String :=
+  (if freestanding then
+    ["#if defined(__clang__)"]
+   else
+    ["#ifdef CLEVER_CHECK_ASSUMES",
+     "#define CLV_ASSUME(c) ((c) ? (void)0 : __builtin_trap())",
+     "#elif defined(__clang__)"]) ++
+  ["#define CLV_ASSUME(c) __builtin_assume(c)",
+   "#elif defined(__GNUC__)",
+   "#define CLV_ASSUME(c) do { if (!(c)) __builtin_unreachable(); } while (0)",
+   "#else",
+   "#define CLV_ASSUME(c) ((void)(c))",
+   "#endif"]
 
 /-- `Inst.par` (SPEC-v1 §10.4): the runtime entry point of `runtime/clever_rt.c`. Declared
 only in modules that use `par for`, so every other program stays self-contained. -/
@@ -1350,6 +1496,10 @@ module doc). -/
 def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
     (host : HostOpts := {}) : Except String String := do
   let wasm := dialect == .wasm32
+  let freestanding := host.freestanding
+  if freestanding && wasm then throw "C backend: --freestanding is for `clever c`, not wasm32"
+  if freestanding && count then throw "C backend: --freestanding cannot be combined with --count-checks"
+  if freestanding && host.trapReturn then throw "C backend: --freestanding cannot be combined with --trap=return (freestanding code is trap-free)"
   if count && wasm then throw "C backend: --count-checks needs the native dialect"
   if host.heapHost && !wasm then
     throw "--heap=host is for the wasm targets (`clever wasm`, `clever wasm-c`): the heap comes from the Substrate allocator imports"
@@ -1414,7 +1564,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
   let fidx : Std.HashMap String Nat := m.funcs.zipIdx.foldl (fun h (f, k) => h.insert f.name k) {}
   let dataAlign : Std.HashMap String Nat :=
     m.datas.foldl (fun h d => h.insert d.name (nextPow2 (max d.align 1))) {}
-  let mc : MCtx := { funcs, imports, datas, dataAlign, wasm, debugFile := host.debugFile,
+  let mc : MCtx := { funcs, imports, datas, dataAlign, wasm, freestanding,
+                     debugFile := host.debugFile,
                      count := if count then some fidx else none,
                      trapRet := host.trapReturn, mayTrap }
   -- structs for multi-result functions / imports
@@ -1434,13 +1585,14 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
     let some (cname, _) := funcs.get? f.name | throw "C backend: internal error"
     let locals : Std.HashMap LocalId Local := f.locals.foldl (fun h l => h.insert l.id l) {}
     let sig ← signature cname f locals
+    let fsAttr := if freestanding then "CLV_FREESTANDING_FN " else ""
     match f.export_ with
     | some e =>
       if wasm then
         protos := protos ++ [s!"__attribute__((export_name(\"{e}\"))) {sig};"]
         exportSigs := exportSigs ++ [s!"{e}: {sig};" ++ (if f.sret then "  (sret)" else "")]
       else
-        protos := protos ++ [sig ++ ";"]
+        protos := protos ++ [fsAttr ++ sig ++ ";"]
         exportSigs := exportSigs ++ [sig ++ ";" ++ (if f.sret then "  (sret)" else "")]
     | none =>
       -- a function that takes or returns a `Vec` is always inlined (SPEC-v1 §4.7): a call
@@ -1450,20 +1602,27 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
       -- directly to the instruction with zero call overhead
       let hwInline := f.hw.any fun n => (Prim.Hw.find? n).any (·.alwaysInline)
       if f.results.any isVec || f.paramTys.any isVec || hwInline then
-        protos := protos ++ ["static inline " ++ sig ++ " __attribute__((unused, always_inline));"]
-      else protos := protos ++ ["static " ++ sig ++ " __attribute__((unused));"]
+        protos := protos ++ ["static inline " ++ fsAttr ++ sig ++ " __attribute__((unused, always_inline));"]
+      else protos := protos ++ ["static " ++ fsAttr ++ sig ++ " __attribute__((unused));"]
+  let allInsts0 := m.funcs.flatMap fun f => flatInsts f.body
+  let usedExt : Std.HashMap String Unit := allInsts0.foldl (fun h i => match i with
+    | .call .extern _ n _ => h.insert n () | _ => h) {}
+  let extImports := m.imports.filter fun im =>
+    !isMmioSymbol im.name && (!freestanding || usedExt.contains im.name)
+  if freestanding && !extImports.isEmpty then
+    throw s!"C backend (--freestanding): forbidden external imports: {", ".intercalate (extImports.map (·.name))}"
   let importSig (im : Import) (cname : String) : String :=
     let ps := if im.params.isEmpty then "void"
       else ", ".intercalate (im.params.zipIdx.map fun (t, k) => declare t s!"a{k}")
     s!"{retTyName im.results} {cname}({ps})"
-  let importSigs := m.imports.map fun im =>
+  let importSigs := extImports.map fun im =>
     importSig im ((imports.get? im.name).map (·.1) |>.getD im.name)
   let importDecls := if wasm then
-      m.imports.zip importSigs |>.map fun (im, sig) =>
+      extImports.zip importSigs |>.map fun (im, sig) =>
         s!"__attribute__((import_module(\"{im.module}\"), import_name(\"{im.name}\"))) extern {sig};"
     else importSigs.map (s!"extern " ++ · ++ ";")
   let importDoc := if wasm then
-      m.imports.zip importSigs |>.map fun (im, sig) => s!"{im.module}.{im.name}: {sig}"
+      extImports.zip importSigs |>.map fun (im, sig) => s!"{im.module}.{im.name}: {sig}"
     else importSigs
   -- data segments (only referenced ones, to stay warning-free)
   let refs := m.funcs.flatMap (dataRefs ·.body)
@@ -1473,7 +1632,9 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
   -- the multi-core executor of suspend tasks (SPEC-v3 §10.9 C5): native C without
   -- `--trap=return` runs the tasks on the runtime's threads unless built with `-DCLEVER_SIM`
   -- (or `-DCLEVER_RT_SEQUENTIAL`), which keeps the seeded scheduler of the Flow module
-  let tasksPar := !wasm && !host.trapReturn && m.funcs.any (·.name == "clv$sched$run")
+  let tasksPar := !wasm && !freestanding && !host.trapReturn && m.funcs.any (·.name == "clv$sched$run")
+  if freestanding && m.funcs.any (·.name == "clv$sched$run") then
+    throw "C backend (--freestanding): suspend/task runtime is forbidden in freestanding mode"
   let simGuard := "#if defined(CLEVER_SIM) || defined(CLEVER_RT_SEQUENTIAL)"
   let mut bodies : List String := []
   for f in m.funcs do
@@ -1556,9 +1717,11 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
         " CLV_TRAP_CLEAR(); }", ""]
     exportSigs := exportSigs ++ ["uint32_t clv_trap_status(void);", "void clv_reset(void);"]
   let header := if wasm then wasm32AbiComment exportSigs importDoc ++ wasm32Prelude
+    else if freestanding then freestandingAbiComment exportSigs ++ freestandingPrelude
     else abiComment exportSigs importDoc ++ runtimePrelude
   -- v1 extras, printed only for modules that use them (v0 programs print as before)
   let allInsts := m.funcs.flatMap fun f => flatInsts f.body
+  let hasMmio := allInsts.any fun | .call .extern _ n _ => isMmioSymbol n | _ => false
   let prims := (allInsts.filterMap fun | .prim _ p _ => some p | _ => none).eraseDups
   let vecPrims := prims.filterMap fun | .vec p => some p | _ => none
   let vecTys := ((m.funcs.flatMap fun f => f.locals.filterMap fun l => match l.ty with
@@ -1566,11 +1729,12 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
   let parFns := (allInsts.filterMap fun | .par c _ _ => some c | _ => none).eraseDups
   let parNames := parFns.filterMap fun c => (funcs.get? c).map (·.1)
   let extras :=
+    (if hasMmio then mmioPrelude else []) ++
     (if vecTys.isEmpty then [] else
       (if wasm then [simd128Marker] else []) ++
       vecTys.flatMap (fun (l, n) => VecPrim.cTypedefs l n) ++ [""]) ++
     (let p := Prim.cPrelude wasm prims; if p.isEmpty then [] else p ++ [""]) ++
-    (if allInsts.any (· matches .assume ..) then assumePrelude ++ [""] else []) ++
+    (if allInsts.any (· matches .assume ..) then assumePrelude freestanding ++ [""] else []) ++
     (if host.trapReturn then trapPrelude wasm else []) ++
     (if allInsts.any (fun | .halloc .. | .hfree .. | .hrealloc .. => true | _ => false) then
       if host.trapReturn || host.heapHost then heapHostPrelude m host

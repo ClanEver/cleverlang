@@ -164,6 +164,8 @@ structure WState where
   netW   : Array (Nat × Nat × Nat) := #[]
   /-- Modification times of the paths written during the run (the world's `mtimes` else). -/
   mtimes : Array (String × Nat) := #[]
+  /-- Deterministic simulated MMIO register memory: physical address ↦ byte value. -/
+  mmio   : Array (Nat × UInt8) := #[]
   deriving Inhabited
 
 /-- Interpreter configuration. -/
@@ -1390,6 +1392,52 @@ def netCall (name : String) (args : List Val) (M : Mem)
     | _ => ret ws M fsFail
   | _, _ => throw s!"Interp: {name}: bad arguments"
 
+/-- Deterministic host-simulated MMIO register operations (`Clever/Prelude/mmio.clv`).
+Reads and writes a byte-addressed simulated MMIO map inside `M.ws.mmio` (little-endian,
+unwritten bytes default to 0) and increments the capability's `ops` counter at offset 16.
+Works both with and without `Io` (`world`), so standalone driver tests run in `clever run`. -/
+def mmioCall (name : String) (args : List Val) (M : Mem) (_sp _roLo _roHi : Nat) :
+    Option (Except String (Outcome × Mem)) :=
+  if !name.startsWith "clever_mmio_" then none else
+  let mmioGet (m : Array (Nat × UInt8)) (addr : Nat) : UInt8 :=
+    match m.find? (·.1 == addr) with
+    | some (_, b) => b
+    | none => 0
+  let mmioSet (m : Array (Nat × UInt8)) (addr : Nat) (b : UInt8) : Array (Nat × UInt8) :=
+    match m.findIdx? (·.1 == addr) with
+    | some idx => m.set! idx (addr, b)
+    | none => m.push (addr, b)
+  let readBytes (m : Array (Nat × UInt8)) (addr n : Nat) : Nat :=
+    (List.range n).foldl (fun acc k =>
+      acc + (mmioGet m ((addr + k) % 2 ^ 64)).toNat * 256 ^ k) 0
+  let writeBytes (m : Array (Nat × UInt8)) (addr n v : Nat) : Array (Nat × UInt8) :=
+    (List.range n).foldl (fun m k =>
+      mmioSet m ((addr + k) % 2 ^ 64) (UInt8.ofNat (v / 256 ^ k % 256))) m
+  match name, args with
+  | "clever_mmio_read8", [.bv _ base, .bv _ off] => some do
+    let v := readBytes M.ws.mmio ((base + off) % 2 ^ 64) 1
+    pure (.returned [.bv .w8 v], M)
+  | "clever_mmio_write8", [.bv _ base, .bv _ off, .bv _ v] => some do
+    let mm := writeBytes M.ws.mmio ((base + off) % 2 ^ 64) 1 v
+    pure (.returned [], { M with ws := { M.ws with mmio := mm } })
+  | "clever_mmio_read32", [.bv _ base, .bv _ off] => some do
+    let v := readBytes M.ws.mmio ((base + off) % 2 ^ 64) 4
+    pure (.returned [.bv .w32 v], M)
+  | "clever_mmio_write32", [.bv _ base, .bv _ off, .bv _ v] => some do
+    let mm := writeBytes M.ws.mmio ((base + off) % 2 ^ 64) 4 v
+    pure (.returned [], { M with ws := { M.ws with mmio := mm } })
+  | "clever_mmio_read64", [.bv _ base, .bv _ off] => some do
+    let v := readBytes M.ws.mmio ((base + off) % 2 ^ 64) 8
+    pure (.returned [.bv .w64 v], M)
+  | "clever_mmio_write64", [.bv _ base, .bv _ off, .bv _ v] => some do
+    let mm := writeBytes M.ws.mmio ((base + off) % 2 ^ 64) 8 v
+    pure (.returned [], { M with ws := { M.ws with mmio := mm } })
+  | "clever_mmio_fence_read", []
+  | "clever_mmio_fence_write", []
+  | "clever_mmio_fence_full", [] => some do
+    pure (.returned [], M)
+  | _, _ => none
+
 /-- A call of a standard capability member, if `name` is one. -/
 def ioCall (w : World) (name : String) (args : List Val) (M : Mem) (sp roLo roHi : Nat) :
     Option (Except String (Outcome × Mem)) :=
@@ -1754,7 +1802,9 @@ partial def exec (P : Prog) (f : CFunc) (depth : Nat) (body : Array CInst) (i : 
         let imp := P.imports[ii]!
         let size := M.b.size
         let vs := (imp.params.zip vals.toList).map fun (t, r) => r.toVal t
-        match P.world.bind (ioCall · imp.name vs M sp P.roLo P.roHi) with
+        let builtIn := (mmioCall imp.name vs M sp P.roLo P.roHi).orElse fun _ =>
+          P.world.bind (ioCall · imp.name vs M sp P.roLo P.roHi)
+        match builtIn with
         | some (.error msg) => ⟨.err msg, L, M, sp, fuel⟩
         | some (.ok (.trapped r, M')) => ⟨.trap r, L, M', sp, fuel⟩
         | some (.ok (.returned rs, M')) =>

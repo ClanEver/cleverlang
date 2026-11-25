@@ -1,0 +1,6 @@
+// Negative test: heap allocation must be rejected by `clever c --freestanding`.
+export fun alloc_bad(n: U64): U64 {
+  var b = Bytes()
+  if (n > 0u64) { b.push(1u8) }
+  b.len
+}

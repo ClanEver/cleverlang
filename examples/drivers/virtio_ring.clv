@@ -1,0 +1,308 @@
+// VirtIO v1.2 Split Virtqueue Freestanding Verified Driver Core.
+//
+// Implements the VirtIO v1.2 §2.7 split virtqueue wire format (`VirtqDesc` 16B,
+// `VirtqAvail`, `VirtqUsed`) with linear DMA buffer ownership (`lib/std/dma.clv`) preventing
+// CPU access to device-owned in-flight DMA buffers until reclaimed on the used ring.
+// Zero `unsafe`, zero heap allocation, zero runtime traps (`@noabort(strict)`).
+
+import std.DMA_SLOT_FREE
+import std.DMA_SLOT_CPU
+import std.DMA_SLOT_DEV
+import std.DMA_NO_SLOT
+import std.DmaSlotPool
+import std.dmaPoolInit
+import std.dmaSlotValid
+import std.dmaStateCanCpuAccess
+import std.dmaCanCpuAccess
+import std.dmaIsInflight
+import std.dmaPoolAlloc
+import std.dmaPoolSubmit
+import std.dmaPoolComplete
+import std.dmaPoolRelease
+import std.dmaRingSlot
+import std.dmaRingNext
+import std.dmaRingPending
+import std.dmaCountsConserved
+
+const VIRTQ_SIZE: U16 = 16u16
+
+// VirtIO v1.2 §2.7.5 descriptor flags
+const VIRTQ_DESC_F_NEXT: U16  = 1u16
+const VIRTQ_DESC_F_WRITE: U16 = 2u16
+
+// VirtIO MMIO v2 (§4.2.2) register offsets
+const VIRTIO_MMIO_QUEUE_NOTIFY: U64     = 0x50u64
+const VIRTIO_MMIO_INTERRUPT_STATUS: U64 = 0x60u64
+const VIRTIO_MMIO_INTERRUPT_ACK: U64    = 0x64u64
+const VIRTIO_MMIO_WINDOW_MIN: U64       = 0x68u64
+
+// Exact VirtIO v1.2 §2.7.5 16-byte split descriptor.
+@align(16)
+data VirtqDesc(
+  val addr: U64,
+  val len: U32,
+  val flags: U16,
+  val next: U16
+)
+
+// Exact VirtIO v1.2 §2.7.6 available ring for QSIZE = 16.
+@align(64)
+data VirtqAvail(
+  val flags: U16,
+  val idx: U16,
+  val ring: Array<U16, 16>,
+  val usedEvent: U16
+)
+
+// Exact VirtIO v1.2 §2.7.8 8-byte used ring element.
+data VirtqUsedElem(
+  val id: U32,
+  val len: U32
+)
+
+// Exact VirtIO v1.2 §2.7.8 used ring for QSIZE = 16.
+@align(64)
+data VirtqUsed(
+  val flags: U16,
+  val idx: U16,
+  val ring: Array<VirtqUsedElem, 16>,
+  val availEvent: U16
+)
+
+// Complete split virtqueue driver state with linear DMA slot ownership table.
+@align(64)
+data VirtqDriver(
+  val desc: Array<VirtqDesc, 16>,
+  val avail: VirtqAvail,
+  val used: VirtqUsed,
+  val pool: DmaSlotPool,
+  val lastUsedIdx: U16,
+  val queueIdx: U32,
+  val submitted: U64,
+  val completed: U64
+)
+
+// Completion returned by `virtq_poll_used`.
+data VirtqCompletion(
+  val valid: Bool,
+  val slot: U32,
+  val len: U32
+)
+
+@noabort(strict)
+export fun virtq_init(q: &mut VirtqDriver, queueIdx: U32) {
+  for (i in 0u64 until 16u64) {
+    q.desc[i] = VirtqDesc(0u64, 0u32, 0u16, 0u16)
+    q.avail.ring[i] = 0u16
+    q.used.ring[i] = VirtqUsedElem(0u32, 0u32)
+  }
+  q.avail.flags = 0u16
+  q.avail.idx = 0u16
+  q.avail.usedEvent = 0u16
+  q.used.flags = 0u16
+  q.used.idx = 0u16
+  q.used.availEvent = 0u16
+  q.pool = dmaPoolInit()
+  q.lastUsedIdx = 0u16
+  q.queueIdx = queueIdx
+  q.submitted = 0u64
+  q.completed = 0u64
+}
+
+// Allocate a free descriptor slot for CPU buffer preparation (`FREE -> CPU_OWNED`).
+@noabort(strict)
+export fun virtq_alloc_slot(q: &mut VirtqDriver): U32 = dmaPoolAlloc(q.pool)
+
+// True iff the CPU currently holds exclusive ownership of `slot` (safe to read/write buffer).
+@noabort(strict)
+export fun virtq_can_cpu_touch(q: &VirtqDriver, slot: U32): Bool =
+  dmaCanCpuAccess(q.pool, slot)
+
+// True iff `slot` is currently in flight with the DMA device (CPU access forbidden).
+@noabort(strict)
+export fun virtq_is_inflight(q: &VirtqDriver, slot: U32): Bool =
+  dmaIsInflight(q.pool, slot)
+
+// Submit a single-descriptor buffer (`CPU_OWNED -> DEV_OWNED`), publish on `avail`, and
+// notify the device via MMIO doorbell with strict release/full memory barriers.
+@noabort(strict)
+export fun virtq_submit_buf(
+  q: &mut VirtqDriver,
+  mmio: &mut Mmio,
+  slot: U32,
+  bufPhysAddr: U64,
+  len: U32,
+  deviceWritable: Bool
+): Bool {
+  if (slot >= 16u32 || len == 0u32) { return false }
+  mmio.withWindowBool(0u64, VIRTIO_MMIO_WINDOW_MIN, false) { dev ->
+    if (!dmaPoolSubmit(q.pool, slot)) {
+      false
+    } else {
+      val flags = if (deviceWritable) { VIRTQ_DESC_F_WRITE } else { 0u16 }
+      val idx = slot.toU64()
+      q.desc[idx] = VirtqDesc(bufPhysAddr, len, flags, 0u16)
+      val ringPos = (q.avail.idx & 15u16).toU64()
+      q.avail.ring[ringPos] = slot.truncU16()
+      // Release barrier ensures descriptor and avail.ring writes are visible before avail.idx update
+      dev.fenceWrite()
+      q.avail.idx = q.avail.idx +% 1u16
+      // Full barrier before MMIO doorbell notification
+      dev.fenceFull()
+      dev.write32(VIRTIO_MMIO_QUEUE_NOTIFY, q.queueIdx)
+      q.submitted = q.submitted +% 1u64
+      true
+    }
+  }
+}
+
+// Submit a 2-descriptor chained request (header slot -> payload slot) with `VIRTQ_DESC_F_NEXT`.
+@noabort(strict)
+export fun virtq_submit_chain2(
+  q: &mut VirtqDriver,
+  mmio: &mut Mmio,
+  headSlot: U32,
+  headAddr: U64,
+  headLen: U32,
+  tailSlot: U32,
+  tailAddr: U64,
+  tailLen: U32,
+  tailDeviceWritable: Bool
+): Bool {
+  if (headSlot >= 16u32 || tailSlot >= 16u32 || headSlot == tailSlot) { return false }
+  if (headLen == 0u32 || tailLen == 0u32) { return false }
+  mmio.withWindowBool(0u64, VIRTIO_MMIO_WINDOW_MIN, false) { dev ->
+    if (!dmaCanCpuAccess(q.pool, headSlot) || !dmaCanCpuAccess(q.pool, tailSlot)) {
+      false
+    } else {
+      val ok1 = dmaPoolSubmit(q.pool, headSlot)
+      val ok2 = dmaPoolSubmit(q.pool, tailSlot)
+      if (!ok1 || !ok2) {
+        false
+      } else {
+        val hIdx = headSlot.toU64()
+        val tIdx = tailSlot.toU64()
+        val tFlags = if (tailDeviceWritable) { VIRTQ_DESC_F_WRITE } else { 0u16 }
+        q.desc[hIdx] = VirtqDesc(headAddr, headLen, VIRTQ_DESC_F_NEXT, tailSlot.truncU16())
+        q.desc[tIdx] = VirtqDesc(tailAddr, tailLen, tFlags, 0u16)
+        val ringPos = (q.avail.idx & 15u16).toU64()
+        q.avail.ring[ringPos] = headSlot.truncU16()
+        dev.fenceWrite()
+        q.avail.idx = q.avail.idx +% 1u16
+        dev.fenceFull()
+        dev.write32(VIRTIO_MMIO_QUEUE_NOTIFY, q.queueIdx)
+        q.submitted = q.submitted +% 1u64
+        true
+      }
+    }
+  }
+}
+
+// Poll one completed descriptor from `used`, reclaiming DMA ownership (`DEV_OWNED -> CPU_OWNED`).
+// For a chained request, also reclaims the chained tail descriptor if `VIRTQ_DESC_F_NEXT` was set.
+@noabort(strict)
+export fun virtq_poll_used(q: &mut VirtqDriver, mmio: &mut Mmio): VirtqCompletion {
+  if (mmio.windowSize() < VIRTIO_MMIO_WINDOW_MIN) {
+    return VirtqCompletion(false, DMA_NO_SLOT, 0u32)
+  }
+  mmio.fenceRead()
+  if (q.lastUsedIdx == q.used.idx) {
+    return VirtqCompletion(false, DMA_NO_SLOT, 0u32)
+  }
+  val ringPos = (q.lastUsedIdx & 15u16).toU64()
+  val elem = q.used.ring[ringPos]
+  val id = elem.id
+  val elemLen = elem.len
+  q.lastUsedIdx = q.lastUsedIdx +% 1u16
+  if (id >= 16u32) {
+    return VirtqCompletion(false, DMA_NO_SLOT, 0u32)
+  }
+  if (!dmaPoolComplete(q.pool, id)) {
+    return VirtqCompletion(false, DMA_NO_SLOT, 0u32)
+  }
+  val d = q.desc[id.toU64()]
+  if ((d.flags & VIRTQ_DESC_F_NEXT) != 0u16) {
+    val tail = d.next.toU32()
+    if (tail < 16u32) {
+      val _ = dmaPoolComplete(q.pool, tail)
+    }
+  }
+  q.completed = q.completed +% 1u64
+  VirtqCompletion(true, id, elemLen)
+}
+
+// Release a CPU-owned descriptor back to the free pool (`CPU_OWNED -> FREE`).
+@noabort(strict)
+export fun virtq_release_slot(q: &mut VirtqDriver, slot: U32): Bool =
+  dmaPoolRelease(q.pool, slot)
+
+// Acknowledge pending VirtIO MMIO interrupt status bits; returns the status read.
+@noabort(strict)
+export fun virtq_ack_irq(mmio: &mut Mmio): U32 {
+  mmio.withWindowU32(0u64, VIRTIO_MMIO_WINDOW_MIN, 0u32) { dev ->
+    val status = dev.read32(VIRTIO_MMIO_INTERRUPT_STATUS)
+    if (status != 0u32) {
+      dev.write32(VIRTIO_MMIO_INTERRUPT_ACK, status)
+      dev.fenceWrite()
+    }
+    status
+  }
+}
+
+@noabort(strict)
+export fun virtq_free_count(q: &VirtqDriver): U16 = q.pool.freeCount
+
+@noabort(strict)
+export fun virtq_inflight_count(q: &VirtqDriver): U16 = q.pool.devCount
+
+// Pure slot-conservation step model for kernel BV proofs.
+fun virtq_step_alloc_conserved(freeC: U16, cpuC: U16, devC: U16): Bool =
+  !dmaCountsConserved(freeC, cpuC, devC) || freeC == 0u16 ||
+  dmaCountsConserved(freeC -% 1u16, cpuC +% 1u16, devC)
+
+fun virtq_step_submit_conserved(freeC: U16, cpuC: U16, devC: U16): Bool =
+  !dmaCountsConserved(freeC, cpuC, devC) || cpuC == 0u16 ||
+  dmaCountsConserved(freeC, cpuC -% 1u16, devC +% 1u16)
+
+fun virtq_step_complete_conserved(freeC: U16, cpuC: U16, devC: U16): Bool =
+  !dmaCountsConserved(freeC, cpuC, devC) || devC == 0u16 ||
+  dmaCountsConserved(freeC, cpuC +% 1u16, devC -% 1u16)
+
+fun virtq_step_release_conserved(freeC: U16, cpuC: U16, devC: U16): Bool =
+  !dmaCountsConserved(freeC, cpuC, devC) || cpuC == 0u16 ||
+  dmaCountsConserved(freeC +% 1u16, cpuC -% 1u16, devC)
+
+// ---- Kernel-Verified VirtIO Split Virtqueue Laws (`proof by bv`) ----
+
+law virtq_ring_slot_bounded(idx: U16):
+  dmaRingSlot(idx) < VIRTQ_SIZE && dmaRingSlot(dmaRingNext(idx)) < VIRTQ_SIZE
+  proof by bv
+
+law virtq_ring_wraparound_exact(usedIdx: U16, inflight: U16):
+  inflight > VIRTQ_SIZE ||
+  dmaRingPending(usedIdx +% inflight, usedIdx) == inflight
+  proof by bv
+
+law virtq_ring_u16_boundary_wrap():
+  dmaRingSlot(0xFFFFu16) == 15u16 &&
+  dmaRingNext(0xFFFFu16) == 0u16 &&
+  dmaRingSlot(dmaRingNext(0xFFFFu16)) == 0u16 &&
+  dmaRingPending(2u16, 0xFFFEu16) == 4u16
+  proof by bv
+
+law virtq_slot_conservation_all_transitions(freeC: U16, cpuC: U16, devC: U16):
+  virtq_step_alloc_conserved(freeC, cpuC, devC) &&
+  virtq_step_submit_conserved(freeC, cpuC, devC) &&
+  virtq_step_complete_conserved(freeC, cpuC, devC) &&
+  virtq_step_release_conserved(freeC, cpuC, devC)
+  proof by bv
+
+law virtq_oob_slot_rejected(slot: U32):
+  slot < 16u32 || !dmaSlotValid(slot)
+  proof by bv
+
+law virtq_dma_ownership_exclusivity():
+  !dmaStateCanCpuAccess(DMA_SLOT_FREE) &&
+  dmaStateCanCpuAccess(DMA_SLOT_CPU) &&
+  !dmaStateCanCpuAccess(DMA_SLOT_DEV)
+  proof by bv
