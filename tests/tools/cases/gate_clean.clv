@@ -1,0 +1,14 @@
+// Fixture for `clever gate`: passes every check. The words of the checks in comments and
+// strings do not count: unsafe, sorry, axiom, declassify(x), malloc, __builtin_trap().
+
+@noabort(strict)
+export fun satAdd(a: U32, b: U32): U32 {
+  val s = a +% b
+  if (s < a) { 0xFFFFFFFFu32 } else { s }
+}
+
+law satAdd_ge(a: U32, b: U32): satAdd(a, b) >= a
+  proof by bv
+
+law satAdd_exact(a: U32, b: U32): satAdd(a, b) == 0xFFFFFFFFu32 || satAdd(a, b) == a +% b
+  proof by bv

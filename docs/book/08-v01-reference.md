@@ -137,6 +137,8 @@ clever checks F.clv [--target c|wasm] [--fn NAME] [--counts C.json] [--input] [-
 clever test F.clv [--law NAME] [--n 1000] [--seed S] [--json]
 clever laws F.clv (--explain | --vacuity | --cex) [-n N] [--seed S]
 clever spec-mutate F.clv [--fn NAME] [--max 200] [--n 300]
+clever mutate F.clv [--fn NAME] [--max N] [--timeout 60] [--all] [--json] [-o FILE] [--cache DIR]
+clever gate F.clv [-o receipt.json] [--json] [--allow CHECK,..] [--declassify FILE] [--write-declassify]
 clever equiv F.clv f g [--n 10000] [--timeout 60]
 clever sim F.clv --entry f [--seeds 1000] [--from S] [--expect V] [args...]
 ```
@@ -156,4 +158,4 @@ clever const F.clv NAME                              # Print compile-time consta
 clever profile F.clv --driver D.c | clever asm F.clv --fn NAME
 ```
 
-Exit codes: `0` success, `1` compile/check error, `2` usage/IO error, `3` runtime trap (`clever run`), `4` law counterexample / review failure, `5` surviving mutants (`spec-mutate`), `6` unknown (`equiv`).
+Exit codes: `0` success, `1` compile/check error, `2` usage/IO error, `3` runtime trap (`clever run`), `4` law counterexample / review failure / `gate` refuses, `5` surviving mutants (`spec-mutate`, `mutate`), `6` unknown (`equiv`, `mutate`).

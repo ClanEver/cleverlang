@@ -1599,9 +1599,12 @@ Owner: Safety/Parallel. Asks whether the laws would notice a wrong implementatio
 
 - **Mutants** are made on the surface AST, in function bodies only (never in laws,
   contracts or constants): swap an operator within its class (`+%`↔`-%`, `+`↔`-`, `&`↔`|`↔`^`,
-  `<<`↔`>>`, `<`↔`<=`, `>`↔`>=`, `==`↔`!=`, `&&`↔`||`); integer literal ± 1; rotate amount
-  ± 1; swap two same-typed arguments of a call; replace a condition by `true` / `false`;
-  delete an assignment statement. One change per mutant, enumerated in source order,
+  `<<`↔`>>`, `<`↔`<=`, `>`↔`>=`, `==`↔`!=`, `&&`↔`||`, `rotl`↔`rotr`); integer literal ± 1;
+  rotate and shift amounts ± 1 (a computed shift amount `n` becomes `n ^ 1`); a mask literal
+  (an operand of `&`, `|`, `^`) with its highest or lowest set bit cleared or shifted by one
+  place; one side of `&&` / `||` dropped; `!` or `~` dropped; swap two neighbouring arguments
+  of a call; replace a condition by `true` / `false`; swap the branches of an `if`; delete an
+  assignment or call statement. One change per mutant, enumerated in source order,
   sampled down to `--max` with the seed.
 - **Classification.** *stillborn*: does not compile. *killed*: some law fails under
   `clever test` with the given `--n` and seed. *likely equivalent*: no law fails **and** the
@@ -1611,7 +1614,36 @@ Owner: Safety/Parallel. Asks whether the laws would notice a wrong implementatio
   input on which the behaviors differ. Exit 5 if anything survived. A survivor means the
   specification is weak there; the fix is a law, not a change to the tool.
 
-Proof-based killing (`--prove`: a mutant is killed if a proof stops checking) is not in v1.
+#### `clever mutate F.clv [--fn NAME] [--max N] [--timeout 60] [--n 100] [--seed S] [--all] [--json] [-o FILE] [--cache DIR]`
+
+The same mutants, decided by proof (`Clever/Tools/ProveMutate.lean`; docs/guides/GATE.md).
+
+- **Scope.** Functions of the entry file that a law proven on the unmutated program reaches.
+  The program is proven first; laws not proven there are excluded and listed, as are the
+  functions no proven law reaches and the declarations the mutator does not enter (`impl` and
+  `module` members, compile-time functions).
+- **Verdict.** A mutant that does not compile is *stillborn*; one whose Core program is the
+  same (`Hash.programHash`), or whose function is proved equal to the original on every
+  argument, is *equivalent* (kernel terms of both, values and traps compared, the solver's
+  refutation checked by the kernel: the word fragment only). Then the laws are run on
+  generated inputs, and then proved on the mutated program by the prover of `clever prove`:
+  a child process per mutant, stopped after `--timeout` seconds. *Killed (disproved)*: an
+  input makes a law false. *Killed (proof no longer holds)*: a proof does not check, no
+  counterexample is known, and `bv` does not prove the claim either; this says that the
+  specification with its proof noticed the change, not that the law is false. *Timeout* /
+  *undecided*: the time, a step budget, or a prover that ended without a verdict. *Survived*:
+  every law is still proven.
+- **Slices.** Only the laws whose content hash the mutation changes, or that reach the
+  function, are proved, with the laws their proofs name. The slice must prove on the unmutated
+  program; otherwise the whole program is proved for the mutant.
+- **Output.** `file:line:col: change  [SURVIVED, in f]` per survivor, with an input that tells
+  it apart when one is known; counts per function; everything that was not run. Exit 0 when
+  every mutant run is killed or equivalent, 5 with a survivor, 6 when none survives but some
+  mutant is undecided or none is killed. JSON (`clever-mutate/1`) with `--json` or `-o`.
+
+The proofs of a mutant are checked against the mutated program in every step: the texts
+scripts name are elaborated by a front end that makes the same change
+(`Proof.kernelEntries`, `elab_`).
 
 ### 11.3 `clever equiv F.clv f g [--n 10000] [--timeout 60]`
 

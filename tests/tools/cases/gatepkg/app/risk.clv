@@ -1,0 +1,7 @@
+package app
+import dep.risky
+
+export fun risk(x: U32): U32 = risky(x)
+
+law risk_open(x: U32): x == x
+  proof by bv

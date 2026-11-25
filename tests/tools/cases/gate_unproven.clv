@@ -1,0 +1,8 @@
+// Fixture for `clever gate`: one law without a proof, one that is false. Fails prove.
+
+export fun id8(x: U8): U8 = x
+
+law id8_open(x: U8): id8(x) == x
+
+law id8_false(x: U8): id8(x) < 200u8
+  proof by bv

@@ -1,0 +1,13 @@
+// Fixture for `clever gate`: a proof that assumes the contract of a host function. Fails
+// axioms and wasm-imports.
+
+pure extern fun host_small(x: U32): U32
+  ensures result < 10u32
+
+@noabort
+export fun small(x: U32): U32
+  ensures result < 10u32
+  proof by lean:
+    intro x r h
+    exact «extern».host_small.ensures_0 x r h
+= host_small(x)

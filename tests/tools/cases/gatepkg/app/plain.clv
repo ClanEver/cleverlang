@@ -1,0 +1,7 @@
+package app
+import dep.safe
+
+export fun plain(x: U32): U32 = safe(x)
+
+law plain_id(x: U32): plain(x) == x || x != 0u32
+  proof by bv

@@ -1,0 +1,6 @@
+// Fixture for `clever gate`: calls the host. Fails wasm-imports.
+
+pure extern fun host_tick(x: U32): U32
+
+@noabort
+export fun tick(x: U32): U32 = host_tick(x)

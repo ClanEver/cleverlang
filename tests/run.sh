@@ -258,6 +258,14 @@ tests/laws/run.sh
 inputs: tests/tools/ Clever/Tools/ Clever/Flow/Interp.lean
 tests/tools/run.sh heap
 
+@@ clever mutate: mutants decided by proof, strong and weak laws (SPEC-v1 §11.2)
+inputs: tests/tools/ Clever/Tools/ Clever/Proof/ Clever/Kernel/
+tests/tools/run.sh prove-mutate
+
+@@ clever gate: one failing program per check, the receipt and its schema (SPEC-v3 §6.13)
+inputs: tests/tools/ Clever/Tools/ Clever/Cli/Gate.lean Clever/Trust/ Clever/Backend/
+tests/tools/run.sh gate
+
 @@ CleverScript: clever script, --test, promote (SPEC-v3 §7.1)
 inputs: tests/script/
 tests/script/run.sh

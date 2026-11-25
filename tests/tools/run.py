@@ -2,8 +2,12 @@
 """Tests of the law tools (SPEC-v1 §11.6). Run through tests/tools/run.sh."""
 import json
 import os
+import shutil
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import receipt_schema
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
@@ -156,11 +160,13 @@ def section_mutate():
                    "`x ^ 3` -> `x & 3`", "`x ^ 3` -> `x | 3`", "`3` -> `4`", "`3` -> `2`",
                    "delete `x = ..`", "`rotl(x, 5)` -> `rotl(5, x)`", "`5` -> `6`",
                    "delete `out[..] = ..`", "`x +%= ..` -> `x -%= ..`", "delete `x +%= ..`",
-                   "`sub2(x, a)` -> `sub2(a, x)`"]:
+                   "`sub2(x, a)` -> `sub2(a, x)`", "`c && !(a < b)` -> `c`",
+                   "`c && !(a < b)` -> `!(a < b)`", "`x ^ 3` -> `x ^ 1`", "`x ^ 3` -> `x ^ 6`",
+                   "`rotl(x, 5)` -> `rotr(x, 5)`"]:
         check(f"fixture: mutant {change}", f"  {change}\n" in out, out[:200])
     check("fixture: a pinned function has no survivor",
           "function pick" in out and "mutants 3: killed 3," in out)
-    check("fixture: an unpinned function has only survivors", "mutants 23: killed 0," in out)
+    check("fixture: an unpinned function has only survivors", "mutants 28: killed 0," in out)
     code, out, _ = sh([CLEVER, "spec-mutate", fx, "--fn", "pick"])
     check("--fn restricts the run and exits 0 when all are killed",
           code == 0 and "function mix" not in out and "total: 3 mutants" in out)
@@ -168,11 +174,11 @@ def section_mutate():
     b = sh([CLEVER, "spec-mutate", fx, "--max", "10", "--seed", "3"])
     c = sh([CLEVER, "spec-mutate", fx, "--max", "10", "--seed", "4"])
     check("--max samples, reproducibly per seed",
-          a == b and "total: 10 mutants (sampled from 27)" in a[1] and a[1] != c[1], a[1][-200:])
+          a == b and "total: 10 mutants (sampled from 32)" in a[1] and a[1] != c[1], a[1][-200:])
     # a recorded call catches what no law does, and says so
     code, out, _ = sh([CLEVER, "spec-mutate", "examples/goldilocks_contracts.clv", "--all"])
     check("a mutant only a vector catches is reported apart from the laws",
-          code == 0 and "killed by a vector only 5" in out and "no law fails; caught by `addAny" in out,
+          code == 0 and "killed by a vector only 6" in out and "no law fails; caught by `addAny" in out,
           out[-300:])
 
 
@@ -206,7 +212,201 @@ def section_equiv():
         check(f"Poseidon2 {f} against {g}: unknown", code == 6 and out.startswith("unknown: "), out)
 
 
-SECTIONS = {"test": section_test, "heap": section_heap, "mutate": section_mutate,
+CACHE = "out/tools/proof-cache"
+
+
+def prove_mutate(src, *extra):
+    """`clever mutate` with JSON: exit code, the report, the text."""
+    path = os.path.join(OUT, os.path.basename(src) + ".mutate.json")
+    code, out, err = sh([CLEVER, "mutate", src, "--cache", CACHE, "-o", path, *extra])
+    return code, (json.load(open(path)) if code in (0, 5, 6) else None), out + err
+
+
+def section_prove_mutate():
+    print("== clever mutate")
+    # a strong specification: every mutant is killed, or proved equal to the original
+    code, r, out = prove_mutate(f"{CASES}/mutate_strong.clv", "--all")
+    check("strong laws: exit 0, all killed", code == 0 and r["verdict"] == "all killed" and r["complete"], out)
+    c = r["counts"]
+    check("strong laws: nothing survives, nothing is open",
+          c["survived"] == c["timeout"] == c["undecided"] == c["stillborn"] == 0, str(c))
+    check("strong laws: 100% of the mutants that are not equivalent are killed",
+          c["killed-disproved"] + c["killed-proof"] == r["mutants_run"] - c["equivalent"] > 20, str(c))
+    check("a killed mutant names the law and an input",
+          all(m["law"] and " at " in m["detail"] for m in r["mutants"] if m["outcome"] == "killed-disproved"), out)
+    eq = [(m["line"], m["change"]) for m in r["mutants"] if m["outcome"] == "equivalent"]
+    check("an equivalent mutant is proved, not guessed", (7, "condition `x == 0` -> `false`") in eq or
+          any(l == 7 and ch.endswith("-> `false`") for l, ch in eq), str(eq))
+    src_of = open(os.path.join(ROOT, CASES, "mutate_strong.clv")).read().split("\n")
+    check("every mutant is at its place", all(1 <= m["line"] <= len(src_of) and "fun " in src_of[m["line"] - 1]
+                                              for m in r["mutants"]))
+    masks = [m["change"] for m in r["mutants"] if m["function"] == "field"]
+    for want in ("& 28u32", "& 56u32", "& 30u32", "& 120u32"):
+        check(f"mask mutant {want}", any(want in ch.split("->")[1] for ch in masks), str(masks))
+    # a weak specification: the survivor, at its exact place
+    weak = f"{CASES}/mutate_weak.clv"
+    code, r, out = prove_mutate(weak)
+    check("weak law: exit 5", code == 5 and r["verdict"] == "survivors", out)
+    surv = [m for m in r["mutants"] if m["outcome"] == "survived"]
+    line = next(i for i, l in enumerate(open(os.path.join(ROOT, weak)), 1) if l.startswith("fun canon"))
+    col = open(os.path.join(ROOT, weak)).read().split("\n")[line - 1].index("if (")
+    check("weak law: `x >= 251` -> `x > 251` survives at the right place",
+          any(m["line"] == line and "`x >= 251" in m["change"] and "`x > 251" in m["change"] for m in surv), str(surv))
+    check("weak law: the text names file:line:col and the change, and SURVIVED",
+          any(l.startswith(f"{weak}:{line}:") and "`x > 251" in l and "[SURVIVED, in canon]" in l
+              for l in out.split("\n")), out)
+    check("weak law: a survivor comes with an input that tells it apart",
+          "differs on: " in out and all(m["detail"] for m in surv), out)
+    check("weak law: some mutants are still killed", r["counts"]["killed-disproved"] > 0, str(r["counts"]))
+    check("a law that is not proven is excluded and listed",
+          [x["name"] for x in r["excluded_laws"]] == ["canon_open"] and "excluded: canon_open (unproven)" in out, out)
+    check("a function no proven law reaches is listed, not run",
+          r["not_covered"][0]["function"] == "free" and r["not_covered"][0]["mutants"] > 0 and
+          "not covered: free" in out and not any(m["function"] == "free" for m in r["mutants"]), out)
+    check("a partial run does not claim to be complete", r["complete"] is False)
+    # bounds are printed
+    code, r, out = prove_mutate(weak, "--fn", "canon", "--max", "3", "--seed", "2")
+    check("--max samples and says what it left out",
+          r["mutants_run"] == 3 and r["mutants_not_run"] == r["mutants_in_scope"] - 3 and
+          f"not run: {r['mutants_not_run']} of" in out and r["complete"] is False, out)
+    code, r, out = prove_mutate(weak, "--fn", "free")
+    check("only an uncovered function: nothing decided, exit 6", code == 6 and r["verdict"] == "nothing decided", out)
+    code, r, out = prove_mutate(weak, "--fn", "canon", "--timeout", "0", "--n", "0")
+    check("out of time is TIMEOUT, not a kill", r["counts"]["timeout"] > 0 and "[TIMEOUT, in canon]" in out and
+          all(m["outcome"] != "survived" for m in r["mutants"] if m["outcome"] == "timeout"), out)
+    code, out, err = sh([CLEVER, "mutate", weak, "--fn", "nope"])
+    check("an unknown function is a usage error", code == 2 and "no function named" in err)
+    a = sh([CLEVER, "mutate", weak, "--cache", CACHE, "--json"])
+    b = sh([CLEVER, "mutate", weak, "--cache", CACHE, "--json"])
+    check("--json is JSON only, and the same twice", a == b and json.loads(a[1])["schema"] == "clever-mutate/1", a[1][:200])
+    # the data kernel, and Lean: a proof that breaks is not called a counterexample
+    code, r, out = prove_mutate(f"{CASES}/mutate_script.clv")
+    check("laws proved by script are proved again for a mutant",
+          r["counts"]["killed-disproved"] > 0 and r["counts"]["undecided"] == 0, out)
+    check("a survivor outside the word fragment has an input too",
+          any("out of bounds" in m["detail"] for m in r["mutants"] if m["outcome"] == "survived"), out)
+    code, r, out = prove_mutate(f"{CASES}/mutate_magic.clv")
+    for fn in ("firstOr", "secondOr"):
+        lost = [m["change"] for m in r["mutants"] if m["outcome"] == "killed-proof" and m["function"] == fn]
+        check(f"{fn}: a broken proof without a counterexample is `proof no longer holds`, and only that",
+              lost == ["`0` -> `1`", "`0u64` -> `1u64`"], str(lost))
+    check("an equivalent mutant nothing proves equal is a survivor, and says so",
+          "no input that tells it apart was found; it may be equivalent (not proved)" in out, out)
+
+
+def gate(src, *extra, name=None):
+    path = os.path.join(OUT, (name or os.path.basename(src)) + ".receipt.json")
+    if os.path.exists(path):
+        os.remove(path)
+    code, out, err = sh([CLEVER, "gate", src, "-o", path, *extra])
+    r = json.load(open(path)) if os.path.exists(path) else None
+    return code, r, out + err
+
+
+def statuses(r):
+    return {c["id"]: c["status"] for c in r["checks"]}
+
+
+def section_gate():
+    print("== clever gate")
+    clean = f"{CASES}/gate_clean.clv"
+    code, r, out = gate(clean)
+    check("clean program: exit 0, pass", code == 0 and r["verdict"] == "pass", out)
+    st = statuses(r)
+    check("clean program: every check that applies passes",
+          all(v == "pass" for k, v in st.items() if k != "declassify") and st["declassify"] == "not-applicable", str(st))
+    check("the receipt conforms to its schema", receipt_schema.errors(r) == [], str(receipt_schema.errors(r)))
+    check("the receipt lists the laws", [(l["name"], l["status"]) for l in r["laws"]] ==
+          [("satAdd_ge", "proven (clever kernel)"), ("satAdd_exact", "proven (clever kernel)")], str(r["laws"]))
+    one = open(os.path.join(OUT, "gate_clean.clv.receipt.json"), "rb").read()
+    gate(clean, name="again")
+    two = open(os.path.join(OUT, "again.receipt.json"), "rb").read()
+    check("two runs give the same bytes", one == two)
+    # the same program somewhere else, by an absolute path
+    far = os.path.join(OUT, "far")
+    os.makedirs(far, exist_ok=True)
+    shutil.copy(os.path.join(ROOT, clean), far)
+    gate(os.path.join(far, "gate_clean.clv"), name="far")
+    check("the receipt does not depend on where the program is",
+          open(os.path.join(OUT, "far.receipt.json"), "rb").read() == one)
+    # the receipt names the very C that `clever c --use-proofs` writes
+    m, cfile = os.path.join(OUT, "gate_clean.proofs.json"), os.path.join(OUT, "gate_clean.c")
+    sh([CLEVER, "prove", clean, "-o", m, "--cache", CACHE])
+    sh([CLEVER, "c", clean, "--use-proofs", m, "-o", cfile])
+    import hashlib
+    check("the receipt's C hash is that of `clever c --use-proofs`",
+          r["c"]["sha256"] == "sha256:" + hashlib.sha256(open(cfile, "rb").read()).hexdigest())
+    _, r2, _ = gate(clean, "--stamp", name="stamp")
+    check("--stamp adds the time and the path", receipt_schema.errors(r2, stamped=True) == [] and r2["stamp"]["time"])
+    code, r, out = gate(clean, "--wasm-route", "direct", name="direct")
+    check("the direct wasm route is recorded", r["wasm"]["route"].startswith("direct") and statuses(r)["wasm-imports"] == "pass", out)
+    # no clang for wasm: not run, which is not a pass
+    env = dict(os.environ, CLEVER_CC="/nonexistent/clang")
+    p = subprocess.run([CLEVER, "gate", clean, "--json"], cwd=ROOT, capture_output=True, text=True, env=env)
+    r = json.loads(p.stdout)
+    check("without a wasm clang the wasm checks are not-run and the gate refuses",
+          p.returncode == 4 and r["verdict"] == "fail" and statuses(r)["wasm-imports"] == "not-run" and
+          r["wasm"]["built"] is False and receipt_schema.errors(r) == [], p.stdout[-300:])
+    # one failing fixture per check
+    for src, want in (("gate_traps", {"noabort", "c-traps", "wasm-unreachable"}),
+                      ("gate_unproven", {"prove"}),
+                      ("gate_heap", {"c-heap"}),
+                      ("gate_import", {"wasm-imports"}),
+                      ("gate_contract", {"axioms", "wasm-imports"}),
+                      ("gate_words", {"unsafe", "sorry", "axiom", "prove"}),
+                      ("gate_secret", {"declassify"})):
+        code, r, out = gate(f"{CASES}/{src}.clv")
+        bad = {k for k, v in statuses(r).items() if v == "fail"}
+        check(f"{src}: refused by {', '.join(sorted(want))}", code == 4 and r["verdict"] == "fail" and want <= bad, f"{bad}\n{out}")
+        if src not in ("gate_heap",):
+            check(f"{src}: and by nothing else", bad == want, f"{bad}\n{out}")
+        check(f"{src}: the receipt conforms", receipt_schema.errors(r) == [], str(receipt_schema.errors(r)))
+        by = {c["id"]: c for c in r["checks"]}
+        if src == "gate_traps":
+            check("a trap site has its source position",
+                  any(p["line"] == 5 and p["file"] == "gate_traps.clv" for p in by["c-traps"]["places"]), str(by["c-traps"]))
+        if src == "gate_words":
+            check("each word is counted at its place",
+                  [[(p["line"], p["what"]) for p in by[k]["places"]] for k in ("unsafe", "sorry", "axiom")] ==
+                  [[(4, "in danger")], [(11, "in law ok_id")], [(6, "in axiom"), (8, "in ok")]], str(by))
+    # packages: the files of other packages count where their declarations are used
+    code, r, out = gate(f"{CASES}/gatepkg/app/plain.clv")
+    check("an unused `unsafe fun` of a dependency does not count", statuses(r)["unsafe"] == "pass", out)
+    check("every file of the build is hashed", {s["file"] for s in r["sources"]} ==
+          {"plain.clv", "risk.clv", "dep/lib.clv"}, str(r["sources"]))
+    code, r, out = gate(f"{CASES}/gatepkg/app/risk.clv")
+    by = {c["id"]: c for c in r["checks"]}
+    check("a used one does, at its place", code == 4 and
+          [(p["file"], p["line"]) for p in by["unsafe"]["places"]] == [("dep/lib.clv", 6), ("dep/lib.clv", 9)], str(by["unsafe"]))
+    # relaxing a check is recorded
+    code, r, out = gate(f"{CASES}/gate_import.clv", "--allow", "wasm-imports", name="allow")
+    check("--allow relaxes one check and the receipt says so",
+          code == 0 and r["verdict"] == "pass-relaxed" and r["relaxed"] == ["wasm-imports"] and
+          receipt_schema.errors(r) == [], out)
+    code, out, err = sh([CLEVER, "gate", clean, "--allow", "nope"])
+    check("--allow of an unknown check is a usage error", code == 2 and "no such check" in err)
+    code, out, err = sh([CLEVER, "gate", "tests/cases/err_parse.clv"])
+    check("a compile error exits 1", code == 1)
+    # declassify: written, then exact
+    exp = os.path.join(OUT, "gate_secret.expect")
+    if os.path.exists(exp):
+        os.remove(exp)
+    sec = f"{CASES}/gate_secret.clv"
+    code, r, out = gate(sec, "--declassify", exp, "--write-declassify", name="write")
+    check("--write-declassify writes the inventory", code == 0 and open(exp).read() == "gate_secret.clv isZero 1\n", out)
+    code, r, out = gate(sec, "--declassify", exp, name="expected")
+    check("an expected declassify passes", code == 0 and statuses(r)["declassify"] == "pass" and
+          r["declassify"] == ["gate_secret.clv isZero 1"], out)
+    open(exp, "w").write("# reviewed\ngate_secret.clv isZero 2\n")
+    code, r, out = gate(sec, "--declassify", exp, name="changed")
+    check("another count fails", code == 4 and statuses(r)["declassify"] == "fail" and "missing: gate_secret.clv isZero 2" in out, out)
+    empty = os.path.join(OUT, "gate_nothing.clv")
+    open(empty, "w").write("fun id(x: U8): U8 = x\n")
+    code, r, out = gate(empty, name="nothing")
+    check("a program with nothing to check does not pass", code == 4 and r["verdict"] == "nothing-checked", out)
+
+
+SECTIONS = {"prove-mutate": section_prove_mutate, "gate": section_gate, "test": section_test, "heap": section_heap, "mutate": section_mutate,
             "equiv": section_equiv}
 
 
