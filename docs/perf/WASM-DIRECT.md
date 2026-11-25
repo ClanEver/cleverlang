@@ -14,7 +14,8 @@ direct emitter back is recorded in SPEC-v3 §0.4 (amendment of 2026-11-22) and �
 | 2. stackification | `Clever/Backend/WasmPasses/Stackify.lean` | `E; local.set t; Q; local.get t` → `Q; E; local.tee t` (expression trees on the operand stack), then dead tees removed, then `set x; get x` → `tee x` | for every function |
 | 3. coalescing | `Clever/Backend/WasmPasses/Coalesce.lean` | locals live in one instruction list share typed slots (greedy interval colouring per nesting depth); a checker validates the renaming (what a branch to a `block` must leave is the meet of what the branches to it leave, `blockTarget`) and falls back to none | for every function |
 | 4. peephole | `Clever/Backend/WasmPasses/Peephole.lean` | `iN.const 0; iN.eq` → `iN.eqz`; a `br 0` ending a `block` body or an `if` arm dropped (smaller modules; V8 makes the same rewrites, so no speed) | for every function |
-| 5. encoding | `Clever/Backend/WasmDirect.lean` | the binary format (Wasm 2.0: multi-value, bulk memory, sign extension, `simd128`) | `wasm-validate` + V8 on every test program |
+| 5. validation | `Clever/Backend/WasmCheck.lean` | the WebAssembly validation algorithm on every function and heap helper after the passes; an ill-typed function (or an operation without an opcode) is a compile error | what `emitWith` returns is checked (`emitWith_checked`) |
+| 6. encoding | `Clever/Backend/WasmDirect.lean` | the binary format (Wasm 2.0: multi-value, bulk memory, sign extension, `simd128`) | `wasm-validate` + V8 on every test program |
 
 The ABI is the LLVM route's (`tools/wasm_run.mjs` runs both): `U64` is `i64`, `U128` an
 `(lo, hi)` pair with multi-value results, aggregates are pointers into the exported
@@ -71,7 +72,11 @@ Not proved: the encoder; selection outside the fragment; the Flow pipeline befor
 emitter, including `Flow.DataFold`, `Flow.CopySplit` and `Flow.TailRec` (`emitWasm_sound` is
 about the Flow after them; the optimizer between them is translation-validated); that `Src`
 agrees with the interpreter (both read the same definitions, `binNat`,
-`notNat`, `sextNat`, but no theorem links them).
+`notNat`, `sextNat`, but no theorem links them). `WasmSem` is untyped (values are naturals), so
+`emitWasm_sound` alone does not say that a module validates; step 5 checks that for every
+function, in the fragment or not. Vector primitives are outside the fragment: their selection is
+tested on every operation, lane type and result type (`tests/wasm_direct/gen.py`: the
+interpreter, the LLVM route and `--direct` agree, every `simd128` opcode expected is there).
 `CLEVER_WASM_DIRECT_REPORT=1 clever wasm F --direct -o out.wasm` lists the functions of a
 module that are in the fragment.
 

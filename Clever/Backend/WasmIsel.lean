@@ -421,6 +421,14 @@ def vecPrim (E : Env) (p : VecPrim) (args : List Operand) : R (List Instr) := do
   | .popcount .w8 16, [a] => do pure ((← v a) ++ [vop .popcnt8])
   | _, _ => bad
 
+/-- The wasm type of the value `vecPrim` leaves for `p`: a lane in its scalar local, the `i32`
+truth value of `anyNonZero` / `allNonZero`, the `U64` of `laneMask`, else a vector. -/
+def vecPrimTy : VecPrim → VT
+  | .lane l _ _ => holder l
+  | .reduce .mask _ _ => .i64
+  | .reduce .. => .i32
+  | _ => .v128
+
 /-! ### Instructions -/
 
 def labelDepth (E : Env) (labels : List (Option String)) (l : String) : R Nat :=
@@ -561,11 +569,13 @@ def selInst (E : Env) (labels : List (Option String)) : Inst → R (List Instr)
       let (i, t) ← slotOf E d
       let st ← opTy E a
       let x ← opnd E st a
-      pure (x ++ (if st == .i32 && t == .i64 then [.num .extendU] else []) ++ [.set i])
+      let conv : List Instr ← match st, t with
+        | .i32, .i64 => pure [.num .extendU]
+        | .i64, .i32 => pure [.num .wrap]
+        | _, _ => if st == t then pure [] else E.fail s!"`{p.name}` from {st} to {t}"
+      pure (x ++ conv ++ [.set i])
     | .vec vp, _, _ => do
-      let code ← vecPrim E vp args
-      let ts ← ds.mapM fun d => do pure (← slotOf E d).2
-      pure (code ++ (← setDsts E ds ts))
+      pure ((← vecPrim E vp args) ++ (← setDsts E ds [vecPrimTy vp]))
     | _, _, _ => E.fail (unsupported s!"primitive `{p.name}`")
   -- an assumption is a licence, not code
   | .assume .. => pure []

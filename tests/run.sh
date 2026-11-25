@@ -158,9 +158,11 @@ python3 tests/models/crypto/blake2b_ref.py consts || exit 1
 inputs: tools/check_asm.py tests/asm/ tests/cases/
 python3 tools/check_asm.py
 
-@@ wasm --direct: modules with vector reductions validate (tests/wasm_direct)
-inputs: tests/wasm_direct/ tests/cases/vec_lanemask_u64.clv Clever/Backend/WasmIsel.lean
-python3 tests/wasm_direct/check.py
+@@ wasm --direct: every vector and scalar operation is well-typed and right (tests/wasm_direct)
+inputs: tests/wasm_direct/ tests/cases/vec_lanemask_u64.clv Clever/Backend/ Clever/Tests/WasmCheck.lean
+lake env lean Clever/Tests/WasmCheck.lean || exit 1
+python3 tests/wasm_direct/check.py || exit 1
+python3 tests/wasm_direct/gen.py --quick
 
 @@ method names: a method may have any name, in every position (tests/names)
 inputs: tests/names/ Clever/Core/
