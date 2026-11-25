@@ -630,7 +630,24 @@ static void *io_stress_worker(void *arg) {
     assert(clever_fs_close(fs, h) == 0);
 
     uint8_t namebuf[64];
-    (void)clever_fs_entry(fs, (uint8_t *)".", 1, 0, namebuf, sizeof namebuf);
+    uint64_t e0 = clever_fs_entry(fs, (uint8_t *)".", 1, 0, namebuf, sizeof namebuf);
+    assert(e0 != CLV_FAIL && e0 > 0);
+    if (i >= 4) {
+      /* Verify TLS dcache serves k = 1..4 cleanly under concurrent Fs writes/scans */
+      for (uint64_t k = 1; k < 5; k++) {
+        uint64_t ek = clever_fs_entry(fs, (uint8_t *)".", 1, k, namebuf, sizeof namebuf);
+        assert(ek != CLV_FAIL && ek > 0);
+      }
+      assert(clever_fs_entry(fs, (uint8_t *)".", 1, 5, namebuf, sizeof namebuf) == CLV_FAIL);
+      /* Exercise lock-free read-only open + file_size fast path */
+      assert(clever_fs_file_size(fs, (uint8_t *)fn, strlen(fn)) == 8);
+      uint64_t rh = clever_fs_open(fs, (uint8_t *)fn, strlen(fn), 0);
+      assert(rh != 0);
+      uint8_t rchk[8] = {0};
+      assert(clever_fs_read(fs, rh, rchk, 8) == 8);
+      assert(ld64(rchk) == (uint64_t)(tid * 1000 + i));
+      assert(clever_fs_close(fs, rh) == 0);
+    }
 
     uint64_t pair = clever_net_pair(net);
     assert(pair != 0);

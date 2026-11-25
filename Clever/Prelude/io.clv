@@ -118,6 +118,10 @@ fun ClockAt.wallNow(&mut this): U64 {
   this = ClockAt(this.next + 1, this.stream)
   t
 }
+fun ClockAt.deadlineMs(&mut this, ms: U64): U64 {
+  val t = this.now()
+  t +% (ms *% 1000000u64)
+}
 
 @world
 cap class Clock models ClockAt {
@@ -128,41 +132,73 @@ cap class Clock models ClockAt {
   // host's time is set). `dateTimeOfUnix(t / 1000000000, ..)` of lib/std/time.clv is its
   // calendar time; `wallTime(clock)` there does both.
   extern fun wallNow(&mut this): U64 = "clever_io_wall_now"
+  // monotonic deadline `ms` milliseconds from now (clamped to 60 bits; 0 under CLEVER_CLOCK)
+  extern fun deadlineMs(&mut this, ms: U64): U64 = "clever_io_clock_deadline"
 
   // two clocks for two concurrent users (attenuation: consumes this one); the model gives
   // each its own sequence of readings. The hosts read the time; `next` counts readings.
-  fun split(this): (Clock, Clock) = (Clock(0, 2 * this.stream + 1), Clock(0, 2 * this.stream + 2))
+  fun split(this): (Clock, Clock) = (Clock(0, 2u64 *% this.stream +% 1u64), Clock(0, 2u64 *% this.stream +% 2u64))
 }
 
-// the world's randomness: the `n`-th random word
-pure extern fun ioRandom(n: U64): U64
+// suspend the current task for at least `ms` milliseconds (OS timer wheel natively,
+// deterministic single-step yield under `-DCLEVER_SIM` and the interpreter)
+suspend fun Clock.sleepMs(&mut this, ms: U64) {
+  val dl = this.deadlineMs(ms)
+  clvWaitTimer(dl)
+}
 
-data RngAt(val next: U64)
+// the world's randomness: the `n`-th random word of stream `stream`
+pure extern fun ioRandom(stream: U64, n: U64): U64
+
+data RngAt(val next: U64, val stream: U64)
 
 fun RngAt.nextU64(&mut this): U64 {
-  val r = ioRandom(this.next)
-  this = RngAt(this.next + 1)
+  val r = ioRandom(this.stream, this.next)
+  this = RngAt(this.next + 1, this.stream)
   r
+}
+
+fun RngAt.fill(&mut this, buf: &mut Bytes): U64 {
+  var n = this.next
+  var i = 0u64
+  while (i < buf.len) decreases (buf.len - i) {
+    val w = ioRandom(this.stream, n)
+    n = n + 1
+    var k = 0u64
+    while (k < 8u64 && i + k < buf.len) decreases (8u64 - k) {
+      buf[i + k] = ((w >> (k * 8u64)) & 255u64).truncU8()
+      k = k + 1
+    }
+    i = i + 8u64
+  }
+  this = RngAt(n, this.stream)
+  buf.len
 }
 
 @world
 cap class Rng models RngAt {
   @symbol("clever_io_random")
   extern fun nextU64(&mut this): U64
+  // fill `buf` with cryptographically secure random bytes in one call (`arc4random_buf` /
+  // `getentropy`; SplitMix64 under `CLEVER_SEED`): returns `buf.len`
+  extern fun fill(&mut this, buf: &mut Bytes): U64 = "clever_io_random_fill"
+
+  // two independent random streams for two concurrent users (attenuation: consumes this one)
+  fun split(this): (Rng, Rng) = (Rng(0, 2u64 *% this.stream +% 1u64), Rng(0, 2u64 *% this.stream +% 2u64))
 }
 
 // ---- files ------------------------------------------------------------------------------
 
 // The world's file system answers each operation; the model is the sequence of answers (an
-// oracle): the `n`-th answer of the run, and byte `k` of the data it carries (what a `read`
-// or an `entry` writes into its buffer).
-pure extern fun ioFsAnswer(n: U64): U64
-pure extern fun ioFsByte(n: U64, k: U64): U64
+// oracle): the `n`-th answer of stream `stream`, and byte `k` of the data it carries (what a
+// `read` or an `entry` writes into its buffer).
+pure extern fun ioFsAnswer(stream: U64, n: U64): U64
+pure extern fun ioFsByte(stream: U64, n: U64, k: U64): U64
 
 // a view of the file system: the directory it is confined to (`dir`, the host's handle of it;
-// 0 the run's root), whether it may change anything (`ro` = 1: read only), and how many
-// operations were made through it
-data FsAt(val dir: U64, val ro: U64, val ops: U64)
+// 0 the run's root), whether it may change anything (`ro` = 1: read only), how many
+// operations were made through it, and its oracle stream id (for `split`)
+data FsAt(val dir: U64, val ro: U64, val ops: U64, val stream: U64)
 
 enum FileSize {
   Found(val bytes: U64),
@@ -172,16 +208,16 @@ enum FileSize {
 
 // the next answer, written into `buf` as far as it fits
 fun FsAt.answer(&mut this): U64 {
-  val r = ioFsAnswer(this.ops)
-  this = FsAt(this.dir, this.ro, this.ops + 1)
+  val r = ioFsAnswer(this.stream, this.ops)
+  this = FsAt(this.dir, this.ro, this.ops + 1, this.stream)
   r
 }
 fun FsAt.answerInto(&mut this, buf: &mut Bytes): U64 {
-  val r = ioFsAnswer(this.ops)
+  val r = ioFsAnswer(this.stream, this.ops)
   for (k in 0u64 until buf.len) {
-    if (k < r) { buf[k] = ioFsByte(this.ops, k).truncU8() }
+    if (k < r) { buf[k] = ioFsByte(this.stream, this.ops, k).truncU8() }
   }
-  this = FsAt(this.dir, this.ro, this.ops + 1)
+  this = FsAt(this.dir, this.ro, this.ops + 1, this.stream)
   r
 }
 fun FsAt.open(&mut this, path: &Bytes, mode: U64): U64 = this.answer()
@@ -268,17 +304,21 @@ cap class Fs models FsAt {
   // that is not a directory gives a view in which every operation fails.
   fun under(this, path: &Bytes): Fs {
     val d = this.openDir(path)
-    Fs(d, this.ro, this.ops)
+    Fs(d, this.ro, this.ops, this.stream)
   }
   // the view that can only read (attenuation)
-  fun readOnly(this): Fs = Fs(this.dir, 1, this.ops)
+  fun readOnly(this): Fs = Fs(this.dir, 1, this.ops, this.stream)
+  // two file system views for two concurrent users (attenuation: consumes this one);
+  // both keep this view's directory confinement and read-only flag with independent streams
+  fun split(this): (Fs, Fs) =
+    (Fs(this.dir, this.ro, 0, 2u64 *% this.stream +% 1u64), Fs(this.dir, this.ro, 0, 2u64 *% this.stream +% 2u64))
   // `body` run with the view confined to the directory `path`, lent for the call; this view
   // is usable again afterwards (its operation count includes the lent view's)
   fun withUnder(&mut this, path: &Bytes, body: (&mut Fs) -> U64): U64 {
     val d = this.openDir(path)
-    var sub = Fs(d, this.ro, this.ops)
+    var sub = Fs(d, this.ro, this.ops, this.stream)
     val r = body(sub)
-    this = Fs(this.dir, this.ro, sub.ops)
+    this = Fs(this.dir, this.ro, sub.ops, this.stream)
     r
   }
 }
@@ -289,6 +329,8 @@ const fsFail: U64 = 18446744073709551615u64
 const netAgain: U64 = 18446744073709551614u64
 // `wait` without a time limit
 const netForever: U64 = 18446744073709551615u64
+// edge-triggered flag for `Net.watch` / `Net.watchBatch` (`interest | netEdge`)
+const netEdge: U64 = 4u64
 
 // ---- network ----------------------------------------------------------------------------
 
@@ -350,6 +392,19 @@ fun NetAt.udpRecvFrom(&mut this, s: U64, buf: &mut Bytes, peer: &mut Bytes): U64
 }
 fun NetAt.udpPort(&mut this, s: U64): U64 = this.answer()
 fun NetAt.udpClose(&mut this, s: U64): U64 = this.answer()
+fun NetAt.listenReusePort(&mut this, addr: &Bytes, port: U64): U64 = this.answer()
+fun NetAt.acceptNonBlock(&mut this, l: U64): U64 = this.answer()
+fun NetAt.setNonBlock(&mut this, h: U64): U64 = this.answer()
+fun NetAt.send2(&mut this, c: U64, a: &Bytes, b: &Bytes): U64 = this.answer()
+fun NetAt.sendFile(&mut this, c: U64, fh: U64, off: U64, len: U64): U64 = this.answer()
+fun NetAt.watchBatch(&mut this, p: U64, changes: &Bytes): U64 = this.answer()
+fun NetAt.connectStart(&mut this, host: &Bytes, port: U64): U64 = this.answer()
+fun NetAt.connectCheck(&mut this, c: U64): U64 = this.answer()
+fun NetAt.trapSignals(&mut this): U64 = this.answer()
+fun NetAt.stopped(&mut this): U64 {
+  this = NetAt(this.stream, this.ops + 1)
+  0u64
+}
 
 // TCP. Handles are numbers; 0 is a failure. A handle made non-blocking by `watch` never
 // blocks: `recv` and `send` answer `netAgain` and `accept` answers 0 when they would.
@@ -416,10 +471,107 @@ cap class Net models NetAt {
   extern fun udpPort(&mut this, s: U64): U64 = "clever_net_udp_port"
   // closes a UDP socket (0 on success, `fsFail` on error)
   extern fun udpClose(&mut this, s: U64): U64 = "clever_net_udp_close"
+  // a listener bound with `SO_REUSEPORT` + `SO_REUSEADDR` (allows multiple worker loops to
+  // accept directly on the same address and port; 0 on failure)
+  extern fun listenReusePort(&mut this, addr: &Bytes, port: U64): U64 = "clever_net_listen_reuseport"
+  // non-blocking `accept`: connection handle, `netAgain` if none ready, 0 on error / EOF
+  extern fun acceptNonBlock(&mut this, l: U64): U64 = "clever_net_accept_nb"
+  // ensures handle `h` is non-blocking (lock-free no-op once set; 0 on success, `fsFail` on error)
+  extern fun setNonBlock(&mut this, h: U64): U64 = "clever_net_set_nonblock"
+  // scatter-gather 2-buffer send (`writev` in 1 syscall): bytes sent, `netAgain`, or `fsFail`
+  extern fun send2(&mut this, c: U64, a: &Bytes, b: &Bytes): U64 = "clever_net_send2"
+  // zero-copy `sendfile` of `len` bytes from tracked readable file handle `fh` at offset `off`
+  // onto TCP connection `c`: bytes sent, 0 at EOF, `netAgain`, or `fsFail`
+  extern fun sendFile(&mut this, c: U64, fh: U64, off: U64, len: U64): U64 = "clever_net_send_file"
+  // batched watch: `changes` holds 16-byte `(handle, interest)` pairs (`interest` 0..7,
+  // bit 2 = `netEdge`); returns count applied or `fsFail`
+  extern fun watchBatch(&mut this, p: U64, changes: &Bytes): U64 = "clever_net_watch_batch"
+  // non-blocking connect (skips `getaddrinfo` for numeric IPv4/IPv6): handle or 0 on failure;
+  // check completion with `connectCheck` after handle becomes writable
+  extern fun connectStart(&mut this, host: &Bytes, port: U64): U64 = "clever_net_connect_start"
+  // check a non-blocking connect handle: 0 connected, `netAgain` still pending, `fsFail` failed
+  extern fun connectCheck(&mut this, c: U64): U64 = "clever_net_connect_check"
+  // opt-in `SIGINT`/`SIGTERM` handler (without `SA_RESTART` so `wait` wakes on `EINTR`)
+  extern fun trapSignals(&mut this): U64 = "clever_net_trap_signals"
+  // 1 once `SIGINT`/`SIGTERM` was received after `trapSignals()`, else 0
+  extern fun stopped(&mut this): U64 = "clever_net_stopped"
 
   // two networks for two concurrent users (attenuation: consumes this one); the model
   // divides the answers into two independent sequences
-  fun split(this): (Net, Net) = (Net(2 * this.stream + 1, 0), Net(2 * this.stream + 2, 0))
+  fun split(this): (Net, Net) = (Net(2u64 *% this.stream +% 1u64, 0), Net(2u64 *% this.stream +% 2u64, 0))
+}
+
+// ---- M:N async network operations (OS kqueue/epoll reactor in `clv_tasks_run`) ----------
+
+// asynchronously accept the next connection on listener `l` (0 on error or oracle EOF)
+suspend fun Net.acceptAsync(&mut this, l: U64): U64 {
+  if (this.setNonBlock(l) == fsFail) { return 0u64 }
+  while (true) {
+    val c = this.acceptNonBlock(l)
+    if (c != netAgain) { return c }
+    clvWaitRead(l - 1u64)
+  }
+  0u64
+}
+
+// asynchronously connect to `host`:`port` (handle on success, 0 on failure)
+suspend fun Net.connectAsync(&mut this, host: &Bytes, port: U64): U64 {
+  val c = this.connectStart(host, port)
+  if (c == 0u64) { return 0u64 }
+  while (true) {
+    val st = this.connectCheck(c)
+    if (st == 0u64) { return c }
+    if (st != netAgain) {
+      this.close(c)
+      return 0u64
+    }
+    clvWaitWrite(c - 1u64)
+  }
+  0u64
+}
+
+// asynchronously receive up to `buf.len` bytes from connection `c` (0 on EOF, `fsFail` on error)
+suspend fun Net.recvAsync(&mut this, c: U64, buf: &mut Bytes): U64 {
+  if (this.setNonBlock(c) == fsFail) { return fsFail }
+  while (true) {
+    val n = this.recv(c, buf)
+    if (n != netAgain) { return n }
+    clvWaitRead(c - 1u64)
+  }
+  fsFail
+}
+
+// asynchronously send bytes from `src` to connection `c` (bytes sent, or `fsFail` on error)
+suspend fun Net.sendAsync(&mut this, c: U64, src: &Bytes): U64 {
+  if (this.setNonBlock(c) == fsFail) { return fsFail }
+  while (true) {
+    val n = this.send(c, src)
+    if (n != netAgain) { return n }
+    clvWaitWrite(c - 1u64)
+  }
+  fsFail
+}
+
+// asynchronously send 2 buffers via `writev` (`send2`): bytes sent, or `fsFail` on error
+suspend fun Net.send2Async(&mut this, c: U64, a: &Bytes, b: &Bytes): U64 {
+  if (this.setNonBlock(c) == fsFail) { return fsFail }
+  while (true) {
+    val n = this.send2(c, a, b)
+    if (n != netAgain) { return n }
+    clvWaitWrite(c - 1u64)
+  }
+  fsFail
+}
+
+// asynchronously send all bytes of `src` across short writes (`src.len` on success, else fewer)
+suspend fun Net.sendAllAsync(&mut this, c: U64, src: &Bytes): U64 {
+  var off = 0u64
+  while (off < src.len) {
+    val n = this.sendAsync(c, src.sub(off, src.len - off))
+    if (n == 0u64 || n == fsFail) { return off }
+    off = off + n
+  }
+  off
 }
 
 // ---- arguments --------------------------------------------------------------------------

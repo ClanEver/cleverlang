@@ -234,6 +234,36 @@ static __attribute__((unused)) uint8_t *clv_hrealloc(uint8_t *p, uint64_t size) 
 #endif
 #endif
 
+/* Per-thread small-block freelist cache for multi-core suspend tasks (CLV_HEAP_ATOMIC):
+ * caches up to CLV_TCACHE_MAX freed blocks per 16-byte class (16..256 B) in TLS so hot
+ * coroutine frames and actor messages avoid calloc/free and global clv_heap_used CAS.
+ * Cached blocks remain charged against clv_heap_used (conservative) and are flushed on OOM. */
+#if defined(CLV_HEAP_ATOMIC) && !defined(CLV_HEAP_NO_SLABS) && !defined(CLV_HEAP_POISON)
+#define CLV_HEAP_TCACHE 1
+#define CLV_TCACHE_CLASSES 16u
+#define CLV_TCACHE_MAX 32u
+static _Thread_local uint8_t *clv_tcache_head[CLV_TCACHE_CLASSES];
+static _Thread_local uint8_t clv_tcache_cnt[CLV_TCACHE_CLASSES];
+
+static __attribute__((noinline, unused)) void clv_tcache_flush(void) {
+  uint64_t refund = 0;
+  for (unsigned c = 0; c < CLV_TCACHE_CLASSES; c++) {
+    uint8_t *p = clv_tcache_head[c];
+    clv_tcache_head[c] = 0;
+    clv_tcache_cnt[c] = 0;
+    uint64_t sz = (uint64_t)(c + 1u) * 16u;
+    uint64_t bc = clv_heap_cost(sz);
+    while (p) {
+      uint8_t *next = clv_ptr_ld(p);
+      refund += bc;
+      free(p - 16);
+      p = next;
+    }
+  }
+  if (refund) __atomic_fetch_sub(&clv_heap_used, refund, __ATOMIC_RELAXED);
+}
+#endif
+
 #ifdef CLV_HEAP_SLABS
 #ifndef MAP_ANON
 #define MAP_ANON MAP_ANONYMOUS
@@ -296,12 +326,24 @@ static __attribute__((noinline)) uint8_t *clv_slab_refill(unsigned c) {
  * counted), else counter += cost - refund. The caller checked cost <= CLV_HEAP_LIMIT. */
 static inline __attribute__((unused)) void clv_heap_charge_cost(uint64_t cost, uint64_t refund) {
 #ifdef CLV_HEAP_ATOMIC
+  int flushed = 0;
   uint64_t old = __atomic_load_n(&clv_heap_used, __ATOMIC_RELAXED);
   do {
-    if (cost > (uint64_t)CLV_HEAP_LIMIT - old) __builtin_trap();
+    if (cost > (uint64_t)CLV_HEAP_LIMIT - old) {
+#ifdef CLV_HEAP_TCACHE
+      if (!flushed) {
+        flushed = 1;
+        clv_tcache_flush();
+        old = __atomic_load_n(&clv_heap_used, __ATOMIC_RELAXED);
+        continue;
+      }
+#endif
+      __builtin_trap();
+    }
   } while (!__atomic_compare_exchange_n(&clv_heap_used, &old,
                                         old + cost - refund, 1,
                                         __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+  (void)flushed;
 #else
   if (cost > (uint64_t)CLV_HEAP_LIMIT - clv_heap_used) __builtin_trap();
   clv_heap_used = clv_heap_used + cost - refund;
@@ -372,6 +414,24 @@ static inline __attribute__((unused)) uint8_t *clv_hblock(uint64_t size, uint32_
 }
 
 static __attribute__((unused)) uint8_t *clv_halloc(uint64_t size, uint32_t align) {
+#ifdef CLV_HEAP_TCACHE
+  uint32_t a = clv_norm_align(align);
+  if (a <= 16u && size >= 1u && size <= 16u * CLV_TCACHE_CLASSES) {
+    unsigned c = (unsigned)((size - 1u) >> 4);
+    uint8_t *p = clv_tcache_head[c];
+    if (p) {
+      clv_tcache_head[c] = clv_ptr_ld(p);
+      clv_tcache_cnt[c]--;
+      __builtin_memset(p, 0, (size_t)(c + 1u) * 16u);
+      return p;
+    }
+    uint64_t rsize = (uint64_t)(c + 1u) * 16u;
+    uint64_t cost;
+    if (!clv_heap_cost_checked(rsize, &cost)) __builtin_trap();
+    clv_heap_charge_cost(cost, 0);
+    return clv_hblock(rsize, 16u, 1);
+  }
+#endif
   uint64_t cost;
   if (!clv_heap_cost_checked(size, &cost)) __builtin_trap();
   clv_heap_charge_cost(cost, 0);
@@ -399,6 +459,18 @@ static __attribute__((unused)) void clv_hfree(uint8_t *p) {
   __builtin_memcpy(&size, p - 16, 8);
   __builtin_memcpy(&meta, p - 8, 8);
   uint32_t off = (uint32_t)meta;
+#ifdef CLV_HEAP_TCACHE
+  uint32_t align = (uint32_t)(meta >> 32);
+  if (align == 16u && off == 16u && size >= 16u && size <= 16u * CLV_TCACHE_CLASSES && (size & 15u) == 0) {
+    unsigned c = (unsigned)((size >> 4) - 1u);
+    if (clv_tcache_cnt[c] < CLV_TCACHE_MAX) {
+      clv_ptr_st(p, clv_tcache_head[c]);
+      clv_tcache_head[c] = p;
+      clv_tcache_cnt[c]++;
+      return;
+    }
+  }
+#endif
 #ifdef CLV_HEAP_ATOMIC
   __atomic_fetch_sub(&clv_heap_used, clv_heap_cost(size), __ATOMIC_RELAXED);
 #else

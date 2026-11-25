@@ -31,6 +31,7 @@ void clv_tasks_lock(void *s);
 void clv_tasks_unlock(void *s);
 void clv_tasks_wait_key(uint64_t key);
 void clv_tasks_signal(uint64_t key);
+void clv_tasks_fd_closed(int fd);
 void clv_tasks_run(uint8_t *s, uint64_t (*dispatch)(uint64_t fn, uint8_t *frame, uint8_t *s));
 
 #ifdef __cplusplus

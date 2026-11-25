@@ -53,6 +53,7 @@ inductive Op where
   | start (actor : String)
   | send (actor member : String)
   | chanNew | chanSend | chanRecv
+  | ioWait (tag : Nat)
   | plain
 
 /-- An actor class as `Lower` lays it out: its state record's size and field offsets, and
@@ -98,6 +99,9 @@ structure Ctx where
   actors : List ActorInfo := []
   /-- Precomputed `(totalMsgSize, argOffsets)` per actor member (`A$member`). -/
   actorMsgLayouts : Std.HashMap String (Nat × List Nat) := {}
+  /-- By-value aggregate parameters `(flowParamLocalId, byteSize)` per suspend function,
+  copied into the coroutine frame by `f$new` so spawned tasks never alias caller stack slots. -/
+  ownRecs : Std.HashMap String (List (Nat × Nat)) := {}
 
 def bodyName (c : Ctx) (f : String) : String := if c.entries.contains f then f ++ "$body" else f
 
@@ -109,6 +113,9 @@ def classify (c : Ctx) : Inst → Op
     else if n == "clv$channel$new" then .chanNew
     else if n.startsWith "clv$chsend$" then .chanSend
     else if n.startsWith "clv$chrecv$" then .chanRecv
+    else if n == "clv$io$waitRead" then .ioWait keyIoRead
+    else if n == "clv$io$waitWrite" then .ioWait keyIoWrite
+    else if n == "clv$timer$wait" then .ioWait keyTimer
     else if n.startsWith "clv$start$" then .start (String.ofList (n.toList.drop "clv$start$".length))
     else if n.startsWith "clv$send$" then
       match n.splitOn "$" with
@@ -180,12 +187,18 @@ def merge : Option (Nat × Nat) → Option (Nat × Nat) → Option (Nat × Nat)
   | none, r | r, none => r
   | some (a, b), some (c, d) => some (min a c, max b d)
 
-/-- Suspend at point `k`: save, record the point, report progress or `st`. -/
+/-- Suspend at point `k`: save, record the point, report progress or `st`. Status 3 (one-shot
+I/O or timer wait) is always preserved so a parent's `moved` flag never downgrades it to 1. -/
 def pending (k : Nat) (st : Operand) : TM (List Inst) := do
   let s ← get
+  let is3 ← newLocal (.bv .w1) "mustBlock"
+  let r1 ← newLocal (.bv .w64) "poll1"
   let r ← newLocal (.bv .w64) "poll"
   pure [.call .direct [] saveMarker [], .store .w64 { base := .local s.fr, offset := frState } (.imm .w64 k),
-        .select r (.bv .w64) (.local s.moved) (.imm .w64 1) st, .ret [.local r]]
+        .select r1 (.bv .w64) (.local s.moved) (.imm .w64 1) st,
+        .bin is3 .eq .w64 st (.imm .w64 3),
+        .select r (.bv .w64) (.local is3) (.imm .w64 3) (.local r1),
+        .ret [.local r]]
 
 /-- Enter / leave the section of shared scheduler state (`Executor.lockFn`). -/
 def lockI : TM Inst := do pure (.call .direct [] lockFn [.local (← get).s])
@@ -379,6 +392,25 @@ partial def trInst (i : Inst) : TM (List Inst × Option (Nat × Nat)) := do
                .store .w64 { base := chO, offset := 16 } (.local h2),
                .bin l1 .sub .w64 (.local len) (.imm .w64 1), .store .w64 { base := chO, offset := 8 } (.local l1)] ++
                sg ++ [ul, .mov st.moved (.imm .w1 1)], some (k, k))
+    | .ioWait tag =>
+      let k ← nextPoint
+      let some v := args.head? | throw "Coro: ioWait without an argument"
+      let isk ← newLocal (.bv .w1) "resuming"
+      let masked ← newLocal (.bv .w64) "masked"
+      let key ← newLocal (.bv .w64) "key"
+      let wstatus ← newLocal (.bv .w64) "wstatus"
+      let maskVal : Nat := (1 <<< 60) - 1
+      let suspBody : List Inst :=
+        [.bin masked .and .w64 v (.imm .w64 maskVal),
+         .bin key .or .w64 (.local masked) (.imm .w64 tag),
+         .call .direct [] waitIdFn [.local st.s, .local key],
+         .call .direct [wstatus] waitStatusFn [.local st.s],
+         .call .direct [] saveMarker [],
+         .store .w64 { base := .local st.fr, offset := frState } (.imm .w64 k),
+         .ret [.local wstatus]]
+      pure ([.bin isk .eq .w64 (.local st.rs) (.imm .w64 k),
+             .mov st.rs (.imm .w64 0),
+             .ite (.local isk) [.mov st.moved (.imm .w1 1)] suspBody], some (k, k))
     | .scopeBegin => pure ([← lockI, .call .direct ds scopeBeginFn [.local st.s], ← unlockI], none)
     | .spawn task =>
       let some fid := c.fnids.lookup task | throw s!"Coro: unknown task function {task}"
@@ -470,10 +502,16 @@ def transform (c : Ctx) (f : Func) : Except String (Func × Func) := do
   let base := f.nextLocalId
   let locals0 := (f.locals.map fun l => { l with mutable := true }).toArray
   -- frame layout: header (`frState`, `frHeapResult`, dynamically-sized result slot),
-  -- then allocas, then the saves (laid out after the transform)
+  -- then owned aggregate parameter copies, then allocas, then the saves
   let resSize := match f.results with | [t] => max 16 (slotSize t) | _ => 16
   let frameHeader := frResult + resSize
   let mut off := frameHeader
+  let mut ownCopies : List (LocalId × Nat × Nat) := []
+  for (pid, sz) in c.ownRecs.getD f.name [] do
+    off := alignUp off 16
+    ownCopies := ownCopies ++ [(pid, off, sz)]
+    off := off + sz
+  let ownCopyIds : List LocalId := ownCopies.map (·.1)
   let mut allocs : Std.HashMap LocalId Nat := {}
   for (d, n, a) in allocasOf f.body do
     off := alignUp off (max (min a 16) 1)
@@ -493,7 +531,7 @@ def transform (c : Ctx) (f : Func) : Except String (Func × Func) := do
   let (body, st) ← (act.run c).run st0
   -- saves: the locals of `f` a step may read before writing them, and the child frames
   let unsaved := stepLocals body
-  let savedIds := (f.locals.map (·.id)).filter (!unsaved.contains ·) ++ st.saved.toList
+  let savedIds := (f.locals.map (·.id)).filter (fun id => !unsaved.contains id && !ownCopyIds.contains id) ++ st.saved.toList
   let mut slots : List (LocalId × VTy × Nat) := []
   for id in savedIds do
     let ty := ((st.locals.find? (·.id == id)).map (·.ty)).getD .ptr
@@ -504,7 +542,8 @@ def transform (c : Ctx) (f : Func) : Except String (Func × Func) := do
   let size := alignUp (max off frameHeader) 16
   let fr : Operand := .local st.fr
   let save := slots.map fun (id, ty, o) => storeAt ty { base := fr, offset := o } (.local id)
-  let restore := slots.map fun (id, ty, o) => loadAt id ty { base := fr, offset := o }
+  let restore := ownCopies.map (fun (pid, o, _) => Inst.addr pid { base := fr, offset := o }) ++
+    slots.map fun (id, ty, o) => loadAt id ty { base := fr, offset := o }
   let entry := [.load st.rs .w64 { base := fr, offset := frState },
                 .bin st.moved .eq .w64 (.local st.rs) (.imm .w64 0)] ++ restore
   let stepBody := entry ++ replaceSave save body ++ [.ret [.imm .w64 0]]
@@ -515,11 +554,13 @@ def transform (c : Ctx) (f : Func) : Except String (Func × Func) := do
     ((f.findLocal? p).map fun l => { l with mutable := false }).getD { id := p, name := "p", ty := .ptr })
   let nf := f.nextLocalId
   let frL : Local := { id := nf, name := "frame", ty := .ptr }
+  let copies := ownCopies.map fun (pid, o, sz) =>
+    Inst.memcpy { base := .local nf, offset := o } { base := .local pid } sz
   let stores := f.params.filterMap fun p =>
     (slots.find? (·.1 == p)).map fun (_, ty, o) => storeAt ty { base := .local nf, offset := o } (.local p)
   let newF : Func := { name := name ++ "$new", params := f.params, results := [.ptr],
                        locals := newLocals ++ [frL],
-                       body := [.halloc nf (.imm .w64 size) 16] ++ stores ++ [.ret [.local nf]] }
+                       body := [.halloc nf (.imm .w64 size) 16] ++ copies ++ stores ++ [.ret [.local nf]] }
   pure (newF, step)
 
 /-- `f$seeded(seed, params..)` and the export `f(params..)` of an entry `f` (its body is
@@ -612,10 +653,22 @@ def actorStep (m : Module) (a : ActorInfo) : Except String Func := do
 
 /-- Transform a lowered module. `susp`: the `suspend` functions with bodies (task bodies
 included); `tasks`: the task functions (spawn bodies); `seed`: the entry points' seed. -/
-def run (m : Module) (susp tasks : List String) (seed : Nat) (actors : List ActorInfo := []) :
+def run (m : Module) (susp tasks : List String) (seed : Nat) (actors : List ActorInfo := [])
+    (ownRecs : Std.HashMap String (List (Nat × Nat)) := {}) :
     Except String Module := do
   if susp.isEmpty then return m
   let entries := (m.funcs.filter fun f => susp.contains f.name && f.export_.isSome).map (·.name)
+  let isConc (n : String) : Bool :=
+    n == "clv$scopeBegin" || n == "clv$scopeEnd" || n.startsWith "clv$await$" || n.endsWith "$spawn" ||
+    n.startsWith "clv$start$" || n.startsWith "clv$send$" || n == "clv$channel$new" ||
+    n.startsWith "clv$chsend$" || n.startsWith "clv$chrecv$" ||
+    n == "clv$io$waitRead" || n == "clv$io$waitWrite" || n == "clv$timer$wait"
+  -- If no exported suspend entry, spawned task or actor exists (e.g. a non-suspend `Io`
+  -- program that only imported `io.clv`'s async helpers), drop the unreachable suspend
+  -- functions so we do not pull in the task scheduler or `clever_rt.c`.
+  if entries.isEmpty && tasks.isEmpty && actors.isEmpty then
+    return { m with funcs := m.funcs.filter (!susp.contains ·.name)
+                    imports := m.imports.filter (!isConc ·.name) }
   let roots := entries.map (· ++ "$body") ++ tasks ++ actors.map (·.name ++ "$actor")
   let mut actorMsgLayouts : Std.HashMap String (Nat × List Nat) := {}
   for a in actors do
@@ -625,7 +678,7 @@ def run (m : Module) (susp tasks : List String) (seed : Nat) (actors : List Acto
       let some f := m.findFunc? fname | throw s!"Coro: no member function {fname}"
       let lay ← msgLayout f.results (f.paramTys.drop nf)
       actorMsgLayouts := actorMsgLayouts.insert fname lay
-  let c : Ctx := { susp, entries, fnids := roots.zipIdx, actors, actorMsgLayouts }
+  let c : Ctx := { susp, entries, fnids := roots.zipIdx, actors, actorMsgLayouts, ownRecs }
   let mut out : List Func := []
   for f in m.funcs do
     if susp.contains f.name then
@@ -672,10 +725,6 @@ def run (m : Module) (susp tasks : List String) (seed : Nat) (actors : List Acto
                                             .ret [.local res.id]] []]
   let dispatch : Func := { name := dispatchFn, params := [0, 1, 2], results := [.bv .w64],
                            locals := dlocals, body := dbody ++ [.trap .unreachable (site + 1)] }
-  let isConc (n : String) : Bool :=
-    n == "clv$scopeBegin" || n == "clv$scopeEnd" || n.startsWith "clv$await$" || n.endsWith "$spawn" ||
-    n.startsWith "clv$start$" || n.startsWith "clv$send$" || n == "clv$channel$new" ||
-    n.startsWith "clv$chsend$" || n.startsWith "clv$chrecv$"
   let heap := m.funcs.any (·.name == Heap.dropFn)
   pure { m with funcs := out ++ helpers site heap (!heapActors.isEmpty) ++ [dispatch], sites
                 imports := m.imports.filter (!isConc ·.name) }

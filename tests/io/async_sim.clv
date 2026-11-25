@@ -1,0 +1,31 @@
+// Deterministic simulation test for Clock.sleepMs + Channels:
+// Runs identically under `clever run`, `-DCLEVER_SIM` (fixed seed), and native multi-core!
+
+suspend fun sleeper(clk: Clock, id: U64, ch: Channel<U64>) {
+  clk.sleepMs(5u64)
+  ch.send(id * 10u64 + 1u64)
+}
+
+suspend fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  var clk = clock
+  val ch = Channel<U64>(8u64)
+  scope {
+    var i = 0u64
+    while (i < 8u64) {
+      val (c1, c2) = clk.split()
+      clk = c2
+      val id = i
+      spawn { sleeper(c1, id, ch) }
+      i = i + 1u64
+    }
+  }
+  var sum = 0u64
+  var i = 0u64
+  while (i < 8u64) {
+    sum = sum + ch.receive()
+    i = i + 1u64
+  }
+  out.printU64(sum)
+  0u8
+}

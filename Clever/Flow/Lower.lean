@@ -3719,7 +3719,24 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
     else none
   -- locked classes (SPEC-v3 §10.12): the bodies of the member externs
   let m ← Locked.run env m
-  let m ← Coro.run m susp tasks p.concSeed actors
+  let mut ownRecs : Std.HashMap String (List (Nat × Nat)) := {}
+  for f in p.funcs do
+    if f.isSuspend && !f.isExtern then
+      if let some lf := m.findFunc? f.name then
+        let mut pidx : Nat := if f.ret.isAggregate then 1 else 0
+        let mut recs : List (Nat × Nat) := []
+        for q in f.params do
+          if q.mode == .own && (q.ty.isHeap || q.ty == .rawPtr) then
+            pidx := pidx + 1
+          else
+            let vtys := paramVTys q
+            if q.mode == .own && q.ty.isAggregate then
+              if let some lid := lf.params[pidx]? then
+                recs := recs ++ [(lid, Core.Ty.sizeOf env q.ty)]
+            pidx := pidx + vtys.length
+        if !recs.isEmpty then
+          ownRecs := ownRecs.insert f.name recs
+  let m ← Coro.run m susp tasks p.concSeed actors ownRecs
   pure (m,
         { assumed := fs.toList.flatMap (·.2.assumed)
           notUsed := (fs.toList.flatMap (·.2.notUsed)).eraseDups
