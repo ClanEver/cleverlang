@@ -1033,6 +1033,9 @@ receives the address of its `FsAt {dir, ro, ops}` and counts the operation. -/
 def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
     (rd : Nat → Nat → Except String ByteArray)
     (wr : Mem → Nat → ByteArray → Except String Mem) : Except String (Outcome × Mem) := do
+  -- nothing is written through an empty buffer (an empty `Bytes` is the static block)
+  let wr (M : Mem) (x : Nat) (bs : ByteArray) : Except String Mem :=
+    if bs.isEmpty then pure M else wr M x bs
   let ws := if M.ws.fsInit then M.ws else { M.ws with fsInit := true, files := w.files, dirs := w.dirs, mtimes := w.mtimes }
   let .ptr o :: rest := args | throw s!"Interp: {name}: bad arguments"
   let st ← rd o 24
