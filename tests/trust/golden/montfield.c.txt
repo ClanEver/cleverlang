@@ -1,12 +1,12 @@
-build      program                  sha256:f0b4589aaf28f0e533829fecba319faa94dbe4855928fb257a53207f24daf2f4  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:d011e2174d006c5c5ba23490e1f967bbf0401d81250d179020f4d773536ce3b5  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           409 (bounds 109, shift 98, overflow 93, div 109)
 checked    trap sites               744 (overflow 711, precondition 22, div 11)
-           scheduled order          6076 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                1213 of 1213 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 1213 of 1213; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+           scheduled order          6246 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           optimizer                1239 of 1239 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 1239 of 1239; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    laws                     3 not proven (not checked 3)
-           intrinsics               6: the instruction computes its reference body (tests/hw)
+           intrinsics               14: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            C semantics              signed conversion and `>>` are two's complement (clang)
            CPU                      executes the instructions as documented
@@ -2845,10 +2845,10 @@ function TP521.fromSigned62  (lib/crypto/montfield.clv:1560)
   checks      remaining      none
               removed        bounds (range) 8
   schedule    reordered      1 regions (52 items), validated
-function crypto::gcdSteps  (lib/crypto/montfield.clv:7595)
+function crypto::gcdSteps  (lib/crypto/montfield.clv:7793)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::gcdStepsSecret  (lib/crypto/montfield.clv:7654)
+function crypto::gcdStepsSecret  (lib/crypto/montfield.clv:7852)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
 function hwSha256Maj  (lib/crypto/montfield.clv:23)
@@ -2884,3 +2884,72 @@ function keccakP1600  (lib/crypto/montfield.clv:248)
 function keccakP1600x2  (lib/crypto/montfield.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated
+function hwAesSbox  (lib/crypto/montfield.clv:304)
+  checks      remaining      none
+  schedule    reordered      1 regions (119 items), validated
+function hwAesInvAffine  (lib/crypto/montfield.clv:427)
+  checks      remaining      none
+  schedule    reordered      1 regions (18 items), validated
+function hwAesInvSbox  (lib/crypto/montfield.clv:441)
+  checks      remaining      none
+  schedule    reordered      3 regions (179 items), validated
+function hwAesSwap4  (lib/crypto/montfield.clv:451)
+  checks      remaining      none
+  schedule    reordered      1 regions (8 items), validated
+function hwAesSwap2  (lib/crypto/montfield.clv:456)
+  checks      remaining      none
+  schedule    reordered      1 regions (8 items), validated
+function hwAesSwap1  (lib/crypto/montfield.clv:461)
+  checks      remaining      none
+  schedule    reordered      1 regions (8 items), validated
+function hwAesJoin  (lib/crypto/montfield.clv:469)
+  checks      remaining      none
+  schedule    reordered      1 regions (10 items), validated
+function hwAesSub  (lib/crypto/montfield.clv:474)
+  checks      remaining      none
+  schedule    reordered      6 regions (192 items), validated
+function hwAesInvSub  (lib/crypto/montfield.clv:480)
+  checks      remaining      none
+  schedule    reordered      8 regions (244 items), validated
+function hwAesPlanes4  (lib/crypto/montfield.clv:490)
+  checks      remaining      none
+  schedule    reordered      13 regions (148 items), validated
+function hwAesSub4  (lib/crypto/montfield.clv:509)
+  checks      remaining      none
+  schedule    reordered      27 regions (449 items), validated
+function hwAesXtime  (lib/crypto/montfield.clv:531)
+  checks      remaining      none
+  schedule    reordered      1 regions (9 items), validated
+function hwAesMixColumns  (lib/crypto/montfield.clv:537)
+  checks      remaining      none
+  schedule    reordered      1 regions (10 items), validated
+function hwAesInvMix  (lib/crypto/montfield.clv:544)
+  checks      remaining      none
+  schedule    reordered      3 regions (30 items), validated
+function hwAesMixKey  (lib/crypto/montfield.clv:552)
+  checks      remaining      none
+  schedule    reordered      1 regions (10 items), validated
+function aesEncRound  (lib/crypto/montfield.clv:559)
+  checks      remaining      none
+  schedule    reordered      7 regions (204 items), validated
+function aesEncLastRound  (lib/crypto/montfield.clv:567)
+  checks      remaining      none
+  schedule    reordered      6 regions (194 items), validated
+function aesDecRound  (lib/crypto/montfield.clv:577)
+  checks      remaining      none
+  schedule    reordered      11 regions (276 items), validated
+function aesDecLastRound  (lib/crypto/montfield.clv:585)
+  checks      remaining      none
+  schedule    reordered      8 regions (246 items), validated
+function aesInvMixColumns  (lib/crypto/montfield.clv:593)
+  checks      remaining      none
+  schedule    reordered      3 regions (30 items), validated
+function aesSubWord  (lib/crypto/montfield.clv:599)
+  checks      remaining      none
+  schedule    reordered      6 regions (185 items), validated
+function aesEncRound4  (lib/crypto/montfield.clv:606)
+  checks      remaining      none
+  schedule    reordered      32 regions (522 items), validated
+function aesEncLastRound4  (lib/crypto/montfield.clv:620)
+  checks      remaining      none
+  schedule    reordered      28 regions (482 items), validated

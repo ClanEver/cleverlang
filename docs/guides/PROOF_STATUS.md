@@ -507,15 +507,16 @@ AEAD vectors (§2.8.2 and Appendix A.5, `tests/crypto/chacha20poly1305.expect`).
 
 ### Constant-time `Secret<..>` typing (`clever secrets`)
 
-Twenty-two of twenty-four `lib/crypto/` modules define compiler-checked `Secret<..>` constant-time paths and pass `clever secrets` (zero secret-dependent branches, memory addresses, or traps); the remaining two (`lib/crypto/groth16.clv` and `lib/crypto/vesta-sqrt.clv`) are public-only verification and hash-table square-root routines (and also pass `clever secrets` cleanly):
+Twenty-three of twenty-five `lib/crypto/` modules define compiler-checked `Secret<..>` constant-time paths and pass `clever secrets` (zero secret-dependent branches, memory addresses, or traps); the remaining two (`lib/crypto/groth16.clv` and `lib/crypto/vesta-sqrt.clv`) are public-only verification and hash-table square-root routines (and also pass `clever secrets` cleanly):
 
 * `lib/crypto/safegcd.clv` (`signed62Secret`, `gcdStepsSecret`, `gcdUpdateFgSecret`, `Safegcd.updateDeSecret`, `normalizeSecret`, `invSecret`; 0 `declassify`)
 * `lib/crypto/x25519.clv` (all field arithmetic `feFold`..`feDbl`, `x25519`, `x25519_iter`; 1 explicit `declassify` at the public-key output of `x25519_base`)
 * `lib/crypto/chacha20poly1305.clv` (ChaCha20 vector/scalar rounds, Poly1305 key/MAC, `chacha20poly1305_seal`/`open`; explicit `declassify` only at ciphertext/tag outputs and the 1-bit authentication verdict)
+* `lib/crypto/aes.clv` (AES-128: `aes128_expand`, `aes128_expand_dec`, `aes128_encrypt`, `aes128_decrypt` over secret keys and blocks, on the AES intrinsics; explicit `declassify` only of the output of `aes128_ctr32`)
 * `lib/crypto/blake2b.clv` (`mix`, `compress`, `hashWords*`, `blake2b512`, `blake2bPersonal512*`, `blake2b400Prefix128`/`Suffix16`; explicit `declassify` only at public `Bytes` digest boundaries)
 * `lib/crypto/blake2s.clv` (`b2sGWords`, `b2sG`, `b2sBlock`, `blake2sPersonal256`; 0 `declassify`)
 * `lib/crypto/sha256.clv` & `lib/crypto/sha512.clv` (portable + spec compression functions and `*_portable`/`*_spec` exports; 0 `declassify`)
-* `lib/crypto/mlkem768.clv` (field reductions, NTT/InvNTT, CBD noise, compression, PKE/KEM keygen/encaps/decaps; explicit `declassify` only at public ciphertext/ek/rejection boundaries)
+* `lib/crypto/mlkem768.clv` (field reductions, NTT/InvNTT, CBD noise, compression, PKE/KEM keygen/encaps/decaps with every SHA3-512 and SHAKE256 call on a seed, message or coins over secrets; explicit `declassify` only of the encapsulation key, the ciphertext and the `mlkem768CheckDk` verdict)
 * `lib/crypto/montfield.clv` (`MontField.*Secret` constant-time prime-field arithmetic, conversions, serialization, and safegcd inversion across all 11 prime shapes `N = 4..9`; 0 `declassify`)
 * `lib/crypto/towers.clv` (`towerSelectWordSecret`, `QuadExt.*Secret`, `CubicExt.*Secret` constant-time extension-tower field arithmetic and inversion; 0 `declassify`)
 * `lib/crypto/montcurve.clv` (`montLadderBitSecret`, `montMaskByteSecret`, `MontgomeryLadder.{decodeU,encodeU,ladder,scalarMul}`; 0 `declassify`)
@@ -526,7 +527,7 @@ Twenty-two of twenty-four `lib/crypto/` modules define compiler-checked `Secret<
 * `lib/crypto/ecdsa.clv` (`k256_ecdh`, `p256_ecdh`, `p384_ecdh` secret-key ECDH and `k256_mulg`, `p256_mulg`, `p384_mulg` secret-scalar basepoint muls, separated from public `*_verify`; explicit `declassify` only at public-key output and 1-bit ECDH validity flag)
 * `lib/crypto/bls12381.clv` (`scalarBESecret`, `bls_g1_mul`, `bls_g2_mul` secret-scalar G1/G2 muls over `Bls12Fp`/`Bls12Fp2`, separated from public `bls_pair`/`bls_g2_decode`; explicit `declassify` only at public point outputs)
 * `lib/crypto/bn254.clv` (`bn254G1MulSecret`, `bn254G2MulSecret` constant-time secret-scalar G1/G2 muls over `BnG1`/`BnG2`, separated from public pairing/decoding; inherited `BnG1`/`BnG2` `encodePublicFromSecret`/`ecdh` declassifies only at public outputs)
-* `lib/crypto/keccak.clv` (portable constant-time `keccakChiSecret`, `keccakF1600Secret`, `keccakAbsorbSecret`, `keccakSqueezeSecret`, `sha3_256Secret`, `sha3_512Secret`, `shake128Secret`, `shake256Secret`, alongside `@hw`-accelerated exports; 0 `declassify`)
+* `lib/crypto/keccak.clv` (`keccakAbsorbSecret`, `keccakSqueezeSecret`, `sha3_256Secret`, `sha3_512Secret`, `shake128Secret`, `shake256Secret`, `shake256StartSecret`, `shake256BlockSecret`, `shake256Block2Secret` on the intrinsics `keccakP1600` / `keccakP1600x2`, and the permutation written out, `keccakF1600Secret` with `keccakChiSecret`; 0 `declassify`)
 * `lib/crypto/ed25519.clv` (`fe*Secret` 5x51-bit field ops, `sc*Secret` / `scReduceSecret` branchless scalar mod-L reduction, `P3Secret` / `edAddCompleteSecret` / `edMulSecret`, separated from variable-time public `ed25519_verify*`; 0 `declassify`)
 * `lib/crypto/pasta.clv` (`PastaField.*Secret` constant-time Montgomery field ops for `Fp` and `Fq`, separated from public `sqPublicChain`; 0 `declassify`)
 * `lib/crypto/vesta.clv` (`fqInvSecret`, `select4Secret`, `roundMulShiftSecret`, `decomposeSecret`, `vestaAddCompleteSecret`, `vestaScalarMulSecret`, separated from variable-time public MSMs; 0 `declassify`)

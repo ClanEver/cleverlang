@@ -2,7 +2,7 @@ import {
   WGSL_SNIPPETS,
   XRAY_BEATS,
   BOAST_BENCHMARKS,
-  CRYPTO_MODULES_24,
+  CRYPTO_MODULES_25,
   PRISM_SOURCE_LINES,
   PRISM_TARGETS_5,
   TRUST_AUDIT_ROWS,
@@ -618,7 +618,7 @@ TRAP: compile rejected — side-channel prevented before codegen`
 `// Clever Secret<T> — branchless select + carry chains
 val s = feSelect(pickM, sm, sn)   // waveform computed via site_engine.api.oscSample
 $ clever secrets lib/crypto/*.clv
-PASS · 22/24 modules verified constant-time (0.00 ns timing variance)`
+PASS · 23/25 modules verified constant-time (0.00 ns timing variance)`
       );
       setGlassMode('verified');
     }
@@ -695,10 +695,10 @@ PASS · 22/24 modules verified constant-time (0.00 ns timing variance)`
   updateScopeText();
   drawScope();
 
-  let selectedFile = CRYPTO_MODULES_24[0].file;
+  let selectedFile = CRYPTO_MODULES_25[0].file;
 
   function renderMatrix() {
-    matrixEl.innerHTML = CRYPTO_MODULES_24.map((m) => {
+    matrixEl.innerHTML = CRYPTO_MODULES_25.map((m) => {
       const cls = `crypto-tile ${m.secret ? '' : 'public-only'} ${m.file === selectedFile ? 'active' : ''}`;
       const mark = m.secret
         ? `<span style="color:var(--accent-emerald);">✓</span>`
@@ -711,7 +711,7 @@ PASS · 22/24 modules verified constant-time (0.00 ns timing variance)`
       `;
     }).join('');
 
-    const cur = CRYPTO_MODULES_24.find((x) => x.file === selectedFile) || CRYPTO_MODULES_24[0];
+    const cur = CRYPTO_MODULES_25.find((x) => x.file === selectedFile) || CRYPTO_MODULES_25[0];
     if (detailEl) {
       detailEl.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:4px;">

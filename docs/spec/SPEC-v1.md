@@ -1099,9 +1099,11 @@ both instruction sets. On arm64 the `EOR` of a round folds into the `AESE` of th
 The reference is constant time: no table, no branch. SubBytes is the 115-gate Boolean circuit of
 Boyar and Peralta on bit planes in `U64` words. One block fills a quarter of the word bits and
 four blocks fill them all, so `aesEncRound4` costs about a third of four `aesEncRound` where the
-reference is the code. AES-128-ECB over 16 KiB on an Apple M5, MB/s, one block and four blocks
-per round call: `-DCLEVER_NO_HW` 95 and 294, `clever wasm` (Node 24) 93 and 272, `clever wasm
---direct` 88 and 266.
+reference is the code. AES-128-ECB over 16 KiB on an M5 Max, MB/s, one block and four blocks
+per round call: `-DCLEVER_NO_HW` 88 and 273, `clever wasm` (Node 24) 91 and 270, `clever wasm
+--direct` 89 and 269. With the instructions, AES-128-CTR over 16 KiB (`lib/crypto/aes.clv`,
+`aes128_ctr32`): 18.6 GB/s, OpenSSL 18.4, a loop of eight blocks in C with the same
+instructions 20.0.
 
 **x86.** The AES intrinsics use `AESENC`, `AESENCLAST`, `AESDEC`, `AESDECLAST` and `AESIMC`
 (`<wmmintrin.h>`) under `__AES__`, and `clmulLo` / `clmulHi` use `PCLMULQDQ` (selectors `0x00`,

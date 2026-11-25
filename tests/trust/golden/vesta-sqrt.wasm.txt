@@ -1,10 +1,10 @@
-build      program                  sha256:1358ca86987dba08381f92312a2f487e182424ae7951dc98dd82d3faa5d9b2a8  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:02390befd96d4f78a8291207f691c9ee08eeb67cb41d3a9ba1367f4caab20baf  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
 proven     removed checks           214 (bounds 88, overflow 126)
            preconditions            2 discharged at the call site
            legalization             3 rewrites with a lemma: pair add, pair lshr, pair mul (the algorithm; its emission as Flow is tested)
 checked    trap sites               20 (precondition 5, bounds 15)
-           optimizer                71 of 71 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 71 of 71; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+           optimizer                97 of 97 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 97 of 97; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             4 rewrites without a lemma: narrow memory access (relaxed form), narrow width conversion, pair width conversion, primitive expansion
 assumed    laws                     1 not proven (not checked 1)
@@ -24,20 +24,20 @@ function sqrtDigit  (lib/crypto/vesta-sqrt.clv:58)
 function vestaSqrtPublic  (lib/crypto/vesta-sqrt.clv:63)
   checks      remaining      bounds 4
               removed        bounds (branch) 3
-function crypto::Fq.row  (lib/crypto/vesta-sqrt.clv:7214)
+function crypto::Fq.row  (lib/crypto/vesta-sqrt.clv:7412)
   checks      remaining      bounds 5
               removed        overflow (linear (1 facts, certificate checked)) 21, bounds (linear (2 facts, certificate checked)) 10
-function crypto::Fq.sqPublicChain  (lib/crypto/vesta-sqrt.clv:7393)
+function crypto::Fq.sqPublicChain  (lib/crypto/vesta-sqrt.clv:7591)
   checks      remaining      precondition 1
   preconds    discharged     by range 1
-function crypto::Fq.rowSecret  (lib/crypto/vesta-sqrt.clv:7439)
+function crypto::Fq.rowSecret  (lib/crypto/vesta-sqrt.clv:7637)
   checks      remaining      bounds 5
               removed        overflow (linear (1 facts, certificate checked)) 21, bounds (linear (2 facts, certificate checked)) 10
-function crypto::Fq.mulSecret  (lib/crypto/vesta-sqrt.clv:7493)
+function crypto::Fq.mulSecret  (lib/crypto/vesta-sqrt.clv:7691)
   checks      remaining      none
               removed        overflow (range) 84, bounds (range) 60
-function crypto::Fq.mulTput  (lib/crypto/vesta-sqrt.clv:7565)
+function crypto::Fq.mulTput  (lib/crypto/vesta-sqrt.clv:7763)
   checks      remaining      none
               removed        bounds (range) 4
-function crypto::pastaShape  (lib/crypto/vesta-sqrt.clv:7583)
+function crypto::pastaShape  (lib/crypto/vesta-sqrt.clv:7781)
   checks      remaining      precondition 3
