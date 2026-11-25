@@ -489,41 +489,49 @@ partial def emitOutlined (p : Pos) (params : List Param) (body : List Stmt)
   pure inst
 end
 
-/-- Check §10.2 and outline every `par for` body into a function. A program without
-`par for` comes back unchanged. -/
-def run (p : Program) : Except String Program := do
-  let evsOf (f : Func) : List Ev := match f.body with
-    | some b => evE b
-    | none => []
-  let all := p.funcs.map fun f => (f, evsOf f)
-  unless all.any fun (_, evs) => evs.any (· matches .par) do return p
-  let info : Std.HashMap String FInfo := all.foldl (fun m (f, evs) =>
+/-- What every function says about itself: the facts of the transitive rules. -/
+def infoOf (all : List (Func × List Ev)) : Std.HashMap String FInfo :=
+  all.foldl (fun m (f, evs) =>
     m.insert f.name { isExtern := f.isExtern, isPure := f.isPure
                       hasPar := evs.any (· matches .par)
                       callees := (evs.filterMap fun | .call g => some g | _ => none).eraseDups }) {}
+
+/-- The events of every function's body. -/
+def withEvents (fs : List Func) : List (Func × List Ev) :=
+  fs.map fun f => (f, match f.body with
+    | some b => evE b
+    | none => [])
+
+/-- Outline every `par for` body of `fs`, checking §10.2: the functions with their outlined
+bodies, and the instance names the calls of generic bodies use (`emitOutlined`). -/
+def outlineFuncs (info : Std.HashMap String FInfo) (fs : List (Func × List Ev)) :
+    Except String (List Func × Array (String × String × List Ty)) := do
   let mut funcs : Array Func := #[]
-  -- outlined bodies of recursive functions, with their nesting depth: `(group, f, k, d)`
-  let mut recOut : List (List String × Func × Nat) := []
-  for (f, evs) in all do
+  let mut insts : Array (String × String × List Ty) := #[]
+  -- outlined bodies of recursive functions, with their nesting depth: `(group, owner, f, d)`
+  let mut recOut : List (List String × Func × Func × Nat) := []
+  for (f, evs) in fs do
     match f.body with
     | some b =>
       if evs.any (· matches .par) then
-        if (p.funcs.any fun g => isParName g.name) then
+        if (fs.any fun (g, _) => isParName g.name) then
           throw s!"ParOutline: a function name contains `$par`"
         let measureVars := if f.recGroup.isEmpty then [] else
           (f.decreases.flatMap fun m => (evE m).filterMap fun
             | .use n t _ => if f.params.any (·.name == n) then some (n, t) else none
             | _ => none).eraseDups
-        let (b', st) ← ((rwE b).run { info, fname := f.name, measureVars }).run {}
+        let (b', st) ← ((rwE b).run { info, fname := f.name, measureVars
+                                      tparams := f.tparams, bounds := f.bounds }).run {}
+        insts := insts ++ st.insts
         if f.recGroup.isEmpty || f.decreases.isEmpty then
           -- the outlined bodies first: a callee before its caller
           funcs := funcs ++ st.funcs
         else
-          recOut := recOut ++ (st.funcs.zip st.depths).toList.map fun (g, d) => (f.recGroup, g, d)
+          recOut := recOut ++ (st.funcs.zip st.depths).toList.map fun (g, d) => (f.recGroup, f, g, d)
         funcs := funcs.push { f with body := some b' }
       else funcs := funcs.push f
     | none => funcs := funcs.push f
-  if recOut.isEmpty then return { p with funcs := funcs.toList }
+  if recOut.isEmpty then return (funcs.toList, insts)
   -- SPEC-v3 §3.7 with nesting (§10.4): a body outlined from a member of a recursive group
   -- joins the group. Every member's measure gets one more component, `top` for the
   -- functions written in the source and `top - d` for a body at nesting depth `d`, over
@@ -534,50 +542,51 @@ def run (p : Program) : Except String Program := do
   let top : Nat := 2 ^ 32
   let u := Ty.u64
   let extra (g : List String) : List String :=
-    (recOut.filter (·.1 == g)).map (·.2.1.name)
+    (recOut.filter (·.1 == g)).map (·.2.2.1.name)
   let written := funcs.toList.map fun f =>
     if f.recGroup.isEmpty || f.decreases.isEmpty || extra f.recGroup == [] then f
     else { f with recGroup := f.recGroup ++ extra f.recGroup
                   decreases := f.decreases ++ [.lit u top] }
   -- an outlined body carries its function's written measure
-  let outlined := recOut.filterMap fun (g, h, d) => do
-    let owner := (h.name.splitOn "$par").headD ""
-    let o ← p.funcs.find? (·.name == owner)
-    pure { h with recGroup := g ++ extra g
-                  decreases := o.decreases ++ [.lit u (top - d)] }
+  let outlined := recOut.map fun (g, o, h, d) =>
+    { h with recGroup := g ++ extra g
+             decreases := o.decreases ++ [.lit u (top - d)] }
   -- callees before callers is not needed inside a recursive group; keep them first
-  pure { p with funcs := outlined ++ written }
+  pure (outlined ++ written, insts)
+
+/-- Check §10.2 and outline every `par for` body into a function. A program without
+`par for` comes back unchanged. -/
+def run (p : Program) : Except String Program := do
+  let all := withEvents p.funcs
+  unless all.any fun (_, evs) => evs.any (· matches .par) do return p
+  let (funcs, _) ← outlineFuncs (infoOf all) all
+  pure { p with funcs }
 
 /-- `run` for the generic definitions (SPEC-v3 §3.8), which only the Lean model reads: each
 `par for` body of a generic function is outlined like its instances' bodies are, into a
-generic `f$parK`, so the generic is the same program as each instance (its `.mono` theorem
-unfolds both sides to the same code) and a `chunks(n)` source becomes the sequential loop
-of §10.3 here too (a generic body kept the `n = 0` bind of Elab). The checks of §10.2 ran
-on the instances. A generic in a recursive group is left as it is. -/
+generic `f$parK`, so the generic is the same program as each instance, and a `chunks(n)`
+source becomes the sequential loop of §10.3 here too (a generic body kept the `n = 0` bind
+of Elab). The outlined body `f<U64>$parK` of an instance is the instance of `f$parK` at the
+same type arguments, with a `.mono` theorem of its own. The checks of §10.2 ran on the
+instances. `p` is the result of `run`. -/
 def runGenerics (p : Program) : Except String Program := do
-  let evsOf (f : Func) : List Ev := match f.body with
-    | some b => evE b
-    | none => []
-  let all := p.generics.map fun f => (f, evsOf f)
-  unless all.any fun (_, evs) => evs.any (· matches .par) do return p
-  let info : Std.HashMap String FInfo := (p.funcs.map fun f => (f, evsOf f)) ++ all |>.foldl
-    (fun m (f, evs) =>
-      m.insert f.name { isExtern := f.isExtern, isPure := f.isPure
-                        hasPar := evs.any (· matches .par)
-                        callees := (evs.filterMap fun | .call g => some g | _ => none).eraseDups }) {}
-  let mut gens : Array Func := #[]
-  let mut insts : Array (String × String × List Ty) := #[]
-  for (f, evs) in all do
-    match f.body with
-    | some b =>
-      if evs.any (· matches .par) && f.recGroup.isEmpty then
-        let (b', st) ← ((rwE b).run { info, fname := f.name, tparams := f.tparams
-                                      bounds := f.bounds }).run {}
-        gens := gens ++ st.funcs |>.push { f with body := some b' }
-        insts := insts ++ st.insts
-      else gens := gens.push f
-    | none => gens := gens.push f
-  pure { p with generics := gens.toList, instances := p.instances ++ insts.toList }
+  let gens := withEvents p.generics
+  unless gens.any fun (_, evs) => evs.any (· matches .par) do return p
+  let (generics, insts) ← outlineFuncs (infoOf (withEvents p.funcs ++ gens)) gens
+  -- a generic nothing calls has no instance; a body of a non-generic function is no instance
+  let instOf : Std.HashMap String (String × List Ty) :=
+    p.funcs.foldl (fun m f => match f.instOf with
+      | some i => m.insert f.name i
+      | none => m) {}
+  let names : Std.HashSet String := generics.foldl (fun s f => s.insert f.name) {}
+  let funcs := p.funcs.map fun f =>
+    match f.name.splitOn "$par" with
+    | [owner, k] => match instOf[owner]? with
+      | some (g, args) => if names.contains s!"{g}$par{k}"
+          then { f with instOf := some (s!"{g}$par{k}", args) } else f
+      | none => f
+    | _ => f
+  pure { p with funcs, generics, instances := p.instances ++ insts.toList }
 
 end Clever.Core.ParOutline
 

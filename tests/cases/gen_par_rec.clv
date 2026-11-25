@@ -1,0 +1,59 @@
+// `par for` and recursion in generic code (SPEC-v3 §3.7, §3.8, §10.4): the outlined body of a
+// recursive generic joins its recursive group, with the group's measure, in the generic as in
+// each instance (the model kept the generic's body in place, so its group had a member that is
+// no instance); a body that calls a recursive generic has a `.mono` theorem of its own. The
+// lean target proves every `.mono`.
+
+trait Op {
+  fun ap(&this, x: U64): U64
+}
+
+data Add(val k: U64)
+data Xor(val k: U64)
+
+impl Op for Add {
+  fun ap(&this, x: U64): U64 = x +% this.k
+}
+impl Op for Xor {
+  fun ap(&this, x: U64): U64 = x ^ this.k
+}
+
+// the recursion outside the body
+fun <A: Op> rounds(a: &A, n: U64, out: &mut Slice<U64>): U64 decreases (n) {
+  if (n == 0u64) { return 0u64 }
+  par for (c, ch in out.chunks(3u64)) {
+    for (j in 0u64 until ch.len) { ch[j] = a.ap(ch[j] +% c) }
+  }
+  rounds(a, n - 1u64, out) +% 1u64
+}
+
+// the recursion inside the body, two type parameters that swap
+fun <A: Op, B: Op> walk(a: &A, b: &B, d: U64, out: &mut Slice<U64>) decreases (d) {
+  if (d == 0u64) {
+    par for (i, x in out.elements()) { x = a.ap(x +% i) }
+  } else {
+    par for (c, ch in out.chunks(3u64)) { walk(a, b, d - 1u64, ch) }
+    par for (c, ch in out.chunks(2u64)) { if (ch.len > 0u64) { ch[0] = b.ap(ch[0]) } }
+  }
+}
+
+// a body that calls a recursive generic
+fun <A: Op> steps(a: &A, n: U64): U64 decreases (n) =
+  if (n == 0u64) { a.ap(0u64) } else { a.ap(steps(a, n - 1u64)) }
+
+fun <A: Op> fill(a: &A, out: &mut Slice<U64>) {
+  par for (c, ch in out.chunks(2u64)) {
+    for (j in 0u64 until ch.len) { ch[j] = steps(a, c) +% j }
+  }
+}
+
+export fun goRounds(n: U64, out: &mut Slice<U64>): U64 = rounds(Add(5u64), n & 3u64, out)
+
+export fun goWalk(d: U64, out: &mut Slice<U64>) {
+  walk(Add(1u64), Xor(6u64), d & 3u64, out)
+  walk(Xor(3u64), Add(2u64), 1u64, out)
+}
+
+export fun goFill(out: &mut Slice<U64>) {
+  fill(Add(7u64), out)
+}

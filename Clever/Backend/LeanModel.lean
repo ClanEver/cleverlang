@@ -3301,8 +3301,12 @@ def emitMonos (env : Env) (funcs : List Func) : Except String (List String) := d
       let xs := (binders f).map (·.1)
       let _ := xs
       -- unfold both, rewrite instance callees to their generics, unfold the matchers
-      let rw := if callees.isEmpty then "" else s!"(try simp only [{", ".intercalate callees}]) <;> "
-      let proof := s!"by delta {isig.lname} {gsig.lname} <;> {rw}clever_unfold_matchers <;> rfl"
+      -- (rewriting the callees is often all: then both sides are the same term, while `simp` or
+      -- a definitional unfolding of a long body, a sorting network, runs out of heartbeats)
+      let proof := s!"by delta {isig.lname} {gsig.lname} <;> " ++
+        if callees.isEmpty then "clever_unfold_matchers <;> rfl" else
+          let cs := ", ".intercalate callees
+          s!"first | (rw [{cs}]; done) | ((try simp only [{cs}]) <;> clever_unfold_matchers <;> rfl)"
       out := out ++ [s!"/-- `{f.name}` is `{gsig.name}` at its type arguments (SPEC-v3 §3.8). -/\n\
         theorem {isig.lname}.mono : {isig.lname} = {gsig.lname}{named} := {proof}\n"]
       continue
@@ -3358,6 +3362,17 @@ def emitMonos (env : Env) (funcs : List Func) : Except String (List String) := d
     let measureRws := targets.map fun (_, isig, _, _) => s!"    try rw [{isig.lname}.measure_mono]"
     let outside := (members.flatMap calleeMonos).eraseDups.filter fun c =>
       !(targets.any fun (_, isig, _, _) => c == s!"{isig.lname}.mono")
+    -- the trait methods the generics call, at the impls' heads: the class field is the impl's
+    -- function (`rfl`), which is what the instances call
+    let called := (members.flatMap fun m => match m.instOf.bind fun (g, _) => env.prog.findFunc? g with
+      | some g => ((g.body.map (sumExpr {})).getD {}).calls.map (normCallee env.prog)
+      | none => []).eraseDups.filterMap (traitMethod? env.prog)
+    let projs := called.flatMap fun (tr, m) =>
+      if (env.prog.generics.find? (·.name == s!"{tr}.{m}")).any (·.tparams.length > 1) then [] else
+      (env.prog.impls.filter (·.1 == tr)).filterMap fun (_, h) =>
+        let f := s!"{tr}.{m}<{toString h}>"
+        if (env.sig? f).isNone || (env.prog.caps.lookup (toString h)).isSome then none else
+        some s!"(show {env.tname tr}.{env.mname tr m} ({env.tv "This"} := {tyStr env h}) = {env.gname f} from rfl)"
     let mut steps : List String := []
     for ((m, isig, gsig, named), j) in targets.zipIdx do
       let xs := (binders m).map (·.1)
@@ -3373,8 +3388,12 @@ def emitMonos (env : Env) (funcs : List Func) : Except String (List String) := d
         "\n".intercalate measureRws ++ "\n    all_goals clever_unfold_matchers\n" ++ "\n".intercalate keys ++ "\n" ++
         -- after the rewrites a call of an impl at a scalar may be left against the instance
         -- argument's method (`Codec<Scale>.decode` at `U16`), equal by `rfl`
-        s!"    first | rfl | (simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside)}] <;> rfl) | " ++
-        s!"simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside)}]"]
+        -- (`rfl` last: on goals with two large measures it can exceed the recursion depth,
+        -- which `first` does not catch)
+        s!"    first | (simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside)}]; done) | " ++
+        (if projs.isEmpty then "" else
+          s!"(simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside ++ projs)}]; done) | ") ++ "rfl | " ++
+        s!"(simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside)}] <;> rfl)"]
       let _ := m
     let zeros := String.join (List.replicate targets.length "?_, ")
     out := out ++ [s!"/-- The instances of the recursive group of `{f.name}` equal their generics, by\n" ++
