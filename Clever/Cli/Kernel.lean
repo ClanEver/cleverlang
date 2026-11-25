@@ -253,6 +253,10 @@ def cmdBench (files : List String) : IO UInt32 := do
           | IO.println s!"law {file} {l.name} FAILED not in the kernel fragment"; bad := true
         let n := kl.claim.sizeUpTo FromCore.maxSize
         let ttr ← usSince t1
+        if let some m := Proof.Tactic.tooLarge? kl.claim then
+          IO.println s!"law {file} {l.name} FAILED {m}"
+          bad := true
+          continue
         let t2 ← IO.monoNanosNow
         let (v, c) := cnfSize (Proof.Tactic.dimacsOf kl.claim)
         let tcnf ← usSince t2
