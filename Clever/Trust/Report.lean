@@ -647,6 +647,16 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
     rs := add { sec := "assumed", label := "host capabilities",
                 text := s!"{syms.length} host symbols implement their members' models: " ++ ", ".intercalate (syms.map (·.name)),
                 items := syms.map fun f => .str f.name } rs
+  -- SPEC-v3 §4.13: `Fs.withMappedFile` lends the mapped memory itself on the C target (the
+  -- other hosts lend a copy), so nothing in the program fixes its bytes
+  let mapping := core.funcs.filter fun f => f.body.any (·.callees.contains "clever_fs_map_view")
+  unless mapping.isEmpty || i.route != .c do
+    rs := add { sec := "assumed", label := "mapped files",
+                text := s!"{mapping.length} uses of Fs.withMappedFile: while a file is mapped, no other process " ++
+                  "writes it (its bytes would change behind a `&Bytes` the optimizer takes as constant, " ++
+                  "checks of them included) or truncates it (a read past its new end is SIGBUS); this program " ++
+                  "itself cannot open it for writing meanwhile. Fs.readAt copies instead (SPEC-v3 §4.13)",
+                items := mapping.map fun f => .str f.name } rs
   let axs := (statuses.flatMap (·.2.2)).filter (isExternAxiom core) |>.eraseDups
   unless axs.isEmpty do
     rs := add { sec := "assumed", label := "axioms",

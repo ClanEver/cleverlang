@@ -1,0 +1,10 @@
+// SPEC-v3 §4.13: the body takes the bytes by &, not &mut
+fun zero(b: &mut Bytes): U64 {
+  b.fill(0u8)
+  b.len
+}
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  fs.withMappedFile(b"f", zero)
+  0u8
+}

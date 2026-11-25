@@ -1,0 +1,7 @@
+// SPEC-v3 §4.13: passing the lent bytes by value would store them
+fun take(b: Bytes): U64 = b.len
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  fs.withMappedFile(b"f") { b -> take(b) }
+  0u8
+}

@@ -1,0 +1,6 @@
+// SPEC-v3 §4.13: the lent bytes are a slice: the body cannot return them
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  val b = fs.withMappedFile(b"f") { b -> b }
+  0u8
+}

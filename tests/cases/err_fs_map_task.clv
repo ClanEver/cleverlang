@@ -1,0 +1,8 @@
+// SPEC-v3 §4.13: a task cannot keep the lent bytes: the body does not suspend
+suspend fun main(io: Io) {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  fs.withMappedFile(b"f") { b ->
+    scope { spawn { out.printU64(b.len) } }
+    0u64
+  }
+}

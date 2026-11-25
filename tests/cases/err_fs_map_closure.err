@@ -1,0 +1,1 @@
+a stored function cannot capture `b`: a slice is a borrow

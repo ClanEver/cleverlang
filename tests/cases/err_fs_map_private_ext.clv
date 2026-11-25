@@ -1,0 +1,11 @@
+// SPEC-v3 §4.13: an extension function is not a member of the class
+fun Fs.steal(&mut this): Bytes {
+  val id = this.mapOpen(b"f")
+  this.mapView(id, 8u64)
+}
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  val b = fs.steal()
+  out.printU64(b.len)
+  0u8
+}

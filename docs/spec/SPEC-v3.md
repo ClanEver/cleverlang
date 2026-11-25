@@ -2844,6 +2844,51 @@ an ordinary model.
   `main(io: Io)` programs (unchanged, above), so none of this is on JS; the libraries of
   §17.12 run on JS over in-memory streams. The Lean model calls the model functions
   (§4.6).
+- **Mapped files: `fs.withMappedFile(path) { b -> .. }`** (2026-11-25). A template member of
+  `Fs` that lends the bytes of a regular file to the lambda as `&Bytes`, without copying them
+  natively, and answers `FileMapping.Done(v)` (`v : U64` what the lambda returned),
+  `FileMapping.Missing` (no such file, as `fileSize`) or `FileMapping.Failed` (an invalid path,
+  a directory, a symbolic link in the last component, a file that is not regular or not
+  readable, one this program has open for writing, one whose size changed while it was being
+  mapped, or the host could not map it). An empty file gives an empty slice.
+  - **Scoped, not owned.** The lambda's parameter is a slice (SPEC-v1 §3.2), so it cannot be
+    returned, stored in a variable, a record, a `Buf` or a stored function, shared, or passed
+    as `&mut`; sub-slices of it neither; lambdas cannot leave the function early, so the
+    mapping is released exactly once, on the only way out, and nothing can name it afterwards
+    (`tests/cases/err_fs_map_*`). An owned `MappedBytes` handle is **not** offered: a
+    capability is affine, so one that is never closed is accepted, and a drop runs no host
+    call, so it would leak; and a function cannot return the borrow `asSlice()` would need.
+    The bytes are an ordinary `&Bytes`: `b[i]`, `loadLe64`, `sub`, `chunksExact`, check
+    elimination and `@noabort` see nothing special.
+  - **This program does not write a mapped file.** The view itself is borrowed for the call;
+    a sibling view (`split`) that opens the file for writing (modes 1, 2, 3; compared by device
+    and inode, so through hard links too) gets 0, and a file with a handle open for writing is
+    not mapped. Removing or replacing it (`remove`, `rename`) is allowed: the mapped file is
+    the old one. Not excluded: a `write` already inside the kernel in another task when a
+    third task closes its handle.
+  - **Host assumption** (listed by `clever trust`, `mapped files`, for a C build that uses it).
+    While a file is mapped, **no other process writes or truncates it** (nor does this one
+    through standard output redirected to it). Truncated: a read past
+    the new end is `SIGBUS`, the end of the process. Written: the bytes change behind a
+    `&Bytes`, which the optimizer (Clever's and the C compiler's) takes as constant, so a
+    value may be read twice and differ, also one that was just checked against a bound: the
+    program's behaviour is then undefined. `MAP_PRIVATE` does not prevent it. Where the
+    assumption does not hold, read the file (`readAt`, `BufReader`): the copy is the program's.
+    Files whose size the host does not report (`/proc`) are empty here.
+  - **Hosts.** C: files of more than 16 KiB (`CLV_MAP_MIN`) are mapped (`PROT_READ`,
+    `MAP_PRIVATE`; one page more for the block header, so the bytes are the block of an
+    immortal `Bytes`, §2.4; the descriptor is closed at once), smaller ones are read into
+    memory, which is cheaper. Neither counts against `@limits(heap)`. `-DCLEVER_SIM` builds,
+    the interpreter and wasm (`tests/io/main.mjs`) lend a copy in the program's own heap, which
+    does count: there a file larger than the limit is the trap `out of memory`. (`Fs` has no
+    simulated file system of its own in a `-DCLEVER_SIM` build: it reads `CLEVER_ROOT`, as the
+    other members do.) All of them keep the write exclusion. The JS target and `--freestanding`
+    have no `Fs`. A trap inside the lambda ends the process; a build that returns traps to its
+    host (`--trap=return`) keeps the mapping, and the exclusion, until the process ends.
+  - **Model.** Oracle answers (the open, the length, the release) and the bytes `ioFsByte` of
+    the given length, like `readAt`'s: a law about a function that maps a file holds for
+    every contents and length. The host members behind it are private to `Fs` (§4.4).
+  - Tests: `tests/io/mapfile.sh` (in `tests/io/run.sh`).
 - Fixed on the way: the Lean model printed an `impl` for a capability (`impl Read for Fs`)
   as an instance for the capability type, which the model does not have; it is now the
   instance for its model (`Read FsAt`).

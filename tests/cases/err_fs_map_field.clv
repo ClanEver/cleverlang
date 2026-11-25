@@ -1,0 +1,11 @@
+// SPEC-v3 §4.13: the lent bytes cannot be stored in a record
+data Keep(val b: Bytes)
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  var keep = Keep(Bytes())
+  fs.withMappedFile(b"f") { b ->
+    keep = Keep(b)
+    0u64
+  }
+  0u8
+}

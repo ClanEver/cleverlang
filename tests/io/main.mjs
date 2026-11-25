@@ -68,6 +68,16 @@ const preadAll = (fd, buf, pos) => {
   return got;
 };
 const fsOp = (o) => { st(o + 16, ld(o + 16) + 1n); return ld(o + 8) !== 0n; };
+// mappings (`Fs.withMappedFile`): id -> { fd, size, dev, ino }, copied (never `mapDirect`)
+const maps = new Map();
+let nextMap = 1;
+const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
+// is this file mapped (then it is not opened for writing, SPEC-v3 §4.13)?
+const isMapped = (p) => {
+  if (maps.size === 0) return false;
+  const s = statOf(p);
+  return s !== null && [...maps.values()].some((m) => sameFile(m, s));
+};
 const statOf = (p) => { try { return fs.statSync(p); } catch { return null; } };
 // the network oracle
 const peers = (() => {
@@ -140,7 +150,7 @@ const imports = { env: {
     let fd = -1;
     try {
       if (mode === 0n) { if (s && s.isFile()) fd = fs.openSync(host(rel), "r"); }
-      else if (!ro && (mode === 1n || mode === 2n || mode === 3n) && !(s && s.isDirectory()))
+      else if (!ro && (mode === 1n || mode === 2n || mode === 3n) && !(s && s.isDirectory()) && !isMapped(host(rel)))
         fd = fs.openSync(host(rel), mode === 1n ? "w" : mode === 2n ? "a" : s ? "r+" : "w+");
     } catch { fd = -1; }
     if (fd < 0) return 0n;
@@ -227,6 +237,42 @@ const imports = { env: {
     const rel = selfOrPath(o, p, n);
     if (rel === null) return FAIL;
     try { return BigInt.asUintN(64, fs.statSync(host(rel), { bigint: true }).mtimeNs); } catch { return FAIL; }
+  },
+  clever_fs_map_open: (o, p, n) => {
+    fsOp(o);
+    const rel = relPath(ld(o), p, n);
+    if (rel === null) return FAIL;
+    let fd = -1;
+    try {
+      const l = fs.lstatSync(host(rel));
+      if (!l.isFile()) return FAIL;
+      fd = fs.openSync(host(rel), "r");
+      const s = fs.fstatSync(fd);
+      const writing = [...fdOf.values()].some((f) => f.mode !== 0 && sameFile(fs.fstatSync(f.fd), s));
+      if (!s.isFile() || writing) { fs.closeSync(fd); return FAIL; }
+      maps.set(nextMap, { fd, size: s.size, dev: s.dev, ino: s.ino });
+      return BigInt(nextMap++);
+    } catch (error) {
+      if (fd >= 0) fs.closeSync(fd);
+      return error.code === "ENOENT" ? FAIL - 1n : FAIL;
+    }
+  },
+  clever_fs_map_len: (o, id) => { fsOp(o); const m = maps.get(Number(id)); return m ? BigInt(m.size) : FAIL; },
+  clever_fs_map_direct: (o, id) => { fsOp(o); return 0n; },
+  clever_fs_map_view: () => { throw new Error("clever_fs_map_view: this host copies mapped files"); },
+  clever_fs_map_read: (o, id, b, n) => {
+    fsOp(o);
+    const m = maps.get(Number(id));
+    if (!m) return FAIL;
+    try { return BigInt(preadAll(m.fd, bytes(b, n), 0)); } catch { return FAIL; }
+  },
+  clever_fs_map_close: (o, id) => {
+    fsOp(o);
+    const m = maps.get(Number(id));
+    if (!m) return FAIL;
+    fs.closeSync(m.fd);
+    maps.delete(Number(id));
+    return 0n;
   },
   clever_fs_size: (o, p, n) => {
     fsOp(o);

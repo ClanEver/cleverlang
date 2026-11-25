@@ -1,0 +1,1 @@
+`mapView` is a private member of `cap class Fs`: only the members of `Fs` call it (SPEC-v3 §4.4)

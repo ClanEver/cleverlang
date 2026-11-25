@@ -206,6 +206,14 @@ enum FileSize {
   Failed
 }
 
+// what `Fs.withMappedFile` answers
+enum FileMapping {
+  // the file was lent to the body; what the body returned
+  Done(val value: U64),
+  Missing,
+  Failed
+}
+
 // the next answer, written into `buf` as far as it fits
 fun FsAt.answer(&mut this): U64 {
   val r = ioFsAnswer(this.stream, this.ops)
@@ -239,6 +247,17 @@ fun FsAt.sync(&mut this, h: U64): U64 = this.answer()
 fun FsAt.syncDir(&mut this, path: &Bytes): U64 = this.answer()
 fun FsAt.rename(&mut this, from: &Bytes, to: &Bytes): U64 = this.answer()
 fun FsAt.mtime(&mut this, path: &Bytes): U64 = this.answer()
+fun FsAt.mapOpen(&mut this, path: &Bytes): U64 = this.answer()
+fun FsAt.mapLen(&mut this, id: U64): U64 = this.answer()
+fun FsAt.mapDirect(&mut this, id: U64): U64 = this.answer()
+fun FsAt.mapRead(&mut this, id: U64, buf: &mut Bytes): U64 = this.answerInto(buf)
+fun FsAt.mapView(&mut this, id: U64, len: U64): Bytes {
+  var b = Bytes()
+  for (k in 0u64 until len) { b.push(ioFsByte(this.stream, this.ops, k).truncU8()) }
+  this = FsAt(this.dir, this.ro, this.ops + 1, this.stream)
+  b
+}
+fun FsAt.mapClose(&mut this, id: U64): U64 = this.answer()
 
 // Paths are relative to the view's directory: components separated by `/`, none empty, `.`
 // or `..`; anything else fails. A failure is `fsFail` (or 0 for `open`).
@@ -320,6 +339,45 @@ cap class Fs models FsAt {
     val r = body(sub)
     this = Fs(this.dir, this.ro, sub.ops, this.stream)
     r
+  }
+
+  // The host half of `withMappedFile`. Private: a view is a `Bytes` over memory the host
+  // releases at `mapClose`, so it must not leave `withMappedFile`.
+  // opens `path`: an id (from 1), fsFail, or fsFail - 1 for a missing file
+  private extern fun mapOpen(&mut this, path: &Bytes): U64 = "clever_fs_map_open"
+  private extern fun mapLen(&mut this, id: U64): U64 = "clever_fs_map_len"
+  // 1 when `mapView` gives the bytes in place, else `mapRead` copies them
+  private extern fun mapDirect(&mut this, id: U64): U64 = "clever_fs_map_direct"
+  private extern fun mapRead(&mut this, id: U64, buf: &mut Bytes): U64 = "clever_fs_map_read"
+  private extern fun mapView(&mut this, id: U64, len: U64): Bytes = "clever_fs_map_view"
+  private extern fun mapClose(&mut this, id: U64): U64 = "clever_fs_map_close"
+  // the file's bytes as an ordinary value; not `len` of them when the read fell short
+  private fun mapCopy(&mut this, id: U64, len: U64): Bytes {
+    var b = Bytes.zeros(len)
+    if (this.mapRead(id, b) != len) { b.push(0u8) }
+    b
+  }
+  // `body` run with the bytes of the regular file `path`, lent read-only for the call, without
+  // copying them (a private read-only mapping natively; hosts that cannot map give a copy).
+  // The final component is not followed when it is a symbolic link, as in `open`. A file this
+  // program has open for writing is not mapped (Failed), and `open` refuses to write a file
+  // that is mapped. Other processes must not write or truncate it meanwhile (SPEC-v3 §4.13);
+  // where they may, read it with `readAt`.
+  fun withMappedFile(&mut this, path: &Bytes, body: (&Bytes) -> U64): FileMapping {
+    val id = this.mapOpen(path)
+    if (id == fsFail) { return FileMapping.Failed }
+    if (id == fsFail - 1u64) { return FileMapping.Missing }
+    val n = this.mapLen(id)
+    var r = 0u64
+    // the view is dropped at the end of this block, before the host releases its memory
+    val whole = {
+      val view = if (this.mapDirect(id) == 1u64) { this.mapView(id, n) } else { this.mapCopy(id, n) }
+      val ok = view.len == n
+      if (ok) { r = body(view) }
+      ok
+    }
+    this.mapClose(id)
+    if (whole) { FileMapping.Done(r) } else { FileMapping.Failed }
   }
 }
 
