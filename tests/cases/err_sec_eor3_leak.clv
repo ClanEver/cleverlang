@@ -1,0 +1,2 @@
+// Secrecy: the result of `eor3` with a secret operand is secret
+export fun f(a: U64, b: U64, c: Secret<U64>): U64 = eor3(a, b, c)

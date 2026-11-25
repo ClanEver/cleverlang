@@ -335,7 +335,7 @@ def vecPrimOk : VecPrim → Bool
     | some s => s != .i64x2
     | none => false
   | .cast l n l2 n2 => (shapeOf? l n).isSome && (shapeOf? l2 n2).isSome
-  | .eor3 | .rax1 | .xar _ | .bcax => true
+  | .eor3 | .rax1 | .xar _ | .bcax | .tbl16 => true
   | .lookup tn n => tn == 16 && n == 16
   | .reduce op l n => (shapeOf? l n).isSome && (op matches .any | .all | .mask)
   | .popcount l n => l == .w8 && n == 16
@@ -408,7 +408,7 @@ def vecPrim (E : Env) (p : VecPrim) (args : List Operand) : R (List Instr) := do
     let t := E.scratch.vt
     pure (x ++ [.set t] ++ vrotl .i64x2 [.get t] (64 - k))
   | .bcax, [a, b, c] => do pure ((← v a) ++ (← v b) ++ (← v c) ++ [vop .andnot, vop .xor])
-  | .lookup 16 16, [t, i] => do pure ((← v t) ++ (← v i) ++ [vop .swizzle])
+  | .lookup 16 16, [t, i] | .tbl16, [t, i] => do pure ((← v t) ++ (← v i) ++ [vop .swizzle])
   | .reduce op l n, [a] => do
     let s ← shape l n
     match op with

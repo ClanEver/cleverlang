@@ -6121,6 +6121,16 @@ partial def elabPrimMixed (p : Pos) (name : String) (form : Prim.Form)
         let e ← elabExpr s none
         pure (some e, ← constNat? e)
   let infos := pre.map fun (e?, c) => ({ ty := e?.map (·.ty), const := c } : Prim.ArgInfo)
+  -- `eor3` of three `U64` (SPEC-v1 §7.1): `(a ^ b) ^ c`, no primitive
+  if name == "eor3" && form == .call && args.length == 3 &&
+      infos.any (·.ty == some .u64) && infos.all (fun i => i.ty == some .u64 || i.ty.isNone) then
+    let es ← (args.zip pre).mapM fun (a, (e?, _)) => match e?, a with
+      | some e, _ => pure e
+      | none, .inl s => elabExpr s (some .u64)
+      | none, .inr e => pure e
+    if let [a, b, c] := es then
+      expectTy p exp .u64
+      return .binary .u64 p .bxor (.binary .u64 p .bxor a b) c
   match Prim.typeOf name form infos with
   | none =>
     unless unknown.isEmpty do throwAt p unknown

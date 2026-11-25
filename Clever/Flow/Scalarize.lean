@@ -25,7 +25,10 @@ reference bodies as in the interpreter:
   dominates, `Flow/IR.lean`) becomes one `load` per lane from a data segment of 256 bytes
   holding the table and then zeros: the index is a byte, so every index is inside it and
   one beyond the table reads 0, as the primitive gives. A table computed at run time keeps
-  the tree of selects.
+  the tree of selects;
+* `tbl16`, whose operands may be secret, never becomes a load or a select: four lanes at a
+  time in a 32-bit word, the index bits are made into masks and the table bytes picked by a
+  fixed tree of `a ^ ((a ^ b) & m)`.
 
 The scalar instructions are at the lane width; the wasm legalizer then widens `bv 8/16`
 as for any scalar. Every rewrite reads all source lanes before writing a destination lane
@@ -187,6 +190,50 @@ def tableSeg (table : List Nat) : SM String := do
     let name := s!"vec$lut{s.tables.size}"
     set { s with tables := s.tables.push { name, bytes, align := 16 } }
     pure name
+
+/-- `tbl16` (`VecPrim.tbl16`): no load, branch, comparison or `select` depends on an operand.
+For four lanes at a time, the 32-bit word `x` of their indices gives one mask per index bit
+(the bit of every lane, times 255) and the mask of the lanes whose high four bits are 0; the
+16 table bytes, each splatted to a word, go through a tree of masked selects. The word is
+zero-extended bytes shifted and or-ed, and the result's bytes are taken out the same way. -/
+def tbl16 (tab idx : Nat → Operand) : SM (List Operand) := do
+  let w := W.w32
+  let zext (x : Operand) : SM Operand := do
+    let z ← fresh (.bv w) "lane"
+    emit (.zext z .w8 w x)
+    pure (.local z)
+  let shr (x : Operand) (k : Nat) : SM Operand :=
+    if k == 0 then pure x else bin .lshr w x (imm w k)
+  let one := imm w 0x01010101
+  -- `u * 255` for bytes that are 0 or 1
+  let mask (u : Operand) : SM Operand := do bin .sub w (← bin .shl w u (imm w 8)) u
+  let pick (m a b : Operand) : SM Operand := do
+    bin .xor w a (← bin .and w (← bin .xor w a b) m)
+  let table ← (List.range 16).mapM fun k => do
+    let z ← zext (tab k)
+    let h ← bin .or w z (← bin .shl w z (imm w 8))
+    bin .or w h (← bin .shl w h (imm w 16))
+  let mut out : Array Operand := #[]
+  for g in List.range 4 do
+    let mut x ← zext (idx (4 * g))
+    for k in [1, 2, 3] do
+      x ← bin .or w x (← bin .shl w (← zext (idx (4 * g + k))) (imm w (8 * k)))
+    let mut level := table
+    for b in List.range 4 do
+      let m ← mask (← bin .and w (← shr x b) one)
+      let mut next : List Operand := []
+      for k in List.range (level.length / 2) do
+        next := next ++ [← pick m level[2 * k]! level[2 * k + 1]!]
+      level := next
+    let high ← bin .or w (← bin .or w (← shr x 4) (← shr x 5))
+      (← bin .or w (← shr x 6) (← shr x 7))
+    let inRange ← mask (← bin .xor w (← bin .and w high one) one)
+    let r ← bin .and w (level.headD (imm w 0)) inRange
+    for k in List.range 4 do
+      let d ← fresh (.bv .w8) "lane"
+      emit (.trunc d w .w8 (← shr r (8 * k)))
+      out := out.push (.local d)
+  pure out.toList
 
 /-- One vector primitive as scalar instructions. -/
 def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
@@ -431,6 +478,7 @@ def prim (ds : List LocalId) (p : VecPrim) (args : List Operand) : SM Unit := do
       let nm ← fresh (.bv l) "lane"
       emit (.not nm l (lane 0 i))
       set i (← bin .or l (← bin .and l (lane 0 i) (lane 1 i)) (← bin .and l (.local nm) (lane 2 i)))
+  | .tbl16 => for (v, j) in (← tbl16 (lane 0) (lane 1)).zipIdx do set j v
   | .lookup tn n =>
     let consts := (← get).consts
     let table? := match args with

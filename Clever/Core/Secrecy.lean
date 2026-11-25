@@ -330,7 +330,7 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
     | .vec (.lookup _ _), _, [_, (_, li)] =>
       if sec li then
         reject "no secret addresses"
-          s!"`{p.name}` with a secret index (its lowering may index a table by the index lanes)"
+          s!"`{p.name}` with a secret index (its lowering may index a table by the index lanes{if p.name == "lookup16" then "; `tbl16` does not" else ""})"
       pure (.prim t p args', norm t (.leaf all))
     | _, _, _ => pure (.prim t p args', norm t (.leaf all))
   | .tuple t es =>

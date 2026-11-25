@@ -198,6 +198,21 @@ law pickTrue(a: Secret<U64>, b: Secret<U64>): if (a == b) { pick(true, a, b) == 
   val t = Vec<U8, 64>.loadLe(tbl, 0u64)
   val i = Vec<U8, 16>.loadLe(idx, 0u64)
   lookup64(t, i).storeLe(out, 0u64) }" "no secret addresses"
+-- `tbl16` takes secret operands (its lowerings have no secret address or branch); the result
+-- is secret when either operand is
+def tbl16Fn (t i o : String) : String :=
+  "export fun f(t: &Array<" ++ t ++ ", 16>, i: &Array<" ++ i ++ ", 16>, out: &mut Array<" ++ o ++ ", 16>) {
+  tbl16(Vec<U8, 16>.loadLe(t, 0u64), Vec<U8, 16>.loadLe(i, 0u64)).storeLe(out, 0u64) }"
+#guard accepted (tbl16Fn "U8" "U8" "U8")
+#guard accepted (tbl16Fn "U8" "Secret<U8>" "Secret<U8>")
+#guard accepted (tbl16Fn "Secret<U8>" "U8" "Secret<U8>")
+#guard accepted (tbl16Fn "Secret<U8>" "Secret<U8>" "Secret<U8>")
+#guard rejectedWith (tbl16Fn "U8" "Secret<U8>" "U8") "no leak by typing"
+#guard rejectedWith (tbl16Fn "Secret<U8>" "U8" "U8") "no leak by typing"
+-- `eor3` of `U64`: a public result only of public operands
+#guard accepted "export fun f(a: U64, b: U64, c: U64): U64 = eor3(a, b, c)"
+#guard accepted "export fun f(a: U64, b: Secret<U64>, c: U64): Secret<U64> = eor3(a, b, c)"
+#guard rejectedWith "export fun f(a: U64, b: U64, c: Secret<U64>): U64 = eor3(a, b, c)" "no leak by typing"
 -- trait impl must preserve Secret labels
 #guard rejectedWith "trait T { fun m(&this, x: Secret<U64>): Secret<U64> }
 data D(val k: U64)

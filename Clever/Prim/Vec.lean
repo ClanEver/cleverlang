@@ -92,6 +92,12 @@ inductive VecPrim where
   result are `Vec<U8, n>`: result lane `j` is table lane `idx[j]` when `idx[j] < tn`, and 0
   otherwise. -/
   | lookup (tn : Nat) (n : Nat)
+  /-- `tbl16(table, idx)` on `Vec<U8, 16>`: the value of `lookup16` (result lane `j` is table
+  lane `idx[j]` when `idx[j] < 16`, and 0 otherwise), by a lowering that reads the table at no
+  address and takes no branch that depends on `idx` on any target. `Core/Secrecy.lean` accepts
+  secret operands here and not in `lookup16`; every lowering of this primitive must keep that
+  property, whatever the labels of one program are (they are erased before Flow). -/
+  | tbl16
   /-- `deinterleave3(w)`: the three byte streams of a `Vec<U8, 48>`: results `a`, `b`, `c`
   (`Vec<U8, 16>` each) with `a[i] = w[3i]`, `b[i] = w[3i+1]`, `c[i] = w[3i+2]`. -/
   | deinterleave3
@@ -136,7 +142,7 @@ namespace VecPrim
 could declare, so they are not listed. -/
 def names : List String :=
   ["mulWideLo", "mulWideHi", "mulHiDbl", "mulHiDblRound", "sar", "shuffle2",
-   "eor3", "rax1", "xar", "bcax", "lookup16", "lookup32", "lookup64", "deinterleave3", "interleave4",
+   "eor3", "rax1", "xar", "bcax", "lookup16", "lookup32", "lookup64", "tbl16", "deinterleave3", "interleave4",
    "deinterleave4", "interleave3",
    "anyNonZero", "allNonZero", "orLanes", "maxLane", "minLane", "laneMask",
    "blend", "min", "max", "minS", "maxS", "addSat", "subSat", "addSatS", "subSatS",
@@ -171,6 +177,7 @@ def name : VecPrim → String
   | .lane .. => "lane" | .withLane .. => "withLane" | .shuffle .. => "shuffle"
   | .shuffle2 .. => "shuffle2" | .cast .. => "from" | .eor3 => "eor3" | .rax1 => "rax1"
   | .xar _ => "xar" | .bcax => "bcax" | .lookup tn _ => s!"lookup{tn}"
+  | .tbl16 => "tbl16"
   | .deinterleave3 => "deinterleave3" | .interleave4 => "interleave4"
   | .deinterleave4 => "deinterleave4" | .interleave3 => "interleave3"
   | .reduce op .. => redName op | .blend .. => "blend" | .popcount .. => "countBits"
@@ -262,6 +269,12 @@ private def sha3 (name : String) (args : List ArgInfo) (p : VecPrim) (k : Nat) :
   else if args.all fun a => a.ty == some u64x2 then ok p (args.map fun _ => u64x2) u64x2
   else err s!"`{name}` needs Vec<U64, 2> operands, found {", ".intercalate (args.map tyName)}"
 
+/-- `eor3` of three `U64` is not a primitive: Elab writes it as two `^` (`elabPrimMixed`). -/
+private def eor3Op (args : List ArgInfo) : R :=
+  if args.length == 3 && !args.all fun a => a.ty == some u64x2 then
+    err s!"`eor3` needs Vec<U64, 2> or U64 operands, found {", ".intercalate (args.map tyName)}"
+  else sha3 "eor3" args .eor3 3
+
 private def hasVec (args : List ArgInfo) : Bool := args.any fun a => (vecOf? a).isSome
 
 /-- Type an application (`none`: not a vector primitive). -/
@@ -325,7 +338,7 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
           if ["rotl", "rotr", "sar", "mulHi", "mulWideLo", "mulWideHi", "mulHiDbl",
               "mulHiDblRound", "shuffle2", "eor3", "rax1", "xar", "bcax", "select", "blend",
               "countBits", "concat", "lowHalf", "highHalf", "compressLanes", "maskBits",
-              "lookup16", "lookup32", "lookup64"].contains m ||
+              "lookup16", "lookup32", "lookup64", "tbl16"].contains m ||
               (binFns.lookup m).isSome || (redFns.lookup m).isSome then
             err s!"`{m}` on {t} is a function, not a method: write `{m}(a, ...)` (SPEC-v1 §7.1)"
           else err s!"unknown method `{m}` on {t}"
@@ -390,6 +403,15 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
           | some (.w8, n) => ok (.lookup tn n) [vty .w8 tn, vty .w8 n] (vty .w8 n)
           | _ => err s!"`{name}` needs indices of type Vec<U8, N>, found {tyName i}"
       | _ => err s!"`{name}` takes a table and indices, got {args.length} arguments"
+    | "tbl16" =>
+      match args with
+      | [t, i] =>
+        if vecOf? t != some (.w8, 16) then
+          err s!"`tbl16` needs a table of type Vec<U8, 16>, found {tyName t}"
+        else if vecOf? i != some (.w8, 16) then
+          err s!"`tbl16` needs indices of type Vec<U8, 16>, found {tyName i}"
+        else ok .tbl16 [vty .w8 16, vty .w8 16] (vty .w8 16)
+      | _ => err s!"`tbl16` takes a table and indices, got {args.length} arguments"
     | "deinterleave3" =>
       match args with
       | [w] =>
@@ -468,7 +490,7 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) : R :=
           else err s!"`maskBits` needs a Vec<U8, 16>, Vec<U8, 32> or Vec<U8, 64>, found {tyName a}"
         | _ => err s!"`maskBits` needs a Vec<U8, 16>, Vec<U8, 32> or Vec<U8, 64>, found {tyName a}"
       | _ => err s!"`maskBits` takes 1 argument, got {args.length}"
-    | "eor3" => sha3 name args .eor3 3
+    | "eor3" => eor3Op args
     | "rax1" => sha3 name args .rax1 2
     | "bcax" => sha3 name args .bcax 3
     | "xar" =>
@@ -525,6 +547,7 @@ def flowSig : VecPrim → Sig
   | .eor3 | .bcax => ⟨List.replicate 3 (.vec .w64 2), [.vec .w64 2]⟩
   | .rax1 | .xar _ => ⟨List.replicate 2 (.vec .w64 2), [.vec .w64 2]⟩
   | .lookup tn n => ⟨[.vec .w8 tn, .vec .w8 n], [.vec .w8 n]⟩
+  | .tbl16 => ⟨List.replicate 2 (.vec .w8 16), [.vec .w8 16]⟩
   | .deinterleave3 => ⟨[.vec .w8 48], List.replicate 3 (.vec .w8 16)⟩
   | .interleave4 => ⟨List.replicate 4 (.vec .w8 16), [.vec .w8 64]⟩
   | .deinterleave4 => ⟨[.vec .w8 64], List.replicate 4 (.vec .w8 16)⟩
@@ -641,6 +664,8 @@ def eval : VecPrim → List PVal → List PVal
       a[i]! ^^^ (b[i]! &&& (W.w64.modulus - 1 - c[i]!)))]
   | .lookup tn _, [.vec _ t, .vec _ i] =>
     [.vec .w8 (i.map fun k => if k < tn then t[k]! else 0)]
+  | .tbl16, [.vec _ t, .vec _ i] =>
+    [.vec .w8 (i.map fun k => if k < 16 then t[k]! else 0)]
   | .deinterleave3, [.vec _ w] =>
     (List.range 3).map fun k => .vec .w8 ((Array.range 16).map fun i => w[3 * i + k]!)
   | .interleave4, [.vec _ a, .vec _ b, .vec _ c, .vec _ d] =>
@@ -692,6 +717,7 @@ def cTypes : VecPrim → List (W × Nat)
   | .mulWide _ l n => [(l, n), (dbl l, n / 2)]
   | .cast l n l2 n2 => [(l, n), (l2, n2)]
   | .lookup tn n => [(.w8, tn), (.w8, n), (.w8, 16), (.w8, 32)]
+  | .tbl16 => [(.w8, 16)]
   | .deinterleave3 => [(.w8, 48), (.w8, 16)]
   | .interleave4 => [(.w8, 16), (.w8, 32), (.w8, 64)]
   | .deinterleave4 => [(.w8, 64), (.w8, 16)]
@@ -724,7 +750,7 @@ private def redHelperName (op : VRed) (l : W) (n : Nat) : String :=
 def usesNeon : VecPrim → Bool
   | .bin .mulHiDbl l n | .bin .mulHiDblRound l n => l.bits * n == 128
   | .eor3 | .rax1 | .xar _ | .bcax => true
-  | .lookup .. | .compress | .maskBits _ => true
+  | .lookup .. | .tbl16 | .compress | .maskBits _ => true
   | .reduce .mask .w8 n => n == 32 || n == 64
   | _ => false
 
@@ -782,6 +808,7 @@ def emitC (p : VecPrim) (_wasm : Bool) (dsts args : List String) : Except String
   | .xar k, [d], [a, b] => .ok [s!"{d} = CLV_XAR({a}, {b}, {k});"]
   | .bcax, [d], [a, b, c] => .ok [s!"{d} = clv_bcax({a}, {b}, {c});"]
   | .lookup tn n, [d], [t, i] => .ok [s!"{d} = clv_lookup{tn}_{n}({t}, {i});"]
+  | .tbl16, [d], [t, i] => .ok [s!"{d} = clv_tbl16({t}, {i});"]
   -- strided shuffles of one vector: of a loaded value LLVM makes one LD3
   | .deinterleave3, [da, db, dc], [w] =>
     let stride (k : Nat) : String := commas ((List.range 16).map fun i => toString (3 * i + k))
@@ -918,11 +945,69 @@ def compressHelper : List String :=
    "  return r;",
    "#endif", "}"]
 
+/-- `tbl16` in C: one `TBL` (AArch64 NEON), one `PSHUFB` after the saturating add that gives
+every index of 16 or more its top bit (SSSE3; see `lookups` in `cPrelude`), one
+`i8x16.swizzle` (wasm SIMD), or portable code. None of them has an address or a branch that
+depends on the index lanes.
+
+The portable code works on eight lanes in a 64-bit word. Each of the four low index bits
+becomes a mask (all ones in the lanes whose bit is set), and so does "the high four bits are
+0"; then a fixed tree of 15 masked selects over the 16 splatted table bytes, each
+`a ^ ((a ^ b) & m)`, and the range mask. The five masks pass through the value barrier of
+`clv_ct_bool` (`Clever/Prim/Ct.lean`), so the compiler does not know that a mask byte is 0 or
+all ones and cannot turn the selects into branches or the tree into a table read; vectors are
+not used because a target without them would compare lane by lane. -/
+def tbl16Helper : List String :=
+  let t16 := cTy .w8 16
+  let splat (j : Nat) : String :=
+    s!"((({if j < 8 then "a" else "b"} >> {8 * (j % 8)}) & 255u) * one)"
+  let pick (m a b : String) : String := s!"clv_tbl16_pick({m}, {a}, {b})"
+  let mask (k : Nat) : String :=
+    s!"  uint64_t m{k} = clv_tbl16_mask({if k == 0 then "x" else s!"(x >> {k})"} & one);"
+  let level (out inp : String) (n m : Nat) : List String := (List.range n).map fun k =>
+    s!"  uint64_t {out}{k} = {pick s!"m{m}" s!"{inp}{2 * k}" s!"{inp}{2 * k + 1}"};"
+  ["#if !((defined(__ARM_NEON) && defined(__aarch64__)) || defined(__SSSE3__) || defined(__wasm_simd128__)) || defined(CLEVER_NO_HW)",
+   s!"{inl} uint64_t clv_tbl16_mask(uint64_t u) \{",
+   "  uint64_t m = (u << 8) - u;",
+   "#if defined(__clang__) || defined(__GNUC__)",
+   "  __asm__ volatile(\"\" : \"+r\"(m));",
+   "#endif",
+   "  return m;", "}",
+   s!"{inl} uint64_t clv_tbl16_pick(uint64_t m, uint64_t a, uint64_t b) \{ return a ^ ((a ^ b) & m); }",
+   s!"{inl} uint64_t clv_tbl16_half(uint64_t a, uint64_t b, uint64_t x) \{",
+   "  const uint64_t one = 0x0101010101010101ull;"] ++
+  (List.range 4).map mask ++
+  ["  uint64_t in = clv_tbl16_mask(~((x >> 4) | (x >> 5) | (x >> 6) | (x >> 7)) & one);"] ++
+  ((List.range 8).map fun k =>
+    s!"  uint64_t p{k} = {pick "m0" (splat (2 * k)) (splat (2 * k + 1))};") ++
+  level "q" "p" 4 1 ++ level "s" "q" 2 2 ++
+  [s!"  return {pick "m3" "s0" "s1"} & in;", "}", "#endif",
+   s!"{inl} {t16} clv_tbl16({t16} t, {t16} i) \{",
+   "#if defined(__ARM_NEON) && defined(__aarch64__) && !defined(CLEVER_NO_HW)",
+   s!"  return ({t16})vqtbl1q_u8((uint8x16_t)t, (uint8x16_t)i);",
+   "#el" ++ ssse3If.drop 1,
+   s!"  return ({t16})_mm_shuffle_epi8((__m128i)t, _mm_adds_epu8((__m128i)i, _mm_set1_epi8(0x70)));",
+   "#elif defined(__wasm_simd128__) && !defined(CLEVER_NO_HW)",
+   "  typedef signed char i8x16 __attribute__((vector_size(16)));",
+   s!"  return ({t16})__builtin_wasm_swizzle_i8x16((i8x16)t, (i8x16)i);",
+   "#else",
+   "  uint64_t a, b, x, y, r[2];",
+   s!"  {t16} d;",
+   "  __builtin_memcpy(&a, &t, 8);",
+   "  __builtin_memcpy(&b, (const char *)&t + 8, 8);",
+   "  __builtin_memcpy(&x, &i, 8);",
+   "  __builtin_memcpy(&y, (const char *)&i + 8, 8);",
+   "  r[0] = clv_tbl16_half(a, b, x);",
+   "  r[1] = clv_tbl16_half(a, b, y);",
+   "  __builtin_memcpy(&d, r, 16);",
+   "  return d;",
+   "#endif", "}"]
+
 /-- C definitions the emitted statements need (helper functions; the typedefs come from the
 C printer, see `cTypes`). -/
 def cPrelude (_wasm : Bool) (used : List VecPrim) : List String :=
   let incl := (if used.any usesNeon then neonInclude else []) ++
-    (if used.any (fun p => p matches .lookup .. || p == .compress) then
+    (if used.any (fun p => p matches .lookup .. || p == .tbl16 || p == .compress) then
       [ssse3If, "#include <tmmintrin.h>", "#endif"] else [])
   let muls := used.flatMap fun
     | .bin op l n => if op == .mulHi || op == .mulHiDbl || op == .mulHiDblRound
@@ -1129,7 +1214,8 @@ def cPrelude (_wasm : Bool) (used : List VecPrim) : List String :=
     ["#else", "  uint64_t r = 0;",
      s!"  for (int k = 0; k < {n}; k++) r |= (uint64_t)((a[k] >> (k % 8)) & 1u) << k;",
      "  return r;", "#endif", "}"]
-  incl ++ muls ++ eor3 ++ rax1 ++ xar ++ bcax ++ lookups ++ binHelpers ++ redHelpers ++ popcounts ++ maskBitsH ++
+  incl ++ muls ++ eor3 ++ rax1 ++ xar ++ bcax ++ lookups ++
+    (if used.contains .tbl16 then tbl16Helper else []) ++ binHelpers ++ redHelpers ++ popcounts ++ maskBitsH ++
     (if used.contains .compress then compressHelper else [])
 
 /-! ## Lean model -/
@@ -1210,6 +1296,7 @@ def emitLean (p : VecPrim) (args : List String) : String :=
   -- an index beyond the table's lanes reads the default, 0
   | .lookup _ _, [t, i] =>
     s!"(let vt := {t}; Vector.map (fun (x : UInt8) => vt.toArray.getD x.toNat 0) {i})"
+  | .tbl16, [t, i] => s!"(let vt := {t}; Vector.map (fun (x : UInt8) => clvTbl16 vt x) {i})"
   | .deinterleave3, [w] =>
     let part (k : Nat) : String :=
       s!"(#v[{commas ((List.range 16).map fun i => s!"idxU vw {3 * i + k}")}] : {lvec .w8 16})"
@@ -1323,7 +1410,14 @@ def leanPrelude (used : List VecPrim) : List String :=
    "",
    "/-- The number of clear bits among the low 16 bits of `k`. -/",
    "def clvZeros (k : Nat) : Nat :=",
-   "  ((List.range 16).filter fun i => (k >>> i) % 2 == 0).length"]
+   "  ((List.range 16).filter fun i => (k >>> i) % 2 == 0).length"] ++
+  (if !used.contains .tbl16 then [] else
+  ["",
+   "/-- Lane `x` of the table, or 0 for an index of 16 or more: a case per table lane, so a",
+   "proof about a table of variables has no array index in it. -/",
+   "def clvTbl16 (t : Vector UInt8 16) (x : UInt8) : UInt8 :="] ++
+  ((List.range 16).map fun k => s!"  if x = {k} then t[{k}] else") ++
+  ["  0"])
 
 def expand? (_p : VecPrim) (_dsts : List LocalId) (_args : List Operand) (_fresh : LocalId) :
     Option Expansion := none
