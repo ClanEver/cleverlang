@@ -605,7 +605,9 @@ static uint64_t clv_fs_op(uint8_t *fs) { /* counts the operation; is the view re
  * file is opened for writing and exclusively while a mapping is added or removed. */
 static pthread_rwlock_t clv_map_lock = PTHREAD_RWLOCK_INITIALIZER;
 typedef struct {
-  int used, fd;       /* fd: kept open only under CLEVER_SIM, which reads instead of mapping */
+  int used;
+  int fd;             /* open while the file is not mapped itself: it keeps (dev, ino) taken,
+                       * as a mapping does, so that a new file does not get them */
   dev_t dev;
   ino_t ino;
   uint64_t len;
@@ -933,6 +935,7 @@ static int clv_map_make(clv_map_t *m, int fd) {
       return -1;
     }
     clv_map_header(b, len);
+    m->fd = fd;
     m->base = b;
     m->block = b;
     return 0;

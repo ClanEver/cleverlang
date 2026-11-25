@@ -105,9 +105,11 @@ int main(int argc, char **argv) {
         assert(clever_fs_open(fs, (uint8_t *)names[k], strlen(names[k]), m) == 0);
     }
     assert(clever_fs_live_maps() == 5);
-    /* mappings do not hold a descriptor (the simulation's do) */
-#ifndef CLEVER_SIM
-    assert(fds() == before);
+    /* mappings do not hold a descriptor (files that are read instead do) */
+#ifdef CLEVER_SIM
+    assert(fds() == before + 5);
+#else
+    assert(fds() <= before + 2);
 #endif
     for (int k = 0; k < 5; k++) assert(clever_fs_map_close(fs, id[k]) == 0);
     /* a closed id is refused */

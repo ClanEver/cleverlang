@@ -1,0 +1,7 @@
+// SPEC-v3 §4.4: a lambda passed to a member of the class is not a member of it
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  val (a, b) = fs.split()
+  a.withMappedFile(b"f") { c -> b.mapOpen(b"g") + c.len }
+  0u8
+}

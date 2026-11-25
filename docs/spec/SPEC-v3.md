@@ -2878,12 +2878,13 @@ an ordinary model.
   - **Hosts.** C: files of more than 64 KiB (`CLV_MAP_MIN`) are mapped (`PROT_READ`,
     `MAP_PRIVATE`; one page more for the block header, so the bytes are the block of an
     immortal `Bytes`, §2.4; the descriptor is closed at once), smaller ones are read into
-    memory, which is cheaper. Neither counts against `@limits(heap)`. `-DCLEVER_SIM` builds,
+    memory, which is cheaper (their descriptor stays open for the call, so that their inode
+    is not reused). Neither counts against `@limits(heap)`. `-DCLEVER_SIM` builds,
     the interpreter and wasm (`tests/io/main.mjs`) lend a copy in the program's own heap, which
     does count: there a file larger than the limit is the trap `out of memory`. (`Fs` has no
     simulated file system of its own in a `-DCLEVER_SIM` build: it reads `CLEVER_ROOT`, as the
-    other members do.) All of them keep the write exclusion. The JS target and `--freestanding`
-    have no `Fs`. A trap inside the lambda ends the process; a build that returns traps to its
+    other members do.) All of them keep the write exclusion. The JS target runs
+    no `main(io: Io)` program; `--freestanding` refuses host calls, these too. A trap inside the lambda ends the process; a build that returns traps to its
     host (`--trap=return`) keeps the mapping, and the exclusion, until the process ends.
   - **Model.** Oracle answers (the open, the length, the release) and the bytes `ioFsByte` of
     the given length, like `readAt`'s: a law about a function that maps a file holds for
