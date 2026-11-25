@@ -455,13 +455,15 @@ def kernelTySrc : Kernel.Ty → String
 /-- Translate a Clever expression over the parameters `ps` of a law of `src` (the tactics'
 arguments, SPEC-v3 §9.3): the program is elaborated again with the law
 `law clever_kernel_expr(ps): (e) == (e)` appended, and the left operand of its claim is the
-term. An expression that may trap is refused. -/
-def elabKernelExpr (src : String) (ps : List (String × Kernel.Ty)) (e : String) :
+term. An expression that may trap is refused. `elab_` reads a program's text (see
+`kernelEntries`). -/
+def elabKernelExpr (src : String) (ps : List (String × Kernel.Ty)) (e : String)
+    (elab_ : String → Except String Core.Program := (Driver.frontend ·)) :
     IO (Except String Kernel.FromCore.KT) := do
   let name := "clever_kernel_expr"
   let bs := ", ".intercalate (ps.map fun (n, t) => s!"{n}: {kernelTySrc t}")
   let text := src ++ s!"\nlaw {name}({bs}): ({e}) == ({e})\n"
-  match Driver.frontend text with
+  match elab_ text with
   | .error err => return .error ((err.splitOn "\n").headD err)
   | .ok core =>
     let some l := core.findLaw? name | return .error "the expression did not elaborate"
@@ -503,7 +505,8 @@ def lawParamText (src : String) (name : String) : Option String := do
 helper law per expression, `law clever_kernel_expr_i(<the law's parameters>): { val clever_e =
 (e); true }` (`Rec.FromCore.exprM` translates the `val`), and the helpers as (law, expression,
 helper name). An expression that does not elaborate is left out (the tactic naming it fails). -/
-def recScriptExprs (src : String) (core : Core.Program) (scripts : List (String × List Kernel.Tactic)) :
+def recScriptExprs (src : String) (core : Core.Program) (scripts : List (String × List Kernel.Tactic))
+    (elab_ : String → Except String Core.Program := (Driver.frontend ·)) :
     IO (Core.Program × List (String × String × String)) := do
   let mut reqs : List (String × String × String × String) := []
   for (n, ts) in scripts do
@@ -521,12 +524,12 @@ def recScriptExprs (src : String) (core : Core.Program) (scripts : List (String 
     | first :: rest@(_ :: _) => first ++ add ++ mark ++ mark.intercalate rest
     | _ => src ++ add
   let all := withHelpers (String.join (reqs.map (·.2.2.2)))
-  match Driver.frontend all with
+  match elab_ all with
   | .ok c => return (c, reqs.map fun (n, e, h, _) => (n, e, h))
   | .error _ =>
     -- keep the ones that elaborate on their own
-    let good := reqs.filter fun (_, _, _, txt) => (Driver.frontend (withHelpers txt)).toOption.isSome
-    match Driver.frontend (withHelpers (String.join (good.map (·.2.2.2)))) with
+    let good := reqs.filter fun (_, _, _, txt) => (elab_ (withHelpers txt)).toOption.isSome
+    match elab_ (withHelpers (String.join (good.map (·.2.2.2)))) with
     | .ok c => return (c, good.map fun (n, e, h, _) => (n, e, h))
     | .error _ => return (core, [])
 
@@ -568,9 +571,15 @@ Every certificate the kernel accepted is kept in `cacheDir` under the law's key
 (`<key>.lrat`, `<key>.<i>.lrat` for the `i`-th `bv` of a script, with `useCache`); a later
 run hands it to the kernel, which rechecks it, and starts the solver only if the kernel
 rejects it (SPEC-v3 §9.3 K3: the fast, untrusted side is skipped, the kernel's check never
-is). -/
+is).
+
+The expressions scripts name are elaborated in `src` with helper laws appended; `elab_` is how
+such a text becomes a program. It must give the program `core` was elaborated from: `clever
+mutate`, whose programs are changed after parsing, passes a front end that makes the same
+change (with the plain one the proofs would be checked against the unchanged program). -/
 def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
-    (cacheDir : System.FilePath) (useCache : Bool) : IO (List Entry) := do
+    (cacheDir : System.FilePath) (useCache : Bool)
+    (elab_ : String → Except String Core.Program := (Driver.frontend ·)) : IO (List Entry) := do
   -- the scripts
   let mut scripts : List (String × List Kernel.Tactic) := []
   let mut out : Std.HashMap String Entry := {}
@@ -601,7 +610,7 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
   let used := (scripts.flatMap fun (_, ts) => Kernel.scriptLaws ts).eraseDups
   -- the data kernel (SPEC-v3 §9.3 K1): the laws outside the word fragment, in one signature,
   -- with the expressions the scripts name (`recExprsOf`)
-  let (core', helpers) ← recScriptExprs src core scripts
+  let (core', helpers) ← recScriptExprs src core scripts elab_
   -- the `ensures` clauses with Clever proofs, as laws over data too (the word kernel takes
   -- the ones it can state)
   let recEns := core'.funcs.flatMap fun f => (f.ensures.zipIdx.filter fun (e, _) =>
@@ -850,7 +859,7 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
         | .error m, _ => return .error m
       let cx : Tactic.Cx := {
         params := kl.params, lemmas
-        elabExpr := elabKernelExpr src kl.params
+        elabExpr := (elabKernelExpr src kl.params · elab_)
         bv := runBV }
       match ← (Tactic.run cx ts kl.claim).run with
       | .error m => out := out.insert n { e with status := "failed", axioms := [], message := m }
