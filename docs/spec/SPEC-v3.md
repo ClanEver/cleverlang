@@ -3101,9 +3101,14 @@ Owner `gpu` (floats matter first on GPUs). Types `F32`, `F64`; literals `1.5f32`
   file) and `--consensus` (any command) are built: every float type, literal and
   conversion is a compile error naming its site.
 
-### 5.8 Later targets (specified, not built in v3)
+### 5.8 Later targets (WGSL and CUDA)
 
-No wgpu, WGSL or CUDA code is written in this round. The WGSL stub on `main` stays
+**Status (2026-11-25).** This section is the plan of the v3 round; both targets have been
+built since. `clever cuda` is §5.12. `clever wgsl` prints compute shaders for every
+`par(gpu) for` and `kernel fun` (`Backend/WGSL.lean`, `tests/wgsl/run.sh`); it has no host
+runtime, and the suite does not run the shaders on a device.
+
+Round v3: no wgpu, WGSL or CUDA code is written in this round. The WGSL stub on `main` stays
 dormant: `clever wgsl` is changed (by `js` J1, with the target rename of §11.1) to fail
 with `WGSL is not built in v3 (SPEC-v3 §5.8)`, and `Clever/Backend/WGSL.lean` is not
 extended.

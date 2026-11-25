@@ -145,7 +145,10 @@ clever c apps/kv/main.clv --exe -o kv
 | **JavaScript (`clever js`)** | Supported | Standalone ES modules; 64/128-bit arithmetic legalized to 32-bit limbs (`w32`); `-g` source maps. |
 | **Lean 4 model (`clever lean`)** | Supported | Core Lean 4.34 model with `#eval` differential testing and `proof by lean:` theorem checking. |
 | **Metal GPU (`clever metal`)** | macOS only | `par(gpu) for` AOT `.metallib` (via `xcrun metal`) or `--msl-source`; exact soft-float `F32` & opt-in `FastF32`. |
-| **WGSL / CUDA** | Planned | Not implemented in v0.1 (`clever wgsl` returns an explicit unsupported error). |
+| **CUDA GPU (`clever cuda`)** | Supported (NVIDIA host) | `par(gpu) for` and `kernel fun` as CUDA C++: device buffers, queued launches, launch graphs, warp reductions; tested on a CUDA GPU by `tests/cuda/run.sh` (skipped without one, so not part of CI). |
+| **WGSL (`clever wgsl`)** | Shader output only | WebGPU WGSL compute shaders, checked structurally (and by `naga`/`tint` when installed); no host runtime, not run on a device in the suite. |
+| **Freestanding C (`clever c --freestanding`)** | Supported | C11 without libc, heap or runtime; the build fails if a heap operation or a trap remains. `Mmio` capability (register bounds and alignment proven), `std::dma`, and three drivers: PL011 UART, VirtIO ring, NVMe queues ([guide](docs/guides/freestanding-drivers.md)). |
+| **Async runtime (`suspend`)** | Linux & macOS | Work-stealing tasks (Chase–Lev deques) over a kqueue / epoll reactor: non-blocking `Net`, `Clock` timers, channels ([`lib/std/async.clv`](lib/std/async.clv)); `-DCLEVER_SIM` and `clever sim` run the same program deterministically. The suite runs it on macOS, with ASan, UBSan and TSan. |
 | **Clever kernel (`proof by bv` / scripts)** | Supported | Word kernel (`FromCoreSound` proven against `CoreSem`) & data kernel (enums, `&mut`, loops, `Bytes`, arrays; tested via `rec-diff`). |
 | **Translation validation (`--tv`)** | On by default | Per-function refinement check on `Optimize` + certificate-checked linear check elimination (`--tv=strict` in CI). |
 | **IDE & Developer Tools** | Supported | `clever fmt`, `clever lsp`, VS Code extension ([`editors/`](editors/)), `clever script` (`.clvs`), `clever header` / `clever rust`. |
