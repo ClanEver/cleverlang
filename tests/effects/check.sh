@@ -66,6 +66,8 @@ expect_exit 0 wasm tests/effects/noabort_ensures.clv --use-proofs "$M" --require
 expect_exit 1 wasm tests/effects/noabort_ensures.clv --require-noabort -o "$OUT/ne.wasm"
 expect_exit 1 c tests/effects/noabort_ensures.clv --use-proofs "$OUT/noabort_ok.proofs.json" --require-noabort -o "$OUT/ne.c"
 expect_exit 1 c tests/effects/noabort_recursion.clv --require-noabort -o "$OUT/nr.c"
+expect_exit 1 wasm tests/effects/noabort_recursion.clv --require-noabort -o "$OUT/nr.wasm"
+expect_exit 1 wasm tests/effects/noabort_recursion.clv --direct --require-noabort -o "$OUT/nr.wasm"
 expect_exit 2 js tests/effects/noabort_ensures.clv --require-noabort -o "$OUT/ne.js"
 # `--consensus` (SPEC-v3 §5.7): the build is consensus code, so a program with floats fails
 # exactly as if it declared `@consensus`, and one without them is unaffected

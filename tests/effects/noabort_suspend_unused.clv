@@ -1,0 +1,5 @@
+// SPEC-v3 §4.3: a `suspend` function that no entry point, task or actor of the program can
+// reach is not compiled; the obligation then has no code to check, which is no proof.
+@noabort
+suspend fun unused(n: U64): U64 = n + 1u64
+export fun f(n: U64): U64 = n

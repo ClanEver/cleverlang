@@ -1,0 +1,77 @@
+// SPEC-v3 §2.5, §4.3: `@noabort(strict)` finds recursion however the program reaches it: an
+// instance of a recursive generic, a trait method, a function value of a template, a parallel
+// `let`, the body of a `par for`, a function with `requires`, an `inline fun`, a recursive
+// export, a private function, a `suspend` function that is not exported.
+
+fun deep(n: U64): U64 decreases (n) = if (n == 0u64) { 0u64 } else { deep(n - 1u64) *% 3u64 +% 1u64 }
+
+fun <T> gdeep(x: T, n: U64): T decreases (n) = if (n == 0u64) x else gdeep(x, n - 1u64)
+fun <T> gping(x: T, n: U64): T decreases (n) = if (n == 0u64) x else gpong(x, n - 1u64)
+fun <T> gpong(x: T, n: U64): T decreases (n) = if (n == 0u64) x else gping(x, n - 1u64)
+
+@noabort(strict)
+fun <T> viaGeneric(x: T, n: U64): T = gdeep(x, n)
+
+@noabort(strict)
+export fun viaInstance(n: U64): U64 = viaGeneric(n, n)
+
+@noabort(strict)
+export fun viaMutualGeneric(n: U64): U64 = gping(n, n)
+
+trait Go { fun go(this, n: U64): U64 }
+data R(val a: U64)
+impl Go for R {
+  fun go(this, n: U64): U64 decreases (n) = if (n == 0u64) { this.a } else { this.go(n - 1u64) +% 1u64 }
+}
+fun <T: Go> callGo(x: T, n: U64): U64 = x.go(n)
+
+@noabort(strict)
+export fun viaTrait(n: U64): U64 = callGo(R(1u64), n)
+
+fun apply(n: U64, f: (U64) -> U64): U64 = f(n)
+
+@noabort(strict)
+export fun viaLambda(n: U64): U64 = apply(n) { x -> deep(x) }
+
+@noabort(strict)
+export fun viaParLet(n: U64): U64 {
+  val (a, b) = par(deep(n), deep(n +% 1u64))
+  a +% b
+}
+
+@noabort(strict)
+export fun viaParFor(n: U64): U64 {
+  var a = [0u64; 16]
+  par for (i, c in a.chunks(4)) { if (c.len > 0u64) { c[0u64] = deep(n +% i) } }
+  a[0] +% a[4]
+}
+
+fun bounded(n: U64): U64 requires n < 100u64 decreases (n) =
+  if (n == 0u64) { 0u64 } else { bounded(n - 1u64) +% 1u64 }
+
+@noabort(strict)
+export fun viaRequires(n: U64): U64 = bounded(n & 63u64)
+
+inline fun inlined(n: U64): U64 = deep(n)
+
+@noabort(strict)
+export fun viaInline(n: U64): U64 = inlined(n)
+
+@noabort(strict)
+export fun itself(n: U64): U64 decreases (n) = if (n == 0u64) { 1u64 } else { itself(n - 1u64) *% 5u64 +% n }
+
+@noabort(strict)
+fun private(n: U64): U64 = deep(n)
+
+@noabort(strict)
+suspend fun step(n: U64): U64 = deep(n)
+
+export suspend fun run(n: U64): U64 = step(n)
+
+// reachable from no recursion: passes
+@noabort(strict)
+export fun loop(n: U64): U64 {
+  var x = 1u64
+  for (i in 0u64 until n) { x = x *% x +% i }
+  x
+}

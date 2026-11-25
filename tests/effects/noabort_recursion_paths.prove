@@ -1,0 +1,14 @@
+exit 4
+noabort     viaInstance: FAILED (strict: allocates: no, check points: 1, host calls: 0; recursive: gdeep<U64>)
+noabort     viaMutualGeneric: FAILED (strict: allocates: no, check points: 2, host calls: 0; recursive: gping<U64>, gpong<U64>)
+noabort     viaTrait: FAILED (strict: allocates: no, check points: 1, host calls: 0; recursive: Go.go<R>)
+noabort     viaLambda: FAILED (strict: allocates: no, check points: 1, host calls: 0; recursive: deep)
+noabort     viaParLet: FAILED (strict: allocates: no, check points: 1, host calls: 0; recursive: deep)
+noabort     viaParFor: FAILED (strict: allocates: no, check points: 1, host calls: 0; recursive: deep)
+noabort     viaRequires: FAILED (strict: allocates: no, check points: 1, host calls: 0; recursive: bounded$impl)
+noabort     viaInline: FAILED (strict: allocates: no, check points: 1, host calls: 0; recursive: deep)
+noabort     itself: FAILED (strict: allocates: no, check points: 1, host calls: 0; recursive: itself)
+noabort     private: FAILED (strict: allocates: no, check points: 1, host calls: 0; recursive: deep)
+noabort     step: FAILED (strict: allocates: yes, check points: 1, host calls: 0; recursive: deep)
+noabort     loop: noabort: proven
+noabort     viaGeneric<U64>: FAILED (strict: allocates: no, check points: 1, host calls: 0; recursive: gdeep<U64>)
