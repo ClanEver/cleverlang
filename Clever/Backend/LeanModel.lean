@@ -2,6 +2,7 @@ import Clever.Core.Core
 import Clever.Core.Walk
 import Clever.Core.Caps
 import Clever.Core.Recursion
+import Clever.Core.ParOutline
 import Clever.Backend.LeanKeywords
 import Clever.Kernel.Script
 
@@ -4350,6 +4351,11 @@ def preludeOf (p : Program) (feat : Features) (plain : Bool) : String :=
 /-- The program the model is built from: beside the functions, the functions of constants
 computed at compile time (v2 §3.3) and each generic definition once (SPEC-v3 §3.8). -/
 def modelProgram (p : Program) : Program :=
+  -- the generics with `par for` outlined like their instances (`ParOutline.runGenerics`): a
+  -- program from `Driver.frontend` (`clever prove`, `--use-proofs`) has the instances' bodies
+  -- outlined only; a program it already ran on comes back unchanged. Its errors are the ones
+  -- `modelParts` reports.
+  let p := (Core.ParOutline.runGenerics p).toOption.getD p
   let p := dropSuspend p
   { p with funcs := p.funcs ++ p.ctFuncs.map (·.2) ++ p.generics }
 
@@ -4432,6 +4438,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   if p.funcs.any (·.name.startsWith "clv$locked$") then
     throw "LeanModel: shared state (locked classes, SPEC-v3 §10.12) is not modelled"
   let modName := quoteIdent moduleName
+  let p ← Core.ParOutline.runGenerics p
   let pc := dropSuspend p
   let p := modelProgram p
   let (env, funcs) ← buildEnv p moduleName

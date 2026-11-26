@@ -4,7 +4,8 @@
 #   1. order/, deep/: the model declares the types of other files and packages in field
 #      order: through a `Buf<T>` field over three files (order/), and over three packages
 #      through type arguments, `Option`, `Result`, arrays and enum payloads, with records
-#      that hold each other through buffers (deep/); the models check;
+#      that hold each other through buffers (deep/); words/: a package and what it declares
+#      are spelled like words of Lean and names of the model; the models check;
 #   2. par/: `par for` in generic functions of another package (default and impl methods,
 #      two type parameters, zipped sources, recursion inside and around the body): the model
 #      checks, every `.mono` theorem included, and nothing of the instances is sealed;
@@ -43,6 +44,7 @@ model $D/order/src/a.clv
 order=$(grep -oE '^structure («ord::)?(Leaf|Mid|Top)»?' "$OUT/m.lean" | sed -E 's/structure («ord::)?//; s/»//' | tr '\n' ' ')
 [[ $order == "Leaf Mid Top " ]] || fail "$D/order: structures in the order '$order', want 'Leaf Mid Top'"
 model $D/deep/app/app.clv
+model $D/words/app/m.clv
 
 # 2. par for in generics of another package
 P=$D/par/app/main.clv
@@ -92,56 +94,68 @@ if [[ $fast == 1 ]]; then
   exit $bad
 fi
 
-# 3. the laws of impls, proven
-prove() {  # FILE -> the report in $OUT/report, the exit code in $code
-  set +e
-  "$C" prove "$1" -o "$OUT/p.json" --cache "$OUT/cache" > "$OUT/report" 2>&1
-  code=$?
-  set -e
+# 3. the laws of impls, proven: every file's report first, a few at a time
+files=(eqlaws/src/a.clv eqlaws/src/c.clv eqlaws/src/bad.clv eqlaws/src/ord.clv eqlaws/src/b.clv
+  eqlaws/dep/e.clv eqlaws/dep/q.clv eqlaws/dep/o.clv eqlaws/dep/lemma.clv eqlaws/dep2/d.clv
+  eqlaws/dep3/e.clv par/app/main.clv)
+report() { echo "$OUT/report.${1//\//_}"; }
+n=0
+for f in "${files[@]}"; do
+  r=$(report "$f")
+  ("$C" prove $D/$f -o "$r.json" --cache "$r.cache" > "$r" 2>&1 && echo 0 > "$r.code" || echo $? > "$r.code") &
+  n=$((n + 1))
+  if ((n % ${CLEVER_JOBS:-3} == 0)); then wait; fi
+done
+wait
+prove() {  # FILE -> its report in $OUT/report, the exit code in $code
+  local r
+  r=$(report "$1")
+  cp "$r" "$OUT/report"
+  code=$(cat "$r.code")
 }
 is() { grep -qE "^$2 +$3( |\$)" "$OUT/report" || fail "$1: $3 is not $2"; }
 code_is() { [[ $code == "$2" ]] || fail "clever prove $1: exit $code, want $2"; }
-prove $D/eqlaws/src/a.clv
+prove eqlaws/src/a.clv
 code_is src/a.clv 0
 for t in R P; do for l in lawful reflexive symmetric transitive; do is a.clv proven "Eq\.$l<$t>"; done; done
-prove $D/eqlaws/src/c.clv
+prove eqlaws/src/c.clv
 code_is src/c.clv 0
 for t in Mine eq::R; do for l in lawful reflexive symmetric transitive; do is c.clv proven "Eq\.$l<$t>"; done; done
-prove $D/eqlaws/src/bad.clv
+prove eqlaws/src/bad.clv
 code_is src/bad.clv 4
 is bad.clv FAILED 'Eq\.lawful<Q>'
 is bad.clv FAILED 'Eq\.symmetric<Q>'
 if grep -qE '^proven +Eq\.[a-z]+<Q>' "$OUT/report"; then fail "bad.clv: $(grep -m1 -E '^proven +Eq\.[a-z]+<Q>' "$OUT/report")"; fi
-prove $D/eqlaws/src/ord.clv
+prove eqlaws/src/ord.clv
 code_is src/ord.clv 0
 is ord.clv proven 'Eq\.lawful<V>'
 is ord.clv unproven 'Ord\.consistent<V>'
 is ord.clv proven 'Norm\.again<N>'
 for f in src/b.clv dep/e.clv; do
-  prove $D/eqlaws/$f
+  prove eqlaws/$f
   code_is $f 0
   if grep -q "FAILED" "$OUT/report"; then fail "$f: $(grep -m2 FAILED "$OUT/report")"; fi
   for t in R P; do for l in reflexive symmetric transitive; do is $f unproven "Eq\.$l<eq::$t>"; done; done
   if grep -q "Eq.lawful<eq::" "$OUT/report"; then fail "$f: states $(grep -m1 "Eq.lawful<eq::" "$OUT/report")"; fi
 done
-prove $D/eqlaws/dep/q.clv
+prove eqlaws/dep/q.clv
 code_is dep/q.clv 0
 is dep/q.clv unproven 'Eq\.symmetric<eq::Q>'
-prove $D/eqlaws/dep/o.clv
+prove eqlaws/dep/o.clv
 code_is dep/o.clv 0
 is dep/o.clv unproven 'Eq\.reflexive<eq::V>'
 is dep/o.clv unproven 'eq::Norm\.again<eq::N>'
-prove $D/eqlaws/dep/lemma.clv
+prove eqlaws/dep/lemma.clv
 code_is dep/lemma.clv 4
 is dep/lemma.clv FAILED viaR
 for f in dep2/d.clv dep3/e.clv; do
-  prove $D/eqlaws/$f
+  prove eqlaws/$f
   code_is $f 0
   is $f unproven 'Eq\.reflexive<(dep2::)?Far>'
 done
 
 # 2. a proof about an impl of another package's trait
-prove $P
+prove par/app/main.clv
 code_is $P 0
 is $P proven xorAp
 

@@ -52,7 +52,6 @@ namespace Clever.Core.ParOutline
 
 open Clever (Pos)
 
-/-- Is `n` the name of an outlined `par for` body? -/
 /-- What ends the enclosing function's name in the name of an outlined `par for` body. Lower
 runs a loop over such a call in parallel without further checks, so no name of the source may
 contain it: a method's name is `Head$m` with one `$` (a method `parse` or `par0` is not an
@@ -577,6 +576,8 @@ of Elab). The outlined body `f<U64>$$parK` of an instance is the instance of `f$
 same type arguments, with a `.mono` theorem of its own. The checks of §10.2 ran on the
 instances. `p` is the result of `run`. -/
 def runGenerics (p : Program) : Except String Program := do
+  -- it ran already (`Driver.frontendModel`, then `LeanModel.modelParts`)
+  if p.generics.any (isParName ·.name) then return p
   let gens := withEvents p.generics
   unless gens.any fun (_, evs) => evs.any (· matches .par) do return p
   let (generics, insts) ← outlineFuncs (infoOf (withEvents p.funcs ++ gens)) gens

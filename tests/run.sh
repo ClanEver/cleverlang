@@ -232,7 +232,7 @@ wait $p
 @@ Lean model: every word in every position that declares a name (SPEC-v3 §3.8)
 tier: full
 inputs: tests/leanmodel/names.py Clever/Backend/LeanModel.lean Clever/Backend/LeanKeywords.lean
-weight: 300
+weight: 900
 python3 tests/leanmodel/names.py
 
 @@ clever prove of package files: laws of other files' impls, record order, par for (SPEC-v3 §3.4, §8.1)

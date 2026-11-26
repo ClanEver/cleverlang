@@ -180,7 +180,7 @@ MIN_BLOCKS = 24
 
 
 def locals_block(ws, k):
-    w = [pick(ws, k, j) for j in range(22)]
+    w = [pick(ws, k, j) for j in range(23)]
     return f"""fun locS{k}({w[0]}: U64, {w[1]}: &mut Slice<U64>, {w[2]}: &Bytes): U64
   requires {w[0]} < 100000u64
 {{
@@ -211,7 +211,7 @@ def locals_block(ws, k):
   if ({w[19]} != null) {{ {w[3]} = {w[3]} +% {w[19]} }}
   val {w[20]} = LocR({w[3]}, {w[8]})
   val {w[21]} = {w[20]}.la +% {w[20]}.lb
-  locRef({w[20]}, {w[1]}) +% {w[21]} +% {w[8]} *% {w[9]}
+  locApply({w[3]}) {{ {w[22]} -> {w[22]} *% 3u64 +% {w[8]} }} +% locRef({w[20]}, {w[1]}) +% {w[21]} +% {w[8]} *% {w[9]}
 }}
 export fun locX{k}(x: U64): U64 {{
   var s = [x; 5]
@@ -223,6 +223,7 @@ export fun locX{k}(x: U64): U64 {{
 LOCALS_PRE = """data LocR(val la: U64, val lb: U64)
 enum LocE { LocA(val lv: U64), LocB }
 fun locTwo(a: U64, b: U64): (U64, U64) = (a +% b, a)
+fun locApply(p: U64, q: (U64) -> U64): U64 = q(p) +% q(1u64)
 fun locRef(p: &LocR, q: &Slice<U64>): U64 = p.la +% q.len
 """
 

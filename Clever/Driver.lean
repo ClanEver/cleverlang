@@ -632,15 +632,21 @@ def frontendWith (src : String) (index : Bool) :
 /-- SPEC-v3 §8.1 opacity: in a package build, the functions of other packages that are not
 `transparent fun` are `sealed`, so the Lean model hides their bodies from this program's
 proofs (`LeanModel.sealFunc`). Generic functions, their instances and recursive functions
-are not sealed yet (§8.9). -/
+are not sealed yet (§8.9), nor is the outlined `par for` body of an instance, which is an
+instance of the generic's outlined body (`ParOutline.runGenerics`; on a program of `frontend`
+it gets its `instOf` only when the model is built). -/
 def sealPackages (src : String) (core : Core.Program) (r? : Option Pkg.Resolved := none) :
     Except String Core.Program := do
   if !Pkg.isCombined src then return core
   let r ← match r? with
     | some r => pure r
     | none => Pkg.resolve src
+  let instBody (f : Core.Func) : Bool :=
+    Core.ParOutline.isParName f.name &&
+      (core.funcs.find? (·.name == (f.name.splitOn Core.ParOutline.parMark).headD "")).any
+        (·.instOf.isSome)
   let sealed := core.funcs.filterMap fun f =>
-    if f.isExtern || f.body.isNone || !f.tparams.isEmpty || f.instOf.isSome ||
+    if f.isExtern || f.body.isNone || !f.tparams.isEmpty || f.instOf.isSome || instBody f ||
         !f.recGroup.isEmpty || r.transparent.contains f.name then none
     else match Pkg.pkgOf r core f.name with
       | some k => if k != r.rootPkg then some f.name else none
