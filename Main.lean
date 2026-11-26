@@ -52,6 +52,7 @@ Exit codes: 0 success; 1 compile error; 2 usage / IO error (including a failing 
 -/
 
 open Clever
+open Clever.Cli (Opts parseOpts tvModes)
 
 def usage : String :=
 "usage:
@@ -73,105 +74,6 @@ def usage : String :=
   clever ast F | clever core F | clever flow F [--target c|wasm|w32|interp] [--no-opt]
   clever expand F
     --opt-off phases: inline, fold, facts, linear, promote, shadow, expand, sched (SPEC-v2 §7.2)"
-
-/-- Options given anywhere on the command line. -/
-structure Opts where
-  out : Option String := none
-  target : Option String := none
-  calls : Option String := none
-  /-- Run `Flow.Optimize` for the C, wasm and WGSL paths (`--no-opt` clears it). -/
-  optimize : Bool := true
-  /-- `clever wasm` through wasm32 C and clang (`--via-c`, the default route). -/
-  viaC : Bool := false
-  /-- `clever wasm --direct`: Clever's own Wasm 2.0 emitter, no clang. -/
-  direct : Bool := false
-  /-- `--use-proofs M`: the proof manifest whose proven `ensures` clauses the optimized
-  pipeline may assume (SPEC-v1 §6.4, §11.4). -/
-  useProofs : Option String := none
-  /-- `--check-elisions` (SPEC-v2 §1.7): keep every guard the linear engine removes as an
-  assumption that a test build checks. -/
-  checkElisions : Bool := false
-  /-- `--count-checks` (SPEC-v2 §7.3): the counting build of `clever c`. -/
-  countChecks : Bool := false
-  /-- `--opt-off P1,P2,...` (SPEC-v2 §7.2): optimizer phases to turn off. -/
-  optOff : List String := []
-  /-- `--seed S` (SPEC-v3 §10.3): the seed of the deterministic task scheduler. -/
-  seed : Nat := 0
-  /-- `--caps=host`, `--trap=return`, `--heap=host` (SPEC-v3 §2.4, §4.6): a build for a
-  long-running host (`clever c`, `clever wasm`, `clever wasm-c`). -/
-  host : Backend.C.HostOpts := {}
-  /-- `--clock T` (SPEC-v3 §4.4): the first reading of the interpreter's clock. -/
-  clock : Nat := 0
-  /-- `--root DIR` (`clever run F main`): the directory the run's `Fs` is confined to. -/
-  root : Option String := none
-  /-- `--net FILE` (`clever run F main`): the network oracle, one peer per line. -/
-  net : Option String := none
-  /-- `--env NAME=VALUE` (repeatable, with `clever run F main`): the run's environment. -/
-  env : List (String × String) := []
-  /-- The program's arguments, after `--` (`clever run F main -- a b`). -/
-  progArgs : List String := []
-  /-- `--exe` (SPEC-v3 §4.5): `clever c` builds a native executable of `main(io: Io)`. -/
-  exe : Bool := false
-  /-- `--link F` (with `--exe`): more C sources or objects for `$CC`, such as the host of a
-  `--caps=host` capability. -/
-  links : List String := []
-  /-- `--interp=fast|spec` (SPEC-v3 §6.11): the engine of `clever run`; `spec` is the reference
-  interpreter (`Clever/Flow/Interp.lean`). -/
-  interp : Option String := none
-  /-- `--stats` (with `clever run`): print the instructions executed, the time and the time
-  per instruction on standard error. -/
-  stats : Bool := false
-  /-- `-g` (SPEC-v3 §6.6, with `clever c` and `clever wasm`): `#line` directives naming the
-  `.clv` lines, no Flow optimizer, and `-g -O0` for the C compiler of `--exe` and `wasm`. -/
-  debug : Bool := false
-  /-- `--tv=off|on|strict|log` (SPEC-v3 §6.12): the optimizer's translation validator; `strict`
-  makes a rejected function a compile error, `log` prints each rejection as a note. Default:
-  `$CLEVER_TV`, else `on`. -/
-  tv : Option String := none
-
-/-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` options from
-positional arguments. -/
-def parseOpts (args : List String) : List String × Opts :=
-  go args [] {}
-where
-  go : List String → List String → Opts → List String × Opts
-    | "-o" :: p :: rest, pos, o => go rest pos { o with out := some p }
-    | "--target" :: t :: rest, pos, o => go rest pos { o with target := some t }
-    | "--calls" :: f :: rest, pos, o => go rest pos { o with calls := some f }
-    | "--no-opt" :: rest, pos, o => go rest pos { o with optimize := false }
-    | "--via-c" :: rest, pos, o => go rest pos { o with viaC := true }
-    | "--direct" :: rest, pos, o => go rest pos { o with direct := true }
-    | "--use-proofs" :: m :: rest, pos, o => go rest pos { o with useProofs := some m }
-    | "--check-elisions" :: rest, pos, o => go rest pos { o with checkElisions := true }
-    | "--count-checks" :: rest, pos, o => go rest pos { o with countChecks := true }
-    | "--caps=host" :: rest, pos, o => go rest pos { o with host := { o.host with caps := true } }
-    | "--caps=model" :: rest, pos, o => go rest pos { o with host := { o.host with caps := false } }
-    | "--trap=return" :: rest, pos, o => go rest pos { o with host := { o.host with trapReturn := true } }
-    | "--trap=abort" :: rest, pos, o => go rest pos { o with host := { o.host with trapReturn := false } }
-    | "--heap=host" :: rest, pos, o => go rest pos { o with host := { o.host with heapHost := true } }
-    | "--heap=builtin" :: rest, pos, o => go rest pos { o with host := { o.host with heapHost := false } }
-    | "--freestanding" :: rest, pos, o => go rest pos { o with host := { o.host with freestanding := true } }
-    | "--clock" :: s :: rest, pos, o =>
-      go rest pos { o with clock := (Driver.parseNat? s).getD o.clock }
-    | "--exe" :: rest, pos, o => go rest pos { o with exe := true }
-    | "--root" :: d :: rest, pos, o => go rest pos { o with root := some d }
-    | "--net" :: f :: rest, pos, o => go rest pos { o with net := some f }
-    | "--env" :: kv :: rest, pos, o =>
-      let k := (kv.splitOn "=").headD ""
-      go rest pos { o with env := o.env ++ [(k, (kv.drop (k.length + 1)).toString)] }
-    | "--" :: rest, pos, o => (pos, { o with progArgs := rest })
-    | "--stats" :: rest, pos, o => go rest pos { o with stats := true }
-    | "-g" :: rest, pos, o => go rest pos { o with debug := true }
-    | "--link" :: f :: rest, pos, o => go rest pos { o with links := o.links ++ [f] }
-    | "--seed" :: s :: rest, pos, o =>
-      go rest pos { o with seed := (Driver.parseNat? s).getD o.seed }
-    | "--opt-off" :: ps :: rest, pos, o =>
-      go rest pos { o with optOff := o.optOff ++ (ps.splitOn ",").filter (· != "") }
-    | a :: rest, pos, o =>
-      if a.startsWith "--interp=" then go rest pos { o with interp := some (a.drop 9).toString }
-      else if a.startsWith "--tv=" then go rest pos { o with tv := some (a.drop 5).toString }
-      else go rest (pos ++ [a]) o
-    | [], pos, o => (pos, o)
 
 def readSource (file : String) : IO (Option String) := do
   try
@@ -212,8 +114,9 @@ def emitWith (file : String) (out : Option String) (k : String → Except String
 /-- The `ensures` clauses a `--use-proofs` manifest proves for this source: entries with
 `status: proven` whose key matches the code being compiled, and the kernel's verdicts
 (`ensures` and loop invariants) when the manifest was written for exactly this source
-(`Proof.accepted`). -/
-def provenOf (file : String) (src : String) (manifest : Option String) :
+(`Proof.accepted`). `verify` (`--verify`): first prove everything again, without the cache,
+and fail on any difference (`Proof.verifyManifest`). -/
+def provenOf (file : String) (src : String) (manifest : Option String) (verify : Bool := false) :
     IO (Except String (List (String × Nat × String))) := do
   match manifest with
   | none => pure (.ok [])
@@ -221,14 +124,18 @@ def provenOf (file : String) (src : String) (manifest : Option String) :
     match Driver.frontend src with
     | .error e => pure (.error (Driver.formatError file e))
     | .ok core =>
-      try pure (.ok (← Proof.loadProven core m src).1)
+      try
+        if verify then
+          if let some why ← Proof.verifyManifest file src core m then
+            return .error s!"clever: --verify: {why}"
+        pure (.ok (← Proof.loadProven core m src).1)
       catch e => pure (.error s!"clever: cannot use {m}: {e}")
 
 /-- `emitWith` for the commands that accept `--use-proofs`. -/
-def emitProven (file : String) (out manifest : Option String)
+def emitProven (file : String) (out manifest : Option String) (verify : Bool)
     (k : String → List (String × Nat × String) → Except String String) : IO UInt32 :=
   withSource file fun src => do
-    match ← provenOf file src manifest with
+    match ← provenOf file src manifest verify with
     | .error e => IO.eprintln e; return 1
     | .ok proven =>
       match k src proven with
@@ -374,25 +281,26 @@ def findWasmCC : IO (Option String) := do
 /-- `clever wasm --direct`: the direct Wasm 2.0 emitter (`Driver.compileWasmDirect`).
 `CLEVER_WASM_DIRECT_PASSES=0` skips its stackification, coalescing and peephole passes. -/
 def cmdWasmDirect (file : String) (out : Option String) (optimize : Bool)
-    (manifest : Option String := none) (opts : Flow.Optimize.Options := {}) : IO UInt32 :=
+    (manifest : Option String := none) (opts : Flow.Optimize.Options := {})
+    (noabort verify : Bool := false) : IO UInt32 :=
   withSource file fun src => do
     let some p := out
       | IO.eprintln "clever wasm: -o out.wasm is required"; return 2
-    let proven ← match ← provenOf file src manifest with
+    let proven ← match ← provenOf file src manifest verify with
       | .ok p => pure p
       | .error e => IO.eprintln e; return 1
     let passes := (← IO.getEnv "CLEVER_WASM_DIRECT_PASSES") != some "0"
     let flow := ((← IO.getEnv "CLEVER_WASM_DIRECT_FLOW").filter (· != "")).getD "hybrid"
     let simd := (← IO.getEnv "CLEVER_WASM_DIRECT_SIMD") != some "0"
     if (← IO.getEnv "CLEVER_WASM_DIRECT_REPORT") == some "1" then
-      match Driver.compileWasmDirectReport src optimize proven opts passes flow simd with
+      match Driver.compileWasmDirectReport src optimize proven opts passes flow simd noabort with
       | .ok (bytes, inFrag, total) =>
         IO.FS.writeBinFile p bytes
         IO.eprintln s!"wasm-direct: {inFrag.length} of {total} functions in the proven fragment (emitWasm_sound): {", ".intercalate inFrag}"
         return 0
       | .error e => reportError file e
     else
-    match Driver.compileWasmDirect src optimize proven opts passes flow simd with
+    match Driver.compileWasmDirect src optimize proven opts passes flow simd noabort with
     | .ok bytes => IO.FS.writeBinFile p bytes; return 0
     | .error e => reportError file e
 
@@ -400,14 +308,14 @@ def cmdWasmDirect (file : String) (out : Option String) (optimize : Bool)
 written to a temporary file and linked by clang with `Driver.wasmCFlags`. -/
 def cmdWasmViaC (file : String) (out : Option String) (optimize : Bool)
     (manifest : Option String := none) (opts : Flow.Optimize.Options := {})
-    (host : Backend.C.HostOpts := {}) : IO UInt32 :=
+    (host : Backend.C.HostOpts := {}) (noabort verify : Bool := false) : IO UInt32 :=
   withSource file fun src => do
     let some p := out
       | IO.eprintln "clever wasm: -o out.wasm is required"; return 2
-    let proven ← match ← provenOf file src manifest with
+    let proven ← match ← provenOf file src manifest verify with
       | .ok p => pure p
       | .error e => IO.eprintln e; return 1
-    match Driver.compileWasmC src optimize proven opts host with
+    match Driver.compileWasmC src optimize proven opts host noabort with
     | .error e => reportError file e
     | .ok csrc =>
       let some cc ← findWasmCC
@@ -437,13 +345,14 @@ def cmdWasmViaC (file : String) (out : Option String) (optimize : Bool)
 /-- `clever c F --exe -o prog` (SPEC-v3 §4.5): the program with its `main(io: Io)` entry and
 the C host of the standard capabilities, compiled by `$CC` (default `cc`) with `-O2`. -/
 def cmdExe (file : String) (out : Option String) (optimize : Bool) (manifest : Option String)
-    (opts : Flow.Optimize.Options) (host : Backend.C.HostOpts) (links : List String) : IO UInt32 :=
+    (opts : Flow.Optimize.Options) (host : Backend.C.HostOpts) (links : List String)
+    (noabort verify : Bool := false) : IO UInt32 :=
   withSource file fun src => do
     let some p := out | IO.eprintln "clever c --exe: -o prog is required"; return 2
-    let proven ← match ← provenOf file src manifest with
+    let proven ← match ← provenOf file src manifest verify with
       | .ok p => pure p
       | .error e => IO.eprintln e; return 1
-    match Driver.compileExe src optimize proven opts { host with debugCFile := p ++ ".c" } with
+    match Driver.compileExe src optimize proven opts { host with debugCFile := p ++ ".c" } noabort with
     | .error e => reportError file e
     | .ok csrc =>
       let cc := ((← IO.getEnv "CC").filter (· != "")).getD "cc"
@@ -478,22 +387,21 @@ def cmdLean (file : String) (out calls : Option String) : IO UInt32 := do
 
 def mainCompiler (argv : List String) : IO UInt32 := do
   let (pos, o) := parseOpts argv
-  let { out, target, calls, optimize, useProofs, checkElisions, .. } := o
+  let { out, target, calls, useProofs, .. } := o
   let countChecks := o.countChecks
   let optOff := o.optOff
   if let some p := optOff.find? (!Flow.Optimize.phases.contains ·) then
     IO.eprintln s!"clever: unknown phase {p} for --opt-off (phases: {", ".intercalate Flow.Optimize.phases})"
     return 2
-  let tv := o.tv.getD ((← IO.getEnv "CLEVER_TV").getD "on")
-  unless ["off", "on", "strict", "log"].contains tv do
+  let tv ← o.tvMode
+  unless tvModes.contains tv do
     IO.eprintln s!"clever: --tv={tv}: expected off, on, strict or log"
     return 2
-  let opts : Flow.Optimize.Options :=
-    { checkElisions, off := optOff, sched := !optOff.contains "sched", seed := o.seed,
-      debugLines := o.debug,
-      validate := tv != "off", tvStrict := tv == "strict", tvLog := tv == "log" }
-  -- `-g` (SPEC-v3 §6.6): unoptimized Flow, so every statement keeps its own code
-  let optimize := optimize && !o.debug
+  let opts := o.flow tv
+  let optimize := o.optimizes
+  if o.verify && (useProofs.isNone || !["c", "wasm", "wasm-c", "js", "wgsl"].contains (pos.headD "")) then
+    IO.eprintln "clever: --verify re-proves the manifest of `--use-proofs M` (clever c, wasm, wasm-c, js, wgsl)"
+    return 2
   if o.debug && !["c", "wasm", "wasm-c", "js"].contains (pos.headD "") then
     IO.eprintln "clever: -g is an option of `clever c`, `clever wasm`, `clever wasm-c` and `clever js` (SPEC-v3 §6.6)"
     return 2
@@ -548,12 +456,12 @@ def mainCompiler (argv : List String) : IO UInt32 := do
   | "run" :: file :: fnName :: args =>
     cmdRun file fnName args target optimize useProofs opts engine o.stats
   | ["c", file] =>
-    if o.exe then cmdExe file out optimize useProofs opts host o.links
+    if o.exe then cmdExe file out optimize useProofs opts host o.links o.requireNoabort o.verify
     else withSource file fun src => do
-      match ← provenOf file src useProofs with
+      match ← provenOf file src useProofs o.verify with
       | .error e => IO.eprintln e; return 1
       | .ok proven =>
-        match Driver.compileCWarn file src optimize proven opts countChecks host with
+        match Driver.compileCWarn file src optimize proven opts countChecks host o.requireNoabort with
         | .ok (c, ws) =>
           for w in ws do IO.eprintln w
           writeText out c
@@ -566,17 +474,17 @@ def mainCompiler (argv : List String) : IO UInt32 := do
       if hostSet || o.debug then do
         IO.eprintln "clever wasm --direct: --caps=host, --trap=return, --heap=host and -g need the C route"
         return 2
-      else cmdWasmDirect file out optimize useProofs opts
-    else cmdWasmViaC file out optimize useProofs opts host
-  | ["wasm-c", file] => emitProven file out useProofs fun src proven =>
+      else cmdWasmDirect file out optimize useProofs opts o.requireNoabort o.verify
+    else cmdWasmViaC file out optimize useProofs opts host o.requireNoabort o.verify
+  | ["wasm-c", file] => emitProven file out useProofs o.verify fun src proven =>
       Driver.compileWasmC src optimize proven opts host
   | ["lean", file] => cmdLean file out calls
-  | ["js", file] => emitProven file out useProofs fun src proven => do
+  | ["js", file] => emitProven file out useProofs o.verify fun src proven => do
       let js ← Driver.compileJs src optimize proven opts
       pure (match host.debugFile with
         | some f => Driver.withSourceMap js f
         | none => js)
-  | ["wgsl", file] => emitProven file out useProofs fun src proven =>
+  | ["wgsl", file] => emitProven file out useProofs o.verify fun src proven =>
       Driver.compileWGSL src optimize proven
   | ["expand", file] => emitWith file out fun src => pure src
   | ["ast", file] => emitWith file out fun src => do
@@ -625,6 +533,12 @@ def main (argv0 : List String) : IO UInt32 := do
   -- `--consensus` (SPEC-v3 §5.7) applies to every command that reads a program
   if argv0.contains "--consensus" then Driver.consensusBuild.set true
   let argv := argv0.filter (· != "--consensus")
+  -- `--require-noabort` (SPEC-v3 §4.3) with a command that does not check it is an error, not
+  -- an unchecked run (the arguments after `--` are the program's)
+  if (argv.takeWhile (· != "--")).contains "--require-noabort" &&
+      !["c", "wasm"].contains ((parseOpts argv).1.headD "") then
+    IO.eprintln Cli.Effects.noabortUsage
+    return 2
   -- `clever prove` / `clever trust` (SPEC-v1 §11.4, §11.5) and the law tools (§11.1–§11.3)
   -- take the raw arguments
   match Cli.Trust.dispatch argv with
@@ -660,11 +574,8 @@ def main (argv0 : List String) : IO UInt32 := do
     match Cli.Tools.dispatch argv with
     | some act => act
     | none =>
-      let compile0 (argv : List String) : IO UInt32 :=
-        if argv.contains "--require-noabort" then Cli.Effects.requireNoabort argv mainCompiler
-        else mainCompiler argv
       -- `@budget(code = ..)` (SPEC-v3 §6.7): measured after the output is written
-      let compile (argv : List String) : IO UInt32 := Cli.Trust.checkBudget argv compile0
+      let compile (argv : List String) : IO UInt32 := Cli.Trust.checkBudget argv mainCompiler
       -- `--trust-report R` (SPEC-v3 §6.1): the report of the build just made
       if argv.contains "--trust-report" then Cli.Trust.withReport argv compile
       else compile argv

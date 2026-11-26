@@ -1251,11 +1251,12 @@ partial def conjuncts : Core.Expr → List Core.Expr
   | e => [e]
 
 mutual
-/-- Why a conjunct cannot be an assumption (SPEC-v1 §6.4: only a single comparison over
-by-value scalar parameters, `p.len`, the scalar result, literals and constants is usable). -/
+/-- Why a conjunct cannot be an assumption (SPEC-v1 §6.4: only a single unsigned comparison
+whose sides are by-value scalar parameters, `p.len`, the scalar result, literals and
+constants, combined by `+ - * & | ^ << >>`, is usable). -/
 partial def unusableWhy (e : Core.Expr) : String :=
   if mentionsOld e then "old" else if hasCall e then "a call" else if hasLoad e then "an index"
-  else "not a single comparison of parameters, results and constants"
+  else "not a comparison of arithmetic over parameters, results and constants"
 
 partial def mentionsOld : Core.Expr → Bool
   | .var _ n _ => n.startsWith "old."
@@ -1360,22 +1361,55 @@ checking wrapper `f$checked` (the import itself keeps the name `f`). -/
 def callTarget (f : Core.Func) : String :=
   if f.isExtern && (!f.requires.isEmpty || isMmioExtern f) then f.name ++ "$checked" else f.name
 
-/-- The operand of a usable conjunct's side: a literal, a scalar constant, or a name that
+/-- The Flow operation of a Core operator usable in an assumption's side: the arithmetic,
+bitwise and shift operators, checked or not, as the operation without a check. A proven
+`ensures` claim denotes `true` (`Kernel.Valid`: never a trap), so on a run that reaches the
+assumption (the call returned, its `requires` held) none of its operations traps, and the
+unchecked one computes the same value. Division and remainder are left out (no instruction
+that can fault is emitted). -/
+def assumeBinOp : Core.BinOp → Option BinOp
+  | .addChecked | .addWrap => some .add
+  | .subChecked | .subWrap => some .sub
+  | .mulChecked | .mulWrap => some .mul
+  | .band => some .and | .bor => some .or | .bxor => some .xor
+  | .shlChecked | .shlInRange => some .shl
+  | .lshrChecked | .lshrInRange => some .lshr
+  | _ => none
+
+/-- Is `e` a usable side of an assumed comparison: a literal, a scalar constant, a name that
 `var` resolves (a by-value scalar parameter, the result) or whose length `len` resolves (a
-slice parameter). `none`: not usable. Emits nothing. -/
-def assumeOperand (var len : String → Option Operand) (e : Core.Expr) : M (Option Operand) := do
+slice parameter), or an `assumeBinOp` operator over such sides of the same unsigned type? -/
+partial def assumable (var len : String → Option Operand) : Core.Expr → Bool
+  | .lit t _ => t.isUInt
+  | .const t _ => t.isUInt
+  | .var t n .own => t.isUInt && (var n).isSome
+  | .sliceOp _ _ .len [.var _ n _] [] _ => (len n).isSome
+  | .binary t _ op a b =>
+    t.isUInt && (assumeBinOp op).isSome && a.ty == t && b.ty == t &&
+      assumable var len a && assumable var len b
+  | _ => false
+
+/-- The operand of a side that `assumable` accepts, emitting the unchecked operations of its
+operators. `none`: not usable. -/
+partial def assumeOperand (var len : String → Option Operand) (e : Core.Expr) : M (Option Operand) := do
   match e with
   | .lit t n => do pure (some (.imm (← wOfTy t) n))
   | .const t n => if t.isUInt then constOperand n else pure none
   | .var t n .own => pure (if t.isUInt then var n else none)
   | .sliceOp _ _ .len [.var _ n _] [] _ => pure (len n)
+  | .binary t _ op a b =>
+    let some fop := assumeBinOp op | pure none
+    let some x ← assumeOperand var len a | pure none
+    let some y ← assumeOperand var len b | pure none
+    pure (some (← bin fop (← wOfTy t) x y "asm"))
   | _ => pure none
 
 /-- Emit `assume c` for the conjunct `c` if it is usable: one unsigned comparison whose
-sides `assumeOperand` accepts. It has no call, no load and no trap site, so an assumption
-never adds code the reference lacks. Returns whether it was emitted. -/
-def assumeConjunct (var len : String → Option Operand) (c : Core.Expr) (origin : String) :
-    M Bool := do
+sides `assumable` accepts (checked first, so nothing is emitted for an unusable one), without
+operators unless `arith`. It has no call, no load and no trap site, so an assumption never
+adds code the reference lacks. Returns whether it was emitted. -/
+def assumeConjunct (var len : String → Option Operand) (c : Core.Expr) (origin : String)
+    (arith : Bool := false) : M Bool := do
   let .binary _ _ op l r := c | pure false
   let fop? : Option BinOp := match op with
     | .eq => some .eq | .ne => some .ne | .ult => some .ult | .ule => some .ule
@@ -1383,6 +1417,8 @@ def assumeConjunct (var len : String → Option Operand) (c : Core.Expr) (origin
     | _ => none
   let some fop := fop? | pure false
   unless l.ty.isUInt do return false
+  unless assumable var len l && assumable var len r do return false
+  if !arith && (l matches .binary .. || r matches .binary ..) then return false
   let some a ← assumeOperand var len l | pure false
   let some b ← assumeOperand var len r | pure false
   let d ← bin fop (← wOfTy l.ty) a b "asm"
@@ -1424,9 +1460,18 @@ def assumeEnsures (f : Core.Func) (ops : List Operand) (results : List Operand) 
     let law := Core.ensuresName f.name k
     for c in conjuncts e.claim do
       let used ← assumeConjunct (fun n => vars.lookup n) (fun n => lens.lookup n) c
-        s!"ensures {law} [{key}]"
+        s!"ensures {law} [{key}]" (arith := true)
       unless used do
         modify fun s => { s with notUsed := s.notUsed.push (law, unusableWhy c) }
+
+/-- The operands `assumeEnsures` reads for the arguments `ops` of a call of `f`: a clause is
+about the values passed, and `post`, the code that writes `&mut` scalars back after the call,
+may change the slot a by-value argument was read from (`f(v, v)` with a `&mut` second
+parameter). Such slots are copied before the call; without a proven clause nothing is. -/
+def ensuresOps (f : Core.Func) (ops : List Operand) (post : List Inst) : M (List Operand) := do
+  let ctx ← read
+  if !ctx.assumes || post.isEmpty || !ctx.proven.any (·.1 == f.name) then return ops
+  ops.mapM stabilize
 
 /-- The callees' parameters and copy-on-write summaries. -/
 def cowLookM : M CowLook := do
@@ -1919,9 +1964,10 @@ partial def callMulti (ts : List Ty) (callee : String) (args : List Core.CallArg
     fail s!"call of {callee}: expected {f.params.length} arguments, got {args.length}"
   let (ops, post) ← callArgs (f.params.zip args)
   let ds ← ts.mapM fun t => do fresh (← vtyOf t) "call"
+  let aops ← ensuresOps f ops post
   emit (.call (callKind f) ds (callTarget f) ops)
   post.forM emit
-  assumeEnsures f ops (ds.map Operand.local)
+  assumeEnsures f aops (ds.map Operand.local)
   pure (ds.map Operand.local)
 
 /-- Evaluate a slice place (v1 §3.3): address of its first element and its element count
@@ -2759,6 +2805,7 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
   else pure ops
   if (← read).recGroup.contains callee && !f.decreases.isEmpty then recCheck f ops
   let kind := callKind f
+  let aops ← ensuresOps f ops post
   if t.isAggregate then
     let p ← match dst with
       | some d => materialize d
@@ -2766,20 +2813,20 @@ partial def callE (t : Ty) (callee : String) (args : List Core.CallArg) (dst : O
     emit (.call kind [] (callTarget f) (p :: ops))
     post.forM emit
     cowAfterCall callee args
-    assumeEnsures f ops []
+    assumeEnsures f aops []
     pure (some p)
   else if t.isUnit then
     emit (.call kind [] (callTarget f) ops)
     post.forM emit
     cowAfterCall callee args
-    assumeEnsures f ops []
+    assumeEnsures f aops []
     pure none
   else
     let d ← fresh (← vtyOf t) "call"
     emit (.call kind [d] (callTarget f) ops)
     post.forM emit
     cowAfterCall callee args
-    assumeEnsures f ops [.local d]
+    assumeEnsures f aops [.local d]
     if callee.startsWith "clv$await$" && t.isHeap then
       -- every `await` of a task gets its own copy of the result (SPEC-v3 §10.11): several
       -- tasks may await one task, and the result stays in its frame until its scope ends

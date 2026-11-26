@@ -56,7 +56,7 @@ done
 M="$OUT/noabort_ensures.proofs.json"
 expect_exit() {
   local want=$1; shift
-  set +e; "$CLEVER" "$@" > "$OUT/require.log" 2>&1; local code=$?; set -e
+  set +e; "$CLEVER" "$@" < /dev/null > "$OUT/require.log" 2>&1; local code=$?; set -e
   if [[ $code != "$want" ]]; then echo "clever $*: exit $code, want $want"; bad=1; fi
 }
 expect_exit 0 c tests/effects/noabort_ensures.clv --use-proofs "$M" --require-noabort -o "$OUT/ne.c"
@@ -67,6 +67,88 @@ expect_exit 1 wasm tests/effects/noabort_ensures.clv --require-noabort -o "$OUT/
 expect_exit 1 c tests/effects/noabort_ensures.clv --use-proofs "$OUT/noabort_ok.proofs.json" --require-noabort -o "$OUT/ne.c"
 expect_exit 1 c tests/effects/noabort_recursion.clv --require-noabort -o "$OUT/nr.c"
 expect_exit 2 js tests/effects/noabort_ensures.clv --require-noabort -o "$OUT/ne.js"
+# the arithmetic `ensures` of noabort_ensures_expr is assumed at the call site
+expect_exit 0 c tests/effects/noabort_ensures_expr.clv --use-proofs "$OUT/noabort_ensures_expr.proofs.json" --require-noabort -o "$OUT/nx.c"
+expect_exit 1 c tests/effects/noabort_ensures_expr.clv --require-noabort -o "$OUT/nx.c"
+# a package: `clever prove` of the entry proves the other file's `ensures` (`p::ix`), and the
+# entry's build assumes it; without the manifest the obligation fails
+expect_exit 0 prove tests/effects/pkg_ensures/main.clv -o "$OUT/pkg_ensures.proofs.json" --cache "$OUT/cache"
+grep -q '"name": "p::ix.ensures.0".*"status": "proven (clever kernel)"' "$OUT/pkg_ensures.proofs.json" \
+  || { echo "clever prove tests/effects/pkg_ensures/main.clv: p::ix.ensures.0 not proven"; bad=1; }
+expect_exit 0 c tests/effects/pkg_ensures/main.clv --use-proofs "$OUT/pkg_ensures.proofs.json" --require-noabort -o "$OUT/pk.c"
+expect_exit 1 c tests/effects/pkg_ensures/main.clv --require-noabort -o "$OUT/pk.c"
+# the check is made on the module the command emits: `--direct`, options in any order, the
+# validator's modes, host options; the last of several `--use-proofs` counts, as for the
+# compile; a flag's text after `--` or as a value is not the flag
+F=tests/effects/noabort_ensures.clv
+X=tests/effects/noabort_ensures_expr.clv
+MX="$OUT/noabort_ensures_expr.proofs.json"
+for how in "c -o $OUT/ne.c" "wasm -o $OUT/ne.wasm" "wasm --direct -o $OUT/ned.wasm" \
+           "c --freestanding -o $OUT/nef.c" "c --tv=strict -o $OUT/ne.c" "c --tv=off -o $OUT/ne.c" \
+           "c --caps=host --trap=return -o $OUT/ne.c" "c --check-elisions -o $OUT/ne.c" \
+           "c --opt-off sched --opt-off expand -o $OUT/ne.c"; do
+  set -- $how
+  expect_exit 0 "$@" --use-proofs "$MX" --require-noabort "$X"
+  expect_exit 0 "$@" "$X" --require-noabort --use-proofs "$MX"
+  expect_exit 1 "$@" "$X" --require-noabort
+  expect_exit 1 "$@" "$X" --use-proofs "$MX" --require-noabort --use-proofs "$OUT/noabort_ok.proofs.json"
+  expect_exit 0 "$@" "$X" --use-proofs "$OUT/noabort_ok.proofs.json" --require-noabort --use-proofs "$MX"
+done
+for o in --no-opt -g "--opt-off facts --opt-off linear,fold"; do
+  expect_exit 1 c "$F" $o --use-proofs "$M" --require-noabort -o "$OUT/ne.c"
+done
+expect_exit 1 c "$F" --require-noabort -o "$OUT/ne.c" -- --freestanding
+expect_exit 1 c "$F" --require-noabort -o "$OUT/--freestanding"
+expect_exit 1 wasm "$F" --require-noabort -o "$OUT/ne.wasm" -- --use-proofs "$M"
+# the trust report of both routes agrees
+for t in c wasm; do
+  for m in "" "--use-proofs $M"; do
+    "$CLEVER" trust "$F" --target $t $m --no-env > "$OUT/ne.trust" 2>&1
+    want='^failed +noabort +1$'; [[ -n $m ]] && want='^ +noabort +1 \(.*strict 1\)$'
+    grep -qE "$want" "$OUT/ne.trust" || { echo "clever trust $F --target $t $m: no row '$want'"; bad=1; }
+  done
+done
+# an executable is checked too (`main` and what it calls), and its arguments are its own
+E=tests/effects/noabort_exe.clv
+expect_exit 1 c "$E" --exe -o "$OUT/nx" --require-noabort
+expect_exit 0 c "$E" --exe -o "$OUT/nx"
+expect_exit 0 run "$E" main -- --require-noabort
+# what a caller of an export must check stays checked at the boundary
+expect_exit 1 c tests/effects/noabort_requires.clv --require-noabort -o "$OUT/nq.c"
+# manifests: a clause that failed, one without a proof (whatever the manifest says of it), one
+# of another source; `--verify` refuses an edited one and accepts its own
+N=tests/effects/noabort_unproven.clv
+expect_exit 4 prove "$N" -o "$OUT/nu.proofs.json" --cache "$OUT/cache"
+expect_exit 1 c "$N" --use-proofs "$OUT/nu.proofs.json" --require-noabort -o "$OUT/nu.c"
+sed -e '/"name": "noproof.ensures.0"/s/"unproven"/"proven"/' "$OUT/nu.proofs.json" > "$OUT/nu1.proofs.json"
+cmp -s "$OUT/nu.proofs.json" "$OUT/nu1.proofs.json" && { echo "nu1.proofs.json: not edited"; bad=1; }
+grep -q 'noabort     lookNoproof: FAILED' <("$CLEVER" c "$N" --use-proofs "$OUT/nu1.proofs.json" --require-noabort -o "$OUT/nu.c" 2>&1) \
+  || { echo "$N: an ensures without a proof was assumed from an edited manifest"; bad=1; }
+sed -e 's/"failed"/"proven (clever kernel)"/' -e 's/"unproven"/"proven"/' "$OUT/nu.proofs.json" > "$OUT/nu2.proofs.json"
+for how in "c -o $OUT/nu.c" "wasm -o $OUT/nu.wasm" "wasm --direct -o $OUT/nu.wasm" "trust"; do
+  expect_exit 1 $how "$N" --use-proofs "$OUT/nu2.proofs.json" --verify
+done
+expect_exit 0 c "$F" --use-proofs "$M" --verify --require-noabort -o "$OUT/ne.c"
+I=tests/effects/verify_invariant.clv
+expect_exit 0 prove "$I" -o "$OUT/vi.proofs.json" --cache "$OUT/cache"
+expect_exit 0 prove "$I" --verify "$OUT/vi.proofs.json" --cache "$OUT/cache"
+sed -e 's/"message": "invariant (data)/&, start where used/' "$OUT/vi.proofs.json" > "$OUT/vi1.proofs.json"
+cmp -s "$OUT/vi.proofs.json" "$OUT/vi1.proofs.json" && { echo "vi1.proofs.json: not edited"; bad=1; }
+expect_exit 4 prove "$I" --verify "$OUT/vi1.proofs.json" --cache "$OUT/cache"
+{ cat "$F"; echo "// another source"; } > "$OUT/ne_stale.clv"
+expect_exit 1 c "$OUT/ne_stale.clv" --use-proofs "$M" --require-noabort -o "$OUT/ne.c"
+expect_exit 2 c "$F" --verify -o "$OUT/ne.c"
+# an assumption is about the values passed: `f(v, v)` writes its by-value argument's variable
+A=tests/effects/ensures_alias.clv
+expect_exit 0 prove "$A" -o "$OUT/ea.proofs.json" --cache "$OUT/cache"
+for t in "" "--target c --use-proofs $OUT/ea.proofs.json" "--target wasm --use-proofs $OUT/ea.proofs.json"; do
+  got=$("$CLEVER" run "$A" g 5 $t 2>&1)
+  [[ $got == 111 ]] || { echo "clever run $A g 5 $t: $got, want 111"; bad=1; }
+done
+# every other command rejects the flag
+for cmd in prove trust check run js wasm-c lean flow hash test build; do
+  expect_exit 2 $cmd "$F" --require-noabort
+done
 # `--consensus` (SPEC-v3 §5.7): the build is consensus code, so a program with floats fails
 # exactly as if it declared `@consensus`, and one without them is unaffected
 set +e

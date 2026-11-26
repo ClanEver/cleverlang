@@ -718,13 +718,17 @@ def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     Except String Flow.Module := do
   pure (← buildFlow core t optimize proven opts).module
 
+/-- `--require-noabort` (SPEC-v3 §4.3): every `@noabort` obligation of `core` holds on `m`, the
+module the command emits (after its route's passes, with its manifest and options). -/
+def checkNoAbortBuild (core : Core.Program) (m : Flow.Module) : Except String Unit := do
+  let (lines, ok) := Flow.NoAbort.report core m
+  unless ok do
+    throw ("--require-noabort: an `@noabort` obligation failed:\n" ++ "\n".intercalate lines)
+
 /-- Check `--freestanding` obligations: every `@noabort` obligation holds, AND every exported
 and reachable function has zero traps, zero heap allocations, and zero hosted extern calls. -/
 def checkFreestandingBuild (core : Core.Program) (m : Flow.Module) : Except String Unit := do
-  let (naLines, naOk) := Flow.NoAbort.report core m
-  unless naOk do
-    throw ("--freestanding (--require-noabort): an `@noabort` obligation failed:\n" ++
-      "\n".intercalate naLines)
+  checkNoAbortBuild core m
   let (fsErrs, fsOk) := Flow.NoAbort.checkFreestanding m
   unless fsOk do
     throw ("--freestanding: freestanding check failed:\n" ++ "\n".intercalate fsErrs)
@@ -772,13 +776,15 @@ def Built.warnings (b : Built) (file : String) : List String := Id.run do
 def frontWarnings (file src : String) (core : Core.Program) : List String :=
   core.warnings.map fun w => formatError file (Pkg.relocate src w)
 
-/-- `compileC` and the build's warnings (`frontWarnings`, `Built.warnings`). -/
+/-- `compileC` and the build's warnings (`frontWarnings`, `Built.warnings`). `noabort`:
+`--require-noabort`. -/
 def compileCWarn (file src : String) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
-    (count : Bool := false) (host : Backend.C.HostOpts := {}) :
+    (count : Bool := false) (host : Backend.C.HostOpts := {}) (noabort : Bool := false) :
     Except String (String × List String) := do
   let core ← frontend src host.caps
   let b ← buildFlow core .c optimize proven opts
+  if noabort then checkNoAbortBuild core b.module
   if host.freestanding then checkFreestandingBuild core b.module
   pure (← Backend.C.emitCWith .native b.module count host,
     frontWarnings file src core ++ b.warnings file)
@@ -800,9 +806,11 @@ def toFlowWasmC (core : Core.Program) (optimize : Bool := true)
 /-- Freestanding wasm32 C for the LLVM wasm route (`Backend.C.emitCWith .wasm32`). -/
 def compileWasmC (src : String) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
-    (host : Backend.C.HostOpts := {}) : Except String String := do
+    (host : Backend.C.HostOpts := {}) (noabort : Bool := false) : Except String String := do
   let core ← frontend src host.caps
-  Backend.C.emitCWith .wasm32 (← toFlowWasmC core optimize proven opts) false host
+  let m ← toFlowWasmC core optimize proven opts
+  if noabort then checkNoAbortBuild core m
+  Backend.C.emitCWith .wasm32 m false host
 
 /-- Core → Flow for the direct wasm emitter (`clever wasm --direct`): lowered and optimized as
 for `Target.wasm` (innermost literal loops expanded, small scalar helpers flattened, if-
@@ -861,19 +869,22 @@ def toFlowWasmDirect (core : Core.Program) (optimize : Bool := true)
 peephole rewrites. -/
 def compileWasmDirect (src : String) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
-    (passes : Bool := true) (flow : String := "hybrid") (simd : Bool := true) :
-    Except String ByteArray := do
+    (passes : Bool := true) (flow : String := "hybrid") (simd : Bool := true)
+    (noabort : Bool := false) : Except String ByteArray := do
   let core ← frontend src
-  Backend.WasmDirect.emit (← toFlowWasmDirect core optimize proven opts flow simd) passes
+  let m ← toFlowWasmDirect core optimize proven opts flow simd
+  if noabort then checkNoAbortBuild core m
+  Backend.WasmDirect.emit m passes
 
 /-- `compileWasmDirect` and the functions in the fragment `emitWasm_sound` covers
 (`Backend.WasmDirect.Proof.inFragment`), by name. -/
 def compileWasmDirectReport (src : String) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
-    (passes : Bool := true) (flow : String := "hybrid") (simd : Bool := true) :
-    Except String (ByteArray × List String × Nat) := do
+    (passes : Bool := true) (flow : String := "hybrid") (simd : Bool := true)
+    (noabort : Bool := false) : Except String (ByteArray × List String × Nat) := do
   let core ← frontend src
   let m ← toFlowWasmDirect core optimize proven opts flow simd
+  if noabort then checkNoAbortBuild core m
   let out ← Backend.WasmDirect.emitWith
     { Backend.WasmDirect.defaultOptions m with passes } m
   let inFrag := m.funcs.filter (Backend.WasmDirect.Proof.inFragment out.ctx ·)
@@ -1562,12 +1573,14 @@ capabilities' C host, and `main`, which builds the run's `Io` and the zero model
 every other capability parameter, calls `clever_main`, and exits 0. -/
 def compileExeCore (core : Core.Program) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
-    (host : Backend.C.HostOpts := {}) : Except String String := do
+    (host : Backend.C.HostOpts := {}) (noabort : Bool := false) : Except String String := do
   let some f := core.findFunc? "clever_main"
     | throw "--exe: the program has no `main(io: Io)` (SPEC-v3 §4.5)"
   let status := f.ret == .uint .w8
   if !f.ret.isUnit && !status then throw "--exe: `main` returns Unit, or its exit status as U8"
-  let c ← Backend.C.emitCWith .native (← toFlow core .c optimize proven opts) false host
+  let m ← toFlow core .c optimize proven opts
+  if noabort then checkNoAbortBuild core m
+  let c ← Backend.C.emitCWith .native m false host
   let env := core.recordEnv
   let args ← mainArgs core
   let mut decls : List String := []
@@ -1591,8 +1604,8 @@ def compileExeCore (core : Core.Program) (optimize : Bool := true)
 /-- `compileExeCore` of a source file. -/
 def compileExe (src : String) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
-    (host : Backend.C.HostOpts := {}) : Except String String := do
-  compileExeCore (← frontend src host.caps) optimize proven opts host
+    (host : Backend.C.HostOpts := {}) (noabort : Bool := false) : Except String String := do
+  compileExeCore (← frontend src host.caps) optimize proven opts host noabort
 
 /-- `clever lean F --calls CALLS`: the Lean model followed by one `#eval` pair per call line
 `fn arg...` of `calls` (blank lines skipped): the first prints `>>> fn arg...`, the second

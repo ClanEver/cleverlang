@@ -1,0 +1,10 @@
+// `clever c --exe --require-noabort` (SPEC-v3 §4.3) checks the executable's module: the index
+// of `at` is not provable (tests/effects/check.sh).
+
+@noabort
+fun at(a: &Array<U64, 4>, i: U64): U64 = a[i]
+
+fun main(io: Io) {
+  val a = [1u64, 2u64, 3u64, 4u64]
+  if (at(a, 2u64) == 9u64) { return }
+}

@@ -1,0 +1,9 @@
+// The `requires` of an export is checked at the boundary, never assumed (SPEC-v1 §6.2): its
+// check is a trap site of the export, so the obligation fails (tests/effects/check.sh).
+
+const TBL: Array<U64, 4> = [1u64, 2u64, 3u64, 4u64]
+
+@noabort
+export fun look(x: U64): U64
+  requires x < 4u64
+= TBL[x]

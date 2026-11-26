@@ -2,6 +2,7 @@ import Std.Data.TreeMap
 import Clever.Flow.IR
 import Clever.Backend.WasmPasses
 import Clever.Backend.WasmIsel
+import Clever.Backend.WasmCheck
 
 /-!
 # Clever.Backend.WasmDirect — Flow (legalized for `.wasm`) → Wasm 2.0, without clang
@@ -38,7 +39,9 @@ external tool and is written to be proved (`Clever/Backend/WasmSound.lean`).
    colouring), lists at the same nesting depth share a pool, unused locals disappear.
 4. **Peephole rewrites** (`peephole`): `iN.const 0; iN.eq` → `iN.eqz`, and a `br 0` that
    ends a `block` body or an `if` arm goes (`Clever/Backend/WasmPasses/Peephole.lean`).
-5. **Encoding** (`encodeModule`): the binary format of WebAssembly 2.0 with multi-value
+5. **Validation** (`Clever/Backend/WasmCheck.lean`): the WebAssembly validation algorithm on
+   every function and heap helper; an ill-typed one is an internal error, not a module.
+6. **Encoding** (`encodeModule`): the binary format of WebAssembly 2.0 with multi-value
    results, bulk memory, sign extension and `simd128` (only modules with vectors use it).
 
 ## Wasm ABI (as the LLVM route, `tools/wasm_run.mjs`)
@@ -265,16 +268,22 @@ where
     | [], _ => none
     | x :: rest, seen => if seen.contains x then some x else go rest (x :: seen)
 
-/-- A compiled module: the wasm functions (the Flow functions in order), the bytes, and the
+/-- A compiled module: the wasm functions (the Flow functions in order, then the heap
+helpers) with their names, every function's signature (imports first), the bytes, and the
 module context they were selected in. -/
 structure Out where
-  fns : List Fn
+  named : List (String × Fn)
+  sigs : List (List VT × List VT)
   bytes : ByteArray
   ctx : ModCtx
 
+/-- The module's globals (`emitRaw`): type, and whether they can be written. -/
+def globalTys : Array (VT × Bool) :=
+  #[(.i32, true), (.i32, false), (.i32, false), (.i64, true), (.i32, true), (.i32, true)]
+
 /-- Encode a module legalized for `Target.wasm` (keeping `mulhiU 64`, and 128-bit vectors
-if it has any) as a Wasm 2.0 binary. -/
-def emitWith (opts : Options) (m : Flow.Module) : R Out := do
+if it has any) as a Wasm 2.0 binary, without validating it (`emitWith` does). -/
+def emitRaw (opts : Options) (m : Flow.Module) : R Out := do
   if m.target != some .wasm then throw "Wasm direct: module not legalized for target wasm"
   let lay := computeLayout opts m.datas
   if let some d := firstDup? (m.funcs.map (·.name) ++ m.imports.map (·.name)) then
@@ -340,7 +349,31 @@ def emitWith (opts : Options) (m : Flow.Module) : R Out := do
   let header : List UInt8 := [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
   let bytes := header ++ typeSec ++ importSec ++ funcSec ++ memSec ++ globalSec ++ exportSec ++
     codeSec ++ dataSec ++ nameSec
-  pure { fns, bytes := ⟨bytes.toArray⟩, ctx := mc }
+  pure { named := m.funcs.map (·.name) |>.zip fns |>.append helpers, sigs := allSigs,
+         bytes := ⟨bytes.toArray⟩, ctx := mc }
+
+/-- `emitRaw`, then the validation of every function: what it returns is well-typed
+(`emitWith_checked`). -/
+def emitWith (opts : Options) (m : Flow.Module) : R Out :=
+  match emitRaw opts m with
+  | .error e => .error e
+  | .ok out =>
+    match typeModule out.sigs.toArray globalTys out.named with
+    | .error e => .error s!"Wasm direct: {e}"
+    | .ok () => .ok out
+
+/-- A module `clever wasm --direct` writes is well-typed. -/
+theorem emitWith_checked {opts : Options} {m : Flow.Module} {out : Out}
+    (h : emitWith opts m = .ok out) :
+    typeModule out.sigs.toArray globalTys out.named = .ok () := by
+  unfold emitWith at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · rename_i hc
+      cases h
+      exact hc
 
 def emit (m : Flow.Module) (passes : Bool := true) : R ByteArray := do
   pure (← emitWith { defaultOptions m with passes } m).bytes

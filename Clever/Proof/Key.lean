@@ -154,7 +154,8 @@ def parseManifest (text : String) : String × List Entry :=
 
 /-- The `ensures` clauses the manifest proves for **this** program: `(function, k, key)`
 for every entry with `status: proven` whose key equals the key recomputed from `core`
-under the manifest's Lean version. A stale, edited or foreign manifest matches nothing.
+under the manifest's Lean version. A stale, edited or foreign manifest matches nothing, and a
+clause without a `proof by` in the source is never taken (no run of `clever prove` proves it).
 
 With `src` (the source `core` was elaborated from), also the verdicts of Clever's kernel,
 if the manifest was written for exactly that source (`source_sha256`): `ensures` clauses
@@ -166,10 +167,12 @@ def accepted (core : Core.Program) (manifest : String) (src : String := "") :
   let (lean, recorded, entries) := parseManifestFull manifest
   let kernelOk := !src.isEmpty && !recorded.isEmpty && recorded == sourceHash src
   let parts ← modelParts core modelName
+  let hasProof (f : String) (k : Nat) : Bool := (core.findFunc? f).any fun g =>
+    (g.ensures[k]?).any fun e => e.proof.any fun t => !t.toList.all (·.isWhitespace)
   let ens := (keys lean parts).filterMap fun k =>
     match k.law.function with
     | some f =>
-      if k.law.kind == "ensures" &&
+      if k.law.kind == "ensures" && hasProof f k.law.index &&
           entries.any (fun e => e.name == k.law.name && e.key == k.key &&
             (e.status == "proven" || (kernelOk && isKernelStatus e.status)))
       then some (f, k.law.index, k.key) else none

@@ -598,11 +598,19 @@ to `clever lean`):
    law is recorded `proven` (kernel only, not `proven-native`) in manifest `M` under a key
    that matches the code being compiled (§11.4), Lower splits the clause at its top-level
    `&&` and emits `assume(c)` for each **usable** conjunct `c`. A conjunct is usable iff it
-   is a single comparison whose operands are by-value scalar parameters, `p.len`, scalar
-   `result` / `result.k`, literals and constants, all with public labels (§9.2). Such a
-   conjunct has no call, no load and no trap site, and splitting is sound because the
-   proven clause is true and `&&` then implies every conjunct. Every other conjunct
-   (anything with `old`, a call, an index, arithmetic, or a secret) is logged as
+   is a single unsigned comparison whose sides are by-value scalar parameters, `p.len`,
+   scalar `result` / `result.k`, literals and constants, all with public labels (§9.2), or
+   (amendment, 2026-11-23) such operands combined by `+ - * & | ^ << >>` (checked or
+   wrapping) on one unsigned type, e.g. `result < (1u64 << hl)`. The operators are emitted
+   unchecked: a proven claim denotes `true`, never a trap (`Kernel.Valid`), so on a run that
+   reaches the assumption (the call returned, its `requires` held) none of them traps and the
+   unchecked operation computes the same value; division and remainder are not usable (no
+   instruction that can fault is emitted). Such a conjunct has no call, no load and no trap
+   site, and splitting is sound because the
+   proven clause is true and `&&` then implies every conjunct. The operands are the values
+   passed: a by-value argument whose variable the call also writes (`f(v, v)` with a `&mut`
+   second parameter) is copied before the call. Every other conjunct
+   (anything with `old`, a call, an index, division, or a secret) is logged as
    `proven, not used: <reason>` and emits nothing. Without the flag, or without a matching
    entry, nothing is emitted. So an `assume` never adds code, calls or trap sites that the
    reference lacks, and never computes on a secret.
@@ -1449,7 +1457,7 @@ trap is unspecified and the host discards it.
 
 | Stage | What happens |
 |---|---|
-| `Clever/Core/ParOutline.lean` (Core → Core) | Checks §10.2. Outlines the body into a function `f$parK(i: U64, chunks..., captures...)` (one `&mut Slice<T>`, or one array borrow per `chunksExact` source), each capture a by-value scalar or `Vec`, or a `&` borrow. Leaves the sequential loop whose body is the call of `f$parK` (§17, 2026-11-10 Safety/Parallel). The outlined function is ordinary Core, so Ownership, Secrecy, the Lean model and every backend handle it unchanged |
+| `Clever/Core/ParOutline.lean` (Core → Core) | Checks §10.2. Outlines the body into a function `f$$parK(i: U64, chunks..., captures...)` (one `&mut Slice<T>`, or one array borrow per `chunksExact` source), each capture a by-value scalar or `Vec`, or a `&` borrow. Leaves the sequential loop whose body is the call of `f$$parK` (§17, 2026-11-10 Safety/Parallel). The outlined function is ordinary Core, so Ownership, Secrecy, the Lean model and every backend handle it unchanged |
 | Lower + `Clever/Flow/ParThunk.lean` | Lowers that loop over `lo .. hi-1` and moves it into the Flow function `f$thunkK(ctx: ptr, lo: bv 64, hi: bv 64)`; the locals it captures (chunk bases, lengths, `n`, captures) go into a context block (`alloca`) that the thunk unpacks once. The loop is inside the thunk so the body inlines into it and the runtime pays one indirect call per grain, not per chunk. Emits `Inst.par thunk ctx count` |
 | interp | `thunk(ctx, 0, count)` (§2 F4) |
 | C | `clv_par_for(count, ctx, thunk)` from `runtime/clever_rt.c`. The generated file declares it only if the module uses `par for`; programs without it stay self-contained |
@@ -1688,9 +1696,11 @@ Owner: Core. Runs Lean on the model and writes the **proof manifest**.
   only entries with that exact key and `status: proven`. A stale or edited manifest
   therefore cannot apply to changed code. The manifest's and the cache's honesty (that Lean
   really ran) is **trusted input**: a hand-written entry with the right key is accepted.
-  `clever prove --verify M` reruns Lean ignoring the cache and fails on any difference;
-  `clever c|wasm|trust --use-proofs M --verify` does that first. Without `--verify` the
-  trust report says `manifest not re-verified` (§12).
+  `clever prove --verify M` reruns Lean and the kernel ignoring the cache and fails on any
+  difference in a verdict or in what the manifest licenses; `clever
+  c|wasm|wasm-c|js|wgsl|trust --use-proofs M --verify` does that first. Without `--verify` the
+  trust report says `manifest not re-verified` (§12). An entry for a clause without a
+  `proof by` is never accepted.
 
 Exit 0 if no law is `failed`; 4 if any is.
 
@@ -2006,11 +2016,11 @@ the text: if a rule turns out wrong or unimplementable, amend first, then implem
     implemented yet") until `ParOutline` exists.
 - 2026-11-10 (Safety/Parallel, the CPU `par for` of §10). What the implementation does
   where it differs from §10.4 and §10.7:
-  - There is no `Stmt.parCall`. `ParOutline` outlines the body into `f$parK` and leaves a
+  - There is no `Stmt.parCall`. `ParOutline` outlines the body into `f$$parK` and leaves a
     loop whose body is exactly that call: the `chunksExact` form stays a `forChunks` with
     the `par` flag; `X.chunks(n)` becomes the plain Core loop of §10.3 (`val`s for the
     length, `n` and the count, then `for (i in 0 until count)` over an unchecked `sub`).
-    Lower recognizes such a loop by its body (a call of a `$par` function) and lowers it
+    Lower recognizes such a loop by its body (a call of a `$$par` function) and lowers it
     through `Inst.par`. Every other pass sees ordinary Core, so the interpreter and the Lean
     model run the sequential loop without knowing about `par`.
   - The thunk is built on Flow by closure conversion (`Flow/ParThunk.lean`): Lower lowers

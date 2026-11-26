@@ -521,11 +521,16 @@ writable in source.
   `Buf<T>` with poly). The receiver parameter is `this` (by value), `&this` or
   `&mut this`; inside, fields are reachable unqualified. Members written inside a `data`,
   `enum` or `value class` body are extension functions of that type. `x.f(args)` resolves
-  by one table lookup, in this order: builtin method of `x`'s type; field of function
-  type (none in v3); extension `(head(typeof x), f)`. Declaring an extension whose name is
-  a builtin method of that head, or two extensions with the same head and name, is an
-  error at the declaration. No implicit borrowing beyond the v0 rule: a `&this` receiver
-  borrows the place `x`, a `&mut this` receiver needs a writable place.
+  by the type of `x`, the same in every position (an argument, an operand, a condition, a
+  law, ..): a field of function type (§3.5); a method `f` of a trait `x`'s type implements
+  (or of its bounds); extension `(head(typeof x), f)`; a builtin method of `x`'s type. A
+  method may have any name: `sub`, `len` or `parse` of a record is the record's method.
+  Declaring an extension whose name is a builtin method of that head (`copy` of records,
+  value classes and enums, `discriminant` of enums), or two extensions with the same head
+  and name, is an error at the declaration. The compiler's own desugarings (a string template,
+  derived code) call the builtin methods whatever the program declares. No implicit borrowing
+  beyond the v0 rule: a `&this` receiver borrows the place `x`, a `&mut this` receiver needs a
+  writable place.
 - **Value classes.** `value class C(val v: T)`: a distinct type with exactly the
   representation of `T` (Flow, C, ABI, Lean `structure` with one field). No implicit
   conversion either way; `C(e)` constructs, `c.v` reads. Its `requires` clauses are checked
@@ -2382,9 +2387,10 @@ counted, its chain being bounded at compile time. `@noabort(strict)` additionall
 all three counts to be zero, and only then is the report line plain `noabort: proven` (a
 strict failure on recursion names the functions: `recursive: f, g`). `clever c` and
 `clever wasm` with `--require-noabort` fail the build on a failed obligation, checked on the
-build the command makes: the same route (`--direct` included), optimizer options and proof
-manifest (`--use-proofs`), so the obligation agrees with `clever trust --use-proofs` and the
-emitted code; any other command rejects the flag.
+module the command emits (after its route's passes: C, `--exe`, `--freestanding`, wasm by C or
+`--direct`), so with its optimizer options, validator mode and proof manifest, whatever the order of
+the arguments; the obligation agrees with `clever trust --use-proofs` and the emitted code. Any
+other command rejects the flag. The manifest is trusted input unless `--verify` is given (SPEC-v1 §11.4).
 
 What `noabort: proven` rests on (2026-11-17, stream `std-proofs`; the word is the report's,
 the obligation is a check of the build, not a theorem of the Lean model): the obligation is
@@ -4504,7 +4510,13 @@ sources, the `[build]` limits and budget of the manifest (parsed, not applied).
   its type (for a built-in type, with any kept declaration of its package), an extension
   function or operator with its receiver type. Only the entry file's `export`s are exports.
   Another file's laws are not part of it and its `ensures` proofs are dropped (the claims
-  stay): proofs are checked where they are written, when that file is the entry. `clever
+  stay): proofs are checked where they are written, when that file is the entry. The
+  exception (amendment, 2026-11-23): an `ensures` proof of another file of the entry's own
+  package whose text names none of that package's declarations (`bv`, `linear`, `ring`, ..:
+  renaming to `pkg::name` cannot break it) is kept, so `clever prove` of the entry proves it
+  as `pkg::f.ensures.k` for this program and the entry's build can assume it with that
+  manifest (`--use-proofs`). A manifest written with another file as the entry does not
+  apply: its keys and `source_sha256` are of another program. `clever
   build` builds a whole package: every file is a root and every file's exports are exports.
 - **Names.** The entry file keeps its source names, so single-file programs compile exactly
   as before. Every other declaration is `pkg::name` (`pkg::file::name` when `private`; a
@@ -5506,7 +5518,7 @@ scheduler are heap allocations):
   without sources over the component index; `ParOutline.outlineParLet` checks each
   component (no assignment, `&mut` borrow or write of an outer place, no `return`, no
   nested `par for` or parallel `let`, no non-`pure` extern reached) and outlines it into
-  `f$parK(k, &mut cells.., captures..)`, which Lower runs through `Inst.par` like a
+  `f$$parK(k, &mut cells.., captures..)`, which Lower runs through `Inst.par` like a
   `par for`; `Moves.lean`'s par-body rule refuses heap work (reads through `&` are
   allowed, §10.9). (The "no nested `par for` or
   parallel `let`" check was dropped on 2026-11-12: nested fork-join, §10.4, §10.9.) `val (a, b) = par(..)` binds
@@ -5597,8 +5609,8 @@ scheduler are heap allocations):
 **Front end** (`Core/ParOutline.lean`, `Core/Recursion.lean`, `Core/Elab.lean`).
 
 - `ParOutline` no longer refuses a `par for` or parallel `let` inside a body, nor one
-  reached through a call. Outlining recurses: the body of `f$parK` is rewritten in turn,
-  so a nested construct becomes `f$parJ` called from `f$parK`. The arguments and chunk
+  reached through a call. Outlining recurses: the body of `f$$parK` is rewritten in turn,
+  so a nested construct becomes `f$$parJ` called from `f$$parK`. The arguments and chunk
   sources left in the enclosing body are rewritten with that body's capture modes (a
   variable captured by the outer body is a `&` parameter there), and the outer modes are
   restored after the inner body is outlined; so the ownership checker checks every level.

@@ -1,0 +1,18 @@
+// A proven `ensures` is about the values passed (SPEC-v1 §6.4). `f(v, v)` passes `v` by value
+// and lends it: the call writes `v`, so `result <= x` says nothing of `v` after it
+// (tests/effects/check.sh: 111 on every target, with the manifest as without).
+
+fun f(x: U64, p: &mut U64): U64
+  ensures result <= x
+    proof by lean:
+      exact fun x _ => decide_eq_true (UInt64.le_refl x)
+{
+  p = 0u64
+  x
+}
+export fun g(a: U64): U64 {
+  var v = a
+  val r = f(v, v)
+  if (r > v) { return 111u64 }
+  222u64
+}

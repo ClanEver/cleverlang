@@ -462,7 +462,7 @@ partial def heapFuncs (prog : Program) : List String := Id.run do
 /-- Check every function body (SPEC-v3 §2.3). -/
 def checkProgram (prog : Program) : Except String Unit := do
   -- no heap work in a parallel region (SPEC-v3 §2.3): the body of every `par for` is an
-  -- outlined function `..$par..` (`ParOutline`), or a `par` chunk loop
+  -- outlined function `..$$par..` (`ParOutline`), or a `par` chunk loop
   let heap := heapFuncs prog
   let parBad (callees : List String) (direct : Option String) : Option String :=
     direct.orElse fun _ => (callees.find? heap.contains).map fun c => s!"a call of `{c}`"

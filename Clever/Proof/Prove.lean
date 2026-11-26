@@ -899,6 +899,33 @@ def describe (e : Entry) : String :=
       s!"{st}  {e.name}  {key}; axioms: {", ".intercalate e.axioms}]"
     else s!"FAILED         {e.name}  {e.message}"
 
+/-- What a manifest licenses and says: the assumptions `accepted` takes from it, and each
+entry's name, key and verdict. -/
+def manifestClaims (core : Core.Program) (src text : String) :
+    List (String × Nat × String) × List (String × String × String) :=
+  ((accepted core text src).toOption.getD [],
+   (parseManifest text).2.map fun e => (e.name, e.key, e.status))
+
+/-- Why the manifest `text` is not what `clever prove` says of `src` now (`entries`, under
+Lean `ver`); `none`: it is. Besides the verdicts, what it licenses must be equal: an edited
+message or `source_sha256` changes that alone. -/
+def manifestDiff? (core : Core.Program) (file src text ver : String) (entries : List Entry) :
+    Option String :=
+  let now := manifestText ver file entries (sourceHash src)
+  if (parseManifest text).1 == ver && manifestClaims core src text == manifestClaims core src now then
+    none
+  else some s!"the manifest does not match what Lean {ver} and Clever's kernel report for {file}"
+
+/-- `clever c|wasm|trust --use-proofs M --verify` (SPEC-v1 §11.4): prove every law of `src`
+again, without the cache, and compare with the manifest file `m`. -/
+def verifyManifest (file src : String) (core : Core.Program) (m : String) : IO (Option String) := do
+  let text ← IO.FS.readFile m
+  let cacheDir : System.FilePath := "out/proof-cache"
+  let (ver, entries, _, parts) ← checkLawsWithParts core cacheDir true
+  let entries ← kernelEntries src core entries cacheDir false
+  let entries := kernelDeps core parts entries
+  pure ((manifestDiff? core file src text ver entries).map (s!"{m}: " ++ ·))
+
 /-- `clever prove F.clv [-o M] [--cache DIR] [--verify M]`. Exit 0 if no law failed, 4 if
 one did (and, with `--verify`, if the manifest differs from what Lean says). `after` runs on
 the verdicts (`--via lean`, `Clever/Proof/ViaLean.lean`); `false` makes the exit code 4. -/
@@ -930,11 +957,9 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String)
       noabortOk := ok
   match verifyAgainst with
   | some m =>
-    let (mver, mes) := parseManifest (← IO.FS.readFile m)
-    let same := mver == ver && mes.length == entries.length &&
-      (mes.zip entries).all fun (a, b) => a.name == b.name && a.key == b.key && a.status == b.status
-    if same then IO.println s!"manifest verified: {m}"
-    else IO.eprintln s!"clever prove: {m} does not match what Lean {ver} reports for {file}"; return 4
+    match manifestDiff? core file src (← IO.FS.readFile m) ver entries with
+    | none => IO.println s!"manifest verified: {m}"
+    | some why => IO.eprintln s!"clever prove: {m}: {why}"; return 4
   | none =>
     let path := out.getD ((file.dropEnd 4).toString ++ ".proofs.json")
     IO.FS.writeFile path (manifestText ver file entries (sourceHash src))

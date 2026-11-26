@@ -67,7 +67,7 @@ private def emitText (p : Pos) (k : Nat) (text : String) : List Stmt :=
   if text.isEmpty then [] else
   let n := s!"show$t{k}"
   [.valDecl p n none (.bytesLit p (text.toUTF8.toList.map (·.toNat))),
-   .expr p (.methodCall p (I p "out") "append" [arg p (I p n)])]
+   .expr p (.methodCall p (I p "out") "append$" [arg p (I p n)])]
 
 /-- Is a type written as a heap type (`Bytes`, `String`, `Buf`, `Map`, `Set`, or one holding
 them)? Encoding `T?` or `Result` of one reads it through a second reference (`share()`), since
@@ -103,7 +103,7 @@ private partial def showValue (p : Pos) (k : Nat) (e : Expr) (t : TypeExpr) :
     let v := s!"show$v{k}"
     let some_ ← showValue p (k * 10 + 3) (I p v) inner
     let some_ := Stmt.valDecl p v none (I p o) :: some_
-    let e := if heapField inner then .methodCall p e "share" [] else e
+    let e := if heapField inner then .methodCall p e "share$" [] else e
     pure [.valDecl p o none e,
       .expr p (.ifE p (.binary p .ne (I p o) (.null p))
         (.block p (emitText p (k * 10 + 1) "Some(" ++ some_ ++ emitText p (k * 10 + 2) ")"))
@@ -157,14 +157,14 @@ tag, the variant's discriminant. Every other field type goes through its own imp
 `Bool`, `Compact<T>`, records, enums, type parameters). -/
 
 private def u8Lit (p : Pos) (n : Nat) : Expr := .intLit p n (some .u8)
-private def pushByte (p : Pos) (e : Expr) : Stmt := .expr p (.methodCall p (I p "out") "push" [arg p e])
+private def pushByte (p : Pos) (e : Expr) : Stmt := .expr p (.methodCall p (I p "out") "push$" [arg p e])
 private def errE (p : Pos) (v : String) : Expr :=
   .block p [.ret p (some (.call p "Err" [arg p (.field p (I p "DecodeError") v)]))]
 
 /-- The length of an array type as a `U64` expression. -/
 private def lenE (p : Pos) : ArrayLen → Expr
   | .lit n => .intLit p n (some .u64)
-  | .name q n => .methodCall p (I q n) "toU64" []
+  | .name q n => .methodCall p (I q n) "toU64$" []
 
 private def isBoolTy : TypeExpr → Bool
   | .named _ "Bool" => true
@@ -177,7 +177,7 @@ private partial def encValue (tr : String) (p : Pos) (k : Nat) (e : Expr) (t : T
   | .array _ (.named _ "U8") _ =>
     if tr == "Codec<Scale>" then
       -- SCALE writes each byte as it is: the array appended at once
-      pure [.expr p (.methodCall p (I p "out") "append" [arg p e])]
+      pure [.expr p (.methodCall p (I p "out") "append$" [arg p e])]
     else
       let i := s!"cdc$i{k}"
       let body ← encValue tr p (k * 10 + 1) (.index p e (I p i)) (.named p "U8")
@@ -193,7 +193,7 @@ private partial def encValue (tr : String) (p : Pos) (k : Nat) (e : Expr) (t : T
     let some_ ← if isBoolTy inner then
         pure [pushByte p (.ifE p (I p v) (u8Lit p 1) (some (u8Lit p 2)))]
       else do pure (pushByte p (u8Lit p 1) :: (← encValue tr p (k * 10 + 1) (I p v) inner))
-    let e := if heapField inner then .methodCall p e "share" [] else e
+    let e := if heapField inner then .methodCall p e "share$" [] else e
     pure [.valDecl p o none e,
       .expr p (.ifE p (.binary p .ne (I p o) (.null p))
         (.block p (Stmt.valDecl p v none (I p o) :: some_))
@@ -202,7 +202,7 @@ private partial def encValue (tr : String) (p : Pos) (k : Nat) (e : Expr) (t : T
     let r := s!"cdc$r{k}"
     let ok ← encValue tr p (k * 10 + 1) (.field p (I p r) "value") a
     let er ← encValue tr p (k * 10 + 2) (.field p (I p r) "error") b
-    let e := if heapField a || heapField b then .methodCall p e "share" [] else e
+    let e := if heapField a || heapField b then .methodCall p e "share$" [] else e
     pure [.valDecl p r none e,
       .expr p (.whenS p (I p r)
         [.mk p [.isV p "Ok"] (.block p (pushByte p (u8Lit p 0) :: ok ++ [.expr p (.unitLit p)])),
@@ -216,8 +216,8 @@ private partial def encValue (tr : String) (p : Pos) (k : Nat) (e : Expr) (t : T
     if tr == "Codec<Scale>" then
       -- the Buf impl's bytes (a compact length, then the bytes), appended at once
       pure [.expr p (.call p "scaleCompactPut"
-          [arg p (I p "out"), arg p (.methodCall p (.field p e "len") "toU128" [])]),
-        .expr p (.methodCall p (I p "out") "append" [arg p e])]
+          [arg p (I p "out"), arg p (.methodCall p (.field p e "len") "toU128$" [])]),
+        .expr p (.methodCall p (I p "out") "append$" [arg p e])]
     else
       pure [.expr p (.call p s!"{tr}.encode" [arg p e, arg p (I p "out")])]
   | .named _ _ | .app .. =>
@@ -231,7 +231,7 @@ private partial def decValue (tr : String) (p : Pos) (k : Nat) (t : TypeExpr) (d
     Except String (List Stmt) := do
   let decValue (k : Nat) (t : TypeExpr) (dest : String) := decValue tr p k t dest rec? sameHead
   let tag (g : String) : List Stmt :=
-    [.valDecl p g none (.elvis p (.methodCall p (I p "b") "get" [arg p (I p "o")]) (errE p "Eof")),
+    [.valDecl p g none (.elvis p (.methodCall p (I p "b") "get$" [arg p (I p "o")]) (errE p "Eof")),
      .assign p (.var p "o") none (.binary p .addWrap (I p "o") (.intLit p 1 (some .u64)))]
   let arm (n : Nat) (body : Expr) : WhenSArm := .mk p [.lit (u8Lit p n)] body
   match t with
@@ -314,15 +314,15 @@ private partial def decValue (tr : String) (p : Pos) (k : Nat) (t : TypeExpr) (d
           .assign p (.var p "o") none (I p n),
           .expr p (.ifE p (.binary p .gt (I p "o") (.field p (I p "b") "len")) (errE p "Eof") none),
           .expr p (.ifE p (.binary p .gt (I p c)
-              (.methodCall p (.binary p .sub (.field p (I p "b") "len") (I p "o")) "toU128" []))
+              (.methodCall p (.binary p .sub (.field p (I p "b") "len") (I p "o")) "toU128$" []))
             (errE p "Eof") none),
-          .valDecl p m (some u64) (.methodCall p (I p c) "truncU64" [])]
+          .valDecl p m (some u64) (.methodCall p (I p c) "truncU64$" [])]
       let isU8 := match t with
         | .named _ "Bytes" | .app _ "Buf" [.named _ "U8"] => true
         | _ => false
       if isU8 then
         pure (head ++ [.valDecl p dest none
-            (.elvis p (.methodCall p (I p "b") "copyRange" [arg p (I p "o"), arg p (I p m)]) (errE p "Eof")),
+            (.elvis p (.methodCall p (I p "b") "copyRange$" [arg p (I p "o"), arg p (I p m)]) (errE p "Eof")),
           .assign p (.var p "o") none (.binary p .addWrap (I p "o") (I p m))])
       else
         let et := match t with
@@ -333,7 +333,7 @@ private partial def decValue (tr : String) (p : Pos) (k : Nat) (t : TypeExpr) (d
         let d1 ← decValue (k * 10 + 1) et e
         pure (head ++ [.varDecl p dest none (.bufCons p et none []),
           .forRange p i (some u64) (.intLit p 0 (some .u64)) (I p m)
-            (d1 ++ [.expr p (.methodCall p (I p dest) "push" [arg p (I p e)])])])
+            (d1 ++ [.expr p (.methodCall p (I p dest) "push$" [arg p (I p e)])])])
   | .named _ _ | .app .. =>
     -- `Decoded(value, next)` destructured, so a heap value is moved out, not copied
     let n := s!"cdc$n{k}"
@@ -406,14 +406,14 @@ private partial def jsonEnc (p : Pos) (k : Nat) (e : Expr) (t : TypeExpr) : Exce
   | .named _ "Bytes" => pure [callS p "jsonPutHex" [outE p, e]]
   | .named _ n =>
     match jsonInt? n with
-    | some (true, _) => pure [callS p "jsonPutI64" [outE p, .methodCall p e "toI64" []]]
-    | some (false, _) => pure [callS p "jsonPutU64" [outE p, .methodCall p e "toU64" []]]
+    | some (true, _) => pure [callS p "jsonPutI64" [outE p, .methodCall p e "toI64$" []]]
+    | some (false, _) => pure [callS p "jsonPutU64" [outE p, .methodCall p e "toU64$" []]]
     | none => pure [.expr p (.call p "Codec<Json>.encode" [arg p e, arg p (outE p)])]
   | .optional _ inner =>
     let o := s!"cdc$o{k}"
     let v := s!"cdc$v{k}"
     let some_ ← jsonEnc p (k * 10 + 1) (I p v) inner
-    let e := if heapField inner then .methodCall p e "share" [] else e
+    let e := if heapField inner then .methodCall p e "share$" [] else e
     pure [.valDecl p o none e,
       .expr p (.ifE p (.binary p .ne (I p o) (.null p))
         (.block p (Stmt.valDecl p v none (I p o) :: some_ ++ [.expr p (.unitLit p)]))
@@ -457,7 +457,7 @@ private partial def jsonDec (p : Pos) (k : Nat) (t : TypeExpr) (dest : String) :
       let get := if signed then "jsonGetI64" else "jsonGetU64"
       let call := .call p get (bo ++ [arg p (if signed then .intLit p mx (some .i64) else u64Lit p mx)])
       let conv := if n == "U64" || n == "I64" then I p raw
-        else .methodCall p (I p raw) s!"trunc{n}" []
+        else .methodCall p (I p raw) s!"trunc{n}$" []
       let n' := s!"cdc$n{k}"
       pure [.valTuple p [some raw, some n'] (.tryE p call), .assign p (.var p "o") none (I p n'),
         .valDecl p dest none conv]
@@ -492,7 +492,7 @@ private partial def jsonDec (p : Pos) (k : Nat) (t : TypeExpr) (dest : String) :
       .varDecl p dest none (.bufCons p et none []),
       .varDecl p more none (.unary p .not (.call p "jsonAt" (bo ++ [arg p (u8Lit p 93)]))),
       .whileLoop p (I p more) (some (.binary p .subWrap (.field p (I p "b") "len") (I p "o")))
-        (d1 ++ [.expr p (.methodCall p (I p dest) "push" [arg p (I p e)]),
+        (d1 ++ [.expr p (.methodCall p (I p dest) "push$" [arg p (I p e)]),
           .assign p (.var p more) none (.call p "jsonAt" (bo ++ [arg p (u8Lit p 44)])),
           .expr p (.ifE p (I p more) (.block p [.assign p (.var p "o") none
             (.binary p .addWrap (I p "o") (u64Lit p 1))]) none)]),
@@ -687,7 +687,7 @@ def deriveEnum (d : EnumDecl) : Except String (List Decl) := do
           decArms := decArms ++ [WhenSArm.mk p [.lit (u8Lit p x)] (.block p (ds ++ [.expr p (okDecoded p val)]))]
         let enc := [Stmt.expr p (.whenS p (I p "this") encArms none)]
         let dec : List Stmt :=
-          [.valDecl p "cdc$tag" none (.elvis p (.methodCall p (I p "b") "get" [arg p (I p "o")]) (errE p "Eof")),
+          [.valDecl p "cdc$tag" none (.elvis p (.methodCall p (I p "b") "get$" [arg p (I p "o")]) (errE p "Eof")),
            .assign p (.var p "o") none (.binary p .addWrap (I p "o") (.intLit p 1 (some .u64))),
            .expr p (.whenS p (I p "cdc$tag") decArms (some (errE p "Invalid")))]
         if !recursive then return [codecImpl p tr en d.tparams enc dec]
