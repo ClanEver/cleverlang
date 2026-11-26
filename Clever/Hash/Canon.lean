@@ -43,6 +43,11 @@ of `name code` lines.
 Leaf enumerations without names in them (`BinOp`, `SliceOp`, `Prim`, `CastKind`, ...) are
 written as their `repr` string, which is deterministic for a given compiler; the compiler
 hash is part of every cache key (§6.5).
+
+**Named mode** (`St.named`) is for the keys of the proof cache (`Clever/Proof/DepKey.lean`), not
+for an identity: it also writes what a proof script can see, the names of locals and fields, and
+at each loop the tags of `St.loops` (a loop invariant and `@unroll` / `@rolled` are tied to their
+loop by its position, which is not written).
 -/
 
 namespace Clever.Hash
@@ -78,6 +83,10 @@ structure St where
   seen   : List String := []
   /-- The type parameters of the function being serialized, written as their index. -/
   tvars  : List String := []
+  /-- Named mode (see the module documentation). -/
+  named  : Bool := false
+  /-- Named mode: what to write at the loop at a position. -/
+  loops  : List (Pos × String) := []
 
 abbrev W := ReaderT (String → Option Ref) (StateM St)
 
@@ -98,7 +107,18 @@ def ref (n : String) : W Unit := do
 
 /-- Bind a local: the next index. -/
 def bind (n : String) : W Unit := modify fun s =>
-  { s with locals := s.locals.insert n s.next, next := s.next + 1 }
+  { s with locals := s.locals.insert n s.next, next := s.next + 1
+           out := if s.named then str n s.out else s.out }
+
+/-- Named mode: a name an identity leaves out. -/
+def nameOnly (n : String) : W Unit := modify fun s =>
+  if s.named then { s with out := str n s.out } else s
+
+/-- Named mode: the tags of the loop at `p`. -/
+def loopAt (p : Pos) : W Unit := modify fun s =>
+  if !s.named then s else
+  let ts := (s.loops.filter (·.1 == p)).map (·.2)
+  { s with out := ts.foldl (fun o t => str t o) (leb ts.length s.out) }
 
 /-- A use of a local (or of a name the function does not bind: `result`, `old.p` in a
 contract, written by name). -/
@@ -176,7 +196,7 @@ partial def expr : Expr → W Unit
   | .cast t k a => do tag "E.cast"; ty t; rp k; expr a
   | .intrinsic t op as => do tag "E.intrinsic"; ty t; rp op; list as expr
   | .call t _ c as => do tag "E.call"; ty t; ref c; list as callArg
-  | .field t r rec _ i => do tag "E.field"; ty t; expr r; ref rec; nat i
+  | .field t r rec n i => do tag "E.field"; ty t; expr r; ref rec; nat i; nameOnly n
   | .index t _ a i c => do tag "E.index"; ty t; expr a; expr i; bool c
   | .record t n fs => do tag "E.record"; ty t; ref n; list fs expr
   | .arrayLit t es => do tag "E.arrayLit"; ty t; list es expr
@@ -207,7 +227,7 @@ partial def place : Place → W Unit
   | .var t n m => do tag "P.var"; ty t; useLocal n; mode m
   | .const t n => do tag "P.const"; ty t; ref n
   | .index t _ b i c => do tag "P.index"; ty t; place b; expr i; bool c
-  | .field t b rec _ i => do tag "P.field"; ty t; place b; ref rec; nat i
+  | .field t b rec n i => do tag "P.field"; ty t; place b; ref rec; nat i; nameOnly n
   | .sub t _ b o n c => do tag "P.sub"; ty t; place b; expr o; expr n; bool c
   | .records t _ b o n c => do tag "P.records"; ty t; place b; expr o; expr n; bool c
   | .variantField t b v k => do tag "P.variantField"; ty t; place b; nat v; nat k
@@ -217,8 +237,8 @@ partial def stmt : Stmt → W Unit
     -- the initializer is in scope before the binder
     tag "S.let"; ty t; bool m; expr e; bind n
   | .assign _ p v => do tag "S.assign"; place p; expr v
-  | .forRange _ v w lo hi body => do
-    tag "S.forRange"; width w; expr lo; expr hi; bind v; list body stmt
+  | .forRange p v w lo hi body => do
+    tag "S.forRange"; loopAt p; width w; expr lo; expr hi; bind v; list body stmt
   | .ret _ v => do tag "S.ret"; expr v
   | .expr _ e => do tag "S.expr"; expr e
   | .letTuple _ ns e => do
@@ -228,13 +248,13 @@ partial def stmt : Stmt → W Unit
       match n with
       | some n => do bool true; bind n
       | none => bool false
-  | .forChunks _ par i srcs body => do
-    tag "S.forChunks"; rp par
+  | .forChunks p par i srcs body => do
+    tag "S.forChunks"; loopAt p; rp par
     list srcs fun c => do place c.src; ty c.elem; nat c.n; mode c.mode
     bind i
     for c in srcs do bind c.name
     list body stmt
-  | .while _ c m body => do tag "S.while"; expr c; opt m expr; list body stmt
+  | .while p c m body => do tag "S.while"; loopAt p; expr c; opt m expr; list body stmt
   | .brk _ => tag "S.brk"
 end
 

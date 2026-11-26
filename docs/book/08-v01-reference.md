@@ -132,7 +132,7 @@ clever lean F.clv [-o Model.lean] [--calls CALLS]    # Lean 4 model + theorem st
 
 ### Verification, Trust & Law Tools
 ```sh
-clever prove F.clv [-o F.proofs.json] [--cache DIR] [--verify M] [--via lean]
+clever prove F.clv [-o F.proofs.json] [--cache DIR] [--verify M] [--via lean] [--incremental]
 clever trust F.clv [--target c|wasm] [--use-proofs M] [--json] [--no-env]
 clever hash F.clv                                    # Canonical Core code/spec SHA-256 per def
 clever secrets F.clv                                 # Secret<T> & declassify audit report

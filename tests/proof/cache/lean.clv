@@ -1,0 +1,31 @@
+// The program of tests/proof/cache.py whose laws Lean proves.
+
+data P(val a: U64, val b: U64)
+
+fun inc(x: U64): U64 = x +% 1u64
+
+fun twice(x: U64): U64 = inc(inc(x))
+
+fun first(p: P): U64 = p.a
+
+fun unrelated(x: U64): U64 = x *% 3u64
+
+law twiceIs(x: U64): twice(x) == (x +% 1u64) +% 1u64
+  proof by lean:
+    intro x
+    delta twice inc
+    exact beq_self_eq_true _
+
+law firstIs(x: U64, y: U64): first(P(x, y)) == x
+  proof by lean:
+    intro x y
+    delta first
+    exact beq_self_eq_true _
+
+// a Lean proof with a law of Clever's kernel as a lemma
+law incKernel(x: U64): inc(x) == x +% 1u64
+  proof by bv
+
+law incLean(x: U64): inc(x) == x +% 1u64
+  proof by lean:
+    exact incKernel

@@ -178,6 +178,20 @@ recorded. [The guide](../guides/GATE.md) has the checks, the exit codes and the 
 
 ---
 
+## The Proof Cache
+
+`clever prove` keeps what it found in `out/proof-cache` (`--cache DIR`), under keys that cover what each law depends on: editing one function, or a comment, leaves the laws that do not reach it. While editing, `--incremental` is the fast loop: it takes every verdict the cache has and proves the rest.
+
+```sh
+clever prove F.clv --incremental     # cached verdicts are marked `cached`; writes no manifest
+clever prove F.clv                   # Clever's kernel checks every law; writes the manifest
+clever prove F.clv --verify F.proofs.json   # no cache at all, Lean included
+```
+
+Only runs without `--incremental` write a manifest, and in them Clever's kernel checks every law again (from cached certificates and proof objects, so without the search). `CLEVER_PROVE_CACHE` names a directory shared by several checkouts; whoever can write it can make `--incremental` print a wrong verdict, but not license an assumption (SPEC-v1 §11.4).
+
+---
+
 ## Trust Reports (`clever trust`) & Semantic Lockfiles (`clever.lock`)
 
 ### Per-Build Trust Reports

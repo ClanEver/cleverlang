@@ -44,20 +44,40 @@ def compress (h : Array UInt32) (data : ByteArray) (off : Nat) : Array UInt32 :=
     hh := g; g := f; f := e; e := d + t1; d := c; c := b; b := a; a := t1 + t2
   #[h[0]! + a, h[1]! + b, h[2]! + c, h[3]! + d, h[4]! + e, h[5]! + f, h[6]! + g, h[7]! + hh]
 
-/-- SHA-256 of `data`, as 64 lower-case hex digits. -/
-def hex (data : ByteArray) : String := Id.run do
-  let bits := data.size * 8
-  let mut m := data.push 0x80
+/-- A hash in progress: the state after the whole blocks absorbed so far, the bytes after them
+(fewer than 64) and the total length. A state can be kept and continued several times: keys
+that share a long prefix absorb it once. -/
+structure Ctx where
+  h : Array UInt32 := #[0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+  buf : ByteArray := .empty
+  len : Nat := 0
+
+def Ctx.update (c : Ctx) (data : ByteArray) : Ctx := Id.run do
+  let m := if c.buf.size == 0 then data else c.buf ++ data
+  let blocks := m.size / 64
+  let mut h := c.h
+  for blk in [0:blocks] do h := compress h m (blk * 64)
+  return { h, buf := m.extract (blocks * 64) m.size, len := c.len + data.size }
+
+def Ctx.updateStr (c : Ctx) (s : String) : Ctx := c.update s.toUTF8
+
+/-- The digest, as 64 lower-case hex digits. -/
+def Ctx.hex (c : Ctx) : String := Id.run do
+  let bits := c.len * 8
+  let mut m := c.buf.push 0x80
   while m.size % 64 != 56 do m := m.push 0
   for i in [0:8] do m := m.push (UInt8.ofNat ((bits >>> (8 * (7 - i))) % 256))
-  let mut h : Array UInt32 := #[0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+  let mut h := c.h
   for blk in [0:m.size / 64] do h := compress h m (blk * 64)
   let digit (n : UInt32) : Char := Char.ofNat (if n < 10 then 48 + n.toNat else 87 + n.toNat)
   let mut out := ""
   for x in h do
     for i in [0:8] do out := out.push (digit ((x >>> (UInt32.ofNat (28 - 4 * i))) &&& 0xF))
-  out
+  return out
+
+/-- SHA-256 of `data`, as 64 lower-case hex digits. -/
+def hex (data : ByteArray) : String := (({} : Ctx).update data).hex
 
 /-- SHA-256 of the UTF-8 encoding of `s`. -/
 def hexOfString (s : String) : String := hex s.toUTF8

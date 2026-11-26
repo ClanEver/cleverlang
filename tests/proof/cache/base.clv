@@ -1,0 +1,89 @@
+// The program of tests/proof/cache.py: every kind of law Clever's kernel proves, and what each
+// depends on. The test edits copies of it.
+
+const LIMIT: U32 = 10u32
+
+data P(val a: U32, val b: U32)
+
+fun inner(x: U32): U32 = x & 7u32
+
+fun outer(x: U32): U32 = inner(x) +% LIMIT
+
+fun first(p: P): U32 = p.a
+
+fun clamp(x: U32): U32
+  ensures result <= 10u32
+    proof by bv
+  = if (x > LIMIT) { LIMIT } else { x }
+
+fun unrelated(x: U32): U32 = x +% 1u32
+
+law outerBound(x: U32): outer(x) <= 17u32
+  proof by bv
+
+law firstOf(x: U32, y: U32): first(P(x, y)) == x
+  proof by simp
+
+law clampTwice(x: U32): clamp(clamp(x)) == clamp(x)
+  proof by bv
+
+law clampUsed(x: U32): clamp(x) <= 10u32
+  proof by exact clampLow
+
+law clampLow(x: U32): clamp(x) <= 10u32
+  proof by bv
+
+enum L {
+  Nil,
+  Cons(val head: U8, val tail: L)
+}
+
+fun len(xs: &L): U64 = when (xs) {
+  L.Nil -> 0u64
+  is L.Cons -> 1u64 +% len(xs.tail)
+}
+
+fun app(a: &L, b: &L): L = when (a) {
+  L.Nil -> b.share()
+  is L.Cons -> L.Cons(a.head, app(a.tail, b))
+}
+
+law appLen(a: L, b: L): len(app(a, b)) == len(a) +% len(b)
+  proof by
+    induction a
+    simp
+
+law appLenComm(a: L, b: L): len(app(a, b)) == len(app(b, a))
+  proof by simp [appLen]
+
+trait Size {
+  fun size(this): U32
+}
+
+impl Size for P {
+  fun size(this): U32 = this.a & 3u32
+}
+
+fun <T: Size> sized(x: T): U32 = x.size()
+
+law sizedP(x: U32, y: U32): sized(P(x, y)) <= 3u32
+  proof by simp
+
+fun sumTo(b: &Bytes, n: U64): U64
+  decreases (n)
+{
+  if (n == 0u64 || n > b.len) { 0u64 } else { sumTo(b, n - 1u64) +% b[n - 1u64].toU64() }
+}
+
+fun sum(b: &Bytes): U64
+  ensures result == sumTo(b, b.len)
+    proof by simp
+{
+  var s = 0u64
+  for (i in 0u64 until b.len)
+    invariant (s == sumTo(b, i))
+  {
+    s = s +% b[i].toU64()
+  }
+  s
+}

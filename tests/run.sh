@@ -389,6 +389,21 @@ tests/kernel/run.sh | grep -E '^(ok|FAIL|KERNEL)'
 inputs: tests/contracts/ examples/goldilocks_contracts.clv examples/goldilocks_contracts.expect
 tests/contracts/run.sh
 
+@@ proof soundness: circular and forged proofs, keys, the proof cache's keys (SPEC-v1 §11.4)
+tier: full
+inputs: tests/proof/ Clever/Proof/ Clever/Kernel/ Clever/Backend/LeanModel.lean tools/proof_audit.lean
+tests/proof/soundness.sh
+
+@@ proof cache: edits that hit and miss, damaged and forged entries, the shared directory (SPEC-v1 §11.4)
+tier: full
+inputs: tests/proof/cache.py tests/proof/cache/ Clever/Proof/ Clever/Hash/ Clever/Kernel/
+python3 tests/proof/cache.py | tail -n 1
+
+@@ proof cache: the laws Lean proves (SPEC-v1 §11.4)
+tier: full
+inputs: tests/proof/cache.py tests/proof/cache/ Clever/Proof/ Clever/Backend/LeanModel.lean
+python3 tests/proof/cache.py --lean | tail -n 1
+
 @@ pinned performance expectations: static trap sites, check counts (SPEC-v2 §7.5)
 inputs: tools/perf_expect.py tests/perf/ tests/tools/ bench/crypto/ lib/
 python3 tools/perf_expect.py --kinds static,count

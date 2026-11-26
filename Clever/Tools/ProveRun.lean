@@ -17,15 +17,17 @@ structure ProveRun where
   entries : List Proof.Entry
 
 /-- Prove `core`, the program `elab_` makes of `src`: Lean with its audit, then Clever's
-kernel, then the check of the dependencies across both (what `clever prove` does). `fresh`
-ignores the Lean verdicts of `cacheDir` and asks Lean again; the kernel rechecks every
-certificate either way. Throws when the prover cannot run (no Lean, a compiler bug). -/
+kernel, then the check of the dependencies across both (what `clever prove` does without
+`--incremental`, `Proof.prove`, so its verdicts are the ones a manifest may hold). `fresh`
+reads nothing of `cacheDir` and asks Lean again, as `--verify` does; otherwise Lean's verdicts
+may come from the local cache, and the kernel rechecks every law either way. Throws when the
+prover cannot run (no Lean, a compiler bug). -/
 def proveProgram (src : String) (core : Core.Program) (cacheDir : System.FilePath)
     (fresh : Bool) (elab_ : String → Except String Core.Program := (Driver.frontend ·)) :
     IO ProveRun := do
-  let (lean, entries, _, parts) ← Proof.checkLawsWithParts core cacheDir fresh
-  let entries ← Proof.kernelEntries src core entries cacheDir (!fresh) elab_
-  return { lean, entries := Proof.kernelDeps core parts entries }
+  let cache ← Proof.Cache.openDir (some cacheDir.toString) (off := fresh)
+  let v ← Proof.prove cache src core (noabort := false) (elab_ := elab_)
+  return { lean := v.leanVersion, entries := v.entries }
 
 /-- Does the entry say the law is proven (by Lean, natively, by the kernel, or assuming
 extern contracts)? -/

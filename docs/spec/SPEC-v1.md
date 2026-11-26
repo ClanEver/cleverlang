@@ -1728,7 +1728,7 @@ Owner: Safety/Parallel. `f` and `g` must have identical signatures.
 Functions with slice parameters skip step 2 in v1 and can only answer `counterexample` or
 `unknown`.
 
-### 11.4 `clever prove F.clv [-o F.proofs.json] [--cache DIR] [--timeout S]`
+### 11.4 `clever prove F.clv [-o F.proofs.json] [--cache DIR] [--verify M] [--incremental]`
 
 Owner: Core. Runs Lean on the model and writes the **proof manifest**.
 
@@ -1759,13 +1759,48 @@ Owner: Core. Runs Lean on the model and writes the **proof manifest**.
   such as `implemented_by` could have steered it, and so **a `proven-native` law never
   licenses an `assume`** (§6.4); it only shows in the report. `sorryAx` or any other axiom:
   `failed`. This is the rule `proofs/check.sh` already applies.
-- **Run.** If every law's key has a cache entry (`--cache`, default `out/proof-cache/`),
-  Lean is not started. Otherwise the whole model is checked once, then audited; error
+- **Run.** A law Lean proves whose **cache key** (below) has an entry is not checked again; if
+  every such law has one, Lean is not started. Otherwise the model is checked once (cached
+  proofs no other needs replaced by `sorry`), then audited; error
   messages are attributed to laws by position. Cached results need no Lean at all: when
   `lean --version` cannot be run, the keys are computed with the Lean version `clever` was
   built with (the version a cache entry under that key was checked by), and only a law
   missing from the cache fails, with `lean not found: …` naming the command that failed,
   the version to install with elan and `CLEVER_LEAN` (test: `tests/contracts/run.sh`).
+- **Cache** (`Clever/Proof/Cache.lean`, `Clever/Proof/DepKey.lean`). The directory is `--cache`,
+  default `out/proof-cache/`; `CLEVER_PROVE_CACHE` names a second, shared one, read when the
+  first has no entry (whatever `--cache` says) and written too. `--verify` reads neither. Files
+  are written under a temporary name and renamed; an entry holds its key and a digest of itself,
+  and a damaged, truncated or renamed one is a miss.
+  - The **cache key** of a verdict covers what the verdict depends on, so that an edit elsewhere
+    in the program, or of comments and layout, leaves it. Every field is length-prefixed, and
+    every key starts with the **compiler's fingerprint**, a digest of the running executable's
+    bytes (a rebuild with uncommitted changes is another compiler). For a law Lean proves: the
+    Lean version, `tools/proof_audit.lean`, the model's prelude and options, and the printed text
+    of the statement, the proof and, transitively, every declaration and law whose name the text
+    mentions. When a proof text of the program could reach or change more than it names
+    (metaprogramming, commands, library search: `DepKey.opaqueWords`), the key of every such law
+    is the whole model with every proof. For a law, clause or loop invariant of Clever's kernel:
+    the canonical form of everything reachable in Core (functions with their contracts, measures
+    and invariants, constants, records, enums, generics, impls, models, and what the scripts
+    name). Each module states why its key covers its verdict.
+  - `failed` is stored only under the key of the whole model or program, and only when the
+    failure cannot be one of time or memory.
+  - **What is trusted.** A cached verdict is a claim of whoever can write the directory. A run
+    that writes a manifest takes Lean's verdicts from the local directory only (trusted input, as
+    below), never from the shared one, and no verdict of Clever's kernel or of `@noabort` from
+    either: the kernel checks every law in every such run (SPEC-v3 §9.3 K3). What it takes for
+    the kernel are certificates and proof objects, which the kernel checks; a wrong one costs the
+    search it would have saved. So write access to the shared directory cannot license an
+    assumption; write access to the local one can, for a law Lean proves.
+  - **`--incremental`** takes every verdict either directory has, marked `cached`, computes the
+    rest, and writes no manifest (it cannot be combined with `-o`, `--verify` or `--via`):
+    nothing it prints licenses anything. The `@noabort` report has the whole program as its key
+    (a comment keeps it, any other edit does not), and only one in which every obligation holds
+    is stored. `CLEVER_PROVE_STATS=1` prints hits and times.
+
+  Tests: `tests/proof/cache.py` (edits that must hit and edits that must miss, each compared with
+  an empty cache; damaged, renamed and forged entries; another compiler; the shared directory).
 - **Manifest.**
 
   ```json
