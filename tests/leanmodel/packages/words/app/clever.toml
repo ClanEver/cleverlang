@@ -1,0 +1,5 @@
+[package]
+name = "rec"
+
+[deps]
+end = { path = "../lib" }

@@ -1,0 +1,22 @@
+package end
+
+// a package, types, variants, fields, methods and private names spelled like words of Lean and
+// names of the model
+data open(val at: U64, val mk: U64)
+enum Json { String(val s: U64), Array(val x: Json, val y: Json), rec }
+private const where: U64 = 4
+private fun aidxU(x: U64): U64 = x +% where
+trait from {
+  fun pure(&this, x: U64): U64
+  fun have(&this, x: U64): U64 = this.pure(x) +% 1u64
+}
+impl from for open {
+  fun pure(&this, x: U64): U64 = this.at +% x
+}
+fun <this1: from> theorem(x: &this1, n: U64): U64 decreases (n) = if (n == 0u64) { x.have(1u64) } else { theorem(x, n - 1u64) }
+fun mkOpen(x: U64): open = open(aidxU(x), x)
+fun j(x: U64): Json = Json.Array(Json.String(x), Json.rec)
+fun size(v: &Json): U64 = when (v) {
+  is Json.Array -> 2u64
+  else -> 1u64
+}
