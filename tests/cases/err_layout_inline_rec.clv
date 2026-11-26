@@ -1,0 +1,3 @@
+@inline(always)
+fun f(n: U64): U64 decreases (n) = if (n == 0u64) { 0u64 } else { f(n - 1u64) }
+export fun g(x: U64): U64 = f(x)

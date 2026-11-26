@@ -1,0 +1,127 @@
+// SPEC-v3 §6.13: `@musttail`. The calls inside a recursive group are tail calls: plain
+// calls in the reference, no stack in C. Mutual cycles of two and three functions, an
+// interpreter that dispatches by `when` to handlers that dispatch again, a self call, `Unit`
+// results, `&mut` state handed on, a `requires`, a 128-bit accumulator, and the trap of an
+// expired measure.
+
+@musttail
+fun isEven(n: U64, acc: U64): U64 decreases (n) {
+  if (n == 0u64) { return acc *% 2u64 }
+  return isOdd(n - 1u64, acc +% n)
+}
+
+@musttail
+fun isOdd(n: U64, acc: U64): U64 decreases (n) =
+  if (unlikely(n == 0u64)) { acc *% 2u64 +% 1u64 } else { isEven(n - 1u64, acc ^ n) }
+
+export fun parity(n: U64): U64 = isEven(n, 1u64)
+
+// a table-driven interpreter: 0 halt, 1 add, 2 xor, 3 jump back while the counter lasts
+data Vm(val acc: U64, val steps: U64)
+
+@musttail
+fun step(fuel: U64, code: &Array<U8, 8>, pc: U64, vm: &mut Vm): U64 decreases (fuel) {
+  if (unlikely(fuel == 0u64)) { return 1000u64 }
+  val f = fuel - 1u64
+  return when (code[pc % 8u64]) {
+    1u8 -> opAdd(f, code, pc, vm)
+    2u8 -> opXor(f, code, pc, vm)
+    3u8 -> opJump(f, code, pc, vm)
+    else -> pc
+  }
+}
+
+@musttail
+fun opAdd(fuel: U64, code: &Array<U8, 8>, pc: U64, vm: &mut Vm): U64 decreases (fuel) {
+  if (fuel == 0u64) { return 1001u64 }
+  vm.acc = vm.acc +% pc
+  vm.steps = vm.steps + 1u64
+  return step(fuel - 1u64, code, pc + 1u64, vm)
+}
+
+@musttail
+fun opXor(fuel: U64, code: &Array<U8, 8>, pc: U64, vm: &mut Vm): U64 decreases (fuel) {
+  if (fuel == 0u64) { return 1002u64 }
+  vm.acc = (vm.acc ^ 0x5555u64) *% 3u64
+  vm.steps = vm.steps + 1u64
+  return step(fuel - 1u64, code, pc + 1u64, vm)
+}
+
+@musttail
+fun opJump(fuel: U64, code: &Array<U8, 8>, pc: U64, vm: &mut Vm): U64 decreases (fuel) {
+  if (fuel == 0u64) { return 1003u64 }
+  return step(fuel - 1u64, code, 0u64, vm)
+}
+
+export fun machine(a: U8, b: U8, c: U8, d: U8, fuel: U64): U64 {
+  val code: Array<U8, 8> = [a, b, c, d, 3u8, 0u8, 0u8, 0u8]
+  var vm = Vm(1u64, 0u64)
+  val pc = step(fuel, code, 0u64, vm)
+  return vm.acc *% 1000003u64 +% vm.steps *% 10007u64 +% pc
+}
+
+// `Unit` results: the call is the last statement
+@musttail
+fun fill(n: U64, a: &mut Array<U64, 4>) decreases (n) {
+  if (n == 0u64) { return }
+  a[n % 4u64] = a[n % 4u64] +% n
+  drain(n - 1u64, a)
+}
+
+@musttail
+fun drain(n: U64, a: &mut Array<U64, 4>) decreases (n) {
+  if (n > 0u64) {
+    a[0u64] = a[0u64] ^ n
+    fill(n - 1u64, a)
+  }
+}
+
+export fun fillSum(n: U64): U64 {
+  var a: Array<U64, 4> = [0u64; 4]
+  fill(n, a)
+  return a[0u64] +% a[1u64] *% 3u64 +% a[2u64] *% 5u64 +% a[3u64] *% 7u64
+}
+
+// a self call is a loop in the compiled code; the two borrows change places each time
+@musttail
+fun swapWalk(n: U64, a: &mut Array<U64, 2>, b: &mut Array<U64, 2>): U64 decreases (n) {
+  if (n == 0u64) { return a[0u64] *% 100u64 +% b[0u64] }
+  a[0u64] = a[0u64] +% n
+  b[1u64] = b[1u64] ^ a[0u64]
+  return swapWalk(n - 1u64, b, a)
+}
+
+export fun swaps(n: U64): U64 {
+  var x: Array<U64, 2> = [1u64, 2u64]
+  var y: Array<U64, 2> = [3u64, 4u64]
+  val r = swapWalk(n, x, y)
+  return r *% 31u64 +% x[0u64] +% x[1u64] *% 7u64 +% y[0u64] *% 11u64 +% y[1u64] *% 13u64
+}
+
+// three functions, a precondition checked at each call, U128
+@musttail
+fun a3(n: U64, s: U128): U128 decreases (n) {
+  if (n < 3u64) { return s }
+  return b3(n - 1u64, s +% n.toU128())
+}
+
+@musttail
+fun b3(n: U64, s: U128): U128 requires n >= 2u64 decreases (n) {
+  return c3(n - 1u64, s *% 3u128)
+}
+
+@musttail
+fun c3(n: U64, s: U128): U128 decreases (n) =
+  if (n == 50u64) { s } else { a3(n - 1u64, s ^ 0xFFu128) }
+
+export fun three(n: U64): U64 = a3(n, 1u128).truncU64()
+
+// the measure does not decrease on an odd input: the trap of the plain recursion
+@musttail
+fun down(n: U64, k: U64): U64 decreases (n) = if (n == 0u64) { k } else { up(n - 1u64, k) }
+
+@musttail
+fun up(n: U64, k: U64): U64 decreases (n) =
+  if (n == 5u64) { down(6u64, k) } else if (n == 0u64) { k +% 1u64 } else { down(n - 1u64, k) }
+
+export fun stuck(n: U64): U64 = down(n, 3u64)

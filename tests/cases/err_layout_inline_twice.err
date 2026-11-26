@@ -1,0 +1,1 @@
+`inline fun` already expands every call; remove `@inline(always)`

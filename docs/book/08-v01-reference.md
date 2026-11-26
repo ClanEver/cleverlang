@@ -34,6 +34,7 @@ A concise cheatsheet for Clever v0.1 syntax, types, operators, attributes, proof
 | **Null / Error ops** | `?.`, `?:`, `?`, `!!`, `is`, `!is` | `!!` traps (`trap: unwrap`); `?` propagates `null` / `Err` |
 | **Casts & intrinsics** | `.toU8()`..`.toU128()`, `.toI8()`..`.toI128()`, `.truncU8()`..`.truncU64()` | `to*` widens/converts; `trunc*` truncates low bits |
 | **Math / bit helpers** | `addCarry`, `subBorrow`, `mulHi`, `mulWide`, `rotl`, `rotr`, `clz`, `ctz`, `popcnt`, `select`, `uabs` | Constant-time friendly where noted |
+| **Branch hints** | `likely(c)`, `unlikely(c)` | The condition itself; lays out the branch in C |
 
 ---
 
@@ -90,6 +91,8 @@ Other top-level declarations:
 |---|---|
 | `@derive(Eq, Ord, Show, Hash, Codec)` | Auto-generates trait impls (and Lean-proven `Eq.lawful` for plain types) |
 | `@noabort` | Verifies zero trap sites survive optimization (enforced by `--require-noabort`) |
+| `@cold` / `@inline(always)` | Never inlined / always inlined by the C compiler; no effect on results |
+| `@musttail` | Calls inside the function's recursive group take no stack (C; a self call is a loop on every target) |
 | `@limits(heap = 64 MiB)` | Sets deterministic heap resource ceiling for the build |
 | `@budget(code = 16384)` | Enforces maximum compiled code size in bytes (`clever c|wasm -o`) |
 | `@symbol("c_name")` | Sets external C/Wasm symbol name on `export` or `extern` |

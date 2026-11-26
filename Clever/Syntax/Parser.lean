@@ -1888,6 +1888,31 @@ partial def parseDecl : P Decl := do
     match ← parseDecl with
     | .func f => return .func { f with noabort := true, noabortStrict := strict }
     | d => failAt d.pos "`@noabort` must be followed by a function declaration"
+  | .attr "cold" arg =>
+    -- `@cold` (SPEC-v3 §6.13)
+    bump_
+    if arg.isSome then failAt t.pos "`@cold` takes no argument"
+    skipNls
+    match ← parseDecl with
+    | .func f => return .func { f with cold := true }
+    | d => failAt d.pos "`@cold` must be followed by a function declaration"
+  | .attr "inline" arg =>
+    -- `@inline(always)` (SPEC-v3 §6.13)
+    bump_
+    unless arg == some "always" do
+      failAt t.pos "`@inline` is written `@inline(always)` (to expand every call in the compiler itself, declare an `inline fun`)"
+    skipNls
+    match ← parseDecl with
+    | .func f => return .func { f with inlineAlways := true }
+    | d => failAt d.pos "`@inline(always)` must be followed by a function declaration"
+  | .attr "musttail" arg =>
+    -- `@musttail` (SPEC-v3 §6.13)
+    bump_
+    if arg.isSome then failAt t.pos "`@musttail` takes no argument"
+    skipNls
+    match ← parseDecl with
+    | .func f => return .func { f with musttail := true }
+    | d => failAt d.pos "`@musttail` must be followed by a function declaration"
   | .ident "cap" =>
     -- `cap class C models M { extern fun m(&this, ...): T ... }` (SPEC-v3 §4.4)
     let s ← get

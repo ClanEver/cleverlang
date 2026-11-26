@@ -1,0 +1,5 @@
+// an aggregate result
+data P(val x: U64, val y: U64)
+@musttail
+fun f(n: U64): P decreases (n) = if (n == 0u64) { P(0u64, 1u64) } else { f(n - 1u64) }
+export fun h(n: U64): U64 { val p = f(n); return p.x +% p.y }

@@ -1,0 +1,11 @@
+// an owned value is dropped after the call
+@musttail
+fun f(n: U64): U64 decreases (n) {
+  if (n == 0u64) { return 0u64 }
+  var b = Buf<U8>()
+  b.push(n.truncU8())
+  return g(n - 1u64)
+}
+@musttail
+fun g(n: U64): U64 decreases (n) = if (n == 0u64) { 1u64 } else { f(n - 1u64) }
+export fun h(n: U64): U64 = f(n)

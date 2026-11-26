@@ -228,7 +228,7 @@ partial def inlineBody (m : Module) (depth : Nat) (xs : List Inst) :
           if g.name.startsWith "Mmio$withWindow" then some g.name else none
         let keepAll := st.keep ++ mmioKeep
         let partial_ := !keepAll.isEmpty && callsAny keepAll f.body
-        if depth > 0 && f.hw.isNone && !f.noinline && !lockName && !coldName && !partial_ && cost f.body ≤ 180 &&
+        if depth > 0 && f.hw.isNone && !f.noinline && !f.cold && !lockName && !coldName && !partial_ && cost f.body ≤ 180 &&
             cost f.body ≤ st.budget && f.paramTys.contains .ptr && !hasStackOrLoop f.body then
           let base := st.next
           let newLocals := f.locals.map fun l => { l with id := base + l.id }
@@ -277,7 +277,7 @@ partial def hasGhost (xs : List Inst) : Bool := xs.any fun i => match i with
 
 /-- Body and returned operands of an inlinable scalar helper. -/
 def scalarHelper? (f : Func) (limit : Nat) : Option (List Inst × List Operand) := do
-  guard (!f.sret && !f.paramTys.contains .ptr && !hasStackOrLoop f.body && !hasGhost f.body &&
+  guard (!f.cold && !f.sret && !f.paramTys.contains .ptr && !hasStackOrLoop f.body && !hasGhost f.body &&
     cost f.body ≤ limit && retCount f.body == 1)
   let .ret vs ← f.body.getLast? | none
   return (f.body.dropLast, vs)

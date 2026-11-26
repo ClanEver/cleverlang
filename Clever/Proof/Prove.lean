@@ -464,6 +464,7 @@ def elabKernelExpr (src : String) (ps : List (String × Kernel.Ty)) (e : String)
   match Driver.frontend text with
   | .error err => return .error ((err.splitOn "\n").headD err)
   | .ok core =>
+    let core := Core.Hints.erase core
     let some l := core.findLaw? name | return .error "the expression did not elaborate"
     match Kernel.FromCore.law core l with
     | .error m => return .error m
@@ -571,6 +572,8 @@ rejects it (SPEC-v3 §9.3 K3: the fast, untrusted side is skipped, the kernel's 
 is). -/
 def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
     (cacheDir : System.FilePath) (useCache : Bool) : IO (List Entry) := do
+  -- a branch hint means its argument (SPEC-v3 §6.13); the translations see programs without
+  let core := Core.Hints.erase core
   -- the scripts
   let mut scripts : List (String × List Kernel.Tactic) := []
   let mut out : Std.HashMap String Entry := {}
@@ -602,6 +605,7 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
   -- the data kernel (SPEC-v3 §9.3 K1): the laws outside the word fragment, in one signature,
   -- with the expressions the scripts name (`recExprsOf`)
   let (core', helpers) ← recScriptExprs src core scripts
+  let core' := Core.Hints.erase core'
   -- the `ensures` clauses with Clever proofs, as laws over data too (the word kernel takes
   -- the ones it can state)
   let recEns := core'.funcs.flatMap fun f => (f.ensures.zipIdx.filter fun (e, _) =>

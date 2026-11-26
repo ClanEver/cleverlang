@@ -1,0 +1,7 @@
+# SPEC-v3 §6.13: the calls of a `@musttail` cycle are jumps at -O0, where clang makes no tail
+# call on its own.
+source = "tests/layout/layout.clv"
+function = "evenExport"
+arch = "arm64"
+flags = ["-O0"]
+forbid = ["bl"]

@@ -118,7 +118,8 @@ def mkFunc (name : String) (params : List (String × VTy)) (results : List VTy)
     body (ps.map Operand.local)
     pure ps
   let (ps, s) := act.run {}
-  { name, params := ps, results, locals := s.locals.toList, body := s.code.toList, export_ }
+  { name, params := ps, results, locals := s.locals.toList, body := s.code.toList, export_,
+    aliased := ps }
 
 /-! ## The helpers -/
 

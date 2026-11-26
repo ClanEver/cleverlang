@@ -1,0 +1,1 @@
+export fun f(n: U64): U64 = if (likely(n)) { 1u64 } else { 0u64 }

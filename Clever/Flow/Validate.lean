@@ -2026,7 +2026,7 @@ def replayI (fuel : Nat) (m : Module) (pfx : String) : Inst → StateT Replay (E
         let ids := (siteIdsV body).eraseDups
         let tbl : Std.HashMap Nat Nat := ids.zipIdx.foldl (fun t (k, j) => t.insert k (siteBase + j)) {}
         let body := mapSitesV (fun k => tbl.getD k k) body
-        let fresh := (f.locals.map fun l => Local.mk (base + l.id) l.name l.ty l.mutable).toArray
+        let fresh := (f.locals.map fun l => Local.mk (base + l.id) l.name l.ty l.mutable l.hint).toArray
         modify fun s => { s with todo := rest, slots := s.slots ++ ds, locals := s.locals ++ fresh,
                                  usedLocals := ul, usedLabels := ub }
         let init := (f.params.zip args).map fun (p, a) => Inst.mov (base + p) a

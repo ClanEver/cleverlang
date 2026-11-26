@@ -1,0 +1,2 @@
+@cold
+data P(val x: U64)

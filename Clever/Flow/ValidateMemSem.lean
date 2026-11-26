@@ -5150,7 +5150,7 @@ theorem replayI_sim (fuel : Nat) (m : Module) (D : DataEnv) (pfx : String) (hpfx
                       let tbl : Std.HashMap Nat Nat :=
                         ids.zipIdx.foldl (fun t (k, j) => t.insert k (siteBase + j)) {}
                       let body1 := Validate.mapSitesV (fun k => tbl.getD k k) body0
-                      let fresh := (fn.locals.map fun l => Local.mk (base + l.id) l.name l.ty l.mutable).toArray
+                      let fresh := (fn.locals.map fun l => Local.mk (base + l.id) l.name l.ty l.mutable l.hint).toArray
                       let st_mid : Validate.Replay := {
                         visits := st.visits + 1, todo := rest, slots := st.slots ++ ds,
                         hoisted := st.hoisted, locals := st.locals ++ fresh,

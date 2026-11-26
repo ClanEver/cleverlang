@@ -1,0 +1,76 @@
+>>> parity 0
+2
+>>> parity 1
+5
+>>> parity 2
+4
+>>> parity 7
+51
+>>> parity 100
+4626
+>>> parity 101
+3473
+>>> machine 1 2 1 2 20
+1310725013219
+>>> machine 1 2 1 2 21
+1310725013220
+>>> machine 1 1 0 0 50
+2020022
+>>> machine 2 2 2 2 77
+9570003873360100557
+>>> machine 3 0 0 0 9
+1001006
+>>> machine 3 0 0 0 10
+1001003
+>>> machine 7 0 0 0 5
+1000003
+>>> machine 1 2 0 0 0
+1001003
+>>> machine 1 2 1 2 1
+1001004
+>>> fillSum 0
+0
+>>> fillSum 1
+3
+>>> fillSum 2
+11
+>>> fillSum 9
+123
+>>> fillSum 50
+2051
+>>> swaps 0
+3293
+>>> swaps 1
+9489
+>>> swaps 2
+9604
+>>> swaps 5
+28416
+>>> swaps 100
+8041380
+>>> three 0
+1
+>>> three 2
+1
+>>> three 3
+243
+>>> three 10
+1539
+>>> three 52
+159
+>>> three 100
+25622728887
+>>> stuck 0
+3
+>>> stuck 1
+4
+>>> stuck 2
+3
+>>> stuck 4
+3
+>>> stuck 5
+4
+>>> stuck 6
+trap: recursion measure did not decrease
+>>> stuck 7
+4

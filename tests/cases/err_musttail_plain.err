@@ -1,0 +1,1 @@
+`@musttail fun f` is not recursive: its stack is bounded as it is; remove `@musttail`

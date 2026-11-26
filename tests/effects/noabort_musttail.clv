@@ -1,0 +1,29 @@
+// SPEC-v3 §2.5, §6.13: a self call of a `@musttail` function is a loop in the build, so it is
+// no stack check point and `@noabort(strict)` accepts it; a mutual cycle stays one, tail
+// calls or not, and so does a self call without `@musttail`.
+
+@musttail
+fun count(n: U64, x: U64): U64 decreases (n) =
+  if (n == 0u64) { x } else { count(n - 1u64, x +% n) }
+
+@musttail
+fun ping(n: U64, x: U64): U64 decreases (n) =
+  if (n == 0u64) { x } else { pong(n - 1u64, x +% 1u64) }
+@musttail
+fun pong(n: U64, x: U64): U64 decreases (n) =
+  if (n == 0u64) { x } else { ping(n - 1u64, x *% 3u64) }
+
+fun plain(n: U64, x: U64): U64 decreases (n) =
+  if (n == 0u64) { x } else { plain(n - 1u64, x +% n) }
+
+@noabort(strict)
+export fun strictSelf(n: U64): U64 = count(n, 1u64)
+
+@noabort(strict)
+export fun strictMutual(n: U64): U64 = ping(n, 1u64)
+
+@noabort(strict)
+export fun strictPlain(n: U64): U64 = plain(n, 1u64)
+
+@noabort
+export fun mutual(n: U64): U64 = ping(n, 1u64)

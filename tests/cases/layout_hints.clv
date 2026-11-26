@@ -1,0 +1,113 @@
+// SPEC-v3 §6.13: `likely`, `unlikely`, `@cold` and `@inline(always)` change no result: every
+// function here computes what it computes without them, on every target. The conditions are
+// the places a hint can stand: `if`, `else if`, `while`, an operand of `&&` and `||`, under
+// `!`, a smart cast, a call argument, a constant, a measure and a contract clause.
+
+@cold
+fun slow(x: U64): U64 = x *% 31u64 +% 7u64
+
+@inline(always)
+fun mix(x: U64, k: U64): U64 = (x ^ k) *% 0x9E3779B97F4A7C15u64
+
+@cold
+fun clamp(x: &mut U64, hi: U64) {
+  if (x > hi) { x = hi }
+}
+
+export fun branch(x: U64): U64 {
+  if (likely(x < 100u64)) { return mix(x, 5u64) }
+  if (unlikely(x == 1000u64)) { return 1u64 } else if (likely(x > 5000u64)) { return 2u64 }
+  return slow(x)
+}
+
+export fun ops(a: U64, b: U64): U64 {
+  var r = 0u64
+  if (likely(a < b && b < 50u64)) { r = r + 1u64 }
+  if (likely(a < b) && unlikely(b == 7u64)) { r = r + 2u64 }
+  if (unlikely(a == 0u64 || b == 0u64)) { r = r + 4u64 }
+  if (!likely(a == b)) { r = r + 8u64 }
+  if (unlikely(!(a <= b))) { r = r + 16u64 }
+  if (likely(unlikely(a == 3u64))) { r = r + 32u64 }
+  if (likely(true)) { r = r + 64u64 }
+  val same = likely(a == b)
+  if (same) { r = r + 128u64 }
+  return r
+}
+
+// the same condition hinted both ways: the hints cancel, the branches do not
+export fun both(a: U64): U64 {
+  val z = a == 0u64
+  var r = 0u64
+  if (likely(z)) { r = r + 1u64 }
+  if (unlikely(z)) { r = r + 2u64 }
+  return r
+}
+
+// a mutable flag other branches read
+export fun flag(n: U64): U64 {
+  var found = false
+  var r = 0u64
+  for (i in 0u64 until n) {
+    if (unlikely(found)) { r = r +% 100u64 }
+    if (i == 3u64) { found = true }
+    if (found) { r = r +% 1u64 }
+  }
+  return r
+}
+
+// bounds checks, and the checks a hinted condition makes redundant
+export fun get(a: &Array<U64, 8>, i: U64): U64 {
+  if (likely(i < 8u64)) { return a[i] }
+  return 99u64
+}
+
+export fun at(a: &Array<U64, 8>, i: U64): U64 = if (unlikely(i == 42u64)) { 1u64 } else { a[i] }
+
+export fun sumTo(n: U64): U64 {
+  var i = 0u64
+  var s = 0u64
+  while (likely(i < n)) decreases (n -% i) {
+    s = s +% mix(i, n)
+    if (unlikely(s == 0u64)) { break }
+    i = i + 1u64
+  }
+  return s
+}
+
+fun orElse(x: U64?, d: U64): U64 {
+  if (likely(x != null)) { return x + 1u64 }
+  return d
+}
+
+export fun opt(x: U64): U64 = orElse(if (x > 9u64) { x } else { null }, 3u64)
+
+export fun pick(c: Bool, a: U64, b: U64): U64 = select(likely(c), a, b)
+
+export fun bit(a: U64): Bool = unlikely(a % 2u64 == 1u64)
+
+fun checked(x: U64): U64 requires likely(x < 10u64) { return x *% 2u64 }
+
+export fun contract(x: U64): U64 = checked(x)
+
+export fun lower(x: U64, hi: U64): U64 {
+  var y = x
+  clamp(y, hi)
+  return y
+}
+
+// a secret operand: the hint keeps the label, and `select` masks as without it
+export fun sec(c: Secret<Bool>, a: Secret<U64>, b: Secret<U64>): Secret<U64> =
+  select(unlikely(c), a, b)
+
+law branchHint(x: U64): (if (likely(x < 100u64)) { x ^ 1u64 } else { x }) ==
+  (if (x < 100u64) { x ^ 1u64 } else { x }) proof by bv
+
+law pickHint(a: U64, b: U64): get2(a, b) == (if (a == b) { 0u64 } else { a ^ b }) proof by bv
+
+fun get2(a: U64, b: U64): U64 = if (unlikely(a == b)) { 0u64 } else { a ^ b }
+
+fun hintedMax(a: U64, b: U64): U64 = if (unlikely(a < b)) { b } else { a }
+
+law maxBound(a: U64, b: U64): hintedMax(a, b) >= a && hintedMax(a, b) >= b proof by bv
+
+law hintIsId(c: Bool): likely(c) == c && unlikely(c) == c proof by lean: simp

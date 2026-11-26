@@ -1,0 +1,1 @@
+err_layout_cold_inline.clv:2:1: function `f`: `@cold` (kept out of its callers) cannot be combined with `inline`

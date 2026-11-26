@@ -306,7 +306,9 @@ def envOf (m : Module) (f : Func) : Env := Id.run do
   let defs := defsOf {} f.body
   let mut roots : Std.HashMap LocalId Root := {}
   for p in f.params do
-    if (f.findLocal? p).any (·.ty == .ptr) then roots := roots.insert p (.param p)
+    -- an `aliased` parameter is not `restrict`: its accesses have no known root
+    if (f.findLocal? p).any (·.ty == .ptr) && !f.aliased.contains p then
+      roots := roots.insert p (.param p)
   -- resolve chains `addr`/`mov` of a fixed pointer, a few levels deep
   for _ in [0:8] do
     for (d, i) in defs.toList do

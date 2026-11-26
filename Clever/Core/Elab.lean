@@ -2704,6 +2704,21 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   let retAnn := retAnnL.map (·.1)
   if d.isInline && host then
     throwAt d.pos s!"function `{d.name}`: `inline` cannot be combined with `export` or `extern`"
+  -- SPEC-v3 §6.13: how the code of a function is laid out, so the function must have code of
+  -- its own
+  for (on, what) in [(d.cold, "@cold"), (d.inlineAlways, "@inline(always)"), (d.musttail, "@musttail")] do
+    if on && (d.isExtern || d.hw.isSome || d.isSuspend || d.isComptime || d.isMacro || d.isKernel) then
+      throwAt d.pos s!"`{what} fun {d.name}`: `{what}` is for a plain `fun` (no `extern`, `@hw`, `suspend`, `kernel`, `comptime` or `macro`)"
+  if d.cold && d.inlineAlways then
+    throwAt d.pos s!"function `{d.name}`: `@cold` (kept out of its callers) cannot be combined with `@inline(always)`"
+  if d.cold && d.isInline then
+    throwAt d.pos s!"function `{d.name}`: `@cold` (kept out of its callers) cannot be combined with `inline`"
+  if d.inlineAlways && d.isInline then
+    throwAt d.pos s!"function `{d.name}`: `inline fun` already expands every call; remove `@inline(always)`"
+  if d.inlineAlways && d.isExport then
+    throwAt d.pos s!"function `{d.name}`: `@inline(always)` cannot be combined with `export` (an export is called through its symbol)"
+  if d.musttail && d.isInline then
+    throwAt d.pos s!"function `{d.name}`: `@musttail` cannot be combined with `inline`"
   if d.hw.isSome && (host || d.isInline || !d.requires.isEmpty || !d.ensures.isEmpty) then
     throwAt d.pos s!"`@hw fun {d.name}`: an intrinsic is a plain `fun` (no `export`, `extern`, `inline`, `requires` or `ensures`)"
   -- SPEC-v1 §8.5: the reference of a native alternative is a plain function; what the pair
@@ -2842,6 +2857,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
                      hw := d.hw, native := d.native.map (·.2), requires, ensures, loopInvs, bindLabels, decreases, tparams,
                      isPartial := d.isPartial, isKernel := d.isKernel, isSuspend := d.isSuspend,
                      noabort := d.noabort, noabortStrict := d.noabortStrict,
+                     cold := d.cold, inlineAlways := d.inlineAlways, musttail := d.musttail,
                      isPure := d.isPure, models := d.models.map (·.2), comptime := d.isComptime,
                      existsProof := d.existsProof.map (·.2), hostSymbol := d.hostSymbol,
                      eff := { «partial» := d.isPartial },
@@ -7609,6 +7625,8 @@ partial def condNarrow (c : Syntax.Expr) :
   | .unary _ .not a =>
     let (aT, aE) ← condNarrow a
     pure (aE, aT)
+  -- a branch hint (SPEC-v3 §6.13) is its argument
+  | .call _ "likely" [.mk _ none a] | .call _ "unlikely" [.mk _ none a] => condNarrow a
   | .isE p x neg q =>
     let .ident _ nm := x | return ([], [])
     let some l ← lookupLocal? nm | return ([], [])

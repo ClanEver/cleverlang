@@ -3,7 +3,7 @@ import Clever.Prim.Base
 /-!
 # Clever.Prim.Scalar — carry arithmetic and scalar builtins (SPEC-v1 §5)
 
-Owner: Core. `addCarry`, `subBorrow`, `byteSwap`, `select`, `ctz`, `clz`. `eval` is the reference
+Owner: Core. `addCarry`, `subBorrow`, `byteSwap`, `select`, `ctz`, `clz`, `likely`, `unlikely`. `eval` is the reference
 semantics; `emitC`, `emitLean` and `expand?` are tested against it (`Clever/Tests/Carry.lean`).
 -/
 
@@ -26,12 +26,17 @@ inductive ScalarPrim where
   | ctz (w : W)
   /-- `clz(x)`: the number of leading zero bits of `x` (`U8` .. `U64`), the width for 0. -/
   | clz (w : W)
+  /-- `likely(c)` (`true`) and `unlikely(c)` (`false`): `c`, with the value a branch on it is
+  expected to find (SPEC-v3 §6.13). `Lower` erases it (`Local.hint`), so no Flow module and
+  no backend holds one. -/
+  | expect (value : Bool)
   deriving Repr, BEq, Inhabited
 
 namespace ScalarPrim
 
 /-- Surface names (reserved like `mulHi`). -/
-def names : List String := ["addCarry", "subBorrow", "byteSwap", "select", "ctz", "clz"]
+def names : List String := ["addCarry", "subBorrow", "byteSwap", "select", "ctz", "clz",
+  "likely", "unlikely"]
 
 /-- An upper bound of result `k`, where it is below the type's: `ctz` and `clz` are at
 most the width (SPEC-v1 §5). Used by the optimizer's intervals, the linear engine and the
@@ -44,6 +49,7 @@ def resultMax : ScalarPrim → Nat → Option Nat
 def name : ScalarPrim → String
   | .addCarry _ => "addCarry" | .subBorrow _ => "subBorrow" | .byteSwap _ => "byteSwap"
   | .select _ => "select" | .ctz _ => "ctz" | .clz _ => "clz"
+  | .expect v => if v then "likely" else "unlikely"
 
 private def firstTy (as : List ArgInfo) : Option Core.Ty := as.findSome? (·.ty)
 
@@ -82,6 +88,15 @@ def typeOf (name : String) (form : Form) (args : List ArgInfo) :
       else .error s!"`{name}` needs U8, U16, U32 or U64, found {Core.Ty.uint w}"
     | some t => .error s!"`{name}` needs U8, U16, U32 or U64, found {t}"
     | none => .error s!"cannot infer the operand type of `{name}`; add a suffix (e.g. `1u64`)"
+  | "likely" | "unlikely" =>
+    match args with
+    | [a] =>
+      match a.ty with
+      | some .bool => .ok { prim := expect (name == "likely"), argTys := [.bool],
+                            constArgs := [false], ret := .bool }
+      | some t => .error s!"`{name}` takes a Bool condition, found {t}"
+      | none => .error s!"`{name}` takes a Bool condition"
+    | _ => .error s!"`{name}` takes 1 argument, got {args.length}"
   | _ =>
     if args.length != 3 then .error s!"`select` takes 3 arguments, got {args.length}" else
     match firstTy (args.drop 1) with
@@ -96,6 +111,7 @@ def flowSig : ScalarPrim → Sig
   | .addCarry w | .subBorrow w => ⟨[.bv w, .bv w, .bv .w1], [.bv w, .bv .w1]⟩
   | .byteSwap w | .ctz w | .clz w => ⟨[.bv w], [.bv w]⟩
   | .select t => ⟨[.bv .w1, t, t], [t]⟩
+  | .expect _ => ⟨[.bv .w1], [.bv .w1]⟩
 
 /-- Reverse the `k` low bytes of `n`. -/
 def swapBytes (k n : Nat) : Nat :=
@@ -121,6 +137,7 @@ def eval : ScalarPrim → List PVal → List PVal
   | .select _, [.bv _ c, x, y] => [if c != 0 then x else y]
   | .ctz w, [.bv _ a] => [.bv w (trailingZeros w.bits a)]
   | .clz w, [.bv _ a] => [.bv w (leadingZeros w.bits a)]
+  | .expect _, [c] => [c]
   | _, _ => []
 
 /-- C statements computing `dsts` from `args` (both are C expressions of the Flow types; in
@@ -140,6 +157,7 @@ def emitC (p : ScalarPrim) (_wasm : Bool) (dsts args : List String) : Except Str
     .ok [s!"\{ unsigned long long clv_x = {a}; {d} = clv_x == 0 ? {w.bits} : __builtin_ctzll(clv_x); }"]
   | .clz w, [d], [a] =>
     .ok [s!"\{ unsigned long long clv_x = {a}; {d} = clv_x == 0 ? {w.bits} : __builtin_clzll(clv_x) - {64 - w.bits}; }"]
+  | .expect _, [d], [c] => .ok [s!"{d} = {c};"]
   | _, _, _ => .error s!"C backend: primitive {p.name}: wrong number of operands"
 
 /-- C definitions the emitted statements need. `select` is a conditional move the programmer
@@ -180,6 +198,7 @@ def emitLean (p : ScalarPrim) (args : List String) : String :=
   | .select _, [c, a, b] => s!"(if {c} then {a} else {b})"
   | .ctz w, [a] => s!"(Prim.ctz{w.bits} {a})"
   | .clz w, [a] => s!"(Prim.clz{w.bits} {a})"
+  | .expect _, [c] => c
   | _, _ => "sorry"
 
 /-- Model prelude lines for the primitives a program uses. The definitions use only
@@ -268,6 +287,7 @@ def expand? (p : ScalarPrim) (dsts : List LocalId) (args : List Operand) (fresh 
         b.bin .rotl w v (.imm w 32)
     some (b.push (.mov d r)).done
   | .select t, [d], [c, x, y] => some (b.push (.select d t c x y)).done
+  | .expect _, [d], [c] => some (b.push (.mov d c)).done
   | .ctz w, [d], [x] | .clz w, [d], [x] =>
     -- binary search: at each step k (32, 16, .., 1 below the width), if the low (ctz) or
     -- high (clz) k bits of x are zero, count k and shift them out; a 0 left at the end is

@@ -1,0 +1,1 @@
+export fun f(a: Bool, b: Bool): U64 = if (unlikely(a, b)) { 1u64 } else { 0u64 }

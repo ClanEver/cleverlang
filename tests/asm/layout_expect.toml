@@ -1,0 +1,6 @@
+# SPEC-v3 §6.13: the arm of `if (unlikely(..))` is laid out after the fall-through path (its
+# divisions come after the other path's multiply).
+source = "tests/layout/layout.clv"
+function = "hot"
+arch = "arm64"
+sequence = ["mul", "udiv", "udiv"]

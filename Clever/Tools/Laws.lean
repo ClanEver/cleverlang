@@ -357,7 +357,7 @@ def cmdLaws (file : String) (args : List String) : IO UInt32 := do
       for l in explain ast mainLines do IO.println l
       return 0
   let core ← match Driver.frontend src with
-    | .ok c => pure c
+    | .ok c => pure (Core.Hints.erase c)
     | .error e => IO.eprintln (Driver.formatError file e); return 1
   if args.contains "--vacuity" then
     match vacuity core n seed with

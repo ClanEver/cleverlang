@@ -72,6 +72,10 @@ structure Local where
   name    : String
   ty      : VTy
   mutable : Bool := false
+  /-- `likely` / `unlikely` (SPEC-v3 §6.13): the value a branch on this `bv 1` local is
+  expected to find. Advisory, read only by the C printer (`__builtin_expect`, which is the
+  identity): no pass may depend on it, and a pass that loses it loses nothing but the hint. -/
+  hint    : Option Bool := none
   deriving Repr, BEq, Inhabited
 
 /-- Instruction operands. -/

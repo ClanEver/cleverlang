@@ -33,6 +33,8 @@ tests/
                          instruction and with -DCLEVER_NO_HW against a Python model and
                          the interpreter, the prelude checks (Clever/Tests/Hw.lean), the
                          SHA-2 known answers both ways and the SHA-2 assembly
+  layout/run.sh          branch hints, `@cold`, `@inline(always)`, `@musttail` in the generated
+                         C, tail calls 10^8 deep at -O0 (SPEC-v3 §6.13)
   metal/run.sh           GPU differential tests (tools/metal_test.py): every program with
                          `par(gpu) for`, built by `clever metal`, run on the Metal device
                          and compared with its .expect and with the interpreter

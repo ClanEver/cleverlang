@@ -89,7 +89,7 @@ def glue (env : RecordEnv) (m : Module) (imp : Import) : Except String Func := d
     pure ps
   let (ps, s) := act.run {}
   pure { name := imp.name, params := ps, results := mf.results, locals := s.locals.toList,
-         body := s.code.toList }
+         body := s.code.toList, aliased := ps.take 1 }
 
 partial def direct (xs : List Inst) : List Inst := xs.map fun i => match i with
   | .call .extern ds n args => if isGlue n then .call .direct ds n args else i

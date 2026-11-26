@@ -1,0 +1,40 @@
+// SPEC-v3 §10.12, SPEC-v1 §3.4: two `&` borrows of one locked object. A member call writes
+// the state through either, so neither may be `restrict` in C: the C compiler moved `a.get()`
+// above `b.add` on the LLVM wasm route, whose locks are no code.
+locked class Cell(var n: U64, var log: Buf<U8>) {
+  fun add(k: U64): U64 { n = n +% k; log.push(k.truncU8()); return n }
+  fun get(): U64 { return n }
+  fun seen(): U64 = log.len
+}
+
+fun twice(a: &Locked<Cell>, b: &Locked<Cell>, k: U64): U64 {
+  var t = 0u64
+  for (i in 0u64 until k) {
+    t = t *% 31u64 +% a.get()
+    b.add(i + 1u64)
+  }
+  val x = a.get()
+  b.add(5u64)
+  val y = a.get()
+  return (y -% x) *% 1000003u64 +% t +% a.seen()
+}
+
+// the same through a record that holds the locked object
+data Pair(val left: Locked<Cell>, val right: Locked<Cell>)
+
+fun through(p: &Pair, c: &Locked<Cell>, k: U64): U64 {
+  val x = p.left.get()
+  c.add(k)
+  return p.left.get() -% x
+}
+
+export fun same(s: U64, k: U64): U64 {
+  val c = Cell(s, Buf<U8>()).share()
+  return twice(c, c, k)
+}
+
+export fun distinct(s: U64, k: U64): U64 {
+  val c = Cell(s, Buf<U8>()).share()
+  val d = Cell(s +% 1u64, Buf<U8>()).share()
+  return twice(c, d, k)
+}

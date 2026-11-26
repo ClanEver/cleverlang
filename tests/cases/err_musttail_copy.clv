@@ -1,0 +1,7 @@
+// a by-value aggregate argument is a copy in the caller
+data P(val x: U64, val y: U64)
+@musttail
+fun f(n: U64, p: P): U64 decreases (n) = if (n == 0u64) { p.x } else { g(n - 1u64, P(p.y, p.x)) }
+@musttail
+fun g(n: U64, p: P): U64 decreases (n) = if (n == 0u64) { p.y } else { f(n - 1u64, P(p.y, p.x)) }
+export fun h(n: U64): U64 = f(n, P(1u64, 2u64))

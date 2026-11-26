@@ -73,7 +73,7 @@ theorem emit_run (i : Inst) (ctx : Ctx) (s : St) :
 theorem bin_run (op : BinOp) (w : W) (a b : Operand) (name : String) (ctx : Ctx) (s : St) :
     ((bin op w a b name).run ctx).run s =
       .ok (.local s.locals.size, { s with
-        locals := s.locals.push (Local.mk s.locals.size name (if op.isComparison then .bv .w1 else .bv w) false)
+        locals := s.locals.push (Local.mk s.locals.size name (if op.isComparison then .bv .w1 else .bv w) false none)
         code := s.code.push (.bin s.locals.size op w a b) }) := rfl
 
 theorem trapIf_run (c : Operand) (r : TrapReason) (ctx : Ctx) (s : St) (hg : s.ghost = false) :
@@ -762,7 +762,7 @@ theorem unaryScheme_sound (t : Ty) (w : W) (ht : scalarW? t = some w) (op : Core
         ∃ σ', Reach call cs σ (.next σ') ∧ opnd σ' res = some (fv r) ∧ Same s.locals.size σ σ' := by
   have main : ∀ w' : W, (((unaryScheme t op v).run ctx).run s =
       .ok (some (.local s.locals.size), { s with
-        locals := s.locals.push (Local.mk s.locals.size "t" (.bv w') false)
+        locals := s.locals.push (Local.mk s.locals.size "t" (.bv w') false none)
         code := s.code.push (.not s.locals.size w' v) })) →
       (op = .bnot → w' = w) → (op = .not → w' = .w1) →
       ∃ res s', ((unaryScheme t op v).run ctx).run s = .ok (some res, s') ∧ ∃ cs, Grew s s' cs ∧
@@ -3381,8 +3381,8 @@ theorem expr_ite (p : Core.Program) (m : Module) (F N : Nat) (Γ : Ref.TEnv) (t 
     rw [run_bind, fresh_run] at h6; simp only at h6
     obtain ⟨⟨u1, tb⟩, S2, h7, h8⟩ := run_bind_inv h6
     obtain ⟨A', hA', htb, hS2⟩ := collect_inv h7
-    have nA := nc_push Γ s1 (Local.mk s1.locals.size "ite" vt true)
-    have hA1 := push_size s1 (Local.mk s1.locals.size "ite" vt true)
+    have nA := nc_push Γ s1 (Local.mk s1.locals.size "ite" vt true none)
+    have hA1 := push_size s1 (Local.mk s1.locals.size "ite" vt true none)
     obtain ⟨ct, vth, At, hAt, gt, hA'c, nAA'⟩ := armV p m F N Γ th ctx hth _ _ A' u1 hA' rfl hg1
     obtain ⟨⟨u2, eb⟩, S3, h9, h10⟩ := run_bind_inv h8
     obtain ⟨B', hB', heb, hS3⟩ := collect_inv h9
@@ -3582,7 +3582,7 @@ theorem frag1_pure : (e : Core.Expr) → Frag1 e = true → pureE e = true
 theorem bin_run' (op : BinOp) (w : W) (a b : Operand) (ctx : Ctx) (s : St) :
     ((bin op w a b).run ctx).run s =
       .ok (.local s.locals.size, { s with
-        locals := s.locals.push (Local.mk s.locals.size "t" (if op.isComparison then .bv .w1 else .bv w) false)
+        locals := s.locals.push (Local.mk s.locals.size "t" (if op.isComparison then .bv .w1 else .bv w) false none)
         code := s.code.push (.bin s.locals.size op w a b) }) := rfl
 
 /-- `for (x in lo until hi) body`, `lo` and `hi` pure. -/
