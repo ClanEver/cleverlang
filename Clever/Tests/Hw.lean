@@ -106,7 +106,8 @@ def declNames (src : String) : List String := match Driver.parse src with
 
 -- `@hw` belongs to the prelude
 #guard errorHas (Driver.parse "@hw(\"sha256Sched4\")\nfun f(x: U32): U32 = x") "reserved for the compiler's intrinsic prelude"
-#guard errorHas (Driver.parse "@inline\nfun f(x: U32): U32 = x") "unknown attribute"
+#guard errorHas (Driver.parse "@intrinsic\nfun f(x: U32): U32 = x") "unknown attribute"
+#guard errorHas (Driver.parse "@inline\nfun f(x: U32): U32 = x") "is written `@inline(always)`"
 #guard errorHas (Syntax.Parser.parseProgram "@hw\nfun f(x: U32): U32 = x") "needs the intrinsic's name"
 -- a program that names no intrinsic is unchanged
 #guard declNames "export fun f(x: U32): U32 = rotr(x, 3)" == ["f"]
