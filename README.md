@@ -126,6 +126,10 @@ clever prove examples/goldilocks_laws.clv -o goldilocks.proofs.json
 # Print the itemized trust report for the native C build
 clever trust examples/goldilocks_laws.clv --use-proofs goldilocks.proofs.json
 
+# Every check at once, with a JSON receipt; and which changes the laws would not notice
+clever gate examples/goldilocks_laws.clv -o receipt.json
+clever mutate examples/goldilocks_laws.clv --fn canon
+
 # Compile to C, WebAssembly, JavaScript, or a standalone native executable
 clever c examples/goldilocks.clv -o goldilocks.c
 clever wasm examples/goldilocks.clv -o goldilocks.wasm

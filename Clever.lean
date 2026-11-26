@@ -103,6 +103,8 @@ import Clever.Tools.Gen
 import Clever.Tools.Test
 import Clever.Tools.Mutate
 import Clever.Tools.Proc
+import Clever.Tools.SourceMap
+import Clever.Tools.ProveRun
 import Clever.Tools.Equiv
 import Clever.Cli.Tools
 import Clever.Cli.Pkg
@@ -129,6 +131,7 @@ import Clever.Core.Index
 import Clever.Syntax.Parse.Script
 import Clever.Lsp.Server
 import Clever.Tools.Laws
+import Clever.Tools.ProveMutate
 import Clever.Script.Mode
 import Clever.Script.Run
 import Clever.Script.Native
@@ -137,7 +140,11 @@ import Clever.Hash.Canon
 import Clever.Trust.Json
 import Clever.Trust.Legalize
 import Clever.Trust.Report
+import Clever.Trust.CScan
+import Clever.Trust.WasmScan
+import Clever.Trust.SourceScan
 import Clever.Cli.Trust
+import Clever.Cli.Gate
 
 import Clever.Core.Tasks
 import Clever.Core.Actors

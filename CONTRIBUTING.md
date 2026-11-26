@@ -141,7 +141,7 @@ lake env lean --run proofs/lower_audit.lean
 When adding or editing laws:
 1. Prefer Clever's own kernel (`proof by bv`, `simp`, `decide`, `cases`, `induction`) when the claim is within the kernel fragment; fall back to `proof by lean:` for wide nonlinear arithmetic or multi-pass loop simulations.
 2. Run `clever laws F.clv --vacuity` and `clever laws F.clv --cex` to check for vacuous preconditions or counterexamples.
-3. Run `clever spec-mutate F.clv` (or add a planted one-token mutant in `proofs/`) to confirm the law actually pins the implementation.
+3. Run `clever spec-mutate F.clv` or `clever mutate F.clv` (or add a planted one-token mutant in `proofs/`) to confirm the law actually pins the implementation.
 4. Keep [`docs/guides/PROOF_STATUS.md`](docs/guides/PROOF_STATUS.md) accurate if you add, prove, or modify repository laws.
 5. Do **not** introduce `sorry` or `Lean.ofReduceBool` / `bv_decide` native axioms into audited proofs.
 

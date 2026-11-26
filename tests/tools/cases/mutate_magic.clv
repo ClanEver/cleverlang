@@ -1,0 +1,16 @@
+// Fixture for `clever mutate`: an array law, outside the word fragment, that only one input
+// in 2^64 can falsify (so no generated input does). The proof of a mutant breaks: it is
+// killed, but nobody has shown the law false.
+
+fun firstOr(a: &Array<U64, 2>): U64 =
+  if (a[0] *% 3u64 == 0x9E3779B97F4A7C15u64) { a[0] +% 0u64 } else { a[0] }
+
+law firstOr_first(a: Array<U64, 2>): firstOr(a) == a[0]
+  proof by simp
+
+// the script names an expression, which is elaborated in the mutated program
+fun secondOr(a: &Array<U64, 2>, hi: Bool): U64 =
+  if (a[0] *% 3u64 == 0x9E3779B97F4A7C15u64 && hi) { a[0] +% 0u64 } else { a[0] }
+
+law secondOr_first(a: Array<U64, 2>, hi: Bool): secondOr(a, hi) == a[0]
+  proof by cases a[0] == 7u64; simp

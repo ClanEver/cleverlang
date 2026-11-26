@@ -4215,6 +4215,44 @@ module doc; not a theorem), and the C compiler's `musttail`.
 dispatcher 10^8 calls deep at `-O0`, the `#error`, `--trap=return`, the laws;
 `tests/asm/layout_*.toml`, `musttail.toml`; `tests/effects/noabort_musttail`.
 
+### 6.14 The gate: `clever gate` (stream `gate`)
+
+`clever gate F.clv [-o receipt.json] [--json] [--declassify FILE] [--write-declassify]
+[--allow CHECK,..] [--wasm-route c|direct] [--cache DIR] [--stamp]` runs the checks below on one
+build of `F` and writes a **trust receipt** (`Clever/Cli/Gate.lean`; docs/guides/GATE.md). The
+build is that of `clever c` / `clever wasm` with the proofs of this run (`--use-proofs`); the
+optimizer options are the defaults and the translation validator is on.
+
+| Check | What it counts |
+|---|---|
+| `noabort` | `@noabort` obligations that fail on the C build (`Flow.NoAbort.verdicts`, §4.3) |
+| `prove` | laws, `ensures` clauses and invariants that are not proven |
+| `axioms` | proofs that rest on an axiom other than `propext`, `Classical.choice`, `Quot.sound` (`Model.kernel.*` axioms are resolved by the prover first, §9.3): native evaluation, extern contracts |
+| `c-traps` | identifiers of the emitted C that end the program, outside the heap runtime (`Trust.CScan`: tokens, not text; a macro counts at its uses; the `CLEVER_CHECK_ASSUMES` branch is off) |
+| `c-heap` | identifiers of the emitted C that allocate or free, the thread runtime's entry points included |
+| `wasm-imports` | imports of the module |
+| `wasm-unreachable` | `unreachable` instructions not known to be dead: in a function reachable from the exports, the start function, the element segments or the globals, and not after an unconditional branch (`Trust.WasmScan`, a reader of Wasm 2.0 and tail calls that stops at any other instruction) |
+| `unsafe`, `sorry`, `axiom` | tokens of the sources, proof texts read as Lean (`sorryAx` and `admit` count as `sorry`); files of other packages where the program uses the declaration |
+| `declassify` | lines of the inventory `FILE FUNCTION COUNT` that differ from the expectation file |
+
+A check is `pass`, `fail`, `not-applicable` or `not-run`. `fail` and `not-run` refuse the program
+unless `--allow` names the check, which the receipt records (`relaxed`, verdict
+`pass-relaxed`). When none of `noabort`, `prove` and `c-traps` applies the verdict is
+`nothing-checked`, which refuses too. Exit 0 for `pass` and `pass-relaxed`, 4 refused, 1 compile
+error, 2 usage or I/O.
+
+The receipt (`clever-trust-receipt/1`) is JSON with a fixed key order: `schema`, `verdict`,
+`relaxed`, `entry`, `sources` (SHA-256 per file), `core` (§6.4), `compiler`, `proofs`, `c` and
+`wasm` (SHA-256, route, clang's version line), `checks` (id, status, relaxed, count, summary,
+places), `laws` (status, axioms, message), `declassify`, `not_checked`. It is deterministic;
+`--stamp` adds the time and paths. Lean verdicts are asked of Lean again unless `--cache` is
+given, and the receipt says which.
+
+Not covered, and listed in `not_checked`: the C compiler, linker, CPU and wasm engine; external
+functions; wasm traps other than `unreachable`; the prelude and runtime as source; whether a law
+says what is meant (`clever mutate`, SPEC-v1 §11.2).
+
+
 ---
 
 ## 7. script: CleverScript, comptime, tools

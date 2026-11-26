@@ -1,5 +1,6 @@
 import Clever.Tools.Test
 import Clever.Tools.Mutate
+import Clever.Tools.ProveMutate
 import Clever.Tools.Equiv
 
 /-!
@@ -8,11 +9,14 @@ import Clever.Tools.Equiv
     clever test F.clv [--law NAME] [--n 1000] [--seed S] [--json]
     clever spec-mutate F.clv [--fn NAME] [--max 200] [--n 300] [--seed S] [--fuel N]
                              [--vectors F.expect | --no-vectors] [--all] [-o R.json]
+    clever mutate F.clv [--fn NAME] [--max N] [--timeout 60] [--n 100] [--seed S] [--all]
+                        [--json] [-o FILE] [--cache DIR]
     clever equiv F.clv f g [--n 10000] [--seed S] [--timeout 60]
 
 `Main.lean` asks `dispatch` about a command line before the compiler commands.
 Exit codes (§11): 0 success; 1 compile error; 2 usage or I/O error; 4 counterexample;
-5 surviving mutants; 6 unknown.
+5 surviving mutants; 6 unknown (`mutate`: none survived, but some mutant
+was not decided, or none was killed).
 
 Owner: tooling.
 -/
@@ -22,7 +26,8 @@ namespace Clever.Cli.Tools
 def usage : List String :=
   ["clever test F [--law NAME] [--n 1000] [--seed S] [--json]",
    "clever spec-mutate F [--fn NAME] [--max 200] [--n 300] [--seed S] [--fuel N] [--vectors E | --no-vectors] [--all] [-o R.json]",
-   "clever equiv F f g [--n 10000] [--seed S] [--timeout 60]"]
+   "clever equiv F f g [--n 10000] [--seed S] [--timeout 60]",
+   "clever mutate F [--fn NAME] [--max N] [--timeout 60] [--n 100] [--seed S] [--all] [--json] [-o FILE] [--cache DIR]"]
 
 /-- Options of a tool command: `--name value` pairs, `--flag`s and positional arguments. -/
 structure Args where
@@ -76,6 +81,19 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
           (a.flag "--no-vectors") (a.flag "--all") (a.opt "-o")
       | _, _, _, _, _ => usageError usage[1]!
     | none => usageError usage[1]!
+  | "mutate" :: rest => some <|
+    match parseArgs ["--fn", "--max", "--timeout", "--n", "--seed", "-o", "--cache", "--worker"]
+        ["--json", "--all"] rest with
+    | some a =>
+      match a.pos, a.nat "--max" 0, a.nat "--timeout" 60, a.nat "--n" 100, a.nat "--seed" 1 with
+      | [file], some max, some timeout, some n, some seed =>
+        match a.opt "--worker" with
+        | some job => Tools.runWorker file job (a.opt "--cache" |>.getD "out/proof-cache")
+        | none => Tools.cmdProveMutate file
+          { only := a.opt "--fn", max, timeout, n, seed, json := a.flag "--json",
+            all := a.flag "--all", out := a.opt "-o", cache := a.opt "--cache" }
+      | _, _, _, _, _ => usageError usage[3]!
+    | none => usageError usage[3]!
   | "equiv" :: rest => some <|
     match parseArgs ["--n", "--seed", "--timeout"] [] rest with
     | some a =>

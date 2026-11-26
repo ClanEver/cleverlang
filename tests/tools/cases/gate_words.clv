@@ -1,0 +1,11 @@
+// Fixture for `clever gate`: the words `unsafe`, `sorry` and `axiom` as tokens. Fails those
+// three checks, each at one place.
+
+unsafe fun danger(x: U8): U8 = x
+
+fun axiom(x: U8): U8 = x
+
+export fun ok(x: U8): U8 = axiom(x)
+
+law ok_id(x: U8): ok(x) == x
+  proof by lean: sorry

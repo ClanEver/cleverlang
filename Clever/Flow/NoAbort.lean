@@ -117,37 +117,47 @@ def roots (f : Core.Func) : List String :=
   if f.isSuspend then entry ++ [f.name ++ "$new", f.name ++ "$step", f.name ++ "$body$new", f.name ++ "$body$step"]
   else entry
 
-/-- One report line per `@noabort` function, and whether every obligation holds. -/
-def report (core : Core.Program) (m : Module) : List String × Bool := Id.run do
-  let mut lines : List String := []
-  let mut ok := true
-  for f in core.funcs.filter (·.noabort) do
+/-- What the obligation of one `@noabort` function came to. -/
+structure Verdict where
+  func   : String
+  strict : Bool
+  ok     : Bool
+  /-- The remaining trap sites (the recursive functions are counted in `checkPoints`). -/
+  reach  : Reach
+  /-- The line of the report. -/
+  line   : String
+  deriving Inhabited
+
+/-- The verdict of every `@noabort` function of `core` on the module `m`. -/
+def verdicts (core : Core.Program) (m : Module) : List Verdict :=
+  (core.funcs.filter (·.noabort)).map fun f =>
     let r := reach m (roots f)
-    if r.funcs.isEmpty then
-      -- nothing to check is not a proof (a `suspend` function no task or entry point uses)
-      ok := false
-      lines := lines ++ [s!"noabort     {f.name}: FAILED (no code in this build to check)"]
-      continue
     let recs := recursive m r.funcs
     let r := { r with checkPoints := r.checkPoints + recs.length }
     let recNote := if recs.isEmpty then "" else s!"; recursive: {", ".intercalate recs}"
     let counts := s!"allocates: {if r.allocates then "yes" else "no"}, check points: {r.checkPoints}, host calls: {r.hostCalls}"
-    if !r.sites.isEmpty then
-      ok := false
+    let mk (ok : Bool) (line : String) : Verdict :=
+      { func := f.name, strict := f.noabortStrict, ok, reach := r, line }
+    if r.funcs.isEmpty then
+      -- nothing to check is not a proof (a `suspend` function no task or entry point uses)
+      mk false s!"noabort     {f.name}: FAILED (no code in this build to check)"
+    else if !r.sites.isEmpty then
       let sites := r.sites.map fun s =>
         let whereAt := if s.info.pos.line == 0 then "" else s!" at {s.info.pos.line}:{s.info.pos.col}"
         s!"{s.func}: {s.reason}{whereAt}"
-      lines := lines ++ [s!"noabort     {f.name}: FAILED (sites {"; ".intercalate sites})"]
+      mk false s!"noabort     {f.name}: FAILED (sites {"; ".intercalate sites})"
     else if f.noabortStrict then
       if r.allocates || r.checkPoints > 0 || r.hostCalls > 0 then
-        ok := false
-        lines := lines ++ [s!"noabort     {f.name}: FAILED (strict: {counts}{recNote})"]
+        mk false s!"noabort     {f.name}: FAILED (strict: {counts}{recNote})"
       else
-        lines := lines ++ [s!"noabort     {f.name}: noabort: proven"]
+        mk true s!"noabort     {f.name}: noabort: proven"
     else
-      lines := lines ++
-        [s!"noabort     {f.name}: noabort (excluding resource, boundary and host traps): proven ({counts})"]
-  return (lines, ok)
+      mk true s!"noabort     {f.name}: noabort (excluding resource, boundary and host traps): proven ({counts})"
+
+/-- One report line per `@noabort` function, and whether every obligation holds. -/
+def report (core : Core.Program) (m : Module) : List String × Bool :=
+  let vs := verdicts core m
+  (vs.map (·.line), vs.all (·.ok))
 
 /-- Check every exported function (and everything reachable from it in `m`) for `--freestanding`:
 zero remaining traps (including boundary/resource traps), no recursion (a stack check point:

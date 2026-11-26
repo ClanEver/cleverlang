@@ -150,6 +150,9 @@ clever laws F.clv --cex
 # Mutation-test specifications: plant bugs in code and verify laws catch them
 clever spec-mutate F.clv
 
+# The same with proofs instead of tests: which changes do the proven laws not notice?
+clever mutate F.clv
+
 # Differential equivalence check between two functions (e.g. fast vs spec)
 clever equiv F.clv fastFn specFn
 ```
@@ -159,6 +162,19 @@ Cross-check Clever kernel laws against Lean's own kernel as a second opinion:
 ```sh
 clever prove F.clv --via lean
 ```
+
+---
+
+## One Command: `clever gate`
+
+```sh
+clever gate F.clv -o receipt.json
+```
+
+runs every check at once (`@noabort`, all laws proven, axioms, no trap or heap identifier in the
+C, no wasm import or live `unreachable`, no `unsafe` / `sorry` / `axiom`, the `declassify`
+inventory) and writes a deterministic JSON receipt. `--allow CHECK` relaxes a check and is
+recorded. [The guide](../guides/GATE.md) has the checks, the exit codes and the receipt.
 
 ---
 

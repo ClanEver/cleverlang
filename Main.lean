@@ -525,7 +525,7 @@ def mainCompiler (argv : List String) : IO UInt32 := do
           | some act => act
           | none => do
             IO.eprintln usage
-            for l in Cli.Core.usage ++ Cli.Checks.usage ++ Cli.Measure.usage ++ Cli.Tools.usage ++ Cli.Vector.usage ++ Cli.Safety.usage ++ Cli.Metal.usage ++ Cli.Cuda.usage ++ Cli.Runtime.usage ++ Cli.Effects.usage ++ Cli.Interop.usage ++ Cli.Pkg.usage ++ Cli.Script.usage ++ Cli.Trust.usage ++ Cli.Sim.usage ++ Cli.Kernel.usage do
+            for l in Cli.Core.usage ++ Cli.Checks.usage ++ Cli.Measure.usage ++ Cli.Tools.usage ++ Cli.Vector.usage ++ Cli.Safety.usage ++ Cli.Metal.usage ++ Cli.Cuda.usage ++ Cli.Runtime.usage ++ Cli.Effects.usage ++ Cli.Interop.usage ++ Cli.Pkg.usage ++ Cli.Script.usage ++ Cli.Trust.usage ++ Cli.Gate.usage ++ Cli.Sim.usage ++ Cli.Kernel.usage do
               IO.eprintln ("  " ++ l)
             return 2
 
@@ -542,6 +542,9 @@ def main (argv0 : List String) : IO UInt32 := do
   -- `clever prove` / `clever trust` (SPEC-v1 §11.4, §11.5) and the law tools (§11.1–§11.3)
   -- take the raw arguments
   match Cli.Trust.dispatch argv with
+  | some act => act
+  | none =>
+  match Cli.Gate.dispatch argv with
   | some act => act
   | none =>
   match Cli.Core.dispatch argv with

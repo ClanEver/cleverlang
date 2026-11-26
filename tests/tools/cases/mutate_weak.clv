@@ -1,0 +1,12 @@
+// Fixture for `clever mutate`: a law that says too little, one that is not proven, and a
+// function no law reaches.
+
+fun canon(x: U8): U8 = if (x >= 251u8) { x -% 251u8 } else { x }
+
+fun free(x: U8): U8 = x ^ 1u8
+
+// true of `x > 251u8` too: the case x == 251 is not pinned
+law canon_le(x: U8): canon(x) <= x
+  proof by bv
+
+law canon_open(x: U8): canon(x) < 251u8

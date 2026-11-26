@@ -1,0 +1,7 @@
+// Fixture for `clever gate`: allocates. Fails c-heap (and the checks of the traps that
+// allocation brings with it).
+
+export fun size(n: U8): U64 {
+  val b = Bytes.zeros(n.toU64())
+  b.len
+}

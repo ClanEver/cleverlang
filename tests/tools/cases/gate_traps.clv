@@ -1,0 +1,5 @@
+// Fixture for `clever gate`: a checked addition stays in the code. Fails noabort, c-traps
+// and wasm-unreachable.
+
+@noabort(strict)
+export fun add(a: U32, b: U32): U32 = a + b

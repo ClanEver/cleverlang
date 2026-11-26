@@ -11,8 +11,12 @@ afresh (a mutant that no longer compiles is *stillborn*). Laws, contracts and co
 never changed. The changes, enumerated in source order:
 
 * swap an operator within its class: `+`↔`-`, `+%`↔`-%`, `*`→`+`, `*%`→`+%`, `/`↔`%`,
-  `&`↔`|`↔`^`, `<<`↔`>>`, `<`↔`<=`, `>`↔`>=`, `==`↔`!=`, `&&`↔`||` (also in `x op= e`);
+  `&`↔`|`↔`^`, `<<`↔`>>`, `<`↔`<=`, `>`↔`>=`, `==`↔`!=`, `&&`↔`||` (also in `x op= e`),
+  `rotl(..)`↔`rotr(..)`;
 * an integer literal ± 1 (this covers rotate and shift amounts), a `Bool` literal flipped;
+* a mask literal (an operand of `&`, `|`, `^`) with its highest or lowest set bit cleared, or
+  shifted by one place either way; a computed shift amount `n` becomes `n ^ 1`;
+* drop one side of a `&&` or `||` (one conjunct of a guard);
 * drop a `!` or a `~`;
 * swap two neighbouring positional arguments of a call;
 * replace the condition of an `if` or a `when` arm by `true` / `false`;
@@ -56,6 +60,14 @@ def opSwaps : BinOp → List BinOp
   | .eq => [.ne] | .ne => [.eq]
   | .and => [.or] | .or => [.and]
 
+/-- The masks a mask literal is replaced by: the highest or lowest set bit cleared, shifted
+right or left by one. `v`, `v + 1` and `v - 1` are left out: every literal has the last two. -/
+def maskVariants (v : Nat) : List Nat :=
+  if v == 0 then [] else
+    let high := 2 ^ v.log2
+    let low := v - (v &&& (v - 1))
+    ([v - high, v - low, v / 2, v * 2].filter fun w => w != v && w != v + 1 && w + 1 != v).eraseDups
+
 private def txt (e : Expr) : String := Core.Elab.exprText e
 
 private def change (old new : Expr) : Change :=
@@ -81,10 +93,27 @@ partial def mutExpr (e : Expr) : List (Change × Expr) :=
     (mutExpr a).map fun (c, a') => (c, .unary p op a')
   | .binary p op l r =>
     (opSwaps op).map (fun op' => (change e (.binary p op' l r), Expr.binary p op' l r)) ++
+    ((match op with
+      | .and | .or => [l, r]
+      | .band | .bor | .bxor =>
+        (match l with
+          | .intLit q v suf => (maskVariants v).map fun w => Expr.binary p op (.intLit q w suf) r
+          | _ => []) ++
+        (match r with
+          | .intLit q v suf => (maskVariants v).map fun w => Expr.binary p op l (.intLit q w suf)
+          | _ => [])
+      | .shl | .shr => match r with
+        | .intLit .. => []
+        | _ => [Expr.binary p op l (.binary r.pos .bxor r (.intLit r.pos 1 none))]
+      | _ => []).map fun e' => (change e e', e')) ++
     (mutExpr l).map (fun (c, l') => (c, Expr.binary p op l' r)) ++
     (mutExpr r).map (fun (c, r') => (c, Expr.binary p op l r'))
   | .call p f args =>
     (swapArgs args).map (fun as => (change e (.call p f as), Expr.call p f as)) ++
+    ((match f with
+      | "rotl" => [Expr.call p "rotr" args]
+      | "rotr" => [Expr.call p "rotl" args]
+      | _ => []).map fun e' => (change e e', e')) ++
     (mutArgs args).map fun (c, as) => (c, .call p f as)
   | .tyCall p f ts args => (mutArgs args).map fun (c, as) => (c, .tyCall p f ts as)
   | .methodCall p recv m args =>
