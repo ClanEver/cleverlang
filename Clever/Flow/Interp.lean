@@ -55,7 +55,9 @@ whose ranges overlap and an `assume` whose condition is 0 are errors too: both m
 ## Budget, externs, depth
 Every executed instruction (and every loop back edge) costs one unit of fuel; running out is
 the error `"Interp: out of fuel …"`. Calls to imports go to `Config.host` (default: error).
-The call depth is bounded by `Config.maxDepth` (error when exceeded).
+The call depth is bounded by `Config.maxDepth`: the call that exceeds it is the trap
+`stack overflow` (SPEC-v3 §2.5). The limit is the interpreter's own, not part of a program's
+meaning: compiled code takes the same trap at a depth that depends on the build.
 -/
 
 namespace Clever.Flow.Interp
@@ -174,7 +176,7 @@ structure Config where
   fuel     : Nat := 100000000
   /-- Implementation of imports. -/
   host     : ExternFn := noHost
-  /-- Maximum call depth (nested Flow calls). -/
+  /-- Maximum call depth (nested Flow calls); one more is the trap `stack overflow`. -/
   maxDepth : Nat := 100000
   /-- The world of a run of `main` (`none`: the standard capabilities are unavailable). -/
   world    : Option World := none
@@ -1909,7 +1911,7 @@ partial def callF (P : Prog) (fi : Nat) (args : Array RV) (M : Mem) (sp fuel dep
     Res :=
   let f := P.funcs[fi]!
   if depth > P.maxDepth then
-    ⟨.err s!"Interp: call depth limit ({P.maxDepth}) exceeded calling `{f.name}`", #[], M, sp, fuel⟩
+    ⟨.trap .stackOverflow, #[], M, sp, fuel⟩
   else
   let L := setDsts (Array.replicate f.nLocals RV.undef) f.params args
   let r := exec P f depth f.body 0 L M sp fuel

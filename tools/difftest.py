@@ -35,7 +35,8 @@ the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fix
                 block, trap reasons included;
     on c / wasm an expected `trap: ...` only has to trap (the reason is
     interpreter-only), and only the signal of `__builtin_trap()` / a wasm `unreachable`
-    counts: any other crash is an ERROR. Programs that take buffers are also built with
+    counts: any other crash is an ERROR (an expected `trap: stack overflow` also counts
+    V8's call stack error on wasm and JS, `engine_expect`). Programs that take buffers are also built with
     ASan + UBSan, and programs with assumptions with `-DCLEVER_CHECK_ASSUMES`; programs
     with a guard the linear engine removed are also built with `clever c --check-elisions`
     (every such removal kept as a checked assumption, SPEC-v2 §1.7).
@@ -212,6 +213,22 @@ def native_expect(text):
     return Ulp(r, text.ulp) if isinstance(text, Ulp) else r
 
 
+# SPEC-v3 §2.5: on wasm and JS an unbounded recursion ends at the engine's own call stack limit,
+# which both specifications leave to the engine: V8 throws this. It stands for the trap `stack
+# overflow` and for nothing else: any other expectation fails on it. The module's own stack in
+# linear memory may end first, a trap of the module (wasm --direct, JS).
+STACK_OVERFLOW = "trap: stack overflow"
+ENGINE_STACK = "ERROR Maximum call stack size exceeded"
+
+
+def engine_expect(text, got, trap):
+    """What a wasm / JS harness line must be for an expected `clever run` block: `trap` is how
+    the target shows the trap of `text`, if it is one."""
+    if text == STACK_OVERFLOW and got == ENGINE_STACK:
+        return got
+    return trap if text.startswith("trap:") else native_expect(text)
+
+
 # What every tier leaves out because it costs much and finds little (2026-11-14, tests/README):
 # the reference interpreter (interp-spec) does not run lib/ (its crypto programs were most of
 # its time; tests/cases exercise the same instructions), lib/ programs are not rebuilt under
@@ -232,10 +249,11 @@ def trim_targets(src, targets, quick_unchanged=False):
 
 
 # Programs also built with ASan + UBSan (SPEC-v1 §2 F6): the features that take buffers.
-SANITIZED = ("sl_", "vec_", "req_", "par_", "tup_", "carry_", "view_", "heap_", "mem_limit_")
+SANITIZED = ("sl_", "vec_", "req_", "par_", "tup_", "carry_", "view_", "heap_", "mem_limit_",
+             "stack_")
 SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 # Traps the Lean model does not model (SPEC-v3 §2.5): those calls are skipped there.
-RESOURCE_TRAPS = ("trap: out of memory", "trap: stack overflow")
+RESOURCE_TRAPS = ("trap: out of memory", STACK_OVERFLOW)
 # Interpreter calls per `clever run --calls` process, at least (a program's calls are split in
 # up to --jobs chunks of this size or more, so long call lists still run in parallel).
 INTERP_CHUNK = 24
@@ -312,7 +330,7 @@ class Cell:
 # table the Node driver reads are hashed per program (`harness_artifacts`), as is
 # tools/wasm_run.mjs, which runs the wasm and JS calls itself.
 # ############################################################################################
-CACHE_VERSION = "4"
+CACHE_VERSION = "5"
 # One cache for every worktree of the repository (the keys hold no worktree path, so a
 # result recorded in one worktree is sound in another): `clever-difftest-cache` in git's
 # common directory. CLEVER_DIFFTEST_CACHE=0 turns it off; any other value but 1 is the
@@ -872,7 +890,7 @@ class Runner:
         lines = so.splitlines()
         for i, (fn, args, want) in enumerate(calls):
             got = sigs[fn].native_got(lines[i]) if i < len(lines) else f"<missing> {short(se, 200)}"
-            w = native_expect(want)
+            w = engine_expect(want, got, "TRAP")
             cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
 
     def wasm_direct(self, name, src, sigs, calls, cell):
@@ -905,7 +923,7 @@ class Runner:
         for i, (fn, args, want) in enumerate(calls):
             got = sigs[fn].native_got(lines[i]) if i < len(lines) else f"<missing> {short(se, 200)}"
             # the trap reason is compared too: the JS target throws the interpreter's text
-            w = "TRAP " + want[len("trap: "):] if want.startswith("trap:") else native_expect(want)
+            w = engine_expect(want, got, "TRAP " + want[len("trap: "):])
             cell.add(got == w, f"{fn} {' '.join(args)}: want {short(w, 120)!r}, got {short(got, 120)!r}")
 
     # -- Lean model

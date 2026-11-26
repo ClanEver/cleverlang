@@ -1,6 +1,5 @@
 import Clever.Core.Core
-import Clever.Flow.IR
-import Std.Data.HashSet
+import Clever.Flow.CallGraph
 
 /-!
 # Clever.Flow.NoAbort — the `@noabort` obligation (SPEC-v3 §4.3)
@@ -21,8 +20,9 @@ externs and capability members: those are counted separately (`allocates`, `chec
 `check points` counts the `boundary` traps and the reachable functions of recursive
 strongly connected components of the call graph (SPEC-v3 §2.5: each is a stack check point;
 `decreases` bounds termination, not depth, so a recursive function's stack is not bounded
-at compile time). An export's own entry is not counted: its chain is bounded and computed
-at compile time.
+at compile time). The C printer puts its stack check at the entry of exactly these functions
+(`Backend.C`, "Stack checks"); they are no Flow instructions, so they are counted here from
+the call graph.
 
 Owner: `effects`.
 -/
@@ -55,7 +55,7 @@ def isMmioSymbol (n : String) : Bool := n.startsWith "clever_mmio_"
 
 /-- Is this trap reason excluded from the plain `@noabort` obligation (resource and boundary traps)? -/
 def excluded : TrapReason → Bool
-  | .outOfMemory | .boundary => true
+  | .outOfMemory | .stackOverflow | .boundary => true
   | _ => false
 
 mutual
@@ -104,37 +104,18 @@ where
           let (r, _, next) := scan m n (r, []) f.body
           go (work ++ next) (n :: seen) { r with funcs := r.funcs ++ [n] }
 
-/-- The direct and `par` callees of a body (the call kinds `scan` follows). -/
-partial def callees : List Inst → List String
-  | [] => []
-  | i :: rest =>
-    (match i with
-      | .call .direct _ c _ => [c]
-      | .par c _ _ => [c]
-      | .block _ b | .loop _ b => callees b
-      | .ite _ t e => callees t ++ callees e
-      | _ => []) ++ callees rest
-
-/-- Does `target` lie on a call path from the functions of `work` (`succ`: callees)? -/
-partial def reaches (succ : String → List String) (target : String) :
-    List String → Std.HashSet String → Bool
-  | [], _ => false
-  | n :: more, seen =>
-    if n == target then true
-    else if seen.contains n then reaches succ target more seen
-    else reaches succ target (succ n ++ more) (seen.insert n)
-
-/-- The functions of `names` on a cycle of `m`'s call graph (self or mutual recursion):
-the members of recursive strongly connected components among them. -/
+/-- The functions of `names` on a cycle of `m`'s call graph (`CallGraph.recursive`). -/
 def recursive (m : Module) (names : List String) : List String :=
-  let succ : String → List String := fun n =>
-    match m.funcs.find? (·.name == n) with
-    | some f => (callees f.body).eraseDups
-    | none => []
-  names.filter fun n => reaches succ n (succ n) {}
+  let r := CallGraph.recursive m
+  names.filter r.contains
 
-/-- The Flow entry points of Core function `f`. -/
-def roots (f : Core.Func) : List String := [f.name, Core.implName f.name]
+/-- The Flow entry points of Core function `f`. A `suspend` function is its frame's
+constructor and its step function (`Flow.Coro`; `f$body` for an exported one, whose own name
+is the wrapper that runs the scheduler). -/
+def roots (f : Core.Func) : List String :=
+  let entry := [f.name, Core.implName f.name]
+  if f.isSuspend then entry ++ [f.name ++ "$new", f.name ++ "$step", f.name ++ "$body$new", f.name ++ "$body$step"]
+  else entry
 
 /-- One report line per `@noabort` function, and whether every obligation holds. -/
 def report (core : Core.Program) (m : Module) : List String × Bool := Id.run do
@@ -142,6 +123,11 @@ def report (core : Core.Program) (m : Module) : List String × Bool := Id.run do
   let mut ok := true
   for f in core.funcs.filter (·.noabort) do
     let r := reach m (roots f)
+    if r.funcs.isEmpty then
+      -- nothing to check is not a proof (a `suspend` function no task or entry point uses)
+      ok := false
+      lines := lines ++ [s!"noabort     {f.name}: FAILED (no code in this build to check)"]
+      continue
     let recs := recursive m r.funcs
     let r := { r with checkPoints := r.checkPoints + recs.length }
     let recNote := if recs.isEmpty then "" else s!"; recursive: {", ".intercalate recs}"
@@ -164,10 +150,12 @@ def report (core : Core.Program) (m : Module) : List String × Bool := Id.run do
   return (lines, ok)
 
 /-- Check every exported function (and everything reachable from it in `m`) for `--freestanding`:
-zero remaining traps (including boundary/resource traps), zero heap allocations, zero `par`/task
-runtime calls, and zero non-MMIO external calls. -/
+zero remaining traps (including boundary/resource traps), no recursion (a stack check point:
+freestanding code has no thread stack bounds to check against and no trap to take), zero heap
+allocations, zero `par`/task runtime calls, and zero non-MMIO external calls. -/
 def checkFreestanding (m : Module) : List String × Bool := Id.run do
   let mut errs : List String := []
+  let recSet := CallGraph.recursive m
   for (_, f) in m.exports do
     let r := reach m [f.name]
     if !r.sites.isEmpty then
@@ -177,6 +165,9 @@ def checkFreestanding (m : Module) : List String × Bool := Id.run do
       errs := errs ++ [s!"freestanding {f.name}: remaining trap sites ({" ; ".intercalate sites})"]
     if r.allocates then
       errs := errs ++ [s!"freestanding {f.name}: heap allocation is forbidden in `--freestanding` mode"]
+    let recs := r.funcs.filter recSet.contains
+    unless recs.isEmpty do
+      errs := errs ++ [s!"freestanding {f.name}: recursion is forbidden in `--freestanding` mode, there is no stack check (recursive: {", ".intercalate recs})"]
     if r.checkPoints > 0 then
       errs := errs ++ [s!"freestanding {f.name}: boundary/stack traps ({r.checkPoints}) are forbidden in `--freestanding` mode"]
     if r.hostCalls > 0 then

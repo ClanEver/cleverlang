@@ -1,6 +1,7 @@
 import Std.Data.HashMap
 import Clever.Flow.Atomic
 import Clever.Flow.Locked
+import Clever.Flow.CallGraph
 import Clever.Flow.IR
 import Clever.Prim.Hw
 import Clever.Prim.GpuHw
@@ -65,6 +66,18 @@ experimental-mv ABI the linked module has Clever's wasm ABI (tools/README.md: U1
   `brIf c l` ↦ `if (c) goto l;`. Only referenced labels are printed.
 * A non-void function whose body may fall off the end gets a trailing `__builtin_trap()`
   (Flow forbids falling off; this keeps the C well defined and silences `-Wreturn-type`).
+
+## Stack checks (SPEC-v3 §2.5)
+Native code of a recursive function (a member of a call graph cycle of the emitted unit,
+`CallGraph.recursive`) starts with a stack check: the frame's address against the thread's
+limit, else the trap `stack overflow` (`__builtin_trap()`, status 14 with `--trap=return`).
+The limit is a hidden last parameter: the function's body is the C function `clv_g_NAME`, and
+`NAME` itself is a wrapper that passes `clv_stack_limit()` (`stackPrelude`), so that a call
+from one recursive function to another is one compare and no thread-local access. Every other
+function is printed as without the check. The wasm32 dialect has none (the engine's own call
+stack limit traps, and the shadow stack is placed first), and freestanding C rejects
+recursion. The check is tested, not proven: the reserve below the limit (`stackReserve`) is an
+estimate of the frames clang makes.
 
 ## Checks
 The printer also type-checks the module against the exact forms of `IR.lean` (plus the relaxed
@@ -211,6 +224,7 @@ def _root_.Clever.Flow.TrapReason.status : TrapReason → Nat
   | .overflow => 1 | .divByZero => 2 | .outOfBounds => 3 | .badShift => 4
   | .unreachable => 5 | .contract => 6 | .overlap => 7 | .measure => 8
   | .recMeasure => 9 | .unwrap => 10 | .outOfMemory => 11 | .deadlock => 12 | .boundary => 13
+  | .stackOverflow => 14
 
 /-- The status of an export called while the module is in the trapped state. -/
 def statusResetRequired : Nat := 255
@@ -234,6 +248,8 @@ structure FCtx where
   in `mayTrap` after the callee returned with the flag set. -/
   trapRet : Bool := false
   mayTrap : Std.HashMap String Unit := {}
+  /-- The function has a stack check, so the limit is its parameter `clv_sl`. -/
+  guarded : Bool := false
   /-- Pointer locals whose every write is the address of a data segment, with the smallest
   alignment of those segments: a scaled index from them is printed as typed pointer
   arithmetic (`addrExpr`). -/
@@ -259,6 +275,8 @@ structure MCtx where
   /-- `--trap=return` (see `FCtx.trapRet`). -/
   trapRet : Bool := false
   mayTrap : Std.HashMap String Unit := {}
+  /-- The functions with a stack check (module doc, "Stack checks"). -/
+  guarded : Std.HashSet String := {}
   /-- `-g`: the file of the `#line` directives (`HostOpts.debugFile`). -/
   debugFile : Option String := none
 
@@ -474,6 +492,10 @@ def retTyName (rs : List VTy) : String :=
   | [] => "void"
   | [t] => vTy t
   | ts => "struct clv_ret_" ++ "_".intercalate (ts.map tyTag)
+
+/-- The C function holding the body of a function with a stack check, which is printed as
+`cname` otherwise. No other name starts with `clv_g_` (`validSymbol`). -/
+def guardName (cname : String) : String := "clv_g_" ++ cname
 
 /-- `return` with a zero value of the results (`--trap=return`: the value is never read). -/
 def zeroReturn (rs : List VTy) : String :=
@@ -711,6 +733,10 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     unless dsts.length == rs.length do
       fail s!"C backend: function {fc.fname}: call to {callee} binds {dsts.length} results, it returns {rs.length}"
     let ds ← (dsts.zip rs).mapM fun (d, r) => expectDst fc d r s!"call to {callee}"
+    -- from a function with a stack check to another one: pass the thread's limit on
+    let (cname, as_) := if fc.guarded && kind == .direct && mc.guarded.contains callee then
+        (guardName cname, if as_.isEmpty then "clv_sl" else as_ ++ ", clv_sl")
+      else (cname, as_)
     match ds with
     | [] => emit s!"{ind}{cname}({as_});"
     | [d] => emit s!"{ind}{d} = {cname}({as_});"
@@ -853,13 +879,19 @@ partial def mayFallOff (is : List Inst) : Bool :=
   | _ => true
 
 /-- C prototype of a function. -/
-def signature (cname : String) (f : Func) (locals : Std.HashMap LocalId Local) :
-    Except String String := do
+def signature (cname : String) (f : Func) (locals : Std.HashMap LocalId Local)
+    (extra : List String := []) : Except String String := do
   let ps ← f.params.mapM fun id => match locals.get? id with
     | some l => .ok (declareParam l.ty (lname l) (f.readOnly.contains id))
     | none => .error s!"C backend: function {f.name}: parameter {id} is not a declared local"
+  let ps := ps ++ extra
   let ps := if ps.isEmpty then "void" else ", ".intercalate ps
   return s!"{retTyName f.results} {cname}({ps})"
+
+/-- The C prototype of the body of a function with a stack check (module doc). -/
+def guardSignature (cname : String) (f : Func) (locals : Std.HashMap LocalId Local) :
+    Except String String :=
+  signature (guardName cname) f locals ["__UINTPTR_TYPE__ clv_sl"]
 
 /-- The pointer locals of `f` written only by `dataAddr`, with the smallest alignment of the
 segments they get (see `FCtx.aligned`). A local with any other write is left out. -/
@@ -904,6 +936,7 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
   let fc : FCtx := { fname := f.name, locals, results := f.results, labels, used, wasm := mc.wasm,
                      freestanding := mc.freestanding,
                      readOnly := f.readOnly, trapRet := mc.trapRet, mayTrap := mc.mayTrap,
+                     guarded := mc.guarded.contains f.name,
                      aligned := dataAligned mc f }
   let body : M Unit := do
     if let some k := mc.count.bind (·.get? f.name) then emit s!"  __atomic_fetch_add(&clv_fcnt[{k}], 1, __ATOMIC_RELAXED);"
@@ -914,7 +947,7 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
       else
         emit "  __builtin_trap(); /* unreachable: fell off the end */"
   let ((), st) ← body.run {}
-  let sig0 ← signature cname f locals
+  let sig0 ← if fc.guarded then guardSignature cname f locals else signature cname f locals
   let sig := if mc.freestanding then "CLV_FREESTANDING_FN " ++ sig0 else sig0
   let (reads, writes) := usesDefs f.body
   let readSet : Std.HashMap LocalId Unit := reads.foldl (fun m i => m.insert i ()) {}
@@ -935,10 +968,20 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
   -- `-g`: the declarations (the prologue) belong to the first statement's line, where a
   -- breakpoint on the function stops
   let entryLine := if mc.debugFile.isSome then (st.out.find? (·.startsWith "#line ")).toList else []
-  let reference := entryLine ++ decls.toList ++ st.stackDecl.toList ++ voids.toList ++ st.out.toList
+  -- the stack check and the wrapper that passes the limit (module doc, "Stack checks")
+  let check := if !fc.guarded then [] else
+    let trap := if fc.trapRet then
+        s!"\{ clv_trap_set({TrapReason.stackOverflow.status}u); {zeroReturn f.results} }"
+      else "__builtin_trap();"
+    [s!"  if (CLV_STACK_LOW(clv_sl)) {trap} /* {TrapReason.stackOverflow} */"]
+  let wrapper ← if !fc.guarded then pure [] else
+    let args := (f.params.filterMap fun p => (locals.get? p).map lname) ++ ["clv_stack_limit()"]
+    let call := s!"{guardName cname}({", ".intercalate args});"
+    pure [(← signature cname f locals) ++ " {", (if f.results.isEmpty then "  " else "  return ") ++ call, "}"]
+  let reference := entryLine ++ decls.toList ++ st.stackDecl.toList ++ check ++ voids.toList ++ st.out.toList
   match f.hw with
   | none => return [hdr, sig ++ " {"] ++ reference ++ ["}"] ++
-      (if mc.debugFile.isSome then [lineResetMarker] else []) ++ [""]
+      (if mc.debugFile.isSome then [lineResetMarker] else []) ++ wrapper ++ [""]
   | some n =>
     -- a GPU intrinsic (Prim/GpuHw.lean): no CPU has the instruction, the body is the code
     if Prim.GpuHw.names.contains n then
@@ -1404,6 +1447,163 @@ def heapHostPrelude (m : Flow.Module) (host : HostOpts) : List String :=
     (if host.heapHost then ["#define CLV_HEAP_HOST 1"] else []) ++
     (heapHostRuntime.splitOn "\n") ++ [""]
 
+/-- The functions of the native unit `m` that get a stack check: the recursive ones.
+`clv$sched$run` is printed as a call of the executor (`runtime/clever_rt.c`); the functions it
+calls back are checked at their own entry. -/
+def stackGuarded (m : Flow.Module) : Std.HashSet String :=
+  (CallGraph.recursive m).erase "clv$sched$run"
+
+/-- An estimate of the stack frame clang makes for `f` without optimization: its `alloca`s, 16
+bytes per local (a vector twice its size), 8 per instruction for spilled temporaries, and the
+saved registers. It is not a bound: of 1104 functions measured with `-fstack-usage`
+(2026-11-25) 5 had larger frames at `-O0` and 6 under ASan, the largest 1.8 times the estimate
+(vector reductions), none at `-O2`; `stackReserve` doubles it. Inlining adds frames up, which
+`stackReserve` does along every call path. -/
+def frameEstimate (f : Func) : Nat :=
+  let is := flatInsts f.body
+  let allocas := is.foldl (fun n i => match i with
+    | .alloca _ size al => n + size + max al 16 | _ => n) 0
+  let locals := f.locals.foldl (fun n l => n + match l.ty with
+    | .vec lane k => max 16 (2 * lane.bytes * k) | _ => 16) 0
+  256 + allocas + locals + 8 * is.length
+
+/-- The bytes kept free below the stack limit: at a call of a function with a stack check the
+check has not run yet, and the functions without one that a checked function calls run on this
+reserve. So it is twice the largest estimate of a path that starts in a function with a check
+(its own frame), goes through functions without one and ends in a function without one or at
+the next check, plus a fixed part for code outside the module: 64 KiB for the trap and the
+runtime of `par`, 256 KiB when the module calls the host or runs tasks (the capability host's
+largest frame is 64 KiB, and libc's name resolution needs more). -/
+partial def stackReserve (m : Flow.Module) (guarded : Std.HashSet String) : Nat := Id.run do
+  let byName : Std.HashMap String Func := m.funcs.foldl (fun h f => h.insert f.name f) {}
+  -- the functions without a check form no cycle, except through `clv$sched$run`
+  let rec chain (n : String) (path : List String) : StateM (Std.HashMap String Nat) Nat := do
+    if path.contains n then return 0
+    let some f := byName.get? n | return 0
+    if guarded.contains n then return frameEstimate f
+    if let some k := (← get).get? n then return k
+    let mut best := 0
+    for c in (CallGraph.callees f).eraseDups do best := max best (← chain c (n :: path))
+    let k := frameEstimate f + best
+    modify (·.insert n k)
+    return k
+  let mut memo : Std.HashMap String Nat := {}
+  let mut worst := 0
+  for f in m.funcs do
+    if guarded.contains f.name then
+      let mut best := 0
+      for c in (CallGraph.callees f).eraseDups do
+        let (k, memo') := (chain c []).run memo
+        memo := memo'
+        best := max best k
+      worst := max worst (frameEstimate f + best)
+  let host := (flatInsts (m.funcs.flatMap (·.body))).any fun
+    | .call .extern _ n _ => !isMmioSymbol n | _ => false
+  let fixed := if host || m.funcs.any (·.name == "clv$sched$run") then 256 else 64
+  return (2 * worst + 1023) / 1024 * 1024 + fixed * 1024
+
+/-- The stack limit of a unit with stack checks (module doc, "Stack checks"; SPEC-v3 §2.5):
+the bounds of the calling thread's stack, asked once per thread, plus the reserve. The entry
+of a recursion reads two thread-locals; the recursion itself compares with its parameter.
+
+* The reserve is at most half of the stack, so that recursion still runs on a small one.
+* On a stack the thread's bounds do not describe (a host's coroutine, or a system without a
+  way to ask) an entry from outside may use `CLV_STACK_FOREIGN` bytes below its frame; the
+  host must provide them and can state another size with `-D`.
+* Sanitizers make frames several times larger, so the reserve is. -/
+def stackPrelude (reserve : Nat) : List String := [
+  "/* stack checks of recursive functions (SPEC-v3 §2.5) */",
+  "#if defined(__has_feature)",
+  "#if __has_feature(address_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)",
+  "#define CLV_STACK_SCALE 4u",
+  "#endif",
+  "#if __has_feature(thread_sanitizer)",
+  "#define CLV_STACK_TSAN 1",
+  "#endif",
+  "#endif",
+  "#if !defined(CLV_STACK_SCALE) && (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__))",
+  "#define CLV_STACK_SCALE 4u",
+  "#endif",
+  "#if !defined(CLV_STACK_SCALE)",
+  "#define CLV_STACK_SCALE 1u",
+  "#endif",
+  s!"#define CLV_STACK_RESERVE ((size_t)({reserve}u * CLV_STACK_SCALE))",
+  "#if !defined(CLV_STACK_FOREIGN)",
+  "#define CLV_STACK_FOREIGN 262144u",
+  "#endif",
+  "#define CLV_STACK_LOW(limit) __builtin_expect((__UINTPTR_TYPE__)__builtin_frame_address(0) < (limit), 0)",
+  "#if defined(__APPLE__)",
+  "/* declared here, not included: the header's other names may be names of exports, and code",
+  "   after this unit (clever_io.c) sets its own feature macros before the headers */",
+  "struct _opaque_pthread_t;",
+  "extern struct _opaque_pthread_t *pthread_self(void);",
+  "extern void *pthread_get_stackaddr_np(struct _opaque_pthread_t *);",
+  "extern size_t pthread_get_stacksize_np(struct _opaque_pthread_t *);",
+  "#elif defined(__linux__)",
+  "/* the C library's functions under names of our own: no header, as above. pthread_t is a",
+  "   word and pthread_attr_t at most 64 bytes on 64-bit Linux; RLIMIT_STACK is 3 */",
+  "extern __UINTPTR_TYPE__ clv_pthread_self(void) __asm__(\"pthread_self\");",
+  "extern int clv_pthread_getattr_np(__UINTPTR_TYPE__, void *) __asm__(\"pthread_getattr_np\");",
+  "extern int clv_pthread_attr_getstack(const void *, void **, size_t *) __asm__(\"pthread_attr_getstack\");",
+  "extern int clv_pthread_attr_destroy(void *) __asm__(\"pthread_attr_destroy\");",
+  "#include <sys/syscall.h>",
+  "extern long clv_syscall(long, ...) __asm__(\"syscall\");",
+  "extern int clv_getpid(void) __asm__(\"getpid\");",
+  "extern int clv_getrlimit(int, __UINT64_TYPE__ *) __asm__(\"getrlimit\");",
+  "#endif",
+  "/* this thread's limit (lowest usable address plus the reserve) and the bytes above it, and",
+  "   the lowest usable address; 0 before the first use */",
+  "static _Thread_local __UINTPTR_TYPE__ clv_stk_limit, clv_stk_size, clv_stk_low;",
+  "static __attribute__((noinline, cold)) __UINTPTR_TYPE__ clv_stack_limit_slow(__UINTPTR_TYPE__ sp) {",
+  "  if (clv_stk_low == 0) {",
+  "    __UINTPTR_TYPE__ low = 0, size = 0;",
+  "#if defined(__APPLE__)",
+  "    size = pthread_get_stacksize_np(pthread_self());",
+  "    low = (__UINTPTR_TYPE__)pthread_get_stackaddr_np(pthread_self()) - size;",
+  "#elif defined(__linux__)",
+  "    _Alignas(16) unsigned char a[256];",
+  "    if (clv_pthread_getattr_np(clv_pthread_self(), a) == 0) {",
+  "      void *p = 0; size_t n = 0;",
+  "      if (clv_pthread_attr_getstack(a, &p, &n) == 0) { low = (__UINTPTR_TYPE__)p; size = n; }",
+  "      clv_pthread_attr_destroy(a);",
+  "      if (low && clv_syscall(SYS_gettid) == (long)clv_getpid()) { /* the main thread */",
+  "#if !defined(__GLIBC__)",
+  "        /* musl probes the mappings below: what the stack has grown to, and any mapping next to it */",
+  "        __UINT64_TYPE__ r[2];",
+  "        if (clv_getrlimit(3, r) == 0) {",
+  "          __UINTPTR_TYPE__ lim = r[0] == ~(__UINT64_TYPE__)0 ? 8388608u : (__UINTPTR_TYPE__)r[0];",
+  "          if (lim < low + size) { low = low + size - lim; size = lim; }",
+  "        }",
+  "#endif",
+  "        /* the kernel stops its growth 1 MiB above the next mapping */",
+  "        __UINTPTR_TYPE__ gap = size / 4 < 1048576u ? size / 4 : 1048576u;",
+  "        low += gap;",
+  "        size -= gap;",
+  "      }",
+  "    }",
+  "#endif",
+  "    __UINTPTR_TYPE__ res = CLV_STACK_RESERVE < size / 2 ? CLV_STACK_RESERVE : size / 2;",
+  "#if defined(CLV_STACK_TSAN) || defined(__SANITIZE_THREAD__)",
+  "    /* ThreadSanitizer records at most 65536 nested calls */",
+  "    if (size - res > 2097152u) res = size - 2097152u;",
+  "#endif",
+  "    clv_stk_low = low ? low : 1;",
+  "    clv_stk_limit = low + res;",
+  "    clv_stk_size = size - res;",
+  "    if (sp - clv_stk_limit < clv_stk_size) return clv_stk_limit;",
+  "  }",
+  "  /* below the limit of this thread's stack: the caller's check fails */",
+  "  if (sp < clv_stk_limit && sp >= clv_stk_low) return clv_stk_limit;",
+  "  /* another stack: CLV_STACK_FOREIGN bytes from here, the reserve included */",
+  "  if (sp <= CLV_STACK_FOREIGN) return 0;",
+  "  return sp - CLV_STACK_FOREIGN + (CLV_STACK_RESERVE < CLV_STACK_FOREIGN / 2 ? CLV_STACK_RESERVE : CLV_STACK_FOREIGN / 2);",
+  "}",
+  "static inline __attribute__((unused)) __UINTPTR_TYPE__ clv_stack_limit(void) {",
+  "  __UINTPTR_TYPE__ sp = (__UINTPTR_TYPE__)__builtin_frame_address(0);",
+  "  return __builtin_expect(sp - clv_stk_limit < clv_stk_size, 1) ? clv_stk_limit : clv_stack_limit_slow(sp);",
+  "}",
+  ""]
+
 /-- The trap flag of a `--trap=return` unit (SPEC-v3 §2.4). -/
 def trapPrelude (wasm : Bool) : List String :=
   ["/* --trap=return (SPEC-v3 §2.4): a trap stores its status in clv_trapped and returns; every",
@@ -1411,7 +1611,7 @@ def trapPrelude (wasm : Bool) : List String :=
    "   the status (0 = ok, 1 overflow, 2 division by zero, 3 index out of bounds, 4 shift amount",
    "   out of range, 5 unreachable, 6 precondition failed, 7 overlapping borrows, 8 loop measure,",
    "   9 recursion measure, 10 unwrapped an empty value, 11 out of memory, 12 deadlock,",
-   "   13 invalid value at a boundary,",
+   s!"   13 invalid value at a boundary, {TrapReason.stackOverflow.status} stack overflow,",
    s!"   {statusResetRequired} trapped, reset required) and writes its results through a last pointer parameter. */",
    "#define CLV_TRAP_RETURN 1",
    s!"#define CLV_STATUS_OUT_OF_MEMORY {TrapReason.outOfMemory.status}u",
@@ -1431,11 +1631,13 @@ def trapPrelude (wasm : Bool) : List String :=
      "}"]) ++ [""]
 
 /-- The functions of `m` that can return with the trap flag set (`--trap=return`): those
-with a `trap` or a `halloc`, and their callers (direct calls and `par`). -/
-def trapClosure (m : Flow.Module) : Std.HashMap String Unit := Id.run do
+with a `trap` or a `halloc`, those with a stack check (`guarded`), and their callers (direct
+calls and `par`). -/
+def trapClosure (m : Flow.Module) (guarded : Std.HashSet String := {}) : Std.HashMap String Unit := Id.run do
   let calls := m.funcs.map fun f =>
     let is := flatInsts f.body
-    (f.name, is.any (fun | .trap .. | .halloc .. | .hrealloc .. => true | _ => false),
+    (f.name, guarded.contains f.name ||
+        is.any (fun | .trap .. | .halloc .. | .hrealloc .. => true | _ => false),
       is.filterMap fun | .call .direct _ c _ => some c | .par c _ _ => some c | _ => none)
   let mut set : Std.HashMap String Unit :=
     calls.foldl (fun h (n, t, _) => if t then h.insert n () else h) {}
@@ -1518,7 +1720,11 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
   let m := if wrapped.isEmpty then m else
     { m with funcs := m.funcs.map fun f =>
         if (wrapped.lookup f.name).isSome then { f with export_ := none } else f }
-  let mayTrap := if host.trapReturn then trapClosure m else {}
+  -- the recursive functions: each gets a stack check in native code (SPEC-v3 §2.5)
+  let guarded := if wasm then {} else stackGuarded m
+  if freestanding && !guarded.isEmpty then
+    throw s!"C backend (--freestanding): recursion is forbidden in freestanding mode, there is no stack check (recursive: {", ".intercalate (CallGraph.recursiveNames m)})"
+  let mayTrap := if host.trapReturn then trapClosure m guarded else {}
   let mut globals : Std.HashMap String Unit := {}
   let mut imports : Std.HashMap String (String × Import) := {}
   for (im, k) in m.imports.zipIdx do
@@ -1567,7 +1773,7 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
   let mc : MCtx := { funcs, imports, datas, dataAlign, wasm, freestanding,
                      debugFile := host.debugFile,
                      count := if count then some fidx else none,
-                     trapRet := host.trapReturn, mayTrap }
+                     trapRet := host.trapReturn, mayTrap, guarded }
   -- structs for multi-result functions / imports
   let multi := (m.funcs.map (·.results) ++ m.imports.map (·.results)).filter (·.length ≥ 2)
   let mut structNames : List String := []
@@ -1604,6 +1810,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
       if f.results.any isVec || f.paramTys.any isVec || hwInline then
         protos := protos ++ ["static inline " ++ fsAttr ++ sig ++ " __attribute__((unused, always_inline));"]
       else protos := protos ++ ["static " ++ fsAttr ++ sig ++ " __attribute__((unused));"]
+    if guarded.contains f.name then
+      protos := protos ++ ["static " ++ (← guardSignature cname f locals) ++ " __attribute__((unused));"]
   let allInsts0 := m.funcs.flatMap fun f => flatInsts f.body
   let usedExt : Std.HashMap String Unit := allInsts0.foldl (fun h i => match i with
     | .call .extern _ n _ => h.insert n () | _ => h) {}
@@ -1745,6 +1953,7 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
       ["#ifndef CLEVER_CHECK_ASSUMES",
        "#error \"built with --check-elisions: compile with -DCLEVER_CHECK_ASSUMES\"",
        "#endif", ""] else []) ++
+    (if guarded.isEmpty then [] else stackPrelude (stackReserve m guarded)) ++
     (if parNames.isEmpty || wasm then [] else parPrelude ++ [""]) ++
     (if tasksPar then tasksPrelude ++ [""] else []) ++
     (let hws := (m.funcs.filterMap (·.hw)).eraseDups.filterMap Prim.Hw.find?

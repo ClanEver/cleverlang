@@ -66,6 +66,8 @@ expect_exit 0 wasm tests/effects/noabort_ensures.clv --use-proofs "$M" --require
 expect_exit 1 wasm tests/effects/noabort_ensures.clv --require-noabort -o "$OUT/ne.wasm"
 expect_exit 1 c tests/effects/noabort_ensures.clv --use-proofs "$OUT/noabort_ok.proofs.json" --require-noabort -o "$OUT/ne.c"
 expect_exit 1 c tests/effects/noabort_recursion.clv --require-noabort -o "$OUT/nr.c"
+expect_exit 1 wasm tests/effects/noabort_recursion.clv --require-noabort -o "$OUT/nr.wasm"
+expect_exit 1 wasm tests/effects/noabort_recursion.clv --direct --require-noabort -o "$OUT/nr.wasm"
 expect_exit 2 js tests/effects/noabort_ensures.clv --require-noabort -o "$OUT/ne.js"
 # the arithmetic `ensures` of noabort_ensures_expr is assumed at the call site
 expect_exit 0 c tests/effects/noabort_ensures_expr.clv --use-proofs "$OUT/noabort_ensures_expr.proofs.json" --require-noabort -o "$OUT/nx.c"

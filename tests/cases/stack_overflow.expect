@@ -1,0 +1,60 @@
+>>> self 0
+1
+>>> self 1
+5
+>>> self 2
+291
+>>> self 9
+15869106424277013577
+>>> self 1000
+15919471246203430625
+>>> self 100000000
+trap: stack overflow
+>>> mutual 0
+1
+>>> mutual 1
+5
+>>> mutual 2
+3
+>>> mutual 9
+8270490876060465645
+>>> mutual 1000
+1001
+>>> mutual 100000000
+trap: stack overflow
+>>> entry 0
+7
+>>> entry 1
+50
+>>> entry 2
+2502
+>>> entry 9
+15443241706327247242
+>>> entry 1000
+15919471246203430625
+>>> entry 100000000
+trap: stack overflow
+>>> inPar 0
+4731902794641700346
+>>> inPar 1
+17096904976763296494
+>>> inPar 2
+3812437068172937894
+>>> inPar 9
+11348509393324627230
+>>> inPar 1000
+12312082902822892746
+>>> inPar 100000000
+trap: stack overflow
+>>> viaPar 0
+5
+>>> viaPar 1
+26
+>>> viaPar 2
+678
+>>> viaPar 9
+1572702528224725386
+>>> viaPar 100
+2716218013497162901
+>>> viaPar 100000000
+trap: stack overflow

@@ -1,0 +1,53 @@
+// Unbounded recursion (SPEC-v3 §2.5): the trap `stack overflow` on the interpreter and in
+// native code (a stack check at the entry of every recursive function), the engine's call
+// stack limit on wasm and JS. Where it happens is not specified, so the depths are either
+// small or 10^8. Every result is used after the call (no tail call, no accumulator), so no
+// compiler can make a loop of the recursion.
+
+// self recursion
+fun deep(n: U64, x: U64): U64 decreases (n) {
+  if (n == 0u64) { return x }
+  val a = deep(n - 1u64, x +% n)
+  a *% a +% n
+}
+export fun self(n: U64): U64 = deep(n, 1u64)
+
+// mutual recursion
+fun ping(n: U64): U64 decreases (n) {
+  if (n == 0u64) { return 1u64 }
+  val a = pong(n - 1u64)
+  a *% a +% n
+}
+fun pong(n: U64): U64 decreases (n) {
+  if (n == 0u64) { return 2u64 }
+  val a = ping(n - 1u64)
+  (a ^ n) *% a +% 1u64
+}
+export fun mutual(n: U64): U64 = ping(n)
+
+// an instance of a generic, with an exported entry that is itself recursive
+fun <T> back(x: T, n: U64, k: U64): T decreases (n) = if (n == 0u64) x else {
+  val y = back(x, n - 1u64, k)
+  y
+}
+export fun entry(n: U64): U64 decreases (n) {
+  if (n == 0u64) { return back(7u64, 3u64, 1u64) }
+  val a = entry(n - 1u64)
+  a *% a +% n
+}
+
+// inside the body of a `par for`, on whichever thread runs it
+export fun inPar(n: U64): U64 {
+  var a = [0u64; 16]
+  par for (i, c in a.chunks(1)) { if (c.len > 0u64) { c[0u64] = deep(n +% i, i) } }
+  a[3] +% a[15]
+}
+
+// the recursion goes through a `par for`
+fun forked(n: U64): U64 decreases (n) {
+  if (n == 0u64) { return 5u64 }
+  var a = [0u64; 2]
+  par for (i, c in a.chunks(1)) { if (c.len > 0u64 && i == 0u64) { c[0u64] = forked(n - 1u64) } }
+  a[0] *% a[0] +% n
+}
+export fun viaPar(n: U64): U64 = forked(n)
