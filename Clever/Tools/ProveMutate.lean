@@ -493,7 +493,8 @@ def cmdProveMutate (file : String) (o : MutateOpts) : IO UInt32 := do
             | .ok h => (laws.filter (testable.contains ·.name)).findSome? fun e =>
               (h.cases.find? (·.name == e.name)).bind fun lc =>
                 let r := h.testLaw lc o.n o.seed
-                if r.status == "fail" then
+                -- a resource trap is not in the model the laws are about
+                if r.status == "fail" && (r.why.splitOn "out of memory").length == 1 then
                   some (e.name, s!"{r.why}{if r.cex.isEmpty then "" else " at "}" ++
                     ", ".intercalate (r.cex.map fun (x, v) => s!"{x} = {v.render}"))
                 else none
