@@ -5,7 +5,7 @@
 #      body has a trap site after Optimize, the prelude passes the secrecy checker with
 #      every value secret, and `@hw` is rejected in user files.
 #   2. tests/hw/check.py: every intrinsic built with the instructions, with
-#      -DCLEVER_NO_HW and (on an arm64 Mac with Rosetta 2) for x86-64 with AES-NI and PCLMULQDQ
+#      -DCLEVER_NO_HW and (on an arm64 Mac with Rosetta 2) for x86-64 with AES-NI, PCLMULQDQ and SSE4.2
 #      agree with each other and with a Python model on 10,000 seeded random inputs, and with
 #      the interpreter on 200 or more; the build log shows which arm each took.
 #   2b. tests/hw/keccak.py: lib/crypto/keccak.clv's keccakF1600x2 (the SHA-3 vector
@@ -36,6 +36,6 @@ python3 tests/crypto/sha2_kat.py
 echo "== no trap in the AES kernels (clever prove)"
 mkdir -p out/hw
 .lake/build/bin/clever prove tests/hw/aes_kernel.clv -o out/hw/aes_kernel.proofs.json
-echo "== assembly (tests/asm/sha256_hw.toml, sha512_hw.toml, keccak_x2.toml, clmul.toml, crc32_hw.toml, udot_hw.toml, aes_ctr.toml, aes_dec.toml)"
-python3 tools/check_asm.py sha256_hw sha512_hw keccak_x2 clmul crc32_hw udot_hw aes_ctr aes_dec
+echo "== assembly (tests/asm/sha256_hw.toml, sha512_hw.toml, keccak_x2.toml, clmul.toml, crc32_hw.toml, crc32c_hw.toml, udot_hw.toml, aes_ctr.toml, aes_dec.toml)"
+python3 tools/check_asm.py sha256_hw sha512_hw keccak_x2 clmul crc32_hw crc32c_hw udot_hw aes_ctr aes_dec
 echo "hw: all checks passed"

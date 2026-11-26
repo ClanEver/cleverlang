@@ -15,6 +15,9 @@ void hw_clmulHi(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp
 void hw_crc32u8(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
 void hw_crc32u32(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
 void hw_crc32u64(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
+void hw_crc32cu8(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
+void hw_crc32cu32(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
+void hw_crc32cu64(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
 void hw_udotU8(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
 void hw_aesEncRound(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
 void hw_aesEncLastRound(uint8_t *out, uint64_t out_len, const uint8_t *inp, uint64_t inp_len);
@@ -39,6 +42,9 @@ static const struct {
   {"crc32u8", hw_crc32u8, 5, 4},
   {"crc32u32", hw_crc32u32, 8, 4},
   {"crc32u64", hw_crc32u64, 12, 4},
+  {"crc32cu8", hw_crc32cu8, 5, 4},
+  {"crc32cu32", hw_crc32cu32, 8, 4},
+  {"crc32cu64", hw_crc32cu64, 12, 4},
   {"udotU8", hw_udotU8, 48, 16},
   {"aesEncRound", hw_aesEncRound, 32, 16},
   {"aesEncLastRound", hw_aesEncLastRound, 32, 16},

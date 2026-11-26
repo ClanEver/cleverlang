@@ -94,6 +94,27 @@ export fun hw_crc32u64(out: &mut Bytes, inp: &Bytes) {
   }
 }
 
+// (crc, data: U8) -> crc32cu8(crc, data): 5 bytes in, 4 out
+export fun hw_crc32cu8(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(5)) {
+    writeU32Le(out, 4 * i, crc32cu8(readU32Le(r, 0), r[4]))
+  }
+}
+
+// (crc, data: U32) -> crc32cu32(crc, data): 8 bytes in, 4 out
+export fun hw_crc32cu32(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(8)) {
+    writeU32Le(out, 4 * i, crc32cu32(readU32Le(r, 0), readU32Le(r, 4)))
+  }
+}
+
+// (crc, data: U64) -> crc32cu64(crc, data): 12 bytes in, 4 out
+export fun hw_crc32cu64(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(12)) {
+    writeU32Le(out, 4 * i, crc32cu64(readU32Le(r, 0), readU64Le(r, 4)))
+  }
+}
+
 // (acc, a, b) -> udotU8(acc, a, b): 48 bytes in, 16 out
 export fun hw_udotU8(out: &mut Bytes, inp: &Bytes) {
   for (i, r in inp.chunksExact(48)) {

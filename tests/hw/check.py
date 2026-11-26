@@ -41,7 +41,7 @@ OUT = os.path.join(ROOT, "out", "hw")
 CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
 ARM64 = platform.machine() in ("arm64", "aarch64")
 HW_ARCH = ["-march=armv8.2-a+sha2+sha3+aes+crc+dotprod"] if ARM64 else []
-X86_ARCH = ["-maes", "-mpclmul"]
+X86_ARCH = ["-maes", "-mpclmul", "-msse4.2"]
 X86_64 = platform.machine() in ("x86_64", "AMD64")
 sys.path.insert(0, os.path.join(ROOT, "tests", "models", "crypto"))
 import aes_model  # noqa: E402
@@ -155,6 +155,34 @@ def m_crc32u64(r):
     return crc32_raw(crc, r[4:12]).to_bytes(4, "little")
 
 
+def crc32c_raw(crc, data):
+    # Independent Castagnoli CRC-32C oracle (RFC 3720 B.4), bit by bit; checked below against
+    # the RFC's "123456789" vector 0xE3069283 (with pre- and post-inversion).
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0x82F63B78 if crc & 1 else 0)
+    return crc & M32
+
+
+assert crc32c_raw(M32, b"123456789") ^ M32 == 0xE3069283
+
+
+def m_crc32cu8(r):
+    crc = int.from_bytes(r[0:4], "little")
+    return crc32c_raw(crc, r[4:5]).to_bytes(4, "little")
+
+
+def m_crc32cu32(r):
+    crc = int.from_bytes(r[0:4], "little")
+    return crc32c_raw(crc, r[4:8]).to_bytes(4, "little")
+
+
+def m_crc32cu64(r):
+    crc = int.from_bytes(r[0:4], "little")
+    return crc32c_raw(crc, r[4:12]).to_bytes(4, "little")
+
+
 def m_udotU8(r):
     acc = words(r[0:16], 4)
     a, b = r[16:32], r[32:48]
@@ -194,6 +222,9 @@ INTRINSICS = [
     ("crc32u8", 5, 4, m_crc32u8, 1),
     ("crc32u32", 8, 4, m_crc32u32, 4),
     ("crc32u64", 12, 4, m_crc32u64, 4),
+    ("crc32cu8", 5, 4, m_crc32cu8, 1),
+    ("crc32cu32", 8, 4, m_crc32cu32, 4),
+    ("crc32cu64", 12, 4, m_crc32cu64, 4),
     ("udotU8", 48, 16, m_udotU8, 1),
     ("aesEncRound", 32, 16, m_aes2(aes_model.enc_round), 1),
     ("aesEncLastRound", 32, 16, m_aes2(aes_model.enc_last), 1),
@@ -204,7 +235,7 @@ INTRINSICS = [
     ("aesEncRound4", 80, 64, m_aes4(aes_model.enc_round), 1),
     ("aesEncLastRound4", 80, 64, m_aes4(aes_model.enc_last), 1),
 ]
-X86 = {n for n, *_ in INTRINSICS if n.startswith(("aes", "clmul"))}
+X86 = {n for n, *_ in INTRINSICS if n.startswith(("aes", "clmul", "crc32c"))}
 
 
 def records(rng, n, size, lane, aes):

@@ -665,6 +665,46 @@ fun crc32u64(crc: U32, v: U64): U32 {
   hwCrc32Step32(lo, (v >> 32).truncU32())
 }
 
+// ---- Castagnoli CRC-32C (reflected polynomial 0x82F63B78) -------------------------------
+//
+// RFC 3720 (iSCSI) §B.4, also ext4, Btrfs, SCTP and most write-ahead logs. The same state
+// conventions as the IEEE functions above (no pre- or post-inversion here; the caller starts
+// from 0xFFFFFFFF and inverts the result). Arm: CRC32CB/CW/CX; x86: the SSE4.2 CRC32
+// instruction, which computes CRC-32C only.
+
+// 32-bit reflected CRC-32C step (4 little-endian bytes), branchless and constant time.
+inline fun hwCrc32cStep32(crc: U32, v: U32): U32 {
+  var c = crc ^ v
+  for (i in 0 until 32) {
+    val m = 0u32 -% (c & 1u32)
+    c = (c >> 1) ^ (0x82F63B78u32 & m)
+  }
+  c
+}
+
+// Update CRC-32C with one byte. Arm: CRC32CB (`__crc32cb`); x86: `_mm_crc32_u8`.
+@hw("crc32cu8")
+fun crc32cu8(crc: U32, v: U8): U32 {
+  var c = crc ^ v.toU32()
+  for (i in 0 until 8) {
+    val m = 0u32 -% (c & 1u32)
+    c = (c >> 1) ^ (0x82F63B78u32 & m)
+  }
+  c
+}
+
+// Update CRC-32C with 4 little-endian bytes. Arm: CRC32CW (`__crc32cw`); x86: `_mm_crc32_u32`.
+@hw("crc32cu32")
+fun crc32cu32(crc: U32, v: U32): U32 = hwCrc32cStep32(crc, v)
+
+// Update CRC-32C with 8 little-endian bytes (low 32 bits, then high 32 bits).
+// Arm: CRC32CX (`__crc32cd`); x86-64: `_mm_crc32_u64`.
+@hw("crc32cu64")
+fun crc32cu64(crc: U32, v: U64): U32 {
+  val lo = hwCrc32cStep32(crc, v.truncU32())
+  hwCrc32cStep32(lo, (v >> 32).truncU32())
+}
+
 // ---- Unsigned 8-bit 4-way dot product (UDOT) -----------------------------------------
 
 // For each lane k in 0..3: acc[k] +% sum_{j=0..3} (a[4k+j] * b[4k+j]) (zero-extended U32).

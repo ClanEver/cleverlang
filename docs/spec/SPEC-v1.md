@@ -1112,6 +1112,9 @@ is the first variable named.
 | `crc32u8(crc, data)` | `(U32, U8) → U32` | IEEE 802.3 CRC-32 (reflected polynomial `0xEDB88320`) update with 1 byte | `__crc32b(crc, data)` | `__ARM_FEATURE_CRC32` |
 | `crc32u32(crc, data)` | `(U32, U32) → U32` | IEEE 802.3 CRC-32 update with 4 little-endian bytes | `__crc32w(crc, data)` | `__ARM_FEATURE_CRC32` |
 | `crc32u64(crc, data)` | `(U32, U64) → U32` | IEEE 802.3 CRC-32 update with 8 little-endian bytes | `__crc32d(crc, data)` | `__ARM_FEATURE_CRC32` |
+| `crc32cu8(crc, data)` | `(U32, U8) → U32` | Castagnoli CRC-32C (RFC 3720, reflected polynomial `0x82F63B78`) update with 1 byte; x86: `_mm_crc32_u8` under `__SSE4_2__` | `__crc32cb(crc, data)` | `__ARM_FEATURE_CRC32` |
+| `crc32cu32(crc, data)` | `(U32, U32) → U32` | CRC-32C update with 4 little-endian bytes; x86: `_mm_crc32_u32` | `__crc32cw(crc, data)` | `__ARM_FEATURE_CRC32` |
+| `crc32cu64(crc, data)` | `(U32, U64) → U32` | CRC-32C update with 8 little-endian bytes; x86-64: `_mm_crc32_u64` (32-bit x86: two `_mm_crc32_u32`, low word first) | `__crc32cd(crc, data)` | `__ARM_FEATURE_CRC32` |
 | `udotU8(acc, a, b)` | `(Vec<U32,4>, Vec<U8,16>, Vec<U8,16>) → Vec<U32,4>` | 4-way unsigned byte dot product per `U32` lane, wrapping accumulate | `vdotq_u32(acc, a, b)` | `__ARM_FEATURE_DOTPROD` |
 | `sha256Rounds4(abcd, efgh, wk)` | `(Vec<U32,4>)³ → (Vec<U32,4>, Vec<U32,4>)` | four rounds of FIPS 180-4 §6.2.2 step 3 with `wk` lane `i` = `W[t+i] + K[t+i]`; returns the new `(abcd, efgh)` | `vsha256hq_u32(abcd, efgh, wk)`, `vsha256h2q_u32(efgh, abcd, wk)` | `__ARM_FEATURE_SHA2` |
 | `sha256Sched4(w0, w1, w2, w3)` | `(Vec<U32,4>)⁴ → Vec<U32,4>` | `W[16..19]` from `w_i = W[4i..4i+3]` (§6.2.2 step 1) | `vsha256su1q_u32(vsha256su0q_u32(w0, w1), w2, w3)` | `__ARM_FEATURE_SHA2` |
@@ -1180,7 +1183,7 @@ assumed (§9.4).
 
 | Claim | Status |
 |---|---|
-| Reference body is the AES / SHA / CRC / DotProd primitive | AES: tested against a FIPS 197 model built from the definition of the S-box, which is checked against FIPS 197 appendices B and C and SP 800-38A F.1 and F.5. SHA: tested against an independent FIPS 180-4 model and, through `lib/crypto`, the NIST vectors. `clmulLo`/`clmulHi`: tested against a schoolbook GF(2) product. `crc32u8`/`crc32u32`/`crc32u64`: tested against `zlib.crc32`. `udotU8`: tested against exact integer lane dot products |
+| Reference body is the AES / SHA / CRC / DotProd primitive | AES: tested against a FIPS 197 model built from the definition of the S-box, which is checked against FIPS 197 appendices B and C and SP 800-38A F.1 and F.5. SHA: tested against an independent FIPS 180-4 model and, through `lib/crypto`, the NIST vectors. `clmulLo`/`clmulHi`: tested against a schoolbook GF(2) product. `crc32u8`/`crc32u32`/`crc32u64`: tested against `zlib.crc32`. `crc32cu8`/`crc32cu32`/`crc32cu64`: tested against a bitwise RFC 3720 model (itself checked on the RFC's `123456789` vector), on the Arm instructions and, under Rosetta 2, the x86 SSE4.2 instruction. `udotU8`: tested against exact integer lane dot products |
 | Instruction equals reference | **assumed**, tested as below; listed by `clever trust` (C target) |
 | Fallback is used when the feature is absent | tested with `-DCLEVER_NO_HW` |
 

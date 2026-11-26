@@ -53,6 +53,8 @@ structure Intrinsic where
   usesNeon     : Bool := true
   /-- Whether the hardware arm requires `<arm_acle.h>` (CRC32 intrinsics). -/
   usesAcle     : Bool := false
+  /-- Whether an x86 arm requires `<nmmintrin.h>` (the SSE4.2 CRC32 instruction). -/
+  usesSse42    : Bool := false
   /-- Whether the C wrapper should be `static inline __attribute__((always_inline))`. -/
   alwaysInline : Bool := true
   /-- The C statements of the hardware arm, given the C names of the parameters (in order)
@@ -72,6 +74,10 @@ private def m128 (x : String) : String := s!"(__m128i){x}"
 /-- `#include <arm_acle.h>` under its feature test (CRC32). -/
 def acleInclude : List String :=
   ["#if defined(__ARM_FEATURE_CRC32) && !defined(CLEVER_NO_HW)", "#include <arm_acle.h>", "#endif"]
+
+/-- `#include <nmmintrin.h>` (SSE4.2: the CRC32 instruction, CRC-32C) under its feature test. -/
+def nmmInclude : List String :=
+  ["#if defined(__SSE4_2__) && !defined(CLEVER_NO_HW)", "#include <nmmintrin.h>", "#endif"]
 
 /-- `#include <wmmintrin.h>` (AES-NI and PCLMULQDQ) under its feature test. -/
 def wmmInclude : List String :=
@@ -273,6 +279,57 @@ def crc32u64 : Intrinsic where
     | [crc, data] => [s!"  return __crc32d({crc}, {data});"]
     | _ => ["#error \"crc32u64: wrong arity\""]
 
+/-- Castagnoli CRC-32C byte step: CRC32CB (`__crc32cb`); x86 SSE4.2 `_mm_crc32_u8`. -/
+def crc32cu8 : Intrinsic where
+  name := "crc32cu8"
+  feature := "__ARM_FEATURE_CRC32"
+  uses := ["__crc32cb"]
+  usesNeon := false
+  usesAcle := true
+  usesSse42 := true
+  body ps _ := match ps with
+    | [crc, data] => [s!"  return __crc32cb({crc}, {data});"]
+    | _ => ["#error \"crc32cu8: wrong arity\""]
+  x86 := [{ feature := "__SSE4_2__", uses := ["_mm_crc32_u8"], body := fun ps _ => match ps with
+    | [crc, data] => [s!"  return _mm_crc32_u8({crc}, {data});"]
+    | _ => ["#error \"crc32cu8: wrong arity\""] }]
+
+/-- Castagnoli CRC-32C 32-bit word step: CRC32CW (`__crc32cw`); x86 SSE4.2 `_mm_crc32_u32`. -/
+def crc32cu32 : Intrinsic where
+  name := "crc32cu32"
+  feature := "__ARM_FEATURE_CRC32"
+  uses := ["__crc32cw"]
+  usesNeon := false
+  usesAcle := true
+  usesSse42 := true
+  body ps _ := match ps with
+    | [crc, data] => [s!"  return __crc32cw({crc}, {data});"]
+    | _ => ["#error \"crc32cu32: wrong arity\""]
+  x86 := [{ feature := "__SSE4_2__", uses := ["_mm_crc32_u32"], body := fun ps _ => match ps with
+    | [crc, data] => [s!"  return _mm_crc32_u32({crc}, {data});"]
+    | _ => ["#error \"crc32cu32: wrong arity\""] }]
+
+/-- Castagnoli CRC-32C 64-bit word step: CRC32CX (`__crc32cd`); x86 SSE4.2 `_mm_crc32_u64`
+on x86-64, two `_mm_crc32_u32` (low word first) on 32-bit x86. -/
+def crc32cu64 : Intrinsic where
+  name := "crc32cu64"
+  feature := "__ARM_FEATURE_CRC32"
+  uses := ["__crc32cd"]
+  usesNeon := false
+  usesAcle := true
+  usesSse42 := true
+  body ps _ := match ps with
+    | [crc, data] => [s!"  return __crc32cd({crc}, {data});"]
+    | _ => ["#error \"crc32cu64: wrong arity\""]
+  x86 := [{ feature := "__SSE4_2__", uses := ["_mm_crc32_u64"], body := fun ps _ => match ps with
+    | [crc, data] =>
+      ["#if defined(__x86_64__)",
+       s!"  return (uint32_t)_mm_crc32_u64({crc}, {data});",
+       "#else",
+       s!"  return _mm_crc32_u32(_mm_crc32_u32({crc}, (uint32_t){data}), (uint32_t)({data} >> 32));",
+       "#endif"]
+    | _ => ["#error \"crc32cu64: wrong arity\""] }]
+
 /-- Unsigned 8-bit 4-way dot product accumulating into 4xU32: UDOT (`vdotq_u32`). -/
 def udotU8 : Intrinsic where
   name := "udotU8"
@@ -366,7 +423,7 @@ def table : List Intrinsic :=
   [sha256Rounds4, sha256Sched4, sha512Rounds2, sha512Sched2, keccakP1600, keccakP1600x2,
    clmulLo, clmulHi, aesEncRound, aesEncLastRound, aesDecRound, aesDecLastRound,
    aesInvMixColumns, aesSubWord, aesEncRound4, aesEncLastRound4,
-   crc32u8, crc32u32, crc32u64, udotU8]
+   crc32u8, crc32u32, crc32u64, crc32cu8, crc32cu32, crc32cu64, udotU8]
 
 def find? (name : String) : Option Intrinsic := table.find? (·.name == name)
 

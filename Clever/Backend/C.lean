@@ -2070,6 +2070,7 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
        (if hws.any (·.usesNeon) then VecPrim.neonInclude else []) ++
        (if hws.any (·.usesAcle) then Prim.Hw.acleInclude else []) ++
        (if hws.any (!·.x86.isEmpty) then Prim.Hw.wmmInclude else []) ++
+       (if hws.any (·.usesSse42) then Prim.Hw.nmmInclude else []) ++
        Prim.Hw.report hws ++ [""])
   let parTramps := if wasm then [] else parNames.flatMap fun c =>
     [s!"static void clv_par_{c}(void *ctx, uint64_t lo, uint64_t hi) \{ {c}((uint8_t *)ctx, lo, hi); }", ""]

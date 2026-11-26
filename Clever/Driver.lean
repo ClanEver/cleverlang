@@ -205,7 +205,7 @@ its own declaration, unless a prelude function it uses needs that name (an error
 `@hw` is accepted only in the prelude. -/
 
 /-- The text of `Clever/Prelude/hw.clv`. (`include_str` is not a tracked input: edit this
-comment with the file, rev 6.) -/
+comment with the file, rev 7.) -/
 def hwPrelude : String := include_str "Prelude/hw.clv"
 
 /-- The text of `Clever/Prelude/gpu.clv`: the GPU intrinsics (warp reductions, half
