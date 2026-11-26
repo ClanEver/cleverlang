@@ -357,7 +357,24 @@ def checkLawsWithParts (core : Core.Program) (cache : Cache) (withShared : Bool 
     laws := parts.laws.map fun l =>
       if l.unproved || l.kernel || keepProofs.contains l.name then l
       else { l with unproved := true } }
-  let (failed, alines, extras) ← runModel slicedParts (ks.map fun k => (k.law.name, k.law.lean))
+  let lawNames := ks.map fun k => (k.law.name, k.law.lean)
+  let (failed0, alines0, extras0) ← runModel slicedParts lawNames
+  -- A proof may use a cut-out law without naming it (`clever_eq_laws` builds `Eq.lawful$T`):
+  -- in the sliced model it then rests on `sorry` and fails, which says nothing about the law.
+  -- So a law decided in this run that fails, or whose axioms have `sorryAx`, is decided again
+  -- on the model with every proof; only that verdict is reported or cached.
+  let sliced := parts.laws.any fun l => !(l.unproved || l.kernel || keepProofs.contains l.name)
+  let fresh := (ks.zip cached).filterMap fun (k, c?) =>
+    if c?.isNone && !k.law.unproved then some k.law else none
+  let suspect := fresh.any fun l =>
+    failed0.any (·.1 == l.name) ||
+      match alines0.find? (·.startsWith s!"LAW {modelName}.{l.lean} ") with
+      | some line =>
+        let rest := (line.drop s!"LAW {modelName}.{l.lean} ".length).toString
+        !rest.startsWith "ok" || (rest.splitOn "sorryAx").length > 1
+      | none => true
+  let (failed, alines, extras) ← if sliced && suspect then runModel parts lawNames
+    else pure (failed0, alines0, extras0)
   let mut entries : List Entry := []
   let mut toCache : List (DepKey.LeanKey × Keyed × Entry) := []
   for ((k, c?), dk?) in (ks.zip cached).zip dks do
@@ -1067,7 +1084,9 @@ def prove (cache : Cache) (src : String) (core : Core.Program) (incremental : Bo
       let some key := key? | continue
       keyOf := keyOf.insert n key
       if let some { entries := [e], .. } ← cache.get? "kernel" key true then
-        if e.name == n then known := known.insert n e
+        -- a verdict that uses lemmas Lean proved rests on their verdicts too, which this key
+        -- does not cover (the Lean version, the audit, the lemmas' own proofs): decided again
+        if e.name == n && e.status != kernelLeanStatus then known := known.insert n e
     if targets.any fun (n, _) => !known.contains n then
       -- the whole answer of an earlier run, failures included
       let budget := (← IO.getEnv "CLEVER_SIMP_BUDGET").getD ""
@@ -1088,7 +1107,7 @@ def prove (cache : Cache) (src : String) (core : Core.Program) (incremental : Bo
       -- proven, and a derived law the kernel tried and could not prove (a weaker answer than
       -- another run might give, never a stronger one)
       unless known.contains e.name do
-        if isKernelStatus e.status || (e.status == "unproven" && !unsure) then
+        if e.status == kernelStatus || (e.status == "unproven" && !unsure) then
           if let some key := keyOf[e.name]? then cache.put "kernel" key { entries := [e] }
     if !unsure && wholeKey != "" && cachedKernel.length < targets.length &&
         !(mine.any fun e => ["timed out", "SAT solver"].any fun t => (e.message.splitOn t).length > 1) then

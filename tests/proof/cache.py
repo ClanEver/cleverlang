@@ -394,6 +394,23 @@ def lean():
     check("a manifest run takes no Lean verdict from the shared directory", r.lean_ran, r.out)
     r = Run(p, fresh("cache_c"), shared=shared)
     check("--incremental does", not r.lean_ran and r.status == r0.status, r.out)
+    # a proof that uses a law without naming it (`clever_eq_laws` builds `Eq.lawful$T`): an edit
+    # that changes the key of `Eq.reflexive<T>` but not that of `Eq.lawful<T>` (a function named
+    # like a word of the prelude) cuts the lawful proof out of the model of the next run. The
+    # laws stay proven, as with an empty cache, and stay so on a run from that cache.
+    eq = ("data Pair(val lo: U64, val hi: U8)\nimpl Eq for Pair {\n"
+          "  fun eq(&this, other: &Pair): Bool = this.lo == other.lo && this.hi == other.hi\n"
+          "  law reflexive proof by lean: clever_eq_laws\n  law symmetric proof by lean: clever_eq_laws\n"
+          "  law transitive proof by lean: clever_eq_laws\n}\n\nfun get(x: U64): U64 = x +% 1u64\n\n"
+          "export fun same(a: U64, b: U64): Bool = Pair(a, 1u8) == Pair(b, 1u8)\n")
+    ec = fresh("cache_eq")
+    e0 = Run(write("e.clv", eq), ec, incremental=False)
+    check("built law names: the program proves", e0.code == 0 and "FAILED" not in e0.out, e0.out + e0.err)
+    e1 = Run(write("e.clv", eq.replace("fun get(", "fun traps(")), ec, incremental=False)
+    check("built law names: a renamed function leaves every law proven", e1.code == 0 and "FAILED" not in e1.out, e1.out + e1.err)
+    e2 = Run(os.path.join(OUT, "e.clv"), ec, incremental=False)
+    check("built law names: ... and so does the next run, from the cache",
+          e2.code == 0 and "FAILED" not in e2.out and not e2.lean_ran, e2.out + e2.err)
     # the compiler is in the key
     other = os.path.join(OUT, "clever-other")
     shutil.copyfile(CLEVER, other)

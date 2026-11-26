@@ -1761,7 +1761,9 @@ Owner: Core. Runs Lean on the model and writes the **proof manifest**.
   `failed`. This is the rule `proofs/check.sh` already applies.
 - **Run.** A law Lean proves whose **cache key** (below) has an entry is not checked again; if
   every such law has one, Lean is not started. Otherwise the model is checked once (cached
-  proofs no other needs replaced by `sorry`), then audited; error
+  proofs no other names replaced by `sorry`), then audited; a law of this run that fails there,
+  or rests on `sorryAx`, is decided again on the model with every proof (a proof may use a law
+  it does not name, as `clever_eq_laws` does), and only that verdict is reported or cached; error
   messages are attributed to laws by position. Cached results need no Lean at all: when
   `lean --version` cannot be run, the keys are computed with the Lean version `clever` was
   built with (the version a cache entry under that key was checked by), and only a law
@@ -1795,7 +1797,9 @@ Owner: Core. Runs Lean on the model and writes the **proof manifest**.
     assumption; write access to the local one can, for a law Lean proves.
   - **`--incremental`** takes every verdict either directory has, marked `cached`, computes the
     rest, and writes no manifest (it cannot be combined with `-o`, `--verify` or `--via`):
-    nothing it prints licenses anything. The `@noabort` report has the whole program as its key
+    nothing it prints licenses anything. A verdict `proven (clever kernel + lean)` is not kept
+    under a law's own key, which does not cover the Lean verdicts of the lemmas it uses: it is
+    decided again. The `@noabort` report has the whole program as its key
     (a comment keeps it, any other edit does not), and only one in which every obligation holds
     is stored. `CLEVER_PROVE_STATS=1` prints hits and times.
 
