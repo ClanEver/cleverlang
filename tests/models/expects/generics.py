@@ -370,3 +370,53 @@ def register(m):
         ("reserved", lambda x, k: wadd(64, wadd(64, x, 1), wadd(64, wmul(64, wadd(64, wmul(64, x, 2), k), 2), 1)),
          [[5, 2], [M64, 1]]),
     ]
+
+    # ------------------------------------------------------------- gen_par_rec
+    def p_add(k):
+        return lambda x: wadd(64, x, k)
+
+    def p_xor(k):
+        return lambda x: x ^ k
+
+    def rounds(ap, n, out):
+        if n == 0:
+            return 0
+        for c, off, ln in chunks(out, 3):
+            for j in range(ln):
+                out[off + j] = ap(wadd(64, out[off + j], c))
+        return wadd(64, rounds(ap, n - 1, out), 1)
+
+    def walk(a, b, d, out):
+        if d == 0:
+            return [a(wadd(64, x, i)) for i, x in enumerate(out)]
+        out = list(out)
+        for c, off, ln in chunks(out, 3):
+            out[off:off + ln] = walk(a, b, d - 1, out[off:off + ln])
+        for c, off, ln in chunks(out, 2):
+            out[off] = b(out[off])
+        return out
+
+    def steps(ap, n):
+        return ap(0) if n == 0 else ap(steps(ap, n - 1))
+
+    def go_rounds(n, out):
+        out = list(out)
+        r = rounds(p_add(5), n & 3, out)
+        return Out(r, ("out", out))
+
+    def go_walk(d, out):
+        out = walk(p_add(1), p_xor(6), d & 3, out)
+        return Out(None, ("out", walk(p_xor(3), p_add(2), 1, out)))
+
+    def go_fill(out):
+        out = list(out)
+        for c, off, ln in chunks(out, 2):
+            for j in range(ln):
+                out[off + j] = wadd(64, steps(p_add(7), c), j)
+        return Out(None, ("out", out))
+
+    CASE["gen_par_rec"] = [
+        ("goRounds", go_rounds, [[3, SEQ7], [1, [M64, 0, 3]], [0, [1]], [2, []]]),
+        ("goWalk", go_walk, [[0, SEQ7], [1, SEQ7], [2, SEQ7], [3, [M64] * 10], [2, []]]),
+        ("goFill", go_fill, [[SEQ7], [[]], [[9, 9]]]),
+    ]

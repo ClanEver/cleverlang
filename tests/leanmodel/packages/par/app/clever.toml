@@ -1,0 +1,5 @@
+[package]
+name = "parapp"
+
+[deps]
+parlib = { path = "../lib" }

@@ -2126,6 +2126,29 @@ check with `clever checks`.
 | wasm-direct | skip (frozen) for programs using heap or recursion; monomorphic scalar code may pass |
 | lean | **generic** definitions: a trait ↦ Lean `class` whose fields are the methods only; each trait law ↦ a separate generic theorem statement, and an impl's law ↦ a theorem about that instance, emitted only when proven (an unproven law is a statement listed as tested/assumed, never a class field filled with `sorry`); an impl ↦ `instance` (Lean's instance resolution is used only inside the model, where coherence is already guaranteed); `==` ↦ the `BEq` instance built from the Clever `Eq` method, and `Eq.lawful` ↦ `LawfulBEq`; a generic function ↦ a Lean def with instance-implicit arguments, so laws can be stated and proven generically. Each Mono instance used by the program also gets its own definition `f$U64`, **printed from Mono's output Core** (never an abbreviation of the generic), and a theorem `f$U64.mono : f$U64 = @f UInt64 _` (§6.3): proven by `rfl` for non-recursive definitions, by `funext` and the equation lemmas (`f.eq_def`/`unfold`, functional induction for structural and well-founded recursion) otherwise. Structural recursion ↦ Lean structural recursion; `decreases` ↦ `termination_by` with `decreasing_by` discharged from the `recMeasure` guard (`if h : m' < m then .. else throw Trap.recMeasure`); templates ↦ Lean higher-order functions (the lambda is a Lean `fun`), `&mut` captures by state passing through the lambda's result |
 
+**Names in the Lean model.** A `proof by lean` text names the program's definitions as the
+model spells them, which is their Clever name except where Lean cannot read it:
+
+| Clever name | In the model |
+|---|---|
+| spelled like a token of Lean, or `rec` (`end`, `at`, `open`) | quoted: `«end»` |
+| a global or a type parameter spelled like a name the emitted code mentions (`Array`, `pure`) or that the prelude part of this model declares (`aidxU`, when the program indexes slices), or starting with `_` | `u_Array` (a type parameter: `T_Array`) |
+| a local spelled like one of those or like a global, or starting with `_` | `l_Array` |
+| a field or a trait method spelled like a declaration Lean generates (`mk`, `rec`), or like a name the types of the same record or trait mention (for a trait with default methods: or like a name of the emitted code) | `f_mk` |
+| a variant spelled like a declaration Lean generates (`casesOn`, `ofNat`) | `v_casesOn` |
+| a name already taken | a `_` is added |
+| an instance `f<U64>`, a definition of another package | `«f$U64»`, `«pkg::f»` |
+
+The keyword table is generated (`tools/gen_lean_keywords.lean`), and what the prelude declares
+is read from its text, so neither is a list to keep. Inside a helper (`f.run`, `L.stmt`,
+`f.measure`) or a member (`X.f` of an instance, a default method), where the namespace of its
+owner is open, a global that would be taken for the owner's is written with the model's module.
+The model declares types in dependency order, whatever file or package they come from, through
+every type a field mentions (type arguments, `Buf`, arrays, `Option`, `Result`); records that
+hold themselves or each other through `Buf` fields are one group of mutual Lean `structure`s,
+without `DecidableEq`. Tests: `tests/leanmodel/names.py` (every such word in every position
+that declares a name), `tests/cases/lean_*`, `tests/leanmodel/packages.sh`.
+
 ### 3.9 Proven, tested, trusted
 
 | Claim | Status |
@@ -4567,7 +4590,16 @@ sources, the `[build]` limits and budget of the manifest (parsed, not applied).
   renaming to `pkg::name` cannot break it) is kept, so `clever prove` of the entry proves it
   as `pkg::f.ensures.k` for this program and the entry's build can assume it with that
   manifest (`--use-proofs`). A manifest written with another file as the entry does not
-  apply: its keys and `source_sha256` are of another program. `clever
+  apply: its keys and `source_sha256` are of another program. The laws of
+  an `impl` come with it, whoever declares it, because they say what a generic bound on its
+  trait may assume; the proofs of another file's impl (derived or written) are dropped in the
+  same way. `clever prove` lists such a law as `unproven`, not as `proven`: nothing in this run
+  checked it, and a Lean proof here that uses it is FAILED (it rests on `sorryAx`). It is no
+  failure of this file, so the exit code stays 0; `clever prove` of the declaring file decides
+  it. When a type of the entry file derives `Eq` over a type of a sibling file or of `std`, that
+  type's derived laws are proven here too, since the entry's need them; over a type of another
+  package, whose definitions are sealed, the entry's derived `Eq` laws are stated and tested,
+  not proven. `clever
   build` builds a whole package: every file is a root and every file's exports are exports.
 - **Names.** The entry file keeps its source names, so single-file programs compile exactly
   as before. Every other declaration is `pkg::name` (`pkg::file::name` when `private`; a
@@ -4626,6 +4658,9 @@ sources, the `[build]` limits and budget of the manifest (parsed, not applied).
   with `@[implemented_by f.impl]`. The kernel has no definition of `f` to unfold, so no
   tactic sees the body (`native_decide` included: `f` is noncomputable), while `#eval` and
   `#guard` run `f.impl`, so the lean target still computes what the program computes.
+  The methods of an impl belong to the package of the impl, not to that of its trait or its
+  head: the root package's `impl geom::Area for Mine` is not sealed, and the lock lists an
+  impl's methods and laws under the dependency that declares the impl.
   Tested by `tests/packages/opacity/app` (a law needing geom's `area` fails; one using the
   `transparent` `double`, and one using the package's own function, are proven). Limits of
   sealing: the other package's contracts are not usable either (their proofs are checked

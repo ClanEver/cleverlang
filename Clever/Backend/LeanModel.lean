@@ -118,11 +118,11 @@ def reservedNames : List String :=
    "foldNat_sim", "foldNat_writeOnce", "idxU_vset", "idxU_replicate",
    "whileNat", "WhileFuel", "chkMeasure",
    "U8", "U16", "U32", "U64", "U128", "Range8", "Range16", "Range32", "Range64", "Range128",
-   "pure", "default", "decide", "Id", "Except", "Vector", "BitVec", "UInt8", "UInt16",
+   "pure", "default", "decide", "Id", "Except", "Array", "Vector", "BitVec", "UInt8", "UInt16",
    "UInt32", "UInt64", "Bool", "Unit", "Nat", "String", "true", "false", "toString", "IO",
    "List", "ForInStep", "Std", "Inhabited", "Monad", "ForIn", "ite", "dite", "id", "not",
    "and", "or", "xor", "bne", "max", "min", "throw", "Repr", "BEq", "DecidableEq",
-   "Option", "Result",
+   "Option", "Result", "True", "Classical",
    -- suffixes of generated helpers (`f.run`, `law.check`, `Range64.mk`/`.forIn`): inside
    -- `def f.run` the name `run` resolves to `f.run` itself, so a user `run` must be renamed
    "run", "check", "mk", "forIn", "forIn_eq",
@@ -133,6 +133,51 @@ def reservedNames : List String :=
 def reservedFields : List String :=
   ["mk", "rec", "recOn", "casesOn", "noConfusion", "noConfusionType", "brecOn", "below",
    "ctorIdx", "toCtorIdx", "binductionOn", "ibelow", "inj", "injEq", "sizeOf"]
+
+/-- The names the model's own declarations put in the namespace of a function or a law
+(`f.measure`, `L.stmt`, `f.mono`, ..), and the theorems Lean derives from a definition on
+demand (`f.eq_1`). Inside `def f.run` the namespace `f` is open, so there a global of the
+program with such a name is written with its module (`Env.scoped`). -/
+def suffixName (s : String) : Bool :=
+  ["run", "check", "stmt", "measure", "measure_mono", "mono", "mono_aux", "impl", "host", "pre",
+   "post", "satisfiable", "eq_def", "eq_unfold", "induct", "induct_unfolding", "fun_cases",
+   "fun_cases_unfolding", "congr_simp", "unary", "mutual"].contains s ||
+  ["ensures_", "post_", "eq_", "match_", "hcongr_", "proof_"].any fun pre =>
+    s.startsWith pre && s.length > pre.length &&
+      (s.drop pre.length).toString.toList.all fun c => c.isDigit || c == '_'
+
+/-- The names a piece of Lean text (a prelude part, which is written in the layout of this
+file) declares at the top level: what follows `def`, `theorem`, `class`, .. at the start of a
+line, cut at the first dot; the declarations inside `namespace N .. end N` count as `N`. -/
+def declaredNames (text : String) : List String := Id.run do
+  let mut out : List String := []
+  let mut ns : Option String := none
+  for line in text.splitOn "\n" do
+    match ns with
+    | some n => if line.trimAsciiEnd.toString == s!"end {n}" then ns := none
+    | none =>
+      let ws := (line.splitOn " ").filter (· != "")
+      let ws := ws.dropWhile fun w => w.startsWith "@[" ||
+        ["noncomputable", "partial", "private", "protected", "unsafe"].contains w
+      match ws with
+      | kw :: n :: _ =>
+        if line.startsWith " " then continue
+        let full := n
+        let n := String.ofList (n.toList.takeWhile fun c => c.isAlphanum || c == '_' || c == '\'')
+        if n.isEmpty then continue
+        if kw == "namespace" then
+          ns := some full
+          out := n :: out
+        if ["def", "theorem", "class", "structure", "inductive", "abbrev", "opaque",
+            "axiom"].contains kw then out := n :: out
+      | _ => pure ()
+  return out.eraseDups
+
+/-- The identifiers a piece of Lean text mentions. -/
+def identTokens (text : String) : List String :=
+  ((text.split fun c => !(isIdentRestChar c)).toList.map (·.toString)).filter (· != "")
+where
+  isIdentRestChar (c : Char) : Bool := c.isAlphanum || c == '_' || c == '\'' || c == '$' || c == ':'
 
 def isIdentStart (c : Char) : Bool := c.isAlpha || c == '_'
 def isIdentRest (c : Char) : Bool := c.isAlphanum || c == '_' || c == '\''
@@ -395,12 +440,70 @@ structure Env where
   /-- The generic functions that ask `isPlain<T>()` (SPEC-v3 §3.2) themselves or through a
   generic they call: their definitions take `[ElemPlain T]` for each type parameter. -/
   plainFns : List String := []
+  /-- The names no name of the program may take in the model: `reservedNames` and what the
+  prelude parts of this model declare. -/
+  reserved : List String := reservedNames
+  /-- Trait ↦ its class; (trait, method) ↦ the class field. -/
+  tnames : List (String × String) := []
+  mnames : List ((String × String) × String) := []
+  /-- Type parameter ↦ its Lean binder. -/
+  tvnames : List (String × String) := []
+  /-- The Lean names used at the top level or as the first component of a dotted name, which
+  a local name must not shadow. -/
+  heads : List String := []
+  /-- The model's namespace. -/
+  module : String := ""
   deriving Inhabited
+
+/-- The Lean binder of a type parameter. -/
+def Env.tv (env : Env) (t : String) : String := (env.tvnames.lookup t).getD (quoteIdent t)
+
+/-- The class of a trait. -/
+def Env.tname (env : Env) (tr : String) : String := (env.tnames.lookup tr).getD (quoteIdent tr)
+
+/-- The class field of a trait's method. -/
+def Env.mname (env : Env) (tr m : String) : String :=
+  (env.mnames.lookup (tr, m)).getD (quoteIdent m)
+
+/-- ` (T := t)` for each type parameter and its argument. -/
+def Env.namedArgs (env : Env) (tps : List String) (args : List String) : String :=
+  String.join ((tps.zip args).map fun (t, a) => s!" ({env.tv t} := {a})")
 
 def Env.gname (env : Env) (n : String) : String :=
   match env.gnames.lookup n with
   | some l => l
   | none => quoteIdent n
+
+/-- The first component of a Lean name, unquoted. -/
+def leanHead (l : String) : String :=
+  let cs := l.toList
+  if l.startsWith "«" then String.ofList ((cs.drop 1).takeWhile (· != '»'))
+  else String.ofList (cs.takeWhile (· != '.'))
+
+/-- The environment inside the declaration `lname`, where the namespaces of its components
+are open: a name that would be taken for one declared there is written with its module. In
+`def X.f` (a member of instance `X`, a default method of trait `X`) these are the other
+members of `X`, in a helper `def f.run`, `def L.stmt` (`helper`) the other helpers. -/
+def Env.scoped (env : Env) (lname : String) (helper : Bool := false) : Env :=
+  let ns := leanHead lname
+  let dotted := lname.length > ns.length + (if lname.startsWith "«" then 2 else 0)
+  if !dotted && !helper then env else
+  let mem (l : String) : Option String :=
+    if leanHead l == ns then
+      let rest := if l.startsWith "«" then (l.drop (ns.length + 2)).toString else (l.drop ns.length).toString
+      if rest.startsWith "." then some (leanHead (rest.drop 1).toString) else none
+    else none
+  let members := if !dotted then [] else
+    (env.gnames.filterMap fun (_, l) => mem l) ++
+      ((env.mnames.filter fun ((tr, _), _) => leanHead (env.tname tr) == ns).map fun (_, m) => leanHead m) ++
+      (if env.tnames.any fun (_, l) => leanHead l == ns then reservedFields else [])
+  let fix (l : String) : String :=
+    let h := leanHead l
+    if members.contains h || (suffixName h && (helper || h == ns)) then s!"{env.module}.{l}" else l
+  { env with
+    gnames := env.gnames.map fun (n, l) => (n, fix l)
+    tnames := env.tnames.map fun (n, l) => (n, fix l)
+    sigs := env.sigs.map fun s => { s with lname := fix s.lname } }
 
 /-- An instance of a generic type made by Mono (`Pair<U32, U64>`, SPEC-v3 §3.2) stands for
 its generic: the Lean model has one parametrised `structure`/`inductive` per generic type,
@@ -445,12 +548,12 @@ partial def plainUsers (p : Program) : List String :=
   go ((p.generics.filter asks).map (·.name))
 
 /-- `{T : Type} [Inhabited T]` binders of a generic definition (`""` for none). -/
-def tparamBinders (tps : List String) (bounds : List (String × List String) := [])
+def tparamBinders (env : Env) (tps : List String) (bounds : List (String × List String) := [])
     (plain : Bool := false) : String :=
   " ".intercalate (tps.map fun t =>
-    s!"\{{quoteIdent t} : Type} [Inhabited {quoteIdent t}]" ++
-      (if plain then s!" [ElemPlain {quoteIdent t}] [ElemWord {quoteIdent t}]" else "") ++
-      String.join (((bounds.lookup t).getD []).map fun b => s!" [{quoteIdent b} {quoteIdent t}]"))
+    s!"\{{env.tv t} : Type} [Inhabited {env.tv t}]" ++
+      (if plain then s!" [ElemPlain {env.tv t}] [ElemWord {env.tv t}]" else "") ++
+      String.join (((bounds.lookup t).getD []).map fun b => s!" [{env.tname b} {env.tv t}]"))
 
 /-- Is `n` a trait method (the generic `Tr.m`, SPEC-v3 §3.4)? Its (trait, method). -/
 def traitMethod? (p : Program) (n : String) : Option (String × String) :=
@@ -490,9 +593,18 @@ def Env.rname (env : Env) (r : String) : String := env.gname (env.generic r)
 def Env.accessor (env : Env) (r f : String) : String := s!"{env.rname r}.{env.fname r f}"
 
 /-- The Lean constructor name of a variant (SPEC-v3 §1.4): `Option.some`, `Result.err`,
-`E.V` (a variant named like a generated declaration is renamed). -/
+`E.V` (a variant named like a generated declaration gets the prefix `v_`, and so does one that
+is such a name after the prefix, so that no two variants meet). -/
 def variantLean (vn : String) : String :=
-  quoteIdent (if reservedFields.contains vn || vn == "rec" then "v_" ++ vn else vn)
+  let rec generated (s : List Char) : Bool := match s with
+    | 'v' :: '_' :: rest => generated rest
+    | s =>
+      let s := String.ofList s
+      reservedFields.contains s || s.startsWith "_" ||
+        ["ctorElim", "ctorElimType", "ofNat", "ofNat_ctorIdx"].contains s ||
+        ["rec_", "below_", "brecOn_"].any fun pre => s.startsWith pre && s.length > pre.length &&
+          (s.drop pre.length).toString.isNat
+  quoteIdent (if generated vn.toList then "v_" ++ vn else vn)
 
 /-- Constructor of variant number `v` of the sum type `t`, and its number of fields. -/
 def Env.ctor (env : Env) (t : Ty) (v : Nat) : String × Nat :=
@@ -566,7 +678,7 @@ partial def tyStr (env : Env) : Ty → String
   -- an address of unsafe code (SPEC-v3 §11.4): a number in the model
   | .rawPtr => "UInt64"
   -- a type parameter of a generic definition (SPEC-v3 §3.8): its Lean binder
-  | .tvar n => quoteIdent n
+  | .tvar n => env.tv n
 
 def litStr : Width → Nat → String
   | .w128, n => s!"({n}#128)"
@@ -722,7 +834,7 @@ partial def renderFor (t : Ty) (x : String) : String :=
     let parts := ts.zipIdx.map fun (c, k) => renderFor c (proj x k ts.length)
     s!"(\"(\" ++ \", \".intercalate [{", ".intercalate parts}] ++ \")\")"
   | .adt "Option" [t] =>
-    s!"(match {x} with | some _y => \"Some(\" ++ {renderFor t "_y"} ++ \")\" | none => \"None\")"
+    s!"(match {x} with | .some _y => \"Some(\" ++ {renderFor t "_y"} ++ \")\" | .none => \"None\")"
   | .adt "Result" [t, e] =>
     s!"(match {x} with | .ok _y => \"Ok(\" ++ {renderFor t "_y"} ++ \")\" | .err _y => \"Err(\" ++ {renderFor e "_y"} ++ \")\")"
   | _ => s!"Render.render {x}"
@@ -1426,7 +1538,7 @@ partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List Cal
     if sig.tparams.isEmpty || sig.name == callee then "" else
     match fc.env.prog.instances.find? (·.1 == callee) with
     | some (_, _, args) =>
-      String.join ((sig.tparams.zip args).map fun (t, a) => s!" ({quoteIdent t} := {tyStr fc.env a})")
+      fc.env.namedArgs sig.tparams (args.map (tyStr fc.env))
     | none => ""
   -- a method with type parameters of its own at a concrete type, inside a generic body
   -- (SPEC-v3 §17.11): the impl's generic method itself, so it needs no instance declared
@@ -1439,14 +1551,13 @@ partial def compileCall (fc : FCtx) (ty : Ty) (callee : String) (args : List Cal
       match fc.env.prog.generics.find? (·.name == gn) with
       | some gf =>
         if gf.tparams.length != rest.length then none else
-        some (fc.env.gname gn ++ String.join ((gf.tparams.zip rest).map fun (t, a) =>
-          s!" ({quoteIdent t} := {tyStr fc.env a})"))
+        some (fc.env.gname gn ++ fc.env.namedArgs gf.tparams (rest.map (tyStr fc.env)))
       | none => none
     | _, _ => none
   -- a trait method is called through its class (SPEC-v3 §3.8): `Tr.m (This := T)`
   let head := match implDirect, traitMethod? fc.env.prog sig.name with
     | some d, _ => d
-    | none, some (tr, m) => s!"{quoteIdent tr}.{quoteIdent m}" ++ tyArgs
+    | none, some (tr, m) => s!"{fc.env.tname tr}.{fc.env.mname tr m}" ++ tyArgs
     | none, none => sig.lname ++ tyArgs
   let callTerm := if ts.isEmpty && tyArgs.isEmpty && implDirect.isNone then head
     else if ts.isEmpty then s!"({head})"
@@ -1584,20 +1695,39 @@ partial def topoSort (names : List String) (deps : String → List String) (what
     done ← visit n [] done
   return done
 
-partial def tyRecords : Ty → List String
-  | .record r => [r]
-  | .array e _ | .slice e => tyRecords e
-  | .adt n as => (if n == "Option" || n == "Result" then [] else [n]) ++ as.flatMap tyRecords
+/-- The types a value of type `t` needs to be `Inhabited` (an empty `Buf` or slice needs no
+element), by the name the model declares them under: an instance `Pair<A, B>` stands for its
+generic at its type arguments (`tyStr`). -/
+partial def tyValueDeps (env : Env) (t : Ty) : List String :=
+  let named (n : String) : List String := match env.prog.findData? n with
+    | some { instOf := some (g, as), .. } => g :: as.flatMap (tyValueDeps env)
+    | _ => [n]
+  match t with
+  | .record r => named r
+  | .array e _ => tyValueDeps env e
+  | .tuple ts => ts.flatMap (tyValueDeps env)
+  | .adt n as => (if n == "Option" || n == "Result" then [] else named n) ++ as.flatMap (tyValueDeps env)
   | _ => []
 
-/-- The records a field of type `t` names, also through `Buf<..>` (an `Array` field in the
-model, so the element's structure must be declared first). `tyRecords` leaves a `Buf` out:
-its value needs no element (`#[]`), which the `Inhabited` search relies on. -/
-partial def tyRecordsDecl : Ty → List String
-  | .buf e => tyRecordsDecl e
-  | .array e _ | .slice e => tyRecordsDecl e
-  | .adt n as => (if n == "Option" || n == "Result" then [] else [n]) ++ as.flatMap tyRecordsDecl
-  | t => tyRecords t
+/-- Every type the Lean form of `t` (`tyStr`) mentions: what must be declared before it. -/
+partial def tyDeps (env : Env) (t : Ty) : List String :=
+  let named (n : String) : List String := match env.prog.findData? n with
+    | some { instOf := some (g, as), .. } => g :: as.flatMap (tyDeps env)
+    | _ => [n]
+  match t with
+  | .record r => named r
+  | .array e _ | .slice e | .buf e => tyDeps env e
+  | .tuple ts => ts.flatMap (tyDeps env)
+  | .adt n as => (if n == "Option" || n == "Result" then [] else named n) ++ as.flatMap (tyDeps env)
+  | _ => []
+
+/-- The types of a record's fields or of an enum's variants. -/
+def dataTys (d : DataDef) : List Ty :=
+  (d.fields ++ d.variants.flatMap (·.fields)).map (·.ty)
+
+/-- The types the declaration of `r` mentions. -/
+def dataDeps (env : Env) (r : String) : List String :=
+  (((env.prog.findData? r).map fun d => (dataTys d).flatMap (tyDeps env)).getD []).eraseDups
 
 /-- The heads `T` whose `Eq` impl proves its laws with `clever_eq_laws` (derived impls of
 `Core.Derive.lawfulEq` and the signed integers' impls): the model states and proves
@@ -1612,50 +1742,106 @@ def eqLawfulHeads (p : Program) : List String :=
       some (String.ofList ((l.name.toList.drop pre.length).dropLast))
     else none
 
-/-- Lean names for all globals and record fields. -/
-def buildNames (p : Program) (moduleName : String) :
-    List (String × String) × List ((String × String) × String) := Id.run do
+/-- Lean names for traits, all globals and type parameters. A name in `reserved` (what the
+emitted code refers to unqualified) or starting with `_` (the binders of emitted code) gets
+the prefix `u_`. -/
+def buildNames (p : Program) (moduleName : String) (reserved : List String) : Env := Id.run do
   let globals := p.consts.map (·.name) ++ p.datas.map (·.name) ++ p.funcs.map (·.name) ++
     p.laws.map (·.name) ++ (eqLawfulHeads p).map (s!"Eq.lawful<{·}>")
-  let mut used : List String := reservedNames ++ [moduleName] ++ p.traits.map (·.1)
+  let clash (n : String) : Bool := reserved.contains n || n.startsWith "_"
+  let mut used : List String := reserved ++ [moduleName] ++ p.traits.map (·.1)
+  let mut tn : List (String × String) := []
+  for (tr, _) in p.traits do
+    if clash tr then
+      let l := freshName used ("u_" ++ tr)
+      used := l :: used
+      tn := tn ++ [(tr, quoteIdent l)]
+    else tn := tn ++ [(tr, quoteIdent tr)]
   let mut gn : List (String × String) := []
   let traitMethod (g : String) : Bool :=
     p.traits.any fun (tr, ms) => ms.any fun (m, _) => g == s!"{tr}.{m}"
+  -- `X` of a dotted name: a trait's class, or an instance of the program
+  let head (x : String) : String :=
+    (tn.lookup x).getD (quoteIdent (if clash x then "u_" ++ x else x))
   for g in globals do
     -- SPEC-v3 §3.8: a trait method is its class's field `Tr.m`; its default body (a generic
     -- definition) is `Tr.m_default`
     if traitMethod g then
       match g.splitOn "." with
-      | [x, d] => gn := gn ++ [(g, s!"{quoteIdent x}.{quoteIdent (d ++ "_default")}")]
+      | [x, d] => gn := gn ++ [(g, s!"{head x}.{quoteIdent (d ++ "_default")}")]
       | _ => pure ()
       continue
     match (if g.contains '<' then [g] else g.splitOn ".") with
     | [x, d] =>
       -- `X.d`, a member of instance `X` (v2 §3.3): declared as `X.d`, so that inside it the
       -- namespace `X` is open and proof text can name the instance's members unqualified
-      let base := if reservedNames.contains d || d == x then "u_" ++ d else d
+      let base := if clash d || d == x then "u_" ++ d else d
       let l := freshName used s!"{x}.{base}"
       used := l :: used
       let comp := (l.drop (x.length + 1)).toString
-      gn := gn ++ [(g, s!"{quoteIdent x}.{quoteIdent comp}")]
+      gn := gn ++ [(g, s!"{head x}.{quoteIdent comp}")]
     | _ =>
       let g' := if g.contains '<' then instLeanBase g else g
-      let base := if used.contains g' then "u_" ++ g' else g'
+      let base := if used.contains g' || g'.startsWith "_" then "u_" ++ g' else g'
       let l := freshName used base
       used := l :: used
       gn := gn ++ [(g, quoteIdent l)]
+  let gnames := gn
+  let heads := ((gn.map (leanHead ·.2)) ++ tn.map (leanHead ·.2)).eraseDups
+  -- a type parameter named like a global of the program or a name of the model
+  let tps := ("This" :: p.funcs.flatMap (·.tparams) ++ p.datas.flatMap (·.tparams)).eraseDups
+  let mut tv : List (String × String) := []
+  let mut tvUsed := used ++ heads ++ tps
+  for x in tps do
+    if clash x || heads.contains x || used.contains x then
+      let l := freshName tvUsed ("T_" ++ x)
+      tvUsed := l :: tvUsed
+      tv := tv ++ [(x, quoteIdent l)]
+    else tv := tv ++ [(x, quoteIdent x)]
+  return { prog := p, gnames, fnames := [], sigs := [], reserved, tnames := tn, tvnames := tv
+           heads, module := quoteIdent moduleName }
+
+/-- Lean names of record fields and trait methods (class fields). A field is in scope in the
+types of the fields after it, so one named like something those types mention is renamed. -/
+def buildFields (env : Env) : Env := Id.run do
+  let p := env.prog
   let mut fn : List ((String × String) × String) := []
   for d in p.datas do
-    let mut fused : List String := reservedFields
+    let toks := d.fields.flatMap fun f => identTokens (tyStr env f.ty)
+    -- what the byte codecs of a plain record (`R.clvDecode`) mention
+    let codec := ["Array", "UInt8", "Nat", "Vector", "default", "loadLe16", "loadLe32", "loadLe64", "leBytes",
+      "clvDecode", "clvEncode"]
+    let mut fused : List String := reservedFields ++ toks ++ codec
     for f in d.fields do
-      let l := freshName fused (if fused.contains f.name then "f_" ++ f.name else f.name)
+      let l := freshName fused
+        (if fused.contains f.name || f.name.startsWith "_sizeOf" then "f_" ++ f.name else f.name)
       fused := l :: fused
       fn := fn ++ [((d.name, f.name), quoteIdent l)]
-  return (gn, fn)
+  let mut mn : List ((String × String) × String) := []
+  for (tr, ms) in p.traits do
+    let toks := ["Except", "Trap", "Type", "Inhabited", "Unit"] ++ ms.flatMap fun (m, _) =>
+      match p.funcs.find? (·.name == s!"{tr}.{m}") with
+      | some g => (g.ret :: g.params.map (·.ty)).flatMap (fun t => identTokens (tyStr env t)) ++
+          g.tparams.flatMap fun t => env.tv t :: ((g.bounds.lookup t).getD []).map env.tname
+      | none => []
+    -- a default method is declared as `Tr.m_default`, where the namespace `Tr` is open: a field
+    -- may not be spelled like a name its body mentions
+    let hasDefault := ms.any fun (m, _) =>
+      (p.funcs.find? (·.name == s!"{tr}.{m}")).any (·.body.isSome)
+    let open_ := if hasDefault then env.reserved.filter (!suffixName ·) else []
+    let mut fused : List String := reservedFields ++ toks ++ open_
+    for (m, _) in ms do
+      let l := freshName fused (if fused.contains m then "f_" ++ m else m)
+      fused := l :: fused
+      mn := mn ++ [((tr, m), quoteIdent l)]
+  return { env with fnames := fn, mnames := mn }
 
 /-- Lean names for a function's locals (parameters, `let`s, `for` variables). -/
 def localNames (env : Env) (names : List String) : List (String × String) := Id.run do
-  let mut used : List String := reservedNames ++ env.gnames.map (·.2) ++ env.gnames.map (·.1)
+  let mut used : List String := env.reserved ++ env.gnames.map (·.2) ++ env.gnames.map (·.1) ++
+    env.heads ++ env.tvnames.map (·.2) ++
+    -- in `let (some, y) := ..` these are patterns, not names
+    ["some", "none", "rfl"]
   let mut out : List (String × String) := []
   for n in names do
     if (out.lookup n).isSome then continue
@@ -1702,8 +1888,9 @@ partial def toPureTerm (ind : String) : List DoS → Option (List String)
   | _ => none
 
 /-- Emit one function (without its termination clauses). -/
-def emitFuncBody (env : Env) (f : Func) : Except String String := do
+def emitFuncBody (env : Env) (f : Func) (helper : Bool := false) : Except String String := do
   let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
+  let env := env.scoped sig.lname helper
   let comps := resultTys f.ret f.params
   let resTy := tupleTy env comps
   let monTy := if sig.mayTrap then s!"Except Trap {resTy}" else resTy
@@ -1733,7 +1920,7 @@ def emitFuncBody (env : Env) (f : Func) : Except String String := do
     let s := f.requires.foldl (fun s r => sumExpr s r.clause) (sumExpr {} body)
     let locals := localNames env (f.params.map (·.name) ++ s.binders)
     let selfArgs := " ".intercalate (pick (f.params.map fun p => (locals.lookup p.name).getD p.name) (measureIdxOf f))
-    let selfTy := String.join (f.tparams.map fun t => s!" ({quoteIdent t} := {quoteIdent t})")
+    let selfTy := env.namedArgs f.tparams (f.tparams.map env.tv)
     let selfMeasure := if selfArgs.isEmpty && selfTy.isEmpty then s!"{sig.lname}.measure"
       else s!"({sig.lname}.measure{selfTy} {selfArgs})"
     let fc : FCtx := { env, locals, assigned := s.assigned,
@@ -1752,7 +1939,7 @@ def emitFuncBody (env : Env) (f : Func) : Except String String := do
     let ce := { ce with lines := cutDead ce.lines }
     let bs := binderStr env locals f.params
     -- a generic definition (SPEC-v3 §3.8): its type parameters, each `Inhabited`
-    let bs := if f.tparams.isEmpty then bs else (tparamBinders f.tparams f.bounds (env.plainFns.contains f.name) ++ " " ++ bs).trimRight
+    let bs := if f.tparams.isEmpty then bs else (tparamBinders env f.tparams f.bounds (env.plainFns.contains f.name) ++ " " ++ bs).trimRight
     -- the program fragment (SPEC-v3 §4.2) is a `partial def`: executable, opaque to proofs
     let kw := if f.isPartial then "partial def" else "def"
     let header := s!"{kw} {sig.lname}{if bs.isEmpty then "" else " " ++ bs} : {monTy} :="
@@ -1786,6 +1973,7 @@ below `2^wi`, so the numeric order is the lexicographic one). A measure cannot t
 (`Recursion.measureProblem`), so it is a plain term. -/
 def emitMeasure (env : Env) (f : Func) : Except String String := do
   let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
+  let env := env.scoped sig.lname (helper := true)
   let s := f.decreases.foldl (fun s m => sumExpr s m) {}
   let locals := localNames env (f.params.map (·.name) ++ s.binders)
   let fc : FCtx := { env, locals, assigned := [], mutParams := [], retTy := f.ret }
@@ -1801,18 +1989,18 @@ def emitMeasure (env : Env) (f : Func) : Except String String := do
       (if sh == 0 then s!"({t}).toNat" else s!"({t}).toNat * 2 ^ {sh}") :: weigh rest
   let body := if comps.isEmpty then "0" else " + ".intercalate (weigh comps)
   let bs := binderStr env locals (pick f.params (measureIdxOf f))
-  let bs := if f.tparams.isEmpty then bs else (tparamBinders f.tparams f.bounds (env.plainFns.contains f.name) ++ " " ++ bs).trimRight
+  let bs := if f.tparams.isEmpty then bs else (tparamBinders env f.tparams f.bounds (env.plainFns.contains f.name) ++ " " ++ bs).trimRight
   pure s!"/-- The `decreases` measure of `{f.name}` (SPEC-v3 §3.7). -/\n\
     def {sig.lname}.measure{if bs.isEmpty then "" else " " ++ bs} : Nat :=\n  {body}\n"
 
 /-- Emit one function; a recursive one ends with its termination proof (SPEC-v3 §3.7):
 `termination_by` its measure, `decreasing_by` the `_hrec` hypothesis of each guarded call. -/
-def emitFunc (env : Env) (f : Func) : Except String String := do
+def emitFunc (env : Env) (f : Func) (helper : Bool := false) : Except String String := do
   -- loop invariants (SPEC-v3 §9.7) are erased: a comment, the Clever kernel proves them
   let invs := String.join (f.loopInvs.map fun li =>
     let t := (li.text.replace "\n" " ").replace "-/" "- /"
     s!"-- Clever loop invariant (loop at {li.pos.line}:{li.pos.col}, erased; proven by the Clever kernel, SPEC-v3 §9.7): {t}\n")
-  let body := invs ++ (← emitFuncBody env f)
+  let body := invs ++ (← emitFuncBody env f helper)
   if f.recGroup.isEmpty || f.body.isNone then return body
   -- every recursive call may have become the trap (fixed arguments): not recursive in Lean
   if (body.splitOn "_hrec :").length ≤ 1 then return body
@@ -1820,7 +2008,7 @@ def emitFunc (env : Env) (f : Func) : Except String String := do
   let s := f.requires.foldl (fun s r => sumExpr s r.clause) ((f.body.map (sumExpr {})).getD {})
   let locals := localNames env (f.params.map (·.name) ++ s.binders)
   let args := " ".intercalate (pick (f.params.map fun p => (locals.lookup p.name).getD p.name) (measureIdxOf f))
-  let tyArgs := String.join (f.tparams.map fun t => s!" ({quoteIdent t} := {quoteIdent t})")
+  let tyArgs := env.namedArgs f.tparams (f.tparams.map env.tv)
   pure (body ++ s!"termination_by {sig.lname}.measure{tyArgs}{if args.isEmpty then "" else " " ++ args}\n" ++
     "decreasing_by all_goals assumption\n")
 
@@ -1830,7 +2018,7 @@ emitted as `f.impl`, and `f` itself is a constant of the same type chosen by
 while `#eval` and `#guard` run `f.impl` (`@[implemented_by]`), so the model still computes
 what the program computes. -/
 def sealFunc (env : Env) (f : Func) : Except String String := do
-  let text ← emitFunc env f
+  let text ← emitFunc env f (helper := true)
   let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
   let impl := sig.lname ++ ".impl"
   match text.splitOn s!"def {sig.lname} " with
@@ -1838,7 +2026,7 @@ def sealFunc (env : Env) (f : Func) : Except String String := do
     pure (pre ++ s!"def {impl} " ++ post ++
       s!"/-- Clever: `{f.name}` of another package, opaque to this program's proofs. -/\n" ++
       s!"@[implemented_by {impl}]\nnoncomputable def {sig.lname} : type_of% {impl} :=\n" ++
-      s!"  Classical.choose (⟨{impl}, trivial⟩ : ∃ _g : type_of% {impl}, True)\n")
+      s!"  Classical.choose (⟨{impl}, True.intro⟩ : ∃ _g : type_of% {impl}, True)\n")
   | _ => throw s!"LeanModel: cannot seal `{f.name}` (SPEC-v3 §8.1)"
 
 /-- Re-indent captured proof text: the first line is already trimmed; continuation lines keep
@@ -1946,6 +2134,8 @@ def LawPart.theorem (l : LawPart) : String :=
 def emitLaw (env : Env) (l : Law) : Except String LawPart := do
   let s := sumExpr {} l.claim
   let lname := env.gname l.name
+  let outer := env
+  let env := env.scoped lname (helper := true)
   let locals := localNames env (l.params.map (·.name) ++ s.binders)
   let fc : FCtx := { env, locals, assigned := s.assigned, mutParams := [], retTy := .bool }
   let (ce, _) ← (compileExpr fc l.claim).run 0
@@ -1979,7 +2169,7 @@ def emitLaw (env : Env) (l : Law) : Except String LawPart := do
   let check := s!"/-- Evaluate the claim of law `{l.name}` (`false` if it traps). -/\n" ++
     s!"def {lname}.check{bs} : Bool :=\n{checkBody}\n"
   return { name := l.name, lean := lname, kind := "law", stmt := stmtDef, proof, unproved,
-           extra := check, kernel, unfold := reachNames env [l.claim],
+           extra := check, kernel, unfold := reachNames outer [l.claim],
            params := l.params.map fun q => (locals.lookup q.name).getD (quoteIdent q.name) }
 
 /-- Lean name of the theorem for the `k`-th `ensures` clause of `f` (the law
@@ -2001,14 +2191,17 @@ call returns, the clause is true of the arguments, the result and the final valu
 `&mut` parameters. Returns the text and whether it is unproved. -/
 def emitEnsures (env : Env) (f : Func) (k : Nat) (e : Ensures) : Except String LawPart := do
   let some sig := env.sig? f.name | throw s!"LeanModel: internal error ({f.name})"
+  let outer := env
+  let env := env.scoped sig.lname (helper := true)
   let s := sumExpr {} e.claim
   let comps := resultTys f.ret f.params
   let n := comps.length
   let base := if f.ret.isUnit then 0 else 1
   let names := localNames env (f.params.map (·.name) ++ s.binders ++ ["_r"])
   let binder (p : String) := (names.lookup p).getD (quoteIdent p)
-  let call := if f.params.isEmpty then sig.lname
-    else s!"({sig.lname} {" ".intercalate (f.params.map (binder ·.name))})"
+  let fn := ((env.sig? f.name).getD sig).lname
+  let call := if f.params.isEmpty then fn
+    else s!"({fn} {" ".intercalate (f.params.map (binder ·.name))})"
   -- the value of the call: a bound `r` when the function can trap, the call itself otherwise
   let r := if sig.mayTrap then binder "_r" else call
   let muts := f.params.filter (·.mode == .refMut)
@@ -2051,7 +2244,7 @@ def emitEnsures (env : Env) (f : Func) (k : Nat) (e : Ensures) : Except String L
   return { name := ensuresName f.name k, lean, kind := "ensures", function := some f.name,
            index := k, stmt := stmtDef, proof, unproved, kernel := proofIsKernel e.proof,
            binders := bs, resName := binder "_r", resTy, claim,
-           unfold := reachNames env [e.claim] [f.name],
+           unfold := reachNames outer [e.claim] [f.name],
            params := f.params.map (binder ·.name) ++ (if sig.mayTrap then [binder "_r"] else []) }
 
 /-- Lean names of the satisfiable contract of extern `f` (SPEC-v3 §4.7). -/
@@ -2071,6 +2264,7 @@ def emitExternExists (env : Env) (f : Func) : Except String (String × LawPart �
   let some txt := f.existsProof | throw s!"LeanModel: internal error ({f.name})"
   if f.ensures.isEmpty then throw s!"extern fun {f.name}: `exists by` needs `ensures` clauses"
   let parts ← f.ensures.zipIdx.mapM fun (e, k) => emitEnsures env f k e
+  let env := env.scoped sig.lname (helper := true)
   let s := f.requires.foldl (fun s r => sumExpr s r.clause) {}
   let locals := localNames env (f.params.map (·.name) ++ s.binders)
   let bs := binderStr env locals f.params
@@ -2095,24 +2289,24 @@ def emitExternExists (env : Env) (f : Func) : Except String (String × LawPart �
     let pbs := if l.binders.isEmpty then "" else " " ++ l.binders
     s!"def {ln}.post_{k}{pbs} ({l.resName} : {l.resTy}) : Prop :={l.claim}{nl}"
   let conj := " ∧ ".intercalate ((List.range parts.length).map fun k =>
-    if args.isEmpty then s!"{ln}.post_{k} r" else s!"{ln}.post_{k} {args} r")
+    if args.isEmpty then s!"{ln}.post_{k} _r" else s!"{ln}.post_{k} {args} _r")
   let post := s!"/-- The `ensures` clauses of extern `{f.name}`. -/{nl}" ++ String.join posts ++
-    s!"def {ln}.post{bs'} (r : {resTy}) : Prop := {conj}{nl}"
+    s!"def {ln}.post{bs'} (_r : {resTy}) : Prop := {conj}{nl}"
   let lean := existsLean env f.name
   let allBs := if bs.isEmpty then "" else s!" ∀ {bs},"
   let law : LawPart :=
     { name := s!"{f.name}.exists", lean, kind := "exists", function := some f.name,
       stmt := s!"/-- Clever: the `ensures` of extern `{f.name}` are satisfiable. -/{nl}" ++
-        s!"def {lean}.stmt : Prop :={allBs} {app s!"{ln}.pre"} = .ok () → ∃ (r : {resTy}), {app s!"{ln}.post"} r{nl}",
+        s!"def {lean}.stmt : Prop :={allBs} {app s!"{ln}.pre"} = .ok () → ∃ (_r : {resTy}), {app s!"{ln}.post"} _r{nl}",
       proof := proofLines txt, unproved := txt.toList.all (·.isWhitespace), early := true }
-  let sub := "{r : " ++ resTy ++ " // " ++ app s!"{ln}.pre" ++ " = .ok () → " ++ app s!"{ln}.post" ++ " r}"
+  let sub := "{_r : " ++ resTy ++ " // " ++ app s!"{ln}.pre" ++ " = .ok () → " ++ app s!"{ln}.post" ++ " _r}"
   let host := s!"/-- The foreign function: it traps, or returns a result that meets the clauses when{nl}" ++
     s!"the checks passed. -/{nl}opaque {ln}.host{bs'} : Except Trap {sub} := .error .unreachable{nl}"
   let def_ := s!"/-- Clever: `{docSig f}` (SPEC-v3 §4.7: a satisfiable contract, no axiom) -/{nl}" ++
     s!"def {ln}{bs'} : Except Trap {resTy} := do{nl}  {app s!"{ln}.pre"}{nl}" ++
-    s!"  let v ← {app s!"{ln}.host"}{nl}  pure v.1{nl}"
+    s!"  let _v ← {app s!"{ln}.host"}{nl}  pure _v.1{nl}"
   -- the clauses as theorems
-  let names := (List.range f.params.length).map fun k => s!"a{k}"
+  let names := (List.range f.params.length).map fun k => s!"_a{k}"
   let iargs := " ".intercalate names
   let iapp (n : String) := if names.isEmpty then n else s!"({n} {iargs})"
   let n := parts.length
@@ -2123,18 +2317,18 @@ def emitExternExists (env : Env) (f : Func) : Except String (String × LawPart �
     s!"theorem {externAxiomLean env f.name k} : {l.lean}.stmt := by{nl}" ++
     s!"  have _sat := @{lean}{nl}" ++
     s!"  unfold {l.lean}.stmt{nl}" ++
-    s!"  intro {iargs}{if names.isEmpty then "" else " "}r h{nl}" ++
-    s!"  unfold {ln} at h{nl}" ++
-    s!"  cases hq : {iapp s!"{ln}.pre"} with{nl}" ++
-    s!"  | error e => simp [hq, bind, Except.bind] at h{nl}" ++
-    s!"  | ok u =>{nl}" ++
-    s!"    cases u{nl}" ++
-    s!"    cases hh : {iapp s!"{ln}.host"} with{nl}" ++
-    s!"    | error e => simp [hq, hh, bind, Except.bind] at h{nl}" ++
-    s!"    | ok v =>{nl}" ++
-    s!"      simp [hq, hh, bind, Except.bind, pure, Except.pure] at h{nl}" ++
-    s!"      subst h{nl}" ++
-    s!"      exact (v.2 hq){pr}{nl}"
+    s!"  intro {iargs}{if names.isEmpty then "" else " "}_r _h{nl}" ++
+    s!"  unfold {ln} at _h{nl}" ++
+    s!"  cases _hq : {iapp s!"{ln}.pre"} with{nl}" ++
+    s!"  | error e => simp [_hq, bind, Except.bind] at _h{nl}" ++
+    s!"  | ok _u =>{nl}" ++
+    s!"    cases _u{nl}" ++
+    s!"    cases _hh : {iapp s!"{ln}.host"} with{nl}" ++
+    s!"    | error e => simp [_hq, _hh, bind, Except.bind] at _h{nl}" ++
+    s!"    | ok _v =>{nl}" ++
+    s!"      simp [_hq, _hh, bind, Except.bind, pure, Except.pure] at _h{nl}" ++
+    s!"      subst _h{nl}" ++
+    s!"      exact (_v.2 _hq){pr}{nl}"
   let stmts := parts.map fun l =>
     (l.stmt.replace "Clever law" "Clever extern contract").replace " (unproved)" ""
   pure (pre ++ nl ++ post ++ nl ++ s!"-- clever:law {lean}{nl}{nl}" ++ host ++ nl ++ def_,
@@ -2145,6 +2339,7 @@ def emitRun (env : Env) (f : Func) : String :=
   match env.sig? f.name with
   | none => ""
   | some sig =>
+    let env := env.scoped sig.lname (helper := true)
     let locals := localNames env (f.params.map (·.name))
     let n := (resultTys f.ret f.params).length
     let muts := f.params.filter (·.mode == .refMut)
@@ -2154,8 +2349,9 @@ def emitRun (env : Env) (f : Func) : String :=
     let mutParts := muts.zipIdx.map fun (p, k) =>
       s!" ++ \"\\n{p.name} = \" ++ {renderFor p.ty (proj "_r" (base + k) n)}"
     let render := valPart ++ String.join mutParts
-    let call := if f.params.isEmpty then sig.lname
-      else s!"{sig.lname} {" ".intercalate (f.params.map fun p => (locals.lookup p.name).getD p.name)}"
+    let fn := ((env.sig? f.name).getD sig).lname
+    let call := if f.params.isEmpty then fn
+      else s!"{fn} {" ".intercalate (f.params.map fun p => (locals.lookup p.name).getD p.name)}"
     let bs := binderStr env locals f.params
     let bs := if bs.isEmpty then "" else " " ++ bs
     let body := if sig.mayTrap then
@@ -2738,12 +2934,30 @@ partial def stmtHasWhile : Stmt → Bool
   | .forRange _ _ _ _ _ b | .forChunks _ _ _ _ b => b.any stmtHasWhile
   | _ => false
 
+/-- The types inside the fields of the program's records and enums whose rendering goes
+through a `Render` instance: the parts of each field's type (`renderFor` renders a `Buf`
+itself, its elements and the parts of every other type by instance). -/
+partial def renderedParts (p : Program) (t : Ty) : List Ty :=
+  let args (n : String) : List Ty := match p.findData? n with
+    | some { instOf := some (_, as), .. } => as
+    | _ => []
+  let deep (ts : List Ty) : List Ty := ts ++ ts.flatMap (renderedParts p)
+  match t with
+  | .array e _ | .slice e | .buf e => deep [e]
+  | .tuple ts => deep ts
+  | .record n => deep (args n)
+  | .adt n as => deep (as ++ args n)
+  | _ => []
+
 def features (p : Program) : Features :=
+  let fields := p.datas.flatMap dataTys
+  let parts := fields.flatMap (renderedParts p)
   let exprs := p.funcs.flatMap (fun f => f.body.toList ++ f.requires.map (·.clause) ++
     f.ensures.map (·.claim)) ++ p.laws.map (·.claim) ++ p.consts.map (·.init)
   let tys := p.funcs.flatMap fun f => f.ret :: f.params.map (·.ty)
-  { slices := tys.any (tyHas (·.isSlice)) || exprs.any usesSliceE || tys.any (tyHas (·.isBuf))
-    bufs := tys.any (tyHas (·.isBuf)) || exprs.any (foldExpr (fun b e => b || e.ty.isBuf) false)
+  { slices := tys.any (tyHas (·.isSlice)) || exprs.any usesSliceE || tys.any (tyHas (·.isBuf)) || parts.any (·.isBuf)
+    bufs := tys.any (tyHas (·.isBuf)) || exprs.any (foldExpr (fun b e => b || e.ty.isBuf) false) ||
+      (fields ++ parts).any (fun t => t == .str || t == .buf .u8)
     -- only a tuple *result* is rendered
     tuples := tys.any (tyHas (·.isTuple))
     contracts := p.funcs.any (!·.requires.isEmpty)
@@ -2762,7 +2976,7 @@ def features (p : Program) : Features :=
       exprs.any (foldExpr (fun b e => b || tyHas (·.isFloat) e.ty ||
         (match e with | .prim _ (.float _) _ => true | _ => false)) false)
     loops := exprs.any hasWhile
-    adts := p.datas.any (·.isEnum) || tys.any (tyHas (·.isAdt)) ||
+    adts := p.datas.any (·.isEnum) || tys.any (tyHas (·.isAdt)) || (fields ++ parts).any (·.isAdt) ||
       exprs.any (foldExpr (fun b e => b || tyHas (·.isAdt) e.ty) false) }
 where
   hasWhile (e : Expr) : Bool :=
@@ -2783,76 +2997,6 @@ where
 
 /-! ## Entry points -/
 
-/-- Build the environment (names, function signatures with trap analysis) and the functions
-in dependency order. -/
-def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Func) := do
-  let (gnames, fnames) := buildNames p moduleName
-  -- the `requires` clauses are part of the function (checked at entry); `ensures` are not
-  let sums := p.funcs.map fun f =>
-    (f.name, f.requires.foldl (fun s r => sumExpr s r.clause) ((f.body.map (sumExpr {})).getD {}))
-  -- a call of a trait method may go through a generic impl's instance (SPEC-v3 §3.4): it
-  -- needs that impl's methods (and so its instance) first
-  let implFns (tr : String) : List String := p.genericImpls.flatMap fun (t, h, _, _) =>
-    if t != tr then [] else ((p.traits.lookup t).getD []).map fun (m, _) => s!"{t}.{m}<{toString h}>"
-  -- the methods of the generic impl `n` belongs to: a method of `impl<T: Tr> Tr for H<T>`
-  -- calling `Tr.m'` at `T` goes through the instance argument `[Tr T]`, not through its
-  -- siblings (which would make `encode` and `decode` of one impl a false cycle)
-  -- (a helper one of those methods calls, like a recursive enum's fuelled decoder
-  -- `E$codecDec`, SPEC-v3 §3.6, counts as one of them)
-  let implGroups : List (List String) := p.genericImpls.map fun (t, h, _, _) =>
-    ((p.traits.lookup t).getD []).map fun (m, _) => s!"{t}.{m}<{toString h}>"
-  let callsOf (n : String) : List String :=
-    ((sums.lookup n).map (·.calls.map (normCallee p))).getD []
-  let siblings (n : String) : List String :=
-    (implGroups.find? fun g => g.contains n || g.any fun m => (callsOf m).contains n) |>.getD []
-  -- a call at a type parameter (`Tr.m<T>`) goes through the instance argument `[Tr T]`,
-  -- so it needs no generic impl's methods first (impls for `Box<T>` and `Buf<T>` calling
-  -- each other's trait at `T` are no cycle)
-  let atTvar (c : String) : Bool :=
-    ((p.instances.find? (·.1 == c)).map (·.2.2.any Ty.hasTvar)).getD false
-  -- a call of a method with type parameters of its own at a concrete head inside a generic
-  -- body (SPEC-v3 §17.11) names the impl's generic method directly (`compileCall`)
-  let implDirectDep (c : String) : List String :=
-    match p.instances.find? (·.1 == c) with
-    | some (_, g, h :: _ :: _) =>
-      if h.hasTvar || (traitMethod? p g).isNone then [] else
-      let gn := s!"{g}<{toString h}>"
-      if p.generics.any (·.name == gn) then [gn] else []
-    | _ => []
-  let deps (n : String) := ((sums.lookup n).map (·.calls.flatMap fun c =>
-    let c' := normCallee p c
-    if atTvar c then c' :: implDirectDep c else
-    c' :: ((((traitMethod? p c').map fun (tr, _) => implFns tr).getD []).filter
-      fun x => !(siblings n).contains x))).getD []
-  for (fn, s) in sums do
-    for c in s.calls do
-      unless (p.findFunc? (normCallee p c)).isSome do throw s!"LeanModel: `{fn}` calls unknown function `{c}`"
-  -- a recursive group (SPEC-v3 §3.7) is one node, named by its first member
-  let groupOf (n : String) : List String :=
-    match p.findFunc? n with
-    | some f => if f.recGroup.isEmpty then [n] else f.recGroup
-    | none => [n]
-  let repOf (n : String) : String := (groupOf n).headD n
-  let reps := (p.funcs.map (repOf ·.name)).eraseDups
-  let repDeps (r : String) : List String :=
-    ((groupOf r).flatMap deps |>.map repOf).filter (· != r)
-  let repOrder ← topoSort reps repDeps "function"
-  let order := repOrder.flatMap groupOf
-  let mut sigs : List FnSig := []
-  for n in order do
-    let some f := p.findFunc? n | throw s!"LeanModel: internal error ({n})"
-    let s := (sums.lookup n).getD {}
-    -- a recursive function traps when a measure does not decrease
-    -- a trait method and every function filling one return `Except Trap` (SPEC-v3 §3.8)
-    let mayTrap := f.isExtern || s.traps || !f.requires.isEmpty || !f.recGroup.isEmpty ||
-      (traitMethod? p n).isSome || traitImplFunc p n ||
-      s.calls.any fun c => ((sigs.find? (·.name == normCallee p c)).map (·.mayTrap)).getD true
-    sigs := sigs ++ [{ name := n, lname := (gnames.lookup n).getD (quoteIdent n),
-                       params := f.params, ret := f.ret, mayTrap, isExtern := f.isExtern,
-                       tparams := f.tparams, measureIdx := measureIdxOf f }]
-  let funcs := order.filterMap p.findFunc?
-  return ({ prog := p, gnames, fnames, sigs, plainFns := plainUsers p }, funcs)
-
 /-- Names of the laws emitted with `by sorry` (`f.ensures.k` for an `ensures` clause). -/
 def unprovedLaws (p : Program) : List String :=
   (p.laws.filter fun l => lawUnproved l && !proofIsKernel l.proof).map (·.name) ++
@@ -2872,124 +3016,127 @@ def proofStatus (p : Program) (moduleName : String) : String :=
 def genericParts (env : Env) (d : DataDef) : String × String × String :=
   let rn := env.rname d.name
   if d.tparams.isEmpty then ("", rn, "") else
-  let qs := d.tparams.map quoteIdent
+  let qs := d.tparams.map env.tv
   (String.join (qs.map fun q => s!" ({q} : Type)"),
    s!"({rn} {" ".intercalate qs})",
    s!" \{{" ".intercalate qs}}" ++ String.join (qs.map fun q => s!" [Render {q}]"))
 
-/-- The types whose Lean model cannot derive `DecidableEq`: a recursive enum whose recursion
-goes through another type (a nested inductive, SPEC-v3 §1.7 D4), and every type holding
-one. -/
+/-- Does the recursion of a group of types go through another type (a nested inductive,
+SPEC-v3 §1.7 D4)? A field that mentions a member other than as that member itself. -/
+def nestedGroup (env : Env) (g : List String) : Bool :=
+  g.any fun n => match env.prog.findData? n with
+    | some d => (dataTys d).any fun t =>
+        (tyDeps env t).any g.contains && !(match t with
+          | .adt m as => g.contains m && as == d.tparams.map Ty.tvar
+          | .record m => g.contains m
+          | _ => false)
+    | none => false
+
+/-- The types whose Lean model cannot derive `DecidableEq`: the nested groups, and every type
+holding one. -/
 def noDecEq (p : Program) (env : Env) (groups : List (List String)) : List String := Id.run do
-  let deps (r : String) : List String :=
-    ((p.findData? r).map fun d =>
-      (d.fields ++ d.variants.flatMap (·.fields)).flatMap (tyRecords ·.ty)).getD [] |>.map env.generic
-  let nested (g : List String) : Bool :=
-    g.any fun n => match p.findData? n with
-      | some d => d.variants.any fun v => v.fields.any fun f =>
-          f.boxed && !(match f.ty with
-            | .adt m as => g.contains m && as == d.tparams.map Ty.tvar
-            | _ => false)
-      | none => false
-  let mut out : List String := (groups.filter nested).flatten
+  let mut out : List String := (groups.filter (nestedGroup env)).flatten
   let mut changed := true
   while changed do
     changed := false
     for n in p.datas.map (·.name) do
       let n := env.generic n
-      if !out.contains n && (deps n).any out.contains then
+      if !out.contains n && (dataDeps env n).any out.contains then
         out := n :: out
         changed := true
   return out
 
-def emitRecord (env : Env) (d : DataDef) (decEq : Bool := true) : String :=
-  let rn := env.rname d.name
-  let (binders, applied, rinst) := genericParts env d
-  let fields := d.fields.map fun f => s!"  {env.fname d.name f.name} : {tyStr env f.ty}\n"
-  let renders := d.fields.map fun f => renderFor f.ty s!"({env.accessor d.name f.name} r)"
-  let renderBody := if d.fields.isEmpty then s!"\"{d.name}()\""
-    -- a tuple holding aggregates (`Tuple$n`, SPEC-v3 §16.8) renders as a tuple
-    else if d.name.startsWith "Tuple$" then
-      s!"\"(\" ++ \", \".intercalate [{", ".intercalate renders}] ++ \")\""
-    else s!"\"{d.name}(\" ++ \", \".intercalate [{", ".intercalate renders}] ++ \")\""
-  s!"/-- Clever: `data {d.name}(…)` -/\nstructure {rn}{binders} where\n" ++ String.join fields ++
-    s!"  deriving Repr, BEq, {if decEq then "DecidableEq, " else ""}Inhabited\n\n" ++
-    s!"instance{rinst} : Render {applied} where\n  render r := {renderBody}\n"
+/-- The text of `R(x, ..)` as an expression: the rendered fields of the record `x`. -/
+def recordRender (env : Env) (d : DataDef) (x : String) : String :=
+  let renders := d.fields.map fun f => renderFor f.ty s!"({env.accessor d.name f.name} {x})"
+  if d.fields.isEmpty then s!"\"{d.name}()\""
+  -- a tuple holding aggregates (`Tuple$n`, SPEC-v3 §16.8) renders as a tuple
+  else if d.name.startsWith "Tuple$" then
+    s!"\"(\" ++ \", \".intercalate [{", ".intercalate renders}] ++ \")\""
+  else s!"\"{d.name}(\" ++ \", \".intercalate [{", ".intercalate renders}] ++ \")\""
 
-/-- `enum E` ↦ `inductive E` with one constructor per variant, and its rendering
-(SPEC-v3 §1.4, §0.8 F7). `decEq`: derive `DecidableEq` (Lean cannot for a nested
-inductive, SPEC-v3 §1.7 D4). -/
-def emitEnum (env : Env) (d : DataDef) (decEq : Bool := true) : String :=
-  let rn := env.rname d.name
-  let (binders, applied, rinst) := genericParts env d
-  -- variants with fields first: Lean's runtime gives a constructor with fields a small
-  -- tag (at most 244), the order of constructors means nothing else here
-  let ordered := d.variants.filter (!·.fields.isEmpty) ++ d.variants.filter (·.fields.isEmpty)
-  let ctors := ordered.map fun v =>
-    let args := v.fields.map fun f => tyStr env f.ty ++ " → "
-    s!"  | {variantLean v.name} : {String.join args}{applied}\n"
-  let renders := d.variants.map fun v =>
+/-- The arms `.V x .. => "E.V(..)"` of an enum's rendering. -/
+def variantRenders (d : DataDef) : List String :=
+  d.variants.map fun v =>
     let xs := (List.range v.fields.length).map fun i => s!"_x{i}"
     let pat := if xs.isEmpty then s!".{variantLean v.name}" else s!".{variantLean v.name} {" ".intercalate xs}"
     let body := if xs.isEmpty then s!"\"{d.name}.{v.name}\""
       else
         let parts := (v.fields.zip xs).map fun (f, x) => renderFor f.ty x
         s!"\"{d.name}.{v.name}(\" ++ \", \".intercalate [{", ".intercalate parts}] ++ \")\""
-    s!"    | {pat} => {body}\n"
-  s!"/-- Clever: `enum {d.name}` -/\ninductive {rn}{binders} where\n" ++ String.join ctors ++
-    s!"  deriving Repr, BEq, {if decEq then "DecidableEq, " else ""}Inhabited\n\n" ++
-    s!"instance{rinst} : Render {applied} where\n  render\n" ++ String.join renders
+    s!"| {pat} => {body}\n"
 
-/-- A group of mutually recursive enums (SPEC-v3 §1.7 D4; one recursive enum is a group of
-one): the `inductive`s (in a `mutual` block when there are several), then their rendering
-as `partial def`s that see each other's `Render` instances. -/
-def emitEnumGroup (env : Env) (ds : List DataDef) (decEq : Bool) : String := Id.run do
-  let mut inds : List String := []
-  let mut rends : List String := []
-  let mut insts : List String := []
-  for d in ds do
-    let rn := env.rname d.name
-    let (binders, applied, rinst) := genericParts env d
+/-- `data R` ↦ `structure R`, `enum E` ↦ `inductive E` with one constructor per variant,
+without the `deriving` clause. -/
+def emitTypeDecl (env : Env) (d : DataDef) (note : String := "") : String :=
+  let rn := env.rname d.name
+  let (binders, applied, _) := genericParts env d
+  if d.isEnum then
+    -- variants with fields first: Lean's runtime gives a constructor with fields a small
+    -- tag (at most 244), the order of constructors means nothing else here
     let ordered := d.variants.filter (!·.fields.isEmpty) ++ d.variants.filter (·.fields.isEmpty)
     let ctors := ordered.map fun v =>
       let args := v.fields.map fun f => tyStr env f.ty ++ " → "
       s!"  | {variantLean v.name} : {String.join args}{applied}\n"
+    s!"/-- Clever: `enum {d.name}`{note} -/\ninductive {rn}{binders} where\n" ++ String.join ctors
+  else
+    let fields := d.fields.map fun f => s!"  {env.fname d.name f.name} : {tyStr env f.ty}\n"
+    s!"/-- Clever: `data {d.name}(…)`{note} -/\nstructure {rn}{binders} where\n" ++ String.join fields
+
+/-- A record or an enum that is not recursive, and its rendering (SPEC-v3 §1.4, §0.8 F7).
+`decEq`: derive `DecidableEq` (Lean cannot for a type holding a nested inductive, SPEC-v3
+§1.7 D4). -/
+def emitType (env : Env) (d : DataDef) (decEq : Bool := true) : String :=
+  let (_, applied, rinst) := genericParts env d
+  emitTypeDecl env d ++
+    s!"  deriving Repr, BEq, {if decEq then "DecidableEq, " else ""}Inhabited\n\n" ++
+    s!"instance{rinst} : Render {applied} where\n  render" ++
+    (if d.isEnum then "\n" ++ String.join ((variantRenders d).map ("    " ++ ·))
+      else s!" _r := {recordRender env d "_r"}\n")
+
+/-- A group of mutually recursive types (SPEC-v3 §1.7 D4; one recursive type is a group of
+one): enums, and records that hold each other through `Buf` fields. The declarations (in a
+`mutual` block when there are several), then their rendering as `partial def`s that see each
+other's `Render` instances. -/
+def emitTypeGroup (env : Env) (ds : List DataDef) (decEq : Bool) : String := Id.run do
+  let mut inds : List String := []
+  let mut rends : List String := []
+  let mut insts : List String := []
+  -- one name component: in `def E.x` the variants of `E` would be in scope
+  let render (d : DataDef) : String := quoteIdent s!"{d.name}$render"
+  for d in ds do
+    let (_, applied, rinst) := genericParts env d
     let der := if ds.length == 1 then
         s!"  deriving Repr, BEq, {if decEq then "DecidableEq, " else ""}Inhabited\n" else ""
-    inds := inds ++ [s!"/-- Clever: `enum {d.name}` (recursive) -/\ninductive {rn}{binders} where\n" ++
-      String.join ctors ++ der]
-    let renders := d.variants.map fun v =>
-      let xs := (List.range v.fields.length).map fun i => s!"_x{i}"
-      let pat := if xs.isEmpty then s!".{variantLean v.name}" else s!".{variantLean v.name} {" ".intercalate xs}"
-      let body := if xs.isEmpty then s!"\"{d.name}.{v.name}\""
-        else
-          let parts := (v.fields.zip xs).map fun (f, x) => renderFor f.ty x
-          s!"\"{d.name}.{v.name}(\" ++ \", \".intercalate [{", ".intercalate parts}] ++ \")\""
-      s!"  | {pat} => {body}\n"
+    inds := inds ++ [emitTypeDecl env d " (recursive)" ++ der]
     -- every member's instance, locally, for the recursive calls
     let locals := ds.map fun e =>
       let (_, ap, _) := genericParts env e
-      s!"  let _ : Render {ap} := ⟨{env.rname e.name}.renderImpl⟩\n"
-    rends := rends ++ [s!"partial def {rn}.renderImpl{rinst} (x : {applied}) : String :=\n" ++
-      String.join locals ++ "  match x with\n" ++ String.join renders]
-    insts := insts ++ [s!"instance{rinst} : Render {applied} := ⟨{rn}.renderImpl⟩\n"]
+      s!"  let _ : Render {ap} := ⟨{render e}⟩\n"
+    let body := if d.isEnum then "  match _x with\n" ++ String.join ((variantRenders d).map ("  " ++ ·))
+      else s!"  {recordRender env d "_x"}\n"
+    rends := rends ++ [s!"partial def {render d}{rinst} (_x : {applied}) : String :=\n" ++
+      String.join locals ++ body]
+    insts := insts ++ [s!"instance{rinst} : Render {applied} := ⟨{render d}⟩\n"]
   let names := ", ".intercalate (ds.map fun d => env.rname d.name)
   -- `Inhabited` of a mutual group, by hand (Lean's handler cannot derive it): first the
   -- types with a variant that needs no other member, then those whose variant needs only
-  -- members already inhabited
+  -- members already inhabited (a record has one constructor, `mk`)
   let mut inh : List String := []
   let mut inhText := ""
   for _ in ds do
     for d in ds do
       if inh.contains d.name then continue
       let (_, applied, _) := genericParts env d
-      let ok (v : VariantDef) : Bool := v.fields.all fun f =>
-        (tyRecords f.ty).all fun r => !(ds.any (·.name == env.generic r)) || inh.contains (env.generic r)
-      if let some v := d.variants.find? ok then
-        let args := v.fields.map fun _ => " default"
+      let ok (fs : List Ty) : Bool := fs.all fun t =>
+        (tyValueDeps env t).all fun r => !(ds.any (·.name == r)) || inh.contains r
+      let ctors := if d.isEnum then d.variants.map fun v => (variantLean v.name, v.fields.map (·.ty))
+        else [("mk", d.fields.map (·.ty))]
+      if let some (c, fs) := ctors.find? (ok ·.2) then
+        let args := fs.map fun _ => " default"
         let bs := if d.tparams.isEmpty then "" else
-          " " ++ " ".intercalate (d.tparams.map fun t => s!"\{{quoteIdent t} : Type} [Inhabited {quoteIdent t}]")
-        inhText := inhText ++ s!"instance{bs} : Inhabited {applied} := ⟨{env.rname d.name}.{variantLean v.name}{String.join args}⟩\n"
+          " " ++ " ".intercalate (d.tparams.map fun t => s!"\{{env.tv t} : Type} [Inhabited {env.tv t}]")
+        inhText := inhText ++ s!"instance{bs} : Inhabited {applied} := ⟨{env.rname d.name}.{c}{String.join args}⟩\n"
         inh := d.name :: inh
   let indText := if ds.length == 1 then String.join inds
     else "mutual\n" ++ "\n".intercalate inds ++ "end\n" ++
@@ -3014,34 +3161,34 @@ def emitCodec (env : Env) (d : DataDef) : String :=
   let rn := env.rname d.name
   let rec dec (t : Ty) (at_ : String) (depth : Nat) : String :=
     match t with
-    | .uint .w8 => s!"(b.getD ({at_}) 0)"
-    | .uint w => s!"(loadLe{w.bits} b ({at_}))"
+    | .uint .w8 => s!"(_b.getD ({at_}) 0)"
+    | .uint w => s!"(loadLe{w.bits} _b ({at_}))"
     | .array e n =>
-      let i := s!"i{depth}"
+      let i := s!"_i{depth}"
       s!"(Vector.ofFn (n := {n}) fun {i} => {dec e s!"{at_} + {i}.val * {Ty.sizeOf datas e}" (depth + 1)})"
-    | .record r => s!"({env.rname r}.clvDecode b ({at_}))"
+    | .record r => s!"({env.rname r}.clvDecode _b ({at_}))"
     | _ => "default"
   let rec enc (t : Ty) (x : String) (depth : Nat) : String :=
     match t with
     | .uint w => s!"(leBytes {w.bytes} ({x}).toNat)"
     | .array e _ =>
-      let v := s!"x{depth}"
+      let v := s!"_x{depth}"
       s!"(({x}).toArray.flatMap fun {v} => {enc e v (depth + 1)})"
     | .record r => s!"({env.rname r}.clvEncode ({x}))"
     | _ => "#[]"
   let offs := fieldOffsets datas d
-  let decs := (d.fields.zip offs).map fun (f, o) => dec f.ty s!"o + {o}" 0
-  let encs := d.fields.map fun f => enc f.ty s!"{env.accessor d.name f.name} r" 0
+  let decs := (d.fields.zip offs).map fun (f, o) => dec f.ty s!"_o + {o}" 0
+  let encs := d.fields.map fun f => enc f.ty s!"{env.accessor d.name f.name} _r" 0
   s!"/-- `{d.name}` from `{Ty.sizeOf datas (.record d.name)}` little-endian bytes of `b` at `o`. -/
 " ++
-  s!"def {rn}.clvDecode (b : Array UInt8) (o : Nat) : {rn} :=
+  s!"def {rn}.clvDecode (_b : Array UInt8) (_o : Nat) : {rn} :=
   {rn}.mk {" ".intercalate decs}
 
 " ++
   s!"/-- The little-endian bytes of a `{d.name}`. -/
 " ++
-  s!"def {rn}.clvEncode (r : {rn}) : Array UInt8 :=
-  {" ++ ".intercalate encs}
+  s!"def {rn}.clvEncode (_r : {rn}) : Array UInt8 :=
+  {if encs.isEmpty then "#[]" else " ++ ".intercalate encs}
 "
 
 /-! ## Instances equal their generic definitions (SPEC-v3 §3.8, §6.3) -/
@@ -3097,7 +3244,7 @@ instance : ElemWord F64 := ⟨true⟩
 (of every variant) is and none is boxed (a recursive enum lives on the heap). -/
 def plainInstance (env : Env) (d : DataDef) : String :=
   let rn := env.rname d.name
-  let qs := d.tparams.map quoteIdent
+  let qs := d.tparams.map env.tv
   let applied := if qs.isEmpty then rn else s!"({rn} {" ".intercalate qs})"
   let bs := String.join (qs.map fun q => s!" \{{q} : Type} [ElemPlain {q}]")
   let fs := if d.isEnum then d.variants.flatMap (·.fields) else d.fields
@@ -3127,7 +3274,7 @@ def monoTarget (env : Env) (f : Func) : Option (FnSig × FnSig × String) := do
   let (g, args) ← f.instOf
   let isig ← env.sig? f.name
   let gsig ← env.sig? g
-  let named := String.join ((gsig.tparams.zip args).map fun (t, a) => s!" ({quoteIdent t} := {tyStr env a})")
+  let named := env.namedArgs gsig.tparams (args.map (tyStr env))
   pure (isig, gsig, named)
 
 /-- The `.mono` theorems of the instances in `funcs` (dependency order): `f$U64.mono :
@@ -3137,12 +3284,13 @@ rewriting with the callees' `.mono`. A recursive group: strong induction on the 
 (`mono_aux`), each step unfolding both sides, rewriting the instance measures to the generic
 ones and every recursive call under its `_hrec` guard with the induction hypothesis. -/
 def emitMonos (env : Env) (funcs : List Func) : Except String (List String) := do
+  let env := env.scoped "" (helper := true)
   let isInstance (n : String) : Bool := (funcs.find? (·.name == n)).any (·.instOf.isSome)
   let calleeMonos (f : Func) : List String :=
     (((f.body.map (sumExpr {})).getD {}).calls.eraseDups.filter isInstance).filterMap fun c =>
       (env.sig? c).map (s!"{·.lname}.mono")
   let binders (f : Func) : List (String × String) :=
-    f.params.zipIdx.map fun (q, k) => (s!"x{k}", tyStr env q.ty)
+    f.params.zipIdx.map fun (q, k) => (s!"_x{k}", tyStr env q.ty)
   let mut out : List String := []
   let mut done : List String := []
   for f in funcs do
@@ -3153,8 +3301,12 @@ def emitMonos (env : Env) (funcs : List Func) : Except String (List String) := d
       let xs := (binders f).map (·.1)
       let _ := xs
       -- unfold both, rewrite instance callees to their generics, unfold the matchers
-      let rw := if callees.isEmpty then "" else s!"(try simp only [{", ".intercalate callees}]) <;> "
-      let proof := s!"by delta {isig.lname} {gsig.lname} <;> {rw}clever_unfold_matchers <;> rfl"
+      -- (rewriting the callees is often all: then both sides are the same term, while `simp` or
+      -- a definitional unfolding of a long body, a sorting network, runs out of heartbeats)
+      let proof := s!"by delta {isig.lname} {gsig.lname} <;> " ++
+        if callees.isEmpty then "clever_unfold_matchers <;> rfl" else
+          let cs := ", ".intercalate callees
+          s!"first | (rw [{cs}]; done) | ((try simp only [{cs}]) <;> clever_unfold_matchers <;> rfl)"
       out := out ++ [s!"/-- `{f.name}` is `{gsig.name}` at its type arguments (SPEC-v3 §3.8). -/\n\
         theorem {isig.lname}.mono : {isig.lname} = {gsig.lname}{named} := {proof}\n"]
       continue
@@ -3174,11 +3326,7 @@ def emitMonos (env : Env) (funcs : List Func) : Except String (List String) := d
         | .adt n _ => env.generic n
         | _ => ""
       if (noDecEq env.prog env (Recursion.sccs (datas.map (·.name)) fun _ => [])).contains gname then continue
-      let isNested := (datas.find? (·.name == gname)).any fun d => d.variants.any fun v =>
-        v.fields.any fun fd => fd.boxed && !(match fd.ty with
-          | .adt n as => n == gname && as == d.tparams.map Ty.tvar
-          | _ => false)
-      if isNested then continue
+      if nestedGroup env [gname] then continue
       let xs := (binders m).map (·.1)
       let others := (xs.zipIdx.filter (·.2 != i)).map (·.1)
       let gen := if others.isEmpty then "" else " generalizing " ++ " ".intercalate others
@@ -3186,7 +3334,7 @@ def emitMonos (env : Env) (funcs : List Func) : Except String (List String) := d
       let simps := ", ".intercalate ("*" :: callees)
       out := out ++ [s!"/-- `{m.name}` is `{gsig.name}` at its type arguments, by induction on its recursive\n" ++
         s!"argument (SPEC-v3 §3.8). -/\ntheorem {isig.lname}.mono : {isig.lname} = {gsig.lname}{named} := by\n" ++
-        s!"  funext {" ".intercalate xs}\n  induction x{i}{gen} <;> (unfold {isig.lname} {gsig.lname}; " ++
+        s!"  funext {" ".intercalate xs}\n  induction _x{i}{gen} <;> (unfold {isig.lname} {gsig.lname}; " ++
         s!"clever_unfold_matchers; first | rfl | (simp (config := \{ contextual := true }) only [{simps}] <;> rfl) | " ++
         s!"simp (config := \{ contextual := true }) only [{simps}])\n"]
       continue
@@ -3199,7 +3347,7 @@ def emitMonos (env : Env) (funcs : List Func) : Except String (List String) := d
     let aux := s!"{fsig.lname}.mono_aux"
     -- measures: the instance's is the generic's
     for (_, isig, gsig, named) in targets do
-      out := out ++ [s!"theorem {isig.lname}.measure_mono : {isig.lname}.measure = {gsig.lname}.measure{named} := rfl\n"]
+      out := out ++ [s!"theorem {isig.lname}.measure_mono : {isig.lname}.measure = {gsig.lname}.measure{named} := by rfl\n"]
     let app (head : String) (xs : List String) : String :=
       if xs.isEmpty then head else s!"({head} {" ".intercalate xs})"
     let claim (m : Func) (isig gsig : FnSig) (named : String) : String :=
@@ -3207,37 +3355,52 @@ def emitMonos (env : Env) (funcs : List Func) : Except String (List String) := d
       let xs := bs.map (·.1)
       let forall_ := if bs.isEmpty then "" else
         "∀ " ++ " ".intercalate (bs.map fun (x, t) => s!"({x} : {t})") ++ ", "
-      s!"({forall_}{app (gsig.lname ++ ".measure" ++ named) (pick xs (measureIdxOf m))} < n → {app isig.lname xs} = {app (gsig.lname ++ named) xs})"
+      s!"({forall_}{app (gsig.lname ++ ".measure" ++ named) (pick xs (measureIdxOf m))} < _n → {app isig.lname xs} = {app (gsig.lname ++ named) xs})"
     let conj := " ∧ ".intercalate ((targets.map fun (m, isig, gsig, named) => claim m isig gsig named) ++ ["True"])
     -- the j-th conjunct of `ih`
     let proj (j : Nat) : String := String.join (List.replicate j ".2") ++ ".1"
     let measureRws := targets.map fun (_, isig, _, _) => s!"    try rw [{isig.lname}.measure_mono]"
     let outside := (members.flatMap calleeMonos).eraseDups.filter fun c =>
       !(targets.any fun (_, isig, _, _) => c == s!"{isig.lname}.mono")
+    -- the trait methods the generics call, at the impls' heads: the class field is the impl's
+    -- function (`rfl`), which is what the instances call
+    let called := (members.flatMap fun m => match m.instOf.bind fun (g, _) => env.prog.findFunc? g with
+      | some g => ((g.body.map (sumExpr {})).getD {}).calls.map (normCallee env.prog)
+      | none => []).eraseDups.filterMap (traitMethod? env.prog)
+    let projs := called.flatMap fun (tr, m) =>
+      if (env.prog.generics.find? (·.name == s!"{tr}.{m}")).any (·.tparams.length > 1) then [] else
+      (env.prog.impls.filter (·.1 == tr)).filterMap fun (_, h) =>
+        let f := s!"{tr}.{m}<{toString h}>"
+        if (env.sig? f).isNone || (env.prog.caps.lookup (toString h)).isSome then none else
+        some s!"(show {env.tname tr}.{env.mname tr m} ({env.tv "This"} := {tyStr env h}) = {env.gname f} from rfl)"
     let mut steps : List String := []
     for ((m, isig, gsig, named), j) in targets.zipIdx do
       let xs := (binders m).map (·.1)
-      let intro := if xs.isEmpty then "intro hn" else s!"intro {" ".intercalate xs} hn"
+      let intro := if xs.isEmpty then "intro _hn" else s!"intro {" ".intercalate xs} _hn"
       let keys := targets.zipIdx.map fun ((m', isig', gsig', named'), j') =>
         let ys := (binders m').map fun (y, t) => (y ++ "'", t)
         let yn := ys.map (·.1)
         let all_ := if ys.isEmpty then "" else "∀ " ++ " ".intercalate (ys.map fun (y, t) => s!"({y} : {t})") ++ ", "
-        let lam := if yn.isEmpty then "fun h" else s!"fun {" ".intercalate yn} h"
-        s!"    have key{j'} : {all_}{app (gsig'.lname ++ ".measure" ++ named') (pick yn (measureIdxOf m'))} < {app (gsig.lname ++ ".measure" ++ named) (pick xs (measureIdxOf m))} → {app isig'.lname yn} = {app (gsig'.lname ++ named') yn} :=\n      {lam} => ih{proj j'} {" ".intercalate yn} (by omega)"
-      let keyNames := (List.range targets.length).map (s!"key{·}")
+        let lam := if yn.isEmpty then "fun _h" else s!"fun {" ".intercalate yn} _h"
+        s!"    have _key{j'} : {all_}{app (gsig'.lname ++ ".measure" ++ named') (pick yn (measureIdxOf m'))} < {app (gsig.lname ++ ".measure" ++ named) (pick xs (measureIdxOf m))} → {app isig'.lname yn} = {app (gsig'.lname ++ named') yn} :=\n      {lam} => _ih{proj j'} {" ".intercalate yn} (by omega)"
+      let keyNames := (List.range targets.length).map (s!"_key{·}")
       steps := steps ++ [s!"  · {intro}\n    unfold {isig.lname} {gsig.lname}\n" ++
         "\n".intercalate measureRws ++ "\n    all_goals clever_unfold_matchers\n" ++ "\n".intercalate keys ++ "\n" ++
         -- after the rewrites a call of an impl at a scalar may be left against the instance
         -- argument's method (`Codec<Scale>.decode` at `U16`), equal by `rfl`
-        s!"    first | rfl | (simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside)}] <;> rfl) | " ++
-        s!"simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside)}]"]
+        -- (`rfl` last: on goals with two large measures it can exceed the recursion depth,
+        -- which `first` does not catch)
+        s!"    first | (simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside)}]; done) | " ++
+        (if projs.isEmpty then "" else
+          s!"(simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside ++ projs)}]; done) | ") ++ "rfl | " ++
+        s!"(simp (config := \{ contextual := true }) only [{", ".intercalate (keyNames ++ outside)}] <;> rfl)"]
       let _ := m
     let zeros := String.join (List.replicate targets.length "?_, ")
     out := out ++ [s!"/-- The instances of the recursive group of `{f.name}` equal their generics, by\n" ++
       "induction on the measure (SPEC-v3 §3.8). -/\n" ++
-      s!"theorem {aux} : ∀ n : Nat, {conj} := by\n  intro n\n  induction n with\n" ++
-      s!"  | zero => refine ⟨{zeros}trivial⟩ <;> intros <;> omega\n" ++
-      s!"  | succ n ih =>\n  refine ⟨{zeros}trivial⟩\n" ++ "\n".intercalate steps ++ "\n"]
+      s!"theorem {aux} : ∀ _n : Nat, {conj} := by\n  intro _n\n  induction _n with\n" ++
+      s!"  | zero => refine ⟨{zeros}True.intro⟩ <;> intros <;> omega\n" ++
+      s!"  | succ _n _ih =>\n  refine ⟨{zeros}True.intro⟩\n" ++ "\n".intercalate steps ++ "\n"]
     for ((m, isig, gsig, named), j) in targets.zipIdx do
       let xs := (binders m).map (·.1)
       let body := if xs.isEmpty then s!"exact ({aux} _){proj j} (Nat.lt_succ_self _)"
@@ -4096,6 +4259,7 @@ elab \"clever_text_laws\" : tactic => withMainContext do
 its constructors, the eq function unfolded and the fields' own `Eq.lawful` used; a type comes
 after the types of its fields. -/
 def eqLawfulParts (env : Env) (p : Program) : List LawPart := Id.run do
+  let env := env.scoped "" (helper := true)
   let heads := eqLawfulHeads p
   let items := heads.filterMap fun h => (env.sig? s!"Eq.eq<{h}>").bind fun sig =>
     sig.params.head?.map fun prm => (h, sig, prm.ty)
@@ -4105,8 +4269,8 @@ def eqLawfulParts (env : Env) (p : Program) : List LawPart := Id.run do
       | .adt n _ => n
       | _ => ""
     match p.findData? n with
-    | some d => (d.fields.flatMap (tyRecords ·.ty) ++
-        d.variants.flatMap fun v => v.fields.flatMap (tyRecords ·.ty)).filter heads.contains
+    | some d => (d.fields.flatMap (tyDeps env ·.ty) ++
+        d.variants.flatMap fun v => v.fields.flatMap (tyDeps env ·.ty)).filter heads.contains
     | none => []
   let mut done : List String := []
   let mut out : List LawPart := []
@@ -4117,22 +4281,22 @@ def eqLawfulParts (env : Env) (p : Program) : List LawPart := Id.run do
       unless deps.all done.contains do continue
       done := done ++ [h]
       let lname := env.gname s!"Eq.lawful<{h}>"
-      let rhs := if sig.mayTrap then "Except.ok (decide (a = b))" else "decide (a = b)"
+      let rhs := if sig.mayTrap then "Except.ok (decide (_a = _b))" else "decide (_a = _b)"
       let isAdt := match ty with
         | .record _ | .adt .. => true
         | _ => false
       -- the fields' laws, their statements unfolded into rewrite rules
       let haves := deps.zipIdx.flatMap fun (d, k) =>
         let n := env.gname s!"Eq.lawful<{d}>"
-        [s!"have l{k} := {n}", s!"unfold {n}.stmt at l{k}"]
-      let simps := ", ".intercalate (deps.zipIdx.map (fun (_, k) => s!"l{k}") ++
+        [s!"have _l{k} := {n}", s!"unfold {n}.stmt at _l{k}"]
+      let simps := ", ".intercalate (deps.zipIdx.map (fun (_, k) => s!"_l{k}") ++
         ["Bool.and_assoc", "Bool.beq_eq_decide_eq"])
-      let split := if isAdt then "cases a <;> cases b <;> " else ""
+      let split := if isAdt then "cases _a <;> cases _b <;> " else ""
       out := out ++ [{
         name := s!"Eq.lawful<{h}>", lean := lname, kind := "law", unproved := false,
         stmt := s!"/-- Clever law `Eq.lawful<{h}>` (SPEC-v3 §3.4, stated by the model): `==` of this impl is equality and does not trap. -/\n" ++
-          s!"def {lname}.stmt : Prop := ∀ (a b : {tyStr env ty}), {sig.lname} a b = {rhs}\n",
-        proof := ["intro a b"] ++ haves ++ [
+          s!"def {lname}.stmt : Prop := ∀ (_a _b : {tyStr env ty}), {sig.lname} _a _b = {rhs}\n",
+        proof := ["intro _a _b"] ++ haves ++ [
           s!"{split}delta {sig.lname} <;> simp [{simps}] <;> (repeat' split) <;> (try simp_all) <;> (try rfl)"] }]
   return out
 
@@ -4159,51 +4323,135 @@ def lemmaOrder (laws : List LawPart) : List LawPart := Id.run do
     | none => break
   return out ++ pending
 
+/-- The text of the prelude parts a program needs (`features`; `plain`: some generic function
+asks `isPlain`). -/
+def preludeOf (p : Program) (feat : Features) (plain : Bool) : String :=
+  let primPrelude := Prim.leanPrelude feat.prims
+  -- SPEC-v3 §3.8: the `.mono` proofs unfold match auxiliaries, which the elaborator's
+  -- `rfl` does not
+  prelude ++ (if p.generics.isEmpty then "" else "\n" ++ preludeMono) ++
+    (if (eqLawfulHeads p).isEmpty then "" else "\n" ++ preludeEqLaws) ++
+    (if feat.contracts then "\n" ++ preludeContracts else "") ++
+    (if feat.boundary then "\n" ++ preludeBoundary else "") ++
+    (if feat.signed then "\n" ++ preludeSigned else "") ++
+    (if feat.loops then "\n" ++ preludeWhile else "") ++
+    (if feat.adts then "\n" ++ preludeAdts else "") ++
+    (if feat.tuples then "\n" ++ preludeTuples else "") ++
+    (if feat.slices then "\n" ++ preludeSlices else "") ++
+    (if feat.bufs then "\n" ++ preludeBufs else "") ++
+    (if feat.records then "\n" ++ preludeRecords else "") ++
+    (if feat.floats then "\n" ++ preludeFloat else "") ++
+    (if plain then "\n" ++ preludePlain feat.floats feat.adts else "") ++
+    (if primPrelude.isEmpty then "" else "\n" ++ "\n".intercalate primPrelude ++ "\n") ++
+    -- SPEC-v3 §2.13: the `Eq`/`Ord` impls of `String` and `Bytes` prove their laws with
+    -- `clever_text_laws`
+    (if p.funcs.any (textImplFns.contains ·.name) then "\n" ++ preludeText else "")
+
+/-- The program the model is built from: beside the functions, the functions of constants
+computed at compile time (v2 §3.3) and each generic definition once (SPEC-v3 §3.8). -/
+def modelProgram (p : Program) : Program :=
+  let p := dropSuspend p
+  { p with funcs := p.funcs ++ p.ctFuncs.map (·.2) ++ p.generics }
+
+/-- Build the environment (names, function signatures with trap analysis) and the functions
+in dependency order. -/
+def buildEnv (p : Program) (moduleName : String) : Except String (Env × List Func) := do
+  let plainFns := plainUsers p
+  let reserved := (reservedNames ++ declaredNames (preludeOf p (features p) !plainFns.isEmpty)).eraseDups
+  let names := buildFields (buildNames p moduleName reserved)
+  let gnames := names.gnames
+  -- the `requires` clauses are part of the function (checked at entry); `ensures` are not
+  let sums := p.funcs.map fun f =>
+    (f.name, f.requires.foldl (fun s r => sumExpr s r.clause) ((f.body.map (sumExpr {})).getD {}))
+  -- a call of a trait method may go through a generic impl's instance (SPEC-v3 §3.4): it
+  -- needs that impl's methods (and so its instance) first
+  let implFns (tr : String) : List String := p.genericImpls.flatMap fun (t, h, _, _) =>
+    if t != tr then [] else ((p.traits.lookup t).getD []).map fun (m, _) => s!"{t}.{m}<{toString h}>"
+  -- the methods of the generic impl `n` belongs to: a method of `impl<T: Tr> Tr for H<T>`
+  -- calling `Tr.m'` at `T` goes through the instance argument `[Tr T]`, not through its
+  -- siblings (which would make `encode` and `decode` of one impl a false cycle)
+  -- (a helper one of those methods calls, like a recursive enum's fuelled decoder
+  -- `E$codecDec`, SPEC-v3 §3.6, counts as one of them)
+  let implGroups : List (List String) := p.genericImpls.map fun (t, h, _, _) =>
+    ((p.traits.lookup t).getD []).map fun (m, _) => s!"{t}.{m}<{toString h}>"
+  let callsOf (n : String) : List String :=
+    ((sums.lookup n).map (·.calls.map (normCallee p))).getD []
+  let siblings (n : String) : List String :=
+    (implGroups.find? fun g => g.contains n || g.any fun m => (callsOf m).contains n) |>.getD []
+  -- a call at a type parameter (`Tr.m<T>`) goes through the instance argument `[Tr T]`,
+  -- so it needs no generic impl's methods first (impls for `Box<T>` and `Buf<T>` calling
+  -- each other's trait at `T` are no cycle)
+  let atTvar (c : String) : Bool :=
+    ((p.instances.find? (·.1 == c)).map (·.2.2.any Ty.hasTvar)).getD false
+  -- a call of a method with type parameters of its own at a concrete head inside a generic
+  -- body (SPEC-v3 §17.11) names the impl's generic method directly (`compileCall`)
+  let implDirectDep (c : String) : List String :=
+    match p.instances.find? (·.1 == c) with
+    | some (_, g, h :: _ :: _) =>
+      if h.hasTvar || (traitMethod? p g).isNone then [] else
+      let gn := s!"{g}<{toString h}>"
+      if p.generics.any (·.name == gn) then [gn] else []
+    | _ => []
+  let deps (n : String) := ((sums.lookup n).map (·.calls.flatMap fun c =>
+    let c' := normCallee p c
+    if atTvar c then c' :: implDirectDep c else
+    c' :: ((((traitMethod? p c').map fun (tr, _) => implFns tr).getD []).filter
+      fun x => !(siblings n).contains x))).getD []
+  for (fn, s) in sums do
+    for c in s.calls do
+      unless (p.findFunc? (normCallee p c)).isSome do throw s!"LeanModel: `{fn}` calls unknown function `{c}`"
+  -- a recursive group (SPEC-v3 §3.7) is one node, named by its first member
+  let groupOf (n : String) : List String :=
+    match p.findFunc? n with
+    | some f => if f.recGroup.isEmpty then [n] else f.recGroup
+    | none => [n]
+  let repOf (n : String) : String := (groupOf n).headD n
+  let reps := (p.funcs.map (repOf ·.name)).eraseDups
+  let repDeps (r : String) : List String :=
+    ((groupOf r).flatMap deps |>.map repOf).filter (· != r)
+  let repOrder ← topoSort reps repDeps "function"
+  let order := repOrder.flatMap groupOf
+  let mut sigs : List FnSig := []
+  for n in order do
+    let some f := p.findFunc? n | throw s!"LeanModel: internal error ({n})"
+    let s := (sums.lookup n).getD {}
+    -- a recursive function traps when a measure does not decrease
+    -- a trait method and every function filling one return `Except Trap` (SPEC-v3 §3.8)
+    let mayTrap := f.isExtern || s.traps || !f.requires.isEmpty || !f.recGroup.isEmpty ||
+      (traitMethod? p n).isSome || traitImplFunc p n ||
+      s.calls.any fun c => ((sigs.find? (·.name == normCallee p c)).map (·.mayTrap)).getD true
+    sigs := sigs ++ [{ name := n, lname := (gnames.lookup n).getD (quoteIdent n),
+                       params := f.params, ret := f.ret, mayTrap, isExtern := f.isExtern,
+                       tparams := f.tparams, measureIdx := measureIdxOf f }]
+  let funcs := order.filterMap p.findFunc?
+  return ({ names with sigs, plainFns }, funcs)
+
 /-- Build the parts of the Lean 4 model (namespace `moduleName`) of the program; see the
 module documentation for the encoding. -/
 def modelParts (p : Core.Program) (moduleName : String) : Except String ModelParts := do
   if p.funcs.any (·.name.startsWith "clv$locked$") then
     throw "LeanModel: shared state (locked classes, SPEC-v3 §10.12) is not modelled"
-  let p := dropSuspend p
   let modName := quoteIdent moduleName
-  -- the functions of constants computed at compile time are modelled too (v2 §3.3)
-  let pc := p
-  -- generic definitions are modelled once each (SPEC-v3 §3.8), beside their instances
-  let p : Core.Program := { p with funcs := p.funcs ++ p.ctFuncs.map (·.2) ++ p.generics }
+  let pc := dropSuspend p
+  let p := modelProgram p
   let (env, funcs) ← buildEnv p moduleName
   -- an instance of a generic type is that type applied (`Env.generic`): not emitted
-  -- recursive enums (SPEC-v3 §1.7 D4) form groups: the strongly connected components of
-  -- the types' fields, dependencies first
+  -- recursive types (SPEC-v3 §1.7 D4) form groups: the strongly connected components of
+  -- the types' fields, dependencies first, in any order of the source and whatever file or
+  -- package a type comes from
   let dataNames := (p.datas.filter (·.instOf.isNone)).map (·.name)
-  let dataDeps (r : String) : List String :=
-    ((p.findData? r).map fun d =>
-      (d.fields ++ d.variants.flatMap (·.fields)).flatMap (tyRecords ·.ty)).getD [] |>.map env.generic
-  -- the declaration order also follows `Buf<T>` fields (`data Mid(val l: Buf<Leaf>)` was
-  -- emitted before `Leaf` when `Leaf` came later, e.g. from another file of the package);
-  -- a type holding a `Buf` of itself stays a plain structure
-  let orderDeps (r : String) : List String :=
-    dataDeps r ++ ((((p.findData? r).map fun d =>
-      (d.fields ++ d.variants.flatMap (·.fields)).flatMap (tyRecordsDecl ·.ty)).getD []).map
-        env.generic).filter (· != r)
-  let groups := Recursion.sccs dataNames orderDeps
+  let groups := Recursion.sccs dataNames (dataDeps env)
   let noDec := noDecEq p env groups
   let feat := features p
-  -- records that hold each other through `Buf` fields (Elab rejects a cycle by value) would
-  -- need a nested inductive of structures
-  for g in groups do
-    if g.length > 1 && g.all fun n => (p.findData? n).any (!·.isEnum) then
-      throw s!"LeanModel: records that hold each other through `Buf` fields are not modelled ({", ".intercalate g})"
   let records := groups.map fun g =>
     let ds := g.filterMap p.findData?
-    let recursive := g.length > 1 || ds.any fun d => (dataDeps d.name).contains d.name
+    let recursive := g.length > 1 || ds.any fun d => (dataDeps env d.name).contains d.name
     -- SPEC-v3 §3.2: what `isPlain` says of each type, when a generic function asks
     let plain := if env.plainFns.isEmpty then "" else
       String.join ((ds.filter (·.instOf.isNone)).map fun d => "\n" ++ plainInstance env d)
-    (if recursive then emitEnumGroup env ds (!(g.any noDec.contains)) else
-    ds.foldl (fun acc d => acc ++
-      if d.isEnum then emitEnum env d (!(noDec.contains d.name)) else
-      emitRecord env d (!(noDec.contains d.name)) ++
-        (if feat.records && codecTy env (.record d.name) then "
+    (if recursive then emitTypeGroup env ds (!(g.any noDec.contains)) else
+    ds.foldl (fun acc d => acc ++ emitType env d (!(noDec.contains d.name)) ++
+        (if !d.isEnum && feat.records && codecTy env (.record d.name) then "
 " ++ emitCodec env d else "")) "") ++ plain
   let consts := p.consts.map fun c =>
     s!"/-- Clever: `const {c.name}: {c.ty}` -/\ndef {env.gname c.name} : {tyStr env c.ty} :=\n  {valueTerm env c.value}\n"
@@ -4213,7 +4461,14 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   let mut done : List String := []
   let mut earlyLaws : List LawPart := []
   -- SPEC-v3 §3.8: a trait is a class of its methods (all `Except Trap`)
-  for (tr, ms) in p.traits do
+  -- (a bound of a method's own type parameter names another trait, declared before)
+  let traitDeps (tr : String) : List String := ((p.traits.lookup tr).getD []).flatMap fun (m, _) =>
+    match p.generics.find? (·.name == s!"{tr}.{m}") with
+    | some g => g.bounds.flatMap fun (t, bs) => if t == "This" then [] else bs
+    | none => []
+  let traitOrder := (Recursion.sccs (p.traits.map (·.1)) traitDeps).flatten
+  for tr in traitOrder do
+    let ms := (p.traits.lookup tr).getD []
     let mut fields : List String := []
     for (m, _) in ms do
       let some g := p.generics.find? (·.name == s!"{tr}.{m}") | continue
@@ -4221,10 +4476,10 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
       let res := tupleTy env (resultTys g.ret g.params)
       -- a method's own type parameters (SPEC-v3 §17.11): the field is polymorphic in them
       let own := String.join ((g.tparams.drop 1).map fun t =>
-        s!"\{{quoteIdent t} : Type} → [Inhabited {quoteIdent t}] → " ++
-          String.join (((g.bounds.lookup t).getD []).map fun b => s!"[{quoteIdent b} {quoteIdent t}] → "))
-      fields := fields ++ [s!"  {quoteIdent m} : {own}{String.join (ps.map (· ++ " → "))}Except Trap {res}"]
-    fs := fs ++ [s!"/-- Clever: `trait {tr}` (SPEC-v3 §3.4). -/\nclass {quoteIdent tr} (This : Type) where\n" ++
+        s!"\{{env.tv t} : Type} → [Inhabited {env.tv t}] → " ++
+          String.join (((g.bounds.lookup t).getD []).map fun b => s!"[{env.tname b} {env.tv t}] → "))
+      fields := fields ++ [s!"  {env.mname tr m} : {own}{String.join (ps.map (· ++ " → "))}Except Trap {res}"]
+    fs := fs ++ [s!"/-- Clever: `trait {tr}` (SPEC-v3 §3.4). -/\nclass {env.tname tr} ({env.tv "This"} : Type) where\n" ++
       "\n".intercalate fields ++ "\n"]
   -- a generic impl is an instance with the impl's type parameters and bounds (SPEC-v3
   -- §3.4), emitted right after its last method, before any function that uses it
@@ -4232,21 +4487,21 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
       String :=
     let ms := (p.traits.lookup tr).getD []
     -- the impl's type parameters given by name: a method may not mention them (`WIDTH`)
-    let targs := String.join (tps.map fun v => s!" ({quoteIdent v} := {quoteIdent v})")
+    let targs := env.namedArgs tps (tps.map env.tv)
     let fields := ms.map fun (m, _) =>
-      s!"  {quoteIdent m} := {env.gname s!"{tr}.{m}<{toString h}>"}{targs}"
-    s!"instance {tparamBinders tps bs} : {quoteIdent tr} {tyStr env h} where\n" ++
+      s!"  {env.mname tr m} := {env.gname s!"{tr}.{m}<{toString h}>"}{targs}"
+    s!"instance {tparamBinders env tps bs} : {env.tname tr} {tyStr env h} where\n" ++
       "\n".intercalate fields ++ "\n"
   let plainInst (tr : String) (h : Ty) : String :=
     let ms := (p.traits.lookup tr).getD []
     let fields := ms.map fun (m, _) =>
-      s!"  {quoteIdent m} := {env.gname s!"{tr}.{m}<{toString h}>"}"
+      s!"  {env.mname tr m} := {env.gname s!"{tr}.{m}<{toString h}>"}"
     -- an impl for a capability is an instance for its model (SPEC-v3 §4.6: the Lean model
     -- has the model type where the program has the capability)
     let hm := match h with
       | .record n => ((p.caps.lookup n).map Ty.record).getD h
       | _ => h
-    s!"instance : {quoteIdent tr} {tyStr env hm} where\n" ++ "\n".intercalate fields ++ "\n"
+    s!"instance : {env.tname tr} {tyStr env hm} where\n" ++ "\n".intercalate fields ++ "\n"
   let mut emitted : List String := []
   let mut instDone : List Nat := []
   let mut plainDone : List Nat := []
@@ -4305,7 +4560,7 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   -- the existence proofs first: `clever prove` attributes an error to the last theorem
   -- that starts before it, in this order
   -- SPEC-v3 §3.4: `Eq.lawful<T>` before every law (the `Eq` laws use it)
-  let laws := earlyLaws ++ lemmaOrder (eqLawfulParts env p ++ laws ++ ens)
+  let laws := earlyLaws ++ eqLawfulParts env p ++ lemmaOrder (laws ++ ens)
   -- the `ensures` of a `pure extern` (SPEC-v3 §4.7): an assumption, the guarded axiom
   -- `extern.f.ensures_k : ∀ args r, f args = .ok r → P` (a result only exists when the
   -- extern's `requires` held, which its model checks first). It is consistent whatever P
@@ -4333,7 +4588,10 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
   -- the `sorry` warnings): an `ensures` law by its Lean name
   let unprovedDecls := (laws.filter fun l => l.unproved && !l.kernel).map (·.lean)
   let unprovedList := if unprovedDecls.isEmpty then "none" else ", ".intercalate unprovedDecls
-  let primPrelude := Prim.leanPrelude feat.prims
+  let hasGenerics := !p.generics.isEmpty
+  let hasEqLaws := !(eqLawfulHeads p).isEmpty
+  let hasText := p.funcs.any (textImplFns.contains ·.name)
+  let prelude := preludeOf p feat !env.plainFns.isEmpty
   -- SPEC-v3 §3.7: `Trap.recMeasure` only in models of recursive programs, so the prelude
   -- of every other program is unchanged
   let prelude := if !p.funcs.any (!·.recGroup.isEmpty) then prelude else
@@ -4352,27 +4610,6 @@ def modelParts (p : Core.Program) (moduleName : String) : Except String ModelPar
       "\n  | boundary\n  deriving Repr, BEq, DecidableEq, Inhabited\n\ndef Trap.toString").replace
       ".measure => \"loop measure did not decrease\"\n"
       ".measure => \"loop measure did not decrease\"\n  | .boundary => \"invalid value at a boundary\"\n"
-  -- SPEC-v3 §3.8: the `.mono` proofs unfold match auxiliaries, which the elaborator's
-  -- `rfl` does not
-  let hasGenerics := !p.generics.isEmpty
-  let hasEqLaws := !(eqLawfulHeads p).isEmpty
-  -- SPEC-v3 §2.13: the `Eq`/`Ord` impls of `String` and `Bytes` prove their laws with `clever_text_laws`
-  let hasText := p.funcs.any (textImplFns.contains ·.name)
-  let prelude := prelude ++ (if hasGenerics then "\n" ++ preludeMono else "") ++
-    (if hasEqLaws then "\n" ++ preludeEqLaws else "") ++
-    (if feat.contracts then "\n" ++ preludeContracts else "") ++
-    (if feat.boundary then "\n" ++ preludeBoundary else "") ++
-    (if feat.signed then "\n" ++ preludeSigned else "") ++
-    (if feat.loops then "\n" ++ preludeWhile else "") ++
-    (if feat.adts then "\n" ++ preludeAdts else "") ++
-    (if feat.tuples then "\n" ++ preludeTuples else "") ++
-    (if feat.slices then "\n" ++ preludeSlices else "") ++
-    (if feat.bufs then "\n" ++ preludeBufs else "") ++
-    (if feat.records then "\n" ++ preludeRecords else "") ++
-    (if feat.floats then "\n" ++ preludeFloat else "") ++
-    (if env.plainFns.isEmpty then "" else "\n" ++ preludePlain feat.floats feat.adts) ++
-    (if primPrelude.isEmpty then "" else "\n" ++ "\n".intercalate primPrelude ++ "\n") ++
-    (if hasText then "\n" ++ preludeText else "")
   let header := s!"/-
   Lean model of a Clever program, generated by `clever lean` (Clever.Backend.LeanModel).
   Do not edit. Its meaning matches the reference interpreter (Clever/Flow/Interp.lean).
@@ -4405,13 +4642,13 @@ def emitLeanModel (p : Core.Program) (moduleName : String) : Except String Strin
 
 /-- Lean term for a Core value of program `p` (e.g. a `clever run` argument). -/
 def argTerm (p : Program) (moduleName : String) (v : Value) : Except String String := do
-  let (env, _) ← buildEnv (dropSuspend p) moduleName
+  let (env, _) ← buildEnv (modelProgram p) moduleName
   return valueTerm env v
 
 /-- The call `M.fn.run args` as a Lean term (for `#eval` / `#guard`). -/
 def runTerm (p : Program) (moduleName : String) (fn : String) (args : List Value) :
     Except String String := do
-  let (env, _) ← buildEnv (dropSuspend p) moduleName
+  let (env, _) ← buildEnv (modelProgram p) moduleName
   let some sig := env.sig? fn | throw s!"LeanModel: no function `{fn}`"
   if sig.isExtern then throw s!"LeanModel: `{fn}` is extern"
   if args.length != sig.params.length then

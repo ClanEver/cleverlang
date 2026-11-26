@@ -462,6 +462,21 @@ structure ConstDecl where
   value : Expr
   deriving Repr, BEq, Inhabited
 
+/-- Where the proofs of a type's derived laws are checked (SPEC-v3 §8.9): `own`, the type is
+the entry file's; `support`, a type of another file whose definitions are visible here (its
+package's, or `std`'s), checked when that file is the entry, and here only when the laws of
+an `own` type need them; `foreign`, another package's, whose definitions are sealed here, so
+nothing can be proven about them. -/
+inductive ProofRole where
+  | own | support | foreign
+  deriving Repr, BEq, Inhabited
+
+/-- The role of a declared type's derived laws, and the type's package. -/
+structure DerivedProofs where
+  role : ProofRole := .own
+  pkg  : String := ""
+  deriving Repr, BEq, Inhabited
+
 /-- `data Name(val f1: T1, val f2: T2)` -/
 structure DataDecl where
   pos    : Pos
@@ -499,10 +514,9 @@ structure DataDecl where
   lifts them to the top-level functions `R$f` (`Decl.expandMembers`), so this is `[]` after
   parsing. -/
   members : List FunDecl := []
-  /-- The laws of the impls derived for this type carry their proofs (SPEC-v3 §3.6).
-  `Pkg.resolve` clears it for a type of another file when that file's proofs are dropped:
-  its derived laws are that file's obligations, proven where it is the entry. -/
-  derivedProofs : Bool := true
+  /-- Do the laws of the impls derived for this type carry their proofs (SPEC-v3 §3.6)?
+  `Pkg.resolve` says no for a type of another file. -/
+  derivedProofs : DerivedProofs := {}
   deriving Repr, BEq, Inhabited
 
 /-- One variant of an `enum`: `Name`, `Name(val f: T, ...)`, `Name = 3`. -/
@@ -526,7 +540,7 @@ structure EnumDecl where
   /-- Member functions (lifted by the parser like `DataDecl.members`). -/
   members  : List FunDecl := []
   /-- As `DataDecl.derivedProofs`. -/
-  derivedProofs : Bool := true
+  derivedProofs : DerivedProofs := {}
   deriving Repr, BEq, Inhabited
 
 /-- `instance X = Name(e1, ..., ek)` (v2 §3.1). -/

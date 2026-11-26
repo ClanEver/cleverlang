@@ -1,0 +1,7 @@
+import eq.*
+
+// a proof that rests on a law this run does not prove is not proven
+law viaR(x: R): x.eq(x)
+  proof by lean: exact «Eq.reflexive$eq::R»
+
+export fun f(v: U64): U64 = mkR(v).a

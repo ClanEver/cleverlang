@@ -1,0 +1,20 @@
+package parapp
+import parlib.*
+
+// an impl of the dependency's trait: this package's, so it is not sealed
+data Xor(val k: U64)
+impl Op for Xor { fun ap(&this, x: U64): U64 = x ^ this.k }
+
+export fun go(out: &mut Slice<U64>, o2: &mut Slice<U64>) {
+  outer(Add(1u64), Xor(6u64), out, o2)
+  walk(Xor(3u64), 2u64, out)
+  useSteps(Add(2u64), o2)
+  Two(4u64).run(Xor(1u64), o2)
+  Xor(5u64).fill(out)
+}
+
+law xorAp(x: U64, k: U64): Xor(k).ap(x) == x ^ k
+  proof by lean:
+    intro x k
+    unfold «parlib::Op.ap$Xor»
+    simp [pure, Except.pure, bind, Except.bind]

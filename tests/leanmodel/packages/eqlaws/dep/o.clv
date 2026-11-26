@@ -1,0 +1,3 @@
+import eq.*
+
+export fun f(v: U64): Bool = V(v) < V(1u64) && N(v).norm() < 4u64

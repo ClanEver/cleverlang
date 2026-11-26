@@ -1,0 +1,18 @@
+package eq
+
+// laws of other traits: a derived and a hand-written `Ord`, and a trait of this package
+@derive(Eq, Ord)
+data V(val a: U64)
+
+trait Norm {
+  fun norm(&this): U64
+  law again(x: This): x.norm() == x.norm()
+}
+data N(val v: U64)
+impl Norm for N {
+  fun norm(&this): U64 = this.v & 3u64
+  law again proof by lean:
+    intro x
+    unfold «Norm.norm$N»
+    simp [pure, Except.pure, bind, Except.bind]
+}

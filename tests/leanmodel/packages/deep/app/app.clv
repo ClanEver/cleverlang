@@ -1,0 +1,10 @@
+package app
+import mid.*
+
+// names no type of `leaf`; holds three levels of them
+data Root(val h: Holder, val hs: Buf<Holder>, val s: Solo?)
+
+export fun go(x: U64): U64 {
+  val r = Root(holder(x), Buf<Holder>(), null)
+  r.h.p.a.v +% r.h.p.b.n +% solo(mkSolo(x))
+}

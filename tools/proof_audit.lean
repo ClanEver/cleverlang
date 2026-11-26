@@ -63,16 +63,17 @@ unsafe def main (args : List String) : IO UInt32 := do
         | _ => false
       if forbiddenKind || !auxOf laws c then
         IO.println s!"EXTRA {c}"
-  for l in laws do
+  -- the name is printed as it was given: `toString` would not quote a keyword (`Model.«end»`)
+  for (l, arg) in laws.zip lawArgs do
     match env.find? l with
     | some (.thmInfo info) =>
       if info.type != mkConst (l ++ `stmt) then
-        IO.println s!"LAW {l} bad its type is not the constant {l}.stmt"
+        IO.println s!"LAW {arg} bad its type is not the constant {arg}.stmt"
       else
         let (axs, _) ← (collectAxioms l : CoreM (Array Name)).toIO
           { fileName := "<audit>", fileMap := default } { env }
         let axs := axs.toList.map toString
-        IO.println s!"LAW {l} ok {" ".intercalate axs}"
-    | some _ => IO.println s!"LAW {l} bad it is not a theorem"
-    | none => IO.println s!"LAW {l} bad it is not declared"
+        IO.println s!"LAW {arg} ok {" ".intercalate axs}"
+    | some _ => IO.println s!"LAW {arg} bad it is not a theorem"
+    | none => IO.println s!"LAW {arg} bad it is not declared"
   return 0

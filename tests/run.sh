@@ -222,9 +222,22 @@ tier: full
 inputs: proofs/eq_lawful.py tests/cases/derive_eq_lawful.clv Clever/Core/Derive.lean Clever/Prelude/ord.clv Clever/Backend/LeanModel.lean Clever/Proof/
 python3 proofs/eq_lawful.py
 
-@@ Lean model and clever prove of package files: record order across files, Eq laws of other files (SPEC-v3 §3.4, §8.1)
+@@ Lean model: names, type order, par for in generics, laws of other files (SPEC-v3 §3.8, §8.9)
+inputs: tests/leanmodel/names.py tests/leanmodel/packages.sh tests/leanmodel/packages/ Clever/Backend/LeanModel.lean Clever/Core/ParOutline.lean Clever/Core/Derive.lean Clever/Pkg/
+python3 tests/leanmodel/names.py --fast &
+p=$!
+tests/leanmodel/packages.sh --fast
+wait $p
+
+@@ Lean model: every word in every position that declares a name (SPEC-v3 §3.8)
 tier: full
-inputs: tests/leanmodel/packages.sh tests/leanmodel/packages/ Clever/Backend/LeanModel.lean Clever/Pkg/Resolve.lean Clever/Core/Derive.lean Clever/Proof/
+inputs: tests/leanmodel/names.py Clever/Backend/LeanModel.lean Clever/Backend/LeanKeywords.lean
+weight: 300
+python3 tests/leanmodel/names.py
+
+@@ clever prove of package files: laws of other files' impls, record order, par for (SPEC-v3 §3.4, §8.1)
+tier: full
+inputs: tests/leanmodel/packages.sh tests/leanmodel/packages/ Clever/Backend/LeanModel.lean Clever/Pkg/ Clever/Core/Derive.lean Clever/Core/ParOutline.lean Clever/Proof/
 tests/leanmodel/packages.sh
 
 @@ scheduler: validator cases, interpreter agreement, every suite function (SPEC-v2 §6.6)

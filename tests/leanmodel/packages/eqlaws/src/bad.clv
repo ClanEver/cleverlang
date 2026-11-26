@@ -1,0 +1,13 @@
+package eq
+
+// a hand-written `Eq` that is not equality: its claimed proofs fail here, where it is declared
+data Q(val lo: U32, val hi: U32)
+
+impl Eq for Q {
+  fun eq(&this, other: &Q): Bool = this.lo <= other.lo
+  law reflexive proof by lean: clever_eq_laws
+  law symmetric proof by lean: clever_eq_laws
+  law transitive proof by lean: clever_eq_laws
+}
+
+fun mkQ(x: U32): Q = Q(x, x)

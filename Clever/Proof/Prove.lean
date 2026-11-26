@@ -48,7 +48,7 @@ def isExternAxiom (core : Core.Program) (a : String) : Bool :=
               (f.name == fnName || stripQuotes f.name == cleanFn)
           if direct then true
           else
-            match Backend.LeanModel.buildEnv (Backend.LeanModel.dropSuspend core) modelName with
+            match Backend.LeanModel.buildEnv (Backend.LeanModel.modelProgram core) modelName with
             | .ok (env, _) =>
               core.funcs.any fun f =>
                 f.isExtern && f.isPure && f.existsProof.isNone && k < f.ensures.length &&

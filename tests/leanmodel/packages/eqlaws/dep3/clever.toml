@@ -1,0 +1,5 @@
+[package]
+name = "dep3"
+
+[deps]
+dep2 = { path = "../dep2" }

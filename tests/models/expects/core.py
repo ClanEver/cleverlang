@@ -671,3 +671,11 @@ def register(m):
         ("inPar", so_in_par, so_args),
         ("viaPar", so_via_par, [[0], [1], [2], [9], [100], [10**8]]),
     ]
+
+    # ------------------------------------------------------------------ lean_type_groups
+    CASE["lean_type_groups"] = [
+        # t.p.a.v + t.p.b + (x + 1) + 0 + (7 + 4)
+        ("goTop", lambda x: wadd(64, wadd(64, x, wadd(64, x, 1)), 13), [[10], [2**64 - 1]]),
+        ("goNode", lambda n: wadd(64, wadd(64, n, 9), wadd(64, n, 1)), [[10], [2**64 - 1]]),
+        ("goBoth", lambda n: wadd(64, wadd(64, n, n), 4), [[10], [2**64 - 1]]),
+    ]

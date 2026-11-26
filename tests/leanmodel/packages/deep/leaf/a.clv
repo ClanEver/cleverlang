@@ -1,0 +1,9 @@
+package leaf
+
+data Cell(val v: U64)
+data Pair<A, B>(val a: A, val b: B)
+// records that hold each other through buffers, and an enum in the same group
+data Node(val kids: Buf<Edge>, val n: U64)
+data Edge(val to: Buf<Step>, val w: U64)
+enum Step { Stop, Go(val n: Node) }
+fun node(n: U64): Node = Node(Buf<Edge>(), n)
