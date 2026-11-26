@@ -19,7 +19,7 @@ function of `lib/` and `examples/` that the fragment covers.
 Scalars only: `Bool` and `U8`..`U128` (signed types are not translated yet). Expressions:
 literals, constants, variables, every unsigned and Boolean operator of Core with its trap
 (checked `+ - *`, `/ %` by zero, shifts by at least the width), casts (`toUN`, `truncUN`,
-`checkedUN`, `Bool.toUN`), `mulHi`, `mulWide`, `rotl`, `rotr`, `if`, blocks, calls of
+`checkedUN`, `Bool.toUN`), `mulHi`, `mulWide`, `rotl`, `rotr`, `clz`, `ctz`, `if`, blocks, calls of
 non-recursive functions with by-value scalar parameters (their `requires` clauses trap as at
 run time). Statements: `val`/`var`, assignment to a local, expression statements, `for` over
 literal bounds (unrolled, at most `maxUnroll` iterations), and `return` as the last
@@ -193,6 +193,11 @@ def rot (left : Bool) (x k : Tm (.bv w)) : Tm (.bv w) :=
   if left then .bin .or (.bin .shl x m) (.bin .lshr x r)
   else .bin .or (.bin .lshr x m) (.bin .shl x r)
 
+/-- The first `i` of `is` whose bit `pos i` of `x` is set, or `w` when there is none: `clz`
+with `pos i = w - 1 - i`, `ctz` with `pos i = i`. -/
+def firstBit (pos : Nat → Nat) (x : Tm (.bv w)) (is : List Nat) : Tm (.bv w) :=
+  is.foldr (fun i rest => .ite (.cmp .eq (.extract (pos i) 1 x) (.lit 1 1)) (.lit w i) rest) (.lit w w)
+
 /-- The value of local `n`. -/
 def lookupVar (n : String) : M KT := do
   match (← get).env.lookup n with
@@ -301,6 +306,14 @@ def expr : Nat → Ctx → Expr → M (Option KT)
     | .rotl, [some a, some b] => pure (some ⟨.bv tw, rot true (← asBV tw a) (← asBV tw b)⟩)
     | .rotr, [some a, some b] => pure (some ⟨.bv tw, rot false (← asBV tw a) (← asBV tw b)⟩)
     | _, _ => refuse s!"intrinsic {op.name}"
+  | .prim t (.scalar op) [a] =>
+    let some v ← expr n cx a | refuse "unit operand"
+    let some (.bv tw) ← tyOf t | refuse "primitive result"
+    let x ← asBV tw v
+    match op with
+    | .clz _ => pure (some ⟨.bv tw, firstBit (fun i => tw - 1 - i) x (List.range tw)⟩)
+    | .ctz _ => pure (some ⟨.bv tw, firstBit id x (List.range tw)⟩)
+    | _ => refuse s!"primitive {op.name}"
   | .call _ _ callee args => call n cx callee args
   | .ite _ c a b =>
     let some cv ← expr n cx c | refuse "unit condition"

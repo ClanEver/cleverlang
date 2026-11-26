@@ -4753,21 +4753,32 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   is not admitted. `sound` (`infer_sound`) and `consistent` (`consistent_kernel`) are
   proved; `#print axioms` lists `propext`, `Classical.choice`, `Quot.sound` only
   (`tests/kernel/audit.lean`).
-- **One rule, `bv`** (`Clever/Kernel/BV.lean`): the claim is normalized (operands of
-  `& | ^ +% *%` in one order, proved meaning-preserving: `norm_val_ok`), translated to Lean's
-  verified bit-blaster input (`BVLogicalExpr`; word-valued `if`s lifted by a CPS
-  translation, proved: `tr_correct`, `okT_correct`), and the formula
-  `¬(no trap ∧ claim)` must be refuted by an LRAT certificate that
-  `Std.Tactic.BVDecide.Reflect.verifyBVExpr` accepts. `checkBV_sound` derives validity from
-  Lean's own `unsat_of_verifyBVExpr_eq_true`. Trusted: Lean's kernel (for these proofs) and
-  the Lean compiler and runtime that run the kernel inside `clever`.
+- **One rule, `bv`** (`Clever/Kernel/BV.lean`): the claim is translated to Lean's verified
+  bit-blaster input, and the formula `(no trap & claim) == 0` must be refuted by an LRAT
+  certificate that `Std.Tactic.BVDecide.Reflect.verifyBVExpr` accepts. The translation
+  (`Blast.trans`) is one pass over the term that builds its value and its trap condition as
+  word expressions (`BVExpr`; a Boolean is a 1-bit word), each carrying its meaning in its
+  type, so there is no separate correctness proof: `(c̄ & a) | (~c̄ & b)` for a word-valued
+  `if` (`c̄` the condition's bit repeated), the carry of `~a + b` for `a < b`, a conjunction of
+  bits for `==`, the operands of `& | ^ +% *%` in one order. Equal expressions are one object
+  in memory (`Blast.share`, a table of the expressions built so far, proved to return an equal
+  one), because the bit-blaster's cache compares keys as trees unless they are the same
+  object, and caches word expressions only: so the work is linear in the size of the term as
+  a tree and the circuit in its size as a graph. (Until 2026-11-26 the translation lifted a
+  word-valued `if` to the Boolean level by copying its continuation once per branch; a bit
+  length by binary search or a decoder of an encoder, terms of 6,000 nodes, passed 4 GB.)
+  `checkBV_sound` derives validity from Lean's own `unsat_of_verifyBVExpr_eq_true`. Trusted:
+  Lean's kernel (for these proofs) and the Lean compiler and runtime that run the kernel
+  inside `clever`.
 - **The untrusted half** (`Clever/Proof/Tactic/BV.lean`): the same CNF in DIMACS, CaDiCaL
   (the solver Lean ships; `CLEVER_CADICAL` overrides) with `--lrat`, the certificate handed
   to the kernel. A timeout or a satisfying assignment fails the law; nothing the solver says
-  is trusted.
+  is trusted. A claim whose circuit is estimated above 10,000,000 gates (`bvMaxGates`, about
+  3.5 GB) is refused before it is bit-blasted.
 - **`fromCore`** (`Clever/Kernel/FromCore.lean`), Core to kernel terms for the scalar
   fragment: `Bool` and `U8`..`U128`, every unsigned and Boolean operator with its trap,
-  casts, `mulHi`/`mulWide`/`rotl`/`rotr`, `if`, blocks, `val`/`var`/assignment to locals,
+  casts, `mulHi`/`mulWide`/`rotl`/`rotr`, `clz`/`ctz` (2026-11-26; an `if` per bit), `if`,
+  blocks, `val`/`var`/assignment to locals,
   calls of non-recursive functions with by-value scalar parameters (unfolded; `requires`
   traps), `for` over literal bounds (unrolled, at most 64 iterations), `return` as the last
   statement. Terms above 100,000 nodes are refused. Signed integers, arrays, records,
@@ -5058,7 +5069,7 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
   `CoreSem.ensures`: the call `f(x̄)`, then the clause with `result`; a trapping call satisfies
   it). Covered: every construct `fromCore` accepts (literals, constants, locals, every
   unsigned and Boolean operator with its trap, short-circuit `&&`/`||`, casts, `mulHi`,
-  `mulWide`, `rotl`, `rotr`, `if` with the merge of its locals, blocks, `val`/`var`/assignment,
+  `mulWide`, `rotl`, `rotr`, `clz`, `ctz`, `if` with the merge of its locals, blocks, `val`/`var`/assignment,
   calls with `requires`, `for` over literal bounds, `return` last). `#print axioms`: `propext`,
   `Classical.choice`, `Quot.sound` (`tests/kernel/audit.lean`); no `sorry`, no
   `native_decide`. The proof found two faults of the old translation, both fixed: the trap of

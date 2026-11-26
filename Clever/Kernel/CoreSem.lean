@@ -127,6 +127,15 @@ def evalIntrinsic (t : Ty) (op : Intrinsic) (vs : List Value) : R Value :=
     if w = w' ∧ w = wt then .ok (.uint w (rotl w.bits x (w.bits - k % w.bits))) else .err
   | _, _, _ => .err
 
+/-- A primitive of one scalar operand: `clz` and `ctz` (`ScalarPrim.eval`). -/
+def evalPrim (t : Ty) (p : ScalarPrim) (v : Value) : R Value :=
+  match p, v, t with
+  | .clz _, .uint w x, .uint wt =>
+    if w = wt then .ok (.uint w (ScalarPrim.leadingZeros w.bits x)) else .err
+  | .ctz _, .uint w x, .uint wt =>
+    if w = wt then .ok (.uint w (ScalarPrim.trailingZeros w.bits x)) else .err
+  | _, _, _ => .err
+
 /-- A conversion of a scalar value to type `t`. -/
 def evalCast (t : Ty) (k : CastKind) (v : Value) : R Value :=
   match k, v, t with
@@ -201,6 +210,10 @@ def eval : Nat → Program → VEnv → Expr → R (Value × VEnv)
   | .intrinsic t op args => do
     let (vs, ρ1) ← evals n p ρ args
     let r ← evalIntrinsic t op vs
+    pure (r, ρ1)
+  | .prim t (.scalar op) [a] => do
+    let (v, ρ1) ← eval n p ρ a
+    let r ← evalPrim t op v
     pure (r, ρ1)
   | .call _ _ f args => do
     let (vs, ρ1) ← evalArgs n p ρ args

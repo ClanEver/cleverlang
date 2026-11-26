@@ -1,0 +1,104 @@
+// `proof by bv` shares equal subterms (SPEC-v3 §9.3 K2): a decoder composed with an encoder,
+// so that each of the decoder's values is a copy of the encoder's whole body. A prefix
+// integer: n bits in the first byte, then groups of 7 bits, low group first, every byte but
+// the last with its top bit set. Run by tests/kernel/run.sh under a memory and time limit; the
+// laws named `*_false` must be refused.
+
+// ---- branch-free, at most two groups
+
+inline fun prefixMask(n: U64): U64 =
+  ((1u64 << (n & 7u64)) -% 1u64) | ((0u64 -% ((n >> 3) & 1u64)) & 255u64)
+
+inline fun nonZero(x: U64): U64 = (0u64 -% x) >> 63
+
+fun dec(w: U64, n: U64): U64 {
+  val mask = prefixMask(n)
+  val b0 = w & mask
+  val b1 = (w >> 8) & 255u64
+  val b2 = (w >> 16) & 255u64
+  val more = b1 >> 7
+  val c = (b1 & 127u64) | (((b2 & 127u64) << 7) & (0u64 -% more))
+  val sm = 0u64 -% ((b0 -% mask) >> 63)
+  (b0 & sm) | ((mask +% c) & ~sm)
+}
+
+fun enc(v: U64, n: U64): U64 {
+  val mask = prefixMask(n)
+  val r = v -% mask
+  val w = mask | (((r & 127u64) | (nonZero(r >> 7) << 7)) << 8) | (((r >> 7) & 127u64) << 16)
+  val sm = 0u64 -% ((v -% mask) >> 63)
+  (v & sm) | (w & ~sm)
+}
+
+law roundtrip(v: U64): v >= 0x4000u64 || dec(enc(v, 7u64), 7u64) == v
+  proof by bv
+law roundtrip_false(v: U64): v >= 0x4100u64 || dec(enc(v, 7u64), 7u64) == v
+  proof by bv
+
+// ---- with branches, at most five groups, the length in the top byte
+
+inline fun maskIf(n: U64): U64 = if (n >= 8u64) { 255u64 } else { (1u64 << (n & 7u64)) -% 1u64 }
+
+fun decIf(w: U64, n: U64): U64 {
+  val mask = maskIf(n)
+  val b0 = w & mask
+  val b1 = (w >> 8) & 255u64
+  val b2 = (w >> 16) & 255u64
+  val b3 = (w >> 24) & 255u64
+  val b4 = (w >> 32) & 255u64
+  val b5 = (w >> 40) & 255u64
+  var acc = b1 & 127u64
+  var len = 2u64
+  if (b1 >= 128u64) {
+    acc = acc +% ((b2 & 127u64) << 7)
+    len = 3u64
+    if (b2 >= 128u64) {
+      acc = acc +% ((b3 & 127u64) << 14)
+      len = 4u64
+      if (b3 >= 128u64) {
+        acc = acc +% ((b4 & 127u64) << 21)
+        len = 5u64
+        if (b4 >= 128u64) {
+          acc = acc +% ((b5 & 127u64) << 28)
+          len = 6u64
+        }
+      }
+    }
+  }
+  if (b0 < mask) { b0 | (1u64 << 56) } else { (mask +% acc) | (len << 56) }
+}
+
+fun encIf(v: U64, n: U64): U64 {
+  val mask = maskIf(n)
+  if (v < mask) { v } else {
+    val r = v -% mask
+    val c1 = if (r >= 0x80u64) { 128u64 } else { 0u64 }
+    val c2 = if (r >= 0x4000u64) { 128u64 } else { 0u64 }
+    val c3 = if (r >= 0x200000u64) { 128u64 } else { 0u64 }
+    val c4 = if (r >= 0x10000000u64) { 128u64 } else { 0u64 }
+    mask | (((r & 127u64) | c1) << 8) | ((((r >> 7) & 127u64) | c2) << 16)
+      | ((((r >> 14) & 127u64) | c3) << 24) | ((((r >> 21) & 127u64) | c4) << 32)
+      | (((r >> 28) & 127u64) << 40)
+  }
+}
+
+fun lenIf(v: U64, n: U64): U64 {
+  val mask = maskIf(n)
+  val r = v -% mask
+  if (v < mask) { 1u64 } else {
+    if (r < 0x80u64) { 2u64 } else {
+      if (r < 0x4000u64) { 3u64 } else {
+        if (r < 0x200000u64) { 4u64 } else {
+          if (r < 0x10000000u64) { 5u64 } else { 6u64 }
+        }
+      }
+    }
+  }
+}
+
+law roundtrip_if(v: U64, n: U64): v >= 0x100000000u64 || n < 1u64 || n > 8u64
+    || decIf(encIf(v, n), n) == (v | (lenIf(v, n) << 56))
+  proof by bv
+law roundtrip_if_false(v: U64, n: U64): v >= 0x100000000u64 || n < 1u64 || n > 8u64
+    || decIf(encIf(v, n), n) == (v | (lenIf(v, n) << 57))
+  proof by bv

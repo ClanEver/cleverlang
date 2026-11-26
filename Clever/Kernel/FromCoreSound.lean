@@ -2532,6 +2532,95 @@ theorem pe_intrinsic {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {op : Intri
       | _ => simp [CoreSem.evalIntrinsic]
     | _ => simp [CoreSem.evalIntrinsic]
 
+/-! ### Primitives -/
+
+theorem bit_eq_one {w : Nat} (X : BitVec w) (i : Nat) :
+    (X.extractLsb' i 1 == 1#1) = X.toNat.testBit i := by
+  have h : ∀ y : BitVec 1, (y == 1#1) = y.getLsbD 0 := by decide
+  rw [h, BitVec.getLsbD_extractLsb']
+  simp [BitVec.getLsbD]
+
+theorem den_firstBit {A : Env} {w : Nat} {x : Tm (.bv w)} {X : BitVec w} (hX : den A x = some X)
+    (pos : Nat → Nat) (is : List Nat) :
+    den A (firstBit pos x is) =
+      some (BitVec.ofNat w ((is.find? fun i => X.toNat.testBit (pos i)).getD w)) := by
+  induction is with
+  | nil => simp [firstBit, den]
+  | cons i is ih =>
+    simp only [firstBit, List.foldr_cons] at ih ⊢
+    simp only [den, hX, COp.eval, Option.bind_eq_bind, Option.bind_some, Option.pure_def, ih,
+      List.find?_cons, show BitVec.ofNat 1 1 = 1#1 from rfl, bit_eq_one]
+    cases X.toNat.testBit (pos i) <;> rfl
+
+theorem ok_firstBit {A : Env} {w : Nat} {x : Tm (.bv w)} {pos : Nat → Nat} {is : List Nat}
+    (hne : is ≠ []) (h : ok A (firstBit pos x is) = true) : ok A x = true := by
+  cases is with
+  | nil => exact absurd rfl hne
+  | cons i is =>
+    simp only [firstBit, List.foldr_cons, Kernel.ok, Bool.and_eq_true] at h
+    exact h.1.1
+
+theorem find_getD_le {w : Nat} (p : Nat → Bool) : ((List.range w).find? p).getD w ≤ w := by
+  cases h : (List.range w).find? p with
+  | none => exact Nat.le_refl _
+  | some i =>
+    have := List.mem_of_find?_eq_some h
+    simp only [List.mem_range] at this
+    exact Nat.le_of_lt this
+
+theorem pe_prim {n : Nat} (ih : All n) {cx : Ctx} {t : Core.Ty} {p : Prim} {args : List Expr} :
+    PE1 n cx (.prim t p args) := by
+  intro s s' r h
+  cases p with
+  | scalar op =>
+    rcases args with _ | ⟨a, _ | ⟨b, rest⟩⟩
+    · simp only [expr] at h; exact absurd h refuse_ne
+    · simp only [expr] at h
+      obtain ⟨r?, s1, h1, h2⟩ := bind_ok h
+      obtain ⟨x1, o1⟩ := ih.e cx a s s1 r? h1
+      cases r? with
+      | none => exact absurd h2 refuse_ne
+      | some v =>
+      simp only at h2
+      obtain ⟨ty?, s2, h3, h4⟩ := bind_ok h2
+      obtain ⟨rfl, hty⟩ := tyOf_ok h3
+      rcases hty with ⟨rfl, rfl⟩ | ⟨wt, rfl, rfl⟩ | ⟨rfl, rfl⟩
+      all_goals try (exact absurd h4 refuse_ne)
+      obtain ⟨x, s3, h5, h6⟩ := bind_ok h4
+      obtain ⟨rfl, hx⟩ := asBV_ok h5
+      subst hx
+      have hev : ∀ m ρ, CoreSem.eval (m + 1) cx.prog ρ (.prim (.uint wt) (.scalar op) [a]) = (do
+          let (x, ρ1) ← CoreSem.eval m cx.prog ρ a
+          let r ← CoreSem.evalPrim (.uint wt) op x
+          pure (r, ρ1)) := fun _ _ => rfl
+      have hne : List.range wt.bits ≠ [] := by
+        have := Width.bits_pos wt
+        simp [List.range_eq_nil]; omega
+      have hw : wt.bits < 2 ^ wt.bits := Nat.lt_two_pow_self
+      cases op <;> simp only at h6 <;> try exact absurd h6 refuse_ne
+      all_goals
+        obtain ⟨rfl, rfl⟩ := pure_ok h6
+        refine ⟨x1, fun A ρ m hρ hok => ?_⟩
+        cases m with
+        | zero => trivial
+        | succ m =>
+        rw [hev]
+        refine lift1 (o1 A ρ m hρ hok) (fun hk => by
+          rw [ok_of_kOk] at hk ⊢; exact ok_firstBit hne hk) (fun u hu => ?_)
+        cases u with
+        | uint w1 n1 =>
+          obtain ⟨X, hX, hw1, rfl⟩ := rel_uint.1 hu
+          have e1 := Width.bits_inj hw1
+          subst e1
+          have hle := fun p => find_getD_le (w := wt.bits) p
+          simp only [CoreSem.evalPrim, ite_true, OutV_ok, rel_uint, den_firstBit hX,
+            Option.some.injEq, exists_eq_left', true_and, BitVec.toNat_ofNat,
+            ScalarPrim.leadingZeros, ScalarPrim.trailingZeros, id]
+          exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (hle _) hw)
+        | _ => simp [CoreSem.evalPrim]
+    · simp only [expr] at h; exact absurd h refuse_ne
+  | _ => simp only [expr] at h; exact absurd h refuse_ne
+
 /-! ## The induction -/
 
 theorem pe_unreachable {n : Nat} {cx : Ctx} {t : Core.Ty} : PE1 n cx (.unreachable t) := by
@@ -2575,6 +2664,7 @@ theorem pe_succ {n : Nat} (ih : All n) : PE (n + 1) := by
     exact pe_binary_gen ih ⟨ha, ho⟩
   | cast => exact pe_cast ih
   | intrinsic => exact pe_intrinsic ih
+  | prim => exact pe_prim ih
   | call => exact pe_call ih
   | ite => exact pe_ite ih
   | block => exact pe_block ih
