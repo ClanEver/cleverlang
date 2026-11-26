@@ -317,6 +317,11 @@ tests/interop/run.sh
 inputs: tests/io/ runtime/clever_io.c Clever/Prelude/io.clv lib/std/io.clv lib/std/log.clv lib/std/path.clv
 tests/io/run.sh
 
+@@ mapped files: every host and sanitizer build (SPEC-v3 §4.13, tests/io/mapfile.sh)
+tier: full
+inputs: tests/io/ runtime/ Clever/Prelude/io.clv
+bash tests/io/mapfile.sh
+
 @@ kv: the Redis-compatible server in Clever: laws, @noabort parser, network oracle on three hosts, TCP on localhost (apps/kv)
 tier: full
 inputs: apps/kv/ runtime/clever_io.c Clever/Prelude/io.clv tests/io/main.mjs

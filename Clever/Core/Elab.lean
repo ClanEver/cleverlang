@@ -4420,6 +4420,9 @@ partial def elabFunCall (p : Pos) (d : Syntax.FunDecl) (args : List Syntax.Arg)
     forbidUnsafeCtx p s!"`unsafe fun {d.name}`"
   if d.isUnsafe && !(← get).f.inUnsafe then
     throwAt p s!"`{d.name}` is an `unsafe fun`: call it from unsafe code (`unsafe {"{"} .. {"}"}` or another `unsafe fun`, SPEC-v3 §11.4)"
+  if d.capPrivate && (← get).f.capMember != d.capOf then
+    let c := d.capOf.getD ""
+    throwAt p s!"`{d.name.drop (c.length + 1)}` is a private member of `cap class {c}`: only the members of `{c}` call it (SPEC-v3 §4.4)"
   -- SPEC-v3 §7.3: a constant initializer may call any logic function (its callees are
   -- checked when it is evaluated, `evalAtCompileTime`); comptime functions only there
   if (← get).f.ctx == .constInit then
@@ -4735,6 +4738,8 @@ partial def elabLambda (lp : Pos) (ps? : Option (List (Pos × String))) (body : 
         throwAt lp s!"a stored function cannot assign `{x}`: it outlives this scope, so its captures are copies (SPEC-v3 §3.5 P6)"
       if isCap c.ty then
         throwAt lp s!"a stored function cannot capture the capability `{x}` (SPEC-v3 §3.5 P6, §4.4)"
+      if let .slice _ := c.ty then
+        throwAt lp s!"a stored function cannot capture `{x}`: a slice is a borrow, and the function outlives this scope (SPEC-v1 §3.2, SPEC-v3 §3.5 P6)"
       if ← heapTyE c.ty then
         throwAt lp s!"not implemented yet: a stored function capturing the heap value `{x}` (its environment holds copies of scalars, arrays, records and other functions; SPEC-v3 §3.5 P6)"
       if let some (fnN, _, _) ← fnSig? c.ty then

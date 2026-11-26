@@ -1,0 +1,10 @@
+// SPEC-v3 §4.13: the lent bytes are a slice: they cannot be shared
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  var keep = Bytes()
+  fs.withMappedFile(b"f") { b ->
+    keep = b.share()
+    0u64
+  }
+  0u8
+}

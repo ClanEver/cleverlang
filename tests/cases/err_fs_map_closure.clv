@@ -1,0 +1,11 @@
+// SPEC-v3 §4.13: a stored function cannot capture the lent bytes
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  var f: Fn<(U64) -> U64> = { i -> i }
+  fs.withMappedFile(b"f") { b ->
+    f = { i -> b[i].toU64() }
+    0u64
+  }
+  out.printU64(f(0u64))
+  0u8
+}

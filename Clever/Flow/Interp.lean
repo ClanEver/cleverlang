@@ -158,6 +158,9 @@ structure WState where
   dirH   : Array String := #[""]
   /-- File handle `k + 1` ↦ (path, position, mode), `none` once closed. -/
   fileH  : Array (Option (String × Nat × Nat)) := #[]
+  /-- Mapping `k + 1` ↦ (path, contents) (`Fs.withMappedFile`), `none` once released; the path
+  is `""` once the file has no name any more. -/
+  mapH   : Array (Option (String × ByteArray)) := #[]
   /-- Network handle `k + 1`. -/
   netH   : Array (Option NetH) := #[]
   /-- The next peer of the oracle. -/
@@ -1032,6 +1035,9 @@ receives the address of its `FsAt {dir, ro, ops}` and counts the operation. -/
 def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
     (rd : Nat → Nat → Except String ByteArray)
     (wr : Mem → Nat → ByteArray → Except String Mem) : Except String (Outcome × Mem) := do
+  -- nothing is written through an empty buffer (an empty `Bytes` is the static block)
+  let wr (M : Mem) (x : Nat) (bs : ByteArray) : Except String Mem :=
+    if bs.isEmpty then pure M else wr M x bs
   let ws := if M.ws.fsInit then M.ws else { M.ws with fsInit := true, files := w.files, dirs := w.dirs, mtimes := w.mtimes }
   let .ptr o :: rest := args | throw s!"Interp: {name}: bad arguments"
   let st ← rd o 24
@@ -1055,10 +1061,14 @@ def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
   let handle (h : Nat) : Option (String × Nat × Nat) := if h == 0 then none else (ws.fileH[h - 1]?).join
   let path (x n : Nat) : Except String (Option String) := do
     pure (base?.bind (fsJoin · (← rd x n)))
+  let mapped (p : String) : Bool := ws.mapH.any fun e => e.any (·.1 == p)
+  let mapAt (id : Nat) : Option (String × ByteArray) := if id == 0 then none else (ws.mapH[id - 1]?).join
   match name, rest with
   | "clever_fs_open", [.ptr x, .bv _ n, .bv _ mode] =>
     let some p ← path x n | ret M ws 0
     if isDir ws p then return ← ret M ws 0
+    -- a mapped file is not opened for writing (SPEC-v3 §4.13)
+    if mode != 0 && mapped p then return ← ret M ws 0
     match mode, fileAt ws p with
     | 0, some _ => ret M { ws with fileH := ws.fileH.push (some (p, 0, 0)) } (ws.fileH.size + 1)
     | 1, _ =>
@@ -1117,7 +1127,9 @@ def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
   | "clever_fs_remove", [.ptr x, .bv _ n] =>
     let some p ← path x n | ret M ws fsFail
     if ro then return ← ret M ws fsFail
-    if (fileAt ws p).isSome then ret M { ws with files := ws.files.filter (·.1 != p) } 0
+    if (fileAt ws p).isSome then
+      ret M { ws with files := ws.files.filter (·.1 != p)
+                      mapH := ws.mapH.map (·.map fun (r, c) => (if r == p then "" else r, c)) } 0
     else if ws.dirs.contains p && !ws.files.any (fsParent ·.1 == p) && !ws.dirs.any (fsParent · == p) then
       ret M { ws with dirs := ws.dirs.filter (· != p) } 0
     else ret M ws fsFail
@@ -1187,7 +1199,9 @@ def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
                         mtimes := (ws.mtimes.filter fun (r, _) => r != p && r != q).push (q, t)
                         fileH := ws.fileH.map fun e => match e with
                           | some (r, pos, md) => if r == p then some (q, pos, md) else e
-                          | none => none }
+                          | none => none
+                        mapH := ws.mapH.map (·.map fun (r, c) =>
+                          (if r == p then q else if r == q then "" else r, c)) }
     ret M ws 0
   | "clever_fs_mtime", [.ptr x, .bv _ n] =>
     let raw ← rd x n
@@ -1195,6 +1209,29 @@ def fsCall (w : World) (name : String) (args : List Val) (M : Mem)
     let some p := p? | ret M ws fsFail
     if (fileAt ws p).isNone && !isDir ws p then return ← ret M ws fsFail
     ret M ws (((ws.mtimes.find? (·.1 == p)).map (·.2)).getD (w.clock % 2 ^ 64))
+  | "clever_fs_map_open", [.ptr x, .bv _ n] =>
+    let some p ← path x n | ret M ws fsFail
+    match fileAt ws p with
+    | some c =>
+      if ws.fileH.any fun e => e.any fun (r, _, m) => r == p && m != 0 then ret M ws fsFail
+      else ret M { ws with mapH := ws.mapH.push (some (p, c)) } (ws.mapH.size + 1)
+    | none =>
+      if isDir ws p || ws.files.any (fun f => p.startsWith (f.1 ++ "/")) then ret M ws fsFail
+      else ret M ws (fsFail - 1)
+  | "clever_fs_map_len", [.bv _ id] =>
+    ret M ws (((mapAt id).map (·.2.size)).getD fsFail)
+  -- the interpreter copies (`clever_fs_map_read`): it never answers `clever_fs_map_view`
+  | "clever_fs_map_direct", [.bv _ _] => ret M ws 0
+  | "clever_fs_map_read", [.bv _ id, .ptr x, .bv _ n] =>
+    match mapAt id with
+    | some (_, c) =>
+      let bs := c.extract 0 n
+      let M ← wr M x bs
+      ret M ws bs.size
+    | none => ret M ws fsFail
+  | "clever_fs_map_close", [.bv _ id] =>
+    if (mapAt id).isSome then ret M { ws with mapH := ws.mapH.set! (id - 1) none } 0
+    else ret M ws fsFail
   | _, _ => throw s!"Interp: {name}: bad arguments"
 
 /-- The network of the interpreter (SPEC-v3 §4.4): the oracle `World.peers`. A listener

@@ -1,0 +1,7 @@
+// SPEC-v3 §4.13: the host half of withMappedFile is private to Fs
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  val b = fs.mapView(1u64, 8u64)
+  out.printU64(b.len)
+  0u8
+}

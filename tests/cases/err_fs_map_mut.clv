@@ -1,0 +1,9 @@
+// SPEC-v3 §4.13: the lent bytes are read-only
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  fs.withMappedFile(b"f") { b ->
+    b[0u64] = 1u8
+    0u64
+  }
+  0u8
+}

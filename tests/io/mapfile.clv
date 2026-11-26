@@ -1,0 +1,152 @@
+// Fs.withMappedFile (SPEC-v3 §4.13): files lent as read-only `&Bytes`. tests/io/mapfile.sh runs
+// it on every host (natively mapped, under -DCLEVER_SIM, the interpreter, wasm) over one tree.
+
+// every 8th word of the file, wrapping; the bytes after the last whole word one by one
+@noabort
+fun digest(b: &Bytes): U64 {
+  var t = b.len
+  var i = 0u64
+  while (i < b.len) decreases (b.len - i) {
+    if (b.len - i >= 8u64) {
+      t = t *% 31u64 +% b.loadLe64(i)
+      if (b.len - i <= 64u64) { i = b.len } else { i = i + 64u64 }
+    } else {
+      t = t *% 31u64 +% b[i].toU64()
+      i = i + 1u64
+    }
+  }
+  t
+}
+
+fun sum(b: &Bytes): U64 {
+  var t = 0u64
+  for (i in 0u64 until b.len) { t = t +% b[i].toU64() }
+  t
+}
+
+// the same, by parallel readers of four quarters
+fun parSum(b: &Bytes): U64 {
+  var parts: Array<U64, 4> = [0u64, 0u64, 0u64, 0u64]
+  par for (i, p in parts.chunksExact(1)) {
+    p[0] = if (b.len >= 131072u64) { sum(b.sub(i * 32768u64, 32768u64)) } else { 0u64 }
+  }
+  parts[0] +% parts[1] +% parts[2] +% parts[3]
+}
+
+fun show(out: &mut Out, fs: &mut Fs, name: &Bytes) {
+  out.write(name)
+  out.write(b" ")
+  val m = fs.withMappedFile(name) { b -> digest(b) }
+  when (m) {
+    is FileMapping.Done -> out.printU64(m.value)
+    is FileMapping.Missing -> out.println(b"missing")
+    is FileMapping.Failed -> out.println(b"failed")
+  }
+}
+
+fun word(out: &mut Out, label: &Bytes, v: U64) {
+  out.write(label)
+  out.write(b" ")
+  out.printU64(v)
+}
+
+fun valueOr(m: FileMapping, other: U64): U64 = when (m) {
+  is FileMapping.Done -> m.value
+  is FileMapping.Missing -> other - 1u64
+  is FileMapping.Failed -> other
+}
+
+fun number(b: &Bytes): U64 {
+  var n = 0u64
+  for (i in 0u64 until b.len) { n = n *% 10u64 +% (b[i].toU64() -% 48u64) }
+  n
+}
+
+fun main(io: Io): U8 {
+  val (out, err, inp, root, clock, rng, net, args) = io
+  // a second view of the same files, for what happens while one is mapped
+  val (fs, other) = root.split()
+  val reps = number(args.bytes(0u64))
+  show(out, fs, b"big.bin")
+  show(out, fs, b"exact.bin")
+  show(out, fs, b"mid.bin")
+  show(out, fs, b"small.txt")
+  show(out, fs, b"empty.bin")
+  show(out, fs, b"dir/inner.txt")
+  show(out, fs, b"dir")
+  show(out, fs, b"absent.bin")
+  show(out, fs, b"absent/inner")
+  show(out, fs, b"small.txt/inner")
+  show(out, fs, b"../small.txt")
+  show(out, fs, b"")
+  // an empty file has an ordinary empty slice
+  word(
+    out,
+    b"empty",
+    valueOr(fs.withMappedFile(b"empty.bin") { b -> b.sub(0u64, 0u64).len + b.len }, 99u64)
+  )
+  // results through captured variables, sub-slices, a second mapping of the same file
+  var first = 0u64
+  var last = 0u64
+  val nested = fs.withMappedFile(b"mid.bin") { b ->
+      first = sum(b.sub(0u64, 100u64))
+    last = b[b.len - 1u64].toU64()
+    val inner = other.withMappedFile(b"mid.bin") { c -> if (b == c) { c.len } else { 0u64 } }
+    valueOr(inner, 99u64)
+  }
+  word(out, b"nested", valueOr(nested, 99u64))
+  word(out, b"first", first)
+  word(out, b"last", last)
+  // parallel readers of the mapped bytes
+  word(out, b"par", valueOr(fs.withMappedFile(b"exact.bin") { b -> parSum(b) }, 99u64))
+  // a mapped file is not opened for writing, by any view; other files are
+  val open = fs.withMappedFile(b"mid.bin") { b ->
+      var r = 0u64
+    if (other.open(b"mid.bin", 1u64) == 0u64) { r = r + 1u64 }
+    if (other.open(b"mid.bin", 2u64) == 0u64) { r = r + 10u64 }
+    if (other.open(b"mid.bin", 3u64) == 0u64) { r = r + 100u64 }
+    val h = other.open(b"mid.bin", 0u64)
+    if (h != 0u64 && other.close(h) == 0u64) { r = r + 1000u64 }
+    val w = other.open(b"new.bin", 1u64)
+    if (w != 0u64 && other.write(w, b"abc") == 3u64 && other.close(w) == 0u64) { r = r + 10000u64 }
+    // truncating open of another existing file
+    val w2 = other.open(b"new.bin", 1u64)
+    if (w2 != 0u64 && other.write(
+      w2,
+      b"z"
+    ) == 1u64 && other.close(w2) == 0u64) { r = r + 100000u64 }
+    if (other.size(b"new.bin") == 1u64) { r = r + 1000000u64 }
+    r +% (b[0].toU64() - b[0].toU64())
+  }
+  word(out, b"write while mapped", valueOr(open, 99u64))
+  show(out, fs, b"mid.bin")
+  // a file open for writing is not mapped; after the close it is
+  val w = fs.open(b"new.bin", 3u64)
+  show(out, fs, b"new.bin")
+  fs.close(w)
+  show(out, fs, b"new.bin")
+  // removed and replaced while mapped: the mapped file stays as it was
+  val gone = fs.withMappedFile(b"new.bin") { b ->
+      other.remove(b"new.bin")
+    val h = other.open(b"new.bin", 1u64)
+    other.write(h, b"replaced")
+    other.close(h)
+    b.len *% 100u64 +% b[0].toU64()
+  }
+  word(out, b"replaced", valueOr(gone, 99u64))
+  show(out, fs, b"new.bin")
+  fs.remove(b"new.bin")
+  // a read-only view maps
+  val ro = other.readOnly()
+  show(out, ro, b"small.txt")
+  // many mappings one after the other
+  var t = 0u64
+  for (k in 0u64 until reps) {
+    t = t +%
+      valueOr(fs.withMappedFile(b"mid.bin") { b -> b[k % 1000u64].toU64() *% 0u64 +% b.len }, 99u64)
+    t = t +% valueOr(fs.withMappedFile(b"absent.bin") { b -> b.len }, 2u64)
+    t = t +% valueOr(fs.withMappedFile(b"dir") { b -> b.len }, 2u64)
+  }
+  word(out, b"reopened", if (reps == 0u64) { 0u64 } else { t / reps })
+  0u8
+}

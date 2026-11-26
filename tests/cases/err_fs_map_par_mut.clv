@@ -1,0 +1,9 @@
+// SPEC-v3 §4.13: the lent bytes cannot be the writable source of a par loop
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  fs.withMappedFile(b"f") { b ->
+    par for (i, c in b.chunksExact(8)) { c[0] = 1u8 }
+    0u64
+  }
+  0u8
+}

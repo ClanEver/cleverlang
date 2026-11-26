@@ -1,0 +1,43 @@
+// what one mapping costs against reading the file (tests/io/mapfile.sh, and by hand):
+//   mapscan map|read FILE [REPS]     the sum of the file's 8-byte words, REPS times
+@limits(heap = 2048 MiB)
+
+fun words(b: &Bytes): U64 {
+  var t = 0u64
+  for (i, c in b.chunksExact(8)) { t = t +% c.loadLe64(0u64) }
+  t
+}
+
+fun number(b: &Bytes): U64 {
+  var n = 0u64
+  for (i in 0u64 until b.len) { n = n *% 10u64 +% (b[i].toU64() -% 48u64) }
+  n
+}
+
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  val map = args.bytes(0u64) == b"map"
+  val file = args.bytes(1u64)
+  val reps = if (args.len() > 2u64) { number(args.bytes(2u64)) } else { 1u64 }
+  var t = 0u64
+  val t0 = clock.now()
+  for (k in 0u64 until reps) {
+    if (map) {
+      val m = fs.withMappedFile(file) { b -> words(b) }
+      if (!(m is FileMapping.Done)) { return 1u8 }
+      t = t +% m.value
+    } else {
+      val n = fs.size(file)
+      val h = fs.open(file, 0u64)
+      if (h == 0u64) { return 1u8 }
+      var buf = Bytes.zeros(n)
+      if (fs.readAt(h, 0u64, buf) != n) { return 2u8 }
+      fs.close(h)
+      t = t +% words(buf)
+    }
+  }
+  val ns = clock.now() - t0
+  out.printU64(t)
+  err.printU64(ns)
+  0u8
+}

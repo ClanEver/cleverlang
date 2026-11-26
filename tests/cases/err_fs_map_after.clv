@@ -1,0 +1,7 @@
+// SPEC-v3 §4.13: the lent bytes are in scope only in the body
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  fs.withMappedFile(b"f") { b -> b.len }
+  out.printU64(b.len)
+  0u8
+}

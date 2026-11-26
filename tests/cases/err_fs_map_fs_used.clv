@@ -1,0 +1,6 @@
+// SPEC-v3 §4.13: the view is lent for the call: the body cannot use it
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  fs.withMappedFile(b"f") { b -> fs.open(b"f", 1u64) + b.len }
+  0u8
+}
