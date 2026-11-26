@@ -9,6 +9,9 @@
 #      the expected number of value barriers in the arm64 assembly at -O1, -O2, -O3, -Os,
 #      and no `if` / `br_if` in the wasm from the LLVM route.
 #
+# 1 also covers the hardware intrinsics: the AES kernels of tests/hw/aes_kernel.clv with every
+# byte array Secret compile to the same C.
+#
 # The error cases (tests/cases/err_sec_*) and the value tests (tests/cases/sec_*) run in
 # tests/run.sh.
 set -euo pipefail
@@ -32,6 +35,22 @@ for cmd in c wasm-c; do
   else
     echo "FAIL clever $cmd: the secret-labelled copy compiles to different C"
     diff "$OUT/labels_public.$cmd.c" "$OUT/labels_secret.$cmd.c" | head -20
+    exit 1
+  fi
+done
+
+# every byte array and vector result of the AES kernels
+perl -pe 's/\bArray<U8,/Array<Secret<U8>,/g; s/\): Vec<U8, 16> =/): Secret<Vec<U8, 16>> =/' \
+  tests/hw/aes_kernel.clv > "$OUT/aes_secret.clv"
+[[ $(grep -c 'Secret<U8>' "$OUT/aes_secret.clv") -ge 4 ]]
+for cmd in c wasm-c; do
+  "$CLEVER" $cmd tests/hw/aes_kernel.clv -o "$OUT/aes_public.$cmd.c"
+  "$CLEVER" $cmd "$OUT/aes_secret.clv" -o "$OUT/aes_secret.$cmd.c"
+  if cmp -s "$OUT/aes_public.$cmd.c" "$OUT/aes_secret.$cmd.c"; then
+    echo "ok   clever $cmd: the AES kernels on secrets are byte-identical"
+  else
+    echo "FAIL clever $cmd: the AES kernels on secrets compile to different C"
+    diff "$OUT/aes_public.$cmd.c" "$OUT/aes_secret.$cmd.c" | head -20
     exit 1
   fi
 done

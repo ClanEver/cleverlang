@@ -31,6 +31,7 @@ LEVELS = ["-O1", "-O2", "-O3", "-Os"]
 
 BASIC = "tests/cases/sec_basic.clv"
 AGG = "tests/cases/sec_agg.clv"
+HW = "tests/cases/sec_hw.clv"
 # (source, function, max conditional branches natively, barriers or None, max wasm branches)
 CHECKS = [
     # every input is secret: straight-line code
@@ -54,6 +55,14 @@ CHECKS = [
     # outside the loop. wasm (loop unrolled twice): the count check, the empty test, the
     # one-element test, the back edge and the odd-remainder test: 5, all on the lengths.
     (AGG, "cswapN", 6, 1, 5),
+    # hardware intrinsics on secrets: no barrier and no branch; at -O1 and -Os the nine rounds
+    # of `aesSecret` may stay a loop, one back edge on the public round number. The wasm is
+    # the reference bodies (no instruction there), straight-line.
+    (HW, "aesSecret", 1, 0, 1),
+    (HW, "aesSecret4", 0, 0, 0),
+    (HW, "subWords", 0, 0, 0),
+    (HW, "sha256Secret", 0, 0, 0),
+    (HW, "sha512Secret", 0, 0, 0),
 ]
 
 

@@ -1,2019 +1,2019 @@
-build      program                  sha256:19db196ea931bcfa3982da6500959631e543205bda164467e9524fe8c4afbd66  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:797d1e1684e7dd8883b54b2ab902446bd06d3316ea9f970f2a9d12914bff97f2  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    c (native; C printed for the host's C compiler)
 proven     removed checks           1963 (bounds 314, shift 44, overflow 1555, div 50)
 checked    trap sites               321 (overflow 303, precondition 12, div 6)
-           scheduled order          10464 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
-           optimizer                870 of 870 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 870 of 870; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+           scheduled order          10634 regions reordered, each validated against the dependency table at compile time (SPEC-v2 §6)
+           optimizer                896 of 896 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 896 of 896; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Sched, Legalize, C printer (differential: interp, c, wasm, lean)
 assumed    laws                     1 not proven (not checked 1)
            host obligations         9 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
-           intrinsics               6: the instruction computes its reference body (tests/hw)
+           intrinsics               14: the instruction computes its reference body (tests/hw)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            C semantics              signed conversion and `>>` are two's complement (clang)
            CPU                      executes the instructions as documented
 
-function K256Fp.condSub  (lib/crypto/ecdsa.clv:5471)
+function K256Fp.condSub  (lib/crypto/ecdsa.clv:5669)
   checks      remaining      none
   schedule    reordered      1 regions (41 items), validated
-function K256Fp.add  (lib/crypto/ecdsa.clv:5484)
+function K256Fp.add  (lib/crypto/ecdsa.clv:5682)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function K256Fp.sub  (lib/crypto/ecdsa.clv:5497)
+function K256Fp.sub  (lib/crypto/ecdsa.clv:5695)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function K256Fp.addLazy  (lib/crypto/ecdsa.clv:5519)
+function K256Fp.addLazy  (lib/crypto/ecdsa.clv:5717)
   checks      remaining      none
   schedule    reordered      3 regions (68 items), validated
-function K256Fp.neg  (lib/crypto/ecdsa.clv:5531)
+function K256Fp.neg  (lib/crypto/ecdsa.clv:5729)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function K256Fp.dbl  (lib/crypto/ecdsa.clv:5532)
+function K256Fp.dbl  (lib/crypto/ecdsa.clv:5730)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function K256Fp.half  (lib/crypto/ecdsa.clv:5535)
+function K256Fp.half  (lib/crypto/ecdsa.clv:5733)
   checks      remaining      none
   schedule    reordered      3 regions (38 items), validated
-function K256Fp.mul  (lib/crypto/ecdsa.clv:5554)
+function K256Fp.mul  (lib/crypto/ecdsa.clv:5752)
   checks      remaining      none
   schedule    reordered      13 regions (297 items), validated
-function K256Fp.mulCall  (lib/crypto/ecdsa.clv:5556)
+function K256Fp.mulCall  (lib/crypto/ecdsa.clv:5754)
   checks      remaining      none
   schedule    reordered      13 regions (297 items), validated
-function K256Fp.mulInline  (lib/crypto/ecdsa.clv:5557)
+function K256Fp.mulInline  (lib/crypto/ecdsa.clv:5755)
   checks      remaining      none
   schedule    reordered      13 regions (297 items), validated
-function K256Fp.wide  (lib/crypto/ecdsa.clv:5563)
+function K256Fp.wide  (lib/crypto/ecdsa.clv:5761)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function K256Fp.wideSq  (lib/crypto/ecdsa.clv:5587)
+function K256Fp.wideSq  (lib/crypto/ecdsa.clv:5785)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function K256Fp.foldPm  (lib/crypto/ecdsa.clv:5628)
+function K256Fp.foldPm  (lib/crypto/ecdsa.clv:5826)
   checks      remaining      none
   schedule    reordered      4 regions (113 items), validated
-function K256Fp.mulPm  (lib/crypto/ecdsa.clv:5666)
+function K256Fp.mulPm  (lib/crypto/ecdsa.clv:5864)
   checks      remaining      none
   schedule    reordered      13 regions (297 items), validated
-function K256Fp.mulFriendly  (lib/crypto/ecdsa.clv:5670)
+function K256Fp.mulFriendly  (lib/crypto/ecdsa.clv:5868)
   checks      remaining      none
   schedule    reordered      22 regions (352 items), validated
-function K256Fp.mulNoCarry  (lib/crypto/ecdsa.clv:5717)
+function K256Fp.mulNoCarry  (lib/crypto/ecdsa.clv:5915)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function K256Fp.mulCarry  (lib/crypto/ecdsa.clv:5760)
+function K256Fp.mulCarry  (lib/crypto/ecdsa.clv:5958)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function K256Fp.sq  (lib/crypto/ecdsa.clv:5805)
+function K256Fp.sq  (lib/crypto/ecdsa.clv:6003)
   checks      remaining      none
   schedule    reordered      10 regions (251 items), validated
-function K256Fp.sqFriendly  (lib/crypto/ecdsa.clv:5811)
+function K256Fp.sqFriendly  (lib/crypto/ecdsa.clv:6009)
   checks      remaining      none
   schedule    reordered      20 regions (317 items), validated
-function K256Fp.mulFriendlyW  (lib/crypto/ecdsa.clv:5817)
+function K256Fp.mulFriendlyW  (lib/crypto/ecdsa.clv:6015)
   checks      remaining      none
   schedule    reordered      23 regions (363 items), validated
-function K256Fp.redcFriendly  (lib/crypto/ecdsa.clv:5823)
+function K256Fp.redcFriendly  (lib/crypto/ecdsa.clv:6021)
   checks      remaining      none
   schedule    reordered      14 regions (179 items), validated
-function K256Fp.redcP256  (lib/crypto/ecdsa.clv:5864)
+function K256Fp.redcP256  (lib/crypto/ecdsa.clv:6062)
   checks      remaining      none
   schedule    reordered      2 regions (135 items), validated
-function K256Fp.sqCall  (lib/crypto/ecdsa.clv:5889)
+function K256Fp.sqCall  (lib/crypto/ecdsa.clv:6087)
   checks      remaining      none
   schedule    reordered      10 regions (251 items), validated
-function K256Fp.mulW  (lib/crypto/ecdsa.clv:5908)
+function K256Fp.mulW  (lib/crypto/ecdsa.clv:6106)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function K256Fp.sqW  (lib/crypto/ecdsa.clv:5909)
+function K256Fp.sqW  (lib/crypto/ecdsa.clv:6107)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function K256Fp.addW  (lib/crypto/ecdsa.clv:5913)
+function K256Fp.addW  (lib/crypto/ecdsa.clv:6111)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function K256Fp.subW  (lib/crypto/ecdsa.clv:5934)
+function K256Fp.subW  (lib/crypto/ecdsa.clv:6132)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function K256Fp.subWK  (lib/crypto/ecdsa.clv:5956)
+function K256Fp.subWK  (lib/crypto/ecdsa.clv:6154)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function K256Fp.redc  (lib/crypto/ecdsa.clv:5971)
+function K256Fp.redc  (lib/crypto/ecdsa.clv:6169)
   checks      remaining      none
   schedule    reordered      6 regions (196 items), validated
-function K256Fp.isZero  (lib/crypto/ecdsa.clv:6004)
+function K256Fp.isZero  (lib/crypto/ecdsa.clv:6202)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function K256Fp.eq  (lib/crypto/ecdsa.clv:6009)
+function K256Fp.eq  (lib/crypto/ecdsa.clv:6207)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function K256Fp.choose  (lib/crypto/ecdsa.clv:6015)
+function K256Fp.choose  (lib/crypto/ecdsa.clv:6213)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function K256Fp.toMont  (lib/crypto/ecdsa.clv:6029)
+function K256Fp.toMont  (lib/crypto/ecdsa.clv:6227)
   checks      remaining      none
   schedule    reordered      13 regions (297 items), validated
-function K256Fp.fromMont  (lib/crypto/ecdsa.clv:6030)
+function K256Fp.fromMont  (lib/crypto/ecdsa.clv:6228)
   checks      remaining      none
   schedule    reordered      12 regions (268 items), validated
-function K256Fp.pow  (lib/crypto/ecdsa.clv:6044)
+function K256Fp.pow  (lib/crypto/ecdsa.clv:6242)
   checks      remaining      none
   schedule    reordered      24 regions (559 items), validated
-function K256Fp.legendre  (lib/crypto/ecdsa.clv:6058)
+function K256Fp.legendre  (lib/crypto/ecdsa.clv:6256)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function K256Fp.updateFg  (lib/crypto/ecdsa.clv:6071)
+function K256Fp.updateFg  (lib/crypto/ecdsa.clv:6269)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function K256Fp.updateDe  (lib/crypto/ecdsa.clv:6095)
+function K256Fp.updateDe  (lib/crypto/ecdsa.clv:6293)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function K256Fp.normalize  (lib/crypto/ecdsa.clv:6123)
+function K256Fp.normalize  (lib/crypto/ecdsa.clv:6321)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function K256Fp.invPlain  (lib/crypto/ecdsa.clv:6144)
+function K256Fp.invPlain  (lib/crypto/ecdsa.clv:6342)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function K256Fp.sqrt  (lib/crypto/ecdsa.clv:6181)
+function K256Fp.sqrt  (lib/crypto/ecdsa.clv:6379)
   checks      remaining      overflow 2
   schedule    reordered      100 regions (2306 items), validated
-function K256Fp.toBytes  (lib/crypto/ecdsa.clv:6214)
+function K256Fp.toBytes  (lib/crypto/ecdsa.clv:6412)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function K256Fp.fromBytes  (lib/crypto/ecdsa.clv:6226)
+function K256Fp.fromBytes  (lib/crypto/ecdsa.clv:6424)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function K256Fp.condSubSecret  (lib/crypto/ecdsa.clv:6246)
+function K256Fp.condSubSecret  (lib/crypto/ecdsa.clv:6444)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
-function K256Fp.addSecret  (lib/crypto/ecdsa.clv:6259)
+function K256Fp.addSecret  (lib/crypto/ecdsa.clv:6457)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function K256Fp.subSecret  (lib/crypto/ecdsa.clv:6271)
+function K256Fp.subSecret  (lib/crypto/ecdsa.clv:6469)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function K256Fp.negSecret  (lib/crypto/ecdsa.clv:6289)
+function K256Fp.negSecret  (lib/crypto/ecdsa.clv:6487)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function K256Fp.dblSecret  (lib/crypto/ecdsa.clv:6290)
+function K256Fp.dblSecret  (lib/crypto/ecdsa.clv:6488)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function K256Fp.wideSecret  (lib/crypto/ecdsa.clv:6292)
+function K256Fp.wideSecret  (lib/crypto/ecdsa.clv:6490)
   checks      remaining      none
   schedule    reordered      9 regions (188 items), validated
-function K256Fp.foldPmSecret  (lib/crypto/ecdsa.clv:6314)
+function K256Fp.foldPmSecret  (lib/crypto/ecdsa.clv:6512)
   checks      remaining      none
   schedule    reordered      4 regions (116 items), validated
-function K256Fp.mulCarrySecret  (lib/crypto/ecdsa.clv:6351)
+function K256Fp.mulCarrySecret  (lib/crypto/ecdsa.clv:6549)
   checks      remaining      none
   schedule    reordered      14 regions (410 items), validated
-function K256Fp.mulSecretCall  (lib/crypto/ecdsa.clv:6400)
+function K256Fp.mulSecretCall  (lib/crypto/ecdsa.clv:6598)
   checks      remaining      none
   schedule    reordered      13 regions (304 items), validated
-function K256Fp.wideSqSecret  (lib/crypto/ecdsa.clv:6413)
+function K256Fp.wideSqSecret  (lib/crypto/ecdsa.clv:6611)
   checks      remaining      none
   schedule    reordered      6 regions (139 items), validated
-function K256Fp.redcP256Secret  (lib/crypto/ecdsa.clv:6450)
+function K256Fp.redcP256Secret  (lib/crypto/ecdsa.clv:6648)
   checks      remaining      none
   schedule    reordered      2 regions (137 items), validated
-function K256Fp.condSubP256Secret  (lib/crypto/ecdsa.clv:6480)
+function K256Fp.condSubP256Secret  (lib/crypto/ecdsa.clv:6678)
   checks      remaining      none
   schedule    reordered      1 regions (42 items), validated
-function K256Fp.isZeroSecret  (lib/crypto/ecdsa.clv:6496)
+function K256Fp.isZeroSecret  (lib/crypto/ecdsa.clv:6694)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function K256Fp.eqSecret  (lib/crypto/ecdsa.clv:6502)
+function K256Fp.eqSecret  (lib/crypto/ecdsa.clv:6700)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function K256Fp.chooseSecret  (lib/crypto/ecdsa.clv:6508)
+function K256Fp.chooseSecret  (lib/crypto/ecdsa.clv:6706)
   checks      remaining      none
   schedule    reordered      1 regions (18 items), validated
-function K256Fp.toBytesSecret  (lib/crypto/ecdsa.clv:6525)
+function K256Fp.toBytesSecret  (lib/crypto/ecdsa.clv:6723)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function K256Fp.toSigned62Secret  (lib/crypto/ecdsa.clv:6535)
+function K256Fp.toSigned62Secret  (lib/crypto/ecdsa.clv:6733)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function K256Fp.fromSigned62Secret  (lib/crypto/ecdsa.clv:6548)
+function K256Fp.fromSigned62Secret  (lib/crypto/ecdsa.clv:6746)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function K256Fp.updateFgSecret  (lib/crypto/ecdsa.clv:6561)
+function K256Fp.updateFgSecret  (lib/crypto/ecdsa.clv:6759)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function K256Fp.updateDeSecret  (lib/crypto/ecdsa.clv:6583)
+function K256Fp.updateDeSecret  (lib/crypto/ecdsa.clv:6781)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function K256Fp.normalizeSecret  (lib/crypto/ecdsa.clv:6611)
+function K256Fp.normalizeSecret  (lib/crypto/ecdsa.clv:6809)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function K256Fp.invPlainSecret  (lib/crypto/ecdsa.clv:6631)
+function K256Fp.invPlainSecret  (lib/crypto/ecdsa.clv:6829)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function K256Fp.testOp  (lib/crypto/ecdsa.clv:6655)
+function K256Fp.testOp  (lib/crypto/ecdsa.clv:6853)
   checks      remaining      none
   schedule    reordered      28 regions (707 items), validated
-function K256Fp.negInvWord  (lib/crypto/ecdsa.clv:6697)
+function K256Fp.negInvWord  (lib/crypto/ecdsa.clv:6895)
   checks      remaining      precondition 1
-function K256Fp.powTwo  (lib/crypto/ecdsa.clv:6714)
+function K256Fp.powTwo  (lib/crypto/ecdsa.clv:6912)
   checks      remaining      none
   schedule    reordered      2 regions (33 items), validated
-function K256Fp.subSmall  (lib/crypto/ecdsa.clv:6736)
+function K256Fp.subSmall  (lib/crypto/ecdsa.clv:6934)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function K256Fp.addSmall  (lib/crypto/ecdsa.clv:6748)
+function K256Fp.addSmall  (lib/crypto/ecdsa.clv:6946)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function K256Fp.allOnesAbove  (lib/crypto/ecdsa.clv:6760)
+function K256Fp.allOnesAbove  (lib/crypto/ecdsa.clv:6958)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function K256Fp.shr  (lib/crypto/ecdsa.clv:6767)
+function K256Fp.shr  (lib/crypto/ecdsa.clv:6965)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function K256Fp.cmulMont  (lib/crypto/ecdsa.clv:6782)
+function K256Fp.cmulMont  (lib/crypto/ecdsa.clv:6980)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      2 regions (523 items), validated
-function K256Fp.cadd  (lib/crypto/ecdsa.clv:6825)
+function K256Fp.cadd  (lib/crypto/ecdsa.clv:7023)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function K256Fp.cneg  (lib/crypto/ecdsa.clv:6840)
+function K256Fp.cneg  (lib/crypto/ecdsa.clv:7038)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function K256Fp.charDiv  (lib/crypto/ecdsa.clv:6855)
+function K256Fp.charDiv  (lib/crypto/ecdsa.clv:7053)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function K256Fp.cpow  (lib/crypto/ecdsa.clv:6869)
+function K256Fp.cpow  (lib/crypto/ecdsa.clv:7067)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function K256Fp.ceq  (lib/crypto/ecdsa.clv:6879)
+function K256Fp.ceq  (lib/crypto/ecdsa.clv:7077)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function K256Fp.fullOrder  (lib/crypto/ecdsa.clv:6889)
+function K256Fp.fullOrder  (lib/crypto/ecdsa.clv:7087)
   checks      remaining      none
   schedule    reordered      1 regions (24 items), validated
-function K256Fp.twoAdicity  (lib/crypto/ecdsa.clv:6908)
+function K256Fp.twoAdicity  (lib/crypto/ecdsa.clv:7106)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function K256Fp.nonResidue  (lib/crypto/ecdsa.clv:6929)
+function K256Fp.nonResidue  (lib/crypto/ecdsa.clv:7127)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function K256Fp.divstepBatches  (lib/crypto/ecdsa.clv:6950)
+function K256Fp.divstepBatches  (lib/crypto/ecdsa.clv:7148)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function K256Fp.toSigned62  (lib/crypto/ecdsa.clv:6954)
+function K256Fp.toSigned62  (lib/crypto/ecdsa.clv:7152)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function K256Fp.fromSigned62  (lib/crypto/ecdsa.clv:6969)
+function K256Fp.fromSigned62  (lib/crypto/ecdsa.clv:7167)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function K256Fn.condSub  (lib/crypto/ecdsa.clv:5471)
+function K256Fn.condSub  (lib/crypto/ecdsa.clv:5669)
   checks      remaining      none
   schedule    reordered      1 regions (41 items), validated
-function K256Fn.add  (lib/crypto/ecdsa.clv:5484)
+function K256Fn.add  (lib/crypto/ecdsa.clv:5682)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function K256Fn.sub  (lib/crypto/ecdsa.clv:5497)
+function K256Fn.sub  (lib/crypto/ecdsa.clv:5695)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function K256Fn.addLazy  (lib/crypto/ecdsa.clv:5519)
+function K256Fn.addLazy  (lib/crypto/ecdsa.clv:5717)
   checks      remaining      none
   schedule    reordered      3 regions (68 items), validated
-function K256Fn.neg  (lib/crypto/ecdsa.clv:5531)
+function K256Fn.neg  (lib/crypto/ecdsa.clv:5729)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function K256Fn.dbl  (lib/crypto/ecdsa.clv:5532)
+function K256Fn.dbl  (lib/crypto/ecdsa.clv:5730)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function K256Fn.half  (lib/crypto/ecdsa.clv:5535)
+function K256Fn.half  (lib/crypto/ecdsa.clv:5733)
   checks      remaining      none
   schedule    reordered      3 regions (38 items), validated
-function K256Fn.mul  (lib/crypto/ecdsa.clv:5554)
+function K256Fn.mul  (lib/crypto/ecdsa.clv:5752)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function K256Fn.mulCall  (lib/crypto/ecdsa.clv:5556)
+function K256Fn.mulCall  (lib/crypto/ecdsa.clv:5754)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function K256Fn.mulInline  (lib/crypto/ecdsa.clv:5557)
+function K256Fn.mulInline  (lib/crypto/ecdsa.clv:5755)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function K256Fn.wide  (lib/crypto/ecdsa.clv:5563)
+function K256Fn.wide  (lib/crypto/ecdsa.clv:5761)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function K256Fn.wideSq  (lib/crypto/ecdsa.clv:5587)
+function K256Fn.wideSq  (lib/crypto/ecdsa.clv:5785)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function K256Fn.foldPm  (lib/crypto/ecdsa.clv:5628)
+function K256Fn.foldPm  (lib/crypto/ecdsa.clv:5826)
   checks      remaining      none
   schedule    reordered      4 regions (113 items), validated
-function K256Fn.mulPm  (lib/crypto/ecdsa.clv:5666)
+function K256Fn.mulPm  (lib/crypto/ecdsa.clv:5864)
   checks      remaining      none
   schedule    reordered      13 regions (297 items), validated
-function K256Fn.mulFriendly  (lib/crypto/ecdsa.clv:5670)
+function K256Fn.mulFriendly  (lib/crypto/ecdsa.clv:5868)
   checks      remaining      none
   schedule    reordered      22 regions (352 items), validated
-function K256Fn.mulNoCarry  (lib/crypto/ecdsa.clv:5717)
+function K256Fn.mulNoCarry  (lib/crypto/ecdsa.clv:5915)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function K256Fn.mulCarry  (lib/crypto/ecdsa.clv:5760)
+function K256Fn.mulCarry  (lib/crypto/ecdsa.clv:5958)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function K256Fn.sq  (lib/crypto/ecdsa.clv:5805)
+function K256Fn.sq  (lib/crypto/ecdsa.clv:6003)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function K256Fn.sqFriendly  (lib/crypto/ecdsa.clv:5811)
+function K256Fn.sqFriendly  (lib/crypto/ecdsa.clv:6009)
   checks      remaining      none
   schedule    reordered      20 regions (317 items), validated
-function K256Fn.mulFriendlyW  (lib/crypto/ecdsa.clv:5817)
+function K256Fn.mulFriendlyW  (lib/crypto/ecdsa.clv:6015)
   checks      remaining      none
   schedule    reordered      23 regions (363 items), validated
-function K256Fn.redcFriendly  (lib/crypto/ecdsa.clv:5823)
+function K256Fn.redcFriendly  (lib/crypto/ecdsa.clv:6021)
   checks      remaining      none
   schedule    reordered      14 regions (179 items), validated
-function K256Fn.redcP256  (lib/crypto/ecdsa.clv:5864)
+function K256Fn.redcP256  (lib/crypto/ecdsa.clv:6062)
   checks      remaining      none
   schedule    reordered      2 regions (135 items), validated
-function K256Fn.sqCall  (lib/crypto/ecdsa.clv:5889)
+function K256Fn.sqCall  (lib/crypto/ecdsa.clv:6087)
   checks      remaining      none
   schedule    reordered      10 regions (251 items), validated
-function K256Fn.mulW  (lib/crypto/ecdsa.clv:5908)
+function K256Fn.mulW  (lib/crypto/ecdsa.clv:6106)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function K256Fn.sqW  (lib/crypto/ecdsa.clv:5909)
+function K256Fn.sqW  (lib/crypto/ecdsa.clv:6107)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function K256Fn.addW  (lib/crypto/ecdsa.clv:5913)
+function K256Fn.addW  (lib/crypto/ecdsa.clv:6111)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function K256Fn.subW  (lib/crypto/ecdsa.clv:5934)
+function K256Fn.subW  (lib/crypto/ecdsa.clv:6132)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function K256Fn.subWK  (lib/crypto/ecdsa.clv:5956)
+function K256Fn.subWK  (lib/crypto/ecdsa.clv:6154)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function K256Fn.redc  (lib/crypto/ecdsa.clv:5971)
+function K256Fn.redc  (lib/crypto/ecdsa.clv:6169)
   checks      remaining      none
   schedule    reordered      6 regions (196 items), validated
-function K256Fn.isZero  (lib/crypto/ecdsa.clv:6004)
+function K256Fn.isZero  (lib/crypto/ecdsa.clv:6202)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function K256Fn.eq  (lib/crypto/ecdsa.clv:6009)
+function K256Fn.eq  (lib/crypto/ecdsa.clv:6207)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function K256Fn.choose  (lib/crypto/ecdsa.clv:6015)
+function K256Fn.choose  (lib/crypto/ecdsa.clv:6213)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function K256Fn.toMont  (lib/crypto/ecdsa.clv:6029)
+function K256Fn.toMont  (lib/crypto/ecdsa.clv:6227)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function K256Fn.fromMont  (lib/crypto/ecdsa.clv:6030)
+function K256Fn.fromMont  (lib/crypto/ecdsa.clv:6228)
   checks      remaining      none
   schedule    reordered      10 regions (336 items), validated
-function K256Fn.pow  (lib/crypto/ecdsa.clv:6044)
+function K256Fn.pow  (lib/crypto/ecdsa.clv:6242)
   checks      remaining      none
   schedule    reordered      29 regions (794 items), validated
-function K256Fn.legendre  (lib/crypto/ecdsa.clv:6058)
+function K256Fn.legendre  (lib/crypto/ecdsa.clv:6256)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function K256Fn.updateFg  (lib/crypto/ecdsa.clv:6071)
+function K256Fn.updateFg  (lib/crypto/ecdsa.clv:6269)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function K256Fn.updateDe  (lib/crypto/ecdsa.clv:6095)
+function K256Fn.updateDe  (lib/crypto/ecdsa.clv:6293)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function K256Fn.normalize  (lib/crypto/ecdsa.clv:6123)
+function K256Fn.normalize  (lib/crypto/ecdsa.clv:6321)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function K256Fn.invPlain  (lib/crypto/ecdsa.clv:6144)
+function K256Fn.invPlain  (lib/crypto/ecdsa.clv:6342)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function K256Fn.inv  (lib/crypto/ecdsa.clv:6163)
+function K256Fn.inv  (lib/crypto/ecdsa.clv:6361)
   checks      remaining      none
   schedule    reordered      15 regions (395 items), validated
-function K256Fn.sqrt  (lib/crypto/ecdsa.clv:6181)
+function K256Fn.sqrt  (lib/crypto/ecdsa.clv:6379)
   checks      remaining      none
   schedule    reordered      118 regions (3219 items), validated
-function K256Fn.toBytes  (lib/crypto/ecdsa.clv:6214)
+function K256Fn.toBytes  (lib/crypto/ecdsa.clv:6412)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function K256Fn.fromBytes  (lib/crypto/ecdsa.clv:6226)
+function K256Fn.fromBytes  (lib/crypto/ecdsa.clv:6424)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function K256Fn.condSubSecret  (lib/crypto/ecdsa.clv:6246)
+function K256Fn.condSubSecret  (lib/crypto/ecdsa.clv:6444)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
-function K256Fn.addSecret  (lib/crypto/ecdsa.clv:6259)
+function K256Fn.addSecret  (lib/crypto/ecdsa.clv:6457)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function K256Fn.subSecret  (lib/crypto/ecdsa.clv:6271)
+function K256Fn.subSecret  (lib/crypto/ecdsa.clv:6469)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function K256Fn.negSecret  (lib/crypto/ecdsa.clv:6289)
+function K256Fn.negSecret  (lib/crypto/ecdsa.clv:6487)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function K256Fn.dblSecret  (lib/crypto/ecdsa.clv:6290)
+function K256Fn.dblSecret  (lib/crypto/ecdsa.clv:6488)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function K256Fn.wideSecret  (lib/crypto/ecdsa.clv:6292)
+function K256Fn.wideSecret  (lib/crypto/ecdsa.clv:6490)
   checks      remaining      none
   schedule    reordered      9 regions (188 items), validated
-function K256Fn.foldPmSecret  (lib/crypto/ecdsa.clv:6314)
+function K256Fn.foldPmSecret  (lib/crypto/ecdsa.clv:6512)
   checks      remaining      none
   schedule    reordered      4 regions (116 items), validated
-function K256Fn.mulCarrySecret  (lib/crypto/ecdsa.clv:6351)
+function K256Fn.mulCarrySecret  (lib/crypto/ecdsa.clv:6549)
   checks      remaining      none
   schedule    reordered      14 regions (410 items), validated
-function K256Fn.mulSecretCall  (lib/crypto/ecdsa.clv:6400)
+function K256Fn.mulSecretCall  (lib/crypto/ecdsa.clv:6598)
   checks      remaining      none
   schedule    reordered      14 regions (410 items), validated
-function K256Fn.wideSqSecret  (lib/crypto/ecdsa.clv:6413)
+function K256Fn.wideSqSecret  (lib/crypto/ecdsa.clv:6611)
   checks      remaining      none
   schedule    reordered      6 regions (139 items), validated
-function K256Fn.redcP256Secret  (lib/crypto/ecdsa.clv:6450)
+function K256Fn.redcP256Secret  (lib/crypto/ecdsa.clv:6648)
   checks      remaining      none
   schedule    reordered      2 regions (137 items), validated
-function K256Fn.condSubP256Secret  (lib/crypto/ecdsa.clv:6480)
+function K256Fn.condSubP256Secret  (lib/crypto/ecdsa.clv:6678)
   checks      remaining      none
   schedule    reordered      1 regions (42 items), validated
-function K256Fn.isZeroSecret  (lib/crypto/ecdsa.clv:6496)
+function K256Fn.isZeroSecret  (lib/crypto/ecdsa.clv:6694)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function K256Fn.eqSecret  (lib/crypto/ecdsa.clv:6502)
+function K256Fn.eqSecret  (lib/crypto/ecdsa.clv:6700)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function K256Fn.chooseSecret  (lib/crypto/ecdsa.clv:6508)
+function K256Fn.chooseSecret  (lib/crypto/ecdsa.clv:6706)
   checks      remaining      none
   schedule    reordered      1 regions (18 items), validated
-function K256Fn.toBytesSecret  (lib/crypto/ecdsa.clv:6525)
+function K256Fn.toBytesSecret  (lib/crypto/ecdsa.clv:6723)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function K256Fn.toSigned62Secret  (lib/crypto/ecdsa.clv:6535)
+function K256Fn.toSigned62Secret  (lib/crypto/ecdsa.clv:6733)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function K256Fn.fromSigned62Secret  (lib/crypto/ecdsa.clv:6548)
+function K256Fn.fromSigned62Secret  (lib/crypto/ecdsa.clv:6746)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function K256Fn.updateFgSecret  (lib/crypto/ecdsa.clv:6561)
+function K256Fn.updateFgSecret  (lib/crypto/ecdsa.clv:6759)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function K256Fn.updateDeSecret  (lib/crypto/ecdsa.clv:6583)
+function K256Fn.updateDeSecret  (lib/crypto/ecdsa.clv:6781)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function K256Fn.normalizeSecret  (lib/crypto/ecdsa.clv:6611)
+function K256Fn.normalizeSecret  (lib/crypto/ecdsa.clv:6809)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function K256Fn.invPlainSecret  (lib/crypto/ecdsa.clv:6631)
+function K256Fn.invPlainSecret  (lib/crypto/ecdsa.clv:6829)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function K256Fn.invSecret  (lib/crypto/ecdsa.clv:6647)
+function K256Fn.invSecret  (lib/crypto/ecdsa.clv:6845)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function K256Fn.testOp  (lib/crypto/ecdsa.clv:6655)
+function K256Fn.testOp  (lib/crypto/ecdsa.clv:6853)
   checks      remaining      none
   schedule    reordered      33 regions (943 items), validated
-function K256Fn.negInvWord  (lib/crypto/ecdsa.clv:6697)
+function K256Fn.negInvWord  (lib/crypto/ecdsa.clv:6895)
   checks      remaining      precondition 1
-function K256Fn.powTwo  (lib/crypto/ecdsa.clv:6714)
+function K256Fn.powTwo  (lib/crypto/ecdsa.clv:6912)
   checks      remaining      none
   schedule    reordered      2 regions (33 items), validated
-function K256Fn.subSmall  (lib/crypto/ecdsa.clv:6736)
+function K256Fn.subSmall  (lib/crypto/ecdsa.clv:6934)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function K256Fn.addSmall  (lib/crypto/ecdsa.clv:6748)
+function K256Fn.addSmall  (lib/crypto/ecdsa.clv:6946)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function K256Fn.allOnesAbove  (lib/crypto/ecdsa.clv:6760)
+function K256Fn.allOnesAbove  (lib/crypto/ecdsa.clv:6958)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function K256Fn.shr  (lib/crypto/ecdsa.clv:6767)
+function K256Fn.shr  (lib/crypto/ecdsa.clv:6965)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function K256Fn.cmulMont  (lib/crypto/ecdsa.clv:6782)
+function K256Fn.cmulMont  (lib/crypto/ecdsa.clv:6980)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      2 regions (523 items), validated
-function K256Fn.cadd  (lib/crypto/ecdsa.clv:6825)
+function K256Fn.cadd  (lib/crypto/ecdsa.clv:7023)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function K256Fn.cneg  (lib/crypto/ecdsa.clv:6840)
+function K256Fn.cneg  (lib/crypto/ecdsa.clv:7038)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function K256Fn.charDiv  (lib/crypto/ecdsa.clv:6855)
+function K256Fn.charDiv  (lib/crypto/ecdsa.clv:7053)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function K256Fn.cpow  (lib/crypto/ecdsa.clv:6869)
+function K256Fn.cpow  (lib/crypto/ecdsa.clv:7067)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function K256Fn.ceq  (lib/crypto/ecdsa.clv:6879)
+function K256Fn.ceq  (lib/crypto/ecdsa.clv:7077)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function K256Fn.fullOrder  (lib/crypto/ecdsa.clv:6889)
+function K256Fn.fullOrder  (lib/crypto/ecdsa.clv:7087)
   checks      remaining      none
   schedule    reordered      1 regions (24 items), validated
-function K256Fn.twoAdicity  (lib/crypto/ecdsa.clv:6908)
+function K256Fn.twoAdicity  (lib/crypto/ecdsa.clv:7106)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function K256Fn.nonResidue  (lib/crypto/ecdsa.clv:6929)
+function K256Fn.nonResidue  (lib/crypto/ecdsa.clv:7127)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function K256Fn.divstepBatches  (lib/crypto/ecdsa.clv:6950)
+function K256Fn.divstepBatches  (lib/crypto/ecdsa.clv:7148)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function K256Fn.toSigned62  (lib/crypto/ecdsa.clv:6954)
+function K256Fn.toSigned62  (lib/crypto/ecdsa.clv:7152)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function K256Fn.fromSigned62  (lib/crypto/ecdsa.clv:6969)
+function K256Fn.fromSigned62  (lib/crypto/ecdsa.clv:7167)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P256Fp.condSub  (lib/crypto/ecdsa.clv:5471)
+function P256Fp.condSub  (lib/crypto/ecdsa.clv:5669)
   checks      remaining      none
   schedule    reordered      1 regions (41 items), validated
-function P256Fp.add  (lib/crypto/ecdsa.clv:5484)
+function P256Fp.add  (lib/crypto/ecdsa.clv:5682)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function P256Fp.sub  (lib/crypto/ecdsa.clv:5497)
+function P256Fp.sub  (lib/crypto/ecdsa.clv:5695)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function P256Fp.addLazy  (lib/crypto/ecdsa.clv:5519)
+function P256Fp.addLazy  (lib/crypto/ecdsa.clv:5717)
   checks      remaining      none
   schedule    reordered      3 regions (68 items), validated
-function P256Fp.neg  (lib/crypto/ecdsa.clv:5531)
+function P256Fp.neg  (lib/crypto/ecdsa.clv:5729)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function P256Fp.dbl  (lib/crypto/ecdsa.clv:5532)
+function P256Fp.dbl  (lib/crypto/ecdsa.clv:5730)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function P256Fp.half  (lib/crypto/ecdsa.clv:5535)
+function P256Fp.half  (lib/crypto/ecdsa.clv:5733)
   checks      remaining      none
   schedule    reordered      3 regions (38 items), validated
-function P256Fp.mul  (lib/crypto/ecdsa.clv:5554)
+function P256Fp.mul  (lib/crypto/ecdsa.clv:5752)
   checks      remaining      none
   schedule    reordered      26 regions (501 items), validated
-function P256Fp.mulCall  (lib/crypto/ecdsa.clv:5556)
+function P256Fp.mulCall  (lib/crypto/ecdsa.clv:5754)
   checks      remaining      none
   schedule    reordered      26 regions (501 items), validated
-function P256Fp.mulInline  (lib/crypto/ecdsa.clv:5557)
+function P256Fp.mulInline  (lib/crypto/ecdsa.clv:5755)
   checks      remaining      none
   schedule    reordered      26 regions (501 items), validated
-function P256Fp.wide  (lib/crypto/ecdsa.clv:5563)
+function P256Fp.wide  (lib/crypto/ecdsa.clv:5761)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function P256Fp.wideSq  (lib/crypto/ecdsa.clv:5587)
+function P256Fp.wideSq  (lib/crypto/ecdsa.clv:5785)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function P256Fp.foldPm  (lib/crypto/ecdsa.clv:5628)
+function P256Fp.foldPm  (lib/crypto/ecdsa.clv:5826)
   checks      remaining      none
   schedule    reordered      3 regions (101 items), validated
-function P256Fp.mulPm  (lib/crypto/ecdsa.clv:5666)
+function P256Fp.mulPm  (lib/crypto/ecdsa.clv:5864)
   checks      remaining      none
   schedule    reordered      12 regions (285 items), validated
-function P256Fp.mulFriendly  (lib/crypto/ecdsa.clv:5670)
+function P256Fp.mulFriendly  (lib/crypto/ecdsa.clv:5868)
   checks      remaining      none
   schedule    reordered      22 regions (352 items), validated
-function P256Fp.mulNoCarry  (lib/crypto/ecdsa.clv:5717)
+function P256Fp.mulNoCarry  (lib/crypto/ecdsa.clv:5915)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function P256Fp.mulCarry  (lib/crypto/ecdsa.clv:5760)
+function P256Fp.mulCarry  (lib/crypto/ecdsa.clv:5958)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function P256Fp.sq  (lib/crypto/ecdsa.clv:5805)
+function P256Fp.sq  (lib/crypto/ecdsa.clv:6003)
   checks      remaining      none
   schedule    reordered      23 regions (455 items), validated
-function P256Fp.sqFriendly  (lib/crypto/ecdsa.clv:5811)
+function P256Fp.sqFriendly  (lib/crypto/ecdsa.clv:6009)
   checks      remaining      none
   schedule    reordered      23 regions (455 items), validated
-function P256Fp.mulFriendlyW  (lib/crypto/ecdsa.clv:5817)
+function P256Fp.mulFriendlyW  (lib/crypto/ecdsa.clv:6015)
   checks      remaining      none
   schedule    reordered      26 regions (501 items), validated
-function P256Fp.redcFriendly  (lib/crypto/ecdsa.clv:5823)
+function P256Fp.redcFriendly  (lib/crypto/ecdsa.clv:6021)
   checks      remaining      none
   schedule    reordered      17 regions (317 items), validated
-function P256Fp.redcP256  (lib/crypto/ecdsa.clv:5864)
+function P256Fp.redcP256  (lib/crypto/ecdsa.clv:6062)
   checks      remaining      none
   schedule    reordered      2 regions (135 items), validated
-function P256Fp.sqCall  (lib/crypto/ecdsa.clv:5889)
+function P256Fp.sqCall  (lib/crypto/ecdsa.clv:6087)
   checks      remaining      none
   schedule    reordered      9 regions (239 items), validated
-function P256Fp.mulW  (lib/crypto/ecdsa.clv:5908)
+function P256Fp.mulW  (lib/crypto/ecdsa.clv:6106)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function P256Fp.sqW  (lib/crypto/ecdsa.clv:5909)
+function P256Fp.sqW  (lib/crypto/ecdsa.clv:6107)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function P256Fp.addW  (lib/crypto/ecdsa.clv:5913)
+function P256Fp.addW  (lib/crypto/ecdsa.clv:6111)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function P256Fp.subW  (lib/crypto/ecdsa.clv:5934)
+function P256Fp.subW  (lib/crypto/ecdsa.clv:6132)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function P256Fp.subWK  (lib/crypto/ecdsa.clv:5956)
+function P256Fp.subWK  (lib/crypto/ecdsa.clv:6154)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function P256Fp.redc  (lib/crypto/ecdsa.clv:5971)
+function P256Fp.redc  (lib/crypto/ecdsa.clv:6169)
   checks      remaining      none
   schedule    reordered      6 regions (196 items), validated
-function P256Fp.isZero  (lib/crypto/ecdsa.clv:6004)
+function P256Fp.isZero  (lib/crypto/ecdsa.clv:6202)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function P256Fp.eq  (lib/crypto/ecdsa.clv:6009)
+function P256Fp.eq  (lib/crypto/ecdsa.clv:6207)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function P256Fp.choose  (lib/crypto/ecdsa.clv:6015)
+function P256Fp.choose  (lib/crypto/ecdsa.clv:6213)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function P256Fp.toMont  (lib/crypto/ecdsa.clv:6029)
+function P256Fp.toMont  (lib/crypto/ecdsa.clv:6227)
   checks      remaining      none
   schedule    reordered      26 regions (501 items), validated
-function P256Fp.fromMont  (lib/crypto/ecdsa.clv:6030)
+function P256Fp.fromMont  (lib/crypto/ecdsa.clv:6228)
   checks      remaining      none
   schedule    reordered      25 regions (472 items), validated
-function P256Fp.pow  (lib/crypto/ecdsa.clv:6044)
+function P256Fp.pow  (lib/crypto/ecdsa.clv:6242)
   checks      remaining      none
   schedule    reordered      50 regions (969 items), validated
-function P256Fp.legendre  (lib/crypto/ecdsa.clv:6058)
+function P256Fp.legendre  (lib/crypto/ecdsa.clv:6256)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function P256Fp.updateFg  (lib/crypto/ecdsa.clv:6071)
+function P256Fp.updateFg  (lib/crypto/ecdsa.clv:6269)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function P256Fp.updateDe  (lib/crypto/ecdsa.clv:6095)
+function P256Fp.updateDe  (lib/crypto/ecdsa.clv:6293)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function P256Fp.normalize  (lib/crypto/ecdsa.clv:6123)
+function P256Fp.normalize  (lib/crypto/ecdsa.clv:6321)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function P256Fp.invPlain  (lib/crypto/ecdsa.clv:6144)
+function P256Fp.invPlain  (lib/crypto/ecdsa.clv:6342)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function P256Fp.inv  (lib/crypto/ecdsa.clv:6163)
+function P256Fp.inv  (lib/crypto/ecdsa.clv:6361)
   checks      remaining      none
   schedule    reordered      27 regions (504 items), validated
-function P256Fp.sqrt  (lib/crypto/ecdsa.clv:6181)
+function P256Fp.sqrt  (lib/crypto/ecdsa.clv:6379)
   checks      remaining      overflow 2
   schedule    reordered      203 regions (3917 items), validated
-function P256Fp.toBytes  (lib/crypto/ecdsa.clv:6214)
+function P256Fp.toBytes  (lib/crypto/ecdsa.clv:6412)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P256Fp.fromBytes  (lib/crypto/ecdsa.clv:6226)
+function P256Fp.fromBytes  (lib/crypto/ecdsa.clv:6424)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function P256Fp.condSubSecret  (lib/crypto/ecdsa.clv:6246)
+function P256Fp.condSubSecret  (lib/crypto/ecdsa.clv:6444)
   checks      remaining      none
   schedule    reordered      3 regions (86 items), validated
-function P256Fp.addSecret  (lib/crypto/ecdsa.clv:6259)
+function P256Fp.addSecret  (lib/crypto/ecdsa.clv:6457)
   checks      remaining      none
   schedule    reordered      4 regions (120 items), validated
-function P256Fp.subSecret  (lib/crypto/ecdsa.clv:6271)
+function P256Fp.subSecret  (lib/crypto/ecdsa.clv:6469)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function P256Fp.negSecret  (lib/crypto/ecdsa.clv:6289)
+function P256Fp.negSecret  (lib/crypto/ecdsa.clv:6487)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function P256Fp.dblSecret  (lib/crypto/ecdsa.clv:6290)
+function P256Fp.dblSecret  (lib/crypto/ecdsa.clv:6488)
   checks      remaining      none
   schedule    reordered      4 regions (120 items), validated
-function P256Fp.wideSecret  (lib/crypto/ecdsa.clv:6292)
+function P256Fp.wideSecret  (lib/crypto/ecdsa.clv:6490)
   checks      remaining      none
   schedule    reordered      9 regions (188 items), validated
-function P256Fp.foldPmSecret  (lib/crypto/ecdsa.clv:6314)
+function P256Fp.foldPmSecret  (lib/crypto/ecdsa.clv:6512)
   checks      remaining      none
   schedule    reordered      5 regions (162 items), validated
-function P256Fp.mulCarrySecret  (lib/crypto/ecdsa.clv:6351)
+function P256Fp.mulCarrySecret  (lib/crypto/ecdsa.clv:6549)
   checks      remaining      none
   schedule    reordered      16 regions (466 items), validated
-function P256Fp.mulSecret  (lib/crypto/ecdsa.clv:6397)
+function P256Fp.mulSecret  (lib/crypto/ecdsa.clv:6595)
   checks      remaining      none
   schedule    reordered      13 regions (412 items), validated
-function P256Fp.mulSecretCall  (lib/crypto/ecdsa.clv:6400)
+function P256Fp.mulSecretCall  (lib/crypto/ecdsa.clv:6598)
   checks      remaining      none
   schedule    reordered      16 regions (466 items), validated
-function P256Fp.sqSecret  (lib/crypto/ecdsa.clv:6403)
+function P256Fp.sqSecret  (lib/crypto/ecdsa.clv:6601)
   checks      remaining      none
   schedule    reordered      10 regions (363 items), validated
-function P256Fp.wideSqSecret  (lib/crypto/ecdsa.clv:6413)
+function P256Fp.wideSqSecret  (lib/crypto/ecdsa.clv:6611)
   checks      remaining      none
   schedule    reordered      6 regions (139 items), validated
-function P256Fp.redcP256Secret  (lib/crypto/ecdsa.clv:6450)
+function P256Fp.redcP256Secret  (lib/crypto/ecdsa.clv:6648)
   checks      remaining      none
   schedule    reordered      4 regions (224 items), validated
-function P256Fp.condSubP256Secret  (lib/crypto/ecdsa.clv:6480)
+function P256Fp.condSubP256Secret  (lib/crypto/ecdsa.clv:6678)
   checks      remaining      none
   schedule    reordered      1 regions (42 items), validated
-function P256Fp.isZeroSecret  (lib/crypto/ecdsa.clv:6496)
+function P256Fp.isZeroSecret  (lib/crypto/ecdsa.clv:6694)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function P256Fp.eqSecret  (lib/crypto/ecdsa.clv:6502)
+function P256Fp.eqSecret  (lib/crypto/ecdsa.clv:6700)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function P256Fp.chooseSecret  (lib/crypto/ecdsa.clv:6508)
+function P256Fp.chooseSecret  (lib/crypto/ecdsa.clv:6706)
   checks      remaining      none
   schedule    reordered      1 regions (18 items), validated
-function P256Fp.toMontSecret  (lib/crypto/ecdsa.clv:6517)
+function P256Fp.toMontSecret  (lib/crypto/ecdsa.clv:6715)
   checks      remaining      none
   schedule    reordered      13 regions (412 items), validated
-function P256Fp.fromMontSecret  (lib/crypto/ecdsa.clv:6519)
+function P256Fp.fromMontSecret  (lib/crypto/ecdsa.clv:6717)
   checks      remaining      none
   schedule    reordered      13 regions (388 items), validated
-function P256Fp.toBytesSecret  (lib/crypto/ecdsa.clv:6525)
+function P256Fp.toBytesSecret  (lib/crypto/ecdsa.clv:6723)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P256Fp.toSigned62Secret  (lib/crypto/ecdsa.clv:6535)
+function P256Fp.toSigned62Secret  (lib/crypto/ecdsa.clv:6733)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function P256Fp.fromSigned62Secret  (lib/crypto/ecdsa.clv:6548)
+function P256Fp.fromSigned62Secret  (lib/crypto/ecdsa.clv:6746)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P256Fp.updateFgSecret  (lib/crypto/ecdsa.clv:6561)
+function P256Fp.updateFgSecret  (lib/crypto/ecdsa.clv:6759)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function P256Fp.updateDeSecret  (lib/crypto/ecdsa.clv:6583)
+function P256Fp.updateDeSecret  (lib/crypto/ecdsa.clv:6781)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function P256Fp.normalizeSecret  (lib/crypto/ecdsa.clv:6611)
+function P256Fp.normalizeSecret  (lib/crypto/ecdsa.clv:6809)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function P256Fp.invPlainSecret  (lib/crypto/ecdsa.clv:6631)
+function P256Fp.invPlainSecret  (lib/crypto/ecdsa.clv:6829)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function P256Fp.invSecret  (lib/crypto/ecdsa.clv:6647)
+function P256Fp.invSecret  (lib/crypto/ecdsa.clv:6845)
   checks      remaining      none
   schedule    reordered      14 regions (415 items), validated
-function P256Fp.testOp  (lib/crypto/ecdsa.clv:6655)
+function P256Fp.testOp  (lib/crypto/ecdsa.clv:6853)
   checks      remaining      none
   schedule    reordered      54 regions (1115 items), validated
-function P256Fp.negInvWord  (lib/crypto/ecdsa.clv:6697)
+function P256Fp.negInvWord  (lib/crypto/ecdsa.clv:6895)
   checks      remaining      precondition 1
-function P256Fp.powTwo  (lib/crypto/ecdsa.clv:6714)
+function P256Fp.powTwo  (lib/crypto/ecdsa.clv:6912)
   checks      remaining      none
   schedule    reordered      2 regions (33 items), validated
-function P256Fp.subSmall  (lib/crypto/ecdsa.clv:6736)
+function P256Fp.subSmall  (lib/crypto/ecdsa.clv:6934)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function P256Fp.addSmall  (lib/crypto/ecdsa.clv:6748)
+function P256Fp.addSmall  (lib/crypto/ecdsa.clv:6946)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function P256Fp.allOnesAbove  (lib/crypto/ecdsa.clv:6760)
+function P256Fp.allOnesAbove  (lib/crypto/ecdsa.clv:6958)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function P256Fp.shr  (lib/crypto/ecdsa.clv:6767)
+function P256Fp.shr  (lib/crypto/ecdsa.clv:6965)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function P256Fp.cmulMont  (lib/crypto/ecdsa.clv:6782)
+function P256Fp.cmulMont  (lib/crypto/ecdsa.clv:6980)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      2 regions (523 items), validated
-function P256Fp.cadd  (lib/crypto/ecdsa.clv:6825)
+function P256Fp.cadd  (lib/crypto/ecdsa.clv:7023)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function P256Fp.cneg  (lib/crypto/ecdsa.clv:6840)
+function P256Fp.cneg  (lib/crypto/ecdsa.clv:7038)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function P256Fp.charDiv  (lib/crypto/ecdsa.clv:6855)
+function P256Fp.charDiv  (lib/crypto/ecdsa.clv:7053)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function P256Fp.cpow  (lib/crypto/ecdsa.clv:6869)
+function P256Fp.cpow  (lib/crypto/ecdsa.clv:7067)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function P256Fp.ceq  (lib/crypto/ecdsa.clv:6879)
+function P256Fp.ceq  (lib/crypto/ecdsa.clv:7077)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function P256Fp.fullOrder  (lib/crypto/ecdsa.clv:6889)
+function P256Fp.fullOrder  (lib/crypto/ecdsa.clv:7087)
   checks      remaining      none
   schedule    reordered      1 regions (24 items), validated
-function P256Fp.twoAdicity  (lib/crypto/ecdsa.clv:6908)
+function P256Fp.twoAdicity  (lib/crypto/ecdsa.clv:7106)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function P256Fp.nonResidue  (lib/crypto/ecdsa.clv:6929)
+function P256Fp.nonResidue  (lib/crypto/ecdsa.clv:7127)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function P256Fp.divstepBatches  (lib/crypto/ecdsa.clv:6950)
+function P256Fp.divstepBatches  (lib/crypto/ecdsa.clv:7148)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function P256Fp.toSigned62  (lib/crypto/ecdsa.clv:6954)
+function P256Fp.toSigned62  (lib/crypto/ecdsa.clv:7152)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function P256Fp.fromSigned62  (lib/crypto/ecdsa.clv:6969)
+function P256Fp.fromSigned62  (lib/crypto/ecdsa.clv:7167)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P256Fn.condSub  (lib/crypto/ecdsa.clv:5471)
+function P256Fn.condSub  (lib/crypto/ecdsa.clv:5669)
   checks      remaining      none
   schedule    reordered      1 regions (41 items), validated
-function P256Fn.add  (lib/crypto/ecdsa.clv:5484)
+function P256Fn.add  (lib/crypto/ecdsa.clv:5682)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function P256Fn.sub  (lib/crypto/ecdsa.clv:5497)
+function P256Fn.sub  (lib/crypto/ecdsa.clv:5695)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function P256Fn.addLazy  (lib/crypto/ecdsa.clv:5519)
+function P256Fn.addLazy  (lib/crypto/ecdsa.clv:5717)
   checks      remaining      none
   schedule    reordered      3 regions (68 items), validated
-function P256Fn.neg  (lib/crypto/ecdsa.clv:5531)
+function P256Fn.neg  (lib/crypto/ecdsa.clv:5729)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function P256Fn.dbl  (lib/crypto/ecdsa.clv:5532)
+function P256Fn.dbl  (lib/crypto/ecdsa.clv:5730)
   checks      remaining      none
   schedule    reordered      2 regions (51 items), validated
-function P256Fn.half  (lib/crypto/ecdsa.clv:5535)
+function P256Fn.half  (lib/crypto/ecdsa.clv:5733)
   checks      remaining      none
   schedule    reordered      3 regions (38 items), validated
-function P256Fn.mul  (lib/crypto/ecdsa.clv:5554)
+function P256Fn.mul  (lib/crypto/ecdsa.clv:5752)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function P256Fn.mulCall  (lib/crypto/ecdsa.clv:5556)
+function P256Fn.mulCall  (lib/crypto/ecdsa.clv:5754)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function P256Fn.mulInline  (lib/crypto/ecdsa.clv:5557)
+function P256Fn.mulInline  (lib/crypto/ecdsa.clv:5755)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function P256Fn.wide  (lib/crypto/ecdsa.clv:5563)
+function P256Fn.wide  (lib/crypto/ecdsa.clv:5761)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function P256Fn.wideSq  (lib/crypto/ecdsa.clv:5587)
+function P256Fn.wideSq  (lib/crypto/ecdsa.clv:5785)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function P256Fn.foldPm  (lib/crypto/ecdsa.clv:5628)
+function P256Fn.foldPm  (lib/crypto/ecdsa.clv:5826)
   checks      remaining      none
   schedule    reordered      4 regions (113 items), validated
-function P256Fn.mulPm  (lib/crypto/ecdsa.clv:5666)
+function P256Fn.mulPm  (lib/crypto/ecdsa.clv:5864)
   checks      remaining      none
   schedule    reordered      13 regions (297 items), validated
-function P256Fn.mulFriendly  (lib/crypto/ecdsa.clv:5670)
+function P256Fn.mulFriendly  (lib/crypto/ecdsa.clv:5868)
   checks      remaining      none
   schedule    reordered      22 regions (352 items), validated
-function P256Fn.mulNoCarry  (lib/crypto/ecdsa.clv:5717)
+function P256Fn.mulNoCarry  (lib/crypto/ecdsa.clv:5915)
   checks      remaining      none
   schedule    reordered      13 regions (355 items), validated
-function P256Fn.mulCarry  (lib/crypto/ecdsa.clv:5760)
+function P256Fn.mulCarry  (lib/crypto/ecdsa.clv:5958)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function P256Fn.sq  (lib/crypto/ecdsa.clv:5805)
+function P256Fn.sq  (lib/crypto/ecdsa.clv:6003)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function P256Fn.sqFriendly  (lib/crypto/ecdsa.clv:5811)
+function P256Fn.sqFriendly  (lib/crypto/ecdsa.clv:6009)
   checks      remaining      none
   schedule    reordered      20 regions (317 items), validated
-function P256Fn.mulFriendlyW  (lib/crypto/ecdsa.clv:5817)
+function P256Fn.mulFriendlyW  (lib/crypto/ecdsa.clv:6015)
   checks      remaining      none
   schedule    reordered      23 regions (363 items), validated
-function P256Fn.redcFriendly  (lib/crypto/ecdsa.clv:5823)
+function P256Fn.redcFriendly  (lib/crypto/ecdsa.clv:6021)
   checks      remaining      none
   schedule    reordered      14 regions (179 items), validated
-function P256Fn.redcP256  (lib/crypto/ecdsa.clv:5864)
+function P256Fn.redcP256  (lib/crypto/ecdsa.clv:6062)
   checks      remaining      none
   schedule    reordered      2 regions (135 items), validated
-function P256Fn.sqCall  (lib/crypto/ecdsa.clv:5889)
+function P256Fn.sqCall  (lib/crypto/ecdsa.clv:6087)
   checks      remaining      none
   schedule    reordered      10 regions (251 items), validated
-function P256Fn.mulW  (lib/crypto/ecdsa.clv:5908)
+function P256Fn.mulW  (lib/crypto/ecdsa.clv:6106)
   checks      remaining      none
   schedule    reordered      9 regions (184 items), validated
-function P256Fn.sqW  (lib/crypto/ecdsa.clv:5909)
+function P256Fn.sqW  (lib/crypto/ecdsa.clv:6107)
   checks      remaining      none
   schedule    reordered      6 regions (138 items), validated
-function P256Fn.addW  (lib/crypto/ecdsa.clv:5913)
+function P256Fn.addW  (lib/crypto/ecdsa.clv:6111)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function P256Fn.subW  (lib/crypto/ecdsa.clv:5934)
+function P256Fn.subW  (lib/crypto/ecdsa.clv:6132)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function P256Fn.subWK  (lib/crypto/ecdsa.clv:5956)
+function P256Fn.subWK  (lib/crypto/ecdsa.clv:6154)
   checks      remaining      none
   schedule    reordered      1 regions (33 items), validated
-function P256Fn.redc  (lib/crypto/ecdsa.clv:5971)
+function P256Fn.redc  (lib/crypto/ecdsa.clv:6169)
   checks      remaining      none
   schedule    reordered      6 regions (196 items), validated
-function P256Fn.isZero  (lib/crypto/ecdsa.clv:6004)
+function P256Fn.isZero  (lib/crypto/ecdsa.clv:6202)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function P256Fn.eq  (lib/crypto/ecdsa.clv:6009)
+function P256Fn.eq  (lib/crypto/ecdsa.clv:6207)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function P256Fn.choose  (lib/crypto/ecdsa.clv:6015)
+function P256Fn.choose  (lib/crypto/ecdsa.clv:6213)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function P256Fn.toMont  (lib/crypto/ecdsa.clv:6029)
+function P256Fn.toMont  (lib/crypto/ecdsa.clv:6227)
   checks      remaining      none
   schedule    reordered      14 regions (392 items), validated
-function P256Fn.fromMont  (lib/crypto/ecdsa.clv:6030)
+function P256Fn.fromMont  (lib/crypto/ecdsa.clv:6228)
   checks      remaining      none
   schedule    reordered      10 regions (336 items), validated
-function P256Fn.pow  (lib/crypto/ecdsa.clv:6044)
+function P256Fn.pow  (lib/crypto/ecdsa.clv:6242)
   checks      remaining      none
   schedule    reordered      29 regions (794 items), validated
-function P256Fn.legendre  (lib/crypto/ecdsa.clv:6058)
+function P256Fn.legendre  (lib/crypto/ecdsa.clv:6256)
   checks      remaining      none
   schedule    reordered      3 regions (34 items), validated
-function P256Fn.updateFg  (lib/crypto/ecdsa.clv:6071)
+function P256Fn.updateFg  (lib/crypto/ecdsa.clv:6269)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function P256Fn.updateDe  (lib/crypto/ecdsa.clv:6095)
+function P256Fn.updateDe  (lib/crypto/ecdsa.clv:6293)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function P256Fn.normalize  (lib/crypto/ecdsa.clv:6123)
+function P256Fn.normalize  (lib/crypto/ecdsa.clv:6321)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function P256Fn.invPlain  (lib/crypto/ecdsa.clv:6144)
+function P256Fn.invPlain  (lib/crypto/ecdsa.clv:6342)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function P256Fn.inv  (lib/crypto/ecdsa.clv:6163)
+function P256Fn.inv  (lib/crypto/ecdsa.clv:6361)
   checks      remaining      none
   schedule    reordered      15 regions (395 items), validated
-function P256Fn.sqrt  (lib/crypto/ecdsa.clv:6181)
+function P256Fn.sqrt  (lib/crypto/ecdsa.clv:6379)
   checks      remaining      none
   schedule    reordered      118 regions (3219 items), validated
-function P256Fn.toBytes  (lib/crypto/ecdsa.clv:6214)
+function P256Fn.toBytes  (lib/crypto/ecdsa.clv:6412)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P256Fn.fromBytes  (lib/crypto/ecdsa.clv:6226)
+function P256Fn.fromBytes  (lib/crypto/ecdsa.clv:6424)
   checks      remaining      none
   schedule    reordered      2 regions (30 items), validated
-function P256Fn.condSubSecret  (lib/crypto/ecdsa.clv:6246)
+function P256Fn.condSubSecret  (lib/crypto/ecdsa.clv:6444)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
-function P256Fn.addSecret  (lib/crypto/ecdsa.clv:6259)
+function P256Fn.addSecret  (lib/crypto/ecdsa.clv:6457)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function P256Fn.subSecret  (lib/crypto/ecdsa.clv:6271)
+function P256Fn.subSecret  (lib/crypto/ecdsa.clv:6469)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function P256Fn.negSecret  (lib/crypto/ecdsa.clv:6289)
+function P256Fn.negSecret  (lib/crypto/ecdsa.clv:6487)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function P256Fn.dblSecret  (lib/crypto/ecdsa.clv:6290)
+function P256Fn.dblSecret  (lib/crypto/ecdsa.clv:6488)
   checks      remaining      none
   schedule    reordered      2 regions (53 items), validated
-function P256Fn.wideSecret  (lib/crypto/ecdsa.clv:6292)
+function P256Fn.wideSecret  (lib/crypto/ecdsa.clv:6490)
   checks      remaining      none
   schedule    reordered      9 regions (188 items), validated
-function P256Fn.foldPmSecret  (lib/crypto/ecdsa.clv:6314)
+function P256Fn.foldPmSecret  (lib/crypto/ecdsa.clv:6512)
   checks      remaining      none
   schedule    reordered      4 regions (116 items), validated
-function P256Fn.mulCarrySecret  (lib/crypto/ecdsa.clv:6351)
+function P256Fn.mulCarrySecret  (lib/crypto/ecdsa.clv:6549)
   checks      remaining      none
   schedule    reordered      14 regions (410 items), validated
-function P256Fn.mulSecretCall  (lib/crypto/ecdsa.clv:6400)
+function P256Fn.mulSecretCall  (lib/crypto/ecdsa.clv:6598)
   checks      remaining      none
   schedule    reordered      14 regions (410 items), validated
-function P256Fn.wideSqSecret  (lib/crypto/ecdsa.clv:6413)
+function P256Fn.wideSqSecret  (lib/crypto/ecdsa.clv:6611)
   checks      remaining      none
   schedule    reordered      6 regions (139 items), validated
-function P256Fn.redcP256Secret  (lib/crypto/ecdsa.clv:6450)
+function P256Fn.redcP256Secret  (lib/crypto/ecdsa.clv:6648)
   checks      remaining      none
   schedule    reordered      2 regions (137 items), validated
-function P256Fn.condSubP256Secret  (lib/crypto/ecdsa.clv:6480)
+function P256Fn.condSubP256Secret  (lib/crypto/ecdsa.clv:6678)
   checks      remaining      none
   schedule    reordered      1 regions (42 items), validated
-function P256Fn.isZeroSecret  (lib/crypto/ecdsa.clv:6496)
+function P256Fn.isZeroSecret  (lib/crypto/ecdsa.clv:6694)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function P256Fn.eqSecret  (lib/crypto/ecdsa.clv:6502)
+function P256Fn.eqSecret  (lib/crypto/ecdsa.clv:6700)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function P256Fn.chooseSecret  (lib/crypto/ecdsa.clv:6508)
+function P256Fn.chooseSecret  (lib/crypto/ecdsa.clv:6706)
   checks      remaining      none
   schedule    reordered      1 regions (18 items), validated
-function P256Fn.toBytesSecret  (lib/crypto/ecdsa.clv:6525)
+function P256Fn.toBytesSecret  (lib/crypto/ecdsa.clv:6723)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P256Fn.toSigned62Secret  (lib/crypto/ecdsa.clv:6535)
+function P256Fn.toSigned62Secret  (lib/crypto/ecdsa.clv:6733)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function P256Fn.fromSigned62Secret  (lib/crypto/ecdsa.clv:6548)
+function P256Fn.fromSigned62Secret  (lib/crypto/ecdsa.clv:6746)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P256Fn.updateFgSecret  (lib/crypto/ecdsa.clv:6561)
+function P256Fn.updateFgSecret  (lib/crypto/ecdsa.clv:6759)
   checks      remaining      none
   schedule    reordered      1 regions (140 items), validated
-function P256Fn.updateDeSecret  (lib/crypto/ecdsa.clv:6583)
+function P256Fn.updateDeSecret  (lib/crypto/ecdsa.clv:6781)
   checks      remaining      none
   schedule    reordered      1 regions (215 items), validated
-function P256Fn.normalizeSecret  (lib/crypto/ecdsa.clv:6611)
+function P256Fn.normalizeSecret  (lib/crypto/ecdsa.clv:6809)
   checks      remaining      none
   schedule    reordered      4 regions (123 items), validated
-function P256Fn.invPlainSecret  (lib/crypto/ecdsa.clv:6631)
+function P256Fn.invPlainSecret  (lib/crypto/ecdsa.clv:6829)
   checks      remaining      none
   schedule    reordered      11 regions (1578 items), validated
-function P256Fn.invSecret  (lib/crypto/ecdsa.clv:6647)
+function P256Fn.invSecret  (lib/crypto/ecdsa.clv:6845)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function P256Fn.testOp  (lib/crypto/ecdsa.clv:6655)
+function P256Fn.testOp  (lib/crypto/ecdsa.clv:6853)
   checks      remaining      none
   schedule    reordered      33 regions (943 items), validated
-function P256Fn.negInvWord  (lib/crypto/ecdsa.clv:6697)
+function P256Fn.negInvWord  (lib/crypto/ecdsa.clv:6895)
   checks      remaining      precondition 1
-function P256Fn.powTwo  (lib/crypto/ecdsa.clv:6714)
+function P256Fn.powTwo  (lib/crypto/ecdsa.clv:6912)
   checks      remaining      none
   schedule    reordered      2 regions (33 items), validated
-function P256Fn.subSmall  (lib/crypto/ecdsa.clv:6736)
+function P256Fn.subSmall  (lib/crypto/ecdsa.clv:6934)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function P256Fn.addSmall  (lib/crypto/ecdsa.clv:6748)
+function P256Fn.addSmall  (lib/crypto/ecdsa.clv:6946)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function P256Fn.allOnesAbove  (lib/crypto/ecdsa.clv:6760)
+function P256Fn.allOnesAbove  (lib/crypto/ecdsa.clv:6958)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function P256Fn.shr  (lib/crypto/ecdsa.clv:6767)
+function P256Fn.shr  (lib/crypto/ecdsa.clv:6965)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function P256Fn.cmulMont  (lib/crypto/ecdsa.clv:6782)
+function P256Fn.cmulMont  (lib/crypto/ecdsa.clv:6980)
   checks      remaining      precondition 1, overflow 28
               removed        overflow (linear (1 facts, certificate checked)) 4
   schedule    reordered      2 regions (523 items), validated
-function P256Fn.cadd  (lib/crypto/ecdsa.clv:6825)
+function P256Fn.cadd  (lib/crypto/ecdsa.clv:7023)
   checks      remaining      none
   schedule    reordered      1 regions (29 items), validated
-function P256Fn.cneg  (lib/crypto/ecdsa.clv:6840)
+function P256Fn.cneg  (lib/crypto/ecdsa.clv:7038)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function P256Fn.charDiv  (lib/crypto/ecdsa.clv:6855)
+function P256Fn.charDiv  (lib/crypto/ecdsa.clv:7053)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 7
   schedule    reordered      1 regions (42 items), validated
-function P256Fn.cpow  (lib/crypto/ecdsa.clv:6869)
+function P256Fn.cpow  (lib/crypto/ecdsa.clv:7067)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function P256Fn.ceq  (lib/crypto/ecdsa.clv:6879)
+function P256Fn.ceq  (lib/crypto/ecdsa.clv:7077)
   checks      remaining      none
   schedule    reordered      1 regions (17 items), validated
-function P256Fn.fullOrder  (lib/crypto/ecdsa.clv:6889)
+function P256Fn.fullOrder  (lib/crypto/ecdsa.clv:7087)
   checks      remaining      none
   schedule    reordered      1 regions (24 items), validated
-function P256Fn.twoAdicity  (lib/crypto/ecdsa.clv:6908)
+function P256Fn.twoAdicity  (lib/crypto/ecdsa.clv:7106)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function P256Fn.nonResidue  (lib/crypto/ecdsa.clv:6929)
+function P256Fn.nonResidue  (lib/crypto/ecdsa.clv:7127)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (27 items), validated
-function P256Fn.divstepBatches  (lib/crypto/ecdsa.clv:6950)
+function P256Fn.divstepBatches  (lib/crypto/ecdsa.clv:7148)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function P256Fn.toSigned62  (lib/crypto/ecdsa.clv:6954)
+function P256Fn.toSigned62  (lib/crypto/ecdsa.clv:7152)
   checks      remaining      none
               removed        bounds (range) 3, shift (range) 3
   schedule    reordered      1 regions (30 items), validated
-function P256Fn.fromSigned62  (lib/crypto/ecdsa.clv:6969)
+function P256Fn.fromSigned62  (lib/crypto/ecdsa.clv:7167)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P384Fp.condSub  (lib/crypto/ecdsa.clv:5471)
+function P384Fp.condSub  (lib/crypto/ecdsa.clv:5669)
   checks      remaining      none
   schedule    reordered      1 regions (59 items), validated
-function P384Fp.add  (lib/crypto/ecdsa.clv:5484)
+function P384Fp.add  (lib/crypto/ecdsa.clv:5682)
   checks      remaining      none
   schedule    reordered      2 regions (73 items), validated
-function P384Fp.sub  (lib/crypto/ecdsa.clv:5497)
+function P384Fp.sub  (lib/crypto/ecdsa.clv:5695)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function P384Fp.addLazy  (lib/crypto/ecdsa.clv:5519)
+function P384Fp.addLazy  (lib/crypto/ecdsa.clv:5717)
   checks      remaining      none
   schedule    reordered      3 regions (98 items), validated
-function P384Fp.neg  (lib/crypto/ecdsa.clv:5531)
+function P384Fp.neg  (lib/crypto/ecdsa.clv:5729)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function P384Fp.dbl  (lib/crypto/ecdsa.clv:5532)
+function P384Fp.dbl  (lib/crypto/ecdsa.clv:5730)
   checks      remaining      none
   schedule    reordered      2 regions (73 items), validated
-function P384Fp.half  (lib/crypto/ecdsa.clv:5535)
+function P384Fp.half  (lib/crypto/ecdsa.clv:5733)
   checks      remaining      none
   schedule    reordered      3 regions (48 items), validated
-function P384Fp.mulCall  (lib/crypto/ecdsa.clv:5556)
+function P384Fp.mulCall  (lib/crypto/ecdsa.clv:5754)
   checks      remaining      none
   schedule    reordered      20 regions (752 items), validated
-function P384Fp.mulInline  (lib/crypto/ecdsa.clv:5557)
+function P384Fp.mulInline  (lib/crypto/ecdsa.clv:5755)
   checks      remaining      none
   schedule    reordered      20 regions (752 items), validated
-function P384Fp.wide  (lib/crypto/ecdsa.clv:5563)
+function P384Fp.wide  (lib/crypto/ecdsa.clv:5761)
   checks      remaining      none
   schedule    reordered      13 regions (360 items), validated
-function P384Fp.wideSq  (lib/crypto/ecdsa.clv:5587)
+function P384Fp.wideSq  (lib/crypto/ecdsa.clv:5785)
   checks      remaining      none
   schedule    reordered      6 regions (190 items), validated
-function P384Fp.foldPm  (lib/crypto/ecdsa.clv:5628)
+function P384Fp.foldPm  (lib/crypto/ecdsa.clv:5826)
   checks      remaining      none
   schedule    reordered      4 regions (157 items), validated
-function P384Fp.mulPm  (lib/crypto/ecdsa.clv:5666)
+function P384Fp.mulPm  (lib/crypto/ecdsa.clv:5864)
   checks      remaining      none
   schedule    reordered      17 regions (517 items), validated
-function P384Fp.mulFriendly  (lib/crypto/ecdsa.clv:5670)
+function P384Fp.mulFriendly  (lib/crypto/ecdsa.clv:5868)
   checks      remaining      none
   schedule    reordered      32 regions (608 items), validated
-function P384Fp.mulNoCarry  (lib/crypto/ecdsa.clv:5717)
+function P384Fp.mulNoCarry  (lib/crypto/ecdsa.clv:5915)
   checks      remaining      none
   schedule    reordered      19 regions (701 items), validated
-function P384Fp.mulCarry  (lib/crypto/ecdsa.clv:5760)
+function P384Fp.mulCarry  (lib/crypto/ecdsa.clv:5958)
   checks      remaining      none
   schedule    reordered      20 regions (752 items), validated
-function P384Fp.sqFriendly  (lib/crypto/ecdsa.clv:5811)
+function P384Fp.sqFriendly  (lib/crypto/ecdsa.clv:6009)
   checks      remaining      none
   schedule    reordered      26 regions (459 items), validated
-function P384Fp.mulFriendlyW  (lib/crypto/ecdsa.clv:5817)
+function P384Fp.mulFriendlyW  (lib/crypto/ecdsa.clv:6015)
   checks      remaining      none
   schedule    reordered      33 regions (629 items), validated
-function P384Fp.redcFriendly  (lib/crypto/ecdsa.clv:5823)
+function P384Fp.redcFriendly  (lib/crypto/ecdsa.clv:6021)
   checks      remaining      none
   schedule    reordered      20 regions (269 items), validated
-function P384Fp.redcP256  (lib/crypto/ecdsa.clv:5864)
+function P384Fp.redcP256  (lib/crypto/ecdsa.clv:6062)
   checks      remaining      none
   schedule    reordered      2 regions (199 items), validated
-function P384Fp.sqCall  (lib/crypto/ecdsa.clv:5889)
+function P384Fp.sqCall  (lib/crypto/ecdsa.clv:6087)
   checks      remaining      none
   schedule    reordered      10 regions (347 items), validated
-function P384Fp.mulW  (lib/crypto/ecdsa.clv:5908)
+function P384Fp.mulW  (lib/crypto/ecdsa.clv:6106)
   checks      remaining      none
   schedule    reordered      13 regions (360 items), validated
-function P384Fp.sqW  (lib/crypto/ecdsa.clv:5909)
+function P384Fp.sqW  (lib/crypto/ecdsa.clv:6107)
   checks      remaining      none
   schedule    reordered      6 regions (190 items), validated
-function P384Fp.addW  (lib/crypto/ecdsa.clv:5913)
+function P384Fp.addW  (lib/crypto/ecdsa.clv:6111)
   checks      remaining      none
   schedule    reordered      1 regions (94 items), validated
-function P384Fp.subW  (lib/crypto/ecdsa.clv:5934)
+function P384Fp.subW  (lib/crypto/ecdsa.clv:6132)
   checks      remaining      none
   schedule    reordered      1 regions (76 items), validated
-function P384Fp.subWK  (lib/crypto/ecdsa.clv:5956)
+function P384Fp.subWK  (lib/crypto/ecdsa.clv:6154)
   checks      remaining      none
   schedule    reordered      1 regions (49 items), validated
-function P384Fp.redc  (lib/crypto/ecdsa.clv:5971)
+function P384Fp.redc  (lib/crypto/ecdsa.clv:6169)
   checks      remaining      none
   schedule    reordered      8 regions (376 items), validated
-function P384Fp.isZero  (lib/crypto/ecdsa.clv:6004)
+function P384Fp.isZero  (lib/crypto/ecdsa.clv:6202)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function P384Fp.eq  (lib/crypto/ecdsa.clv:6009)
+function P384Fp.eq  (lib/crypto/ecdsa.clv:6207)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P384Fp.choose  (lib/crypto/ecdsa.clv:6015)
+function P384Fp.choose  (lib/crypto/ecdsa.clv:6213)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P384Fp.pow  (lib/crypto/ecdsa.clv:6044)
+function P384Fp.pow  (lib/crypto/ecdsa.clv:6242)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P384Fp.legendre  (lib/crypto/ecdsa.clv:6058)
+function P384Fp.legendre  (lib/crypto/ecdsa.clv:6256)
   checks      remaining      none
   schedule    reordered      3 regions (46 items), validated
-function P384Fp.updateFg  (lib/crypto/ecdsa.clv:6071)
+function P384Fp.updateFg  (lib/crypto/ecdsa.clv:6269)
   checks      remaining      none
   schedule    reordered      1 regions (196 items), validated
-function P384Fp.updateDe  (lib/crypto/ecdsa.clv:6095)
+function P384Fp.updateDe  (lib/crypto/ecdsa.clv:6293)
   checks      remaining      none
   schedule    reordered      1 regions (291 items), validated
-function P384Fp.normalize  (lib/crypto/ecdsa.clv:6123)
+function P384Fp.normalize  (lib/crypto/ecdsa.clv:6321)
   checks      remaining      none
   schedule    reordered      4 regions (161 items), validated
-function P384Fp.invPlain  (lib/crypto/ecdsa.clv:6144)
+function P384Fp.invPlain  (lib/crypto/ecdsa.clv:6342)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function P384Fp.inv  (lib/crypto/ecdsa.clv:6163)
+function P384Fp.inv  (lib/crypto/ecdsa.clv:6361)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function P384Fp.sqrt  (lib/crypto/ecdsa.clv:6181)
+function P384Fp.sqrt  (lib/crypto/ecdsa.clv:6379)
   checks      remaining      overflow 2
   schedule    reordered      3 regions (12 items), validated
-function P384Fp.toBytes  (lib/crypto/ecdsa.clv:6214)
+function P384Fp.toBytes  (lib/crypto/ecdsa.clv:6412)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P384Fp.fromBytes  (lib/crypto/ecdsa.clv:6226)
+function P384Fp.fromBytes  (lib/crypto/ecdsa.clv:6424)
   checks      remaining      none
   schedule    reordered      2 regions (36 items), validated
-function P384Fp.condSubSecret  (lib/crypto/ecdsa.clv:6246)
+function P384Fp.condSubSecret  (lib/crypto/ecdsa.clv:6444)
   checks      remaining      none
   schedule    reordered      1 regions (61 items), validated
-function P384Fp.addSecret  (lib/crypto/ecdsa.clv:6259)
+function P384Fp.addSecret  (lib/crypto/ecdsa.clv:6457)
   checks      remaining      none
   schedule    reordered      2 regions (75 items), validated
-function P384Fp.subSecret  (lib/crypto/ecdsa.clv:6271)
+function P384Fp.subSecret  (lib/crypto/ecdsa.clv:6469)
   checks      remaining      none
   schedule    reordered      1 regions (53 items), validated
-function P384Fp.negSecret  (lib/crypto/ecdsa.clv:6289)
+function P384Fp.negSecret  (lib/crypto/ecdsa.clv:6487)
   checks      remaining      none
   schedule    reordered      1 regions (53 items), validated
-function P384Fp.dblSecret  (lib/crypto/ecdsa.clv:6290)
+function P384Fp.dblSecret  (lib/crypto/ecdsa.clv:6488)
   checks      remaining      none
   schedule    reordered      2 regions (75 items), validated
-function P384Fp.wideSecret  (lib/crypto/ecdsa.clv:6292)
+function P384Fp.wideSecret  (lib/crypto/ecdsa.clv:6490)
   checks      remaining      none
   schedule    reordered      13 regions (366 items), validated
-function P384Fp.foldPmSecret  (lib/crypto/ecdsa.clv:6314)
+function P384Fp.foldPmSecret  (lib/crypto/ecdsa.clv:6512)
   checks      remaining      none
   schedule    reordered      4 regions (160 items), validated
-function P384Fp.mulCarrySecret  (lib/crypto/ecdsa.clv:6351)
+function P384Fp.mulCarrySecret  (lib/crypto/ecdsa.clv:6549)
   checks      remaining      none
   schedule    reordered      20 regions (778 items), validated
-function P384Fp.mulSecretCall  (lib/crypto/ecdsa.clv:6400)
+function P384Fp.mulSecretCall  (lib/crypto/ecdsa.clv:6598)
   checks      remaining      none
   schedule    reordered      20 regions (778 items), validated
-function P384Fp.wideSqSecret  (lib/crypto/ecdsa.clv:6413)
+function P384Fp.wideSqSecret  (lib/crypto/ecdsa.clv:6611)
   checks      remaining      none
   schedule    reordered      6 regions (191 items), validated
-function P384Fp.redcP256Secret  (lib/crypto/ecdsa.clv:6450)
+function P384Fp.redcP256Secret  (lib/crypto/ecdsa.clv:6648)
   checks      remaining      none
   schedule    reordered      2 regions (201 items), validated
-function P384Fp.condSubP256Secret  (lib/crypto/ecdsa.clv:6480)
+function P384Fp.condSubP256Secret  (lib/crypto/ecdsa.clv:6678)
   checks      remaining      none
   schedule    reordered      1 regions (60 items), validated
-function P384Fp.isZeroSecret  (lib/crypto/ecdsa.clv:6496)
+function P384Fp.isZeroSecret  (lib/crypto/ecdsa.clv:6694)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function P384Fp.eqSecret  (lib/crypto/ecdsa.clv:6502)
+function P384Fp.eqSecret  (lib/crypto/ecdsa.clv:6700)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P384Fp.chooseSecret  (lib/crypto/ecdsa.clv:6508)
+function P384Fp.chooseSecret  (lib/crypto/ecdsa.clv:6706)
   checks      remaining      none
   schedule    reordered      1 regions (26 items), validated
-function P384Fp.toBytesSecret  (lib/crypto/ecdsa.clv:6525)
+function P384Fp.toBytesSecret  (lib/crypto/ecdsa.clv:6723)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P384Fp.toSigned62Secret  (lib/crypto/ecdsa.clv:6535)
+function P384Fp.toSigned62Secret  (lib/crypto/ecdsa.clv:6733)
   checks      remaining      none
               removed        bounds (range) 5, shift (range) 5
   schedule    reordered      1 regions (44 items), validated
-function P384Fp.fromSigned62Secret  (lib/crypto/ecdsa.clv:6548)
+function P384Fp.fromSigned62Secret  (lib/crypto/ecdsa.clv:6746)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function P384Fp.updateFgSecret  (lib/crypto/ecdsa.clv:6561)
+function P384Fp.updateFgSecret  (lib/crypto/ecdsa.clv:6759)
   checks      remaining      none
   schedule    reordered      1 regions (196 items), validated
-function P384Fp.updateDeSecret  (lib/crypto/ecdsa.clv:6583)
+function P384Fp.updateDeSecret  (lib/crypto/ecdsa.clv:6781)
   checks      remaining      none
   schedule    reordered      1 regions (291 items), validated
-function P384Fp.normalizeSecret  (lib/crypto/ecdsa.clv:6611)
+function P384Fp.normalizeSecret  (lib/crypto/ecdsa.clv:6809)
   checks      remaining      none
   schedule    reordered      4 regions (161 items), validated
-function P384Fp.invPlainSecret  (lib/crypto/ecdsa.clv:6631)
+function P384Fp.invPlainSecret  (lib/crypto/ecdsa.clv:6829)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function P384Fp.invSecret  (lib/crypto/ecdsa.clv:6647)
+function P384Fp.invSecret  (lib/crypto/ecdsa.clv:6845)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function P384Fp.testOp  (lib/crypto/ecdsa.clv:6655)
+function P384Fp.testOp  (lib/crypto/ecdsa.clv:6853)
   checks      remaining      none
   schedule    reordered      5 regions (229 items), validated
-function P384Fp.negInvWord  (lib/crypto/ecdsa.clv:6697)
+function P384Fp.negInvWord  (lib/crypto/ecdsa.clv:6895)
   checks      remaining      precondition 1
-function P384Fp.powTwo  (lib/crypto/ecdsa.clv:6714)
+function P384Fp.powTwo  (lib/crypto/ecdsa.clv:6912)
   checks      remaining      none
   schedule    reordered      2 regions (47 items), validated
-function P384Fp.subSmall  (lib/crypto/ecdsa.clv:6736)
+function P384Fp.subSmall  (lib/crypto/ecdsa.clv:6934)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function P384Fp.addSmall  (lib/crypto/ecdsa.clv:6748)
+function P384Fp.addSmall  (lib/crypto/ecdsa.clv:6946)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function P384Fp.allOnesAbove  (lib/crypto/ecdsa.clv:6760)
+function P384Fp.allOnesAbove  (lib/crypto/ecdsa.clv:6958)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function P384Fp.shr  (lib/crypto/ecdsa.clv:6767)
+function P384Fp.shr  (lib/crypto/ecdsa.clv:6965)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function P384Fp.cmulMont  (lib/crypto/ecdsa.clv:6782)
+function P384Fp.cmulMont  (lib/crypto/ecdsa.clv:6980)
   checks      remaining      precondition 1, overflow 66
               removed        overflow (linear (1 facts, certificate checked)) 6
   schedule    reordered      2 regions (1153 items), validated
-function P384Fp.cadd  (lib/crypto/ecdsa.clv:6825)
+function P384Fp.cadd  (lib/crypto/ecdsa.clv:7023)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
-function P384Fp.cneg  (lib/crypto/ecdsa.clv:6840)
+function P384Fp.cneg  (lib/crypto/ecdsa.clv:7038)
   checks      remaining      none
   schedule    reordered      2 regions (46 items), validated
-function P384Fp.charDiv  (lib/crypto/ecdsa.clv:6855)
+function P384Fp.charDiv  (lib/crypto/ecdsa.clv:7053)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 11
   schedule    reordered      1 regions (62 items), validated
-function P384Fp.cpow  (lib/crypto/ecdsa.clv:6869)
+function P384Fp.cpow  (lib/crypto/ecdsa.clv:7067)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function P384Fp.ceq  (lib/crypto/ecdsa.clv:6879)
+function P384Fp.ceq  (lib/crypto/ecdsa.clv:7077)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P384Fp.fullOrder  (lib/crypto/ecdsa.clv:6889)
+function P384Fp.fullOrder  (lib/crypto/ecdsa.clv:7087)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function P384Fp.twoAdicity  (lib/crypto/ecdsa.clv:6908)
+function P384Fp.twoAdicity  (lib/crypto/ecdsa.clv:7106)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function P384Fp.nonResidue  (lib/crypto/ecdsa.clv:6929)
+function P384Fp.nonResidue  (lib/crypto/ecdsa.clv:7127)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (35 items), validated
-function P384Fp.divstepBatches  (lib/crypto/ecdsa.clv:6950)
+function P384Fp.divstepBatches  (lib/crypto/ecdsa.clv:7148)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function P384Fp.toSigned62  (lib/crypto/ecdsa.clv:6954)
+function P384Fp.toSigned62  (lib/crypto/ecdsa.clv:7152)
   checks      remaining      none
               removed        bounds (range) 5, shift (range) 5
   schedule    reordered      1 regions (44 items), validated
-function P384Fp.fromSigned62  (lib/crypto/ecdsa.clv:6969)
+function P384Fp.fromSigned62  (lib/crypto/ecdsa.clv:7167)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function P384Fn.condSub  (lib/crypto/ecdsa.clv:5471)
+function P384Fn.condSub  (lib/crypto/ecdsa.clv:5669)
   checks      remaining      none
   schedule    reordered      1 regions (59 items), validated
-function P384Fn.add  (lib/crypto/ecdsa.clv:5484)
+function P384Fn.add  (lib/crypto/ecdsa.clv:5682)
   checks      remaining      none
   schedule    reordered      2 regions (73 items), validated
-function P384Fn.sub  (lib/crypto/ecdsa.clv:5497)
+function P384Fn.sub  (lib/crypto/ecdsa.clv:5695)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function P384Fn.addLazy  (lib/crypto/ecdsa.clv:5519)
+function P384Fn.addLazy  (lib/crypto/ecdsa.clv:5717)
   checks      remaining      none
   schedule    reordered      3 regions (98 items), validated
-function P384Fn.neg  (lib/crypto/ecdsa.clv:5531)
+function P384Fn.neg  (lib/crypto/ecdsa.clv:5729)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function P384Fn.dbl  (lib/crypto/ecdsa.clv:5532)
+function P384Fn.dbl  (lib/crypto/ecdsa.clv:5730)
   checks      remaining      none
   schedule    reordered      2 regions (73 items), validated
-function P384Fn.half  (lib/crypto/ecdsa.clv:5535)
+function P384Fn.half  (lib/crypto/ecdsa.clv:5733)
   checks      remaining      none
   schedule    reordered      3 regions (48 items), validated
-function P384Fn.mulCall  (lib/crypto/ecdsa.clv:5556)
+function P384Fn.mulCall  (lib/crypto/ecdsa.clv:5754)
   checks      remaining      none
   schedule    reordered      20 regions (752 items), validated
-function P384Fn.mulInline  (lib/crypto/ecdsa.clv:5557)
+function P384Fn.mulInline  (lib/crypto/ecdsa.clv:5755)
   checks      remaining      none
   schedule    reordered      20 regions (752 items), validated
-function P384Fn.wide  (lib/crypto/ecdsa.clv:5563)
+function P384Fn.wide  (lib/crypto/ecdsa.clv:5761)
   checks      remaining      none
   schedule    reordered      13 regions (360 items), validated
-function P384Fn.wideSq  (lib/crypto/ecdsa.clv:5587)
+function P384Fn.wideSq  (lib/crypto/ecdsa.clv:5785)
   checks      remaining      none
   schedule    reordered      6 regions (190 items), validated
-function P384Fn.foldPm  (lib/crypto/ecdsa.clv:5628)
+function P384Fn.foldPm  (lib/crypto/ecdsa.clv:5826)
   checks      remaining      none
   schedule    reordered      4 regions (157 items), validated
-function P384Fn.mulPm  (lib/crypto/ecdsa.clv:5666)
+function P384Fn.mulPm  (lib/crypto/ecdsa.clv:5864)
   checks      remaining      none
   schedule    reordered      17 regions (517 items), validated
-function P384Fn.mulFriendly  (lib/crypto/ecdsa.clv:5670)
+function P384Fn.mulFriendly  (lib/crypto/ecdsa.clv:5868)
   checks      remaining      none
   schedule    reordered      32 regions (608 items), validated
-function P384Fn.mulNoCarry  (lib/crypto/ecdsa.clv:5717)
+function P384Fn.mulNoCarry  (lib/crypto/ecdsa.clv:5915)
   checks      remaining      none
   schedule    reordered      19 regions (701 items), validated
-function P384Fn.mulCarry  (lib/crypto/ecdsa.clv:5760)
+function P384Fn.mulCarry  (lib/crypto/ecdsa.clv:5958)
   checks      remaining      none
   schedule    reordered      20 regions (752 items), validated
-function P384Fn.sqFriendly  (lib/crypto/ecdsa.clv:5811)
+function P384Fn.sqFriendly  (lib/crypto/ecdsa.clv:6009)
   checks      remaining      none
   schedule    reordered      26 regions (459 items), validated
-function P384Fn.mulFriendlyW  (lib/crypto/ecdsa.clv:5817)
+function P384Fn.mulFriendlyW  (lib/crypto/ecdsa.clv:6015)
   checks      remaining      none
   schedule    reordered      33 regions (629 items), validated
-function P384Fn.redcFriendly  (lib/crypto/ecdsa.clv:5823)
+function P384Fn.redcFriendly  (lib/crypto/ecdsa.clv:6021)
   checks      remaining      none
   schedule    reordered      20 regions (269 items), validated
-function P384Fn.redcP256  (lib/crypto/ecdsa.clv:5864)
+function P384Fn.redcP256  (lib/crypto/ecdsa.clv:6062)
   checks      remaining      none
   schedule    reordered      2 regions (199 items), validated
-function P384Fn.sqCall  (lib/crypto/ecdsa.clv:5889)
+function P384Fn.sqCall  (lib/crypto/ecdsa.clv:6087)
   checks      remaining      none
   schedule    reordered      10 regions (347 items), validated
-function P384Fn.mulW  (lib/crypto/ecdsa.clv:5908)
+function P384Fn.mulW  (lib/crypto/ecdsa.clv:6106)
   checks      remaining      none
   schedule    reordered      13 regions (360 items), validated
-function P384Fn.sqW  (lib/crypto/ecdsa.clv:5909)
+function P384Fn.sqW  (lib/crypto/ecdsa.clv:6107)
   checks      remaining      none
   schedule    reordered      6 regions (190 items), validated
-function P384Fn.addW  (lib/crypto/ecdsa.clv:5913)
+function P384Fn.addW  (lib/crypto/ecdsa.clv:6111)
   checks      remaining      none
   schedule    reordered      1 regions (94 items), validated
-function P384Fn.subW  (lib/crypto/ecdsa.clv:5934)
+function P384Fn.subW  (lib/crypto/ecdsa.clv:6132)
   checks      remaining      none
   schedule    reordered      1 regions (76 items), validated
-function P384Fn.subWK  (lib/crypto/ecdsa.clv:5956)
+function P384Fn.subWK  (lib/crypto/ecdsa.clv:6154)
   checks      remaining      none
   schedule    reordered      1 regions (49 items), validated
-function P384Fn.redc  (lib/crypto/ecdsa.clv:5971)
+function P384Fn.redc  (lib/crypto/ecdsa.clv:6169)
   checks      remaining      none
   schedule    reordered      8 regions (376 items), validated
-function P384Fn.isZero  (lib/crypto/ecdsa.clv:6004)
+function P384Fn.isZero  (lib/crypto/ecdsa.clv:6202)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function P384Fn.eq  (lib/crypto/ecdsa.clv:6009)
+function P384Fn.eq  (lib/crypto/ecdsa.clv:6207)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P384Fn.choose  (lib/crypto/ecdsa.clv:6015)
+function P384Fn.choose  (lib/crypto/ecdsa.clv:6213)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P384Fn.pow  (lib/crypto/ecdsa.clv:6044)
+function P384Fn.pow  (lib/crypto/ecdsa.clv:6242)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P384Fn.legendre  (lib/crypto/ecdsa.clv:6058)
+function P384Fn.legendre  (lib/crypto/ecdsa.clv:6256)
   checks      remaining      none
   schedule    reordered      3 regions (46 items), validated
-function P384Fn.updateFg  (lib/crypto/ecdsa.clv:6071)
+function P384Fn.updateFg  (lib/crypto/ecdsa.clv:6269)
   checks      remaining      none
   schedule    reordered      1 regions (196 items), validated
-function P384Fn.updateDe  (lib/crypto/ecdsa.clv:6095)
+function P384Fn.updateDe  (lib/crypto/ecdsa.clv:6293)
   checks      remaining      none
   schedule    reordered      1 regions (291 items), validated
-function P384Fn.normalize  (lib/crypto/ecdsa.clv:6123)
+function P384Fn.normalize  (lib/crypto/ecdsa.clv:6321)
   checks      remaining      none
   schedule    reordered      4 regions (161 items), validated
-function P384Fn.invPlain  (lib/crypto/ecdsa.clv:6144)
+function P384Fn.invPlain  (lib/crypto/ecdsa.clv:6342)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function P384Fn.inv  (lib/crypto/ecdsa.clv:6163)
+function P384Fn.inv  (lib/crypto/ecdsa.clv:6361)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function P384Fn.sqrt  (lib/crypto/ecdsa.clv:6181)
+function P384Fn.sqrt  (lib/crypto/ecdsa.clv:6379)
   checks      remaining      overflow 2
   schedule    reordered      3 regions (12 items), validated
-function P384Fn.toBytes  (lib/crypto/ecdsa.clv:6214)
+function P384Fn.toBytes  (lib/crypto/ecdsa.clv:6412)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P384Fn.fromBytes  (lib/crypto/ecdsa.clv:6226)
+function P384Fn.fromBytes  (lib/crypto/ecdsa.clv:6424)
   checks      remaining      none
   schedule    reordered      2 regions (36 items), validated
-function P384Fn.condSubSecret  (lib/crypto/ecdsa.clv:6246)
+function P384Fn.condSubSecret  (lib/crypto/ecdsa.clv:6444)
   checks      remaining      none
   schedule    reordered      1 regions (61 items), validated
-function P384Fn.addSecret  (lib/crypto/ecdsa.clv:6259)
+function P384Fn.addSecret  (lib/crypto/ecdsa.clv:6457)
   checks      remaining      none
   schedule    reordered      2 regions (75 items), validated
-function P384Fn.subSecret  (lib/crypto/ecdsa.clv:6271)
+function P384Fn.subSecret  (lib/crypto/ecdsa.clv:6469)
   checks      remaining      none
   schedule    reordered      1 regions (53 items), validated
-function P384Fn.negSecret  (lib/crypto/ecdsa.clv:6289)
+function P384Fn.negSecret  (lib/crypto/ecdsa.clv:6487)
   checks      remaining      none
   schedule    reordered      1 regions (53 items), validated
-function P384Fn.dblSecret  (lib/crypto/ecdsa.clv:6290)
+function P384Fn.dblSecret  (lib/crypto/ecdsa.clv:6488)
   checks      remaining      none
   schedule    reordered      2 regions (75 items), validated
-function P384Fn.wideSecret  (lib/crypto/ecdsa.clv:6292)
+function P384Fn.wideSecret  (lib/crypto/ecdsa.clv:6490)
   checks      remaining      none
   schedule    reordered      13 regions (366 items), validated
-function P384Fn.foldPmSecret  (lib/crypto/ecdsa.clv:6314)
+function P384Fn.foldPmSecret  (lib/crypto/ecdsa.clv:6512)
   checks      remaining      none
   schedule    reordered      4 regions (160 items), validated
-function P384Fn.mulCarrySecret  (lib/crypto/ecdsa.clv:6351)
+function P384Fn.mulCarrySecret  (lib/crypto/ecdsa.clv:6549)
   checks      remaining      none
   schedule    reordered      20 regions (778 items), validated
-function P384Fn.mulSecretCall  (lib/crypto/ecdsa.clv:6400)
+function P384Fn.mulSecretCall  (lib/crypto/ecdsa.clv:6598)
   checks      remaining      none
   schedule    reordered      20 regions (778 items), validated
-function P384Fn.wideSqSecret  (lib/crypto/ecdsa.clv:6413)
+function P384Fn.wideSqSecret  (lib/crypto/ecdsa.clv:6611)
   checks      remaining      none
   schedule    reordered      6 regions (191 items), validated
-function P384Fn.redcP256Secret  (lib/crypto/ecdsa.clv:6450)
+function P384Fn.redcP256Secret  (lib/crypto/ecdsa.clv:6648)
   checks      remaining      none
   schedule    reordered      2 regions (201 items), validated
-function P384Fn.condSubP256Secret  (lib/crypto/ecdsa.clv:6480)
+function P384Fn.condSubP256Secret  (lib/crypto/ecdsa.clv:6678)
   checks      remaining      none
   schedule    reordered      1 regions (60 items), validated
-function P384Fn.isZeroSecret  (lib/crypto/ecdsa.clv:6496)
+function P384Fn.isZeroSecret  (lib/crypto/ecdsa.clv:6694)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function P384Fn.eqSecret  (lib/crypto/ecdsa.clv:6502)
+function P384Fn.eqSecret  (lib/crypto/ecdsa.clv:6700)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P384Fn.chooseSecret  (lib/crypto/ecdsa.clv:6508)
+function P384Fn.chooseSecret  (lib/crypto/ecdsa.clv:6706)
   checks      remaining      none
   schedule    reordered      1 regions (26 items), validated
-function P384Fn.toBytesSecret  (lib/crypto/ecdsa.clv:6525)
+function P384Fn.toBytesSecret  (lib/crypto/ecdsa.clv:6723)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P384Fn.toSigned62Secret  (lib/crypto/ecdsa.clv:6535)
+function P384Fn.toSigned62Secret  (lib/crypto/ecdsa.clv:6733)
   checks      remaining      none
               removed        bounds (range) 5, shift (range) 5
   schedule    reordered      1 regions (44 items), validated
-function P384Fn.fromSigned62Secret  (lib/crypto/ecdsa.clv:6548)
+function P384Fn.fromSigned62Secret  (lib/crypto/ecdsa.clv:6746)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function P384Fn.updateFgSecret  (lib/crypto/ecdsa.clv:6561)
+function P384Fn.updateFgSecret  (lib/crypto/ecdsa.clv:6759)
   checks      remaining      none
   schedule    reordered      1 regions (196 items), validated
-function P384Fn.updateDeSecret  (lib/crypto/ecdsa.clv:6583)
+function P384Fn.updateDeSecret  (lib/crypto/ecdsa.clv:6781)
   checks      remaining      none
   schedule    reordered      1 regions (291 items), validated
-function P384Fn.normalizeSecret  (lib/crypto/ecdsa.clv:6611)
+function P384Fn.normalizeSecret  (lib/crypto/ecdsa.clv:6809)
   checks      remaining      none
   schedule    reordered      4 regions (161 items), validated
-function P384Fn.invPlainSecret  (lib/crypto/ecdsa.clv:6631)
+function P384Fn.invPlainSecret  (lib/crypto/ecdsa.clv:6829)
   checks      remaining      none
   schedule    reordered      2 regions (16 items), validated
-function P384Fn.invSecret  (lib/crypto/ecdsa.clv:6647)
+function P384Fn.invSecret  (lib/crypto/ecdsa.clv:6845)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function P384Fn.testOp  (lib/crypto/ecdsa.clv:6655)
+function P384Fn.testOp  (lib/crypto/ecdsa.clv:6853)
   checks      remaining      none
   schedule    reordered      5 regions (229 items), validated
-function P384Fn.negInvWord  (lib/crypto/ecdsa.clv:6697)
+function P384Fn.negInvWord  (lib/crypto/ecdsa.clv:6895)
   checks      remaining      precondition 1
-function P384Fn.powTwo  (lib/crypto/ecdsa.clv:6714)
+function P384Fn.powTwo  (lib/crypto/ecdsa.clv:6912)
   checks      remaining      none
   schedule    reordered      2 regions (47 items), validated
-function P384Fn.subSmall  (lib/crypto/ecdsa.clv:6736)
+function P384Fn.subSmall  (lib/crypto/ecdsa.clv:6934)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function P384Fn.addSmall  (lib/crypto/ecdsa.clv:6748)
+function P384Fn.addSmall  (lib/crypto/ecdsa.clv:6946)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function P384Fn.allOnesAbove  (lib/crypto/ecdsa.clv:6760)
+function P384Fn.allOnesAbove  (lib/crypto/ecdsa.clv:6958)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function P384Fn.shr  (lib/crypto/ecdsa.clv:6767)
+function P384Fn.shr  (lib/crypto/ecdsa.clv:6965)
   checks      remaining      overflow 1
               removed        overflow (linear (2 facts, certificate checked)) 1, bounds (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (20 items), validated
-function P384Fn.cmulMont  (lib/crypto/ecdsa.clv:6782)
+function P384Fn.cmulMont  (lib/crypto/ecdsa.clv:6980)
   checks      remaining      precondition 1, overflow 66
               removed        overflow (linear (1 facts, certificate checked)) 6
   schedule    reordered      2 regions (1153 items), validated
-function P384Fn.cadd  (lib/crypto/ecdsa.clv:6825)
+function P384Fn.cadd  (lib/crypto/ecdsa.clv:7023)
   checks      remaining      none
   schedule    reordered      1 regions (43 items), validated
-function P384Fn.cneg  (lib/crypto/ecdsa.clv:6840)
+function P384Fn.cneg  (lib/crypto/ecdsa.clv:7038)
   checks      remaining      none
   schedule    reordered      2 regions (46 items), validated
-function P384Fn.charDiv  (lib/crypto/ecdsa.clv:6855)
+function P384Fn.charDiv  (lib/crypto/ecdsa.clv:7053)
   checks      remaining      div 1
               removed        div (linear (2 facts, certificate checked)) 11
   schedule    reordered      1 regions (62 items), validated
-function P384Fn.cpow  (lib/crypto/ecdsa.clv:6869)
+function P384Fn.cpow  (lib/crypto/ecdsa.clv:7067)
   checks      remaining      none
   schedule    reordered      1 regions (12 items), validated
-function P384Fn.ceq  (lib/crypto/ecdsa.clv:6879)
+function P384Fn.ceq  (lib/crypto/ecdsa.clv:7077)
   checks      remaining      none
   schedule    reordered      1 regions (25 items), validated
-function P384Fn.fullOrder  (lib/crypto/ecdsa.clv:6889)
+function P384Fn.fullOrder  (lib/crypto/ecdsa.clv:7087)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function P384Fn.twoAdicity  (lib/crypto/ecdsa.clv:6908)
+function P384Fn.twoAdicity  (lib/crypto/ecdsa.clv:7106)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
-function P384Fn.nonResidue  (lib/crypto/ecdsa.clv:6929)
+function P384Fn.nonResidue  (lib/crypto/ecdsa.clv:7127)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      2 regions (35 items), validated
-function P384Fn.divstepBatches  (lib/crypto/ecdsa.clv:6950)
+function P384Fn.divstepBatches  (lib/crypto/ecdsa.clv:7148)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (12 items), validated
-function P384Fn.toSigned62  (lib/crypto/ecdsa.clv:6954)
+function P384Fn.toSigned62  (lib/crypto/ecdsa.clv:7152)
   checks      remaining      none
               removed        bounds (range) 5, shift (range) 5
   schedule    reordered      1 regions (44 items), validated
-function P384Fn.fromSigned62  (lib/crypto/ecdsa.clv:6969)
+function P384Fn.fromSigned62  (lib/crypto/ecdsa.clv:7167)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function Secp256k1.neg  (lib/crypto/ecdsa.clv:12038)
+function Secp256k1.neg  (lib/crypto/ecdsa.clv:12236)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function Secp256k1.isIdentity  (lib/crypto/ecdsa.clv:12039)
+function Secp256k1.isIdentity  (lib/crypto/ecdsa.clv:12237)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function Secp256k1.eq  (lib/crypto/ecdsa.clv:12044)
+function Secp256k1.eq  (lib/crypto/ecdsa.clv:12242)
   checks      remaining      none
   schedule    reordered      54 regions (1224 items), validated
-function Secp256k1.addA0  (lib/crypto/ecdsa.clv:12048)
+function Secp256k1.addA0  (lib/crypto/ecdsa.clv:12246)
   checks      remaining      none
   schedule    reordered      192 regions (4329 items), validated
-function Secp256k1.addAm3  (lib/crypto/ecdsa.clv:12080)
+function Secp256k1.addAm3  (lib/crypto/ecdsa.clv:12278)
   checks      remaining      none
   schedule    reordered      193 regions (4350 items), validated
-function Secp256k1.addAny  (lib/crypto/ecdsa.clv:12122)
+function Secp256k1.addAny  (lib/crypto/ecdsa.clv:12320)
   checks      remaining      none
   schedule    reordered      234 regions (5275 items), validated
-function Secp256k1.dblA0  (lib/crypto/ecdsa.clv:12164)
+function Secp256k1.dblA0  (lib/crypto/ecdsa.clv:12362)
   checks      remaining      none
   schedule    reordered      118 regions (2741 items), validated
-function Secp256k1.dblAm3  (lib/crypto/ecdsa.clv:12187)
+function Secp256k1.dblAm3  (lib/crypto/ecdsa.clv:12385)
   checks      remaining      none
   schedule    reordered      172 regions (3992 items), validated
-function Secp256k1.dblAny  (lib/crypto/ecdsa.clv:12226)
+function Secp256k1.dblAny  (lib/crypto/ecdsa.clv:12424)
   checks      remaining      none
   schedule    reordered      211 regions (4905 items), validated
-function Secp256k1.onCurve  (lib/crypto/ecdsa.clv:12264)
+function Secp256k1.onCurve  (lib/crypto/ecdsa.clv:12462)
   checks      remaining      none
   schedule    reordered      38 regions (919 items), validated
-function Secp256k1.toAffine  (lib/crypto/ecdsa.clv:12270)
+function Secp256k1.toAffine  (lib/crypto/ecdsa.clv:12468)
   checks      remaining      none
   schedule    reordered      28 regions (612 items), validated
-function Secp256k1.bitAt  (lib/crypto/ecdsa.clv:12292)
+function Secp256k1.bitAt  (lib/crypto/ecdsa.clv:12490)
   checks      remaining      none
               removed        bounds (range) 1
-function Secp256k1.window  (lib/crypto/ecdsa.clv:12295)
+function Secp256k1.window  (lib/crypto/ecdsa.clv:12493)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function Secp256k1.lookup  (lib/crypto/ecdsa.clv:12305)
+function Secp256k1.lookup  (lib/crypto/ecdsa.clv:12503)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (96 items), validated
-function Secp256k1.toJac  (lib/crypto/ecdsa.clv:12323)
+function Secp256k1.toJac  (lib/crypto/ecdsa.clv:12521)
   checks      remaining      none
   schedule    reordered      36 regions (845 items), validated
-function Secp256k1.fromJac  (lib/crypto/ecdsa.clv:12324)
+function Secp256k1.fromJac  (lib/crypto/ecdsa.clv:12522)
   checks      remaining      none
   schedule    reordered      37 regions (855 items), validated
-function Secp256k1.dblJ  (lib/crypto/ecdsa.clv:12329)
+function Secp256k1.dblJ  (lib/crypto/ecdsa.clv:12527)
   checks      remaining      none
   schedule    reordered      83 regions (1999 items), validated
-function Secp256k1.dbl5JJ  (lib/crypto/ecdsa.clv:12361)
+function Secp256k1.dbl5JJ  (lib/crypto/ecdsa.clv:12559)
   checks      remaining      none
   schedule    reordered      83 regions (2011 items), validated
-function Secp256k1.dbl5J  (lib/crypto/ecdsa.clv:12371)
+function Secp256k1.dbl5J  (lib/crypto/ecdsa.clv:12569)
   checks      remaining      none
   schedule    reordered      73 regions (1700 items), validated
-function Secp256k1.mulPlain  (lib/crypto/ecdsa.clv:12380)
+function Secp256k1.mulPlain  (lib/crypto/ecdsa.clv:12578)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (125 items), validated
-function Secp256k1.orderWords  (lib/crypto/ecdsa.clv:12393)
+function Secp256k1.orderWords  (lib/crypto/ecdsa.clv:12591)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function Secp256k1.mul2  (lib/crypto/ecdsa.clv:12404)
+function Secp256k1.mul2  (lib/crypto/ecdsa.clv:12602)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      1 regions (13 items), validated
-function Secp256k1.encode  (lib/crypto/ecdsa.clv:12418)
+function Secp256k1.encode  (lib/crypto/ecdsa.clv:12616)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function Secp256k1.decode  (lib/crypto/ecdsa.clv:12433)
+function Secp256k1.decode  (lib/crypto/ecdsa.clv:12631)
   checks      remaining      none
   schedule    reordered      27 regions (619 items), validated
-function Secp256k1.reduceToScalar  (lib/crypto/ecdsa.clv:12460)
+function Secp256k1.reduceToScalar  (lib/crypto/ecdsa.clv:12658)
   checks      remaining      none
   schedule    reordered      2 regions (22 items), validated
-function Secp256k1.ecdsaVerify  (lib/crypto/ecdsa.clv:12480)
+function Secp256k1.ecdsaVerify  (lib/crypto/ecdsa.clv:12678)
   checks      remaining      none
   schedule    reordered      33 regions (851 items), validated
-function Secp256k1.negSecret  (lib/crypto/ecdsa.clv:12518)
+function Secp256k1.negSecret  (lib/crypto/ecdsa.clv:12716)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function Secp256k1.isIdentitySecret  (lib/crypto/ecdsa.clv:12519)
+function Secp256k1.isIdentitySecret  (lib/crypto/ecdsa.clv:12717)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function Secp256k1.addA0Secret  (lib/crypto/ecdsa.clv:12534)
+function Secp256k1.addA0Secret  (lib/crypto/ecdsa.clv:12732)
   checks      remaining      none
   schedule    reordered      1 regions (67 items), validated
-function Secp256k1.addAm3Secret  (lib/crypto/ecdsa.clv:12565)
+function Secp256k1.addAm3Secret  (lib/crypto/ecdsa.clv:12763)
   checks      remaining      none
   schedule    reordered      1 regions (87 items), validated
-function Secp256k1.addAnySecret  (lib/crypto/ecdsa.clv:12606)
+function Secp256k1.addAnySecret  (lib/crypto/ecdsa.clv:12804)
   checks      remaining      none
   schedule    reordered      1 regions (80 items), validated
-function Secp256k1.dblA0Secret  (lib/crypto/ecdsa.clv:12644)
+function Secp256k1.dblA0Secret  (lib/crypto/ecdsa.clv:12842)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function Secp256k1.dblAm3Secret  (lib/crypto/ecdsa.clv:12666)
+function Secp256k1.dblAm3Secret  (lib/crypto/ecdsa.clv:12864)
   checks      remaining      none
   schedule    reordered      1 regions (70 items), validated
-function Secp256k1.dblAnySecret  (lib/crypto/ecdsa.clv:12704)
+function Secp256k1.dblAnySecret  (lib/crypto/ecdsa.clv:12902)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function Secp256k1.toAffineSecret  (lib/crypto/ecdsa.clv:12739)
+function Secp256k1.toAffineSecret  (lib/crypto/ecdsa.clv:12937)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Secp256k1.bitAtSecret  (lib/crypto/ecdsa.clv:12754)
+function Secp256k1.bitAtSecret  (lib/crypto/ecdsa.clv:12952)
   checks      remaining      none
               removed        bounds (range) 1
-function Secp256k1.windowSecret  (lib/crypto/ecdsa.clv:12757)
+function Secp256k1.windowSecret  (lib/crypto/ecdsa.clv:12955)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function Secp256k1.lookupSecret  (lib/crypto/ecdsa.clv:12770)
+function Secp256k1.lookupSecret  (lib/crypto/ecdsa.clv:12968)
   checks      remaining      none
   schedule    reordered      4 regions (1175 items), validated
-function Secp256k1.mulPlainSecret  (lib/crypto/ecdsa.clv:12797)
+function Secp256k1.mulPlainSecret  (lib/crypto/ecdsa.clv:12995)
   checks      remaining      none
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      6 regions (1209 items), validated
-function Secp256k1.toJacSecret  (lib/crypto/ecdsa.clv:12813)
+function Secp256k1.toJacSecret  (lib/crypto/ecdsa.clv:13011)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function Secp256k1.dblsJSecret  (lib/crypto/ecdsa.clv:12826)
+function Secp256k1.dblsJSecret  (lib/crypto/ecdsa.clv:13024)
   checks      remaining      none
   schedule    reordered      5 regions (117 items), validated
-function Secp256k1.addJSecret  (lib/crypto/ecdsa.clv:12862)
+function Secp256k1.addJSecret  (lib/crypto/ecdsa.clv:13060)
   checks      remaining      none
   schedule    reordered      1 regions (44 items), validated
-function Secp256k1.mulJacSecret  (lib/crypto/ecdsa.clv:12907)
+function Secp256k1.mulJacSecret  (lib/crypto/ecdsa.clv:13105)
   checks      remaining      none
               removed        overflow (range) 75, bounds (range) 13, overflow (linear (1 facts, certificate checked)) 12
   schedule    reordered      7 regions (1247 items), validated
-function Secp256k1.mulShiftRoundSecret  (lib/crypto/ecdsa.clv:12943)
+function Secp256k1.mulShiftRoundSecret  (lib/crypto/ecdsa.clv:13141)
   checks      remaining      none
   schedule    reordered      1 regions (266 items), validated
-function Secp256k1.highSecret  (lib/crypto/ecdsa.clv:12969)
+function Secp256k1.highSecret  (lib/crypto/ecdsa.clv:13167)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function Secp256k1.mulGlvSecret  (lib/crypto/ecdsa.clv:12979)
+function Secp256k1.mulGlvSecret  (lib/crypto/ecdsa.clv:13177)
   checks      remaining      none
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      2 regions (227 items), validated
-function Secp256k1.encodePublicFromSecret  (lib/crypto/ecdsa.clv:13019)
+function Secp256k1.encodePublicFromSecret  (lib/crypto/ecdsa.clv:13217)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function Secp256k1.ecdh  (lib/crypto/ecdsa.clv:13035)
+function Secp256k1.ecdh  (lib/crypto/ecdsa.clv:13233)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function P256.neg  (lib/crypto/ecdsa.clv:12038)
+function P256.neg  (lib/crypto/ecdsa.clv:12236)
   checks      remaining      none
   schedule    reordered      1 regions (36 items), validated
-function P256.isIdentity  (lib/crypto/ecdsa.clv:12039)
+function P256.isIdentity  (lib/crypto/ecdsa.clv:12237)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P256.eq  (lib/crypto/ecdsa.clv:12044)
+function P256.eq  (lib/crypto/ecdsa.clv:12242)
   checks      remaining      none
   schedule    reordered      106 regions (2040 items), validated
-function P256.addA0  (lib/crypto/ecdsa.clv:12048)
+function P256.addA0  (lib/crypto/ecdsa.clv:12246)
   checks      remaining      none
   schedule    reordered      374 regions (7185 items), validated
-function P256.addAm3  (lib/crypto/ecdsa.clv:12080)
+function P256.addAm3  (lib/crypto/ecdsa.clv:12278)
   checks      remaining      none
   schedule    reordered      375 regions (7206 items), validated
-function P256.addAny  (lib/crypto/ecdsa.clv:12122)
+function P256.addAny  (lib/crypto/ecdsa.clv:12320)
   checks      remaining      none
   schedule    reordered      455 regions (8743 items), validated
-function P256.dblA0  (lib/crypto/ecdsa.clv:12164)
+function P256.dblA0  (lib/crypto/ecdsa.clv:12362)
   checks      remaining      none
   schedule    reordered      235 regions (4577 items), validated
-function P256.dblAm3  (lib/crypto/ecdsa.clv:12187)
+function P256.dblAm3  (lib/crypto/ecdsa.clv:12385)
   checks      remaining      none
   schedule    reordered      341 regions (6644 items), validated
-function P256.dblAny  (lib/crypto/ecdsa.clv:12226)
+function P256.dblAny  (lib/crypto/ecdsa.clv:12424)
   checks      remaining      none
   schedule    reordered      419 regions (8169 items), validated
-function P256.onCurve  (lib/crypto/ecdsa.clv:12264)
+function P256.onCurve  (lib/crypto/ecdsa.clv:12462)
   checks      remaining      none
   schedule    reordered      77 regions (1531 items), validated
-function P256.toAffine  (lib/crypto/ecdsa.clv:12270)
+function P256.toAffine  (lib/crypto/ecdsa.clv:12468)
   checks      remaining      none
   schedule    reordered      54 regions (1020 items), validated
-function P256.bitAt  (lib/crypto/ecdsa.clv:12292)
+function P256.bitAt  (lib/crypto/ecdsa.clv:12490)
   checks      remaining      none
               removed        bounds (range) 1
-function P256.window  (lib/crypto/ecdsa.clv:12295)
+function P256.window  (lib/crypto/ecdsa.clv:12493)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function P256.lookup  (lib/crypto/ecdsa.clv:12305)
+function P256.lookup  (lib/crypto/ecdsa.clv:12503)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (96 items), validated
-function P256.toJac  (lib/crypto/ecdsa.clv:12323)
+function P256.toJac  (lib/crypto/ecdsa.clv:12521)
   checks      remaining      none
   schedule    reordered      75 regions (1457 items), validated
-function P256.fromJac  (lib/crypto/ecdsa.clv:12324)
+function P256.fromJac  (lib/crypto/ecdsa.clv:12522)
   checks      remaining      none
   schedule    reordered      76 regions (1467 items), validated
-function P256.dblJ  (lib/crypto/ecdsa.clv:12329)
+function P256.dblJ  (lib/crypto/ecdsa.clv:12527)
   checks      remaining      none
   schedule    reordered      204 regions (3956 items), validated
-function P256.dbl5JJ  (lib/crypto/ecdsa.clv:12361)
+function P256.dbl5JJ  (lib/crypto/ecdsa.clv:12559)
   checks      remaining      none
   schedule    reordered      205 regions (4000 items), validated
-function P256.dbl5J  (lib/crypto/ecdsa.clv:12371)
+function P256.dbl5J  (lib/crypto/ecdsa.clv:12569)
   checks      remaining      none
   schedule    reordered      151 regions (2924 items), validated
-function P256.mulPlain  (lib/crypto/ecdsa.clv:12380)
+function P256.mulPlain  (lib/crypto/ecdsa.clv:12578)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (125 items), validated
-function P256.orderWords  (lib/crypto/ecdsa.clv:12393)
+function P256.orderWords  (lib/crypto/ecdsa.clv:12591)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P256.mul2  (lib/crypto/ecdsa.clv:12404)
+function P256.mul2  (lib/crypto/ecdsa.clv:12602)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      1 regions (13 items), validated
-function P256.encode  (lib/crypto/ecdsa.clv:12418)
+function P256.encode  (lib/crypto/ecdsa.clv:12616)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function P256.decode  (lib/crypto/ecdsa.clv:12433)
+function P256.decode  (lib/crypto/ecdsa.clv:12631)
   checks      remaining      none
   schedule    reordered      53 regions (1027 items), validated
-function P256.reduceToScalar  (lib/crypto/ecdsa.clv:12460)
+function P256.reduceToScalar  (lib/crypto/ecdsa.clv:12658)
   checks      remaining      none
   schedule    reordered      2 regions (22 items), validated
-function P256.ecdsaVerify  (lib/crypto/ecdsa.clv:12480)
+function P256.ecdsaVerify  (lib/crypto/ecdsa.clv:12678)
   checks      remaining      none
   schedule    reordered      33 regions (851 items), validated
-function P256.negSecret  (lib/crypto/ecdsa.clv:12518)
+function P256.negSecret  (lib/crypto/ecdsa.clv:12716)
   checks      remaining      none
   schedule    reordered      1 regions (37 items), validated
-function P256.isIdentitySecret  (lib/crypto/ecdsa.clv:12519)
+function P256.isIdentitySecret  (lib/crypto/ecdsa.clv:12717)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function P256.addA0Secret  (lib/crypto/ecdsa.clv:12534)
+function P256.addA0Secret  (lib/crypto/ecdsa.clv:12732)
   checks      remaining      none
   schedule    reordered      196 regions (6078 items), validated
-function P256.addAm3Secret  (lib/crypto/ecdsa.clv:12565)
+function P256.addAm3Secret  (lib/crypto/ecdsa.clv:12763)
   checks      remaining      none
   schedule    reordered      197 regions (6099 items), validated
-function P256.addAnySecret  (lib/crypto/ecdsa.clv:12606)
+function P256.addAnySecret  (lib/crypto/ecdsa.clv:12804)
   checks      remaining      none
   schedule    reordered      240 regions (7438 items), validated
-function P256.dblA0Secret  (lib/crypto/ecdsa.clv:12644)
+function P256.dblA0Secret  (lib/crypto/ecdsa.clv:12842)
   checks      remaining      none
   schedule    reordered      124 regions (3977 items), validated
-function P256.dblAm3Secret  (lib/crypto/ecdsa.clv:12666)
+function P256.dblAm3Secret  (lib/crypto/ecdsa.clv:12864)
   checks      remaining      none
   schedule    reordered      180 regions (5755 items), validated
-function P256.dblAnySecret  (lib/crypto/ecdsa.clv:12704)
+function P256.dblAnySecret  (lib/crypto/ecdsa.clv:12902)
   checks      remaining      none
   schedule    reordered      219 regions (7014 items), validated
-function P256.toAffineSecret  (lib/crypto/ecdsa.clv:12739)
+function P256.toAffineSecret  (lib/crypto/ecdsa.clv:12937)
   checks      remaining      none
   schedule    reordered      28 regions (842 items), validated
-function P256.bitAtSecret  (lib/crypto/ecdsa.clv:12754)
+function P256.bitAtSecret  (lib/crypto/ecdsa.clv:12952)
   checks      remaining      none
               removed        bounds (range) 1
-function P256.windowSecret  (lib/crypto/ecdsa.clv:12757)
+function P256.windowSecret  (lib/crypto/ecdsa.clv:12955)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function P256.lookupSecret  (lib/crypto/ecdsa.clv:12770)
+function P256.lookupSecret  (lib/crypto/ecdsa.clv:12968)
   checks      remaining      none
   schedule    reordered      4 regions (1175 items), validated
-function P256.mulPlainSecret  (lib/crypto/ecdsa.clv:12797)
+function P256.mulPlainSecret  (lib/crypto/ecdsa.clv:12995)
   checks      remaining      none
               removed        overflow (range) 47, bounds (range) 8, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      6 regions (1209 items), validated
-function P256.toJacSecret  (lib/crypto/ecdsa.clv:12813)
+function P256.toJacSecret  (lib/crypto/ecdsa.clv:13011)
   checks      remaining      none
   schedule    reordered      36 regions (1187 items), validated
-function P256.fromJacSecret  (lib/crypto/ecdsa.clv:12815)
+function P256.fromJacSecret  (lib/crypto/ecdsa.clv:13013)
   checks      remaining      none
   schedule    reordered      36 regions (1187 items), validated
-function P256.dblsJSecret  (lib/crypto/ecdsa.clv:12826)
+function P256.dblsJSecret  (lib/crypto/ecdsa.clv:13024)
   checks      remaining      none
   schedule    reordered      98 regions (3244 items), validated
-function P256.addJSecret  (lib/crypto/ecdsa.clv:12862)
+function P256.addJSecret  (lib/crypto/ecdsa.clv:13060)
   checks      remaining      none
   schedule    reordered      198 regions (6446 items), validated
-function P256.mulJacSecret  (lib/crypto/ecdsa.clv:12907)
+function P256.mulJacSecret  (lib/crypto/ecdsa.clv:13105)
   checks      remaining      none
               removed        overflow (range) 75, bounds (range) 13, overflow (linear (1 facts, certificate checked)) 12
   schedule    reordered      126 regions (7203 items), validated
-function P256.mulShiftRoundSecret  (lib/crypto/ecdsa.clv:12943)
+function P256.mulShiftRoundSecret  (lib/crypto/ecdsa.clv:13141)
   checks      remaining      none
   schedule    reordered      1 regions (266 items), validated
-function P256.highSecret  (lib/crypto/ecdsa.clv:12969)
+function P256.highSecret  (lib/crypto/ecdsa.clv:13167)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function P256.mulGlvSecret  (lib/crypto/ecdsa.clv:12979)
+function P256.mulGlvSecret  (lib/crypto/ecdsa.clv:13177)
   checks      remaining      none
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      298 regions (9182 items), validated
-function P256.encodePublicFromSecret  (lib/crypto/ecdsa.clv:13019)
+function P256.encodePublicFromSecret  (lib/crypto/ecdsa.clv:13217)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function P256.ecdh  (lib/crypto/ecdsa.clv:13035)
+function P256.ecdh  (lib/crypto/ecdsa.clv:13233)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function P384.neg  (lib/crypto/ecdsa.clv:12038)
+function P384.neg  (lib/crypto/ecdsa.clv:12236)
   checks      remaining      none
   schedule    reordered      1 regions (52 items), validated
-function P384.isIdentity  (lib/crypto/ecdsa.clv:12039)
+function P384.isIdentity  (lib/crypto/ecdsa.clv:12237)
   checks      remaining      none
   schedule    reordered      1 regions (14 items), validated
-function P384.addA0  (lib/crypto/ecdsa.clv:12048)
+function P384.addA0  (lib/crypto/ecdsa.clv:12246)
   checks      remaining      none
   schedule    reordered      1 regions (67 items), validated
-function P384.addAm3  (lib/crypto/ecdsa.clv:12080)
+function P384.addAm3  (lib/crypto/ecdsa.clv:12278)
   checks      remaining      none
   schedule    reordered      1 regions (87 items), validated
-function P384.addAny  (lib/crypto/ecdsa.clv:12122)
+function P384.addAny  (lib/crypto/ecdsa.clv:12320)
   checks      remaining      none
   schedule    reordered      1 regions (80 items), validated
-function P384.dblA0  (lib/crypto/ecdsa.clv:12164)
+function P384.dblA0  (lib/crypto/ecdsa.clv:12362)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function P384.dblAm3  (lib/crypto/ecdsa.clv:12187)
+function P384.dblAm3  (lib/crypto/ecdsa.clv:12385)
   checks      remaining      none
   schedule    reordered      1 regions (70 items), validated
-function P384.dblAny  (lib/crypto/ecdsa.clv:12226)
+function P384.dblAny  (lib/crypto/ecdsa.clv:12424)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function P384.toAffine  (lib/crypto/ecdsa.clv:12270)
+function P384.toAffine  (lib/crypto/ecdsa.clv:12468)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function P384.bitAt  (lib/crypto/ecdsa.clv:12292)
+function P384.bitAt  (lib/crypto/ecdsa.clv:12490)
   checks      remaining      none
               removed        bounds (range) 1
-function P384.window  (lib/crypto/ecdsa.clv:12295)
+function P384.window  (lib/crypto/ecdsa.clv:12493)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function P384.lookup  (lib/crypto/ecdsa.clv:12305)
+function P384.lookup  (lib/crypto/ecdsa.clv:12503)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (96 items), validated
-function P384.toJac  (lib/crypto/ecdsa.clv:12323)
+function P384.toJac  (lib/crypto/ecdsa.clv:12521)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function P384.dblJ  (lib/crypto/ecdsa.clv:12329)
+function P384.dblJ  (lib/crypto/ecdsa.clv:12527)
   checks      remaining      none
   schedule    reordered      5 regions (72 items), validated
-function P384.dbl5JJ  (lib/crypto/ecdsa.clv:12361)
+function P384.dbl5JJ  (lib/crypto/ecdsa.clv:12559)
   checks      remaining      none
   schedule    reordered      5 regions (91 items), validated
-function P384.mulPlain  (lib/crypto/ecdsa.clv:12380)
+function P384.mulPlain  (lib/crypto/ecdsa.clv:12578)
   checks      remaining      overflow 2
               removed        overflow (range) 47, bounds (range) 11, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      3 regions (125 items), validated
-function P384.orderWords  (lib/crypto/ecdsa.clv:12393)
+function P384.orderWords  (lib/crypto/ecdsa.clv:12591)
   checks      remaining      none
   schedule    reordered      1 regions (14 items), validated
-function P384.mul2  (lib/crypto/ecdsa.clv:12404)
+function P384.mul2  (lib/crypto/ecdsa.clv:12602)
   checks      remaining      overflow 4
               removed        overflow (range) 94, bounds (range) 22, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      1 regions (13 items), validated
-function P384.encode  (lib/crypto/ecdsa.clv:12418)
+function P384.encode  (lib/crypto/ecdsa.clv:12616)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function P384.decode  (lib/crypto/ecdsa.clv:12433)
+function P384.decode  (lib/crypto/ecdsa.clv:12631)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
-function P384.reduceToScalar  (lib/crypto/ecdsa.clv:12460)
+function P384.reduceToScalar  (lib/crypto/ecdsa.clv:12658)
   checks      remaining      none
   schedule    reordered      2 regions (32 items), validated
-function P384.ecdsaVerify  (lib/crypto/ecdsa.clv:12480)
+function P384.ecdsaVerify  (lib/crypto/ecdsa.clv:12678)
   checks      remaining      none
   schedule    reordered      5 regions (103 items), validated
-function P384.negSecret  (lib/crypto/ecdsa.clv:12518)
+function P384.negSecret  (lib/crypto/ecdsa.clv:12716)
   checks      remaining      none
   schedule    reordered      1 regions (53 items), validated
-function P384.isIdentitySecret  (lib/crypto/ecdsa.clv:12519)
+function P384.isIdentitySecret  (lib/crypto/ecdsa.clv:12717)
   checks      remaining      none
   schedule    reordered      1 regions (14 items), validated
-function P384.addA0Secret  (lib/crypto/ecdsa.clv:12534)
+function P384.addA0Secret  (lib/crypto/ecdsa.clv:12732)
   checks      remaining      none
   schedule    reordered      1 regions (67 items), validated
-function P384.addAm3Secret  (lib/crypto/ecdsa.clv:12565)
+function P384.addAm3Secret  (lib/crypto/ecdsa.clv:12763)
   checks      remaining      none
   schedule    reordered      1 regions (87 items), validated
-function P384.addAnySecret  (lib/crypto/ecdsa.clv:12606)
+function P384.addAnySecret  (lib/crypto/ecdsa.clv:12804)
   checks      remaining      none
   schedule    reordered      1 regions (80 items), validated
-function P384.dblA0Secret  (lib/crypto/ecdsa.clv:12644)
+function P384.dblA0Secret  (lib/crypto/ecdsa.clv:12842)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function P384.dblAm3Secret  (lib/crypto/ecdsa.clv:12666)
+function P384.dblAm3Secret  (lib/crypto/ecdsa.clv:12864)
   checks      remaining      none
   schedule    reordered      1 regions (70 items), validated
-function P384.dblAnySecret  (lib/crypto/ecdsa.clv:12704)
+function P384.dblAnySecret  (lib/crypto/ecdsa.clv:12902)
   checks      remaining      none
   schedule    reordered      1 regions (64 items), validated
-function P384.toAffineSecret  (lib/crypto/ecdsa.clv:12739)
+function P384.toAffineSecret  (lib/crypto/ecdsa.clv:12937)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function P384.bitAtSecret  (lib/crypto/ecdsa.clv:12754)
+function P384.bitAtSecret  (lib/crypto/ecdsa.clv:12952)
   checks      remaining      none
               removed        bounds (range) 1
-function P384.windowSecret  (lib/crypto/ecdsa.clv:12757)
+function P384.windowSecret  (lib/crypto/ecdsa.clv:12955)
   checks      remaining      overflow 2
               removed        bounds (range) 6, overflow (linear (1 facts, certificate checked)) 11, overflow (linear (2 facts, certificate checked)) 16, overflow (linear (3 facts, certificate checked)) 1
   schedule    reordered      2 regions (12 items), validated
-function P384.lookupSecret  (lib/crypto/ecdsa.clv:12770)
+function P384.lookupSecret  (lib/crypto/ecdsa.clv:12968)
   checks      remaining      none
   schedule    reordered      4 regions (1717 items), validated
-function P384.mulPlainSecret  (lib/crypto/ecdsa.clv:12797)
+function P384.mulPlainSecret  (lib/crypto/ecdsa.clv:12995)
   checks      remaining      none
               removed        overflow (range) 47, bounds (range) 11, overflow (linear (1 facts, certificate checked)) 12, overflow (linear (2 facts, certificate checked)) 1
   schedule    reordered      6 regions (1751 items), validated
-function P384.toJacSecret  (lib/crypto/ecdsa.clv:12813)
+function P384.toJacSecret  (lib/crypto/ecdsa.clv:13011)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function P384.dblsJSecret  (lib/crypto/ecdsa.clv:12826)
+function P384.dblsJSecret  (lib/crypto/ecdsa.clv:13024)
   checks      remaining      none
   schedule    reordered      4 regions (110 items), validated
-function P384.addJSecret  (lib/crypto/ecdsa.clv:12862)
+function P384.addJSecret  (lib/crypto/ecdsa.clv:13060)
   checks      remaining      none
   schedule    reordered      1 regions (44 items), validated
-function P384.mulJacSecret  (lib/crypto/ecdsa.clv:12907)
+function P384.mulJacSecret  (lib/crypto/ecdsa.clv:13105)
   checks      remaining      none
               removed        overflow (range) 75, bounds (range) 16, overflow (linear (1 facts, certificate checked)) 12
   schedule    reordered      7 regions (1795 items), validated
-function P384.mulShiftRoundSecret  (lib/crypto/ecdsa.clv:12943)
+function P384.mulShiftRoundSecret  (lib/crypto/ecdsa.clv:13141)
   checks      remaining      none
   schedule    reordered      1 regions (583 items), validated
-function P384.highSecret  (lib/crypto/ecdsa.clv:12969)
+function P384.highSecret  (lib/crypto/ecdsa.clv:13167)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function P384.mulGlvSecret  (lib/crypto/ecdsa.clv:12979)
+function P384.mulGlvSecret  (lib/crypto/ecdsa.clv:13177)
   checks      remaining      none
               removed        overflow (range) 94, bounds (range) 24, overflow (linear (1 facts, certificate checked)) 24, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      2 regions (233 items), validated
-function P384.encodePublicFromSecret  (lib/crypto/ecdsa.clv:13019)
+function P384.encodePublicFromSecret  (lib/crypto/ecdsa.clv:13217)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function P384.ecdh  (lib/crypto/ecdsa.clv:13035)
+function P384.ecdh  (lib/crypto/ecdsa.clv:13233)
   checks      remaining      none
   schedule    reordered      2 regions (25 items), validated
 function k256_mulg  (lib/crypto/ecdsa.clv:60)
@@ -2025,13 +2025,13 @@ function p256_mulg  (lib/crypto/ecdsa.clv:75)
 function p384_mulg  (lib/crypto/ecdsa.clv:90)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function crypto::gcdSteps  (lib/crypto/ecdsa.clv:7595)
+function crypto::gcdSteps  (lib/crypto/ecdsa.clv:7793)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::gcdStepsSecret  (lib/crypto/ecdsa.clv:7654)
+function crypto::gcdStepsSecret  (lib/crypto/ecdsa.clv:7852)
   checks      remaining      none
   schedule    reordered      1 regions (38 items), validated
-function crypto::boothSignMagSecret  (lib/crypto/ecdsa.clv:12008)
+function crypto::boothSignMagSecret  (lib/crypto/ecdsa.clv:12206)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
 function hwSha256Maj  (lib/crypto/ecdsa.clv:23)
@@ -2067,3 +2067,72 @@ function keccakP1600  (lib/crypto/ecdsa.clv:248)
 function keccakP1600x2  (lib/crypto/ecdsa.clv:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated
+function hwAesSbox  (lib/crypto/ecdsa.clv:304)
+  checks      remaining      none
+  schedule    reordered      1 regions (119 items), validated
+function hwAesInvAffine  (lib/crypto/ecdsa.clv:427)
+  checks      remaining      none
+  schedule    reordered      1 regions (18 items), validated
+function hwAesInvSbox  (lib/crypto/ecdsa.clv:441)
+  checks      remaining      none
+  schedule    reordered      3 regions (179 items), validated
+function hwAesSwap4  (lib/crypto/ecdsa.clv:451)
+  checks      remaining      none
+  schedule    reordered      1 regions (8 items), validated
+function hwAesSwap2  (lib/crypto/ecdsa.clv:456)
+  checks      remaining      none
+  schedule    reordered      1 regions (8 items), validated
+function hwAesSwap1  (lib/crypto/ecdsa.clv:461)
+  checks      remaining      none
+  schedule    reordered      1 regions (8 items), validated
+function hwAesJoin  (lib/crypto/ecdsa.clv:469)
+  checks      remaining      none
+  schedule    reordered      1 regions (10 items), validated
+function hwAesSub  (lib/crypto/ecdsa.clv:474)
+  checks      remaining      none
+  schedule    reordered      6 regions (192 items), validated
+function hwAesInvSub  (lib/crypto/ecdsa.clv:480)
+  checks      remaining      none
+  schedule    reordered      8 regions (244 items), validated
+function hwAesPlanes4  (lib/crypto/ecdsa.clv:490)
+  checks      remaining      none
+  schedule    reordered      13 regions (148 items), validated
+function hwAesSub4  (lib/crypto/ecdsa.clv:509)
+  checks      remaining      none
+  schedule    reordered      27 regions (449 items), validated
+function hwAesXtime  (lib/crypto/ecdsa.clv:531)
+  checks      remaining      none
+  schedule    reordered      1 regions (9 items), validated
+function hwAesMixColumns  (lib/crypto/ecdsa.clv:537)
+  checks      remaining      none
+  schedule    reordered      1 regions (10 items), validated
+function hwAesInvMix  (lib/crypto/ecdsa.clv:544)
+  checks      remaining      none
+  schedule    reordered      3 regions (30 items), validated
+function hwAesMixKey  (lib/crypto/ecdsa.clv:552)
+  checks      remaining      none
+  schedule    reordered      1 regions (10 items), validated
+function aesEncRound  (lib/crypto/ecdsa.clv:559)
+  checks      remaining      none
+  schedule    reordered      7 regions (204 items), validated
+function aesEncLastRound  (lib/crypto/ecdsa.clv:567)
+  checks      remaining      none
+  schedule    reordered      6 regions (194 items), validated
+function aesDecRound  (lib/crypto/ecdsa.clv:577)
+  checks      remaining      none
+  schedule    reordered      11 regions (276 items), validated
+function aesDecLastRound  (lib/crypto/ecdsa.clv:585)
+  checks      remaining      none
+  schedule    reordered      8 regions (246 items), validated
+function aesInvMixColumns  (lib/crypto/ecdsa.clv:593)
+  checks      remaining      none
+  schedule    reordered      3 regions (30 items), validated
+function aesSubWord  (lib/crypto/ecdsa.clv:599)
+  checks      remaining      none
+  schedule    reordered      6 regions (185 items), validated
+function aesEncRound4  (lib/crypto/ecdsa.clv:606)
+  checks      remaining      none
+  schedule    reordered      32 regions (522 items), validated
+function aesEncLastRound4  (lib/crypto/ecdsa.clv:620)
+  checks      remaining      none
+  schedule    reordered      28 regions (482 items), validated

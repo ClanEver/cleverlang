@@ -1,0 +1,43 @@
+build      program                  sha256:ca523ba89c9641a59170b3c371341e429d646db48beaa38d0c8cfff20e0158c9  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
+proven     removed checks           477 (overflow 155, bounds 322)
+           preconditions            128 discharged at the call site
+           noabort                  4 (excluding resource, boundary and host traps; strict 4)
+checked    trap sites               8 (overflow 1, bounds 2, precondition 5)
+           optimizer                59 of 59 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 59 of 59; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
+           legalization             1 rewrites without a lemma: primitive expansion
+assumed    host obligations         5 exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap
+trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity left out: --no-env) (not validated: SPEC-v3 §6.8)
+           wasm-ld                  the linker clang runs (identity left out: --no-env)
+           wasm engine              the host engine runs the module as the wasm specification says
+           CPU                      executes the instructions as documented
+
+function roundKey  (lib/crypto/aes.clv:23)
+  checks      remaining      overflow 1, bounds 2
+function aes128_expand_dec  (lib/crypto/aes.clv:54)
+  checks      remaining      none
+              removed        overflow (range) 11, bounds (range) 22
+function aes128_encrypt  (lib/crypto/aes.clv:62)
+  checks      remaining      none
+              removed        overflow (range) 11, bounds (range) 22
+function aes128_decrypt  (lib/crypto/aes.clv:71)
+  checks      remaining      none
+              removed        overflow (range) 11, bounds (range) 22
+function xorOut  (lib/crypto/aes.clv:87)
+  checks      remaining      precondition 4
+              removed        overflow (branch) 2, bounds (branch) 2, bounds (linear (2 facts, certificate checked)) 4, bounds (requires off <= inp.len) 1, bounds (requires off <= o.len) 1
+  assumptions emitted        requires off <= o.len; requires off <= inp.len
+function ctr8  (lib/crypto/aes.clv:94)
+  checks      remaining      none
+              removed        overflow (range) 27, bounds (range) 54
+  preconds    discharged     by range 32
+function ctr4  (lib/crypto/aes.clv:126)
+  checks      remaining      none
+              removed        overflow (range) 19, bounds (range) 38
+  preconds    discharged     by range 16
+function aes128_ctr32  (lib/crypto/aes.clv:148)
+  checks      remaining      precondition 1
+              removed        overflow (range) 73, bounds (range) 148, bounds (branch, requires out.len == inp.len) 1, bounds (linear (4 facts, certificate checked)) 2, bounds (linear (3 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 2, bounds (linear (1 facts, certificate checked)) 1
+  preconds    discharged     by range 80
+  assumptions emitted        requires out.len == inp.len

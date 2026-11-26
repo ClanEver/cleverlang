@@ -1,0 +1,82 @@
+// Hardware intrinsics applied to secrets (SPEC-v1 §8.3): no `declassify` on the way in, and
+// every result is secret. Each export is also callable with public values only.
+
+// ---- vectors: one secret operand, or all of them ----
+
+fun k(rk: &Array<Secret<U8>, 176>, r: U64): Secret<Vec<U8, 16>> =
+  Vec<U8, 16>.loadLe(rk, 16u64 * r)
+
+// AES-128 of a public block under secret round keys; the ciphertext is declassified.
+export fun aesSecret(out: &mut Array<U8, 16>, block: &Array<U8, 16>, rk: &Array<Secret<U8>, 176>) {
+  var s: Secret<Vec<U8, 16>> = Vec<U8, 16>.loadLe(block, 0) ^ k(rk, 0)
+  for (r in 1u64 until 10u64) { s = aesEncRound(s, k(rk, r)) }
+  declassify(aesEncLastRound(s, k(rk, 10))).storeLe(out, 0)
+}
+
+// Four secret blocks, a tuple of secrets.
+export fun aesSecret4(out: &mut Array<Secret<U8>, 64>, inp: &Array<Secret<U8>, 64>,
+  key: &Array<U8, 16>) {
+  val (a, b, c, d) = aesEncRound4(Vec<U8, 16>.loadLe(inp, 0), Vec<U8, 16>.loadLe(inp, 16),
+    Vec<U8, 16>.loadLe(inp, 32), Vec<U8, 16>.loadLe(inp, 48), Vec<U8, 16>.loadLe(key, 0))
+  a.storeLe(out, 0)
+  b.storeLe(out, 16)
+  c.storeLe(out, 32)
+  d.storeLe(out, 48)
+}
+
+// A secret word, and a public one through the same intrinsic.
+export fun subWords(a: Secret<U32>, b: U32): (Secret<U32>, U32) = (aesSubWord(a), aesSubWord(b))
+
+// GHASH's product of a secret key with public data.
+export fun clmulSecret(out: &mut Array<Secret<U64>, 4>, h: &Array<Secret<U64>, 2>,
+  x: &Array<U64, 2>) {
+  val vh = Vec<U64, 2>.load(h, 0)
+  val vx = Vec<U64, 2>.load(x, 0)
+  clmulLo(vh, vx).store(out, 0)
+  clmulHi(vx, vh).store(out, 2)
+}
+
+// Four SHA-256 rounds and a schedule step on a secret state.
+export fun sha256Secret(st: &mut Array<Secret<U32>, 8>, wk: &Array<U32, 4>) {
+  val w = Vec<U32, 4>.load(wk, 0)
+  val (abcd, efgh) = sha256Rounds4(Vec<U32, 4>.load(st, 0), Vec<U32, 4>.load(st, 4), w)
+  sha256Sched4(abcd, w, w, w).store(st, 0)
+  efgh.store(st, 4)
+}
+
+// Two SHA-512 rounds and a schedule step on a secret key block.
+export fun sha512Secret(st: &mut Array<Secret<U64>, 8>, wk: &Array<U64, 2>) {
+  val w = Vec<U64, 2>.load(wk, 0)
+  val (ab, cd, ef, gh) = sha512Rounds2(Vec<U64, 2>.load(st, 0), Vec<U64, 2>.load(st, 2),
+    Vec<U64, 2>.load(st, 4), Vec<U64, 2>.load(st, 6), w)
+  sha512Sched2(ab, cd, w, w, w).store(st, 0)
+  cd.store(st, 2)
+  ef.store(st, 4)
+  gh.store(st, 6)
+}
+
+// ---- memory: a secret state in, the same state out ----
+
+export fun keccakSecret(s: &mut Array<Secret<U64>, 25>) { keccakP1600(s) }
+
+export fun keccakSecret2(s: &mut Array<Secret<U64>, 25>, t: &mut Array<Secret<U64>, 25>) {
+  keccakP1600x2(s, t)
+}
+
+// A public state stays public.
+export fun keccakPublic(s: &mut Array<U64, 25>): Bool {
+  keccakP1600(s)
+  s[0] == 0xF1258F7940E1DDE7
+}
+
+// ---- the others ----
+
+export fun crcSecret(c: Secret<U32>, b: Secret<U8>, w: U32, x: U64): Secret<U32> =
+  crc32u64(crc32u32(crc32u8(c, b), w), x)
+
+export fun dotSecret(acc: Secret<U32>, a: Secret<U8>, b: U8): Secret<U32> =
+  udotU8(Vec<U32, 4>.splat(acc), Vec<U8, 16>.splat(a), Vec<U8, 16>.splat(b)).lane(1)
+
+// ---- the label follows the value, not the type ----
+
+export fun branchPublic(w: U32): U32 = if (aesSubWord(w) == 0x63636363u32) { 1u32 } else { 0u32 }

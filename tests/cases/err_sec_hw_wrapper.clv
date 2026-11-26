@@ -1,0 +1,4 @@
+// Only the intrinsic itself takes secrets: a function that calls it is not polymorphic.
+fun sub(w: U32): U32 = aesSubWord(w)
+
+export fun f(k: Secret<U32>): Secret<U32> = sub(k)

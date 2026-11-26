@@ -1,9 +1,9 @@
-build      program                  sha256:f0b4589aaf28f0e533829fecba319faa94dbe4855928fb257a53207f24daf2f4  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:d011e2174d006c5c5ba23490e1f967bbf0401d81250d179020f4d773536ce3b5  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
 proven     removed checks           409 (bounds 109, shift 98, overflow 93, div 109)
            legalization             10 rewrites with a lemma: mulhiU 32 via a 64-bit product, narrow not, narrow unmasked op, pair add, pair bitwise, pair compare, pair lshr, pair mul, pair shl, pair sub (the algorithm; its emission as Flow is tested)
 checked    trap sites               744 (overflow 711, precondition 22, div 11)
-           optimizer                1213 of 1213 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 1213 of 1213; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+           optimizer                1239 of 1239 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 1239 of 1239; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             7 rewrites without a lemma: narrow memory access (relaxed form), narrow width conversion, pair division (helper __clever_udivmod128), pair width conversion, primitive expansion, sign extension desugaring, signed 128-bit desugaring
 assumed    laws                     3 not proven (not checked 3)

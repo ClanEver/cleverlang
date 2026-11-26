@@ -60,7 +60,8 @@ export fun hw_clmulHi(out: &mut Bytes, inp: &Bytes) {
 }
 
 inline fun readU32Le(b: &Bytes, off: U64): U32 =
-  b[off].toU32() | (b[off + 1].toU32() << 8) | (b[off + 2].toU32() << 16) | (b[off + 3].toU32() << 24)
+  b[off].toU32() | (b[off + 1].toU32() << 8) | (b[off + 2].toU32() << 16) |
+  (b[off + 3].toU32() << 24)
 
 inline fun readU64Le(b: &Bytes, off: U64): U64 =
   readU32Le(b, off).toU64() | (readU32Le(b, off + 4).toU64() << 32)
@@ -98,5 +99,71 @@ export fun hw_udotU8(out: &mut Bytes, inp: &Bytes) {
   for (i, r in inp.chunksExact(48)) {
     udotU8(Vec<U32, 4>.loadLe(r, 0), Vec<U8, 16>.loadLe(r, 16), Vec<U8, 16>.loadLe(r, 32))
       .storeLe(out, 16 * i)
+  }
+}
+
+// (s, k) -> aesEncRound(s, k): 32 bytes in, 16 out
+export fun hw_aesEncRound(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(32)) {
+    aesEncRound(Vec<U8, 16>.loadLe(r, 0), Vec<U8, 16>.loadLe(r, 16)).storeLe(out, 16 * i)
+  }
+}
+
+// (s, k) -> aesEncLastRound(s, k): 32 bytes in, 16 out
+export fun hw_aesEncLastRound(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(32)) {
+    aesEncLastRound(Vec<U8, 16>.loadLe(r, 0), Vec<U8, 16>.loadLe(r, 16)).storeLe(out, 16 * i)
+  }
+}
+
+// (s, k) -> aesDecRound(s, k): 32 bytes in, 16 out
+export fun hw_aesDecRound(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(32)) {
+    aesDecRound(Vec<U8, 16>.loadLe(r, 0), Vec<U8, 16>.loadLe(r, 16)).storeLe(out, 16 * i)
+  }
+}
+
+// (s, k) -> aesDecLastRound(s, k): 32 bytes in, 16 out
+export fun hw_aesDecLastRound(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(32)) {
+    aesDecLastRound(Vec<U8, 16>.loadLe(r, 0), Vec<U8, 16>.loadLe(r, 16)).storeLe(out, 16 * i)
+  }
+}
+
+// s -> aesInvMixColumns(s): 16 bytes in, 16 out
+export fun hw_aesInvMixColumns(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(16)) {
+    aesInvMixColumns(Vec<U8, 16>.loadLe(r, 0)).storeLe(out, 16 * i)
+  }
+}
+
+// w -> aesSubWord(w): 4 bytes in, 4 out
+export fun hw_aesSubWord(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(4)) { writeU32Le(out, 4 * i, aesSubWord(readU32Le(r, 0))) }
+}
+
+// (s0, s1, s2, s3, k) -> aesEncRound4(s0, s1, s2, s3, k): 80 bytes in, 64 out
+export fun hw_aesEncRound4(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(80)) {
+    val (a, b, c, d) = aesEncRound4(Vec<U8, 16>.loadLe(r, 0), Vec<U8, 16>.loadLe(r, 16),
+      Vec<U8, 16>.loadLe(r, 32), Vec<U8, 16>.loadLe(r, 48),
+      Vec<U8, 16>.loadLe(r, 64))
+    a.storeLe(out, 64 * i)
+    b.storeLe(out, 64 * i + 16)
+    c.storeLe(out, 64 * i + 32)
+    d.storeLe(out, 64 * i + 48)
+  }
+}
+
+// (s0, s1, s2, s3, k) -> aesEncLastRound4(s0, s1, s2, s3, k): 80 bytes in, 64 out
+export fun hw_aesEncLastRound4(out: &mut Bytes, inp: &Bytes) {
+  for (i, r in inp.chunksExact(80)) {
+    val (a, b, c, d) = aesEncLastRound4(Vec<U8, 16>.loadLe(r, 0), Vec<U8, 16>.loadLe(r, 16),
+      Vec<U8, 16>.loadLe(r, 32), Vec<U8, 16>.loadLe(r, 48),
+      Vec<U8, 16>.loadLe(r, 64))
+    a.storeLe(out, 64 * i)
+    b.storeLe(out, 64 * i + 16)
+    c.storeLe(out, 64 * i + 32)
+    d.storeLe(out, 64 * i + 48)
   }
 }

@@ -199,8 +199,8 @@ export const BOAST_BENCHMARKS = {
   ]
 };
 
-// Act IV — Real 24-module lib/crypto/ Matrix (22/24 Secret<T> constant-time verified + 2 public-only)
-export const CRYPTO_MODULES_24 = [
+// Act IV — Real 25-module lib/crypto/ Matrix (23/25 Secret<T> constant-time verified + 2 public-only)
+export const CRYPTO_MODULES_25 = [
   { file: 'x25519.clv', name: 'X25519', group: 'ECDH', secret: true, note: 'RFC 7748 Montgomery ladder + safegcd; 12.56 us (0.67x dalek)' },
   { file: 'x448.clv', name: 'X448', group: 'ECDH', secret: true, note: 'RFC 7748 Curve448 constant-time scalar multiplication' },
   { file: 'ed25519.clv', name: 'Ed25519', group: 'Signatures', secret: true, note: 'RFC 8032 signing (Secret<T>) + fast public verify (19.00 us)' },
@@ -208,6 +208,7 @@ export const CRYPTO_MODULES_24 = [
   { file: 'ecdsa.clv', name: 'ECDSA', group: 'Signatures', secret: true, note: 'RFC 6979 deterministic ECDSA over P-256 & secp256k1' },
   { file: 'mlkem768.clv', name: 'ML-KEM-768', group: 'Post-Quantum', secret: true, note: 'FIPS 203 lattice KEM; 6.59 us keygen (0.66x libcrux), 7 laws proved' },
   { file: 'chacha20poly1305.clv', name: 'ChaCha20-Poly1305', group: 'AEAD', secret: true, note: 'RFC 8439 AEAD; kernel-proved Poly1305 folding laws' },
+  { file: 'aes.clv', name: 'AES-128', group: 'Cipher', secret: true, note: 'FIPS 197 block and CTR on Arm / x86 AES instructions, bitsliced elsewhere' },
   { file: 'sha256.clv', name: 'SHA-256', group: 'Hash', secret: true, note: 'FIPS 180-4; whole-algorithm compress == spec == Arm SHA2 hw proved' },
   { file: 'sha512.clv', name: 'SHA-512', group: 'Hash', secret: true, note: 'FIPS 180-4; whole-algorithm compress == spec == Arm SHA512 hw proved' },
   { file: 'blake2b.clv', name: 'BLAKE2b', group: 'Hash', secret: true, note: 'RFC 7693 64-bit hash; parity with blake2b_simd' },
@@ -349,7 +350,7 @@ export const TRUST_AUDIT_ROWS = [
   { bucket: 'proven', key: 'proven · removed checks', target: '1,903 in x25519 · 34 in sha256 · 100% in @noabort resp', detail: 'Overflow & bounds traps deleted strictly via proven linear/range certificates.' },
   { bucket: 'proven', key: 'proven · legalization', target: '108 lemmas in Clever/Flow/LegalizeProofs.lean', detail: 'Bitvector decompositions for wasm32, JS w32, and WebGPU WGSL 1.0 verified in Lean.' },
   { bucket: 'checked', key: 'checked · optimizer TV', target: '100% of lib/crypto functions (+18.5% build cost)', detail: 'Compile-time translation validation checks every optimized function refines its input Flow IR.' },
-  { bucket: 'checked', key: 'checked · Secret<T>', target: '22 / 24 crypto modules (100% secret-handling paths)', detail: 'Statically forbids secret branches, memory indices, loop bounds, and checked traps.' },
+  { bucket: 'checked', key: 'checked · Secret<T>', target: '23 / 25 crypto modules (100% secret-handling paths)', detail: 'Statically forbids secret branches, memory indices, loop bounds, and checked traps.' },
   { bucket: 'assumed', key: 'assumed · intrinsics', target: 'Arm SHA2 / SHA512 / Keccak hardware instructions', detail: 'Proofs verify the hardware path against each intrinsic\'s reference body; CPU silicon conformance is explicitly listed under Assumed & tested on 10,000 random inputs.' },
   { bucket: 'assumed', key: 'assumed · host ABI', target: 'Exported C/Wasm buffers & Locked<A> mutexes', detail: 'Callers supply valid non-overlapping buffers and discard &mut memory on trap. Pinned in clever.lock.' },
   { bucket: 'unsafe', key: 'unsafe · blocks in repo', target: '0 lines across all crypto, KV, parsers, & GPU shaders', detail: 'Any dependency adding an unsafe block or extern contract expands its trust surface and automatically blocks the build until reviewed in clever.lock.' },
@@ -418,11 +419,11 @@ export const PIPELINE_STAGES = [
     tag: 'AFFINE + SECRECY',
     tcb: 'Kernel-checked',
     files: 'Clever/Core/, Clever/Core/Ownership.lean',
-    desc: 'Splits pure total Logic from effectful Program code. Second-class &mut borrows elaborate to pure move-in / move-out state passing, and Secret<T> enforces constant-time discipline across 22/24 crypto modules.',
+    desc: 'Splits pure total Logic from effectful Program code. Second-class &mut borrows elaborate to pure move-in / move-out state passing, and Secret<T> enforces constant-time discipline across 23/25 crypto modules.',
     guarantees: [
       ['Fragment split', 'Program calls Logic; Logic never calls Program'],
       ['Borrows', 'f(&mut x) -> x = f\'(x) (no lifetime engine)'],
-      ['Secrecy', '22/24 crypto modules verified constant-time']
+      ['Secrecy', '23/25 crypto modules verified constant-time']
     ]
   },
   {
@@ -498,7 +499,7 @@ export const TCB_CATEGORIES = {
     tagline: 'Verified automatically at compile time on every compilation unit.',
     items: [
       { name: 'Optimizer Translation Validation', scope: 'SPEC-v3 §6.12 (+18.5% build time)', detail: 'Checks that every function\'s optimized Flow IR refines its unoptimized input across inlining, constant folding, pruning, promotion, field shadows, zero fills, ghost code, and linear check removals.' },
-      { name: 'Constant-Time Secrecy Check', scope: '22/24 Crypto Modules (clever secrets)', detail: 'Statically rejects any branch, loop condition/measure, memory index, division, or trapping op that depends on Secret<T>. Explicit declassify marks every public boundary.' },
+      { name: 'Constant-Time Secrecy Check', scope: '23/25 Crypto Modules (clever secrets)', detail: 'Statically rejects any branch, loop condition/measure, memory index, division, or trapping op that depends on Secret<T>. Explicit declassify marks every public boundary.' },
       { name: 'Instruction Scheduler & Trap Counts', scope: 'Dependency Table + Remaining Traps', detail: 'Every reordered region (e.g. 244 regions in sha256.clv) is validated against the dependency graph, and every remaining trap site is itemized per function.' }
     ]
   },

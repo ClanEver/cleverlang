@@ -108,7 +108,7 @@ python3 tools/difftest.py --poison --targets interp,c,wasm,js \
   heap_ std_ unsafe_ hashmap_ mem_limit_ loop_buf_len bytes_ string json vec_ view_ sl_
 
 @@ consistency of generated test data
-inputs: runtime/ lib/std/ Clever/Cli/Runtime.lean tools/check_poseidon2_consts.py tools/gen_case_expects.py tools/gen_lean_keywords.lean tests/models/ examples/ tests/crypto/ lib/crypto/ tests/vectors/ tests/cases/
+inputs: runtime/ lib/std/ Clever/Cli/Runtime.lean tools/check_poseidon2_consts.py tools/gen_case_expects.py tools/gen_lean_keywords.lean tests/models/ tests/hw/ examples/ tests/crypto/ lib/crypto/ tests/vectors/ tests/cases/
 python3 tools/check_poseidon2_consts.py
 python3 tools/gen_case_expects.py --check
 lake env lean --run tools/gen_lean_keywords.lean --check
@@ -169,7 +169,7 @@ inputs: tests/names/ Clever/Core/
 python3 tests/names/check.py
 
 @@ hardware intrinsics: prelude checks, instruction = reference (tests/hw)
-inputs: Clever/Tests/Hw.lean tests/hw/
+inputs: Clever/Tests/Hw.lean tests/hw/ tests/models/crypto/aes_model.py tests/models/crypto/keccak_ref.py
 lake env lean Clever/Tests/Hw.lean
 python3 tests/hw/check.py
 python3 tests/hw/keccak.py

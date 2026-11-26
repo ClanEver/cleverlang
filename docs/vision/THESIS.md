@@ -68,8 +68,8 @@ improvement by this metric, and we say so.
   division, out-of-bounds access and trap behavior are all defined. There are no data races:
   the parallel construct means its sequential loop.
 - **Silent fallbacks.** A GPU kernel that does not fit the kernel profile is a compile error,
-  not a CPU run. A hardware intrinsic that would fall back to variable-time code on secret
-  data is an error unless the build says otherwise, and then the report records it.
+  not a CPU run. A hardware intrinsic never falls back to variable-time code: the reference
+  body that runs without the instruction is constant time (SPEC-v1 §8.3).
 - **Secret-dependent branches, indices, divisions and traps.** The type checker rejects them;
   the one way out is an explicit `declassify`, listed in the report.
 - **Stored references, lifetimes, exceptions, inheritance, reflection, ambient authority.**

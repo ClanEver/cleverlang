@@ -1,8 +1,8 @@
-build      program                  sha256:0a5090dbf41d7fc08aad2c8deb959278b888a2738d2f3329abfee5fb2fe7de0c  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
+build      program                  sha256:855d638a435808898c48cdd397fb325794ef1edbe12b4fe7491db0de5a74a3f3  (Core hash of the program, SPEC-v3 §6.4; `clever hash` per definition)
 target     route                    wasm-c (consensus route, SPEC-v3 §0.4: wasm32 C linked by clang/LLVM)
 proven     legalization             2 rewrites with a lemma: narrow compare, narrow unmasked op (the algorithm; its emission as Flow is tested)
 checked    trap sites               0
-           optimizer                25 of 25 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 25 of 25; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
+           optimizer                51 of 51 functions: the output refines the input, checked at compile time (SPEC-v3 §6.12); inlining (in 51 of 51; the inliners emit a certificate), fold, prune, promote, field shadows, zero fills, ghost code: validated (unproved checker, proven value rules); linear removals: validated (proven certificate checker)
 tested     passes                   Parser, Elab, Effects, Secrecy, Ownership, Moves, Lower, Optimize (loop expansion in Lower: not validated), Legalize, C printer (wasm32) (differential: interp, c, wasm, lean)
            legalization             1 rewrites without a lemma: primitive expansion
 assumed    laws                     1 not proven (not checked 1)

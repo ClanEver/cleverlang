@@ -14,12 +14,14 @@ package crypto
 // with the first padding bit (0x06 for SHA-3, 0x1f for SHAKE), and the last padding bit
 // is 0x80 in byte `rate - 1`.
 //
-// Secret data: the portable permutation and sponge path (`keccakF1600Secret`,
-// `keccakAbsorbSecret`, `keccakSqueezeSecret`, `sha3_256Secret`, `sha3_512Secret`,
-// `shake128Secret`, `shake256Secret`) is typed with `Secret<..>` (SPEC-v1 §9) and verified
-// constant-time by `clever secrets` (zero secret-dependent branches, indices, or traps,
-// zero `declassify`). The hardware-accelerated exports (`keccakF1600`, `keccakF1600x2`,
-// `sha3_*`, `shake*`) delegate to the prelude `@hw` intrinsics (`Clever/Prelude/hw.clv`).
+// Secret data: the sponge path for secrets (`keccakAbsorbSecret`, `keccakSqueezeSecret`,
+// `sha3_256Secret`, `sha3_512Secret`, `shake128Secret`, `shake256Secret`,
+// `shake256StartSecret`, `shake256BlockSecret`, `shake256Block2Secret`) is typed with
+// `Secret<..>` (SPEC-v1 §9) and verified constant-time by `clever secrets` (zero
+// secret-dependent branches, indices, or traps, zero `declassify`). Both it and the public
+// functions (`keccakF1600`, `keccakF1600x2`, `sha3_*`, `shake*`) use the prelude `@hw`
+// intrinsics (`Clever/Prelude/hw.clv`), which take secrets (§8.3). `keccakF1600Secret` is
+// the permutation written out over secrets, with the law `keccak_chi_spec`.
 //
 // Expected values: tests/models/crypto/keccak_ref.py (Python's hashlib and an independent model
 // of the permutation).
@@ -153,7 +155,7 @@ export fun shake256Block2(s0: &mut Array<U64, 25>, s1: &mut Array<U64, 25>,
   keccakStoreLanes(out1, s1, 17)
 }
 
-// ---- portable constant-time Secret<..> Keccak-f[1600] & FIPS 202 sponge (SPEC-v1 §9) ---
+// ---- constant-time Secret<..> Keccak-f[1600] & FIPS 202 sponge (SPEC-v1 §9) ---
 
 private const KECCAK_RC: Array<U64, 24> =
   [0x0000000000000001, 0x0000000000008082, 0x800000000000808a,
@@ -259,7 +261,7 @@ inline fun keccakAbsorbSecret(s: &mut Array<Secret<U64>, 25>, msg: &Slice<Secret
   val full = msg.len / rate
   for (k in 0u64 until full) {
     keccakXorLanesSecret(s, msg.sub(k * rate, rate), lanes)
-    keccakF1600Secret(s)
+    keccakP1600(s)
   }
   val t = msg.len - full * rate
   var blk: Array<Secret<U8>, 168> = [0u8; 168]
@@ -274,13 +276,13 @@ inline fun keccakSqueezeSecret(s: &mut Array<Secret<U64>, 25>, out: &mut Slice<S
   val lanes = (rate / 8).truncU32()
   val full = out.len / rate
   for (k in 0u64 until full) {
-    keccakF1600Secret(s)
+    keccakP1600(s)
     keccakStoreLanesSecret(out.sub(k * rate, rate), s, lanes)
   }
   val t = out.len - full * rate
   if (t > 0) {
     var blk: Array<Secret<U8>, 168> = [0u8; 168]
-    keccakF1600Secret(s)
+    keccakP1600(s)
     keccakStoreLanesSecret(blk, s, lanes)
     out.sub(full * rate, t).copyFrom(blk.sub(0, t))
   }
@@ -289,14 +291,14 @@ inline fun keccakSqueezeSecret(s: &mut Array<Secret<U64>, 25>, out: &mut Slice<S
 fun sha3_256Secret(out: &mut Array<Secret<U8>, 32>, msg: &Slice<Secret<U8>>) {
   var s: Array<Secret<U64>, 25> = [0u64; 25]
   keccakAbsorbSecret(s, msg, 136, 0x06)
-  keccakF1600Secret(s)
+  keccakP1600(s)
   keccakStoreLanesSecret(out, s, 4)
 }
 
 fun sha3_512Secret(out: &mut Array<Secret<U8>, 64>, msg: &Slice<Secret<U8>>) {
   var s: Array<Secret<U64>, 25> = [0u64; 25]
   keccakAbsorbSecret(s, msg, 72, 0x06)
-  keccakF1600Secret(s)
+  keccakP1600(s)
   keccakStoreLanesSecret(out, s, 8)
 }
 
@@ -312,12 +314,30 @@ fun shake256Secret(out: &mut Slice<Secret<U8>>, msg: &Slice<Secret<U8>>) {
   keccakSqueezeSecret(s, out, 136)
 }
 
+// shake256Start, shake256Block and shake256Block2 over secrets.
+fun shake256StartSecret(s: &mut Array<Secret<U64>, 25>, msg: &Slice<Secret<U8>>) {
+  s.fill(0u64)
+  keccakAbsorbSecret(s, msg, 136, 0x1f)
+}
+
+fun shake256BlockSecret(s: &mut Array<Secret<U64>, 25>, out: &mut Array<Secret<U8>, 136>) {
+  keccakP1600(s)
+  keccakStoreLanesSecret(out, s, 17)
+}
+
+fun shake256Block2Secret(s0: &mut Array<Secret<U64>, 25>, s1: &mut Array<Secret<U64>, 25>,
+  out0: &mut Array<Secret<U8>, 136>, out1: &mut Array<Secret<U8>, 136>) {
+  keccakP1600x2(s0, s1)
+  keccakStoreLanesSecret(out0, s0, 17)
+  keccakStoreLanesSecret(out1, s1, 17)
+}
+
 // ---- laws ----------------------------------------------------------------------------
 
 // Keccak chi step is equivalent to bitwise `a ^ ((b ^ ~0) & c)` and preserves `a` when `c == 0`.
 law keccak_chi_spec(a: U64, b: U64, c: U64):
   keccakChiSecret(a, b, c) == (a ^ ((b ^ 0xFFFFFFFFFFFFFFFFu64) & c)) &&
-    keccakChiSecret(a, b, 0u64) == a
+  keccakChiSecret(a, b, 0u64) == a
   proof by
     simp
     bv
@@ -332,5 +352,5 @@ law keccak_pad_domain_sep(ds: U8):
 // the lane count is exact (rate = 8 * lanes) and rate <= 168 (the 168-byte scratch block).
 law keccak_fips202_rates(rate: U64):
   (rate != 168u64 && rate != 136u64 && rate != 72u64) ||
-    (rate <= 168u64 && (rate / 8u64) * 8u64 == rate && rate / 8u64 < 25u64)
+  (rate <= 168u64 && (rate / 8u64) * 8u64 == rate && rate / 8u64 < 25u64)
   proof by bv

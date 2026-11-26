@@ -1,0 +1,2 @@
+// The result of an intrinsic on a secret is secret: it cannot be returned as public.
+export fun f(k: Secret<U32>): U32 = aesSubWord(k)

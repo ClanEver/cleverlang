@@ -286,6 +286,350 @@ fun clmulLo(a: Vec<U64, 2>, b: Vec<U64, 2>): Vec<U64, 2> = hwClmul64(a.lane(0), 
 @hw("clmulHi")
 fun clmulHi(a: Vec<U64, 2>, b: Vec<U64, 2>): Vec<U64, 2> = hwClmul64(a.lane(1), b.lane(1))
 
+// ---- AES (FIPS 197) ---------------------------------------------------------------------
+//
+// Byte i of a block (FIPS 197 §3.4: state row r, column c at i = r + 4c) is lane i of the
+// `Vec<U8, 16>`. The round functions have the x86 shape, the round key added last, so one
+// source is one instruction on x86 and an AESE/AESMC (AESD/AESIMC) pair on Arm: there the
+// addition of the round key becomes the key operand of the next round's AESE.
+//
+// The references are constant time: no table and no branch. SubBytes is the Boolean circuit
+// of Boyar and Peralta (115 gates; "A new combinational logic minimization technique with
+// applications to cryptology", SEA 2010) on eight words, x0 holding the top bit of every
+// byte and x7 the low bit. The bits are brought into that form by swapping bit groups
+// between words (`hwAesSwap4`, `hwAesSwap2`, `hwAesSwap1`). One block fills two of every
+// eight bit positions and four blocks fill all of them, so where the reference is the code
+// `aesEncRound4` costs a third of four `aesEncRound`.
+
+inline fun hwAesSbox(
+  x0: U64, x1: U64, x2: U64, x3: U64, x4: U64, x5: U64, x6: U64, x7: U64
+): (U64, U64, U64, U64, U64, U64, U64, U64) {
+  val y14 = x3 ^ x5
+  val y13 = x0 ^ x6
+  val y9 = x0 ^ x3
+  val y8 = x0 ^ x5
+  val t0 = x1 ^ x2
+  val y1 = t0 ^ x7
+  val y4 = y1 ^ x3
+  val y12 = y13 ^ y14
+  val y2 = y1 ^ x0
+  val y5 = y1 ^ x6
+  val y3 = y5 ^ y8
+  val t1 = x4 ^ y12
+  val y15 = t1 ^ x5
+  val y20 = t1 ^ x1
+  val y6 = y15 ^ x7
+  val y10 = y15 ^ t0
+  val y11 = y20 ^ y9
+  val y7 = x7 ^ y11
+  val y17 = y10 ^ y11
+  val y19 = y10 ^ y8
+  val y16 = t0 ^ y11
+  val y21 = y13 ^ y16
+  val y18 = x0 ^ y16
+  val t2 = y12 & y15
+  val t3 = y3 & y6
+  val t4 = t3 ^ t2
+  val t5 = y4 & x7
+  val t6 = t5 ^ t2
+  val t7 = y13 & y16
+  val t8 = y5 & y1
+  val t9 = t8 ^ t7
+  val t10 = y2 & y7
+  val t11 = t10 ^ t7
+  val t12 = y9 & y11
+  val t13 = y14 & y17
+  val t14 = t13 ^ t12
+  val t15 = y8 & y10
+  val t16 = t15 ^ t12
+  val t17 = t4 ^ t14
+  val t18 = t6 ^ t16
+  val t19 = t9 ^ t14
+  val t20 = t11 ^ t16
+  val t21 = t17 ^ y20
+  val t22 = t18 ^ y19
+  val t23 = t19 ^ y21
+  val t24 = t20 ^ y18
+  val t25 = t21 ^ t22
+  val t26 = t21 & t23
+  val t27 = t24 ^ t26
+  val t28 = t25 & t27
+  val t29 = t28 ^ t22
+  val t30 = t23 ^ t24
+  val t31 = t22 ^ t26
+  val t32 = t31 & t30
+  val t33 = t32 ^ t24
+  val t34 = t23 ^ t33
+  val t35 = t27 ^ t33
+  val t36 = t24 & t35
+  val t37 = t36 ^ t34
+  val t38 = t27 ^ t36
+  val t39 = t29 & t38
+  val t40 = t25 ^ t39
+  val t41 = t40 ^ t37
+  val t42 = t29 ^ t33
+  val t43 = t29 ^ t40
+  val t44 = t33 ^ t37
+  val t45 = t42 ^ t41
+  val z0 = t44 & y15
+  val z1 = t37 & y6
+  val z2 = t33 & x7
+  val z3 = t43 & y16
+  val z4 = t40 & y1
+  val z5 = t29 & y7
+  val z6 = t42 & y11
+  val z7 = t45 & y17
+  val z8 = t41 & y10
+  val z9 = t44 & y12
+  val z10 = t37 & y3
+  val z11 = t33 & y4
+  val z12 = t43 & y13
+  val z13 = t40 & y5
+  val z14 = t29 & y2
+  val z15 = t42 & y9
+  val z16 = t45 & y14
+  val z17 = t41 & y8
+  val t46 = z15 ^ z16
+  val t47 = z10 ^ z11
+  val t48 = z5 ^ z13
+  val t49 = z9 ^ z10
+  val t50 = z2 ^ z12
+  val t51 = z2 ^ z5
+  val t52 = z7 ^ z8
+  val t53 = z0 ^ z3
+  val t54 = z6 ^ z7
+  val t55 = z16 ^ z17
+  val t56 = z12 ^ t48
+  val t57 = t50 ^ t53
+  val t58 = z4 ^ t46
+  val t59 = z3 ^ t54
+  val t60 = t46 ^ t57
+  val t61 = z14 ^ t57
+  val t62 = t52 ^ t58
+  val t63 = t49 ^ t58
+  val t64 = z4 ^ t59
+  val t65 = t61 ^ t62
+  val t66 = z1 ^ t63
+  val s0 = t59 ^ t63
+  val s6 = t56 ^ ~t62
+  val s7 = t48 ^ ~t60
+  val t67 = t64 ^ t65
+  val s3 = t53 ^ t66
+  val s4 = t51 ^ t66
+  val s5 = t47 ^ t65
+  val s1 = t64 ^ ~s3
+  val s2 = t55 ^ ~t67
+  (s0, s1, s2, s3, s4, s5, s6, s7)
+}
+
+// The inverse of the S-box's affine map (with its constant): S^-1 = B . S . B for this map B,
+// because S is the affine map after an inversion that is its own inverse.
+inline fun hwAesInvAffine(
+  x0: U64, x1: U64, x2: U64, x3: U64, x4: U64, x5: U64, x6: U64, x7: U64
+): (U64, U64, U64, U64, U64, U64, U64, U64) =
+  (
+    x1 ^ x3 ^ x6,
+    x2 ^ x4 ^ x7,
+    x0 ^ x3 ^ x5,
+    x1 ^ x4 ^ x6,
+    x2 ^ x5 ^ x7,
+    ~(x0 ^ x3 ^ x6),
+    x1 ^ x4 ^ x7,
+    ~(x0 ^ x2 ^ x5)
+  )
+
+inline fun hwAesInvSbox(
+  x0: U64, x1: U64, x2: U64, x3: U64, x4: U64, x5: U64, x6: U64, x7: U64
+): (U64, U64, U64, U64, U64, U64, U64, U64) {
+  val (a0, a1, a2, a3, a4, a5, a6, a7) = hwAesInvAffine(x0, x1, x2, x3, x4, x5, x6, x7)
+  val (b0, b1, b2, b3, b4, b5, b6, b7) = hwAesSbox(a0, a1, a2, a3, a4, a5, a6, a7)
+  hwAesInvAffine(b0, b1, b2, b3, b4, b5, b6, b7)
+}
+
+// Exchange the high 4 (2, 1) bits of every 8 (4, 2) bit group of `x` with the low ones of
+// `y`. Each is its own inverse.
+inline fun hwAesSwap4(x: U64, y: U64): (U64, U64) =
+  (
+    (x & 0x0F0F0F0F0F0F0F0F) | ((y & 0x0F0F0F0F0F0F0F0F) << 4),
+    ((x >> 4) & 0x0F0F0F0F0F0F0F0F) | (y & 0xF0F0F0F0F0F0F0F0)
+  )
+inline fun hwAesSwap2(x: U64, y: U64): (U64, U64) =
+  (
+    (x & 0x3333333333333333) | ((y & 0x3333333333333333) << 2),
+    ((x >> 2) & 0x3333333333333333) | (y & 0xCCCCCCCCCCCCCCCC)
+  )
+inline fun hwAesSwap1(x: U64, y: U64): (U64, U64) =
+  (
+    (x & 0x5555555555555555) | ((y & 0x5555555555555555) << 1),
+    ((x >> 1) & 0x5555555555555555) | (y & 0xAAAAAAAAAAAAAAAA)
+  )
+
+// The four words whose bit 0 of each nibble is bit 0, 1, 2, 3 of that nibble of `x` (the
+// other bits are not read again), and back.
+inline fun hwAesJoin(b0: U64, b1: U64, b2: U64, b3: U64): U64 =
+  (b0 & 0x1111111111111111) | ((b1 & 0x1111111111111111) << 1) |
+  ((b2 & 0x1111111111111111) << 2) | ((b3 & 0x1111111111111111) << 3)
+
+// SubBytes and InvSubBytes of the 16 bytes of `lo`, `hi`.
+inline fun hwAesSub(lo: U64, hi: U64): (U64, U64) {
+  val (a, b) = hwAesSwap4(lo, hi)
+  val (s0, s1, s2, s3, s4, s5, s6, s7) =
+    hwAesSbox(b >> 3, b >> 2, b >> 1, b, a >> 3, a >> 2, a >> 1, a)
+  hwAesSwap4(hwAesJoin(s7, s6, s5, s4), hwAesJoin(s3, s2, s1, s0))
+}
+inline fun hwAesInvSub(lo: U64, hi: U64): (U64, U64) {
+  val (a, b) = hwAesSwap4(lo, hi)
+  val (s0, s1, s2, s3, s4, s5, s6, s7) =
+    hwAesInvSbox(b >> 3, b >> 2, b >> 1, b, a >> 3, a >> 2, a >> 1, a)
+  hwAesSwap4(hwAesJoin(s7, s6, s5, s4), hwAesJoin(s3, s2, s1, s0))
+}
+
+// The bits of the 64 bytes of four blocks (low and high word of each) as bit planes, plane i
+// holding bit i of every byte, and back: an 8 by 8 bit transposition of the words, which is
+// undone by the same swaps in the opposite order.
+inline fun hwAesPlanes4(
+  l0: U64, h0: U64, l1: U64, h1: U64, l2: U64, h2: U64, l3: U64, h3: U64
+): (U64, U64, U64, U64, U64, U64, U64, U64) {
+  val (a0, b0) = hwAesSwap4(l0, h0)
+  val (a1, b1) = hwAesSwap4(l1, h1)
+  val (a2, b2) = hwAesSwap4(l2, h2)
+  val (a3, b3) = hwAesSwap4(l3, h3)
+  val (c0, c2) = hwAesSwap2(a0, a2)
+  val (c1, c3) = hwAesSwap2(a1, a3)
+  val (d0, d2) = hwAesSwap2(b0, b2)
+  val (d1, d3) = hwAesSwap2(b1, b3)
+  val (p0, p1) = hwAesSwap1(c0, c1)
+  val (p2, p3) = hwAesSwap1(c2, c3)
+  val (p4, p5) = hwAesSwap1(d0, d1)
+  val (p6, p7) = hwAesSwap1(d2, d3)
+  (p0, p1, p2, p3, p4, p5, p6, p7)
+}
+
+// SubBytes of four blocks.
+inline fun hwAesSub4(
+  l0: U64, h0: U64, l1: U64, h1: U64, l2: U64, h2: U64, l3: U64, h3: U64
+): (U64, U64, U64, U64, U64, U64, U64, U64) {
+  val (p0, p1, p2, p3, p4, p5, p6, p7) = hwAesPlanes4(l0, h0, l1, h1, l2, h2, l3, h3)
+  val (s0, s1, s2, s3, s4, s5, s6, s7) = hwAesSbox(p7, p6, p5, p4, p3, p2, p1, p0)
+  // the swaps in the opposite order
+  val (c0, c1) = hwAesSwap1(s7, s6)
+  val (c2, c3) = hwAesSwap1(s5, s4)
+  val (d0, d1) = hwAesSwap1(s3, s2)
+  val (d2, d3) = hwAesSwap1(s1, s0)
+  val (a0, a2) = hwAesSwap2(c0, c2)
+  val (a1, a3) = hwAesSwap2(c1, c3)
+  val (b0, b2) = hwAesSwap2(d0, d2)
+  val (b1, b3) = hwAesSwap2(d1, d3)
+  val (m0, n0) = hwAesSwap4(a0, b0)
+  val (m1, n1) = hwAesSwap4(a1, b1)
+  val (m2, n2) = hwAesSwap4(a2, b2)
+  val (m3, n3) = hwAesSwap4(a3, b3)
+  (m0, n0, m1, n1, m2, n2, m3, n3)
+}
+
+// Every byte times x in GF(2^8) = GF(2)[x] / (x^8 + x^4 + x^3 + x + 1).
+inline fun hwAesXtime(v: Vec<U32, 4>): Vec<U32, 4> {
+  val m = v & Vec<U32, 4>.splat(0x80808080)
+  ((v ^ m) << 1) ^ ((m -% (m >> 7)) & Vec<U32, 4>.splat(0x1B1B1B1B))
+}
+
+// MixColumns: byte i of a column becomes 2 a[i] + 3 a[i+1] + a[i+2] + a[i+3].
+inline fun hwAesMixColumns(v: Vec<U32, 4>): Vec<U32, 4> {
+  val r = rotr(v, 8)
+  val t = v ^ r
+  hwAesXtime(t) ^ r ^ rotr(t, 16)
+}
+
+// InvMixColumns: MixColumns after the circulant (5, 0, 4, 0).
+inline fun hwAesInvMix(v: Vec<U32, 4>): Vec<U32, 4> =
+  hwAesMixColumns(v ^ hwAesXtime(hwAesXtime(v ^ rotr(v, 16))))
+
+inline fun hwAesShiftRows(s: Vec<U8, 16>): Vec<U64, 2> =
+  Vec<U64, 2>.from(s.shuffle(0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11))
+inline fun hwAesInvShiftRows(s: Vec<U8, 16>): Vec<U64, 2> =
+  Vec<U64, 2>.from(s.shuffle(0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3))
+
+inline fun hwAesMixKey(lo: U64, hi: U64, k: Vec<U8, 16>): Vec<U8, 16> =
+  Vec<U8, 16>.from(hwAesMixColumns(Vec<U32, 4>.from(Vec<U64, 2>(lo, hi)))) ^ k
+inline fun hwAesKey(lo: U64, hi: U64, k: Vec<U8, 16>): Vec<U8, 16> =
+  Vec<U8, 16>.from(Vec<U64, 2>(lo, hi)) ^ k
+
+// MixColumns(ShiftRows(SubBytes(s))) ^ k.
+// Arm: AESE, AESMC, EOR (the EOR folds into the next AESE). x86: AESENC.
+@hw("aesEncRound")
+fun aesEncRound(s: Vec<U8, 16>, k: Vec<U8, 16>): Vec<U8, 16> {
+  val v = hwAesShiftRows(s)
+  val (lo, hi) = hwAesSub(v.lane(0), v.lane(1))
+  hwAesMixKey(lo, hi, k)
+}
+
+// ShiftRows(SubBytes(s)) ^ k. Arm: AESE, EOR. x86: AESENCLAST.
+@hw("aesEncLastRound")
+fun aesEncLastRound(s: Vec<U8, 16>, k: Vec<U8, 16>): Vec<U8, 16> {
+  val v = hwAesShiftRows(s)
+  val (lo, hi) = hwAesSub(v.lane(0), v.lane(1))
+  hwAesKey(lo, hi, k)
+}
+
+// InvMixColumns(InvSubBytes(InvShiftRows(s))) ^ k: a round of the equivalent inverse cipher
+// (FIPS 197 §5.3.5), whose middle round keys are aesInvMixColumns of the encryption's.
+// Arm: AESD, AESIMC, EOR. x86: AESDEC.
+@hw("aesDecRound")
+fun aesDecRound(s: Vec<U8, 16>, k: Vec<U8, 16>): Vec<U8, 16> {
+  val v = hwAesInvShiftRows(s)
+  val (lo, hi) = hwAesInvSub(v.lane(0), v.lane(1))
+  Vec<U8, 16>.from(hwAesInvMix(Vec<U32, 4>.from(Vec<U64, 2>(lo, hi)))) ^ k
+}
+
+// InvSubBytes(InvShiftRows(s)) ^ k. Arm: AESD, EOR. x86: AESDECLAST.
+@hw("aesDecLastRound")
+fun aesDecLastRound(s: Vec<U8, 16>, k: Vec<U8, 16>): Vec<U8, 16> {
+  val v = hwAesInvShiftRows(s)
+  val (lo, hi) = hwAesInvSub(v.lane(0), v.lane(1))
+  hwAesKey(lo, hi, k)
+}
+
+// InvMixColumns(s). Arm: AESIMC. x86: AESIMC.
+@hw("aesInvMixColumns")
+fun aesInvMixColumns(s: Vec<U8, 16>): Vec<U8, 16> =
+  Vec<U8, 16>.from(hwAesInvMix(Vec<U32, 4>.from(s)))
+
+// SubWord (FIPS 197 §5.2): the S-box on the four bytes of `w`. For the key schedule.
+// Arm: AESE of the word in every column, where ShiftRows changes nothing. x86: AESENCLAST.
+@hw("aesSubWord")
+fun aesSubWord(w: U32): U32 {
+  val (lo, _) = hwAesSub(w.toU64(), 0u64)
+  lo.truncU32()
+}
+
+// Four blocks under one round key: each result is aesEncRound(s_i, k).
+@hw("aesEncRound4")
+fun aesEncRound4(
+  s0: Vec<U8, 16>, s1: Vec<U8, 16>, s2: Vec<U8, 16>, s3: Vec<U8, 16>, k: Vec<U8, 16>
+): (Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>) {
+  val v0 = hwAesShiftRows(s0)
+  val v1 = hwAesShiftRows(s1)
+  val v2 = hwAesShiftRows(s2)
+  val v3 = hwAesShiftRows(s3)
+  val (l0, h0, l1, h1, l2, h2, l3, h3) = hwAesSub4(v0.lane(0), v0.lane(1), v1.lane(0),
+    v1.lane(1), v2.lane(0), v2.lane(1), v3.lane(0), v3.lane(1))
+  (hwAesMixKey(l0, h0, k), hwAesMixKey(l1, h1, k), hwAesMixKey(l2, h2, k), hwAesMixKey(l3, h3, k))
+}
+
+// Four blocks: each result is aesEncLastRound(s_i, k).
+@hw("aesEncLastRound4")
+fun aesEncLastRound4(
+  s0: Vec<U8, 16>, s1: Vec<U8, 16>, s2: Vec<U8, 16>, s3: Vec<U8, 16>, k: Vec<U8, 16>
+): (Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>) {
+  val v0 = hwAesShiftRows(s0)
+  val v1 = hwAesShiftRows(s1)
+  val v2 = hwAesShiftRows(s2)
+  val v3 = hwAesShiftRows(s3)
+  val (l0, h0, l1, h1, l2, h2, l3, h3) = hwAesSub4(v0.lane(0), v0.lane(1), v1.lane(0),
+    v1.lane(1), v2.lane(0), v2.lane(1), v3.lane(0), v3.lane(1))
+  (hwAesKey(l0, h0, k), hwAesKey(l1, h1, k), hwAesKey(l2, h2, k), hwAesKey(l3, h3, k))
+}
+
 // ---- IEEE 802.3 CRC-32 (reflected polynomial 0xEDB88320) -----------------------------
 
 // 32-bit reflected CRC-32 step (4 little-endian bytes), branchless and constant time.

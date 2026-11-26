@@ -32,8 +32,12 @@ package crypto
 // NTT / inverse NTT, CBD noise sampling, polynomial arithmetic, encoding/decoding, message
 // embedding/extraction, and K-PKE decryption (`mlkemPkeDecrypt`) are checked by `Secret<..>`
 // (SPEC-v1 §9): no branch, index, division or shift amount depends on a secret. Public matrix
-// rejection sampling (`mlkemSampleNtt*`) and SHAKE/SHA-3 calls (`keccak.clv`, backed by
-// `@hw keccakP1600`) remain public.
+// rejection sampling (`mlkemSampleNtt*`) is on public data. The seeds d and z, the message m,
+// the coins and the hashes of them are secret: SHA3-512 and SHAKE256 run on secrets (the
+// `..Secret` functions of `keccak.clv`, on the intrinsics `keccakP1600` / `keccakP1600x2`).
+// `declassify` marks what the standard publishes: rho and t-hat (the encapsulation key), the
+// ciphertext (K-PKE.Encrypt declassifies it also in decapsulation, which compares the
+// re-encryption without a branch), and the verdict of `mlkem768CheckDk`.
 //
 // Expected values: tests/models/crypto/mlkem768_ref.py, a textbook Python model checked against
 // the NIST ACVP vectors for ML-KEM-768 (key generation, encapsulation, decapsulation
@@ -375,32 +379,32 @@ fun mlkemCbd2(p: &mut Array<Secret<U16>, 256>, buf: &Array<Secret<U8>, 128>) {
 }
 
 // A noise polynomial: SamplePolyCBD_2(PRF_2(sigma, nonce)), PRF = SHAKE256 (secret).
-fun mlkemNoise(p: &mut Array<Secret<U16>, 256>, sigma: &Array<U8, 32>, nonce: U8) {
-  var s: Array<U64, 25> = [0; 25]
-  var seed: Array<U8, 33> = [0; 33]
-  var buf: Array<U8, 136> = [0; 136]
+fun mlkemNoise(p: &mut Array<Secret<U16>, 256>, sigma: &Array<Secret<U8>, 32>, nonce: U8) {
+  var s: Array<Secret<U64>, 25> = [0; 25]
+  var seed: Array<Secret<U8>, 33> = [0; 33]
+  var buf: Array<Secret<U8>, 136> = [0; 136]
   seed.sub(0, 32).copyFrom(sigma)
   seed[32] = nonce
-  shake256Start(s, seed)
-  shake256Block(s, buf)
+  shake256StartSecret(s, seed)
+  shake256BlockSecret(s, buf)
   mlkemCbd2(p, buf.sub(0, 128))
 }
 
 // Two noise polynomials at once (the two SHAKE256 states permuted together):
 // p0 = mlkemNoise(sigma, nonce0), p1 = mlkemNoise(sigma, nonce1).
 fun mlkemNoise2(p0: &mut Array<Secret<U16>, 256>, p1: &mut Array<Secret<U16>, 256>,
-  sigma: &Array<U8, 32>, nonce0: U8, nonce1: U8) {
-  var s0: Array<U64, 25> = [0; 25]
-  var s1: Array<U64, 25> = [0; 25]
-  var seed: Array<U8, 33> = [0; 33]
-  var buf0: Array<U8, 136> = [0; 136]
-  var buf1: Array<U8, 136> = [0; 136]
+  sigma: &Array<Secret<U8>, 32>, nonce0: U8, nonce1: U8) {
+  var s0: Array<Secret<U64>, 25> = [0; 25]
+  var s1: Array<Secret<U64>, 25> = [0; 25]
+  var seed: Array<Secret<U8>, 33> = [0; 33]
+  var buf0: Array<Secret<U8>, 136> = [0; 136]
+  var buf1: Array<Secret<U8>, 136> = [0; 136]
   seed.sub(0, 32).copyFrom(sigma)
   seed[32] = nonce0
-  shake256Start(s0, seed)
+  shake256StartSecret(s0, seed)
   seed[32] = nonce1
-  shake256Start(s1, seed)
-  shake256Block2(s0, s1, buf0, buf1)
+  shake256StartSecret(s1, seed)
+  shake256Block2Secret(s0, s1, buf0, buf1)
   mlkemCbd2(p0, buf0.sub(0, 128))
   mlkemCbd2(p1, buf1.sub(0, 128))
 }
@@ -542,9 +546,11 @@ fun mlkemSubToMessage(m: &mut Array<Secret<U8>, 32>, v: &Array<Secret<U16>, 256>
 // ---- K-PKE (FIPS 203 §5) ----
 
 // K-PKE.KeyGen (Algorithm 13): ek = ByteEncode_12(t-hat) || rho, dk = ByteEncode_12(s-hat).
-fun mlkemPkeKeygen(ek: &mut Array<U8, 1184>, dk: &mut Array<Secret<U8>, 1152>, d: &Array<U8, 32>) {
-  var gin: Array<U8, 33> = [0; 33]
-  var g: Array<U8, 64> = [0; 64]
+fun mlkemPkeKeygen(ek: &mut Array<U8, 1184>, dk: &mut Array<Secret<U8>, 1152>,
+  d: &Array<Secret<U8>, 32>) {
+  var gin: Array<Secret<U8>, 33> = [0; 33]
+  var g: Array<Secret<U8>, 64> = [0; 64]
+  var rho: Array<U8, 32> = [0; 32]
   var a: Array<U16, 2304> = [0; 2304]
   var s: Array<Secret<U16>, 768> = [0; 768]
   var e: Array<Secret<U16>, 768> = [0; 768]
@@ -552,8 +558,9 @@ fun mlkemPkeKeygen(ek: &mut Array<U8, 1184>, dk: &mut Array<Secret<U8>, 1152>, d
   var acc: Array<Secret<U32>, 256> = [0; 256]
   gin.sub(0, 32).copyFrom(d)
   gin[32] = 3
-  sha3_512(g, gin)                                  // (rho, sigma) = G(d || k)
-  mlkemMatrix(a, g.sub(0, 32), false)
+  sha3_512Secret(g, gin)                            // (rho, sigma) = G(d || k)
+  for (i in 0u32 until 32) { rho[i] = declassify(g[i]) }   // rho is part of ek
+  mlkemMatrix(a, rho, false)
   // s[i] with nonce i, e[i] with nonce 3 + i, two at a time
   mlkemNoise2(s.sub(0, 256), s.sub(256, 256), g.sub(32, 32), 0, 1)
   mlkemNoise2(s.sub(512, 256), e.sub(0, 256), g.sub(32, 32), 2, 3)
@@ -568,12 +575,12 @@ fun mlkemPkeKeygen(ek: &mut Array<U8, 1184>, dk: &mut Array<Secret<U8>, 1152>, d
     mlkemAccReduceAdd(t, acc, ei)
     mlkemEncode12Public(o, t)
   }
-  ek.sub(1152, 32).copyFrom(g.sub(0, 32))
+  ek.sub(1152, 32).copyFrom(rho)
 }
 
 // K-PKE.Encrypt (Algorithm 14): ct = c1 || c2 from ek, the message m and the coins r.
 fun mlkemPkeEncrypt(ct: &mut Array<U8, 1088>, ek: &Array<U8, 1184>, m: &Array<Secret<U8>, 32>,
-  r: &Array<U8, 32>) {
+  r: &Array<Secret<U8>, 32>) {
   var a: Array<U16, 2304> = [0; 2304]
   var y: Array<Secret<U16>, 768> = [0; 768]
   var t: Array<Secret<U16>, 256> = [0; 256]
@@ -634,7 +641,7 @@ fun mlkemPkeDecrypt(m: &mut Array<Secret<U8>, 32>, dk: &Array<Secret<U8>, 1152>,
 
 // ML-KEM.KeyGen_internal (Algorithm 16): dk = dk_pke || ek || H(ek) || z.
 export fun mlkem768Keygen(ek: &mut Array<U8, 1184>, dk: &mut Array<Secret<U8>, 2400>,
-  d: &Array<U8, 32>, z: &Array<Secret<U8>, 32>) {
+  d: &Array<Secret<U8>, 32>, z: &Array<Secret<U8>, 32>) {
   var h: Array<U8, 32> = [0; 32]
   mlkemPkeKeygen(ek, dk.sub(0, 1152), d)
   sha3_256(h, ek)
@@ -645,14 +652,14 @@ export fun mlkem768Keygen(ek: &mut Array<U8, 1184>, dk: &mut Array<Secret<U8>, 2
 
 // ML-KEM.Encaps_internal (Algorithm 17): (K, r) = G(m || H(ek)), ct = K-PKE.Encrypt.
 export fun mlkem768Encaps(ct: &mut Array<U8, 1088>, ss: &mut Array<Secret<U8>, 32>,
-  ek: &Array<U8, 1184>, m: &Array<U8, 32>) {
-  var gin: Array<U8, 64> = [0; 64]
-  var g: Array<U8, 64> = [0; 64]
+  ek: &Array<U8, 1184>, m: &Array<Secret<U8>, 32>) {
+  var gin: Array<Secret<U8>, 64> = [0; 64]
+  var g: Array<Secret<U8>, 64> = [0; 64]
   var h: Array<U8, 32> = [0; 32]
   sha3_256(h, ek)
   gin.sub(0, 32).copyFrom(m)
   gin.sub(32, 32).copyFrom(h)
-  sha3_512(g, gin)
+  sha3_512Secret(g, gin)
   ss.copyFrom(g.sub(0, 32))
   mlkemPkeEncrypt(ct, ek, m, g.sub(32, 32))
 }
@@ -663,23 +670,20 @@ export fun mlkem768Encaps(ct: &mut Array<U8, 1088>, ss: &mut Array<Secret<U8>, 3
 export fun mlkem768Decaps(ss: &mut Array<Secret<U8>, 32>, dk: &Array<Secret<U8>, 2400>,
   ct: &Array<U8, 1088>) {
   var m: Array<Secret<U8>, 32> = [0; 32]
-  var gin: Array<U8, 64> = [0; 64]
-  var g: Array<U8, 64> = [0; 64]
-  var jin: Array<U8, 1120> = [0; 1120]
-  var kbar: Array<U8, 32> = [0; 32]
+  var gin: Array<Secret<U8>, 64> = [0; 64]
+  var g: Array<Secret<U8>, 64> = [0; 64]
+  var jin: Array<Secret<U8>, 1120> = [0; 1120]
+  var kbar: Array<Secret<U8>, 32> = [0; 32]
   var ct2: Array<U8, 1088> = [0; 1088]
   var ek: Array<U8, 1184> = [0; 1184]
   mlkemPkeDecrypt(m, dk.sub(0, 1152), ct)
-  // Pass decrypted m', public H(ek), ek, and z into @hw-backed sha3_512/shake256 (`keccak.clv`).
-  for (i in 0u32 until 32) {
-    gin[i] = declassify(m[i])
-    gin[32 + i] = declassify(dk[2336 + i])
-    jin[i] = declassify(dk[2368 + i])
-  }
-  for (i in 0u32 until 1184) { ek[i] = declassify(dk[1152 + i]) }
-  sha3_512(g, gin)                                  // (K', r') = G(m' || h)
+  for (i in 0u32 until 1184) { ek[i] = declassify(dk[1152 + i]) }   // ek is public
+  gin.sub(0, 32).copyFrom(m)
+  gin.sub(32, 32).copyFrom(dk.sub(2336, 32))
+  sha3_512Secret(g, gin)                            // (K', r') = G(m' || h)
+  jin.sub(0, 32).copyFrom(dk.sub(2368, 32))
   jin.sub(32, 1088).copyFrom(ct)
-  shake256(kbar, jin)                               // K-bar = J(z || ct)
+  shake256Secret(kbar, jin)                         // K-bar = J(z || ct)
   mlkemPkeEncrypt(ct2, ek, m, g.sub(32, 32))
   var diff: Secret<U8> = 0u8
   for (i in 0u32 until 1088) { diff = diff | (ct[i] ^ ct2[i]) }

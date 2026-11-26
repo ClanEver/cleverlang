@@ -4,12 +4,14 @@
 An intrinsic **is** its reference implementation, an ordinary Clever function marked
 `@hw("name")` in the embedded prelude `Clever/Prelude/hw.clv`. The interpreter, the Lean
 model and both wasm routes compile that body. This file holds what only the C printer
-needs: for each intrinsic name, the feature macro that selects the instruction and the C
-statements of the hardware arm. The printer emits
+needs: for each intrinsic name, its hardware arms: the feature macro that selects the instructions
+and the C statements. The printer emits
 
 ```c
 static inline R clv_fK_name(params) {   /* always_inline: it takes or returns a Vec */
 #if defined(FEATURE) && !defined(CLEVER_NO_HW)
+  <hardware arm>
+#elif defined(FEATURE2) && !defined(CLEVER_NO_HW)     /* for each further arm */
   <hardware arm>
 #else
   <the compiled reference body>
@@ -31,7 +33,16 @@ Owner: Vector.
 
 namespace Clever.Prim.Hw
 
-/-- One intrinsic's hardware arm. -/
+/-- The instructions of a further instruction set (x86 beside Arm). -/
+structure Arm where
+  /-- The C feature macro that must be defined. -/
+  feature : String
+  /-- The C functions the arm calls (for the build report). -/
+  uses    : List String
+  /-- The C statements, as `Intrinsic.body`. -/
+  body    : List String → String → List String
+
+/-- One intrinsic: its Arm hardware arm, and the arms of other instruction sets. -/
 structure Intrinsic where
   name         : String
   /-- The C feature macro (ACLE) that must be defined for the hardware arm. -/
@@ -47,14 +58,25 @@ structure Intrinsic where
   /-- The C statements of the hardware arm, given the C names of the parameters (in order)
   and the C result type (`struct clv_ret_…` with fields `r0, r1, …` for a tuple). -/
   body         : List String → String → List String
+  /-- The x86 arms, tried after the Arm one. Each requires `<wmmintrin.h>`. -/
+  x86          : List Arm := []
+
+/-- All arms, in the order they are tried. -/
+def Intrinsic.arms (i : Intrinsic) : List Arm := ⟨i.feature, i.uses, i.body⟩ :: i.x86
 
 private def u8x16 (x : String) : String := s!"(uint8x16_t){x}"
 private def u32x4 (x : String) : String := s!"(uint32x4_t){x}"
 private def u64x2 (x : String) : String := s!"(uint64x2_t){x}"
+private def m128 (x : String) : String := s!"(__m128i){x}"
 
 /-- `#include <arm_acle.h>` under its feature test (CRC32). -/
 def acleInclude : List String :=
   ["#if defined(__ARM_FEATURE_CRC32) && !defined(CLEVER_NO_HW)", "#include <arm_acle.h>", "#endif"]
+
+/-- `#include <wmmintrin.h>` (AES-NI and PCLMULQDQ) under its feature test. -/
+def wmmInclude : List String :=
+  ["#if (defined(__AES__) || defined(__PCLMUL__)) && !defined(CLEVER_NO_HW)",
+   "#include <wmmintrin.h>", "#endif"]
 
 def sha256Rounds4 : Intrinsic where
   name := "sha256Rounds4"
@@ -200,6 +222,9 @@ def clmulLo : Intrinsic where
     | [a, b] =>
       [s!"  return (clv_v2u64)vreinterpretq_u64_p128(vmull_p64((poly64_t)vgetq_lane_u64({u64x2 a}, 0), (poly64_t)vgetq_lane_u64({u64x2 b}, 0)));"]
     | _ => ["#error \"clmulLo: wrong arity\""]
+  x86 := [{ feature := "__PCLMUL__", uses := ["_mm_clmulepi64_si128"], body := fun ps _ => match ps with
+    | [a, b] => [s!"  return (clv_v2u64)_mm_clmulepi64_si128({m128 a}, {m128 b}, 0x00);"]
+    | _ => ["#error \"clmulLo: wrong arity\""] }]
 
 /-- The carry-less product of the high lanes: PMULL2 `Vd.1Q, Vn.2D, Vm.2D`. ACLE:
 `vmull_high_p64(poly64x2_t, poly64x2_t)` returns a `poly128_t`. -/
@@ -211,6 +236,9 @@ def clmulHi : Intrinsic where
     | [a, b] =>
       [s!"  return (clv_v2u64)vreinterpretq_u64_p128(vmull_high_p64(vreinterpretq_p64_u64({u64x2 a}), vreinterpretq_p64_u64({u64x2 b})));"]
     | _ => ["#error \"clmulHi: wrong arity\""]
+  x86 := [{ feature := "__PCLMUL__", uses := ["_mm_clmulepi64_si128"], body := fun ps _ => match ps with
+    | [a, b] => [s!"  return (clv_v2u64)_mm_clmulepi64_si128({m128 a}, {m128 b}, 0x11);"]
+    | _ => ["#error \"clmulHi: wrong arity\""] }]
 
 /-- IEEE 802.3 CRC-32 byte step: CRC32B (`__crc32b`). -/
 def crc32u8 : Intrinsic where
@@ -255,15 +283,101 @@ def udotU8 : Intrinsic where
       [s!"  return (clv_v4u32)vdotq_u32({u32x4 acc}, {u8x16 a}, {u8x16 b});"]
     | _ => ["#error \"udotU8: wrong arity\""]
 
+/-! ### AES rounds
+
+The round key is added last, as AESENC does. AESE adds its key first, so the Arm arm passes it
+a zero key and adds the round key with EOR; LLVM folds `AESE(x ^ k, 0)` into `AESE(x, k)`, so
+in a run of rounds every EOR but the last disappears into the next AESE, and AESE/AESMC stay
+the adjacent pairs the cores fuse (`tests/asm/aes_ctr.toml`). ACLE: `vaeseq_u8(s, k)` is
+`SubBytes(ShiftRows(s ^ k))`, `vaesdq_u8(s, k)` is `InvSubBytes(InvShiftRows(s ^ k))`,
+`vaesmcq_u8` and `vaesimcq_u8` are MixColumns and InvMixColumns. -/
+
+/-- The C expressions of one round: Arm and x86. -/
+private def aesRound (dec last : Bool) : (String → String → String) × (String → String → String) :=
+  let sub (s : String) := s!"{if dec then "vaesdq_u8" else "vaeseq_u8"}({u8x16 s}, vdupq_n_u8(0))"
+  let mix (e : String) := if last then e else s!"{if dec then "vaesimcq_u8" else "vaesmcq_u8"}({e})"
+  let x := s!"_mm_aes{if dec then "dec" else "enc"}{if last then "last" else ""}_si128"
+  (fun s k => s!"(clv_v16u8)veorq_u8({mix (sub s)}, {u8x16 k})",
+   fun s k => s!"(clv_v16u8){x}({m128 s}, {m128 k})")
+
+private def aesUses (dec last : Bool) : List String × List String :=
+  ((if dec then ["vaesdq_u8"] else ["vaeseq_u8"]) ++
+     (if last then [] else if dec then ["vaesimcq_u8"] else ["vaesmcq_u8"]),
+   [s!"_mm_aes{if dec then "dec" else "enc"}{if last then "last" else ""}_si128"])
+
+/-- One block, one round. -/
+private def aes1 (name : String) (dec last : Bool) : Intrinsic where
+  name
+  feature := "__ARM_FEATURE_AES"
+  uses := (aesUses dec last).1
+  body := emit (aesRound dec last).1
+  x86 := [{ feature := "__AES__", uses := (aesUses dec last).2, body := emit (aesRound dec last).2 }]
+where emit (e : String → String → String) (ps : List String) (_ : String) : List String :=
+  match ps with
+  | [s, k] => [s!"  return {e s k};"]
+  | _ => [s!"#error \"{name}: wrong arity\""]
+
+/-- Four blocks, one round under one key. -/
+private def aes4 (name : String) (last : Bool) : Intrinsic where
+  name
+  feature := "__ARM_FEATURE_AES"
+  uses := (aesUses false last).1
+  body := emit (aesRound false last).1
+  x86 := [{ feature := "__AES__", uses := (aesUses false last).2, body := emit (aesRound false last).2 }]
+where emit (e : String → String → String) (ps : List String) (r : String) : List String :=
+  match ps with
+  | [s0, s1, s2, s3, k] =>
+    [s!"  {r} hw_r;"] ++
+    ([s0, s1, s2, s3].zipIdx.map fun (s, j) => s!"  hw_r.r{j} = {e s k};") ++ ["  return hw_r;"]
+  | _ => [s!"#error \"{name}: wrong arity\""]
+
+def aesEncRound := aes1 "aesEncRound" false false
+def aesEncLastRound := aes1 "aesEncLastRound" false true
+def aesDecRound := aes1 "aesDecRound" true false
+def aesDecLastRound := aes1 "aesDecLastRound" true true
+def aesEncRound4 := aes4 "aesEncRound4" false
+def aesEncLastRound4 := aes4 "aesEncLastRound4" true
+
+def aesInvMixColumns : Intrinsic where
+  name := "aesInvMixColumns"
+  feature := "__ARM_FEATURE_AES"
+  uses := ["vaesimcq_u8"]
+  body ps _ := match ps with
+    | [s] => [s!"  return (clv_v16u8)vaesimcq_u8({u8x16 s});"]
+    | _ => ["#error \"aesInvMixColumns: wrong arity\""]
+  x86 := [{ feature := "__AES__", uses := ["_mm_aesimc_si128"], body := fun ps _ => match ps with
+    | [s] => [s!"  return (clv_v16u8)_mm_aesimc_si128({m128 s});"]
+    | _ => ["#error \"aesInvMixColumns: wrong arity\""] }]
+
+/-- The last round with a zero key on four copies of the word: ShiftRows permutes equal
+columns into themselves, so each column is SubWord of the word. -/
+def aesSubWord : Intrinsic where
+  name := "aesSubWord"
+  feature := "__ARM_FEATURE_AES"
+  uses := ["vaeseq_u8"]
+  body ps _ := match ps with
+    | [w] => [s!"  return vgetq_lane_u32(vreinterpretq_u32_u8(vaeseq_u8(vreinterpretq_u8_u32(vdupq_n_u32({w})), vdupq_n_u8(0))), 0);"]
+    | _ => ["#error \"aesSubWord: wrong arity\""]
+  x86 := [{ feature := "__AES__", uses := ["_mm_aesenclast_si128"], body := fun ps _ => match ps with
+    | [w] => [s!"  return (uint32_t)_mm_cvtsi128_si32(_mm_aesenclast_si128(_mm_set1_epi32((int){w}), _mm_setzero_si128()));"]
+    | _ => ["#error \"aesSubWord: wrong arity\""] }]
+
 def table : List Intrinsic :=
   [sha256Rounds4, sha256Sched4, sha512Rounds2, sha512Sched2, keccakP1600, keccakP1600x2,
-   clmulLo, clmulHi, crc32u8, crc32u32, crc32u64, udotU8]
+   clmulLo, clmulHi, aesEncRound, aesEncLastRound, aesDecRound, aesDecLastRound,
+   aesInvMixColumns, aesSubWord, aesEncRound4, aesEncLastRound4,
+   crc32u8, crc32u32, crc32u64, udotU8]
 
 def find? (name : String) : Option Intrinsic := table.find? (·.name == name)
 
-/-- The condition of the hardware arm. `-DCLEVER_NO_HW` selects the reference body, which
-is how the two are tested against each other. -/
-def cond (i : Intrinsic) : String := s!"#if defined({i.feature}) && !defined(CLEVER_NO_HW)"
+/-- The condition of a hardware arm. `-DCLEVER_NO_HW` selects the reference body, which is
+how the two are tested against each other. -/
+def Arm.cond (a : Arm) : String := s!"defined({a.feature}) && !defined(CLEVER_NO_HW)"
+
+/-- `#if arm 1 / #elif arm 2 / .. / #else otherwise / #endif`. -/
+def selectArm (i : Intrinsic) (arm : Arm → List String) (otherwise : List String) : List String :=
+  (i.arms.zipIdx.flatMap fun (a, k) => s!"{if k == 0 then "#if" else "#elif"} {a.cond}" :: arm a) ++
+  ["#else"] ++ otherwise ++ ["#endif"]
 
 /-- File-level lines for the intrinsics a module uses: under `-DCLEVER_HW_REPORT` the build
 log says which arm each one took (§8.4). -/
@@ -271,15 +385,14 @@ def report (used : List Intrinsic) : List String :=
   if used.isEmpty then [] else
   ["#if defined(CLEVER_HW_REPORT)"] ++
   used.flatMap (fun i =>
-    [cond i,
-     s!"#pragma message(\"clever hw: {i.name}: instructions ({", ".intercalate i.uses})\")",
-     "#else",
-     s!"#pragma message(\"clever hw: {i.name}: reference body\")",
-     "#endif"]) ++
+    selectArm i
+      (fun a => [s!"#pragma message(\"clever hw: {i.name}: instructions ({", ".intercalate a.uses})\")"])
+      [s!"#pragma message(\"clever hw: {i.name}: reference body\")"]) ++
   ["#endif"]
 
 /-- The trust report line of an intrinsic (§12). -/
 def trustLine (i : Intrinsic) : String :=
-  s!"assumed     intrinsic {i.name}: {", ".intercalate i.uses} (under {i.feature}) compute its reference body in Clever/Prelude/hw.clv (tested by tests/hw/run.sh)"
+  let arms := " or ".intercalate (i.arms.map fun a => s!"{", ".intercalate a.uses} (under {a.feature})")
+  s!"assumed     intrinsic {i.name}: {arms} compute its reference body in Clever/Prelude/hw.clv (tested by tests/hw/run.sh)"
 
 end Clever.Prim.Hw

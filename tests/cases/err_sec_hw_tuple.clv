@@ -1,0 +1,7 @@
+// Every component of a tuple result is secret, also one that a public operand alone
+// determines: the last component of sha512Rounds2 is its third operand.
+export fun f(out: &mut Array<U8, 16>, pub: &Array<U8, 16>, key: &Array<Secret<U8>, 16>) {
+  val p = Vec<U64, 2>.loadLe(pub, 0)
+  val (_, _, _, ef) = sha512Rounds2(p, p, p, p, Vec<U64, 2>.loadLe(key, 0))
+  ef.storeLe(out, 0)
+}

@@ -1,4 +1,5 @@
-import Clever.Core.Core
+import Clever.Core.Walk
+import Clever.Prim.Hw
 import Std.Data.HashMap
 
 /-!
@@ -31,6 +32,9 @@ and a comparison result is consumed as a `Bool`.
 Inside `law` claims and `ensures` clauses nothing is rejected and no barrier is inserted (a
 claim is not executed); `declassify` is still removed. A `requires` clause is executed at
 every call, so it may not mention a secret at all.
+
+A call of a hardware intrinsic takes secrets in any parameter and then gives only secrets
+(§8.3, `intrinsicCall`); other functions are not label-polymorphic.
 
 `&mut` borrows are invariant: the argument must have exactly the declared labels. A public
 buffer passed as `&mut Slice<Secret<U8>>` would receive secrets, and a secret one passed as
@@ -88,6 +92,11 @@ def displayName (n : String) : String := (n.splitOn "'").headD n
 
 /-- Name of the mask variable of a `Bool` binder. `$` cannot occur in a source name. -/
 def maskName (n : String) : String := n ++ "$ct"
+
+/-- Is `f` a CPU intrinsic (`Clever/Prelude/hw.clv`)? `checkConstantTime` checks each with
+every value secret, so a call may pass secrets to it. The GPU intrinsics also carry `hw`;
+they compute on public values only. -/
+def isCpuIntrinsic (f : Func) : Bool := f.hw.any fun n => (Prim.Hw.find? n).isSome
 
 /-! ## The pass -/
 
@@ -233,6 +242,9 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
     setPos p
     let some f := (← read).prog.findFunc? callee
       | throw (p.errorAt s!"Secrecy: unknown function {callee}")
+    if isCpuIntrinsic f then
+      let (out, l) ← intrinsicCall p f args
+      return (.call t p callee out, norm t l)
     let mut out : List CallArg := []
     for (a, q) in args.zip f.params do
       let want := norm q.ty q.labels
@@ -418,6 +430,30 @@ partial def exprCore (e : Expr) : M (Expr × Labels) := do
     let (x', _) ← expr x
     pure (.variantField t x' v k, .pub)
   | .unwrapFail .. => pure (e, .pub)
+
+/-- A call of a CPU intrinsic (§8.3): its parameters take any label. If one argument is
+secret, every result is, and so must be all the memory it writes. -/
+partial def intrinsicCall (p : Pos) (f : Func) (args : List CallArg) :
+    M (List CallArg × Labels) := do
+  let mut out : List CallArg := []
+  let mut secret := false
+  let mut written : List (String × Ty × Labels) := []
+  for (a, q) in args.zip f.params do
+    let (a', l) ← match a with
+      | .val x => do let (x', l) ← expr x; pure (CallArg.val x', l)
+      | .refTemp x => do let (x', l) ← expr x; pure (CallArg.refTemp x', l)
+      | .ref pl => do let (pl', l) ← place pl; pure (CallArg.ref pl', l)
+      | .refMut pl => do let (pl', l) ← place pl; pure (CallArg.refMut pl', l)
+    let l := norm q.ty l
+    secret := secret || sec l
+    if a matches .refMut _ then written := written ++ [(q.name, q.ty, l)]
+    out := out ++ [a']
+  setPos p
+  if secret then
+    for (n, ty, l) in written do
+      unless le (norm ty (.leaf true)) l do
+        reject "no leak by typing" s!"public memory borrowed as the `&mut` parameter `{displayName n}` of the intrinsic `{f.name}`, which also takes a secret: it could store secrets in it (declare the memory Secret<..>)"
+  pure (out, .leaf secret)
 
 partial def place (p : Place) : M (Place × Labels) := do
   match p with
@@ -630,10 +666,63 @@ def checkLaw (prog : Program) (l : Law) : Except String Law := do
   let (l', _) ← (act.run ctx).run {}
   pure l'
 
+/-! ## Constant-time intrinsics (§8.3)
+
+An intrinsic of the CPU table (`Prim.Hw.table`) is written without `Secret`: its parameters
+and helpers are declared public. `checkConstantTime` checks its body once more with every
+parameter, result and annotated variable of it and of the functions it calls labelled
+secret. -/
+
+/-- The functions that run when a CPU intrinsic does. -/
+def intrinsicClosure (p : Program) : List Func := Id.run do
+  let mut out : List Func := []
+  let mut work := p.funcs.filter isCpuIntrinsic
+  while !work.isEmpty do
+    let f := work.head!
+    work := work.tail
+    if out.any (·.name == f.name) then continue
+    out := out ++ [f]
+    work := work ++ (((f.body.map Expr.callees).getD []).filterMap p.findFunc?)
+  return out
+
+/-- A type whose labels are all its own: a record's are those of its declaration. -/
+partial def labelledHere : Ty → Bool
+  | .bool | .uint _ | .sint _ | .float .. | .vec .. | .unit => true
+  | .array e _ | .slice e => labelledHere e
+  | .tuple ts => ts.all labelledHere
+  | _ => false
+
+def secretCopy (f : Func) : Func :=
+  { f with
+    params := f.params.map fun q => { q with labels := .leaf true }
+    retLabels := .leaf true
+    bindLabels := f.bindLabels.map fun (n, _) => (n, .leaf true) }
+
+/-- Every CPU intrinsic of `p` accepts secrets: its body, with every value secret, obeys
+§9.2, removes no label and needs no barrier (the body is compiled without one, as code over
+public values is). -/
+def checkConstantTime (p : Program) : Except String Unit := do
+  let fs := intrinsicClosure p
+  if fs.isEmpty then return
+  let names := fs.map (·.name)
+  let p' := { p with funcs := p.funcs.map fun f => if names.contains f.name then secretCopy f else f }
+  for f in fs do
+    let bad {α : Type} (m : String) : Except String α :=
+      throw (f.pos.errorAt s!"`{f.name}` is (part of) a hardware intrinsic, which must be constant time (SPEC-v1 §8.3): {m}")
+    unless (f.ret :: f.params.map (·.ty)).all labelledHere do
+      bad "a parameter or result whose labels come from a declaration"
+    if f.body.isNone then bad "it has no body"
+    match runFunc p' (secretCopy f) (some []) with
+    | .error e => bad e
+    | .ok (_, _, rep) =>
+      unless rep.declassify.isEmpty do bad "`declassify`"
+      unless rep.barriers == 0 && rep.ctSelects == 0 do bad "a `Bool` becomes data"
+
 /-- Check the secrecy rules and return the program with `declassify` removed and the
 barriers inserted, and what was done per function. A program without any `Secret<..>` and
 without `declassify` comes back unchanged. -/
 def checkWithReport (p : Program) : Except String (Program × List FuncReport) := do
+  checkConstantTime p
   let rs ← p.funcs.mapM (checkFunc p)
   let laws ← p.laws.mapM (checkLaw p)
   pure ({ p with funcs := rs.map (·.1), laws }, rs.map (·.2))
