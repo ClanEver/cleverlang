@@ -4,6 +4,8 @@ import Clever.Proof.ViaLean
 # Clever.Cli.Core — `clever prove` (SPEC-v1 §11.4, §11.5)
 
     clever prove F.clv [-o F.proofs.json] [--cache DIR]
+    clever prove F.clv --incremental     take every verdict the proof cache has, Clever's kernel's
+                                         and @noabort's too; writes no manifest
     clever prove F.clv --verify M        rerun Lean ignoring the cache; fail on any difference
     clever prove F.clv --via lean        also prove every law the Clever kernel proved in Lean,
                                          against the model (SPEC-v3 §9.3 K4); a disagreement fails
@@ -14,7 +16,7 @@ import Clever.Proof.ViaLean
 namespace Clever.Cli.Core
 
 def usage : List String :=
-  ["clever prove F [-o F.proofs.json] [--cache DIR] [--verify M] [--via lean]"]
+  ["clever prove F [-o F.proofs.json] [--cache DIR] [--verify M] [--via lean] [--incremental]"]
 
 /-- The value of option `name` and the remaining arguments. -/
 def takeOpt (name : String) : List String → Option String × List String
@@ -30,8 +32,12 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
     let (cache, rest) := takeOpt "--cache" rest
     let (verify, rest) := takeOpt "--verify" rest
     let (via, rest) := takeOpt "--via" rest
+    let inc := rest.contains "--incremental"
+    let rest := rest.filter (· != "--incremental")
+    -- what `--incremental` shows licenses nothing: no manifest, no check of one
+    if inc && (out.isSome || verify.isSome || via.isSome) then none else
     match rest, via with
-    | [file], none => some (Proof.cmdProve file out cache verify)
+    | [file], none => some (Proof.cmdProve file out cache verify (incremental := inc))
     | [file], some "lean" => some (Proof.cmdProve file out cache verify Proof.ViaLean.report)
     | _, _ => none
   | _ => none

@@ -164,6 +164,40 @@ def tooLarge? (claim : Tm .bool) : Option String :=
   | some _ => none
   | none => some s!"too large for `bv`: bit-blasting would expand the claim past {bvMaxNodes} nodes (a value used several times, a word-valued `if` or an unrolled loop is copied for every use); split the law into lemmas over smaller functions"
 
+/-- A name for a claim, for its certificate in the proof cache: two 64-bit structural hashes, or
+`none` past `bvMaxVisits` nodes. Not a key anything rests on: the kernel checks a certificate
+against the claim itself, so one found under a colliding name is refused. -/
+def claimHash (claim : Tm .bool) : Option String :=
+  match (go claim).run 0 with
+  | .ok ((a, b), _) => some ("bv" ++ hex a ++ hex b)
+  | .error _ => none
+where
+  mix (tag : UInt64) (xs : List (UInt64 × UInt64)) : UInt64 × UInt64 :=
+    xs.foldl (fun (a, b) (x, y) => (mixHash a x, mixHash (b * 0x9e3779b97f4a7c15 + 1) (y ^^^ (b >>> 29))))
+      (mixHash 11 tag, mixHash 0x5851f42d4c957f2d (tag * 0x2545f4914f6cdd1d + 7))
+  num (n : Nat) : UInt64 × UInt64 := (hash n, hash (n * 2862933555777941757 + 5))
+  go : {t : Kernel.Ty} → Tm t → CostM (UInt64 × UInt64)
+    | _, .var i w => do visit; pure (mix 1 [num i, num w])
+    | _, .lit w n => do visit; pure (mix 2 [num w, num n])
+    | _, .blit b => do visit; pure (mix 3 [num (if b then 1 else 0)])
+    | _, .bin (w := w) op a b => do
+      visit; pure (mix 4 [num w, (hash op, hash op * 0x9e3779b97f4a7c15 + 3), ← go a, ← go b])
+    | _, .not (w := w) a => do visit; pure (mix 5 [num w, ← go a])
+    | _, .cast (w := w) v a => do visit; pure (mix 6 [num w, num v, ← go a])
+    | _, .extract (w := w) lo len a => do visit; pure (mix 7 [num w, num lo, num len, ← go a])
+    | _, .cmp (w := w) op a b => do
+      visit; pure (mix 8 [num w, (hash op, hash op * 0x9e3779b97f4a7c15 + 3), ← go a, ← go b])
+    | _, .bnot a => do visit; pure (mix 9 [← go a])
+    | _, .band a b => do visit; pure (mix 10 [← go a, ← go b])
+    | _, .bor a b => do visit; pure (mix 11 [← go a, ← go b])
+    | _, .beq a b => do visit; pure (mix 12 [← go a, ← go b])
+    | _, .ite c a b => do visit; pure (mix 13 [← go c, ← go a, ← go b])
+    | _, .assert c a => do visit; pure (mix 14 [← go c, ← go a])
+    | _, .seq a b => do visit; pure (mix 15 [← go a, ← go b])
+  hex (x : UInt64) : String :=
+    let ds := Nat.toDigits 16 x.toNat
+    String.ofList (List.replicate (16 - ds.length) '0' ++ ds)
+
 /-- The CNF the kernel will rebuild, in DIMACS. -/
 def dimacsOf (claim : Tm .bool) : String :=
   CNF.dimacs (AIG.toCNF (goal claim).bitblast.relabelNat)
@@ -228,6 +262,76 @@ def recheck (claim : Tm .bool) (cert : String) : IO (Except String Unit × Nat) 
   setPanicMessages true
   return (if ok then res else res.mapError ("the kernel rejected the certificate: " ++ ·), t1 - t0)
 
+/-- `checkLaw` with Lean's panic messages off (`recheck`), and the verdict forced. -/
+def checkQuietly (lemmas : List (Tm .bool)) (claim : Tm .bool) (p : Clever.Kernel.Proof) :
+    IO (Except String Unit) := do
+  setPanicMessages false
+  let res := checkLaw lemmas claim p
+  let ok := match res with | .ok () => true | .error _ => false
+  setPanicMessages true
+  return if ok then .ok () else res
+
+/-- The part of a textual LRAT refutation that its empty clause needs: the steps reached
+backwards through hints, renumbered without gaps (the kernel's checker numbers clauses by
+position), and no deletions. Checking a refutation costs about its length, every time it is taken
+from the cache, and a solver learns far more clauses than it uses. `none` when the text is not a
+plain RUP refutation (a RAT step, anything unexpected): the caller keeps the original, as it does
+when the kernel does not accept the shorter one. -/
+def trimLrat (text : String) : Option String := Id.run do
+  let mut ids : Array Nat := #[]
+  let mut lits : Array String := #[]
+  let mut hints : Array (Array Nat) := #[]
+  let mut done := false
+  for line in text.splitOn "\n" do
+    if done then break
+    match line.splitOn " " with
+    | id :: rest@(x :: _) =>
+      if x == "d" then continue
+      let some id := id.toNat? | return none
+      -- `id lit .. 0 hint .. 0`
+      let ls := rest.takeWhile (· != "0")
+      let hs := ((rest.drop (ls.length + 1)).takeWhile (· != "0"))
+      if rest.length != ls.length + hs.length + 2 then return none
+      let mut h : Array Nat := #[]
+      for x in hs do
+        let some n := x.toNat? | return none
+        h := h.push n
+      ids := ids.push id
+      lits := lits.push (" ".intercalate ls)
+      hints := hints.push h
+      if ls.isEmpty then done := true
+    | _ => continue
+  if !done then return none
+  let first := ids[0]!
+  let last := ids.back!
+  if last + 1 < first || last > 100000000 then return none
+  -- the index of each learned clause
+  let mut pos : Array Nat := Array.replicate (last + 1 - first) ids.size
+  for h : i in [0:ids.size] do
+    let id := ids[i]
+    if id < first || id > last then return none
+    pos := pos.set! (id - first) i
+  let mut need : Array Bool := (Array.replicate ids.size false).set! (ids.size - 1) true
+  for k in [0:ids.size] do
+    let i := ids.size - 1 - k
+    if need[i]! then
+      for h in hints[i]! do
+        if h ≥ first then
+          let j := (pos[h - first]?).getD ids.size
+          if j ≥ i then return none
+          need := need.set! j true
+  let mut new : Array Nat := Array.replicate ids.size 0
+  let mut next := first
+  let mut out : Array String := #[]
+  for i in [0:ids.size] do
+    if need[i]! then
+      new := new.set! i next
+      let hs := hints[i]!.toList.map fun h => toString (if h ≥ first then new[pos[h - first]!]! else h)
+      let l := lits[i]!
+      out := out.push s!"{next} {if l.isEmpty then "" else l ++ " "}0 {String.join (hs.map (· ++ " "))}0"
+      next := next + 1
+  return some ("\n".intercalate out.toList ++ "\n")
+
 /-- Prove `claim` by `bv` and have the kernel check it. Returns the status message, the
 time spent in the solver and in the kernel (ms), and the certificate the kernel accepted.
 
@@ -248,6 +352,9 @@ def proveBV (claim : Tm .bool) (timeout : Nat) (cached : Option String := none) 
   | .sat => return (.error "false: the SAT solver found inputs for which the claim is false or traps", t1 - t0, 0, none)
   | .error m => return (.error m, t1 - t0, 0, none)
   | .cert c =>
+    if let some s := trimLrat c then
+      let (res, tk) ← recheck claim s
+      if res.isOk then return (res, t1 - t0, tk, some s)
     let (res, tk) ← recheck claim c
     return (res, t1 - t0, tk, if res.isOk then some c else none)
 

@@ -4802,12 +4802,18 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   that each instruction computes its reference body stays an assumption (SPEC-v1 §8.4).
 - **The kernel recheck of cached certificates** (K3's "fast checker whose results the small
   kernel rechecks"; the fast checker is CaDiCaL, unproven, outside Lean): `clever prove`
-  keeps the certificate the kernel accepted in the proof cache (`<key>.lrat`) and on a later
-  run hands it to the kernel, starting the solver only if the kernel rejects it. The cache
-  holds untrusted certificates, never verdicts: every run still checks every `bv` law with
-  the kernel. Tested by `tests/kernel/run.sh` (both laws of `u128.clv` rechecked from the
-  cache; a cached certificate replaced by the other law's is rejected and the solver runs
-  again). `CLEVER_KERNEL_TIMES=1` prints, per law, the solver or cache and the kernel time.
+  keeps the certificate the kernel accepted in the proof cache (`<hash of the claim>.lrat`, so an
+  edit elsewhere in the file leaves it; trimmed to the steps the refutation uses) and on a later
+  run hands it to the kernel, starting the solver only if the kernel rejects it. The **proof
+  objects of the data kernel** are kept the same way (`<key>.proof`, `Proof/Tactic/RecFile.lean`:
+  functions and lemmas by name, so that a proof survives others being added), the totality lemmas
+  and derived instances' laws included: the tactics run only when the kernel rejects the kept
+  object. Every run that writes a manifest, and `--verify` and the trust report's inputs with it,
+  checks every law with the kernel; the verdicts `clever prove --incremental` keeps license
+  nothing (SPEC-v1 §11.4). Tested by `tests/kernel/run.sh` (both laws of `u128.clv` rechecked
+  from the cache; a cached certificate replaced by the other law's is rejected and the solver
+  runs again) and `tests/proof/cache.py` (proof objects exchanged; forged verdicts).
+  `CLEVER_KERNEL_TIMES=1` prints, per law, the solver or cache and the kernel time.
 - **The checker measurement** (K3, §9.6): `clever kernel bench F...` (per `bv` law: term
   nodes, CNF size, certificate size, translation, solver and kernel time; and the
   translation of every definition) and `bench/compiler/bench_checker.py`, which runs it over

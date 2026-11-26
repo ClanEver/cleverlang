@@ -1,0 +1,13 @@
+// The `@noabort` program of tests/proof/cache.py.
+
+const TBL: Array<U64, 4> = [1u64, 2u64, 3u64, 4u64]
+
+fun idx(x: U64): U64
+  ensures result < 4u64
+    proof by bv
+  = x & 3u64
+
+@noabort(strict)
+export fun look(x: U64): U64 = TBL[idx(x)]
+
+export fun other(x: U64): U64 = x +% 1u64

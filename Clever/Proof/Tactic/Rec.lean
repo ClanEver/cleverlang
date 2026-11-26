@@ -1556,9 +1556,18 @@ def autoProve (cx : Cx) (lemmas : List (String × Law)) (L : Law) (names : List 
       if let .ok p ← (inductP cx g x [] true (fun g' => simp cx [] g' fuel)).run then return some p
   return none
 
+/-- Proofs found before, by the name of what they prove (`Tactic.RecFile`, the proof cache). A
+proof it returns is checked like one just found. `failed` says that the search for a proof with
+these lemmas is known to find none: believing it can only lose a lemma. -/
+structure ProofStore where
+  get : String → List (String × Law) → Law → IO (Option Proof) := fun _ _ _ => pure none
+  put : String → List (String × Law) → Law → Proof → IO Unit := fun _ _ _ _ => pure ()
+  failed : String → List (String × Law) → Law → IO Bool := fun _ _ _ => pure false
+  putFailed : String → List (String × Law) → Law → IO Unit := fun _ _ _ => pure ()
+
 /-- The totality lemmas the kernel accepts, for the functions of the signature (callees
 first; two rounds, so that a function may use the totality of one translated after it). -/
-def autoTotals (cx : Cx) : IO (List (String × Law)) := do
+def autoTotals (cx : Cx) (store : ProofStore := {}) : IO (List (String × Law)) := do
   -- no solver here: totality is structural (the bounds lemmas below use it)
   let bvSolver := cx.bv
   let cxm := { cx with steps := some (← IO.mkRef 0), stepLimit := 100000 }
@@ -1592,13 +1601,23 @@ def autoTotals (cx : Cx) : IO (List (String × Law)) := do
             let pt ← simp cxb [] { g2 with hyps := g2.hyps ++ [z] } 80
             let pf ← simp cxb [] { g2 with hyps := g2.hyps ++ [z.bnot] } 80
             return .intro ph (.cases z .simpleDef pt pf)
-        let r ← (inductP cxb g 0 [1] true byCase).run
+        let what := nm ++ ".inbounds0"
+        let kept ← match ← store.get what out L0 with
+          | some p => pure (if checkLaw cx.S (out.map (·.2)) L0 p then some p else none)
+          | none => pure none
+        if kept.isNone && (← store.failed what out L0) then continue
+        let r ← match kept with
+          | some p => pure (.ok p)
+          | none => (inductP cxb g 0 [1] true byCase).run
         if let .error m := r then
           if (← IO.getEnv "CLEVER_KERNEL_DEBUG").isSome then IO.eprintln s!"inbounds {nm}: {m}"
+          store.putFailed what out L0
         if let .ok p := r then
-          if !checkLaw cx.S (out.map (·.2)) L0 p then
+          let ok := kept.isSome || checkLaw cx.S (out.map (·.2)) L0 p
+          if !ok then
             if (← IO.getEnv "CLEVER_KERNEL_DEBUG").isSome then IO.eprintln s!"inbounds {nm}: kernel rejected"
-          if checkLaw cx.S (out.map (·.2)) L0 p then
+          if ok then
+            if kept.isNone then store.put what out L0 p
             out := out ++ [(nm ++ ".inbounds0", L0)]
             let L1 : Law := { tys := L0.tys, hyps := [cond], claim := dget }
             let p1 : Proof := .mp cond (.inst (out.length - 1) [.var 0, .var 1] [.simpleDef, .simpleDef] []) (.hyp 0)
@@ -1607,10 +1626,20 @@ def autoTotals (cx : Cx) : IO (List (String × Law)) := do
       if done.contains f then continue
       let L := totalLaw f fn
       let names := (List.range L.tys.length).map fun i => s!"a{i}"
+      let nm := (cx.fnNames[f]?).getD ""
+      let what := s!"{nm}.total"
+      let accept := (cx.fnNames[f]?).getD s!"f{f}" ++ ".total"
+      if let some p ← store.get what out L then
+        if checkLaw cx.S (out.map (·.2)) L p then
+          out := out ++ [(accept, L)]
+          done := f :: done
+          continue
+      -- (the last round is another search, with the solver)
+      let attempt := s!"{what}.{if round == 2 then 2 else 0}"
+      if ← store.failed attempt out L then continue
       let mut proof ← autoProve cx out L names
       -- a function of the program (not one the translation made) whose element reads are in
       -- bounds by its tests: with the solver
-      let nm := (cx.fnNames[f]?).getD ""
       if proof.isNone && round == 2 && !nm.contains '$' && (cx.measures.lookup f).isNone then
         proof ← autoProve { cxm with steps := some (← IO.mkRef 0), stepLimit := 400 } out L names
       -- a measured function: induction on its measure, every parameter generalized
@@ -1623,8 +1652,10 @@ def autoTotals (cx : Cx) : IO (List (String × Law)) := do
           | .error e => if (← IO.getEnv "CLEVER_KERNEL_DEBUG").isSome then IO.eprintln s!"total {f}: {e}"
       if let some p := proof then
         if checkLaw cx.S (out.map (·.2)) L p then
-          out := out ++ [((cx.fnNames[f]?).getD s!"f{f}" ++ ".total", L)]
+          store.put what out L p
+          out := out ++ [(accept, L)]
           done := f :: done
+      else store.putFailed attempt out L
   -- functions of one enum argument that call each other through another enum (a tree and a
   -- forest): mutual induction, with the totality of one function of each other enum
   for (fn, f) in (cx.S.fns.zipIdx).reverse do

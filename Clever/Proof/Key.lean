@@ -10,7 +10,8 @@ A **key** names exactly what a law's proof was checked against: the SHA-256 of t
 records, constants and functions, the law's statement, its proof text, and the keys of the
 earlier laws whose names occur in the proof text. The spec hashes only the declarations a
 statement depends on; this implementation hashes all of them. That is coarser (a change
-anywhere in the program invalidates every key) and never accepts more.
+anywhere in the program invalidates every key) and never accepts more. These are the keys of a
+manifest; the proof cache has its own, finer ones (`DepKey`).
 
 The **manifest** is the JSON file `clever prove` writes: one line per law. `accepted`
 recomputes the keys from the source being compiled and keeps the `ensures` laws whose
@@ -61,20 +62,39 @@ structure Keyed where
   law : LawPart
   key : String
 
-/-- Keys of every law of the model, in emission order. -/
+/-- Does `sub` occur in the text whose pairs of adjacent bytes `pairs` marks? A cheap `false`
+(a pair of `sub` is missing) or the exact search: the same answer as
+`(text.splitOn sub).length > 1`, without walking every proof once per earlier law. -/
+def occursIn (text : String) (pairs : ByteArray) (sub : String) : Bool := Id.run do
+  let b := sub.toUTF8
+  for i in [0:b.size - 1] do
+    if pairs.get! ((b.get! i).toNat * 256 + (b.get! (i + 1)).toNat) == 0 then return false
+  return (text.splitOn sub).length > 1
+
+/-- The pairs of adjacent bytes of `text` (`occursIn`). -/
+def bytePairs (text : String) : ByteArray := Id.run do
+  let b := text.toUTF8
+  let mut out := ByteArray.mk (Array.replicate 65536 0)
+  for i in [0:b.size - 1] do
+    out := out.set! ((b.get! i).toNat * 256 + (b.get! (i + 1)).toNat) 1
+  return out
+
+/-- Keys of every law of the model, in emission order. (The part every key starts with is
+absorbed once.) -/
 def keys (leanVersion : String) (m : ModelParts) : List Keyed :=
   let isEqLawful (l : LawPart) : Bool :=
     l.name.startsWith "Eq.lawful<" || (l.lean.splitOn "Eq.lawful$").length > 1
-  m.laws.foldl (fun (acc : List Keyed) l =>
+  let start := ({} : Sha256.Ctx).updateStr ("\x00".intercalate
+    ["clever-proof-key-v1", leanVersion, m.header, m.prelude, m.decls])
+  (m.laws.foldl (fun (acc : Array (Keyed × Bool)) l =>
     let proof := "\n".intercalate l.proof
     -- keys of earlier laws the proof text names (it may use them as lemmas), plus implicit
     -- `Eq.lawful$` theorems used by `clever_eq_laws`
-    let used := acc.filter fun k =>
-      (proof.splitOn k.law.lean).length > 1 || isEqLawful k.law
-    let text := "\x00".intercalate
-      (["clever-proof-key-v1", leanVersion, m.header, m.prelude, m.decls, l.stmt, proof] ++
-        used.map (·.key))
-    acc ++ [{ law := l, key := "sha256:" ++ Sha256.hexOfString text }]) []
+    let pairs := if proof.isEmpty then .empty else bytePairs proof
+    let used := acc.toList.filter fun (k, eqLawful) =>
+      eqLawful || (!proof.isEmpty && occursIn proof pairs k.law.lean)
+    let text := "\x00".intercalate (["", l.stmt, proof] ++ used.map (·.1.key))
+    acc.push ({ law := l, key := "sha256:" ++ (start.updateStr text).hex }, isEqLawful l)) #[]).toList.map (·.1)
 
 /-- An entry of the manifest. -/
 structure Entry where
@@ -152,21 +172,11 @@ def parseManifest (text : String) : String × List Entry :=
   let (lean, _, entries) := parseManifestFull text
   (lean, entries)
 
-/-- The `ensures` clauses the manifest proves for **this** program: `(function, k, key)`
-for every entry with `status: proven` whose key equals the key recomputed from `core`
-under the manifest's Lean version. A stale, edited or foreign manifest matches nothing.
-
-With `src` (the source `core` was elaborated from), also the verdicts of Clever's kernel,
-if the manifest was written for exactly that source (`source_sha256`): `ensures` clauses
-`proven (clever kernel)` (or `proven (clever kernel + lean)`) with a matching key, and loop
-invariants `(f, k, invMark ++ key)` whose key is `invariantKey` of this source and whose
-start was proven on every path. -/
-def accepted (core : Core.Program) (manifest : String) (src : String := "") :
-    Except String (List (String × Nat × String)) := do
-  let (lean, recorded, entries) := parseManifestFull manifest
-  let kernelOk := !src.isEmpty && !recorded.isEmpty && recorded == sourceHash src
-  let parts ← modelParts core modelName
-  let ens := (keys lean parts).filterMap fun k =>
+/-- `accepted`, given the recomputed keys and the manifest's entries. `kernelOk`: the entries
+are for exactly the source `src`. -/
+def acceptedOf (core : Core.Program) (ks : List Keyed) (kernelOk : Bool) (entries : List Entry)
+    (src : String) : List (String × Nat × String) := Id.run do
+  let ens := ks.filterMap fun k =>
     match k.law.function with
     | some f =>
       if k.law.kind == "ensures" &&
@@ -186,5 +196,21 @@ def accepted (core : Core.Program) (manifest : String) (src : String := "") :
       else none
     | none => none
   return ens ++ invs
+
+/-- The `ensures` clauses the manifest proves for **this** program: `(function, k, key)`
+for every entry with `status: proven` whose key equals the key recomputed from `core`
+under the manifest's Lean version. A stale, edited or foreign manifest matches nothing.
+
+With `src` (the source `core` was elaborated from), also the verdicts of Clever's kernel,
+if the manifest was written for exactly that source (`source_sha256`): `ensures` clauses
+`proven (clever kernel)` (or `proven (clever kernel + lean)`) with a matching key, and loop
+invariants `(f, k, invMark ++ key)` whose key is `invariantKey` of this source and whose
+start was proven on every path. -/
+def accepted (core : Core.Program) (manifest : String) (src : String := "") :
+    Except String (List (String × Nat × String)) := do
+  let (lean, recorded, entries) := parseManifestFull manifest
+  let kernelOk := !src.isEmpty && !recorded.isEmpty && recorded == sourceHash src
+  let parts ← modelParts core modelName
+  return acceptedOf core (keys lean parts) kernelOk entries src
 
 end Clever.Proof

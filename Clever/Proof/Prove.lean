@@ -1,11 +1,13 @@
 import Clever.Driver
 import Clever.Proof.Key
+import Clever.Proof.DepKey
 import Clever.Flow.NoAbort
 import Clever.Kernel.FromCore
 import Clever.Kernel.Script
 import Clever.Proof.Tactic.BV
 import Clever.Proof.Tactic.Script
 import Clever.Proof.Tactic.Rec
+import Clever.Proof.Tactic.RecFile
 
 /-!
 # Clever.Proof.Prove — `clever prove` (SPEC-v1 §11.4, §11.5)
@@ -14,6 +16,9 @@ import Clever.Proof.Tactic.Rec
 Lean's output: `tools/proof_audit.lean`, which never imports the model, loads the compiled
 model and reports per law whether it is a theorem of its own `L.stmt` and which axioms it
 uses, and any declaration the proof text added.
+
+`prove` is the whole of it as a function, from a checked program to verdicts with an open proof
+cache (`Cache`); it prints and writes nothing but the cache. `cmdProve` is the command.
 
 The trust report (`clever trust`) moved to `Clever/Trust/Report.lean` (SPEC-v3 §6.1).
 -/
@@ -175,23 +180,6 @@ def kernelDeps (core : Core.Program) (parts : ModelParts) (entries : List Entry)
       | some why => { e with status := "failed", message := why }
       | none => e
 
-def leanCmd : IO String := do pure ((← IO.getEnv "CLEVER_LEAN").getD "lean")
-
-/-- `4.34.0` from `Lean (version 4.34.0, ...)`; `.error why` when Lean cannot be run. -/
-def leanVersion? : IO (Except String String) := do
-  let cmd ← leanCmd
-  try
-    let o ← IO.Process.output { cmd, args := #["--version"] }
-    match o.stdout.splitOn "version " with
-    | _ :: rest :: _ =>
-      if o.exitCode == 0 then return .ok ((rest.splitOn ",").headD "unknown").trimAscii.toString
-      else return .error s!"`{cmd} --version` exited with {o.exitCode}: {o.stderr.trimAscii}"
-    | _ =>
-      let said := (o.stdout ++ o.stderr).trimAscii.toString
-      return Except.error (s!"`{cmd} --version` exited with {o.exitCode}" ++
-        (if said.isEmpty then " and printed nothing" else s!": {said}"))
-  catch e => return .error s!"`{cmd}` could not be started ({e})"
-
 /-- The error when a law needs Lean and Lean cannot be run. -/
 def leanNotFound (why : String) : String :=
   s!"lean not found: {why}. `clever prove` runs Lean {Lean.versionString} (the version this \
@@ -204,20 +192,6 @@ def leanVersion : IO String := do
   match ← leanVersion? with
   | .ok v => pure v
   | .error why => throw (IO.userError (leanNotFound why))
-
-/-- `tools/proof_audit.lean`: `CLEVER_PROOF_AUDIT`, the working directory, or beside the
-compiler's build tree. -/
-def findAudit : IO String := do
-  if let some p ← IO.getEnv "CLEVER_PROOF_AUDIT" then return p
-  let here : System.FilePath := "tools" / "proof_audit.lean"
-  if ← here.pathExists then return here.toString
-  let app ← IO.appPath
-  let cand := (app.parent.bind (·.parent) |>.bind (·.parent) |>.bind (·.parent)).map
-    (· / "tools" / "proof_audit.lean")
-  match cand with
-  | some p => if ← p.pathExists then return p.toString
-  | none => pure ()
-  throw (IO.userError "tools/proof_audit.lean not found (set CLEVER_PROOF_AUDIT)")
 
 /-- The Lean executable itself (not elan's proxy, which picks a toolchain by working
 directory): `<lean --print-prefix>/bin/lean`, resolved where `clever` runs. -/
@@ -302,28 +276,12 @@ def runModel (parts : ModelParts) (laws : List (String × String)) :
     throw (IO.userError s!"proof audit failed: {audit.stderr}")
   pure (failed, alines, extras)
 
-/-- Serialize a single cached Lean proof verdict as valid JSON. -/
-private def cacheEntryJson (e : Entry) : String :=
-  Lean.Json.compress (.mkObj [
-    ("name", .str e.name),
-    ("kind", .str e.kind),
-    ("function", match e.function with | some f => .str f | none => .null),
-    ("key", .str e.key),
-    ("status", .str e.status),
-    ("axioms", .arr (e.axioms.map .str).toArray),
-    ("message", .str e.message)
-  ]) ++ "\n"
-
-/-- Parse a single cached Lean proof verdict from JSON. -/
-private def parseCacheEntry (text : String) : Option Entry :=
-  match Lean.Json.parse text with
-  | .ok j => entryOfJson j
-  | .error _ => none
-
 /-- Check every law of `core` with Lean and the audit. Returns the Lean version, manifest
-entries, whether Lean was started, and the emitted `ModelParts`. -/
-def checkLawsWithParts (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool) :
-    IO (String × List Entry × Bool × ModelParts) := do
+entries, whether Lean was started, the emitted `ModelParts` and the laws' keys, and the names of
+the laws whose verdict came from the cache. `withShared`: also from the shared cache (for a run
+that licenses nothing). -/
+def checkLawsWithParts (core : Core.Program) (cache : Cache) (withShared : Bool := false) :
+    IO (String × List Entry × Bool × ModelParts × List Keyed × List String) := do
   let parts ← match modelParts core modelName with
     | .ok p => pure p
     | .error e => throw (IO.userError e)
@@ -334,10 +292,10 @@ def checkLawsWithParts (core : Core.Program) (cacheDir : System.FilePath) (verif
     let entries := ks.map fun k =>
       { name := k.law.name, kind := k.law.kind, function := k.law.function, key := k.key,
         status := "unproven", axioms := [], message := "" : Entry }
-    return (ver, entries, false, parts)
+    return (ver, entries, false, parts, ks, [])
   -- without a runnable Lean the cache is still read, under the version clever was built
   -- with (its results were checked by that Lean); a law missing from it then needs Lean
-  let found ← leanVersion?
+  let found ← cache.leanVersion
   let ver := match found with
     | .ok v => v
     | .error _ => Lean.versionString
@@ -345,21 +303,29 @@ def checkLawsWithParts (core : Core.Program) (cacheDir : System.FilePath) (verif
   let entryOf (k : Keyed) (status : String) (axioms : List String) (message : String := "") : Entry :=
     { name := k.law.name, kind := k.law.kind, function := k.law.function, key := k.key,
       status, axioms, message }
+  -- what each verdict depends on (`DepKey`): `none` without a fingerprint
+  let dks : List (Option DepKey.LeanKey) := match cache.off, cache.fingerprint.get with
+    | false, some fp => DepKey.leanKeys fp ver cache.audit.get parts
+    | _, _ => ks.map fun _ => none
   -- unproved laws need no Lean; the others may be in the cache
-  let cacheFile (k : Keyed) : System.FilePath := cacheDir / ((k.key.drop 7).toString ++ ".json")
   let mut cached : List (Option Entry) := []
-  for k in ks do
+  for (k, dk?) in ks.zip dks do
     if k.law.unproved then cached := cached ++ [some (entryOf k "unproven" [])]
-    else if verify then cached := cached ++ [none]
     else
-      let f := cacheFile k
-      if ← f.pathExists then
-        let text ← IO.FS.readFile f
-        let hit := (parseCacheEntry text).bind fun e =>
-          if e.key == k.key then some (entryOf k e.status e.axioms e.message) else none
-        cached := cached ++ [hit]
-      else cached := cached ++ [none]
-  if cached.all (·.isSome) then return (ver, cached.filterMap id, false, parts)
+      let hit ← match dk? with
+        | none => pure none
+        | some dk =>
+          match ← cache.get? "lean" dk.fine withShared with
+          | some v => pure (some v)
+          | none => if dk.fineIsWhole then pure none else cache.get? "lean" dk.whole withShared
+      cached := cached ++ [match hit with
+        | some { entries := [e], .. } =>
+          if e.name == k.law.name && e.kind == k.law.kind then some (entryOf k e.status e.axioms e.message)
+          else none
+        | _ => none]
+  let hits := (ks.zip cached).filterMap fun (k, c?) =>
+    if c?.isSome && !k.law.unproved then some k.law.name else none
+  if cached.all (·.isSome) then return (ver, cached.filterMap id, false, parts, ks, hits)
   if let .error why := found then throw (IO.userError (leanNotFound why))
   -- Slice `Model.lean` to keep only uncached Lean proofs and their transitive proven dependencies
   -- so already-cached independent Lean theorems are not re-elaborated.
@@ -393,8 +359,8 @@ def checkLawsWithParts (core : Core.Program) (cacheDir : System.FilePath) (verif
       else { l with unproved := true } }
   let (failed, alines, extras) ← runModel slicedParts (ks.map fun k => (k.law.name, k.law.lean))
   let mut entries : List Entry := []
-  let mut toCache : List (Keyed × Entry) := []
-  for (k, c?) in ks.zip cached do
+  let mut toCache : List (DepKey.LeanKey × Keyed × Entry) := []
+  for ((k, c?), dk?) in (ks.zip cached).zip dks do
     match c? with
     | some e => entries := entries ++ [e]
     | none =>
@@ -419,20 +385,26 @@ def checkLawsWithParts (core : Core.Program) (cacheDir : System.FilePath) (verif
             else entryOf k "failed" [] (rest.drop 4).toString
           | none => entryOf k "failed" [] "not reported by the audit"
       entries := entries ++ [e]
-      unless k.law.unproved do
-        toCache := toCache ++ [(k, e)]
-  -- cache what was freshly decided by Lean
-  unless toCache.isEmpty do
-    IO.FS.createDirAll cacheDir
-    for (k, e) in toCache do
-      IO.FS.writeFile (cacheFile k) (cacheEntryJson e)
-  pure (ver, entries, true, parts)
+      if let some dk := dk? then
+        unless k.law.unproved do toCache := toCache ++ [(dk, k, e)]
+  -- cache what was freshly decided by Lean (`DepKey`: what may be kept under which key)
+  for (dk, k, e) in toCache do
+    if e.status == "failed" then
+      -- (an opaque proof may have missed the proofs cut out of this run's model)
+      if (hits.isEmpty || !dk.fineIsWhole) && extras.isEmpty &&
+          DepKey.deterministicFailure ("\n".intercalate k.law.proof) e.message then
+        cache.put "lean" dk.whole { entries := [e] }
+    else if DepKey.coversAxioms modelName dk e.axioms then
+      cache.put "lean" dk.fine { entries := [e] }
+    else cache.put "lean" dk.whole { entries := [e] }
+  pure (ver, entries, true, parts, ks, hits)
 
 /-- Check every law of `core` with Lean and the audit. Returns the manifest entries and
 whether Lean was started. -/
 def checkLaws (core : Core.Program) (cacheDir : System.FilePath) (verify : Bool) :
     IO (String × List Entry × Bool) := do
-  let (ver, entries, ranLean, _) ← checkLawsWithParts core cacheDir verify
+  let cache ← Cache.openDir (some cacheDir.toString) (off := verify)
+  let (ver, entries, ranLean, _) ← checkLawsWithParts core cache
   pure (ver, entries, ranLean)
 
 /-- The kernel translation of an entry's statement. -/
@@ -558,19 +530,28 @@ def quickFalse (t : Kernel.Tm .bool) : Bool := Id.run do
     if Kernel.den A t != some true then return true
   return false
 
+/-- A law without a proof that Clever's kernel tries by itself: a derived instance's
+(`Eq.reflexive<E>`; not `Eq.lawful<E>`, which only the Lean model states). -/
+def isAutoLaw (core : Core.Program) (e : Entry) : Bool :=
+  e.kind == "law" && e.name.contains '<' && (core.findLaw? e.name).any (·.proof.isNone)
+
 /-- Laws and `ensures` clauses whose `proof by` text is a Clever proof (SPEC-v3 §9.3): the
 Lean model states them as kernel axioms, and here Clever's kernel checks them, in an order
 where every law a script names (a lemma) comes first. A law named as a lemma that Lean
 proved is added to the kernel's context too (its translation by `fromCore`); the entry
 records the lemmas used. `CLEVER_KERNEL_TIMES` prints the solver and kernel times.
 
-Every certificate the kernel accepted is kept in `cacheDir` under the law's key
-(`<key>.lrat`, `<key>.<i>.lrat` for the `i`-th `bv` of a script, with `useCache`); a later
-run hands it to the kernel, which rechecks it, and starts the solver only if the kernel
-rejects it (SPEC-v3 §9.3 K3: the fast, untrusted side is skipped, the kernel's check never
-is). -/
+Every certificate the kernel accepted is kept in `cache` under a hash of its claim
+(`Tactic.claimHash`); a later run that meets the claim hands it to the kernel, which rechecks it,
+and starts the solver only if the kernel rejects it (SPEC-v3 §9.3 K3: the fast, untrusted side is
+skipped, the kernel's check never is).
+
+`known` holds verdicts that are not decided again, by law or invariant name (`prove` with
+`incremental`, which licenses nothing; empty otherwise): a proven one is a lemma to the rest
+without a proof, and when every verdict is known nothing is translated. Also returns whether an
+answer could be another one in another run (a solver that timed out or could not run). -/
 def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
-    (cacheDir : System.FilePath) (useCache : Bool) : IO (List Entry) := do
+    (cache : Cache) (known : Std.HashMap String Entry := {}) : IO (List Entry × Bool) := do
   -- the scripts
   let mut scripts : List (String × List Kernel.Tactic) := []
   let mut out : Std.HashMap String Entry := {}
@@ -579,6 +560,23 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
     | .error m => out := out.insert e.name { e with status := "failed", axioms := [], message := m }
     | .ok (.clever ts) => scripts := scripts ++ [(e.name, ts)]
     | .ok _ => pure ()
+  let keep (e k : Entry) : Entry := { e with status := k.status, axioms := k.axioms, message := k.message }
+  -- every verdict known: nothing to translate
+  let invNames := core.funcs.flatMap fun f =>
+    f.loopInvs.zipIdx.map fun (li, k) => (f.name, s!"{f.name}.invariant.{k}", li)
+  if scripts.all (known.contains ·.1) && invNames.all (known.contains ·.2.1) &&
+      entries.all (fun e => !isAutoLaw core e || known.contains e.name) then
+    let laws := entries.map fun e =>
+      if out.contains e.name then out.getD e.name e
+      else if scripts.any (·.1 == e.name) || isAutoLaw core e then
+        match known[e.name]? with
+        | some k => keep e k
+        | none => e
+      else e
+    let invs := invNames.filterMap fun (f, n, li) => known[n]?.map fun k =>
+      { k with name := n, kind := "invariant", function := some f
+               key := invariantKey src n li.start li.step }
+    return (laws ++ invs, false)
   -- order: lemmas first (cycles were rejected by the front end; a leftover one fails here)
   let names := scripts.map (·.1)
   let deps (n : String) : List String :=
@@ -634,6 +632,11 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
   let recSigOk := recSig.ok
   -- the solver's answers, by claim (`simp` asks the same question on many paths)
   let bvMemo ← IO.mkRef (∅ : Std.HashMap String (Option String))
+  let unsure ← IO.mkRef false
+  -- an answer that is not a fact about the claim: the time limit, a solver that cannot run
+  let noteAnswer (r : Except String Unit) : IO Unit := do
+    if let .error m := r then
+      unless m.startsWith "false:" || m.startsWith "too large" do unsure.set true
   let recBV (t : Kernel.Tm .bool) : IO (Option String) := do
     let key := toString (repr t)
     if let some r := (← bvMemo.get).get? key then return r
@@ -643,8 +646,15 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
     let t0 ← IO.monoMsNow
     -- (a short timeout: `simp` asks many questions it can do without; the answers it needs
     -- come fast)
-    let (r, _, _, cert) ← Tactic.proveBV t 4 none
+    let h := Tactic.claimHash t
+    let kept ← match h with
+      | some h => cache.text? h ".lrat"
+      | none => pure none
+    let (r, _, _, cert) ← Tactic.proveBV t 4 kept
+    noteAnswer r
     let ans := if r.isOk then cert else none
+    if let (some h, some c) := (h, ans) then
+      if kept != ans then cache.putText h ".lrat" c
     bvMemo.modify (·.insert key ans)
     if (← IO.getEnv "CLEVER_SOLVER_TRACE").isSome then
       IO.eprintln s!"solver: {(← IO.monoMsNow) - t0} ms, {if ans.isSome then "unsat" else "no"}, {(toString (repr t)).length} chars"
@@ -658,21 +668,65 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
     match recRes.lookup n with
     | some (.ok r) => some r
     | _ => none
+  -- proofs found before (`Tactic.RecFile`), and the searches that find none
+  let sigIx := Tactic.Rec.sigIndex recSig recFns
+  let store (extra : List String) : Tactic.Rec.ProofStore := {
+    get := fun n Δ L => do
+      match ← cache.text? (sigIx.key n extra L) ".proof" with
+      | some t => return Tactic.Rec.decodeProof recFns (Δ.map (·.1)) t
+      | none => return none
+    put := fun n Δ L p => do
+      if let some t := Tactic.Rec.encodeProof recFns (Δ.map (·.1)) p then
+        cache.putText (sigIx.key n extra L) ".proof" t
+    -- another compiler may search better; an answer of the solver that is one of time may have
+    -- decided a search
+    failed := fun n Δ L => do
+      let some fp := cache.fingerprint.get | return false
+      return (← cache.text? (sigIx.key n (fp :: extra ++ Δ.map (·.1)) L) ".none" false).isSome
+    putFailed := fun n Δ L => do
+      let some fp := cache.fingerprint.get | return
+      unless ← unsure.get do
+        cache.putText (sigIx.key n (fp :: extra ++ Δ.map (·.1)) L) ".none" "" false }
+  -- the one way a data proof is accepted: the kernel checks it, whether it was found before
+  -- or is found now
+  let checked (n : String) (extra : List String) (Δ : List (String × Kernel.Rec.Law))
+      (L : Kernel.Rec.Law) (search : IO (Except String Kernel.Rec.Proof)) : IO (Except String Unit) := do
+    if let some p ← (store extra).get n Δ L then
+      if Kernel.Rec.checkLaw recSig (Δ.map (·.2)) L p then
+        if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then IO.eprintln s!"kernel: {n}: proof object from the cache"
+        return .ok ()
+    match ← search with
+    | .error m => return .error m
+    | .ok p =>
+      if Kernel.Rec.checkLaw recSig (Δ.map (·.2)) L p then
+        (store extra).put n Δ L p
+        return .ok ()
+      else return .error "the kernel rejected the proof"
   -- lemmas nobody wrote, each checked by the kernel: every function that evaluates at every
   -- argument, then the laws of derived instances over enums (`Eq.reflexive<E>`, ..)
   let mut recCtx : Array (String × Kernel.Rec.Law) := #[]
-  if recSigOk then recCtx := (← Tactic.Rec.autoTotals recCx).toArray
+  if recSigOk then recCtx := (← Tactic.Rec.autoTotals recCx (store [])).toArray
   if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
     IO.eprintln s!"kernel: automatic lemmas: {", ".intercalate (recCtx.toList.map (·.1))}"
   if recSigOk then
     for e in entries do
-      if e.kind == "law" && (proofTextOf core e).isNone && e.name.contains '<' then
+      if isAutoLaw core e then
+        if let some k := known[e.name]? then
+          if isKernelStatus k.status then
+            if let some rl := recLaw? e.name then recCtx := recCtx.push (e.name, rl.law)
+            out := out.insert e.name (keep e k)
+          continue
         if let some rl := recLaw? e.name then
           if rl.law.tys.any (fun T => match T with | .data _ => true | _ => false) then
-            if let some p ← Tactic.Rec.autoProve recCx recCtx.toList rl.law (rl.params.map (·.1)) then
-              if Kernel.Rec.checkLaw recSig (recCtx.toList.map (·.2)) rl.law p then
+            unless ← (store ["auto"]).failed e.name recCtx.toList rl.law do
+              let r ← checked e.name ["auto"] recCtx.toList rl.law do
+                match ← Tactic.Rec.autoProve recCx recCtx.toList rl.law (rl.params.map (·.1)) with
+                | some p => pure (.ok p)
+                | none => pure (.error "")
+              if r.isOk then
                 recCtx := recCtx.push (e.name, rl.law)
                 out := out.insert e.name { e with status := kernelStatus, axioms := [], message := "auto (data)" }
+              else (store ["auto"]).putFailed e.name recCtx.toList rl.law
   -- Only inject pure Lean-proven laws (NEVER any Lean law whose axioms include a
   -- `Model.kernel.*` axiom, preventing cross-kernel circular proofs).
   let mut leanLemmas : Std.HashMap String (List String) := {}
@@ -734,37 +788,41 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
       let fail (msg : String) : Entry :=
         { name := ig.name, kind := "invariant", function := some ig.fname,
           key := invKey ig, status := "failed", message := msg }
+      if let some k := known[ig.name]? then
+        if isKernelStatus k.status then
+          recCtx := recCtx.push (ig.name ++ ".step", ig.step) |>.push (ig.name, ig.exit)
+          let (lNames, lAxs) := leanDepsOf kernelLeanDeps (invDeps ig)
+          unless lNames.isEmpty do kernelLeanDeps := kernelLeanDeps.insert ig.name (lNames, lAxs)
+        invOut := invOut.push { k with name := ig.name, kind := "invariant", function := some ig.fname
+                                       key := invKey ig }
+        continue
       let t0 ← IO.monoMsNow
       -- the start, when the loop is reached on every path of its function's body
+      let texts := [ig.start?.getD "", ig.step?.getD ""]
       let startOk ← match ig.start with
         | none => pure (Except.ok false)
         | some L =>
-          match ← (Tactic.Rec.proveStart (← withBudget) recCtx.toList ig L).run with
+          match ← checked (ig.name ++ ".start") texts recCtx.toList L do
+              (Tactic.Rec.proveStart (← withBudget) recCtx.toList ig L).run with
           | .error m => pure (.error s!"start: {m}")
-          | .ok p =>
-            if Kernel.Rec.checkLaw recSig (recCtx.toList.map (·.2)) L p then pure (.ok true)
-            else pure (.error "start: the kernel rejected the proof")
+          | .ok () => pure (.ok true)
       if let .error m := startOk then
         invOut := invOut.push (fail m)
         continue
       let startHere := match startOk with | .ok b => b | .error _ => false
-      match ← (Tactic.Rec.proveStep (← withBudget) recCtx.toList ig).run with
+      match ← checked (ig.name ++ ".step") texts recCtx.toList ig.step do
+          (Tactic.Rec.proveStep (← withBudget) recCtx.toList ig).run with
       | .error m =>
         if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
           IO.eprintln s!"kernel: {ig.name}: step failed after {(← IO.monoMsNow) - t0} ms"
         invOut := invOut.push (fail s!"step: {m}")
-      | .ok ps =>
-        if !Kernel.Rec.checkLaw recSig (recCtx.toList.map (·.2)) ig.step ps then
-          invOut := invOut.push (fail "step: the kernel rejected the proof")
-        else
+      | .ok () =>
           let stepName := ig.name ++ ".step"
           let ctx1 := recCtx.toList ++ [(stepName, ig.step)]
-          match ← (Tactic.Rec.proveExit (← withBudget) ctx1 recCtx.size ig []).run with
+          match ← checked (ig.name ++ ".exit") texts ctx1 ig.exit do
+              (Tactic.Rec.proveExit (← withBudget) ctx1 recCtx.size ig []).run with
           | .error m => invOut := invOut.push (fail s!"exit: {m}")
-          | .ok pe =>
-            if !Kernel.Rec.checkLaw recSig (ctx1.map (·.2)) ig.exit pe then
-              invOut := invOut.push (fail "exit: the kernel rejected the proof")
-            else
+          | .ok () =>
               recCtx := recCtx.push (stepName, ig.step) |>.push (ig.name, ig.exit)
               let t1 ← IO.monoMsNow
               if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
@@ -784,6 +842,14 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
     if n == "" then continue
     let some e := entries.find? (·.name == n) | continue
     let some ts := scripts.lookup n | continue
+    if let some k := known[n]? then
+      if isKernelStatus k.status then
+        if let .ok kl := kernelLaw core e then ctx := ctx.push (n, kl)
+        if let some r := recLaw? n then recCtx := recCtx.push (n, r.law)
+        let (lNames, lAxs) := leanDepsOf kernelLeanDeps (Kernel.scriptLaws ts)
+        unless lNames.isEmpty do kernelLeanDeps := kernelLeanDeps.insert n (lNames, lAxs)
+      out := out.insert n (keep e k)
+      continue
     let blocked := (Kernel.scriptLaws ts).filter (blockedLeanLemmas.contains ·)
     if !blocked.isEmpty then
       let msg := s!"cannot use Lean lemma(s) {", ".intercalate blocked} that depend on Clever kernel axioms"
@@ -799,31 +865,28 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
           out := out.insert n (fail "internal error: the data kernel's signature does not type-check (`clever kernel rec F` shows it)")
         else
           let tt0 ← IO.monoMsNow
-          match ← (Tactic.Rec.prove (← withBudget) recCtx.toList rl ts (recExprsOf n)).run with
+          let exprs := recExprsOf n
+          let script := (proofTextOf core e).getD "" :: exprs.map fun (x, t) =>
+            x ++ " = " ++ (Tactic.Rec.encodeTm recFns t).getD "?"
+          match ← checked n script recCtx.toList rl.law do
+              (Tactic.Rec.prove (← withBudget) recCtx.toList rl ts exprs).run with
           | .error m2 =>
             if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
               IO.eprintln s!"kernel: {n}: failed after {(← IO.monoMsNow) - tt0} ms"
             out := out.insert n (fail m2)
-          | .ok proof =>
-            let t0 ← IO.monoMsNow
+          | .ok () =>
+            recCtx := recCtx.push (n, rl.law)
             if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
-              IO.eprintln s!"kernel: {n}: tactics {t0 - tt0} ms"
-            let ok := Kernel.Rec.checkLaw recSig (recCtx.toList.map (·.2)) rl.law proof
-            let t1 ← IO.monoMsNow
-            if ok then
-              recCtx := recCtx.push (n, rl.law)
-              if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
-                IO.eprintln s!"kernel: {n}: data proof checked in {t1 - t0} ms"
-              let lem := Kernel.scriptLaws ts
-              let (lNames, lAxs) := leanDepsOf kernelLeanDeps lem
-              unless lNames.isEmpty do
-                kernelLeanDeps := kernelLeanDeps.insert n (lNames, lAxs)
-              let msg := "script (data)" ++ (if lem.isEmpty then "" else s!"; uses {formatLemmas kernelLeanDeps lem}")
-              out := out.insert n { e with
-                status := if lNames.isEmpty then kernelStatus else kernelLeanStatus,
-                axioms := if lNames.isEmpty then [] else lAxs,
-                message := msg }
-            else out := out.insert n (fail "the kernel rejected the proof")
+              IO.eprintln s!"kernel: {n}: data proof checked in {(← IO.monoMsNow) - tt0} ms"
+            let lem := Kernel.scriptLaws ts
+            let (lNames, lAxs) := leanDepsOf kernelLeanDeps lem
+            unless lNames.isEmpty do
+              kernelLeanDeps := kernelLeanDeps.insert n (lNames, lAxs)
+            let msg := "script (data)" ++ (if lem.isEmpty then "" else s!"; uses {formatLemmas kernelLeanDeps lem}")
+            out := out.insert n { e with
+              status := if lNames.isEmpty then kernelStatus else kernelLeanStatus,
+              axioms := if lNames.isEmpty then [] else lAxs,
+              message := msg }
       | some (.error m2) => out := out.insert n (fail m2)
       | none => out := out.insert n (fail m)
     | .ok kl =>
@@ -831,18 +894,24 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
         ({ name := ln, idx := i, claim := l.claim, params := l.params } : Tactic.Lemma)
       let bvCount ← IO.mkRef 0
       let times ← IO.mkRef ""
+      let optimist ← IO.mkRef true
       let runBV (claim : Kernel.Tm .bool) (timeout : Nat) : IO (Except String String) := do
         let i ← bvCount.modifyGet fun i => (i, i + 1)
-        let suffix := if i == 0 then "" else s!".{i}"
-        let certFile := cacheDir / ((e.key.drop 7).toString ++ suffix ++ ".lrat")
-        let cached ← if useCache && (← certFile.pathExists) then
-            (some <$> IO.FS.readFile certFile) else pure none
+        let h := Tactic.claimHash claim
+        let cached ← match h with
+          | some h => cache.text? h ".lrat"
+          | none => pure none
+        -- a certificate from the cache is checked once, with the rest of the law's proof below
+        if ← optimist.get then
+          if let some c := cached then
+            times.modify (· ++ s!" bv#{i}: {claim.sizeUpTo Kernel.FromCore.maxSize} nodes, certificate from the cache;")
+            return .ok c
         let (r, ts, tk, cert) ← Tactic.proveBV claim timeout cached
+        noteAnswer r
         match r, cert with
         | .ok (), some c =>
-          if useCache && cert != cached then
-            IO.FS.createDirAll cacheDir
-            IO.FS.writeFile certFile c
+          if let some h := h then
+            if cert != cached then cache.putText h ".lrat" c
           let how := if cert == cached then "certificate from the cache" else s!"solver {ts} ms"
           times.modify (· ++ s!" bv#{i}: {claim.sizeUpTo Kernel.FromCore.maxSize} nodes, {how}, kernel {tk} ms;")
           return .ok c
@@ -852,21 +921,34 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
         params := kl.params, lemmas
         elabExpr := elabKernelExpr src kl.params
         bv := runBV }
-      match ← (Tactic.run cx ts kl.claim).run with
+      -- the tactics' error, or the kernel's verdict on their proof and its time
+      let attempt : IO (Except String (Except String Unit × Nat)) := do
+        bvCount.set 0
+        times.set ""
+        match ← (Tactic.run cx ts kl.claim).run with
+        | .error m => return .error m
+        | .ok proof =>
+          let t0 ← IO.monoMsNow
+          let verdict ← Tactic.checkQuietly (ctx.toList.map (·.2.claim)) kl.claim proof
+          return .ok (verdict, (← IO.monoMsNow) - t0)
+      let r ← attempt
+      let usedCache := ((← times.get).splitOn "from the cache").length > 1
+      let r ← match r with
+        | .ok (.ok (), _) => pure r
+        | _ =>
+          -- perhaps a certificate that does not prove its claim: now each is checked by itself,
+          -- and the solver runs for those the kernel refuses
+          if usedCache then do optimist.set false; attempt else pure r
+      match r with
       | .error m => out := out.insert n { e with status := "failed", axioms := [], message := m }
-      | .ok proof =>
-        let t0 ← IO.monoMsNow
-        let verdict := Kernel.checkLaw (ctx.toList.map (·.2.claim)) kl.claim proof
-        let ok := verdict.isOk
-        let t1 ← IO.monoMsNow
+      | .ok (verdict, checkMs) =>
         match verdict with
         | .error m => out := out.insert n { e with status := "failed", axioms := [], message := s!"the kernel rejected the proof: {m}" }
         | .ok () =>
-          let _ := ok
           ctx := ctx.push (n, kl)
           if let some r := recLaw? n then recCtx := recCtx.push (n, r.law)
           if (← IO.getEnv "CLEVER_KERNEL_TIMES").isSome then
-            IO.eprintln s!"kernel: {n}:{← times.get} proof checked in {t1 - t0} ms"
+            IO.eprintln s!"kernel: {n}:{← times.get} proof checked in {checkMs} ms"
           let lem := (Kernel.scriptLaws ts)
           let (lNames, lAxs) := leanDepsOf kernelLeanDeps lem
           unless lNames.isEmpty do
@@ -882,7 +964,7 @@ def kernelEntries (src : String) (core : Core.Program) (entries : List Entry)
             status := if lNames.isEmpty then kernelStatus else kernelLeanStatus,
             axioms := if lNames.isEmpty then [] else lAxs,
             message := msg }
-  pure (entries.map (fun e => (out.get? e.name).getD e) ++ invOut.toList)
+  pure (entries.map (fun e => (out.get? e.name).getD e) ++ invOut.toList, ← unsure.get)
 
 def describe (e : Entry) : String :=
   let key := s!"[{e.key.take 19}…"
@@ -899,35 +981,165 @@ def describe (e : Entry) : String :=
       s!"{st}  {e.name}  {key}; axioms: {", ".intercalate e.axioms}]"
     else s!"FAILED         {e.name}  {e.message}"
 
-/-- `clever prove F.clv [-o M] [--cache DIR] [--verify M]`. Exit 0 if no law failed, 4 if
-one did (and, with `--verify`, if the manifest differs from what Lean says). `after` runs on
-the verdicts (`--via lean`, `Clever/Proof/ViaLean.lean`); `false` makes the exit code 4. -/
+/-! ## The whole run -/
+
+/-- What a run decided. -/
+structure Verdicts where
+  incremental : Bool
+  /-- The Lean version the keys are bound to. -/
+  leanVersion : String
+  /-- Every law, `ensures` clause and loop invariant: what a manifest lists. -/
+  entries : List Entry
+  ranLean : Bool
+  parts   : ModelParts
+  /-- The model keys (`accepted`). -/
+  keys    : List Keyed
+  /-- The `@noabort` report and whether every obligation holds; `none`: there is none, or it was
+  not asked for; an error is the build's. -/
+  noabort : Option (Except String (List String × Bool)) := none
+  /-- The laws and invariants whose verdict is from the cache and was not checked in this run,
+  by Lean or (`incremental` only) by Clever's kernel. -/
+  cachedLean   : List String := []
+  cachedKernel : List String := []
+  /-- The `@noabort` report is from the cache (`incremental` only). -/
+  cachedNoabort : Bool := false
+
+/-- May these verdicts be written in a manifest? Not those of an `incremental` run. -/
+def Verdicts.licensing (v : Verdicts) : Bool := !v.incremental
+
+/-- The `@noabort` obligations (SPEC-v3 §4.3), on the C pipeline with the facts `proven`. -/
+def noabortReport (core : Core.Program) (proven : List (String × Nat × String)) :
+    Except String (List String × Bool) := do
+  let built ← Driver.buildFlow core .c true proven
+  return Flow.NoAbort.report core built.module
+
+/-- Prove the program `core`, elaborated from `src` (`Driver.frontend`; the two must belong
+together: script expressions are elaborated from the text), with an open cache. Prints nothing
+and writes nothing but the cache, so several programs can be proven in one process with one
+handle (the fingerprint, Lean's version and the audit's digest are asked for once). Throws what
+`clever prove` prints as an error (Lean not found, a model that does not check).
+
+With `incremental := false` the verdicts are the ones a manifest may hold: Lean's may come from
+the local cache directory, Clever's kernel checks every law, the `@noabort` obligations are
+computed. With `incremental := true` the kernel's and the `@noabort` verdicts come from the cache
+too when their key (`DepKey`) is there, from either directory: to look at, never to license
+(`Verdicts.licensing`). -/
+def prove (cache : Cache) (src : String) (core : Core.Program) (incremental : Bool := false)
+    (noabort : Bool := true) : IO Verdicts := do
+  let trace := (← IO.getEnv "CLEVER_PROVE_STATS").isSome
+  let t0 ← IO.monoMsNow
+  let (ver, leanEntries, ranLean, parts, ks, cachedLean) ← checkLawsWithParts core cache incremental
+  let t1 ← IO.monoMsNow
+  -- the keys over Core, for the runs that may use them
+  let ix? := match incremental && !cache.off, cache.fingerprint.get with
+    | true, some fp => some (DepKey.coreIndex fp core)
+    | _, _ => none
+  let scripted (e : Entry) : Bool := match Kernel.route (proofTextOf core e) with
+    | .ok (.clever _) => true
+    | _ => false
+  let invs : List (String × String) := core.funcs.flatMap fun f =>
+    (List.range f.loopInvs.length).map fun k => (s!"{f.name}.invariant.{k}", f.name)
+  -- a verdict's name and the declaration its key starts from
+  let targets : List (String × String) := (leanEntries.filterMap fun e =>
+    if scripted e || isAutoLaw core e then some (e.name, e.function.getD e.name) else none) ++ invs
+  let mut memo : DepKey.Chunks := {}
+  let mut known : Std.HashMap String Entry := {}
+  let mut keyOf : Std.HashMap String String := {}
+  let mut wholeKey := ""
+  if let some ix := ix? then
+    for (n, root) in targets do
+      let (key?, memo') := ix.key n root memo
+      memo := memo'
+      let some key := key? | continue
+      keyOf := keyOf.insert n key
+      if let some { entries := [e], .. } ← cache.get? "kernel" key true then
+        if e.name == n then known := known.insert n e
+    if targets.any fun (n, _) => !known.contains n then
+      -- the whole answer of an earlier run, failures included
+      let budget := (← IO.getEnv "CLEVER_SIMP_BUDGET").getD ""
+      let (key, memo') := ix.programKey "kernel"
+        ([ver, cache.audit.get, budget] ++ leanEntries.flatMap fun e => [e.name, e.status]) memo
+      memo := memo'
+      wholeKey := key
+      if let some v ← cache.get? "kernel-run" key true then
+        known := v.entries.foldl (fun m e => m.insert e.name e) known
+  let t2 ← IO.monoMsNow
+  let (entries, unsure) ← kernelEntries src core leanEntries cache known
+  let entries := kernelDeps core parts entries
+  let cachedKernel := targets.filterMap fun (n, _) => if known.contains n then some n else none
+  let t3 ← IO.monoMsNow
+  if ix?.isSome then
+    let mine := entries.filter fun e => keyOf.contains e.name
+    for e in mine do
+      -- proven, and a derived law the kernel tried and could not prove (a weaker answer than
+      -- another run might give, never a stronger one)
+      unless known.contains e.name do
+        if isKernelStatus e.status || (e.status == "unproven" && !unsure) then
+          if let some key := keyOf[e.name]? then cache.put "kernel" key { entries := [e] }
+    if !unsure && wholeKey != "" && cachedKernel.length < targets.length &&
+        !(mine.any fun e => ["timed out", "SAT solver"].any fun t => (e.message.splitOn t).length > 1) then
+      cache.put "kernel-run" wholeKey { entries := mine }
+  let mut v : Verdicts :=
+    { incremental, leanVersion := ver, entries, ranLean, parts, keys := ks, cachedLean, cachedKernel }
+  if noabort && core.funcs.any (·.noabort) then
+    let proven := acceptedOf core ks (!src.isEmpty) entries src
+    let mut done := false
+    let mut key := ""
+    if let some ix := ix? then
+      -- the facts, without the keys of the source: which clauses and invariants they are
+      let facts := proven.flatMap fun (f, k, key) =>
+        [f, toString k, if key.startsWith invMark then "invariant" else "ensures"]
+      let (key', _) := ix.programKey "noabort" facts memo
+      key := key'
+      if let some r ← cache.get? "noabort" key true then
+        v := { v with noabort := some (.ok (r.lines, true)), cachedNoabort := true }
+        done := true
+    unless done do
+      let r := noabortReport core proven
+      v := { v with noabort := some r }
+      if let .ok (lines, true) := r then
+        if key != "" then cache.put "noabort" key { lines }
+  let t4 ← IO.monoMsNow
+  if trace then
+    IO.eprintln s!"prove: lean part {t1 - t0} ms ({cachedLean.length} cached), keys {t2 - t1} ms, kernel {t3 - t2} ms ({cachedKernel.length} of {targets.length} cached), noabort {t4 - t3} ms{if v.cachedNoabort then " (cached)" else ""}"
+  return v
+
+/-- `clever prove F.clv [-o M] [--cache DIR] [--verify M] [--incremental]`. Exit 0 if no law
+failed, 4 if one did (and, with `--verify`, if the manifest differs from what Lean says). `after`
+runs on the verdicts (`--via lean`, `Clever/Proof/ViaLean.lean`); `false` makes the exit code 4.
+`--incremental` takes every verdict the cache has (marked `cached`), and writes no manifest. -/
 def cmdProve (file : String) (out cache verifyAgainst : Option String)
-    (after : Core.Program → List Entry → IO Bool := fun _ _ => pure true) : IO UInt32 := do
+    (after : Core.Program → List Entry → IO Bool := fun _ _ => pure true)
+    (incremental : Bool := false) : IO UInt32 := do
+  let trace := (← IO.getEnv "CLEVER_PROVE_STATS").isSome
+  let t0 ← IO.monoMsNow
+  -- the compiler's fingerprint and Lean's version are computed while the front end runs
+  let cache ← Cache.openDir cache (off := verifyAgainst.isSome)
   let src ← Driver.loadSource file
+  if (src.splitOn "lean:").length > 1 || (src.splitOn "@derive").length > 1 then cache.startLean
   let core ← match Driver.frontend src with
     | .ok c => pure c
     | .error e => IO.eprintln (Driver.formatError file e); return 1
-  let cacheDir : System.FilePath := cache.getD "out/proof-cache"
-  let (ver, entries, ranLean, parts) ← try
-      checkLawsWithParts core cacheDir verifyAgainst.isSome
+  let t1 ← IO.monoMsNow
+  let v ← try prove cache src core incremental
     catch e => IO.eprintln s!"clever prove: {e}"; return 1
-  let entries ← kernelEntries src core entries cacheDir verifyAgainst.isNone
-  let entries := kernelDeps core parts entries
-  for e in entries do IO.println (describe e)
-  IO.println s!"{entries.length} laws; Lean {ver} {if ranLean then "ran" else "was not started (all keys cached)"}"
+  let entries := v.entries
+  let ver := v.leanVersion
+  for e in entries do
+    IO.println (describe (if v.cachedKernel.contains e.name || (incremental && v.cachedLean.contains e.name) then
+      { e with message := if e.message.isEmpty then "cached" else e.message ++ "; cached" } else e))
+  IO.println s!"{entries.length} laws; Lean {ver} {if v.ranLean then "ran" else "was not started (all keys cached)"}"
   let afterOk ← try after core entries
     catch e => IO.eprintln s!"clever prove: {e}"; pure false
   -- `@noabort` obligations (SPEC-v3 §4.3), on the C pipeline with the laws just proven
   let mut noabortOk := true
-  if core.funcs.any (·.noabort) then
-    let proven := (accepted core (manifestText ver file entries (sourceHash src)) src).toOption.getD []
-    match Driver.buildFlow core .c true proven with
-    | .error e => IO.eprintln (Driver.formatError file e); return 1
-    | .ok built =>
-      let (lines, ok) := Flow.NoAbort.report core built.module
-      for l in lines do IO.println l
-      noabortOk := ok
+  match v.noabort with
+  | none => pure ()
+  | some (.error e) => IO.eprintln (Driver.formatError file e); return 1
+  | some (.ok (lines, ok)) =>
+    for l in lines do IO.println (if v.cachedNoabort then l ++ " (cached)" else l)
+    noabortOk := ok
+  if trace then IO.eprintln s!"prove: front end {t1 - t0} ms, the rest {(← IO.monoMsNow) - t1} ms"
   match verifyAgainst with
   | some m =>
     let (mver, mes) := parseManifest (← IO.FS.readFile m)
@@ -936,9 +1148,12 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String)
     if same then IO.println s!"manifest verified: {m}"
     else IO.eprintln s!"clever prove: {m} does not match what Lean {ver} reports for {file}"; return 4
   | none =>
-    let path := out.getD ((file.dropEnd 4).toString ++ ".proofs.json")
-    IO.FS.writeFile path (manifestText ver file entries (sourceHash src))
-    IO.println s!"wrote {path}"
+    if !v.licensing then
+      IO.println s!"incremental: {v.cachedLean.length} Lean and {v.cachedKernel.length} kernel verdicts from the cache, not rechecked; no manifest written"
+    else
+      let path := out.getD ((file.dropEnd 4).toString ++ ".proofs.json")
+      IO.FS.writeFile path (manifestText ver file entries (sourceHash src))
+      IO.println s!"wrote {path}"
   return (if entries.any (·.status == "failed") || !noabortOk || !afterOk then 4 else 0)
 
 /-- The `ensures` clauses (and, for the kernel's verdicts, the loop invariants) of `core` a

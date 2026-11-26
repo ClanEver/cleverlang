@@ -3256,6 +3256,9 @@ structure ModelParts where
   laws    : List LawPart
   /-- Evaluation helpers and the closing of the namespace. -/
   tail    : String
+  /-- The declarations of `decls` one by one, in the same order (`decls` is these under section
+  titles): what `Proof.DepKey` selects from. Empty: not split. -/
+  items   : List String := []
 
 /-- The model file. `skeleton`: every proof replaced by `sorry` (the declarations the
 compiler itself emits; `tools/proof_audit.lean` compares the real model against it). -/
@@ -4394,6 +4397,7 @@ namespace {modName}
   let unprovedDef :=
     s!"/-- Laws stated with `by sorry`. -/\ndef unprovedLaws : List String := {unprovedStr}\n"
   return { header, prelude, laws
+           items := records ++ consts ++ fs ++ externAx
            decls := sec "Records" records ++ sec "Constants" consts ++ sec "Functions" fs ++
              sec "Extern contracts (assumed)" externAx
            tail := sec "Evaluation helpers" (runs ++ [unprovedDef]) ++

@@ -265,8 +265,11 @@ def withPrelude (prog : Syntax.Program) (src : String)
       (d, identsOf inside ++ natives)
   let decls := declIdents hwToks hwPre ++ declIdents gpuToks gpuPre ++ declIdents textToks textPre
   let own := prog.decls.map (·.name)
-  let mut want := ((identsOf userToks) ++ implicitPreludeNames userToks).eraseDups.filter fun n =>
-    !own.contains n && decls.any (·.1.name == n)
+  -- (duplicates are erased last: the list of a program's identifiers is long, its distinct
+  -- prelude names are few)
+  let declNames : Std.HashSet String := decls.foldl (fun s d => s.insert d.1.name) {}
+  let mut want := (((identsOf userToks) ++ implicitPreludeNames userToks).filter fun n =>
+    declNames.contains n && !own.contains n).eraseDups
   let mut taken : List String := []
   while !want.isEmpty do
     let n := want.head!

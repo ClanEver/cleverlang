@@ -54,6 +54,7 @@ fi
 #    isExternAxiom validation, and Expr.unreachable trap semantics (CoreSem, FromCore, LeanModel)
 cat > "$OUT/test_key.lean" <<'EOF'
 import Clever.Proof.Key
+import Clever.Proof.DepKey
 import Clever.Proof.Prove
 import Clever.Kernel.CoreSem
 import Clever.Kernel.FromCore
@@ -135,6 +136,57 @@ def main : IO UInt32 := do
       IO.eprintln s!"LeanModel did not emit Except.error Trap.unreachable for Expr.unreachable!"
       return 1
   | .error e => IO.eprintln s!"LeanModel.emitLeanModel failed: {e}"; return 1
+
+  -- 6) keys of the proof cache: two lists of fields never have one encoding
+  for (xs, ys) in [(["ab", "c"], ["a", "bc"]), (["a"], ["a", ""]), (["a", "b"], ["a\x00b"]),
+      (["1:a"], ["", "1:a"]), (["a1:b"], ["a", "b"]), (["[1]"], ["", ""]), ([], [""])] do
+    if keyOf xs == keyOf ys then
+      IO.eprintln s!"keyOf {repr xs} = keyOf {repr ys}"
+      return 1
+  -- 7) a Lean law's cache key: its closure, not the rest; everything when a proof is opaque
+  let dm : Clever.Backend.LeanModel.ModelParts :=
+    { header := "/-\n  h\n-/\nimport X\n", prelude := "p", decls := "", tail := "t"
+      items := ["/-- d -/\ndef f (x : Nat) : Nat :=\n  g x\n", "def g (x : Nat) : Nat :=\n  x\n",
+                "def u (x : Nat) : Nat :=\n  x\n", "instance : Tr Nat where\n  m := g\n",
+                "class Tr (This : Type) where\n  m : This → This\n"]
+      laws := [{ law1 with stmt := "def L.stmt : Prop := f 0 = 0" }] }
+  let keyOfModel (m : Clever.Backend.LeanModel.ModelParts) : String :=
+    match DepKey.leanKeys "fp" "4.34.0" "a" m with
+    | [some k] => k.fine
+    | _ => ""
+  let edit (i : Nat) (t : String) : Clever.Backend.LeanModel.ModelParts := { dm with items := dm.items.set i t }
+  let k0 := keyOfModel dm
+  unless keyOfModel (edit 2 "def u (x : Nat) : Nat :=\n  1\n") == k0 &&
+      keyOfModel (edit 3 "instance : Tr Nat where\n  m := f\n") == k0 &&
+      keyOfModel (edit 0 "/-- another -/\ndef f (x : Nat) : Nat :=\n  g x\n") == k0 &&
+      keyOfModel { dm with header := "/-\n  h2\n-/\nimport X\n" } == k0 do
+    IO.eprintln "an edit outside the closure changed a Lean cache key"
+    return 1
+  for m in [edit 0 "def f (x : Nat) : Nat :=\n  g (g x)\n", edit 1 "def g (x : Nat) : Nat :=\n  0\n",
+      { dm with prelude := "q" }, { dm with header := "/-\n  h\n-/\nimport Y\n" },
+      { dm with laws := dm.laws.map fun l => { l with proof := ["trivial", "done"] } },
+      { dm with laws := dm.laws.map fun l => { l with stmt := "def L.stmt : Prop := f 1 = 0" } }] do
+    if keyOfModel m == k0 then
+      IO.eprintln "an edit inside the closure did not change a Lean cache key"
+      return 1
+  -- a class in the closure brings its instances; a name in parts (`open g in x`) is a name
+  let tr (t : String) : Clever.Backend.LeanModel.ModelParts := edit 1 ("def g (x : Nat) : Nat :=\n  " ++ t ++ "\n")
+  if keyOfModel (tr "Tr.m x") == keyOfModel { tr "Tr.m x" with items := (tr "Tr.m x").items.set 3 "instance : Tr Nat where\n  m := f\n" } then
+    IO.eprintln "an instance of a class in the closure is not in it"
+    return 1
+  for (t, o) in [("run_tac pure ()", true), ("-- by a lemma, as Lean says\nsimp", false), ("exact?", true),
+      ("exact foo (x := 5#64)", false), ("simp [#v[1, 2]]", false), ("trivial\n#eval 1", true),
+      ("simp \"a\n-- \" <;> run_tac pure ()", true), ("/- a\n-- -/ run_tac pure ()", true),
+      ("set_option maxHeartbeats 400000 in\nomega", false), ("set_option debug.skipKernelTC true in simp", true),
+      ("trivial\nattribute [simp] foo", true), ("intro x\n@[simp] def y := 1", true)] do
+    if DepKey.isOpaque t != o then
+      IO.eprintln s!"isOpaque {repr t} = {!o}"
+      return 1
+  let opq (t : String) : Clever.Backend.LeanModel.ModelParts :=
+    { edit 2 t with decls := t, laws := dm.laws.map fun l => { l with proof := ["run_tac pure ()"] } }
+  if keyOfModel (opq "def u (x : Nat) : Nat :=\n  x\n") == keyOfModel (opq "def u (x : Nat) : Nat :=\n  1\n") then
+    IO.eprintln "an opaque proof text does not key the whole model"
+    return 1
 
   IO.println "ok   [key_extern_unreachable]: JSON parse, header/Eq.lawful keys, isExternAxiom, and Expr.unreachable traps verified"
   return 0
