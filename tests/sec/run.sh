@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Secret data: what the differential suite cannot see (SPEC-v1 §9.6).
 #
-#   1. Labels do not change the code: tests/sec/labels.clv and its copy with every `U64`
-#      type labelled `Secret<U64>` compile to byte-identical C (native and wasm dialect).
+#   1. Labels do not change the code: tests/sec/labels.clv and its copy with its types
+#      labelled (`U64` as `Secret<U64>`, the elements of `Array<U8, 16>`, `Vec<U8, 16>`)
+#      compile to byte-identical C (native and wasm dialect).
 #   2. Clever/Tests/Secrecy.lean: the wasm expansion and the model term of `ctSelect`
 #      against its reference semantics for every mask word; checker unit tests.
 #   3. tests/sec/check_ct.py: no conditional branch (beyond the listed public ones) and
 #      the expected number of value barriers in the arm64 assembly at -O1, -O2, -O3, -Os,
 #      and no `if` / `br_if` in the wasm from the LLVM route.
+#   4. tests/sec/check_tbl16.py: `tbl16` on every lowering (SKIP_TBL16=1 leaves it out).
 #
 # 1 also covers the hardware intrinsics: the AES kernels of tests/hw/aes_kernel.clv with every
 # byte array Secret compile to the same C.
@@ -23,9 +25,12 @@ OUT=out/sec
 mkdir -p "$OUT"
 
 echo "== labels do not change the generated code"
-# every type position: `U64` as a word (`toU64`, `truncU64` and the suffix `u64` are not)
-perl -pe 's/\bU64\b/Secret<U64>/g unless m{^\s*//}' tests/sec/labels.clv > "$OUT/labels_secret.clv"
-grep -q 'Secret<U64>' "$OUT/labels_secret.clv"
+# every type position: `U64` as a word (`toU64`, `truncU64` and the suffix `u64` are not),
+# `Array<U8, 16>`, and `Vec<U8, 16>` as a declared type (not `Vec<U8, 16>.loadLe`)
+perl -pe 'next if m{^\s*//}; s/\bU64\b/Secret<U64>/g; s/\bArray<U8, 16>/Array<Secret<U8>, 16>/g; s/(: )(Vec<U8, 16>)(?= =)/$1Secret<$2>/g' tests/sec/labels.clv > "$OUT/labels_secret.clv"
+for t in 'Secret<U64>' 'Array<Secret<U8>, 16>' ': Secret<Vec<U8, 16>> ='; do
+  grep -qF "$t" "$OUT/labels_secret.clv"
+done
 "$CLEVER" check "$OUT/labels_secret.clv" > /dev/null
 for cmd in c wasm-c; do
   "$CLEVER" $cmd tests/sec/labels.clv -o "$OUT/labels_public.$cmd.c"
@@ -63,4 +68,8 @@ echo "ok   expand? and emitLean of ctBool / ctSelect agree with eval ($(grep -c 
 
 echo "== branches and barriers in the generated code"
 python3 tests/sec/check_ct.py
+if [[ "${SKIP_TBL16:-0}" != 1 ]]; then  # tests/run.sh has it as a section of its own
+  echo "== tbl16 on every lowering: values, branches, data-dependent addresses"
+  python3 tests/sec/check_tbl16.py
+fi
 echo "tests/sec: all checks passed"

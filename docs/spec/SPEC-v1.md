@@ -762,6 +762,7 @@ Lane 0 is the lowest-addressed lane in memory.
 | `a.shuffle(i0, ..., iN-1)` | same | result lane `j` = `a` lane `ij`; constants `< N` |
 | `shuffle2(a, b, i0, ..., iN-1)` | same | index `< N` picks from `a`, `N..2N-1` from `b`; constants |
 | `lookup16(table, idx)`, `lookup32(table, idx)`, `lookup64(table, idx)` | `Vec<U8, N>`; `table: Vec<U8, M>` (`M` = 16, 32, 64), `idx: Vec<U8, N>` | result lane `j` = `table` lane `idx[j]` when `idx[j] < M`, else 0; the indices are run-time values |
+| `tbl16(table, idx)` | `Vec<U8, 16>`; both operands `Vec<U8, 16>` | the value of `lookup16`: result lane `j` = `table` lane `idx[j]` when `idx[j] < 16`, else 0; `Secret` operands are accepted (below) |
 | `deinterleave3(w)` | `(Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>)`; `w: Vec<U8, 48>` | results `a`, `b`, `c` with `a[i] = w[3i]`, `b[i] = w[3i+1]`, `c[i] = w[3i+2]` |
 | `interleave4(a, b, c, d)` | `Vec<U8, 64>`; four `Vec<U8, 16>` | result lane `4i + k` = lane `i` of the `k`-th operand |
 | `deinterleave4(w)` | `(Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>, Vec<U8, 16>)`; `w: Vec<U8, 64>` | results `a`, `b`, `c`, `d` with `a[i] = w[4i]`, `b[i] = w[4i+1]`, `c[i] = w[4i+2]`, `d[i] = w[4i+3]`: the inverse of `interleave4` |
@@ -774,7 +775,7 @@ Lane 0 is the lowest-addressed lane in memory.
 | `Vec<T,N>.load(s, i)`, `a.store(s, i)` | | lanes ↔ elements `i..i+N-1` of a slice place of `T` |
 | `Vec<T,N>.loadPartial(s, i, k)` | | lanes `0..k-1` = elements `i..i+k-1` of a slice place of `T`; lanes `k..N-1` = 0; `k <= N` |
 | `a.storePartial(s, i, k)` | | elements `i..i+k-1` of a `&mut` slice place of `T` = lanes `0..k-1`; no other element is written; `k <= N` |
-| `eor3(a, b, c)`, `rax1(a, b)`, `xar(a, b, k)`, `bcax(a, b, c)` | `Vec<U64, 2>` | `a^b^c`; `a ^ rotl(b, 1)`; `rotr(a ^ b, k)`, constant `k`; `a ^ (b & ~c)` |
+| `eor3(a, b, c)`, `rax1(a, b)`, `xar(a, b, k)`, `bcax(a, b, c)` | `Vec<U64, 2>`; `eor3` also `U64` | `a^b^c`; `a ^ rotl(b, 1)`; `rotr(a ^ b, k)`, constant `k`; `a ^ (b & ~c)` |
 
 The spellings are exactly these: the forms written `f(a, …)` are functions, not methods
 (`a.rotl(7)` is a compile error that names `rotl(a, 7)`), and shuffle indices are separate
@@ -811,6 +812,37 @@ per byte of `lookup64` made `base64Encode` 97.8 ms per MiB on the JS target; it 
 with each of the 256 byte values as an index; `pickTable`: tables chosen at run time),
 `err_vec_lookup_table`, `err_vec_lookup16_table`, `err_vec_lookup_index`,
 `err_vec_lookup_name`.
+
+`tbl16` (amendment, 2026-11-25) is `lookup16` at 16 indices with one more promise: no
+lowering reads memory at an address, or takes a branch, that depends on the table or the
+indices. It is a primitive of its own, so the promise does not rest on the labels of a
+program (they are gone after Core), and it is the one lookup the secrecy checker accepts with
+a secret index (§9.2). The value is the same on every target for all 256 index values; an
+index of 16 or more gives 0.
+
+| Target | `tbl16` |
+|---|---|
+| C, AArch64 | one `TBL` (`vqtbl1q_u8`) |
+| C, x86 with SSSE3 | `PADDUSB` with `0x70`, then one `PSHUFB`: an index below 16 keeps its low four bits and a clear top bit, every other one gets its top bit set, which selects 0 |
+| C, wasm SIMD (the default wasm route) and `wasm --direct` with SIMD | one `i8x16.swizzle`. Its timing is the engine's: the wasm specification promises nothing |
+| C otherwise (x86 without SSSE3, wasm without SIMD, `-DCLEVER_NO_HW`) | eight lanes at a time in a `uint64_t`: the four low index bits and "the high four bits are 0" become masks, a fixed tree of 15 masked selects `a ^ ((a ^ b) & m)` over the 16 splatted table bytes, the range mask last. The masks pass through the value barrier of `ctBool` (§9.5) |
+| JS, `wasm --direct` without SIMD, the reference wasm emitter | the same tree on 32-bit words, four lanes at a time (`Flow/Scalarize.lean`): shifts, `&`, `\|`, `^` and subtraction only. The constant-table load of `lookup16` is never used. What a JavaScript or wasm engine makes of integer arithmetic is not controlled |
+| GPU (Metal, WGSL, CUDA) | not available: `Vec` values cannot be used on the GPU |
+| interp, Lean model | `VecPrim.eval`; a case per table lane (`clvTbl16`) |
+
+Tests: `tests/cases/vec_tbl16` and `tests/cases/sec_tbl16` (every backend against the Python
+model: each byte value as the index of each lane, tables loaded and constant);
+`tests/sec/check_tbl16.py` (the C arms, each compiled and compared with the rule on random
+tables, on x86-64 under Rosetta 2 too; no conditional branch and no data-dependent address in
+the code clang makes of any arm, in both wasm routes or in the JS);
+`tests/asm/tbl16.toml`. The laws `tree_in_range` and `tree_out_of_range` (the tree of masked
+selects, one lane) and `pshufb_index` (the x86 rule) of `tests/cases/vec_tbl16.clv` are proven by the Clever kernel;
+they are about scalar Clever copies of the two forms, which the tests tie to the generated
+code.
+
+`eor3(a, b, c)` on three `U64` (amendment, 2026-11-25) is `(a ^ b) ^ c`, two exclusive-ors of
+general registers on every target (`EOR3` works on vector registers only); it exists so that code over `U64` and over `Vec<U64, 2>` reads the
+same. An untyped literal takes the type `U64` when another operand is a `U64`.
 
 The reductions (amendment, 2026-11-14) turn a vector into a scalar, which is how a vector
 result reaches control flow: `if (anyNonZero(errors))`, `if (maxLane(v) >= 128)`,
@@ -1001,9 +1033,11 @@ programmer asked for.
 
 All tested. "The C vector operation equals `VecPrim.eval`" is tested per primitive. Proofs
 about vector code are expected to go through `clever equiv` against a scalar version (random
-testing first); tactic support for `Vector` goals is not promised. A `law` over vector values is **tested
-only** (`clever test`): vector operations are outside the Clever kernel's fragment (SPEC-v3
-§9), so `proof by bv` on such a law fails with `not in the kernel fragment`, naming `Vec`.
+testing first); tactic support for `Vector` goals is not promised. Vector operations are
+outside the Clever kernel's fragment (SPEC-v3 §9): `proof by bv` on a `law` over vector values
+fails with `not in the kernel fragment`, naming `Vec`. Such a law is tested (`clever test`),
+or proven against the Lean model by `proof by lean:` (`tbl16_rule`, every lane of `tbl16`, and
+`eor3_vec_is_xor` in `tests/cases/vec_tbl16.clv`).
 
 ### 7.6 Required tests
 
@@ -1322,7 +1356,7 @@ assigned something more secret (error: `annotate the variable as Secret<..>`).
 **Allowed on secrets:** `+% -% *%`; `& | ^ ~`; `<< >>`, `rotl`, `rotr` with a public
 amount; comparisons and `!`, `&`, `|`, `^` on `Bool` (result secret); casts; `mulHi`,
 `mulWide`, `addCarry`, `subBorrow`, `byteSwap` (not `ctz` / `clz`); `select` (a secret condition is fine);
-every `Vec` operation; hardware intrinsics; storing into and loading from secret-typed
+every `Vec` operation but the four of the next table (`tbl16` takes secret indices, §7.1); hardware intrinsics; storing into and loading from secret-typed
 memory; passing to parameters declared `Secret`.
 
 **Rejected at compile time**, each with a message naming the rule:
@@ -1330,7 +1364,7 @@ memory; passing to parameters declared `Secret`.
 | Rule | Rejected |
 |---|---|
 | no secret control flow | secret condition of `if`, `when`, `&&`, `\|\|`; secret `for` bound; secret `chunks` size |
-| no secret addresses | secret index, `sub` offset or length, load/store offset |
+| no secret addresses | secret index, `sub` offset or length, load/store offset; secret indices of `lookup16`, `lookup32`, `lookup64`; a secret operand of `compressLanes` |
 | no secret traps | checked `+ - *` with a secret operand (write `+%`); `/` or `%` with any secret operand; shift or rotate by a secret amount |
 | no secret in `requires` | a `requires` clause that mentions a secret value |
 | no leak by typing | secret value where a public one is expected: assignment, argument, return, store into public memory, `extern` argument declared public |

@@ -11,7 +11,7 @@ Wrap sensitive scalars (`Bool`, `U8`..`U128`, `I8`..`I128`) in `Secret<T>` (and 
 - control a branch (`if`, `when`, `while`, `&&`, `||`)
 - serve as an array, slice, or buffer index
 - appear in a variable-time operation (`/` or `%`) or secret-dependent trap
-- control secret-dependent vector lane lookups (`lookup16`/`32`/`64`, `compressLanes`)
+- control secret-dependent vector lane lookups (`lookup16`/`32`/`64`, `compressLanes`); `tbl16`, a 16-byte table lookup by register or masked selects, takes secret indices
 
 Instead, use wrapping/carry arithmetic (`+%`, `-%`, `*%`, `addCarry`, `subBorrow`), bitwise operations, and `select(cond, whenTrue, whenFalse)` — which emits an opaque barrier (`__asm__ volatile`) to discourage C compilers from turning selects back into branches.
 

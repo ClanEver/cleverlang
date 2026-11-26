@@ -1,0 +1,61 @@
+// Secret operands of `tbl16`, `eor3`, `rax1`, `xar` and `bcax` (SPEC-v1 §7.1, §9.2): the
+// result is secret when an operand is. tests/sec/check_tbl16.py reads the code the C and wasm
+// compilers make of these functions.
+
+// secret table, secret indices
+export fun tblBoth(
+  t: &Array<Secret<U8>, 16>,
+  i: &Array<Secret<U8>, 16>,
+  out: &mut Array<Secret<U8>, 16>
+) {
+  tbl16(Vec<U8, 16>.loadLe(t, 0), Vec<U8, 16>.loadLe(i, 0)).storeLe(out, 0)
+}
+
+// a public table read by secret indices: the 4-bit S-box of PRESENT, on both nibbles
+export fun sbox4(x: &Array<Secret<U8>, 16>, out: &mut Array<Secret<U8>, 16>) {
+  val t = Vec<U8, 16>(12, 5, 6, 11, 9, 0, 10, 13, 3, 14, 15, 8, 4, 7, 1, 2)
+  val v = Vec<U8, 16>.loadLe(x, 0)
+  val r: Secret<Vec<U8, 16>> = tbl16(t, v & Vec<U8, 16>.splat(15)) | (tbl16(t, v >> 4) << 4)
+  r.storeLe(out, 0)
+}
+
+// a secret table read by public indices
+export fun secretTable(
+  t: &Array<Secret<U8>, 16>,
+  i: &Array<U8, 16>,
+  out: &mut Array<Secret<U8>, 16>
+) {
+  tbl16(Vec<U8, 16>.loadLe(t, 0), Vec<U8, 16>.loadLe(i, 0)).storeLe(out, 0)
+}
+
+// one lane of a lookup
+export fun oneLane(t: &Array<Secret<U8>, 16>, k: Secret<U8>): Secret<U8> =
+  tbl16(Vec<U8, 16>.loadLe(t, 0), Vec<U8, 16>.splat(k)).lane(0)
+
+fun pickByte(t: Vec<U8, 16>, i: Secret<Vec<U8, 16>>): Secret<Vec<U8, 16>> = tbl16(t, i)
+export fun declassified(t: &Array<U8, 16>, k: Secret<U8>): U8 =
+  declassify(pickByte(Vec<U8, 16>.loadLe(t, 0), Vec<U8, 16>.splat(k)).lane(7))
+
+export fun eorScalar(a: Secret<U64>, b: U64, c: Secret<U64>): Secret<U64> = eor3(a, b, c)
+
+export fun eorVec(
+  a: &Array<Secret<U8>, 16>,
+  b: &Array<Secret<U8>, 16>,
+  c: &Array<U8, 16>,
+  out: &mut Array<Secret<U8>, 16>
+) {
+  eor3(Vec<U64, 2>.loadLe(a, 0), Vec<U64, 2>.loadLe(b, 0), Vec<U64, 2>.loadLe(c, 0)).storeLe(out, 0)
+}
+
+export fun keccakOps(
+  a: &Array<Secret<U8>, 16>,
+  b: &Array<Secret<U8>, 16>,
+  c: &Array<Secret<U8>, 16>,
+  out: &mut Array<Secret<U8>, 48>
+) {
+  val x = Vec<U64, 2>.loadLe(a, 0)
+  val y = Vec<U64, 2>.loadLe(b, 0)
+  rax1(x, y).storeLe(out, 0)
+  xar(x, y, 13).storeLe(out, 16)
+  bcax(x, y, Vec<U64, 2>.loadLe(c, 0)).storeLe(out, 32)
+}

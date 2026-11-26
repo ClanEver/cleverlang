@@ -1,0 +1,2 @@
+// `tbl16` is a builtin: a program cannot declare it
+fun tbl16(a: U64): U64 = a

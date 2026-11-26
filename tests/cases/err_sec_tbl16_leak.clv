@@ -1,0 +1,4 @@
+// Secrecy: the result of `tbl16` with a secret index is secret
+export fun f(t: &Array<U8, 16>, i: &Array<Secret<U8>, 16>, out: &mut Array<U8, 16>) {
+  tbl16(Vec<U8, 16>.loadLe(t, 0u64), Vec<U8, 16>.loadLe(i, 0u64)).storeLe(out, 0u64)
+}

@@ -1,6 +1,6 @@
 // Labels do not change the generated code (SPEC-v1 §9.5): tests/sec/run.sh compiles this
-// file as it is and with every `U64` type replaced by `Secret<U64>` and requires the two C
-// files to be byte-identical. The code is what secret field arithmetic looks like when no
+// file as it is and with its types labelled (`U64`, the elements of `Array<U8, 16>`, and
+// `Vec<U8, 16>`) and requires the two C files to be byte-identical. The code is what secret field arithmetic looks like when no
 // secret Bool becomes data: wrapping operations, carries, `mulHi` / `mulWide`, shifts by
 // public amounts, loops over fixed arrays. (A `select` or a cast of a secret Bool is where
 // the two would differ, by the `ctBool` barrier; tests/cases/sec_basic.clv covers those.)
@@ -53,4 +53,13 @@ export fun dot(xs: &Slice<U64>, ys: &Slice<U64>): U64 {
   var acc: U64 = 0
   for (i, x in xs.chunksExact(1), y in ys.chunksExact(1)) { acc = acc +% mul(x[0], y[0]) }
   acc
+}
+
+export fun xor3(a: &Array<U64, 4>): U64 = eor3(a[0], eor3(a[1], a[2], a[3]) >> 5, a[2])
+
+export fun nibbles(t: &Array<U8, 16>, x: &Array<U8, 16>, out: &mut Array<U8, 16>) {
+  val v = Vec<U8, 16>.loadLe(x, 0)
+  val t16 = Vec<U8, 16>.loadLe(t, 0)
+  val r: Vec<U8, 16> = tbl16(t16, v & Vec<U8, 16>.splat(15)) ^ tbl16(t16, v >> 4)
+  r.storeLe(out, 0)
 }

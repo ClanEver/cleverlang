@@ -1,0 +1,2 @@
+// `tbl16` takes 16 indices (SPEC-v1 §7.1; `lookup16` takes 16, 32 or 64)
+fun f(t: Vec<U8, 16>, i: Vec<U8, 64>): Vec<U8, 64> = tbl16(t, i)

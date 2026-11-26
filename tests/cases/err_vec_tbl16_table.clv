@@ -1,0 +1,2 @@
+// `tbl16` takes a table of exactly 16 bytes (SPEC-v1 §7.1)
+fun f(t: Vec<U8, 32>, i: Vec<U8, 16>): Vec<U8, 16> = tbl16(t, i)

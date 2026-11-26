@@ -697,6 +697,101 @@ def register(m):
         [[0] * 32, lcg_bytes(163, 16), 1], [[0] * 31, lcg_bytes(164, 16), 0]]))
     CASE["vec_lookup"] = cs
 
+    # ------------------------------------------------------------------ vec_tbl16, sec_tbl16
+
+    def t16(t, ix):
+        """`tbl16`: table lane `ix[j]`, or 0 for an index of 16 or more."""
+        return [t[k] if k < 16 else 0 for k in ix]
+
+    def tbl_one(out, table, idx):
+        out = list(out)
+        ste(out, 0, t16(lde(table, 0, 16), lde(idx, 0, 16)))
+        return Out(None, ("out", out))
+
+    def tbl_sweep(out, table):
+        out, t = list(out), lde(table, 0, 16)
+        for v in range(256):
+            ste(out, 16 * v, t16(t, [(37 * j + v) & 255 for j in range(16)]))
+        return Out(None, ("out", out))
+
+    def tbl_const(out):
+        out = list(out)
+        for v in range(256):
+            ste(out, 16 * v, t16(LUT16, [v] * 16))
+        return Out(None, ("out", out))
+
+    def tbl_aliased(out, inp):
+        out, x = list(out), lde(inp, 0, 16)
+        v = t16(x, x)
+        w = t16(v, [k & 15 for k in x])
+        ste(out, 0, t16(w, [a ^ b for a, b in zip(v, w)]))
+        return Out(None, ("out", out))
+
+    def tbl_wide(out, inp):
+        out = list(out)
+        v = [x ^ 5 for x in lde(inp, 0, 32)]
+        lo, hi = v[:16], v[16:]
+        ste(out, 0, t16(lo, hi) + t16(hi, [x >> 4 for x in lo]))
+        return Out(None, ("out", out))
+
+    def eor_lit(a):
+        return (a ^ 0xFFFF ^ 1) ^ (7 ^ a ^ 1 << 63)
+
+    def eor_vec(out, inp):
+        out, x = list(out), lde(inp, 0, 6)
+        ste(out, 0, eor3(x[0:2], x[2:4], x[4:6]))
+        return Out(None, ("out", out))
+
+    TBLS = [lcg_bytes(200 + k, 16) for k in range(3)]
+    E16 = [0, 1, 14, 15, 16, 17, 31, 32, 127, 128, 129, 143, 144, 240, 254, 255]
+    U3 = [0x0123456789ABCDEF, M64, 1 << 63, 0, 0xFEDCBA9876543210, 42]
+    CASE["vec_tbl16"] = [
+        ("one", tbl_one, [[[0] * 16, t, ix] for t in TBLS for ix in (E16, lcg_bytes(210, 16))] + [
+            [[0] * 18, TBLS[0] + [9], list(range(15, -1, -1)) + [7]],
+            [[0] * 15, TBLS[0], E16], [[0] * 16, TBLS[0][:15], E16], [[0] * 16, TBLS[0], E16[:15]]]),
+        ("sweep", tbl_sweep, [[[0] * 4096, TBLS[0]], [[0] * 4096, [(k * 17 + 255) & 255 for k in range(16)]]]),
+        ("sweepConst", tbl_const, [[[0] * 4096]]),
+        ("disagree", lambda t, i: 0, [[t, lcg_bytes(220 + k, 16)] for k, t in enumerate(TBLS)]),
+        ("aliased", tbl_aliased, [[[0] * 16, x] for x in (list(range(16)), [15 - k for k in range(16)],
+                                  [(7 * k + 3) % 20 for k in range(16)], lcg_bytes(230, 16))]),
+        ("wide", tbl_wide, [[[0] * 32, lcg_bytes(240 + k, 32)] for k in range(2)]
+            + [[[0] * 32, [(11 * k) % 19 for k in range(32)]]]),
+        ("eor", lambda a, b, c: a ^ b ^ c, [[0, 0, 0], [M64, 1, 2], [U3[0], U3[4], U3[2]], [M64, M64, M64]]),
+        ("eorLit", eor_lit, [[0], [M64], [U3[0]]]),
+        ("eorVec", eor_vec, [[[0, 0], U3], [[0, 0], U3[::-1]], [[0, 0], U3[:5]]]),
+    ]
+
+    def sec_tbl(t, i, out):
+        return Out(None, ("out", t16(t, i)))
+
+    def sec_sbox4(x, out):
+        t = [12, 5, 6, 11, 9, 0, 10, 13, 3, 14, 15, 8, 4, 7, 1, 2]
+        return Out(None, ("out", [t[b & 15] | t[b >> 4] << 4 for b in x]))
+
+    def vec64(b):
+        return of_bytes(64, b)
+
+    def sec_eor(a, b, c, out):
+        return Out(None, ("out", to_bytes(64, eor3(vec64(a), vec64(b), vec64(c)))))
+
+    def sec_keccak(a, b, c, out):
+        x, y, z = vec64(a), vec64(b), vec64(c)
+        r = rax1(x, y) + xar(x, y, 13) + bcax(x, y, z)
+        return Out(None, ("out", to_bytes(64, r)))
+
+    Z16 = [0] * 16
+    BOTH = [[t, ix, Z16] for t in TBLS for ix in (E16, lcg_bytes(250, 16))]
+    CASE["sec_tbl16"] = [
+        ("tblBoth", sec_tbl, BOTH),
+        ("sbox4", sec_sbox4, [[lcg_bytes(260, 16), Z16], [E16, Z16]]),
+        ("secretTable", sec_tbl, BOTH),
+        ("oneLane", lambda t, k: t16(t, [k])[0], [[TBLS[0], k] for k in (0, 7, 15, 16, 128, 255)]),
+        ("declassified", lambda t, k: t16(t, [k])[0], [[TBLS[1], k] for k in (0, 9, 15, 16, 143, 255)]),
+        ("eorScalar", lambda a, b, c: a ^ b ^ c, [[1, 2, 4], [M64, U3[0], U3[4]]]),
+        ("eorVec", sec_eor, [[lcg_bytes(270, 16), lcg_bytes(271, 16), lcg_bytes(272, 16), Z16]]),
+        ("keccakOps", sec_keccak, [[lcg_bytes(273, 16), lcg_bytes(274, 16), lcg_bytes(275, 16), [0] * 48]]),
+    ]
+
     # ------------------------------------------------------------------ vec_interleave
 
     def split3(a, b, c, inp):

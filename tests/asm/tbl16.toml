@@ -1,0 +1,13 @@
+# SPEC-v1 §7.1: tbl16 with a secret table and secret indices is one TBL, with no branch, call
+# or load beyond the two operands.
+source = "tests/cases/sec_tbl16.clv"
+function = "tblBoth"
+arch = "arm64"
+flags = ["-O3"]
+no_branches = true
+forbid = ["bl"]
+report = ["tbl", "ldr", "str"]
+[count]
+tbl = 1
+ldr = 2
+str = 1

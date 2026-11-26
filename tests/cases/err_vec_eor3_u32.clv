@@ -1,0 +1,2 @@
+// scalar `eor3` is on U64 only (SPEC-v1 §7.1)
+fun f(a: U32): U32 = eor3(a, a, a)
