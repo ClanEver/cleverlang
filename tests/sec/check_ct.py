@@ -129,7 +129,7 @@ def main():
     bad = 0
     built = {}
     for src, fn, max_br, barriers, max_wasm in CHECKS:
-        stem = os.path.join(OUT, os.path.basename(src)[:-4])
+        stem = os.path.join(OUT, os.path.splitext(os.path.basename(src))[0])
         if src not in built:
             sh([CLEVER, "c", os.path.join(ROOT, src), "-o", stem + ".c"])
             asms = {}

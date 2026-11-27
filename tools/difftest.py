@@ -1051,11 +1051,11 @@ def collect(opts):
     progs += sorted(glob.glob(os.path.join(ROOT, "tests", "sched", "*.clvr")))
     # package programs (SPEC-v3 §8): an entry file with its .expect next to it
     progs += sorted(p for p in glob.glob(os.path.join(ROOT, "tests", "packages", "**", "*.clvr"), recursive=True)
-                    if os.path.exists(p[:-4] + ".expect"))
+                    if os.path.exists(os.path.splitext(p)[0] + ".expect"))
     opened = open_regressions()
     regs = sorted(glob.glob(os.path.join(REGRESSIONS, "*.clvr")))
-    progs += [p for p in regs if os.path.basename(p)[:-4] not in opened]
-    left = [os.path.basename(p)[:-4] for p in regs if os.path.basename(p)[:-4] in opened]
+    progs += [p for p in regs if os.path.splitext(os.path.basename(p))[0] not in opened]
+    left = [os.path.splitext(os.path.basename(p))[0] for p in regs if os.path.splitext(os.path.basename(p))[0] in opened]
     if opts.filter:
         keep = lambda p: any(f in os.path.basename(p) for f in opts.filter)  # noqa: E731
         progs = [p for p in progs if keep(p)]

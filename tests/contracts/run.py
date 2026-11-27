@@ -54,7 +54,7 @@ def run_native(cfile, tag, flags):
     code, so, se = sh(["clang", "-std=c11", "-O2", "-w", *flags, h, cfile, "-o", exe])
     if code != 0:
         sys.exit(f"clang failed: {se}")
-    calls = difftest.parse_expect(SRC[:-4] + ".expect")
+    calls = difftest.parse_expect(os.path.splitext(SRC)[0] + ".expect")
     code, so, se = sh([exe], inp="".join(f"{fn} {' '.join(a)}\n" for fn, a, _ in calls))
     want = [difftest.native_expect(w) for _, _, w in calls]
     return so.splitlines(), want
@@ -125,7 +125,7 @@ def main():
     nz = compile_c(SRC, os.path.join(OUT, "native.c"), native)
     check("(g) proven-native entries emit no assumption", traps(nz) == traps(plain) and assumes(nz) == assumes(plain))
     # the interpreter checks every assumption of the optimized Flow (a wrong one is an error)
-    calls = difftest.parse_expect(SRC[:-4] + ".expect")[::7]
+    calls = difftest.parse_expect(os.path.splitext(SRC)[0] + ".expect")[::7]
     bad = 0
     for fn, args, want in calls:
         code, so, se = sh([CLEVER, "run", SRC, fn, *args, "--target", "c", "--use-proofs", manifest])

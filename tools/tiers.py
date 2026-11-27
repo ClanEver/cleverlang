@@ -134,7 +134,7 @@ def program_files(src):
     """Repository paths whose change makes a program `changed` for the land tier: its own
     source and expectation files, and for a library or package program its whole tree."""
     rel = os.path.relpath(src, ROOT)
-    stem = rel[:-4]
+    stem = os.path.splitext(rel)[0]
     name = os.path.basename(stem)
     pats = [rel, stem + ".*"]
     if rel.startswith("lib/"):

@@ -45,7 +45,7 @@ def open_names():
 
 
 def main(argv):
-    names = argv or sorted(f[:-4] for f in os.listdir(DIR) if f.endswith(".clvr"))
+    names = argv or sorted(os.path.splitext(f)[0] for f in os.listdir(DIR) if f.endswith(".clvr"))
     opened = open_names()
     bad = 0
     for n in names:

@@ -63,7 +63,7 @@ def cuda_flags():
 def programs(filters):
     ps = sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.clvr")))
     ps += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clvr")))
-    ps = [p for p in ps if "par(gpu)" in open(p).read() and os.path.exists(p[:-4] + ".expect")]
+    ps = [p for p in ps if "par(gpu)" in open(p).read() and os.path.exists(os.path.splitext(p)[0] + ".expect")]
     if filters:
         ps = [p for p in ps if any(f in os.path.basename(p) for f in filters)]
     return ps
@@ -110,8 +110,8 @@ def emit_bundle(o, dest):
 
     for src in programs(o.filter):
         rel = os.path.relpath(src, ROOT)
-        stem = os.path.basename(src)[:-4]
-        calls = parse_expect(src[:-4] + ".expect")
+        stem = os.path.splitext(os.path.basename(src))[0]
+        calls = parse_expect(os.path.splitext(src)[0] + ".expect")
         sigs = clvsig.signatures(clvsig.load_source(src))
         exports = [s for s in sigs.values() if s.kind == "export" and s.native]
         externs = [s for s in sigs.values() if s.kind == "extern"]
@@ -331,7 +331,7 @@ def print_rows(rows, cu):
 
 
 def build_local(o, src, tag, flags, rt_o, par_o, libs):
-    name = os.path.basename(src)[:-4] + tag
+    name = os.path.splitext(os.path.basename(src))[0] + tag
     cfile = os.path.join(OUT, name + ".c")
     code, so, se = sh([o.clever, "cuda", src, *flags, "-o", cfile])
     if code != 0:
@@ -395,7 +395,7 @@ def main(argv):
     failures, total, rows = [], 0, []
     nvcc = shutil.which("nvcc")
     for src in programs(o.filter):
-        calls = parse_expect(src[:-4] + ".expect")
+        calls = parse_expect(os.path.splitext(src)[0] + ".expect")
         sigs = clvsig.signatures(clvsig.load_source(src))
         row = [os.path.relpath(src, ROOT)]
 
@@ -452,7 +452,7 @@ def main(argv):
                 row.append("ok" if seen else "FAIL")
 
         cu_status = "skip"
-        cufile = os.path.join(OUT, os.path.basename(src)[:-4] + ".cu")
+        cufile = os.path.join(OUT, os.path.splitext(os.path.basename(src))[0] + ".cu")
         code, so, se = sh([o.clever, "cuda", src, "--cu", "-o", cufile])
         if code != 0:
             failures.append(f"{row[0]} [--cu]: {short(se or so)}")

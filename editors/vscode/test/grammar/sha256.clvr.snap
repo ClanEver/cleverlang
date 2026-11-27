@@ -2411,7 +2411,7 @@
 >
 >// `compress` with the SHA-256 intrinsics of the compiler's prelude (Clever/Prelude/hw.clvr):
 #^^ comment.line.double-slash.clever punctuation.definition.comment.clever
-#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever
 >// four rounds per `sha256Rounds4`, four schedule words per `sha256Sched4`, the state in
 #^^ comment.line.double-slash.clever punctuation.definition.comment.clever
 #  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.clever

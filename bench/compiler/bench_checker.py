@@ -175,7 +175,7 @@ def main():
         bad = 0
         rows = []
         for (f, l), d in sorted(laws.items()):
-            name = f"{os.path.basename(f)[:-4]}.{l}"
+            name = f"{os.path.splitext(os.path.basename(f))[0]}.{l}"
             if d["verdict"] != "proven":
                 bad += 1
                 print(f"{name:44} {d['verdict']}")

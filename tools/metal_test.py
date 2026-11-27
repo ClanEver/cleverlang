@@ -48,7 +48,7 @@ TRAP_SIGNAL = signal.SIGTRAP if os.uname().machine in ("arm64", "aarch64") else 
 def programs(filters):
     ps = sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.clvr")))
     ps += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clvr")))
-    ps = [p for p in ps if "par(gpu)" in open(p).read() and os.path.exists(p[:-4] + ".expect")]
+    ps = [p for p in ps if "par(gpu)" in open(p).read() and os.path.exists(os.path.splitext(p)[0] + ".expect")]
     if filters:
         ps = [p for p in ps if any(f in os.path.basename(p) for f in filters)]
     return ps
@@ -56,7 +56,7 @@ def programs(filters):
 
 def build(o, src, tag, flags):
     """The driver executable for `src`, or (None, error)."""
-    name = os.path.basename(src)[:-4] + tag
+    name = os.path.splitext(os.path.basename(src))[0] + tag
     cfile = os.path.join(OUT, name + ".c")
     code, so, se = sh([o.clever, "metal", src, *flags, "-o", cfile])
     if code != 0:
@@ -127,7 +127,7 @@ def main(argv):
 
     failures, total, rows = [], 0, []
     for src in programs(o.filter):
-        calls = parse_expect(src[:-4] + ".expect")
+        calls = parse_expect(os.path.splitext(src)[0] + ".expect")
         sigs = clvsig.signatures(open(src).read())
         row = [os.path.relpath(src, ROOT)]
         # AOT metallib (the default), the same compiled from source at run time, and
