@@ -3,6 +3,7 @@ import Clever.Core.Walk
 import Clever.Core.Caps
 import Clever.Core.Recursion
 import Clever.Core.ParOutline
+import Clever.Core.MapGen
 import Clever.Backend.LeanKeywords
 import Clever.Kernel.Script
 
@@ -671,6 +672,12 @@ partial def tyStr (env : Env) : Ty → String
   | .adt n [] => match env.prog.findData? n with
     | some { instOf := some (g, as), .. } => s!"({env.rname g} {" ".intercalate (as.map (tyStr env))})"
     | _ => env.rname n
+  -- SPEC-v3 §2.9: a map or set is the bytes of its B+tree, a wide map (§2.13) its record:
+  -- what the instance of a generic at a map type takes (its `.mono` names the type)
+  | .adt "std$Map" [k, v] =>
+    if MapGen.wide (MapGen.tyText v) then env.rname (MapGen.wideRec (toString k) (MapGen.tyText v))
+    else "(Array UInt8)"
+  | .adt "std$Set" _ => "(Array UInt8)"
   -- a generic enum or record at type arguments, inside a generic definition (§3.8)
   | .adt n as => s!"({env.rname n} {" ".intercalate (as.map (tyStr env))})"
   -- SPEC-v3 §2.9: `Buf T ↦ Array T` (`Bytes ↦ Array UInt8`)
@@ -1707,6 +1714,9 @@ partial def tyValueDeps (env : Env) (t : Ty) : List String :=
   | .record r => named r
   | .array e _ => tyValueDeps env e
   | .tuple ts => ts.flatMap (tyValueDeps env)
+  | .adt "std$Map" [k, v] =>
+    if MapGen.wide (MapGen.tyText v) then named (MapGen.wideRec (toString k) (MapGen.tyText v)) else []
+  | .adt "std$Set" _ => []
   | .adt n as => (if n == "Option" || n == "Result" then [] else named n) ++ as.flatMap (tyValueDeps env)
   | _ => []
 
@@ -1719,6 +1729,9 @@ partial def tyDeps (env : Env) (t : Ty) : List String :=
   | .record r => named r
   | .array e _ | .slice e | .buf e => tyDeps env e
   | .tuple ts => ts.flatMap (tyDeps env)
+  | .adt "std$Map" [k, v] =>
+    if MapGen.wide (MapGen.tyText v) then named (MapGen.wideRec (toString k) (MapGen.tyText v)) else []
+  | .adt "std$Set" _ => []
   | .adt n as => (if n == "Option" || n == "Result" then [] else named n) ++ as.flatMap (tyDeps env)
   | _ => []
 

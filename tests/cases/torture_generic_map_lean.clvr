@@ -1,0 +1,43 @@
+// Regression (clever-torture bug 2, tools/torture): a generic function instantiated at a
+// `Map` or `Set` type (`id(mkMap(k))`) made the Lean model ill-typed: the instance's `.mono`
+// theorem named the type argument `«std$Map» UInt64 UInt64`, which is not a Lean type. A map
+// or set is now named by its representation there (SPEC-v3 §2.9: the bytes of its B+tree; a
+// wide map, §2.13, its record of buffers), as the instance's own signature already was.
+
+fun <T> id(x: T): T = x
+fun <T> pick(c: Bool, a: T, b: T): T = if (c) a else b
+
+fun mkMap(k: U64): Map<U64, U64> {
+  var m = Map<U64, U64>()
+  for (i in 0u64 until k % 6u64) { m.set(i, i * k) }
+  m
+}
+
+fun mkWide(k: U64): Map<U64, Bytes> {
+  var m = Map<U64, Bytes>()
+  m.set(k, Bytes.zeros(k % 4u64))
+  m.set(k +% 1u64, Bytes.zeros(2u64))
+  m
+}
+
+fun mkSet(k: U64): Set<U64> {
+  var s = Set<U64>()
+  s.add(k)
+  s.add(k / 2u64)
+  s
+}
+
+export fun plain(k: U64): U64 {
+  val m = id(mkMap(k))
+  m.len * 1000u64 + (m.get(2u64) ?: 7u64)
+}
+
+export fun wide(k: U64): U64 {
+  val m = id(mkWide(k))
+  m.len * 10u64 + (m.get(k)?.len ?: 99u64)
+}
+
+export fun sets(c: Bool, k: U64): U64 {
+  val s = pick(c, mkSet(k), mkSet(k + 10u64))
+  s.len * 100u64 + (s.first() ?: 5u64)
+}
