@@ -31,8 +31,9 @@ import sys
 
 # 1: the first sweep (scalars, heap kinds, control flow); 2: + fork-join, Map/Set temporaries,
 # Buf<Bytes>, Msg?, Outer, Buf<H>, deeper `?` chains, `return` from `when` arms, reads
-# through heap fields of temporary records
-GEN_VERSION = 2
+# through heap fields of temporary records; 3: one `Outer` observer parenthesised (in a
+# `for` bound `% k` it bound to its right operand only: seed 10547 looped ~2^63 times)
+GEN_VERSION = 3
 
 UNS = ["U8", "U16", "U32", "U64", "U128"]
 SGN = ["I8", "I16", "I32", "I64", "I128"]
@@ -534,7 +535,7 @@ class Gen:
             return rng.choice([f"(if ({x} == null) 1u64 else 2u64)"])
         if t == "Outer":
             return rng.choice([f"{x}.inner.body.len", f"({x}.inner.tag ^ {x}.k.toU64())",
-                               f"sumU({x}.extra)", f"sumB({x}.inner.body) +% {x}.inner.name.len"])
+                               f"sumU({x}.extra)", f"(sumB({x}.inner.body) +% {x}.inner.name.len)"])
         if t == "Buf<H>":
             return rng.choice([f"{x}.len", f"(if ({x}.len > 0u64) {x}[0u64].body.len +% {x}[0u64].tag else 4u64)",
                                f"(if ({x}.len > 1u64) sumB({x}[{x}.len - 1u64].body) else 5u64)"])
