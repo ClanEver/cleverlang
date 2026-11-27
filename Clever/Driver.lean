@@ -185,10 +185,25 @@ def markConsensus (src : String) : String :=
     | [] => src
   | [] => src
 
+/-- The programs `loadSource` read in this process, when `loadMemoOn` is set (by `main`, for
+the one-shot compile commands `clever c` and `clever wasm`; never for `clever lsp`, which
+reads files again after the editor changed them). -/
+initialize loadMemo : IO.Ref (List (String × String)) ← IO.mkRef []
+initialize loadMemoOn : IO.Ref Bool ← IO.mkRef false
+
 /-- Read `file` as a program (see above). Throws on an unreadable file or a bad package.
 A single-file program with `generate` lines (SPEC-v3 §7.4) gets its expansions appended,
 after checking that they equal the checked-in `F.gen.clv`. -/
 def loadSource (file : String) : IO String := do
+  -- a command reads its program once: `@budget` (`Cli.Trust.checkBudget`) and the trust
+  -- report read it again after the build, and get the text the build compiled
+  unless ← loadMemoOn.get do return ← loadSourceUncached file
+  let key := s!"{file}\x00{← consensusBuild.get}"
+  if let some src := (← loadMemo.get).lookup key then return src
+  let src ← loadSourceUncached file
+  loadMemo.modify ((key, src) :: ·)
+  return src
+where loadSourceUncached (file : String) : IO String := do
   let src ← Pkg.loadSource file
   let src := if ← consensusBuild.get then markConsensus src else src
   if Pkg.isCombined src then

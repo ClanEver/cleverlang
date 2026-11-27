@@ -212,7 +212,7 @@ def checkBudget (argv : List String) (k : List String → IO UInt32) : IO UInt32
   let some src ← (try some <$> Driver.loadSource f catch _ => pure none) | return 0
   -- `@budget` is the only source of a budget: without the token, skip the second run of
   -- the front end (on a package program it cost as much as the rest of `clever c`)
-  unless (src.splitOn "@budget").length > 1 do return 0
+  unless Pkg.hasBytes src.toUTF8 "@budget".toUTF8 do return 0
   let .ok core := Driver.frontend src | return 0
   let some budget := core.codeBudget | return 0
   let some out := o.out

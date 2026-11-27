@@ -145,23 +145,24 @@ def which (cmd : String) : IO (Option FilePath) := do
     if ← p.pathExists then return some p
   return none
 
-/-- The C compiler's identity: its path, size, mtime and `--version`, remembered per stamp. -/
-def ccId (root : FilePath) (cc : String) : IO String := do
+/-- The C compiler's identity (a hash of its path, size, mtime and `--version`) and whether it
+is clang (ThinLTO, `-fsanitize`), remembered per stamp: no process is started when the
+compiler has not changed. -/
+def ccInfo (root : FilePath) (cc : String) : IO (String × Bool) := do
   let some bin ← which cc | throw (IO.userError s!"C compiler `{cc}` not found on PATH")
   let stamp ← fileStamp bin
   let f := root / "tc" / ("cc-" ++ Hash.Fast.hexStr (cc ++ "|" ++ stamp))
-  if ← f.pathExists then return (← IO.FS.readFile f)
+  if ← f.pathExists then
+    match (← IO.FS.readFile f).splitOn "\n" with
+    | [id, c] => if id.length == 32 then return (id, c == "clang")
+    | _ => pure ()
   let v ← IO.Process.output { cmd := cc, args := #["--version"] }
   let id := Hash.Fast.hexStr (stamp ++ "\n" ++ v.stdout)
-  try writeAtomic f id.toUTF8 catch _ => pure ()
-  return id
+  let clang := (v.stdout.splitOn "clang").length > 1
+  try writeAtomic f (id ++ "\n" ++ (if clang then "clang" else "other")).toUTF8 catch _ => pure ()
+  return (id, clang)
 
-/-- Is `cc` clang (ThinLTO, `-fsanitize`)? -/
-def ccIsClang (cc : String) : IO Bool := do
-  try
-    let v ← IO.Process.output { cmd := cc, args := #["--version"] }
-    return (v.stdout.splitOn "clang").length > 1
-  catch _ => return false
+def ccId (root : FilePath) (cc : String) : IO String := do return (← ccInfo root cc).1
 
 def cpuCount : IO Nat := do
   for (cmd, args) in [("sysctl", #["-n", "hw.ncpu"]), ("nproc", #[])] do
@@ -307,11 +308,9 @@ def build (rq : Request) : IO Result := do
   let timing := (← IO.getEnv "CLEVER_BUILD_TIMING") == some "1"
   let root ← cacheRoot
   let cc ← ccCmd
-  let clang ← ccIsClang cc
+  let (ccid, clang) ← ccInfo root cc
   let lto := rq.profile.lto && clang && rq.kind == .exe
-  let jobs ← if rq.jobs == 0 then cpuCount else pure rq.jobs
   let cid ← compilerId root
-  let ccid ← ccId root cc
   let flags := rq.profile.compileFlags lto
   let host := { rq.host with freestanding := rq.host.freestanding || rq.profile.freestanding }
   let opts := match rq.profile.tv with
@@ -322,14 +321,14 @@ def build (rq : Request) : IO Result := do
   let mut linkKey := ""
   for l in rq.links do
     linkKey := linkKey ++ l.toString ++ " " ++ Hash.Fast.hexBytes (← IO.FS.readBinFile l) ++ "\n"
-  let wholeKey := Hash.Fast.hexStr ("clever-build v1\n" ++ cid ++ "\n" ++ ccid ++ "\n" ++
+  let wholeKey ← phase timing "whole-build key" <| IO.lazyPure fun _ => Hash.Fast.hexStr ("clever-build v1\n" ++ cid ++ "\n" ++ ccid ++ "\n" ++
     reprStr rq.profile ++ s!"\nlto={lto} kind={reprStr rq.kind} split={rq.split}/{rq.maxFnsPerUnit} opt={rq.optimize}\n" ++
     Flow.Cache.optionsText opts ++ s!"\ncaps={host.caps} fs={host.freestanding}\n" ++ reprStr rq.proven ++ "\n" ++
     linkKey ++ rq.extraKey ++ "\n" ++ Hash.Fast.hexStr rq.src)
   let artifactName := (rq.out.fileName.getD "out")
   let wholeEntry := root / "out" / (wholeKey.take 2).toString / wholeKey / artifactName
   if rq.useCache && (← wholeEntry.pathExists) then
-    copyFile wholeEntry rq.out (rq.kind == .exe)
+    phase timing "copy artifact" <| copyFile wholeEntry rq.out (rq.kind == .exe)
     return { out := rq.out, wholeHit := true, ms := ← elapsedMs t0 }
   -- 2. front end, Lower, the optimizer through the Flow cache, the rest of the pipeline
   let fail {α} (e : String) : IO α := throw (IO.userError e)
@@ -365,7 +364,9 @@ def build (rq : Request) : IO Result := do
       let prep ← phase timing "flow keys" (IO.lazyPure fun _ => Flow.Cache.prepare lw.module lw.wasmLike lw.opts cid)
       let hits ← phase timing "flow cache read" do
         if rq.useCache then readFlowHits flowDir prep.keys else pure {}
-      let r ← phase timing "optimize" (IO.lazyPure fun _ => Flow.Cache.optimizeCached prep hits)
+      -- `CLEVER_FLOW_SEQUENTIAL=1`: optimize the misses one after the other (to compare)
+      let par := (← IO.getEnv "CLEVER_FLOW_SEQUENTIAL") != some "1"
+      let r ← phase timing "optimize" (IO.lazyPure fun _ => Flow.Cache.optimizeCached prep hits par)
       match r with
       | .error e => fail e
       | .ok (m, _, _, st, store) =>
@@ -433,6 +434,7 @@ def build (rq : Request) : IO Result := do
       IO.FS.createDirAll d
       IO.FS.writeFile ((d : FilePath) / "shared.h") shared
       for (stem, text) in units do IO.FS.writeFile ((d : FilePath) / (stem ++ ".c")) text
+  let jobs ← if rq.jobs == 0 then cpuCount else pure rq.jobs
   let rs ← phase timing s!"cc ({todo.size} units)" <| pool jobs todo fun (stem, text, o) => compileUnit cc flags work stem text o
   for r in rs do
     if let .error e := r then fail e

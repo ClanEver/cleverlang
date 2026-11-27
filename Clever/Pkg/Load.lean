@@ -83,8 +83,18 @@ def packageFiles (dir : FilePath) : IO (List String) := do
         names := names ++ [o]
   return names.eraseDups.mergeSort (· ≤ ·)
 
+/-- Content hashes computed in this process, by directory (a build reads each package once). -/
+initialize contentHashMemo : IO.Ref (List (FilePath × String)) ← IO.mkRef []
+
 /-- The content hash of a package directory (see the module doc), `sha256:<hex>`. -/
 def contentHash (dir : FilePath) : IO String := do
+  let real ← try IO.FS.realPath dir catch _ => pure dir
+  if let some h := (← contentHashMemo.get).lookup real then return h
+  let h ← contentHashUncached dir
+  contentHashMemo.modify ((real, h) :: ·)
+  return h
+
+where contentHashUncached (dir : FilePath) : IO String := do
   let mut buf : ByteArray := .empty
   for n in ← packageFiles dir do
     let bytes ← IO.FS.readBinFile (dir / n)
@@ -256,8 +266,24 @@ def headerOf (text : String) : Syntax.Parse.Packages.Header :=
     | .error _ => {}
   | .error _ => {}
 
+/-- Does `pat` (non-empty) occur in `b`? -/
+def hasBytes (b pat : ByteArray) : Bool := Id.run do
+  if pat.size == 0 || b.size < pat.size then return pat.size == 0
+  let p0 := pat[0]!
+  for i in [0:b.size - pat.size + 1] do
+    if b[i]! == p0 then
+      let mut ok := true
+      for j in [1:pat.size] do
+        if b[i + j]! != pat[j]! then
+          ok := false
+          break
+      if ok then return true
+  return false
+
 /-- Refuse textual imports, naming the package import to write. -/
 def refuseTextual (file : FilePath) (text : String) : IO Unit := do
+  -- no `import "` anywhere: no line can be a textual import (one pass over the bytes)
+  unless hasBytes text.toUTF8 "import \"".toUTF8 do return
   let mut ln := 0
   for line in text.splitOn "\n" do
     ln := ln + 1
@@ -306,15 +332,25 @@ def loadSource (file : String) (override : List (String × FilePath) := []) : IO
     let m ← readManifest dir
     unless m.name == some name do
       throw (IO.userError s!"{← display path}: the file says `package {name}` but {← display (dir / manifestFile)} is package `{m.name.getD "(none)"}`")
+    let t0 ← IO.monoNanosNow
     let pkgs ← collect dir m override
-    combine path name (m.deps.map (·.name)) "file" pkgs
+    let t1 ← IO.monoNanosNow
+    let r ← combine path name (m.deps.map (·.name)) "file" pkgs
+    if (← IO.getEnv "CLEVER_LOAD_TIMING") == some "1" then
+      IO.eprintln s!"  [load] collect {(t1 - t0) / 1000000} ms, combine {((← IO.monoNanosNow) - t1) / 1000000} ms"
+    return r
   | none =>
     let some mdir ← findManifestUp dir
       | throw (IO.userError s!"{← display path}: `import` needs a {manifestFile} with [deps] in this directory or above")
     let m ← readManifest mdir
+    let t0 ← IO.monoNanosNow
     let pkgs ← collect mdir m override
+    let t1 ← IO.monoNanosNow
     let deps := m.deps.map (·.name) ++ (m.name.map ([·])).getD []
-    combine path "" deps "file" pkgs
+    let r ← combine path "" deps "file" pkgs
+    if (← IO.getEnv "CLEVER_LOAD_TIMING") == some "1" then
+      IO.eprintln s!"  [load] collect {(t1 - t0) / 1000000} ms, combine {((← IO.monoNanosNow) - t1) / 1000000} ms"
+    return r
 
 /-- The combined source of a whole package (`clever build`, `clever lock`): every file of
 the package in `dir` is a root. -/

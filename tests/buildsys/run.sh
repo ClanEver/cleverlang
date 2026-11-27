@@ -13,7 +13,8 @@
 #   4. split units: --dev, --release and --asan builds of tests/buildsys/equiv (heap, recursion
 #      with stack checks, `par for`, data) and of tests/io programs print exactly what the
 #      single-unit build prints, with the same exit code;
-#   5. cache soundness: a --no-cache build and a cached build write byte-identical C units;
+#   5. cache soundness: a --no-cache build and a cached build write byte-identical C units,
+#      and so do the parallel and the sequential (CLEVER_FLOW_SEQUENTIAL=1) optimizer;
 #      editing one private function recompiles one unit and re-optimizes only the functions
 #      whose inputs changed; a no-op rebuild takes < 150 ms; the Flow cache survives a
 #      line-shifting edit elsewhere with identical C.
@@ -112,6 +113,11 @@ CLEVER_BUILD_DUMP="$T/cold" "$C" build "$node" --no-lock --no-cache > /dev/null 
 cold_out=$("$node/build/node")
 CLEVER_BUILD_DUMP="$T/warm" "$C" build "$node" --no-lock > "$T/i.log" 2>&1 || bad "inc: cached build"
 diff -r "$T/cold" "$T/warm" > /dev/null || bad "inc: --no-cache and cached C units differ"
+CLEVER_FLOW_SEQUENTIAL=1 CLEVER_BUILD_DUMP="$T/seq" "$C" build "$node" --no-lock --no-cache > /dev/null 2>&1 || bad "inc: sequential optimizer build"
+diff -r "$T/cold" "$T/seq" > /dev/null || bad "inc: the parallel and the sequential optimizer write different C"
+CLEVER_FLOW_SEQUENTIAL=1 CLEVER_BUILD_DUMP="$T/eqseq" "$C" c tests/buildsys/equiv/equiv.clvr --exe --dev --no-cache -o "$T/eqs" > /dev/null 2>&1
+CLEVER_BUILD_DUMP="$T/eqpar" "$C" c tests/buildsys/equiv/equiv.clvr --exe --dev --no-cache -o "$T/eqp" > /dev/null 2>&1
+diff -r "$T/eqseq" "$T/eqpar" > /dev/null || bad "inc: equiv: the parallel and the sequential optimizer write different C"
 [[ "$("$node/build/node")" == "$cold_out" ]] || bad "inc: cached build behaves differently"
 rm -rf "$T/cache/out"
 "$C" build "$node" --no-lock > "$T/i.log" 2>&1

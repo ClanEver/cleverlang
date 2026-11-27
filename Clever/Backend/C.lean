@@ -2176,8 +2176,9 @@ compile in parallel and are cached one by one (`Clever/Pkg/Build.lean`):
   module allocate, recurse, run tasks), so it rarely changes.
 * `dataC` — every data segment, named by a hash of its contents (`clv_d_<hash8>_<name>`).
 * units — the functions, grouped by the package their name comes from (`pkg::...`; the root
-  package's own names form `main`, compiler-made `clv$...` names `rt`), large packages
-  sharded into `2^k` buckets by a hash of the function name. Each unit declares only what it
+  package's own names form `main`, compiler-made `clv$...` names `rt_fns`), large packages
+  sharded into `2^k` buckets by a hash of the function name, and every function of more than
+  `giantInsts` Flow instructions in a unit of its own. Each unit declares only what it
   uses: the prototypes of its callees, the data segments and imports it reads, its own
   multi-result structs, primitives and vector types; functions that are always inlined
   (vector signatures, `@inline(always)`, small `@hw` wrappers) are copied into each unit that
@@ -2233,6 +2234,9 @@ def emitDataShared (cname : String) (d : DataSeg) : List String :=
 
 def dataDecl (cname : String) (d : DataSeg) : String :=
   s!"extern _Alignas({nextPow2 (max d.align 1)}) const uint8_t {cname}[{max d.bytes.size 1}] __attribute__((visibility(\"hidden\")));"
+
+/-- Flow instructions above which a function gets a split unit of its own. -/
+def giantInsts : Nat := 1500
 
 def emitCSplitWith (dialect : Dialect) (m : Flow.Module) (host : HostOpts := {})
     (maxFnsPerUnit : Nat := 32) : Except String SplitC := do
@@ -2383,8 +2387,13 @@ def emitCSplitWith (dialect : Dialect) (m : Flow.Module) (host : HostOpts := {})
   let placed := m.funcs.filter (!inlineCopy ·)
   let groups := (placed.map (splitGroup ·.name)).eraseDups
   let mut unitOf : Std.HashMap String String := {}
+  -- a very large function gets a unit of its own (named by its name's hash): it compiles in
+  -- parallel with the rest, and an edit beside it does not recompile it
+  let giant (f : Func) : Bool := (flatInsts f.body).length > giantInsts
+  for f in placed do
+    if giant f then unitOf := unitOf.insert f.name s!"{splitGroup f.name}_x{Hash.Fast.short8 f.name}"
   for g in groups do
-    let fs := placed.filter (splitGroup ·.name == g)
+    let fs := placed.filter fun f => splitGroup f.name == g && !giant f
     let mut b := 1
     while fs.length > b * (max maxFnsPerUnit 1) do b := b * 2
     for f in fs do

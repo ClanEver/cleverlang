@@ -379,7 +379,8 @@ def cmdExe (file : String) (out : Option String) (optimize : Bool) (manifest : O
 
 /-- `clever c F --exe --split-units` / `--cache` / `--dev|--release|--asan`: the executable built
 by `Pkg.Build` (split C units compiled in parallel, the whole-build, Flow and object caches).
-Without a profile flag the C compiler flags are those of `cmdExe` (`-O2`). -/
+A profile flag implies split units; `--cache` alone keeps one C unit. Without a profile flag
+the C compiler flags are those of `cmdExe` (`-O2`). -/
 def cmdExeIncremental (file : String) (out : Option String) (optimize : Bool) (manifest : Option String)
     (opts : Flow.Optimize.Options) (host : Backend.C.HostOpts) (links : List String)
     (noabort verify split noCache : Bool) (jobs : Nat) (profile : Option String)
@@ -491,7 +492,7 @@ def mainCompiler (argv : List String) : IO UInt32 := do
   | ["c", file] =>
     if o.exe && (o.splitUnits || o.cache || o.profile.isSome) && !o.debug then
       cmdExeIncremental file out optimize useProofs opts host o.links o.requireNoabort o.verify
-        o.splitUnits o.noCache o.jobs o.profile (← o.tvMode) (o.tv.isSome || (← IO.getEnv "CLEVER_TV").isSome)
+        (o.splitUnits || o.profile.isSome) o.noCache o.jobs o.profile (← o.tvMode) (o.tv.isSome || (← IO.getEnv "CLEVER_TV").isSome)
     else if o.exe then cmdExe file out optimize useProofs opts host o.links o.requireNoabort o.verify
     else withSource file fun src => do
       match ← provenOf file src useProofs o.verify with
@@ -569,6 +570,8 @@ def main (argv0 : List String) : IO UInt32 := do
   -- `--consensus` (SPEC-v3 §5.7) applies to every command that reads a program
   if argv0.contains "--consensus" then Driver.consensusBuild.set true
   let argv := argv0.filter (· != "--consensus")
+  -- the one-shot compile commands read their program once (`Driver.loadSource`)
+  if ["c", "wasm"].contains ((parseOpts argv).1.headD "") then Driver.loadMemoOn.set true
   -- `--require-noabort` (SPEC-v3 §4.3) with a command that does not check it is an error, not
   -- an unchecked run (the arguments after `--` are the program's)
   if (argv.takeWhile (· != "--")).contains "--require-noabort" &&

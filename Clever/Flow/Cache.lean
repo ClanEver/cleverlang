@@ -274,13 +274,47 @@ def entryOf (byName : Std.HashMap String Func) (sites : Array Site) (f g : Func)
   if bad then return none
   return some (encodeFuncInto site primText b g)
 
+/-- A function optimized against the module's *own* site table (`p.m.sites`), as the parallel
+optimizer runs it: the result and logs, the sites it appended, and the entry that replays it
+(when an entry reproduces the result exactly). -/
+structure Miss where
+  res   : (Func × List Elision) × Optimize.LinearLog
+  fresh : Array Site
+  entry : Option ByteArray
+
+def optimizeMiss (p : Prep) (byName : Std.HashMap String Func) (f : Func) : Miss :=
+  let base := p.m.sites
+  let (((g, e), l), sites') := Optimize.optimizeFunc p.m p.wasm p.opts base f p.kept p.vkept
+  let fresh := sites'.extract base.size sites'.size
+  let entry := if !l.errors.isEmpty then none else
+    match entryOf byName base f g fresh with
+    | some bytes => match replay p byName base f bytes with
+      | .ok (g', fresh') => if g' == g && fresh' == fresh then some bytes else none
+      | .error _ => none
+    | none => none
+  { res := ((g, e), l), fresh, entry }
+
 /-- `Optimize.optimizeFull` with the cache: `hits` holds the entries found for the keys of
 `p`. Returns the module, the elisions and linear log of the functions it optimized, the
-statistics and the entries to store (key, bytes). -/
-def optimizeCached (p : Prep) (hits : Std.HashMap String ByteArray) :
+statistics and the entries to store (key, bytes).
+
+With `parallel`, the functions without a hit are optimized concurrently (Lean tasks), each
+against the module's own site table, and then placed in module order by replaying their
+entries — the same replay as a cache hit, so the module is the one the sequential optimizer
+makes (`optimizeFunc` reads only the sites its inputs reference, which are all in the
+original table, and appends after whatever table it is given). A function whose result has
+no entry is optimized again, in order, exactly as `optimizeFull` does. The linear engine's
+`kept` log of a parallel function numbers appended sites from the original table's end (the
+log is only read by the trust report, which this path does not make). -/
+def optimizeCached (p : Prep) (hits : Std.HashMap String ByteArray) (parallel : Bool := true) :
     Except String (Module × List Elision × Optimize.LinearLog × Stats × Array (String × ByteArray)) := do
   let m := p.m
   let byName : Std.HashMap String Func := m.funcs.foldl (fun h f => h.insert f.name f) {}
+  -- the misses, in parallel against the original site table
+  let tasks : Array (Option (Task Miss)) := if !parallel then #[] else
+    m.funcs.toArray.zipIdx.map fun (f, i) =>
+      if hits.contains (p.keys[i]?.getD "") then none
+      else some (Task.spawn fun _ => optimizeMiss p byName f)
   let mut sites := m.sites
   let mut out : Array Func := #[]
   let mut els : Array Elision := #[]
@@ -300,24 +334,47 @@ def optimizeCached (p : Prep) (hits : Std.HashMap String ByteArray) :
       sites := sites ++ fresh
       st := { st with hits := st.hits + 1 }
     | none =>
-      let base := sites
-      let (((g, e), l), sites') := Optimize.optimizeFunc m p.wasm p.opts sites f p.kept p.vkept
-      out := out.push g
-      els := els ++ e.toArray
-      lg := { kept := lg.kept ++ l.kept, errors := lg.errors ++ l.errors,
-              always := lg.always ++ l.always, tv := lg.tv ++ l.tv }
-      sites := sites'
       st := { st with misses := st.misses + 1 }
-      if l.errors.isEmpty then
-        let fresh := sites'.extract base.size sites'.size
-        if let some bytes := entryOf byName base f g fresh then
-          -- the entry must reproduce exactly this result
-          match replay p byName base f bytes with
-          | .ok (g', fresh') =>
-            if g' == g && fresh' == fresh then
-              store := store.push (key, bytes)
-              st := { st with stored := st.stored + 1 }
-          | .error _ => pure ()
+      -- the parallel result, placed by its entry
+      let placed : Option (Func × Array Site × Miss × ByteArray) :=
+        match (tasks[i]?).bind id with
+        | some t =>
+          let miss := t.get
+          match miss.entry with
+          | some bytes => match replay p byName sites f bytes with
+            | .ok (g, fresh) => some (g, fresh, miss, bytes)
+            | .error _ => none
+          | none => none
+        | none => none
+      match placed with
+      | some (g, fresh, miss, bytes) =>
+        let ((_, e), l) := miss.res
+        out := out.push g
+        sites := sites ++ fresh
+        els := els ++ e.toArray
+        lg := { kept := lg.kept ++ l.kept, errors := lg.errors ++ l.errors,
+                always := lg.always ++ l.always, tv := lg.tv ++ l.tv }
+        store := store.push (key, bytes)
+        st := { st with stored := st.stored + 1 }
+      | none =>
+        -- in order, exactly as `optimizeFull`
+        let base := sites
+        let (((g, e), l), sites') := Optimize.optimizeFunc m p.wasm p.opts sites f p.kept p.vkept
+        out := out.push g
+        els := els ++ e.toArray
+        lg := { kept := lg.kept ++ l.kept, errors := lg.errors ++ l.errors,
+                always := lg.always ++ l.always, tv := lg.tv ++ l.tv }
+        sites := sites'
+        if l.errors.isEmpty then
+          let fresh := sites'.extract base.size sites'.size
+          if let some bytes := entryOf byName base f g fresh then
+            -- the entry must reproduce exactly this result
+            match replay p byName base f bytes with
+            | .ok (g', fresh') =>
+              if g' == g && fresh' == fresh then
+                store := store.push (key, bytes)
+                st := { st with stored := st.stored + 1 }
+            | .error _ => pure ()
   let m := { m with funcs := out.toList, sites }
   unless lg.errors.isEmpty do
     throw s!"internal error: {lg.errors.headD ""}"
