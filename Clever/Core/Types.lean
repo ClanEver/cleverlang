@@ -451,19 +451,31 @@ end DataDef
 not (directly or indirectly) recursive, so layout computations terminate. -/
 abbrev RecordEnv := List DataDef
 
-/-- A first-match index of one record environment: what `RecordEnv.find?` runs on. `env`
-is kept so that the list cannot be freed while it is cached: the same address is then the
-same (immutable) list. -/
-structure RecordEnv.FindIx where
-  env : List DataDef
-  ix  : Std.HashMap String DataDef
-  /-- Sizes (`0`) and alignments (`1`) of record and enum types in `env` (`layoutMemo`). -/
-  memo : Std.HashMap (UInt8 × Ty) Nat := {}
+/-- What the compiled `RecordEnv.find?` and `RecordEnv.memo` keep about one record
+environment. `env` is kept so that the list cannot be freed while it is cached: the same
+address is then the same (immutable) list. -/
+structure RecordEnv.Cached where
+  env  : List DataDef
+  /-- Lookups of names so far (`find?`). -/
+  uses : Nat := 0
+  /-- The first definition of each name: built after `RecordEnv.ixAfter` lookups, so that a
+  list looked in a few times costs no more than a search. -/
+  ix   : Option (Std.HashMap String DataDef) := none
+  /-- Results of the layout and heap queries of types in `env` (`RecordEnv.memo`), by query
+  kind and type; each value is a closure returning it (the kind determines its type). -/
+  memo : Std.HashMap (UInt8 × Ty) NonScalar := {}
 
-/-- One cached index per thread slot (by thread id): the passes that run in parallel tasks
-look up records constantly, and one shared reference would be contended. -/
-initialize RecordEnv.findIxRefs : Array (IO.Ref (Option RecordEnv.FindIx)) ←
-  (List.range 64).toArray.mapM fun _ => IO.mkRef none
+/-- The environments a thread slot keeps (most recently used first). -/
+def RecordEnv.slotSize : Nat := 4
+
+/-- Lookups of one environment before its index is built. -/
+def RecordEnv.ixAfter : Nat := 32
+
+/-- One cache per thread slot (by thread id): the passes that run in parallel tasks look up
+records constantly, and one shared reference would be contended. A slot is taken out of its
+reference (`swap`) to be changed, so its maps are updated in place. -/
+initialize RecordEnv.slots : Array (IO.Ref (Array RecordEnv.Cached)) ←
+  (List.range 64).toArray.mapM fun _ => IO.mkRef #[]
 
 /-- The first definition of each name. -/
 def RecordEnv.firstIx (env : List DataDef) : Std.HashMap String DataDef :=
@@ -475,60 +487,78 @@ def RecordEnv.shorter : List DataDef → Nat → Bool
   | _ :: _, 0 => false
   | _ :: xs, k + 1 => RecordEnv.shorter xs k
 
-/-- `RecordEnv.find?` as compiled: the first definition of the name, from an index of the
-environment built once and kept for the last environment looked in (a program's passes look
-in the same list thousands of times; a linear search over every record made the layout and
-heap queries of large programs quadratic). Equal to `List.find?`: the index keeps the first
-definition of each name. -/
+/-- The calling thread's slot. -/
+def RecordEnv.slot : BaseIO (Option (IO.Ref (Array RecordEnv.Cached))) := do
+  return RecordEnv.slots[((← IO.getTID) % 64).toNat]?
+
+/-- Put `c` first in `arr` (dropping the least recently used beyond `slotSize`). -/
+def RecordEnv.touch (arr : Array RecordEnv.Cached) (i? : Option Nat) (c : RecordEnv.Cached) :
+    Array RecordEnv.Cached :=
+  let rest := match i? with
+    | some i => arr.eraseIdxIfInBounds i
+    | none => arr
+  (#[c] ++ rest).extract 0 RecordEnv.slotSize
+
+/-- `RecordEnv.find?` as compiled: equal to `List.find?` (the index keeps the first
+definition of each name). A program's passes look in the same list thousands of times; a
+linear search over every record made layout and heap queries of large programs quadratic. -/
 unsafe def RecordEnv.findImpl (env : RecordEnv) (name : String) : Option DataDef :=
   if RecordEnv.shorter env 16 then List.find? (·.name == name) env else
   unsafeBaseIO do
-    let tid ← IO.getTID
-    let some ref := RecordEnv.findIxRefs[(tid % 64).toNat]? | return List.find? (·.name == name) env
-    let cached ← ref.get
-    let ix ← match cached with
-      | some c => if ptrAddrUnsafe c.env == ptrAddrUnsafe env then pure c.ix else build ref
-      | none => build ref
-    pure (ix.get? name)
-where
-  build (ref : IO.Ref (Option RecordEnv.FindIx)) : BaseIO (Std.HashMap String DataDef) := do
-    let ix := RecordEnv.firstIx env
-    ref.set (some { env, ix })
-    pure ix
+    let some ref ← RecordEnv.slot | return List.find? (·.name == name) env
+    let arr ← ref.swap #[]
+    let i? := arr.findIdx? fun c => ptrAddrUnsafe c.env == ptrAddrUnsafe env
+    let c : RecordEnv.Cached := match i? with
+      | some i => arr[i]?.getD { env }
+      | none => { env }
+    let uses := c.uses + 1
+    let ix := match c.ix with
+      | some ix => some ix
+      | none => if uses ≥ RecordEnv.ixAfter then some (RecordEnv.firstIx env) else none
+    let r := match ix with
+      | some ix => ix.get? name
+      | none => List.find? (·.name == name) env
+    ref.set (RecordEnv.touch arr i? { c with uses, ix })
+    return r
 
 @[implemented_by RecordEnv.findImpl]
 def RecordEnv.find? (env : RecordEnv) (name : String) : Option DataDef :=
   List.find? (·.name == name) env
 
-/-- `layoutMemo` as compiled: the value of `compute` for `(env, kind, t)` is kept in the
-calling thread's slot while that slot holds `env` (the same list: `FindIx.env` keeps it
-alive). `compute` is a function of `(env, kind, t)` only (`Ty.sizeOf`, `Ty.alignOf`). -/
-unsafe def RecordEnv.layoutMemoImpl (env : RecordEnv) (kind : UInt8) (t : Ty)
-    (compute : Unit → Nat) : Nat :=
+/-- `RecordEnv.memo` as compiled: the value of `compute` for `(env, kind, t)` is kept in the
+calling thread's slot while that slot holds `env`. `compute` must be a function of
+`(env, kind, t)` only, and each `kind` is used with one result type (the queries of this
+file: 0 `Ty.sizeOf`, 1 `Ty.alignOf`, 2 `handleOffsets`, 3 `isHeapEnum`, 4 `holdsHeap`,
+5 `dropItems`, 6 `resetOffsets`). -/
+unsafe def RecordEnv.memoImpl {α : Type} (env : RecordEnv) (kind : UInt8) (t : Ty)
+    (compute : Unit → α) : α :=
   if RecordEnv.shorter env 16 then compute () else
   unsafeBaseIO do
-    let tid ← IO.getTID
-    let some ref := RecordEnv.findIxRefs[(tid % 64).toNat]? | return compute ()
-    if let some c ← ref.get then
+    let some ref ← RecordEnv.slot | return compute ()
+    for c in ← ref.get do
       if ptrAddrUnsafe c.env == ptrAddrUnsafe env then
-        if let some v := c.memo.get? (kind, t) then return v
+        if let some v := c.memo.get? (kind, t) then
+          return (unsafeCast v : Unit → α) ()
+    -- (the slot is not held while computing: `compute` looks things up itself)
     let v := compute ()
-    -- the slot again: `compute` may have filled it (or another environment taken it)
-    match ← ref.get with
-    | some c =>
-      if ptrAddrUnsafe c.env == ptrAddrUnsafe env then
-        ref.set (some { c with memo := c.memo.insert (kind, t) v })
-      else
-        ref.set (some { env, ix := RecordEnv.firstIx env, memo := ({} : Std.HashMap _ _).insert (kind, t) v })
-    | none =>
-      ref.set (some { env, ix := RecordEnv.firstIx env, memo := ({} : Std.HashMap _ _).insert (kind, t) v })
+    let boxed : NonScalar := unsafeCast (fun (_ : Unit) => v)
+    let arr ← ref.swap #[]
+    let i? := arr.findIdx? fun c => ptrAddrUnsafe c.env == ptrAddrUnsafe env
+    let c : RecordEnv.Cached := match i? with
+      | some i => arr[i]?.getD { env }
+      | none => { env }
+    -- `c` is taken out of `arr` first, so that its map is not shared
+    let rest := match i? with
+      | some i => arr.eraseIdxIfInBounds i
+      | none => arr
+    let ⟨cenv, uses, ix, memo⟩ := c
+    ref.set ((#[⟨cenv, uses, ix, memo.insert (kind, t) boxed⟩] ++ rest).extract 0 RecordEnv.slotSize)
     return v
 
-/-- `compute ()`: the layout queries of a record or enum type go through it, so that the
-compiled code computes each type's size and alignment once per environment
-(`layoutMemoImpl`). -/
-@[implemented_by RecordEnv.layoutMemoImpl]
-def RecordEnv.layoutMemo (_env : RecordEnv) (_kind : UInt8) (_t : Ty) (compute : Unit → Nat) : Nat :=
+/-- `compute ()`: the layout and heap queries of a type go through it, so that the compiled
+code answers each one once per environment (`memoImpl`). -/
+@[implemented_by RecordEnv.memoImpl]
+def RecordEnv.memo {α : Type} (_env : RecordEnv) (_kind : UInt8) (_t : Ty) (compute : Unit → α) : α :=
   compute ()
 
 /-- A generic type's definition at the type arguments `args` (SPEC-v3 §3.2): its field types
@@ -594,7 +624,7 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
   | .slice _ | .tuple _ | .tvar _ => 0
   -- a heap handle is an address in an 8-byte slot on every target (SPEC-v3 §2.4)
   | .buf _ | .str | .rawPtr => 8
-  | t@(.record r) => RecordEnv.layoutMemo env 0 t fun _ =>
+  | t@(.record r) => RecordEnv.memo env 0 t fun _ =>
     match env.find? r with
     | none => 0
     | some d =>
@@ -602,7 +632,7 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
         let fa := Ty.alignOf env f.ty
         (alignUp off fa + Ty.sizeOf env f.ty, max al fa)) (0, max d.align 1)
       alignUp end_ al
-  | t@(.adt ..) => RecordEnv.layoutMemo env 0 t fun _ =>
+  | t@(.adt ..) => RecordEnv.memo env 0 t fun _ =>
     match env.enumDef? t with
     | none => 0
     | some d =>
@@ -629,11 +659,11 @@ partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
   | .vec l _ => l.bytes
   | .slice _ | .tuple _ | .tvar _ => 1
   | .buf _ | .str | .rawPtr => 8
-  | t@(.record r) => RecordEnv.layoutMemo env 1 t fun _ =>
+  | t@(.record r) => RecordEnv.memo env 1 t fun _ =>
     match env.find? r with
     | none => 1
     | some d => d.fields.foldl (fun al f => max al (Ty.alignOf env f.ty)) (max d.align 1)
-  | t@(.adt ..) => RecordEnv.layoutMemo env 1 t fun _ =>
+  | t@(.adt ..) => RecordEnv.memo env 1 t fun _ =>
     match env.enumDef? t with
     | none => 1
     | some d => d.variants.foldl (fun al v => v.fields.foldl (fun al f =>
@@ -679,6 +709,7 @@ records included) for a record, nothing for any other type. A record with a hand
 *heap record*: it moves, and dropping it drops each handle. The handles inside a heap enum
 (below) depend on its variant, so they are not listed here (`dropItems`). -/
 partial def RecordEnv.handleOffsets (env : RecordEnv) (t : Ty) : List Nat :=
+  RecordEnv.memo env 2 t fun _ =>
   if t.isHeap then [0]
   else match t with
     | .record n => match env.find? n with
@@ -694,6 +725,7 @@ enum) or a field of a heap type (a handle, a heap record, another heap enum) in 
 variant. It lives in memory like any enum; which handles it holds depends on its tag, so
 dropping or sharing it is a generated function (`Flow/Lower.lean`). -/
 partial def RecordEnv.isHeapEnum (env : RecordEnv) (t : Ty) : Bool :=
+  RecordEnv.memo env 3 t fun _ =>
   match t with
   | .adt "std$Map" _ | .adt "std$Set" _ => false
   | .adt .. => match env.enumDef? t with
@@ -726,6 +758,7 @@ def DropItem.shift (k : Nat) : DropItem → DropItem
 /-- A heap value of any kind with a drop of its own (SPEC-v3 §2.3): a handle, a record or
 an enum holding one. Used to decide whether the elements of a `Buf` are heap values. -/
 partial def RecordEnv.holdsHeap (env : RecordEnv) (t : Ty) : Bool :=
+  RecordEnv.memo env 4 t fun _ =>
   t.isHeap || env.isHeapEnum t || !(env.handleOffsets t).isEmpty ||
     (match t with
      | .record n => match env.find? n with
@@ -744,6 +777,7 @@ def RecordEnv.isHeapBuf (env : RecordEnv) (t : Ty) : Bool :=
 /-- The drop items of a value of type `t` (empty for a value with no heap part). A `Buf` of
 heap elements is dropped by its generated function (an `enm` item). -/
 partial def RecordEnv.dropItems (env : RecordEnv) (t : Ty) : List DropItem :=
+  RecordEnv.memo env 5 t fun _ =>
   if env.isHeapBuf t then [.enm 0 t]
   else if t.isHeap then [.handle 0]
   else if env.isHeapEnum t then [.enm 0 t]
@@ -768,6 +802,7 @@ def RecordEnv.variantDropItems (env : RecordEnv) (d : DataDef) (vd : VariantDef)
 moved-out heap enum gets the shared empty block at all of them, so that its drop, whatever
 variant its tag says, releases nothing (SPEC-v3 §2.3). -/
 partial def RecordEnv.resetOffsets (env : RecordEnv) (t : Ty) : List Nat :=
+  RecordEnv.memo env 6 t fun _ =>
   if t.isHeap then [0]
   else match t with
     | .record n => match env.find? n with

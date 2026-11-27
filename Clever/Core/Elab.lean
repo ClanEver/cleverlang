@@ -1080,7 +1080,9 @@ structure St where
   /-- Function signatures by name, the last one recorded for a name (a map: it was only
   ever read with `lookup` and extended in front). -/
   sigs      : Std.HashMap String FunSig := {}
-  funcs     : List Func := []
+  funcs     : Array Func := #[]
+  /-- The names in `funcs` (kept with it). -/
+  funcNames : Std.HashSet String := {}
   funBusy   : List String := []
   callGraph : List (String × List (String × Pos)) := []
   f         : FState := {}
@@ -2622,7 +2624,7 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
       for (h, _) in ((← get).callGraph.lookup g).getD [] do
         todo2 := todo2 ++ [h]
     let s ← get
-    let reached := s.funcs.filter (seen.contains ·.name)
+    let reached := (s.funcs.filter (seen.contains ·.name)).toList
     let (traits, impls, genericImpls) ← monoTables
     let p0 : Program := { datas := s.datas,
                           funcs := reached.filter (·.tparams.isEmpty) ++ [fn],
@@ -2766,7 +2768,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
   let tpl : Option TplCtx := (← get).tplCtx
   modify fun s => { s with tplCtx := none }
   if tpl.isNone && isTemplate d then return ← checkTemplate d
-  if (← get).funcs.any (·.name == d.name) then return
+  if (← get).funcNames.contains d.name then return
   inInstance d.name do
   let (tvs, tbs, tsub) : List String × List (String × List String) × List (String × Ty) :=
     match tpl with
@@ -3002,7 +3004,8 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
     return
   modify fun s => { s with
     sigs := s.sigs.insert d.name { params, ret, tparams, retLabels := fn.retLabels }
-    funcs := s.funcs ++ [fn]
+    funcs := s.funcs.push fn
+    funcNames := s.funcNames.insert fn.name
     callGraph := (d.name, (ccalls ++ calls).reverse) :: s.callGraph
     funBusy := s.funBusy.erase d.name
     genFuncs := if tpl.isSome then s.genFuncs ++ [d.name] else s.genFuncs }
@@ -3930,10 +3933,10 @@ partial def concCarried : String := "scalars, `Bytes`, `String` and `Buf`s of sc
 
 /-- An extern standing for a scheduler operation (`Flow.Coro` replaces every call). -/
 partial def addConcExtern (name : String) (params : List Param) (ret : Ty) : ElabM Unit := do
-  unless (← get).funcs.any (·.name == name) do
+  unless (← get).funcNames.contains name do
     let fn : Func := { name := name, params := params, ret := ret, body := none,
                        isExtern := true, isSuspend := true }
-    modify fun s => { s with funcs := s.funcs ++ [fn] }
+    modify fun s => { s with funcs := s.funcs.push fn, funcNames := s.funcNames.insert fn.name }
 
 /-- `Task$T` (SPEC-v3 §10.1 `Task<T>`): a record holding the task's id. -/
 partial def taskData (p : Pos) (t : Ty) : ElabM String := do
@@ -4087,7 +4090,7 @@ partial def elabSpawn (p : Pos) (b : Syntax.Expr) (exp : Option Ty) : ElabM Expr
   | .error e => throw e
   let tf : Func := { pos := p, name := name, params := params, ret := t, body := some body',
                      isSuspend := true }
-  modify fun s => { s with funcs := s.funcs ++ [tf] }
+  modify fun s => { s with funcs := s.funcs.push tf, funcNames := s.funcNames.insert tf.name }
   addConcExtern (name ++ "$spawn") ({ name := "scope", ty := .u64 } :: params) .u64
   modify fun s => { s with spawnTbl := s.spawnTbl ++
     [(name ++ "$spawn", (caps.filter (·.mode != .own)).map fun c => (c.name, c.excl))] }
@@ -4185,10 +4188,10 @@ partial def elabLockedCall? (p : Pos) (recv : Syntax.Expr) (m : String) (args : 
     throwAt p s!"`{a}.{m}` takes {ps.length} arguments, found {args.length}"
   let ext := s!"clv$locked${a}${m}"
   let cargs ← (ps.zip args).mapM fun (q, x) => elabCallArg ext q x
-  unless (← get).funcs.any (·.name == ext) do
+  unless (← get).funcNames.contains ext do
     let fn : Func := { name := ext, params := { name := "lk", ty := .record rn, mode := .ref } :: ps,
                        ret := sg.ret, body := none, isExtern := true }
-    modify fun s => { s with funcs := s.funcs ++ [fn] }
+    modify fun s => { s with funcs := s.funcs.push fn, funcNames := s.funcNames.insert fn.name }
   expectTy p exp sg.ret
   modifyF fun f => { f with calls := (md.name, p) :: f.calls }
   pure (some (.call sg.ret p ext (.ref pl :: cargs)))
@@ -4884,7 +4887,7 @@ partial def elabLambda (lp : Pos) (ps? : Option (List (Pos × String))) (body : 
       throwAt lp s!"this lambda moves `{Tasks.display c.name}` into itself, so it can run only once: the function parameter must be `once {wantS}` (SPEC-v3 §3.5)"
   let base := if f0.fname.isEmpty then "lambda" else f0.fname
   let mut name := s!"{base}$lam{lp.line}_{lp.col}"
-  if (← get).funcs.any (·.name == name) then
+  if (← get).funcNames.contains name then
     let k := (← get).tplNext
     modify fun s => { s with tplNext := k + 1 }
     name := s!"{name}_{k}"
@@ -4905,7 +4908,7 @@ partial def elabLambda (lp : Pos) (ps? : Option (List (Pos × String))) (body : 
   let isMmioLam := stored.isNone && params.any (fun p => p.ty == .record "Mmio")
   let lf : Func := { pos := lp, name, params, ret := want.ret, body := some e', tparams := tvs,
                      isInline := isMmioLam, bounds := (← get).tbounds, retLabels := want.retLabels }
-  modify fun s => { s with funcs := s.funcs ++ [lf], genFuncs := s.genFuncs ++ [name],
+  modify fun s => { s with funcs := s.funcs.push lf, funcNames := s.funcNames.insert lf.name, genFuncs := s.genFuncs ++ [name],
                            sigs := s.sigs.insert name { params, ret := want.ret, tparams := tvs } }
   let target ← if tvs.isEmpty then pure name else do
     let inst := Mono.instName name (tvs.map .tvar)
@@ -5343,7 +5346,7 @@ partial def ensureArrayImpl (t : Ty) (tr : String) : ElabM Unit := do
   let .array _ n := t | return
   let m := if tr == "Eq" then "eq" else "compare"
   let name := Mono.instName s!"{tr}.{m}" [t]
-  if (← get).funcs.any (·.name == name) || (← get).funBusy.contains name then return
+  if (← get).funcNames.contains name || (← get).funBusy.contains name then return
   let src := if tr == "Eq" then
       s!"fun f(a: &{t}, b: &{t}): Bool = a == b\n"
     else
@@ -8978,7 +8981,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       let name := fnApplyName n
       let params : List Param := { pos := {}, name := "f", ty := ft, mode := .ref } :: argParams
       let fn : Func := { name, params, ret := r, body := some body }
-      modify fun s => { s with funcs := s.funcs ++ [fn], genFuncs := s.genFuncs ++ [name],
+      modify fun s => { s with funcs := s.funcs.push fn, funcNames := s.funcNames.insert fn.name, genFuncs := s.genFuncs ++ [name],
                                sigs := s.sigs.insert name { params, ret := r } }
     -- SPEC-v3 §3.4: an impl method has its trait method's signature with `This` = the head
     for i in implInfos do
@@ -9014,17 +9017,17 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       | _ => none
     -- task bodies lifted from `spawn { }` and the scheduler operations (SPEC-v3 §10.2)
     let have0 := namesOf ordered
-    let ordered := ordered ++ st.funcs.filter fun f =>
-      f.isSuspend && !have0.contains f.name
+    let ordered := ordered ++ (st.funcs.filter fun f =>
+      f.isSuspend && !have0.contains f.name).toList
     -- the member externs of locked classes (SPEC-v3 §10.12)
     let have1 := namesOf ordered
-    let ordered := ordered ++ st.funcs.filter fun f =>
-      f.isExtern && f.name.startsWith "clv$locked$" && !have1.contains f.name
+    let ordered := ordered ++ (st.funcs.filter fun f =>
+      f.isExtern && f.name.startsWith "clv$locked$" && !have1.contains f.name).toList
     -- lambdas and template copies (SPEC-v3 §3.5), in the order they were made
     let have2 := namesOf ordered
     let gen : Std.HashSet String := st.genFuncs.foldl (·.insert ·) {}
-    let ordered := ordered ++ st.funcs.filter fun f =>
-      gen.contains f.name && !have2.contains f.name
+    let ordered := ordered ++ (st.funcs.filter fun f =>
+      gen.contains f.name && !have2.contains f.name).toList
     let norm (c : String) : String := ((st.instances.find? (·.1 == c)).map (·.2.1)).getD c
     let generics ← match Recursion.check (ordered.filter (!·.tparams.isEmpty)) norm st.datas with
       | .ok fs => pure fs
