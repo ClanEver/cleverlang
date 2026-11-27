@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected outputs of examples/par_hash.clv from Python's hashlib (never from Clever).
+"""Expected outputs of examples/par_hash.clvr from Python's hashlib (never from Clever).
 
   python3 tests/models/par_hash_ref.py > examples/par_hash.expect
   python3 tests/models/par_hash_ref.py leaves N SEED   # the leaves tests/par/run.sh hashes, as hex

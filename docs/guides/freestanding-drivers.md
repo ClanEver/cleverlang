@@ -5,7 +5,7 @@ CleverLang supports building **freestanding, zero-heap, zero-trap, formally veri
 ## 1. `--freestanding` Compilation Mode
 
 ```bash
-CLEVER_TV=strict clever c examples/drivers/pl011_uart.clv --freestanding --require-noabort -o pl011_uart.c
+CLEVER_TV=strict clever c examples/drivers/pl011_uart.clvr --freestanding --require-noabort -o pl011_uart.c
 clang -std=c11 -ffreestanding -nostdlib -fno-builtin -O2 -Wall -Wextra -Werror -c pl011_uart.c -o pl011_uart.o
 nm -u pl011_uart.o   # 0 undefined external symbols
 ```
@@ -20,7 +20,7 @@ What `--freestanding` enforces at compile time:
 
 ## 2. Capability-Based Hardware MMIO & Memory Barriers (`Mmio`)
 
-`Mmio` is an embedded `@world cap class` (`Clever/Prelude/mmio.clv`) representing exclusive, affine authority over a bounded physical register window `(base: U64, size: U64)`:
+`Mmio` is an embedded `@world cap class` (`Clever/Prelude/mmio.clvr`) representing exclusive, affine authority over a bounded physical register window `(base: U64, size: U64)`:
 
 | Method | Contract (statically proven under `@noabort(strict)`) | Freestanding C11 Emission |
 |---|---|---|
@@ -57,19 +57,19 @@ data VirtqAvail(val flags: U16, val idx: U16, val ring: Array<U16, 16>, val used
 
 `@align(N)` propagates uniformly through `Core.Ty.alignOf`, `Core.Ty.sizeOf`, Flow `alloca` (`_Alignas(N)`), data segments, and `clever header` C/Rust FFI headers.
 
-## 4. Linear DMA Ownership (`lib/std/dma.clv`) & Verified Reference Drivers
+## 4. Linear DMA Ownership (`lib/std/dma.clvr`) & Verified Reference Drivers
 
 Three freestanding drivers demonstrate end-to-end verified systems programming:
 
-1. **ARM64 PrimeCell PL011 UART (`examples/drivers/pl011_uart.clv`)**
+1. **ARM64 PrimeCell PL011 UART (`examples/drivers/pl011_uart.clvr`)**
    - Full PL011 register map (`DR`, `FR`, `IBRD`, `FBRD`, `LCR_H`, `CR`, `IMSC`, `ICR`), baud-rate divider math (`pl011_calc_baud`), init, bounded-spin polled TX/RX byte and buffer I/O, flush, and `subWindow` / `withWindowU32` capability attenuation.
    - Kernel-proven `proof by bv` laws verifying 6-bit FBRD, 16-bit IBRD, zero-baud rejection, QEMU `virt` 24 MHz @ 115200 baud (`IBRD=13, FBRD=1`), and exact `FR` bit independence.
-2. **VirtIO v1.2 Split Virtqueue Driver Core (`examples/drivers/virtio_ring.clv` + `lib/std/dma.clv`)**
+2. **VirtIO v1.2 Split Virtqueue Driver Core (`examples/drivers/virtio_ring.clvr` + `lib/std/dma.clvr`)**
    - Exact VirtIO v1.2 §2.7 split descriptor (16B), `VirtqAvail`, and `VirtqUsed` layouts (`@align(16)` / `@align(64)`), single and 2-descriptor chained (`VIRTQ_DESC_F_NEXT`) submissions, MMIO doorbell writes (`0x50`) and IRQ ack (`0x60`/`0x64`) with acquire/release/seq_cst fences.
    - Linear DMA ownership table (`DmaSlotPool`: `FREE -> CPU -> DEV -> CPU -> FREE`) preventing CPU access to hardware-owned in-flight DMA buffers until reclaimed from `used`.
    - Kernel-proven `proof by bv` laws for 16-bit ring wraparound, slot conservation (`free + cpu + dev == 16`), OOB rejection, and CPU/device ownership exclusivity.
    - Verified end-to-end against a C VirtIO-Net device emulator exchanging 1,600 TX/RX and chained frames under ASan+UBSan.
-3. **NVMe 2.0 SQE/CQE Command Codec & Doorbell Core (`examples/drivers/nvme_sqe.clv`)**
+3. **NVMe 2.0 SQE/CQE Command Codec & Doorbell Core (`examples/drivers/nvme_sqe.clvr`)**
    - Exact 64-byte NVMe 2.0 SQE (`Admin Identify`, `NVM Read`, `NVM Write`, `NVM Flush`) and 16-byte CQE little-endian bit layouts, phase-tag CQE polling with wraparound phase inversion, status decoding (`SC`, `SCT`, `CRD`, `MORE`, `DNR`), and MMIO doorbell rings (`0x1000 + idx * 4`).
    - Kernel-proven `proof by bv` roundtrip laws on all SQE/CQE bit fields and phase-tag parity.
 
@@ -81,6 +81,6 @@ tests/drivers/run.sh
 ## 5. Roadmap: Phase 3 (Audited `unsafe`, Interrupts & Bare-Metal Targets)
 
 What works today covers pure, trap-free, zero-heap driver cores compiled to freestanding C11 object files and linked into a C/assembly kernel or simulator. Planned Phase 3 additions:
-- **Audited `unsafe` DMA Physical Mapping**: connect `lib/std/dma.clv` slot tokens with `Perm` fractional permissions (`Clever/Prelude/unsafe.clv`) and IOMMU/physical-address constructors inside a tiny audited `unsafe` kernel layer.
+- **Audited `unsafe` DMA Physical Mapping**: connect `lib/std/dma.clvr` slot tokens with `Perm` fractional permissions (`Clever/Prelude/unsafe.clvr`) and IOMMU/physical-address constructors inside a tiny audited `unsafe` kernel layer.
 - **Interrupt Service Routines (`@isr`)**: stack-bounded, non-blocking ISR entry points with compile-time irq-safe capability splitting (disjoint MMIO IRQ-ack windows vs. bottom-half queue windows).
 - **Bare-Metal Cross-Targets**: first-class `--target=aarch64-none-elf` / `riscv64-none-elf` flags and linker scripts for booting verified CleverLang drivers directly on QEMU `virt` and real hardware boards.

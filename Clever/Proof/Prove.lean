@@ -1207,7 +1207,7 @@ def cmdProve (file : String) (out cache verifyAgainst : Option String)
     if !v.licensing then
       IO.println s!"incremental: {v.cachedLean.length} Lean and {v.cachedKernel.length} kernel verdicts from the cache, not rechecked; no manifest written"
     else
-      let path := out.getD ((file.dropEnd 4).toString ++ ".proofs.json")
+      let path := out.getD (Driver.stripSourceExt file ++ ".proofs.json")
       IO.FS.writeFile path (manifestText ver file entries (sourceHash src))
       IO.println s!"wrote {path}"
   return (if entries.any (·.status == "failed") || !noabortOk || !afterOk then 4 else 0)

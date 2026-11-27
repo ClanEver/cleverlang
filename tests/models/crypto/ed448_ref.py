@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected values for lib/crypto/ed448.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+"""Expected values for lib/crypto/ed448.clvr (SPEC-v1 §1.2 rule 5: never from Clever).
 
 Sources:
   * RFC 8032 §7.4: the nine Ed448 vectors (tests/vectors/crypto/rfc8032_ed448.json,

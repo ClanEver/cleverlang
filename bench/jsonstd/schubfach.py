@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Schubfach (Giulietti, "The Schubfach way to render doubles", 2020), shortest variant: the
-model of lib/std/json.clv's float printer (`jsonToDecimal`, `jsonPutF64`), its table, and a
+model of lib/std/json.clvr's float printer (`jsonToDecimal`, `jsonPutF64`), its table, and a
 check against Python's `repr` (shortest round-trip digits, the closest of them).
 
   schubfach.py SEED N     check 3 N doubles (random bits, random short decimals, decimals with
                           a fraction) and the special sets (every power of two and its two
                           neighbours, 1, 2, 5, 9, 12345 times every power of ten, the
                           subnormals 3 .. 4999 ulps) against repr
-  schubfach.py --table    print json.clv's JSON_G table
+  schubfach.py --table    print json.clvr's JSON_G table
 
 Checked 2026-11-17: seeds 1..4, 9.3 million doubles plus the special sets, no difference.
 """

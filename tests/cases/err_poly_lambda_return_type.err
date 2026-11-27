@@ -1,1 +1,1 @@
-err_poly_lambda_return_type.clv:3:35: type mismatch: expected Fn<(U32) -> U32>, found U32
+err_poly_lambda_return_type.clvr:3:35: type mismatch: expected Fn<(U32) -> U32>, found U32

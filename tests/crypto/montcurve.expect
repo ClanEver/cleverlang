@@ -1,1 +1,1 @@
-lib/crypto/montcurve.clv only defines a module and has no exports. Its instances are tested through x448.clv (X448 and a generic X25519).
+lib/crypto/montcurve.clvr only defines a module and has no exports. Its instances are tested through x448.clvr (X448 and a generic X25519).

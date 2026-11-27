@@ -1,4 +1,4 @@
-/* BLAKE2b timing: Clever (lib/crypto/blake2b.clv through `clever c`) against the Rust
+/* BLAKE2b timing: Clever (lib/crypto/blake2b.clvr through `clever c`) against the Rust
  * crates blake2b_simd and blake2 (RustCrypto), all in one process, one thread, the
  * variants alternating round by round; per size the best round of each is reported.
  * Every variant's digest is compared with the others first. */

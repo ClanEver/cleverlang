@@ -1,0 +1,97 @@
+package examples
+
+// The Poseidon2 round constants of Plonky3's width-12 Goldilocks instance
+// (`default_goldilocks_poseidon2_12`, p3-goldilocks 0.8.0), computed at compile time
+// (SPEC-v3 §7.3) for examples/poseidon2.clvr and examples/poseidon2_lazy.clvr, which declare
+// `const INITIAL_RC = initialRc()` etc. These `comptime fun`s exist only while the
+// compiler evaluates those constants; every backend and the Lean model receive the 118
+// values as literals.
+//
+// Plonky3 draws them from the Grain LFSR of the Poseidon paper (eprint 2019/458, Appendix
+// E; `poseidon2/generate_constants.py` in Plonky3):
+// * the 80-bit state is, most significant first: field type 1 (2 bits), S-box 0 (x^alpha,
+//   4 bits), n = 64 (12 bits), t = 12 (12 bits), R_F = 8 (10 bits), R_P = 22 (10 bits) and
+//   30 one bits; bit 0 is the first of them;
+// * a clock shifts the state left by one and appends the XOR of bits 0, 13, 23, 38, 51 and
+//   62; the first 160 clocks are discarded;
+// * output bits are self-shrunk: clock twice, giving a and b; if a is 1 the output is b,
+//   else both are dropped;
+// * a field element is 64 output bits, most significant first, kept if below p and drawn
+//   again otherwise;
+// * order: 48 initial external, 22 internal, then 48 terminal external constants.
+// The values are checked against tests/vectors/poseidon2_constants.json (taken from the
+// crate) in tests/run.sh, and the permutation against the crate's own outputs.
+
+// The 80-bit LFSR state in the low bits of a U128: bit i of the description above (i = 0
+// the first) is bit 79 - i.
+comptime fun rcClock(s: U128): U128 {
+  val nb = ((s >> 79) ^ (s >> 66) ^ (s >> 56) ^ (s >> 41) ^ (s >> 28) ^ (s >> 17)) & 1
+  ((s << 1) & 0xFFFF_FFFF_FFFF_FFFF_FFFFu128) | nb
+}
+
+// The 118 constants in draw order. Every loop is bounded; a bound that is reached (which
+// does not happen for these parameters) makes evaluation trap (`!!`).
+comptime fun rcDraws(): Array<U64, 118> {
+  val p = 0xFFFF_FFFF_0000_0001u64
+  var s: U128 = 1
+  s = (s << 4) | 0
+  s = (s << 12) | 64
+  s = (s << 12) | 12
+  s = (s << 10) | 8
+  s = (s << 10) | 22
+  s = (s << 30) | 0x3FFF_FFFF
+  for (k in 0u64 until 160) { s = rcClock(s) }
+  var out: Array<U64, 118> = [0; 118]
+  var stuck = false
+  for (n in 0u64 until 118) {
+    var done = false
+    for (attempt in 0u64 until 32) {
+      if (!done) {
+        var v = 0u64
+        for (bit in 0u64 until 64) {
+          var got = false
+          for (pair in 0u64 until 256) {
+            if (!got) {
+              s = rcClock(s)
+              val a = s & 1
+              s = rcClock(s)
+              if (a == 1) {
+                v = (v << 1) | (s & 1).truncU64()
+                got = true
+              }
+            }
+          }
+          if (!got) { stuck = true }
+        }
+        if (v < p) {
+          out[n] = v
+          done = true
+        }
+      }
+    }
+    if (!done) { stuck = true }
+  }
+  if (stuck) {
+    val none: U64? = null
+    out[0] = none!!
+  }
+  out
+}
+
+comptime fun rcTake48(all: Array<U64, 118>, from: U64): Array<U64, 48> {
+  var out: Array<U64, 48> = [0; 48]
+  for (i in 0u64 until 48) { out[i] = all[from + i] }
+  out
+}
+
+comptime fun rcTake22(all: Array<U64, 118>, from: U64): Array<U64, 22> {
+  var out: Array<U64, 22> = [0; 22]
+  for (i in 0u64 until 22) { out[i] = all[from + i] }
+  out
+}
+
+// The three tables, in the order Plonky3 draws them: 48 initial external, 22 internal,
+// 48 terminal external constants.
+comptime fun initialRc(): Array<U64, 48> = rcTake48(rcDraws(), 0)
+comptime fun internalRc(): Array<U64, 22> = rcTake22(rcDraws(), 48)
+comptime fun terminalRc(): Array<U64, 48> = rcTake48(rcDraws(), 70)

@@ -1,4 +1,4 @@
-/* Counting build of tests/cases/chk_paths.clv (tests/tools/profile.py). */
+/* Counting build of tests/cases/chk_paths.clvr (tests/tools/profile.py). */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>

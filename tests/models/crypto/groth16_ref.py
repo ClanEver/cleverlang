@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected values for lib/crypto/groth16.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+"""Expected values for lib/crypto/groth16.clvr (SPEC-v1 §1.2 rule 5: never from Clever).
 
 Groth16 verification over BLS12-381 in the bellman / zkcrypto wire formats:
   * the key prefix is bellman's `VerifyingKey::write` (the groth16 crate 0.2.0 of

@@ -1,0 +1,97 @@
+// CleverLang Website Live Engine (0 unsafe)
+// Compiled to browser-ready ES module via `clever js website/clever/site_engine.clvr -o website/generated/site_engine.mjs`.
+// Drives:
+//   1. Live 1-token-bug CleverTrap demo in Act II (Goldilocks field canonicalizer)
+//   2. Spring-damped optical prism physics in Act I-VI (F64)
+//   3. Side-channel timing oscilloscope trace & live in-browser U64 hash benchmark in Act IV
+
+const P: U64 = 0xFFFF_FFFF_0000_0001
+const EPSILON: U64 = 0xFFFF_FFFF
+
+// ---- 1. Goldilocks Field: Safe (>=) vs 1-Token Bug (>) ----
+
+// Correct canonical representative: canon(x) < P for every U64.
+export fun glCanonSafe(x: U64): U64 {
+  val r = if (x >= P) { x - P } else { x }
+  val _ = (P - 1u64) - r   // checked invariant: r <= P - 1 (always holds for >=)
+  r
+}
+
+// Planted 1-token bug: `>` instead of `>=` leaves x = P unreduced!
+// Calling glCanonBuggy(P) triggers a GENUINE live `CleverTrap("overflow")` in-browser!
+export fun glCanonBuggy(x: U64): U64 {
+  val r = if (x > P) { x - P } else { x }
+  val _ = (P - 1u64) - r   // checked invariant traps immediately when x == P!
+  r
+}
+
+// Checked Goldilocks addition: never traps for canonical inputs (< P).
+export fun glAddSafe(a: U64, b: U64): U64 {
+  val ca = glCanonSafe(a)
+  val cb = glCanonSafe(b)
+  val s = ca +% cb
+  if (s < ca) { s + EPSILON } else { glCanonSafe(s) }
+}
+
+// Raw checked Goldilocks add without canonicalizing: traps `overflow` on (2^64-1, 2^64-1).
+export fun glAddBuggy(a: U64, b: U64): U64 {
+  val s = a +% b
+  if (s < a) { s + EPSILON } else { glCanonBuggy(s) }
+}
+
+// Bounds-checked array read: safe index vs out-of-bounds live CleverTrap("bounds")
+export fun checkedReadSafe(idx: U32): U64 {
+  val table: Array<U64, 4> = [0x428a2f98u64, 0x71374491u64, 0xb5c0fbcfu64, 0xe9b5dba5u64]
+  val clamped = if (idx < 4u32) { idx } else { 3u32 }
+  table[clamped]
+}
+
+export fun checkedReadBuggy(idx: U32): U64 {
+  val table: Array<U64, 4> = [0x428a2f98u64, 0x71374491u64, 0xb5c0fbcfu64, 0xe9b5dba5u64]
+  table[idx]
+}
+
+// ---- 2. Optical Prism Spring Physics & Schlick Fresnel (F64) ----
+
+export fun stepSpring(curr: F64, target: F64, stiffness: F64): F64 =
+  curr + (target - curr) * stiffness
+
+export fun fresnelSchlick(cosTheta: F64, ior: F64): F64 {
+  val r0 = (ior - 1.0) / (ior + 1.0)
+  val f0 = r0 * r0
+  val om0 = 1.0 - cosTheta
+  val om = if (om0 < 0.0) { 0.0 } else if (om0 > 1.0) { 1.0 } else { om0 }
+  val om2 = om * om
+  val om5 = om2 * om2 * om
+  f0 + (1.0 - f0) * om5
+}
+
+// ---- 3. Side-Channel Oscilloscope Waveform & Live U64 Hash Runner ----
+
+// Returns normalized vertical oscilloscope coordinate in [0.1, 0.9]
+// isNaive == 0 -> razor-flat constant-time trace (Secret<T>); isNaive == 1 -> jagged timing leak on bit == 1
+export fun oscSample(bitVal: U32, isNaive: U32, rippleA: F64, rippleB: F64): F64 {
+  if (isNaive == 0u32) {
+    0.50 + rippleA * 0.008
+  } else if (bitVal == 1u32) {
+    0.24 + rippleA * 0.095 + rippleB * 0.030
+  } else {
+    0.74 + rippleA * 0.032 + rippleB * 0.018
+  }
+}
+
+// Bijective 64-bit SplitMix64 finalizer (runs via 32-bit limbs in Clever JS — zero BigInt heap loop)
+export fun hashMix64(x: U64): U64 {
+  var z = x +% 0x9e3779b97f4a7c15u64
+  z = (z ^ (z >> 30u64)) *% 0xbf58476d1ce4e5b9u64
+  z = (z ^ (z >> 27u64)) *% 0x94d049bb133111ebu64
+  z ^ (z >> 31u64)
+}
+
+export fun hashBench(seed: U64, rounds: U32): U64 {
+  var acc = seed
+  for (i in 0u32 until rounds) {
+    acc = hashMix64(acc ^ i.toU64())
+  }
+  acc
+}

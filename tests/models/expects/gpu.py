@@ -1,4 +1,4 @@
-"""Expected outputs of the `gpu` cases of SPEC-v3 §5 (tests/cases/gpu_*.clv beyond the
+"""Expected outputs of the `gpu` cases of SPEC-v3 §5 (tests/cases/gpu_*.clvr beyond the
 Metal kickoff's, which live in metal.py). Loaded by tools/gen_case_expects.py, which calls
 `register`.
 
@@ -276,7 +276,7 @@ def register(m):
             xs[4 * i:4 * i + 4] = limbs(a)
         return Out(None, ("xs", xs))
 
-    # Jacobian arithmetic of lib/crypto/vesta.clv on Montgomery representatives
+    # Jacobian arithmetic of lib/crypto/vesta.clvr on Montgomery representatives
     def jdbl(p):
         x, y, z = p
         a = mmul(x, x)

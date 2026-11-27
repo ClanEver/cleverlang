@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent model of tests/macro/fields.clv: (a + b) mod p for the two fields its
+"""Independent model of tests/macro/fields.clvr: (a + b) mod p for the two fields its
 `generate` lines declare. `python3 tests/macro/model.py addP|addM A B`"""
 import sys
 P = {"addP": 2**64 - 2**32 + 1, "addM": 2**61 - 1}

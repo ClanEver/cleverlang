@@ -1,1 +1,1 @@
-err_shared_locked_nested.clv:13:3: a member of a locked class takes no locked object or atomic (no lock is taken inside a lock): parameter `c` of `D.peek` (SPEC-v3 §10.12)
+err_shared_locked_nested.clvr:13:3: a member of a locked class takes no locked object or atomic (no lock is taken inside a lock): parameter `c` of `D.peek` (SPEC-v3 §10.12)

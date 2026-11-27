@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# HashMap benchmark (SPEC-v3 §17.11): bench/hashmap/hashmap.clv compiled by `clever c`
+# HashMap benchmark (SPEC-v3 §17.11): bench/hashmap/hashmap.clvr compiled by `clever c`
 # (HashMap with FoldHasher and with SipHash-1-3, and the B+tree Map) against the same work in
 # Rust (bench/hashmap/rust, cargo --release with fat LTO and one codegen unit):
 # std::collections::HashMap (hashbrown inside) with its default SipHash-1-3, foldhash, ahash
@@ -16,7 +16,7 @@ REPS=${1:-5}
 CC=${CC:-/usr/bin/clang}
 OUT=out/hmbench
 mkdir -p "$OUT"
-.lake/build/bin/clever c bench/hashmap/hashmap.clv -o "$OUT/hm.c"
+.lake/build/bin/clever c bench/hashmap/hashmap.clvr -o "$OUT/hm.c"
 $CC -std=c11 -O3 -w "$OUT/hm.c" bench/hashmap/driver.c -o "$OUT/hm"
 (cd bench/hashmap/rust && cargo build --release --offline -q)
 RUST=bench/hashmap/rust/target/release/hashmap_bench

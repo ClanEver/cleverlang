@@ -1,1 +1,1 @@
-err_poly_polyrec.clv:2:1: polymorphic recursion: the instances of `grow` grow without end
+err_poly_polyrec.clvr:2:1: polymorphic recursion: the instances of `grow` grow without end

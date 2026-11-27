@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected values for lib/crypto/vesta.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+"""Expected values for lib/crypto/vesta.clvr (SPEC-v1 §1.2 rule 5: never from Clever).
 
 The model is the Vesta curve y^2 = x^3 + 5 over GF(q) in affine coordinates on Python
 integers (textbook chord-and-tangent addition, double-and-add), independent of the GLV,

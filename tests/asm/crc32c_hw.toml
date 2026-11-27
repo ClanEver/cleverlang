@@ -1,7 +1,7 @@
-# SPEC-v1 §8: the intrinsics crc32cu64, crc32cu32 and crc32cu8 (Clever/Prelude/hw.clv, arms
+# SPEC-v1 §8: the intrinsics crc32cu64, crc32cu32 and crc32cu8 (Clever/Prelude/hw.clvr, arms
 # in Clever/Prim/Hw.lean) on an arm64 CPU with the CRC32 extension inline to one crc32cx,
 # one crc32cw and one crc32cb, straight-line, with no call and no branch.
-source = "tests/hw/crc32c_kernel.clv"
+source = "tests/hw/crc32c_kernel.clvr"
 function = "crc32c_step"
 arch = "arm64"
 flags = ["-O3", "-march=armv8.2-a+crc"]

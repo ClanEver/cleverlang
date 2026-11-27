@@ -1,4 +1,4 @@
-/* ChaCha20-Poly1305 seals (lib/crypto/chacha20poly1305.clv) between clv_prof_begin /
+/* ChaCha20-Poly1305 seals (lib/crypto/chacha20poly1305.clvr) between clv_prof_begin /
    clv_prof_end, for tests/perf/expect/chacha20poly1305.toml and `clever profile`.
    Usage: aead_seal SIZE REPS
    Seals one SIZE-byte message (12 bytes of associated data) REPS times in the region and

@@ -9,13 +9,13 @@ assumed    extern contracts         2: hw_popcount models popcountRef, hw_sum4 m
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            CPU                      executes the instructions as documented
 
-function popcountRef  (tests/cases/eff_extern_models.clv:6)
+function popcountRef  (tests/cases/eff_extern_models.clvr:6)
   checks      remaining      overflow 1
-function sumRef  (tests/cases/eff_extern_models.clv:16)
+function sumRef  (tests/cases/eff_extern_models.clvr:16)
   checks      remaining      none
   schedule    reordered      1 regions (7 items), validated
-function weight  (tests/cases/eff_extern_models.clv:19)
+function weight  (tests/cases/eff_extern_models.clvr:19)
   checks      remaining      overflow 1
-function total  (tests/cases/eff_extern_models.clv:20)
+function total  (tests/cases/eff_extern_models.clvr:20)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated

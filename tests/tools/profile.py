@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Tests of the measurement tools (SPEC-v2 §7.6); run by tests/tools/profile.sh.
 
-1. Counting build (§7.3): tests/cases/chk_loops.clv and chk_paths.clv with drivers whose
+1. Counting build (§7.3): tests/cases/chk_loops.clvr and chk_paths.clvr with drivers whose
    guard executions are counted by hand below (trip count x surviving guards on the path).
 2. clever profile (§7.1): a driver whose `hot` export does about 50 times the work of `cold`
    gives `hot` at least 80% of their samples; a driver that touches 64 MiB has a maximum RSS
    of at least 64 MiB.
-3. clever asm (§7.4): add4 of tests/cases/carry_basic.clv is four add-with-carry
+3. clever asm (§7.4): add4 of tests/cases/carry_basic.clvr is four add-with-carry
    instructions on arm64 (one `adds`, three `adcs`, as tests/asm/add4.toml pins).
 4. perf_expect.py (§7.5) fails on a planted regression: `--opt-off linear` raises the vesta
    check count, and the failure names the entry.
@@ -66,7 +66,7 @@ def counts():
     for case, want in HAND.items():
         cfile = os.path.join(OUT, case + "_counts.c")
         exe = os.path.join(OUT, case + "_counts")
-        measure.clever_c(os.path.join(ROOT, "tests", "cases", case + ".clv"), cfile,
+        measure.clever_c(os.path.join(ROOT, "tests", "cases", case + ".clvr"), cfile,
                          ["--count-checks"])
         measure.link([cfile, os.path.join(CASES, f"counts_{case}.c")], exe, ["-O2"])
         path = os.path.join(OUT, case + "_counts.json")
@@ -84,7 +84,7 @@ def counts():
 
 
 def profile():
-    src = os.path.join(CASES, "prof_hot.clv")
+    src = os.path.join(CASES, "prof_hot.clvr")
     rep = measure.profile(src, os.path.join(CASES, "prof_hot.c"), samples=1, hz=1000,
                           args=["300000000", "64"], workdir=os.path.join(OUT, "prof"))
     f = rep["functions"]
@@ -108,7 +108,7 @@ def asm():
     if platform.machine() not in ("arm64", "aarch64"):
         print("skip clever asm: needs arm64")
         return
-    r = subprocess.run([CLEVER, "asm", os.path.join(ROOT, "tests/cases/carry_basic.clv"),
+    r = subprocess.run([CLEVER, "asm", os.path.join(ROOT, "tests/cases/carry_basic.clvr"),
                         "--fn", "add4", "--json"], capture_output=True, text=True)
     if r.returncode != 0:
         report(False, "clever asm add4", r.stderr)
@@ -129,7 +129,7 @@ def perf_expect():
 
 def ablate():
     r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "ablate.py"),
-                        os.path.join(CASES, "prof_hot.clv"), "--driver",
+                        os.path.join(CASES, "prof_hot.clvr"), "--driver",
                         os.path.join(CASES, "prof_hot.c"), "--phases", "linear,inline",
                         "--samples", "2", "--", "20000000"], capture_output=True, text=True)
     report(r.returncode == 0 and "linear" in r.stdout and "paired median" in r.stdout,

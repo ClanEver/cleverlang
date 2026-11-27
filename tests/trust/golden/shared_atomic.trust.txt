@@ -14,9 +14,9 @@ trusted    C compiler               the host's C compiler (identity left out: --
            libc                     calloc, free, mmap and mprotect
            CPU                      executes the instructions as documented
 
-function ops64  (tests/cases/shared_atomic.clv:4)
+function ops64  (tests/cases/shared_atomic.clvr:4)
   checks      remaining      none
   schedule    reordered      2 regions (60 items), validated
-function ops32  (tests/cases/shared_atomic.clv:18)
+function ops32  (tests/cases/shared_atomic.clvr:18)
   checks      remaining      none
   schedule    reordered      1 regions (65 items), validated

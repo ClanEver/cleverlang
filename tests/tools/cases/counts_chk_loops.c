@@ -1,4 +1,4 @@
-/* Counting build of tests/cases/chk_loops.clv (tests/tools/profile.py): calls whose guard
+/* Counting build of tests/cases/chk_loops.clvr (tests/tools/profile.py): calls whose guard
    executions are counted by hand there. */
 #include <stdint.h>
 #include <stdio.h>

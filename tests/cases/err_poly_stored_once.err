@@ -1,1 +1,1 @@
-err_poly_stored_once.clv:3:14: a stored function cannot be `once`: it may be called any number of times (SPEC-v3 §3.5); `once (..) -> R` is the type of a template parameter
+err_poly_stored_once.clvr:3:14: a stored function cannot be `once`: it may be called any number of times (SPEC-v3 §3.5); `once (..) -> R` is the type of a template parameter

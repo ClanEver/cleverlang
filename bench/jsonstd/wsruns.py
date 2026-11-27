@@ -8,7 +8,7 @@
                                 changes: numbers and escapes keep their text)
 
 A token is a structural character, a string, a number or a literal: `jsonParse` of
-lib/std/json.clv calls `jsonWs` once before each. Used by run.py for its `.min` rows.
+lib/std/json.clvr calls `jsonWs` once before each. Used by run.py for its `.min` rows.
 """
 import sys
 from collections import Counter

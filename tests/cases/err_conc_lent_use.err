@@ -1,1 +1,1 @@
-err_conc_lent_use.clv:7:5: `acc` is lent to a task (a `&mut` capture or a capability) until the end of its scope; it cannot be used here before the scope ends (SPEC-v3 §10.2)
+err_conc_lent_use.clvr:7:5: `acc` is lent to a task (a `&mut` capture or a capability) until the end of its scope; it cannot be used here before the scope ends (SPEC-v3 §10.2)

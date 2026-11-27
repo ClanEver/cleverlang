@@ -41,8 +41,8 @@ Lean is the proof engine for v0: laws are emitted as Lean theorems. Language sub
 
 ### Week 1 — skeleton and first bit-exact programs
 - Lexer, parser, elaborator, ownership check, Flow IR, interpreter, C and wasm backends, Lean model.
-- `goldilocks.clv`, `poseidon2.clv` (width 12, bit-exact vs the Rust reference's
-  vectors), `u128.clv` exercising legalization.
+- `goldilocks.clvr`, `poseidon2.clvr` (width 12, bit-exact vs the Rust reference's
+  vectors), `u128.clvr` exercising legalization.
 - Differential tests: interpreter = C = wasm, bit-for-bit.
 - Benchmark Poseidon2 vs Rust (native and wasm).
 

@@ -1,1 +1,1 @@
-err_conc_spawn_outside.clv:5:11: `spawn` is only legal directly inside a `scope { }` (SPEC-v3 §10.2)
+err_conc_spawn_outside.clvr:5:11: `spawn` is only legal directly inside a `scope { }` (SPEC-v3 §10.2)

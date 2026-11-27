@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected outputs for lib/crypto/blake2s.clv (BLAKE2s-256, RFC 7693, with personalization).
+"""Expected outputs for lib/crypto/blake2s.clvr (BLAKE2s-256, RFC 7693, with personalization).
 
   python3 tests/models/crypto/blake2s_ref.py expect     # tests/crypto/blake2s.expect (every target)
   python3 tests/models/crypto/blake2s_ref.py native     # tests/crypto/blake2s.native.expect (C, wasm)

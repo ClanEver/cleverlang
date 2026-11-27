@@ -1,0 +1,39 @@
+// Captures of a `par for` body (SPEC-v1 §10.2, §10.4): constants (scalar and array), a
+// `val`, a `var` (read), by-value parameters (scalar, U128, Bool, record), `&` parameters
+// (array, slice), a `&mut` parameter read and passed as `&`, and a local array. A vector
+// capture is in par_vec.clvr (the reference wasm emitter has no vectors).
+
+const SALT: U64 = 0x0123456789ABCDEF
+const TABLE: Array<U64, 4> = [3, 5, 7, 11]
+
+data Pair(val a: U64, val b: U64)
+
+fun pick(t: &Array<U64, 4>, i: U64): U64 = t[i & 3]
+
+fun total(s: &Slice<U64>): U64 {
+  var t = 0u64
+  for (k in 0u64 until s.len) { t = t +% s[k] }
+  t
+}
+
+fun run(out: &mut Slice<U64>, n: U64, w: U128, flag: Bool, p: Pair,
+  key: &Array<U64, 4>, extra: &Slice<U64>, acc: &mut Array<U64, 2>) {
+  val v = SALT ^ n
+  var r = 7u64
+  r = r *% 3
+  val local: Array<U64, 3> = [n, n +% 1, n +% 2]
+  par for (i, c in out.chunks(n)) {
+    val hi = (w >> 64).truncU64()
+    val lo = w.truncU64()
+    var x = v +% r +% hi +% lo +% pick(TABLE, i) +% pick(key, i)
+    if (flag) { x = x ^ total(extra) }
+    x = x +% acc[0] +% acc[1] +% local[i % 3] +% p.a +% (p.b << 1) +% p.a
+    for (j in 0u64 until c.len) { c[j] = x +% j }
+  }
+  acc[0] = acc[0] +% 1
+}
+
+export fun everything(out: &mut Slice<U64>, n: U64, w: U128, flag: Bool, a: U64, b: U64,
+  key: &Array<U64, 4>, extra: &Slice<U64>, acc: &mut Array<U64, 2>) {
+  run(out, n, w, flag, Pair(a, b), key, extra, acc)
+}

@@ -1,0 +1,167 @@
+// lib/std/io.clvr (SPEC-v3 §17.12): the buffered reader and writer over streams in memory
+// that answer at most `chunk` bytes per call (short reads and writes), with buffers of `cap`
+// bytes: lines, delimited records, exact counts, everything up to the end, reads through the
+// buffer, buffered writes (and how many writes reach the stream), `writeAll`, and the
+// module's laws at chosen inputs. Compared on every target with
+// tests/models/expects/sysio.py (a Python model of the stated rules).
+import std.*
+
+// a stream that counts the writes it receives
+data Sink(val bytes: Bytes, val chunk: U64, val writes: U64)
+
+impl Write for Sink {
+  fun writeSome(&mut this, h: U64, src: &Bytes): U64 {
+    var n = src.len
+    if (this.chunk > 0u64 && n > this.chunk) { n = this.chunk }
+    var b = this.bytes.share()
+    for (k in 0u64 until n) { b.push(src[k]) }
+    this = Sink(b, this.chunk, this.writes + 1u64)
+    n
+  }
+}
+
+// `b` as text, a line break shown as `$`
+fun shown(b: &Bytes): String {
+  var o = Bytes()
+  for (i in 0u64 until b.len) { o.push(if (b[i] == 10u8) { 36u8 } else { b[i] }) }
+  String.fromUtf8(o) ?: "<bad>"
+}
+
+// the records up to `delim` (a line break for `readLine`), separated by `|`
+export fun records(b: Bytes, delim: U8, chunk: U64, cap: U64): String {
+  var s = memStream(b, chunk)
+  var r = bufReaderWith(0u64, cap)
+  var o = Bytes()
+  var go = true
+  var k = 0u64
+  while (go && k <= b.len) decreases (b.len + 1u64 - k) {
+    var item = Bytes()
+    val n = if (delim == 10u8) { r.readLine(s, item) } else { r.readUntil(s, delim, item) }
+    if (n == 0u64) { go = false } else {
+      o.append(item)
+      o.push(124u8)
+    }
+    k = k + 1u64
+  }
+  shown(o)
+}
+
+// `n` exact bytes, then the rest: their counts and the text
+export fun exact(b: Bytes, n: U64, chunk: U64, cap: U64): String {
+  var s = memStream(b, chunk)
+  var r = bufReaderWith(0u64, cap)
+  var first = Bytes()
+  val got = r.readExact(s, first, n)
+  var rest = Bytes()
+  val more = r.readAll(s, rest)
+  val a = shown(first)
+  val c = shown(rest)
+  "$got $a $more $c"
+}
+
+// reads of up to `size` bytes through the buffer: the count of each, until the end
+export fun reads(b: Bytes, size: U64, chunk: U64, cap: U64): String {
+  var s = memStream(b, chunk)
+  var r = bufReaderWith(0u64, cap)
+  var buf = Bytes.zeros(size)
+  var o = stringBuilder()
+  var k = 0u64
+  var go = size > 0u64
+  while (go && k <= b.len) decreases (b.len + 1u64 - k) {
+    val n = r.read(s, buf)
+    o.addU64(n)
+    o.add(" ")
+    if (n == 0u64) { go = false }
+    k = k + 1u64
+  }
+  o.build()
+}
+
+// buffered writes of `b` in pieces of `piece` bytes, then a flush: what the stream holds and
+// how many writes it received
+export fun writer(b: Bytes, piece: U64, chunk: U64, cap: U64): String {
+  var s = Sink(Bytes(), chunk, 0u64)
+  var w = bufWriterWith(0u64, cap)
+  val p = if (piece == 0u64) { 1u64 } else { piece }
+  var off = 0u64
+  while (off < b.len) decreases (b.len - off) {
+    var k = b.len - off
+    if (k > p) { k = p }
+    w.write(s, b.sub(off, k))
+    off = off + k
+  }
+  val before = s.writes
+  val f = w.flush(s)
+  val text = shown(s.bytes)
+  "$text ${before} ${s.writes} $f"
+}
+
+// `writeAll` to a stream that takes at most `chunk` bytes per write
+export fun writeAllTo(b: Bytes, chunk: U64): String {
+  var s = Sink(Bytes(), chunk, 0u64)
+  val n = writeAll(s, 0u64, b)
+  val text = shown(s.bytes)
+  "$n ${s.writes} $text"
+}
+
+// bits 0..3: the laws of io.clvr at these inputs
+export fun laws(b: Bytes, chunk: U64, cap: U64, n: U64): U8 {
+  var r = 0u8
+  if (ioLinesConcat(b, chunk, cap)) { r = r | 1u8 }
+  if (ioExactRest(b, n, chunk, cap)) { r = r | 2u8 }
+  if (ioWriterConcat(b, n, chunk, cap)) { r = r | 4u8 }
+  if (ioWriteAll(b, chunk)) { r = r | 8u8 }
+  r
+}
+
+// a wall-clock reading as a calendar time
+export fun calendar(ns: U64): String = dateTimeOfNanos(ns).toIso()
+
+// A sink that accepts a prefix, then fails until its budget is replenished.
+data LimitedSink(val bytes: Bytes, val remaining: U64)
+
+impl Write for LimitedSink {
+  fun writeSome(&mut this, h: U64, src: &Bytes): U64 {
+    if (this.remaining == 0u64) { return fsFail }
+    val n = if (src.len < this.remaining) { src.len } else { this.remaining }
+    this.bytes.append(src.sub(0u64, n))
+    this = this.copy(remaining = this.remaining - n)
+    n
+  }
+}
+
+export fun failedFlush(cap: U64, budget: U64): String {
+  var sink = LimitedSink(Bytes(), budget)
+  var writer = bufWriterWith(0u64, cap)
+  // With cap <= 6 the direct write can fail too, and must keep the same suffix.
+  val write = writer.write(sink, b"abcdef") != fsFail
+  val first = writer.flush(sink) == 0u64
+  val pending = writer.buffered()
+  val prefix = shown(sink.bytes)
+  sink = sink.copy(remaining = 10u64)
+  val retry = writer.flush(sink) == 0u64
+  val result = shown(sink.bytes)
+  "$write $first $pending [$prefix] $retry [$result]"
+}
+
+export fun overwrite(chunk: U64): String {
+  var stream = memStream(b"abcde", chunk)
+  var head = Bytes.zeros(3u64)
+  val start = stream.readSome(0u64, head)
+  val written = stream.writeSome(0u64, b"WXYZ")
+  val result = shown(stream.bytes)
+  "$start $written $result"
+}
+
+export fun seededLines(seed: U64, chunk: U8, cap: U8): Bool =
+  ioLinesConcat(ioBytesOfSeed(seed), (chunk % 5u8).toU64(), (cap % 7u8).toU64())
+
+// A short read writes its prefix and leaves the rest of the destination alone.
+export fun readPrefix(b: Bytes, chunk: U64, cap: U64): String {
+  var stream = memStream(b, chunk)
+  var reader = bufReaderWith(0u64, cap)
+  var dest = b"....."
+  val n = reader.read(stream, dest)
+  val text = shown(dest)
+  "$n $text"
+}

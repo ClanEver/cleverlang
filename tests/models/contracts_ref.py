@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected outputs of examples/goldilocks_contracts.clv, from a Python model of the
+"""Expected outputs of examples/goldilocks_contracts.clvr, from a Python model of the
 Goldilocks field (p = 2^64 - 2^32 + 1) with the contracts of SPEC-v1 §6: a call whose
 `requires` is false traps `precondition failed`; `ensures` has no run-time effect.
 

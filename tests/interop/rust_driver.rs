@@ -1,4 +1,4 @@
-// SPEC-v3 §4.8: a Rust host of tests/interop/interop.clv, written against the declarations
+// SPEC-v3 §4.8: a Rust host of tests/interop/interop.clvr, written against the declarations
 // that `clever rust` prints (included below as `interop.rs`; its `const` assertions check the
 // layouts when this file compiles). Every expected value is computed here by hand; prints
 // `rust: N checks ok` or panics.

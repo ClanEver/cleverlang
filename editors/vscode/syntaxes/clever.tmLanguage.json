@@ -3,6 +3,7 @@
   "name": "Clever",
   "scopeName": "source.clever",
   "fileTypes": [
+    "clvr",
     "clv",
     "clvs"
   ],

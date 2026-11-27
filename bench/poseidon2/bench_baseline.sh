@@ -29,7 +29,7 @@ CFLAGS="${CFLAGS:--O3}"
 NODE="${NODE:-node}"
 ORACLE="${ORACLE:-$HERE/rust/target/release/oracle}"
 OUT="$ROOT/out/poseidon2-baseline"
-SRC="$ROOT/examples/poseidon2.clv"
+SRC="$ROOT/examples/poseidon2.clvr"
 mkdir -p "$OUT"
 
 # ---- build ----

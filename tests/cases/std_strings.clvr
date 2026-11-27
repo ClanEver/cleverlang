@@ -1,0 +1,245 @@
+// lib/std/strings.clvr, floattext.clvr and bignum.clvr (SPEC-v3 §17.2): integers in every base,
+// parsing with errors, the shortest and the fixed text of floats and their correctly rounded
+// parsing, UTF-8 decoding, search, slices, trim, replace, split and join, lines, padding,
+// the builder; every result compared with tests/models/expects/stdlib.py, and the module's laws run
+// on chosen inputs (`laws`).
+import std.*
+
+fun showU(r: Result<U64, ParseError>): String =
+  when (r) {
+    is Ok -> "ok ${r.value}"
+    is Err -> "err ${r.error}"
+  }
+
+fun showI(r: Result<I64, ParseError>): String =
+  when (r) {
+    is Ok -> "ok ${r.value}"
+    is Err -> "err ${r.error}"
+  }
+
+export fun radix(x: U64, base: U32): String = x.toStringRadix(base)
+
+export fun radixSigned(x: I64, base: U32): String = x.toStringRadix(base)
+
+export fun parseU(s: String, base: U32): String = showU(parseU64(s, base))
+
+export fun parseI(s: String, base: U32): String = showI(parseI64(s, base))
+
+export fun fmt64(x: F64): String = x.toStr()
+
+export fun fmt32(x: F32): String = x.toStr()
+
+export fun fixed64(x: F64, d: U32): String = x.toFixed(d)
+
+export fun fixed32(x: F32, d: U32): String = x.toFixed(d)
+
+// the bits of the parsed F64, or the error
+export fun parse64(s: String): String {
+  val r = parseF64(s)
+  when (r) {
+    is Ok -> "ok ${r.value.toBits()}"
+    is Err -> "err ${r.error}"
+  }
+}
+
+export fun parse32(s: String): String {
+  val r = parseF32(s)
+  when (r) {
+    is Ok -> "ok ${r.value.toBits()}"
+    is Err -> "err ${r.error}"
+  }
+}
+
+// parseU64In / parseI64In of the text `s` inside a buffer, after `pre` and before `post`
+export fun parseIntsIn(pre: String, s: String, post: String): String {
+  var b = Bytes()
+  b.append(pre.utf8)
+  b.append(s.utf8)
+  b.append(post.utf8)
+  val from = pre.utf8.len
+  val to = from + s.utf8.len
+  val u = showU(parseU64In(b, from, to, 10u32))
+  val i = showI(parseI64In(b, from, to, 10u32))
+  "$u $i"
+}
+
+// parseF64In / parseF32In of the text `s` inside a buffer: the bits or the error of each
+export fun parseFloatsIn(pre: String, s: String, post: String): String {
+  var b = Bytes()
+  b.append(pre.utf8)
+  b.append(s.utf8)
+  b.append(post.utf8)
+  val from = pre.utf8.len
+  val to = from + s.utf8.len
+  val r = parseF64In(b, from, to)
+  val q = parseF32In(b, from, to)
+  val a = when (r) {
+    is Ok -> "ok ${r.value.toBits()}"
+    is Err -> "err ${r.error}"
+  }
+  val c = when (q) {
+    is Ok -> "ok ${q.value.toBits()}"
+    is Err -> "err ${q.error}"
+  }
+  "$a $c"
+}
+
+// every character of `b` as value/length, and the first error offset
+export fun decode(b: Bytes): String {
+  var sb = stringBuilder()
+  var i = 0u64
+  var go = true
+  while (go && i < b.len) decreases (b.len - i) {
+    val d = utf8DecodeAt(b, i)
+    if (d == null) {
+      go = false
+    } else {
+      sb.addU64(d.c.toU64())
+      sb.add("/")
+      sb.addU64(d.len)
+      sb.add(" ")
+      i = i + d.len
+    }
+  }
+  val e = utf8ErrorAt(b)
+  if (e != null) {
+    sb.add("error at ")
+    sb.addU64(e)
+  } else {
+    sb.add("valid")
+  }
+  sb.build()
+}
+
+export fun lossy(b: Bytes): String = fromUtf8Lossy(b)
+
+// UTF-8 of one value: its bytes as hex, or "refused"
+export fun encode(c: U32): String {
+  var b = Bytes()
+  if (utf8Encode(b, c)) { "$b" } else { "refused" }
+}
+
+fun opt(x: U64?): String = if (x != null) { x.toStringRadix(10u32) } else { "-" }
+
+export fun search(s: String, n: String): String {
+  val f = opt(s.find(n))
+  val r = opt(s.rfind(n))
+  val g = opt(s.findFrom(n, 2u64))
+  "$f $r $g ${s.contains(n)} ${s.startsWith(n)} ${s.endsWith(n)}"
+}
+
+export fun slice(s: String, a: U64, b: U64): String {
+  val x = s.slice(a, b)
+  var sb = stringBuilder()
+  if (x != null) {
+    sb.add("[")
+    sb.add(x)
+    sb.add("]")
+  } else {
+    sb.add("null")
+  }
+  sb.build()
+}
+
+export fun trims(s: String): String = "[${s.trim()}][${s.trimStart()}][${s.trimEnd()}]"
+
+export fun replace(s: String, a: String, b: String): String = s.replace(a, b)
+
+// the pieces in brackets, then the join with `+`
+export fun split(s: String, sep: String): String {
+  val l = s.split(sep)
+  var sb = stringBuilder()
+  sb.addU64(l.size())
+  for (i in 0u64 until l.size()) {
+    sb.add("[")
+    sb.add(l.at(i))
+    sb.add("]")
+  }
+  sb.add(" ")
+  sb.add(l.join("+"))
+  sb.build()
+}
+
+export fun lines(s: String): String {
+  val l = s.lines()
+  var sb = stringBuilder()
+  sb.addU64(l.size())
+  for (i in 0u64 until l.size()) {
+    sb.add("<")
+    sb.add(l.at(i))
+    sb.add(">")
+  }
+  sb.build()
+}
+
+export fun pad(s: String, w: U64, fill: U32): String {
+  val a = s.padStart(w, fill)
+  val b = s.padEnd(w, fill)
+  "[$a][$b]"
+}
+
+export fun cases(s: String, n: U64): String =
+  "${s.toUpperAscii()} ${s.toLowerAscii()} ${s.repeat(n)} ${s.charCount()}"
+
+export fun builder(n: U64, x: I64, f: F64, c: U32): String {
+  var sb = stringBuilder()
+  sb.add("n=")
+  sb.addU64(n)
+  sb.add(" x=")
+  sb.addI64(x)
+  sb.add(" f=")
+  sb.addF64(f)
+  sb.add(" c=")
+  sb.addChar(c)
+  sb.add(" size=")
+  val k = sb.size()
+  sb.addU64(k)
+  sb.build()
+}
+
+// bits 0..8: the module's laws on these inputs
+export fun laws(x: U64, b: U8, bits: U64, s: String, t: String, c: U32): U64 {
+  var r = 0u64
+  if (parseU64(
+    x.toStringRadix(b.toU32() % 35u32 + 2u32),
+    b.toU32() % 35u32 + 2u32
+  ) == Ok(x)) { r = r | 1u64 }
+  val y = x.truncI64()
+  if (parseI64(
+    y.toStringRadix(b.toU32() % 35u32 + 2u32),
+    b.toU32() % 35u32 + 2u32
+  ) == Ok(y)) { r = r | 2u64 }
+  if (f64RoundTrips(bits)) { r = r | 4u64 }
+  if (f32RoundTrips(bits.truncU32())) { r = r | 8u64 }
+  if (t.utf8.len == 0u64 || s.split(t).join(t) == s) { r = r | 16u64 }
+  if (s.trim().trim() == s.trim()) { r = r | 32u64 }
+  if (s.replace(t, t) == s) { r = r | 64u64 }
+  if (findFinds(s, t)) { r = r | 128u64 }
+  if (utf8RoundTrips(c)) { r = r | 256u64 }
+  r
+}
+
+export fun fixedBuilder(x: F64, digits: U32): String {
+  var sb = stringBuilder()
+  sb.add("[")
+  sb.addFixed(x, digits)
+  sb.add("]")
+  sb.build()
+}
+
+export fun seededPieces(seed: U64): Bool = singleBytePiecesSeeded(seed)
+
+export fun findByte(b: Bytes, delimiter: U8, from: U64): U64 = b.findByte(delimiter, from)
+
+export fun encodeHex(b: Bytes): String = hexEncode(b)
+
+export fun decodeHex(b: Bytes): String {
+  val decoded = hexDecode(b)
+  when (decoded) {
+    is Ok -> {
+      val bytes = decoded.value.share()
+      "ok $bytes"
+    }
+    is Err -> "invalid ${decoded.error}"
+  }
+}

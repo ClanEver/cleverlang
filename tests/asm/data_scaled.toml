@@ -1,7 +1,7 @@
 # SPEC-v1 §17 (2026-11-15): an 8-byte element of a constant table at a run-time byte index
 # is read with the index scaled in the load (`ldr x, [base, x, lsl #3]` after `ubfx`), not
 # with a byte offset formed by a shift and a mask.
-source = "tests/cases/data_scaled.clv"
+source = "tests/cases/data_scaled.clvr"
 function = "byField"
 arch = "arm64"
 flags = ["-O3"]

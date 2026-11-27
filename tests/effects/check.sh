@@ -3,11 +3,11 @@
 #
 # * `clever check --effects F` prints the inferred effect set of every function. Each
 #   tests/effects/NAME.effects is written by hand from the rules of §4.3 (never from
-#   Clever's output) and must equal the output for tests/cases/NAME.clv.
+#   Clever's output) and must equal the output for tests/cases/NAME.clvr.
 # * `clever prove F` checks the `@noabort` obligations and proves the laws. Each
 #   tests/effects/NAME.prove holds the expected exit code and the expected `noabort` lines
-#   and law verdicts (status and name) for tests/effects/NAME.clv or, if there is none,
-#   tests/cases/NAME.clv: the conservation law of the STF example (eff_stf) is proven.
+#   and law verdicts (status and name) for tests/effects/NAME.clvr or, if there is none,
+#   tests/cases/NAME.clvr: the conservation law of the STF example (eff_stf) is proven.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 # `proof by bv` needs the SAT solver of the pinned toolchain (as tests/run.sh sets it)
@@ -18,14 +18,14 @@ mkdir -p "$OUT"
 bad=0
 for want in tests/effects/*.effects; do
   name=$(basename "$want" .effects)
-  if ! diff -u "$want" <("$CLEVER" check --effects "tests/cases/$name.clv"); then
+  if ! diff -u "$want" <("$CLEVER" check --effects "tests/cases/$name.clvr"); then
     echo "tests/effects/$name.effects: effect sets differ"; bad=1
   fi
 done
 for want in tests/effects/*.prove; do
   name=$(basename "$want" .prove)
-  src=tests/effects/$name.clv
-  [[ -f $src ]] || src=tests/cases/$name.clv
+  src=tests/effects/$name.clvr
+  [[ -f $src ]] || src=tests/cases/$name.clvr
   set +e
   "$CLEVER" prove "$src" -o "$OUT/$name.proofs.json" --cache "$OUT/cache" > "$OUT/$name.log" 2>&1
   code=$?
@@ -41,12 +41,12 @@ done
 # `clever c --require-noabort` fails the build exactly when an obligation fails
 for name in noabort_ok noabort_fail; do
   set +e
-  "$CLEVER" c "tests/effects/$name.clv" --require-noabort -o "$OUT/$name.c" > "$OUT/$name.c.log" 2>&1
+  "$CLEVER" c "tests/effects/$name.clvr" --require-noabort -o "$OUT/$name.c" > "$OUT/$name.c.log" 2>&1
   code=$?
   set -e
   want=0; [[ $name == noabort_fail ]] && want=1
   if [[ $code != "$want" ]]; then
-    echo "clever c --require-noabort tests/effects/$name.clv: exit $code, want $want"; bad=1
+    echo "clever c --require-noabort tests/effects/$name.clvr: exit $code, want $want"; bad=1
   fi
 done
 # `--require-noabort` checks the build the command makes (SPEC-v3 §4.3): with the manifest's
@@ -59,31 +59,31 @@ expect_exit() {
   set +e; "$CLEVER" "$@" < /dev/null > "$OUT/require.log" 2>&1; local code=$?; set -e
   if [[ $code != "$want" ]]; then echo "clever $*: exit $code, want $want"; bad=1; fi
 }
-expect_exit 0 c tests/effects/noabort_ensures.clv --use-proofs "$M" --require-noabort -o "$OUT/ne.c"
-expect_exit 1 c tests/effects/noabort_ensures.clv --require-noabort -o "$OUT/ne.c"
-expect_exit 0 c -o "$OUT/ne.c" --require-noabort tests/effects/noabort_ensures.clv --use-proofs "$M"
-expect_exit 0 wasm tests/effects/noabort_ensures.clv --use-proofs "$M" --require-noabort -o "$OUT/ne.wasm"
-expect_exit 1 wasm tests/effects/noabort_ensures.clv --require-noabort -o "$OUT/ne.wasm"
-expect_exit 1 c tests/effects/noabort_ensures.clv --use-proofs "$OUT/noabort_ok.proofs.json" --require-noabort -o "$OUT/ne.c"
-expect_exit 1 c tests/effects/noabort_recursion.clv --require-noabort -o "$OUT/nr.c"
-expect_exit 1 wasm tests/effects/noabort_recursion.clv --require-noabort -o "$OUT/nr.wasm"
-expect_exit 1 wasm tests/effects/noabort_recursion.clv --direct --require-noabort -o "$OUT/nr.wasm"
-expect_exit 2 js tests/effects/noabort_ensures.clv --require-noabort -o "$OUT/ne.js"
+expect_exit 0 c tests/effects/noabort_ensures.clvr --use-proofs "$M" --require-noabort -o "$OUT/ne.c"
+expect_exit 1 c tests/effects/noabort_ensures.clvr --require-noabort -o "$OUT/ne.c"
+expect_exit 0 c -o "$OUT/ne.c" --require-noabort tests/effects/noabort_ensures.clvr --use-proofs "$M"
+expect_exit 0 wasm tests/effects/noabort_ensures.clvr --use-proofs "$M" --require-noabort -o "$OUT/ne.wasm"
+expect_exit 1 wasm tests/effects/noabort_ensures.clvr --require-noabort -o "$OUT/ne.wasm"
+expect_exit 1 c tests/effects/noabort_ensures.clvr --use-proofs "$OUT/noabort_ok.proofs.json" --require-noabort -o "$OUT/ne.c"
+expect_exit 1 c tests/effects/noabort_recursion.clvr --require-noabort -o "$OUT/nr.c"
+expect_exit 1 wasm tests/effects/noabort_recursion.clvr --require-noabort -o "$OUT/nr.wasm"
+expect_exit 1 wasm tests/effects/noabort_recursion.clvr --direct --require-noabort -o "$OUT/nr.wasm"
+expect_exit 2 js tests/effects/noabort_ensures.clvr --require-noabort -o "$OUT/ne.js"
 # the arithmetic `ensures` of noabort_ensures_expr is assumed at the call site
-expect_exit 0 c tests/effects/noabort_ensures_expr.clv --use-proofs "$OUT/noabort_ensures_expr.proofs.json" --require-noabort -o "$OUT/nx.c"
-expect_exit 1 c tests/effects/noabort_ensures_expr.clv --require-noabort -o "$OUT/nx.c"
+expect_exit 0 c tests/effects/noabort_ensures_expr.clvr --use-proofs "$OUT/noabort_ensures_expr.proofs.json" --require-noabort -o "$OUT/nx.c"
+expect_exit 1 c tests/effects/noabort_ensures_expr.clvr --require-noabort -o "$OUT/nx.c"
 # a package: `clever prove` of the entry proves the other file's `ensures` (`p::ix`), and the
 # entry's build assumes it; without the manifest the obligation fails
-expect_exit 0 prove tests/effects/pkg_ensures/main.clv -o "$OUT/pkg_ensures.proofs.json" --cache "$OUT/cache"
+expect_exit 0 prove tests/effects/pkg_ensures/main.clvr -o "$OUT/pkg_ensures.proofs.json" --cache "$OUT/cache"
 grep -q '"name": "p::ix.ensures.0".*"status": "proven (clever kernel)"' "$OUT/pkg_ensures.proofs.json" \
-  || { echo "clever prove tests/effects/pkg_ensures/main.clv: p::ix.ensures.0 not proven"; bad=1; }
-expect_exit 0 c tests/effects/pkg_ensures/main.clv --use-proofs "$OUT/pkg_ensures.proofs.json" --require-noabort -o "$OUT/pk.c"
-expect_exit 1 c tests/effects/pkg_ensures/main.clv --require-noabort -o "$OUT/pk.c"
+  || { echo "clever prove tests/effects/pkg_ensures/main.clvr: p::ix.ensures.0 not proven"; bad=1; }
+expect_exit 0 c tests/effects/pkg_ensures/main.clvr --use-proofs "$OUT/pkg_ensures.proofs.json" --require-noabort -o "$OUT/pk.c"
+expect_exit 1 c tests/effects/pkg_ensures/main.clvr --require-noabort -o "$OUT/pk.c"
 # the check is made on the module the command emits: `--direct`, options in any order, the
 # validator's modes, host options; the last of several `--use-proofs` counts, as for the
 # compile; a flag's text after `--` or as a value is not the flag
-F=tests/effects/noabort_ensures.clv
-X=tests/effects/noabort_ensures_expr.clv
+F=tests/effects/noabort_ensures.clvr
+X=tests/effects/noabort_ensures_expr.clvr
 MX="$OUT/noabort_ensures_expr.proofs.json"
 for how in "c -o $OUT/ne.c" "wasm -o $OUT/ne.wasm" "wasm --direct -o $OUT/ned.wasm" \
            "c --freestanding -o $OUT/nef.c" "c --tv=strict -o $OUT/ne.c" "c --tv=off -o $OUT/ne.c" \
@@ -111,15 +111,15 @@ for t in c wasm; do
   done
 done
 # an executable is checked too (`main` and what it calls), and its arguments are its own
-E=tests/effects/noabort_exe.clv
+E=tests/effects/noabort_exe.clvr
 expect_exit 1 c "$E" --exe -o "$OUT/nx" --require-noabort
 expect_exit 0 c "$E" --exe -o "$OUT/nx"
 expect_exit 0 run "$E" main -- --require-noabort
 # what a caller of an export must check stays checked at the boundary
-expect_exit 1 c tests/effects/noabort_requires.clv --require-noabort -o "$OUT/nq.c"
+expect_exit 1 c tests/effects/noabort_requires.clvr --require-noabort -o "$OUT/nq.c"
 # manifests: a clause that failed, one without a proof (whatever the manifest says of it), one
 # of another source; `--verify` refuses an edited one and accepts its own
-N=tests/effects/noabort_unproven.clv
+N=tests/effects/noabort_unproven.clvr
 expect_exit 4 prove "$N" -o "$OUT/nu.proofs.json" --cache "$OUT/cache"
 expect_exit 1 c "$N" --use-proofs "$OUT/nu.proofs.json" --require-noabort -o "$OUT/nu.c"
 sed -e '/"name": "noproof.ensures.0"/s/"unproven"/"proven"/' "$OUT/nu.proofs.json" > "$OUT/nu1.proofs.json"
@@ -131,17 +131,17 @@ for how in "c -o $OUT/nu.c" "wasm -o $OUT/nu.wasm" "wasm --direct -o $OUT/nu.was
   expect_exit 1 $how "$N" --use-proofs "$OUT/nu2.proofs.json" --verify
 done
 expect_exit 0 c "$F" --use-proofs "$M" --verify --require-noabort -o "$OUT/ne.c"
-I=tests/effects/verify_invariant.clv
+I=tests/effects/verify_invariant.clvr
 expect_exit 0 prove "$I" -o "$OUT/vi.proofs.json" --cache "$OUT/cache"
 expect_exit 0 prove "$I" --verify "$OUT/vi.proofs.json" --cache "$OUT/cache"
 sed -e 's/"message": "invariant (data)/&, start where used/' "$OUT/vi.proofs.json" > "$OUT/vi1.proofs.json"
 cmp -s "$OUT/vi.proofs.json" "$OUT/vi1.proofs.json" && { echo "vi1.proofs.json: not edited"; bad=1; }
 expect_exit 4 prove "$I" --verify "$OUT/vi1.proofs.json" --cache "$OUT/cache"
-{ cat "$F"; echo "// another source"; } > "$OUT/ne_stale.clv"
-expect_exit 1 c "$OUT/ne_stale.clv" --use-proofs "$M" --require-noabort -o "$OUT/ne.c"
+{ cat "$F"; echo "// another source"; } > "$OUT/ne_stale.clvr"
+expect_exit 1 c "$OUT/ne_stale.clvr" --use-proofs "$M" --require-noabort -o "$OUT/ne.c"
 expect_exit 2 c "$F" --verify -o "$OUT/ne.c"
 # an assumption is about the values passed: `f(v, v)` writes its by-value argument's variable
-A=tests/effects/ensures_alias.clv
+A=tests/effects/ensures_alias.clvr
 expect_exit 0 prove "$A" -o "$OUT/ea.proofs.json" --cache "$OUT/cache"
 for t in "" "--target c --use-proofs $OUT/ea.proofs.json" "--target wasm --use-proofs $OUT/ea.proofs.json"; do
   got=$("$CLEVER" run "$A" g 5 $t 2>&1)
@@ -154,12 +154,12 @@ done
 # `--consensus` (SPEC-v3 §5.7): the build is consensus code, so a program with floats fails
 # exactly as if it declared `@consensus`, and one without them is unaffected
 set +e
-msg=$("$CLEVER" check --consensus tests/cases/flt_misc.clv 2>&1); code=$?
-"$CLEVER" check --consensus tests/cases/arith_checked.clv > /dev/null 2>&1; code2=$?
+msg=$("$CLEVER" check --consensus tests/cases/flt_misc.clvr 2>&1); code=$?
+"$CLEVER" check --consensus tests/cases/arith_checked.clvr > /dev/null 2>&1; code2=$?
 set -e
-if [[ $code != 1 ]] || ! grep -q "tests/cases/flt_misc.clv:5:.*floats are not allowed in consensus code" <<<"$msg"; then
-  echo "clever check --consensus tests/cases/flt_misc.clv: exit $code: $msg"; bad=1
+if [[ $code != 1 ]] || ! grep -q "tests/cases/flt_misc.clvr:5:.*floats are not allowed in consensus code" <<<"$msg"; then
+  echo "clever check --consensus tests/cases/flt_misc.clvr: exit $code: $msg"; bad=1
 fi
-if [[ $code2 != 0 ]]; then echo "clever check --consensus tests/cases/arith_checked.clv: exit $code2"; bad=1; fi
+if [[ $code2 != 0 ]]; then echo "clever check --consensus tests/cases/arith_checked.clvr: exit $code2"; bad=1; fi
 [[ $bad == 0 ]] && echo "effects: $(ls tests/effects/*.effects tests/effects/*.prove | wc -l | tr -d ' ') checks agree"
 exit $bad

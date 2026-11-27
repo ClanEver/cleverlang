@@ -2,7 +2,7 @@
 """Field-arithmetic benchmarks: Clever against Rust in one alternating run (SPEC-v1 §14.1).
 
 Workloads (bench/crypto/fields/fp381): BLS12-381 Montgomery multiplication, six limbs (Fq,
-381 bits) and four limbs (Fr, 255 bits), `examples/mont.clv` against
+381 bits) and four limbs (Fr, 255 bits), `examples/mont.clvr` against
   * ark-ff 0.5 (pure Rust; its asm feature is x86-64 only) and
   * blst 0.3 (hand-written aarch64 assembly), called through its own C entry points
     `blst_fp_mul` / `blst_fr_mul`, which have the driver's signature.
@@ -15,7 +15,7 @@ won. Verdict: win if the paired median is below 0.95 and Clever is faster in at 
 thirds of the rounds, loss above 1.05, tie otherwise. The machine is shared: the load
 average at the start is printed, and numbers from different runs are not comparable.
 
-  python3 bench/crypto/fields/bench_fields.py [--samples 15] [--iters 4000000] [--source F.clv] [--json out.json]
+  python3 bench/crypto/fields/bench_fields.py [--samples 15] [--iters 4000000] [--source F.clvr] [--json out.json]
 """
 import argparse
 import json
@@ -46,7 +46,7 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--samples", type=int, default=15)
     ap.add_argument("--iters", type=int, default=4000000)
-    ap.add_argument("--source", default=os.path.join(ROOT, "examples", "mont.clv"))
+    ap.add_argument("--source", default=os.path.join(ROOT, "examples", "mont.clvr"))
     ap.add_argument("--clever", default=os.path.join(ROOT, ".lake", "build", "bin", "clever"))
     ap.add_argument("--cc", default=os.environ.get("CC", "clang"))
     ap.add_argument("--use-proofs", default=None, help="proof manifest passed to `clever c`")

@@ -3,12 +3,12 @@
 # hosts of `main(io: Io)`: the interpreter (`clever run --root --clock --env --net`), native
 # (`clever c --exe`, CLEVER_ROOT / CLEVER_CLOCK / CLEVER_NET and the process environment) and
 # wasm (tests/io/main.mjs).
-#   * tests/io/sysfs.clv: random access, truncate, sync, rename, syncDir, mtime, append,
+#   * tests/io/sysfs.clvr: random access, truncate, sync, rename, syncDir, mtime, append,
 #     BufReader/BufWriter over files and standard input, the record log over Fs, the wall
 #     clock, the environment, the exit status (5). Standard output must equal sys/fs.out
 #     (worked out by hand from the rules), the exit status 5 and the files left the tree this
 #     script computes in Python (the log's frames with zlib's CRC-32).
-#   * tests/io/sysnet.clv under the network oracle sys/net.net: sys/net.out, sys/net.err on
+#   * tests/io/sysnet.clvr under the network oracle sys/net.net: sys/net.out, sys/net.err on
 #     every host (deterministic: the same run twice gives the same bytes).
 #   * the same program natively over TCP on loopback (127.0.0.1, and ::1 when the host has
 #     IPv6), on ephemeral ports: listenOn, connectTimeout, peerAddr, setNoDelay, shutdown,
@@ -24,10 +24,10 @@ S=tests/io/sys
 T0=1763018465000000000
 n=0
 fail() { echo "io sys: $*"; exit 1; }
-"$CLEVER" c tests/io/sysfs.clv --exe -o "$OUT/sysfs"
-"$CLEVER" wasm tests/io/sysfs.clv -o "$OUT/sysfs.wasm"
-"$CLEVER" c tests/io/sysnet.clv --exe -o "$OUT/sysnet"
-"$CLEVER" wasm tests/io/sysnet.clv -o "$OUT/sysnet.wasm"
+"$CLEVER" c tests/io/sysfs.clvr --exe -o "$OUT/sysfs"
+"$CLEVER" wasm tests/io/sysfs.clvr -o "$OUT/sysfs.wasm"
+"$CLEVER" c tests/io/sysnet.clvr --exe -o "$OUT/sysnet"
+"$CLEVER" wasm tests/io/sysnet.clvr -o "$OUT/sysnet.wasm"
 python3 - > "$OUT/fs.tree" <<'PY'
 import zlib
 def frame(p):
@@ -46,7 +46,7 @@ for h in interp interp2 native wasm; do
   set +e
   case $h in
     interp|interp2)
-      "$CLEVER" run tests/io/sysfs.clv main --root "$d/root" --clock $T0 --env SYSIO_NAME=clever \
+      "$CLEVER" run tests/io/sysfs.clvr main --root "$d/root" --clock $T0 --env SYSIO_NAME=clever \
         < $S/fs.in > "$d/stdout" 2> "$d/stderr" ;;
     native)
       CLEVER_ROOT="$d/root" CLEVER_CLOCK=$T0 SYSIO_NAME=clever "$OUT/sysfs" < $S/fs.in > "$d/stdout" 2> "$d/stderr" ;;
@@ -78,7 +78,7 @@ for h in interp interp2 native wasm; do
   mkdir -p "$d"
   case $h in
     interp|interp2)
-      "$CLEVER" run tests/io/sysnet.clv main --net $S/net.net -- server 7000 0.0.0.0 \
+      "$CLEVER" run tests/io/sysnet.clvr main --net $S/net.net -- server 7000 0.0.0.0 \
         < /dev/null > "$d/stdout" 2> "$d/stderr" ;;
     native) CLEVER_NET=$PWD/$S/net.net "$OUT/sysnet" server 7000 0.0.0.0 < /dev/null > "$d/stdout" 2> "$d/stderr" ;;
     wasm) CLEVER_NET=$PWD/$S/net.net "$NODE" tests/io/main.mjs "$OUT/sysnet.wasm" server 7000 0.0.0.0 \

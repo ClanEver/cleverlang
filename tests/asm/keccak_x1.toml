@@ -1,8 +1,8 @@
-# SPEC-v1 §8: the intrinsic keccakP1600 (Clever/Prelude/hw.clv, arm in Clever/Prim/Hw.lean)
+# SPEC-v1 §8: the intrinsic keccakP1600 (Clever/Prelude/hw.clvr, arm in Clever/Prim/Hw.lean)
 # on an arm64 CPU with the SHA3 extension is one round loop of the SHA-3 instructions: per
 # round 10 EOR3 (theta's column parities), 5 RAX1 (theta's d), 24 XAR (rho and pi; lane 0
 # has offset 0 and is a plain EOR) and 25 BCAX (chi), with no call.
-source = "tests/hw/keccak_kernel.clv"
+source = "tests/hw/keccak_kernel.clvr"
 function = "keccak_x1"
 arch = "arm64"
 flags = ["-O3", "-march=armv8.2-a+sha2+sha3"]

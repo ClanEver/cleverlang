@@ -299,7 +299,7 @@ def want_of(text):
 
 def one(m, modes, quick):
     """The complaints about one module."""
-    src = os.path.join(OUT, m.name + ".clv")
+    src = os.path.join(OUT, m.name + ".clvr")
     open(src, "w").write("\n\n".join(m.funs) + "\n")
     r = sh([CLEVER, "check", src])
     if r.returncode != 0:

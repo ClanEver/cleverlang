@@ -1,1 +1,1 @@
-err_poly_stored_generic.clv:3:26: not implemented yet: a stored function type that mentions a type parameter (SPEC-v3 §3.5 P6: each signature is one enum of the whole program)
+err_poly_stored_generic.clvr:3:26: not implemented yet: a stored function type that mentions a type parameter (SPEC-v3 §3.5 P6: each signature is one enum of the whole program)

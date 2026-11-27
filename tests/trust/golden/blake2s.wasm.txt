@@ -13,13 +13,13 @@ trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity 
            wasm engine              the host engine runs the module as the wasm specification says
            CPU                      executes the instructions as documented
 
-function b2sG  (lib/crypto/blake2s.clv:20)
+function b2sG  (lib/crypto/blake2s.clvr:20)
   checks      remaining      bounds 4
               removed        bounds (branch) 4
-function b2sBlock  (lib/crypto/blake2s.clv:29)
+function b2sBlock  (lib/crypto/blake2s.clvr:29)
   checks      remaining      bounds 16
               removed        bounds (range) 64
-function blake2sPersonal256  (lib/crypto/blake2s.clv:56)
+function blake2sPersonal256  (lib/crypto/blake2s.clvr:56)
   checks      remaining      precondition 1
               removed        bounds (range) 5, overflow (range) 1, bounds (linear (4 facts, certificate checked)) 2, overflow (linear (3 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1
   assumptions emitted        requires personal.len == 8u64

@@ -1,4 +1,4 @@
-/* SPEC-v3 §4.11: model mode and host mode of tests/cases/eff_storage.clv on the same 1,000
+/* SPEC-v3 §4.11: model mode and host mode of tests/cases/eff_storage.clvr on the same 1,000
  * random operation sequences. Built twice: against `clever c` (model mode: the storage is
  * the `Table` record the driver passes) and, with -DHOST, against `clever c --caps=host` and
  * storage_host.c. Each build prints, per sequence, every result and the final entries

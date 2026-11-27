@@ -6,7 +6,7 @@ The B+tree behind `Map<K, V>` and `Set<K>` (SPEC-v3 §17.1, `Clever/Core/MapGen.
 
 ## Setup
 
-- **Clever:** `bench/map/map.clv` (`Map<U64, U64>`, keys from splitmix64), `clever c` +
+- **Clever:** `bench/map/map.clvr` (`Map<U64, U64>`, keys from splitmix64), `clever c` +
   clang -O3 (`bench/map/run.sh`).
 - **Rust, fastest configuration:** `bench/map/rust` built `--release` with fat LTO, one
   codegen unit, `panic = "abort"` and `-C target-cpu=native` (`.cargo/config.toml`), twice:
@@ -61,7 +61,7 @@ is speculated.
 
 `bench/map/run.sh 7 OLD` (2026-11-17 08:10, the bench lock held, load 8.4 at the start and
 6.3 at the end, after 15 minutes waiting with the lock for the load to fall): best of 7, ms,
-one thread. **Before** is the same `map.clv` compiled by the compiler of `main` (2187d47:
+one thread. **Before** is the same `map.clvr` compiled by the compiler of `main` (2187d47:
 binary search, two descents per removal, rebuild by insertion); **after** is this branch;
 **Rust** is the faster of the system-allocator and mimalloc builds of `BTreeMap` (LTO,
 `target-cpu=native`). The 10^3 rows are a separate run (load 12.6) of best of 301, three
@@ -210,7 +210,7 @@ system allocator since offline crate cache lacked `mimalloc` on this host).
 | longLookup | 10^4 | 2.240 ms | 1.462 ms | 2.436 ms | 0.60× | 1.53× |
 | longLookup | 10^5 | 33.144 ms | 24.096 ms | 39.490 ms | 0.61× | 1.38× |
 
-**Scalar `Map<U64, U64>` regression check (`bench/map/map.clv`, best of 5, alternating):**
+**Scalar `Map<U64, U64>` regression check (`bench/map/map.clvr`, best of 5, alternating):**
 
 | op | n | before | after | Rust | after / Rust | before / after |
 |---|---|---|---|---|---|---|

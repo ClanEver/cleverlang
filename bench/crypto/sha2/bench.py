@@ -4,7 +4,7 @@
 Implementations, all linked into the same C driver (driver.c) through the signature
 `f(out, msg, len)`; every one must print the same final digest:
 
-  clever            lib/crypto/sha256.clv, sha512.clv: `clever c` + clang -O3 (on Linux
+  clever            lib/crypto/sha256.clvr, sha512.clvr: `clever c` + clang -O3 (on Linux
                     aarch64 also -march=armv8.2-a+sha2+sha3, see DEFAULT_ARCH)
   clever native     the same C with clang -O3 -mcpu=native
   rust soft         RustCrypto sha2 (pinned in rust/Cargo.lock), --cfg sha2_backend="soft":
@@ -25,9 +25,9 @@ shared, so the load average at the start is printed and numbers from different r
 not be compared.
 
   python3 bench/crypto/sha2/bench.py [--samples 9] [--algos sha256,sha512]
-      [--sizes 64,1024,1048576] [--variant label=F.clv ...] [--json out.json]
+      [--sizes 64,1024,1048576] [--variant label=F.clvr ...] [--json out.json]
 
-`--variant label=F.clv` adds another Clever source for the same algorithm (the export name
+`--variant label=F.clvr` adds another Clever source for the same algorithm (the export name
 is taken from the algorithm) so that two versions of the code can be compared in one run;
 the file name must contain the algorithm name. `--checkout label=DIR` adds the clever row
 built from another checkout: its compiler (DIR/.lake/build/bin/clever) and its sources.
@@ -74,7 +74,7 @@ def main(argv):
     ap.add_argument("--target-ms", type=float, default=60.0, help="approximate time per timed process")
     ap.add_argument("--clever", default=os.path.join(ROOT, ".lake", "build", "bin", "clever"))
     ap.add_argument("--cc", default=os.environ.get("CC", "clang"))
-    ap.add_argument("--variant", action="append", default=[], metavar="LABEL=F.clv")
+    ap.add_argument("--variant", action="append", default=[], metavar="LABEL=F.clvr")
     ap.add_argument("--checkout", action="append", default=[], metavar="LABEL=DIR")
     ap.add_argument("--openssl", default="/opt/homebrew/opt/openssl@3")
     ap.add_argument("--no-rust", action="store_true")
@@ -104,7 +104,7 @@ def main(argv):
         for a in algos:
             if path is not None and a not in os.path.basename(path):
                 continue
-            src = path or os.path.join(tree, "lib", "crypto", a + ".clv")
+            src = path or os.path.join(tree, "lib", "crypto", a + ".clvr")
             tag = label.replace(" ", "_")
             cfile = os.path.join(OUT, f"{a}_{tag}.c")
             sh([compiler, "c", src, "-o", cfile])

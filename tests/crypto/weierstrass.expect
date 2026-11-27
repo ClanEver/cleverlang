@@ -1,1 +1,1 @@
-lib/crypto/weierstrass.clv only defines a module and has no exports. Its instances are tested through ecdsa.clv (secp256k1, P-256, P-384) and bls12381.clv (G1, G2).
+lib/crypto/weierstrass.clvr only defines a module and has no exports. Its instances are tested through ecdsa.clvr (secp256k1, P-256, P-384) and bls12381.clvr (G1, G2).

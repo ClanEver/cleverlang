@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The power-of-ten tables of lib/std/floattext.clv (SPEC-v3 §17.2), from exact integers.
+"""The power-of-ten tables of lib/std/floattext.clvr (SPEC-v3 §17.2), from exact integers.
 
   python3 tests/models/floattext_tables.py table   print the tables as Clever constants
-  python3 tests/models/floattext_tables.py check   exit 1 unless floattext.clv holds them
+  python3 tests/models/floattext_tables.py check   exit 1 unless floattext.clvr holds them
 
 FT_G (Schubfach, Giulietti, "The Schubfach way to render doubles", 2021, §9.8.3, as in the
 JDK's DoubleToDecimal): for k = -324 .. 292, g = floor(10^-k * 2^(125 - floor(-k log2 10))) + 1,
@@ -26,7 +26,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SRC = os.path.join(ROOT, "lib", "std", "floattext.clv")
+SRC = os.path.join(ROOT, "lib", "std", "floattext.clvr")
 
 K_MIN, K_MAX = -324, 292
 

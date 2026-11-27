@@ -232,7 +232,7 @@ function initActRail() {
   sections.forEach((s) => observer.observe(s));
 }
 
-// ---------- Act I: Hero "Inspect Live Shader (glass_field.clv)" Drawer + IOR Slider ----------
+// ---------- Act I: Hero "Inspect Live Shader (glass_field.clvr)" Drawer + IOR Slider ----------
 function initAct1HeroShader() {
   const toggleBtn = document.getElementById('hero-shader-toggle');
   const drawer = document.getElementById('hero-shader-drawer');
@@ -243,18 +243,18 @@ function initAct1HeroShader() {
   const iorReadout = document.getElementById('ior-readout');
   if (!toggleBtn || !drawer || !codeEl) return;
 
-  const liveCache = { clv: WGSL_SNIPPETS.clv, wgsl: WGSL_SNIPPETS.wgsl, engine: null };
+  const liveCache = { clv: WGSL_SNIPPETS.clvr, wgsl: WGSL_SNIPPETS.wgsl, engine: null };
   let activeTab = 'clv';
   const tabs = drawer.querySelectorAll('[data-hero-shader]');
 
   async function loadLiveFiles() {
     try {
       const [rClv, rWgsl, rEng] = await Promise.all([
-        fetch('clever/glass_field.clv'),
+        fetch('clever/glass_field.clvr'),
         fetch('generated/glass_field.wgsl'),
-        fetch('clever/site_engine.clv')
+        fetch('clever/site_engine.clvr')
       ]);
-      if (rClv.ok) liveCache.clv = await rClv.text();
+      if (rClv.ok) liveCache.clvr = await rClv.text();
       if (rWgsl.ok) liveCache.wgsl = await rWgsl.text();
       if (rEng.ok) liveCache.engine = await rEng.text();
       if (drawer.classList.contains('open')) renderShader();
@@ -270,19 +270,19 @@ function initAct1HeroShader() {
       t.setAttribute('aria-selected', String(act));
     });
     const labelMap = {
-      clv: 'website/clever/glass_field.clv (0 unsafe Clever kernel fun)',
+      clv: 'website/clever/glass_field.clvr (0 unsafe Clever kernel fun)',
       wgsl: 'website/generated/glass_field.wgsl (emitted live by `clever wgsl`)',
-      engine: 'website/clever/site_engine.clv (compiled live via `clever js`)'
+      engine: 'website/clever/site_engine.clvr (compiled live via `clever js`)'
     };
-    fileEl.textContent = labelMap[activeTab] || labelMap.clv;
-    const src = liveCache[activeTab] || WGSL_SNIPPETS.clv;
+    fileEl.textContent = labelMap[activeTab] || labelMap.clvr;
+    const src = liveCache[activeTab] || WGSL_SNIPPETS.clvr;
     codeEl.innerHTML = highlightCode(src);
   }
 
   toggleBtn.addEventListener('click', () => {
     const isOpen = drawer.classList.toggle('open');
     toggleBtn.setAttribute('aria-expanded', String(isOpen));
-    toggleBtn.textContent = isOpen ? 'Hide Live Shader Source' : 'Inspect Live Shader (glass_field.clv)';
+    toggleBtn.textContent = isOpen ? 'Hide Live Shader Source' : 'Inspect Live Shader (glass_field.clvr)';
     if (isOpen) renderShader();
   });
 
@@ -292,7 +292,7 @@ function initAct1HeroShader() {
   }));
 
   if (copyBtn) {
-    copyBtn.addEventListener('click', () => copyText(liveCache[activeTab] || WGSL_SNIPPETS.clv, copyBtn));
+    copyBtn.addEventListener('click', () => copyText(liveCache[activeTab] || WGSL_SNIPPETS.clvr, copyBtn));
   }
 
   if (iorSlider && iorReadout) {
@@ -373,7 +373,7 @@ function initAct2Xray() {
       });
     } else {
       const b = XRAY_BEATS.bug;
-      leftTitle.textContent = 'website/clever/site_engine.clv (Live Browser Execution)';
+      leftTitle.textContent = 'website/clever/site_engine.clvr (Live Browser Execution)';
       rightTitle.textContent = 'Live Browser Result from `site_engine.mjs` (`clever js`)';
       const opHtml = bugPlanted ? `<span class="bug-token">&gt;</span>` : `&gt;=`;
       leftCode.innerHTML =
@@ -405,7 +405,7 @@ CAUGHT LIVE CleverTrap!  (e instanceof CleverTrap === ${isTrap})
   e.message = "${msg}"
   input x   = 0xFFFF_FFFF_0000_0001 (P) -> r = P -> (P - 1) - P underflows!
 
-$ clever prove examples/goldilocks_laws.clv
+$ clever prove examples/goldilocks_laws.clvr
 canon_lt    REFUTED (clever kernel: bv) · counterexample x = P
 TRAP / COUNTEREXAMPLE · optical prism fractured · build blocked`;
         }
@@ -418,7 +418,7 @@ LIVE OK · returned ${res}n  (canonical 0 mod P, 0 traps thrown)
 $ browser.exec(site_engine.api.glAddSafe(P - 1n, 1n))
 LIVE OK · returned ${addRes}n
 
-$ clever prove examples/goldilocks_laws.clv
+$ clever prove examples/goldilocks_laws.clvr
 canon_lt    PROVEN (clever kernel: bv, LRAT checked) · 18 ms
 PROVEN · 10/10 laws verified · optical prism healed in Emerald`;
       }
@@ -608,7 +608,7 @@ function initAct4SecretVault() {
       scopeDiag.innerHTML = formatTerminal(
 `// Naive branch on secret bit -> LEAKS KEY VIA TIMING
 if (secretBit == 1u8) { r = feMul(r, p) }
-error: branch condition depends on Secret<U8> (lib/crypto/x25519.clv)
+error: branch condition depends on Secret<U8> (lib/crypto/x25519.clvr)
   hint: replace branch with constant-time select(c, a, b)
 TRAP: compile rejected — side-channel prevented before codegen`
       );
@@ -617,7 +617,7 @@ TRAP: compile rejected — side-channel prevented before codegen`
       scopeDiag.innerHTML = formatTerminal(
 `// Clever Secret<T> — branchless select + carry chains
 val s = feSelect(pickM, sm, sn)   // waveform computed via site_engine.api.oscSample
-$ clever secrets lib/crypto/*.clv
+$ clever secrets lib/crypto/*.clvr
 PASS · 23/25 modules verified constant-time (0.00 ns timing variance)`
       );
       setGlassMode('verified');

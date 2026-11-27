@@ -1,5 +1,5 @@
 /* ChaCha20-Poly1305 seal driver for bench/scoreboard.py: FN (-DFN=symbol) is the seal of
-   lib/crypto/chacha20poly1305.clv,
+   lib/crypto/chacha20poly1305.clvr,
 
      void FN(uint8_t *ct, uint64_t ct_len, uint8_t *tag, const uint8_t *key,
              const uint8_t *nonce, const uint8_t *aad, uint64_t aad_len,

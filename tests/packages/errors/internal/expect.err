@@ -1,1 +1,1 @@
-tests/packages/errors/internal/main.clv:5:29: `sq` is internal to package `geom`
+tests/packages/errors/internal/main.clvr:5:29: `sq` is internal to package `geom`

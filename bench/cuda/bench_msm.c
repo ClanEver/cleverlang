@@ -1,5 +1,5 @@
 /* Clever CUDA vs CPU Vesta MSM bucket sums & 256-bit Pasta Fq Montgomery mul benchmark.
- * Linked with `clever cuda` output of tests/cases/gpu_msm.clv, runtime/clever_cuda.c,
+ * Linked with `clever cuda` output of tests/cases/gpu_msm.clvr, runtime/clever_cuda.c,
  * and runtime/clever_rt.c. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdint.h>

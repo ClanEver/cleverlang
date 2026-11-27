@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected outputs for lib/crypto/chacha20poly1305.clv (ChaCha20-Poly1305, RFC 8439).
+"""Expected outputs for lib/crypto/chacha20poly1305.clvr (ChaCha20-Poly1305, RFC 8439).
 
   python3 tests/models/crypto/chacha20poly1305_ref.py expect   # tests/crypto/chacha20poly1305.expect
   python3 tests/models/crypto/chacha20poly1305_ref.py native   # tests/crypto/chacha20poly1305.native.expect

@@ -1,4 +1,0 @@
-// `@hw` marks the reference body of a hardware intrinsic; only the compiler prelude
-// (Clever/Prelude/hw.clv) may use it (SPEC-v1 §8.1).
-@hw("sha256Sched4")
-fun mySched(w: Vec<U32, 4>): Vec<U32, 4> = w

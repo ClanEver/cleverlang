@@ -1,6 +1,6 @@
 //! The Rust side of the Poseidon2 benchmarks: Plonky3's width-12 Goldilocks Poseidon2
 //! (`p3_goldilocks::default_goldilocks_poseidon2_12`), behind the C ABI of the Clever
-//! programs `examples/poseidon2.clv` and `examples/poseidon2_lazy.clv`.
+//! programs `examples/poseidon2.clvr` and `examples/poseidon2_lazy.clvr`.
 //!
 //! Every function starts from the state [0, 1, ..., 11] and applies `n` chained
 //! permutations. The same symbols are wasm exports (wasm32-unknown-unknown cdylib) and native

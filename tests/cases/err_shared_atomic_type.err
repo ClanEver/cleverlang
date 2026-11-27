@@ -1,1 +1,1 @@
-err_shared_atomic_type.clv:3:11: `Atomic<U8>`: an atomic holds a U64, I64, U32 or I32 (SPEC-v3 §10.12)
+err_shared_atomic_type.clvr:3:11: `Atomic<U8>`: an atomic holds a U64, I64, U32 or I32 (SPEC-v3 §10.12)

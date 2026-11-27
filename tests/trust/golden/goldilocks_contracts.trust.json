@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "file": "examples/goldilocks_contracts.clv",
+  "file": "examples/goldilocks_contracts.clvr",
   "target": "wasm-c",
   "rows": [
     {

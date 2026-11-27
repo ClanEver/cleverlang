@@ -7,8 +7,8 @@ out=out/poseidon2-loops
 clever=.lake/build/bin/clever
 mkdir -p "$out"
 
-"$clever" lean examples/poseidon2.clv -o "$out/Canonical.lean"
-"$clever" lean examples/poseidon2_lazy.clv -o "$out/Lazy.lean"
+"$clever" lean examples/poseidon2.clvr -o "$out/Canonical.lean"
+"$clever" lean examples/poseidon2_lazy.clvr -o "$out/Lazy.lean"
 sed -nE 's/^theorem ([A-Za-z0-9_]+) : .*/#print axioms Lazy.\1/p' "$out/Lazy.lean" > "$out/audit.lean"
 cat "$out/audit.lean" >> "$out/Lazy.lean"
 

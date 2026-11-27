@@ -450,6 +450,6 @@ def report (used : List Intrinsic) : List String :=
 /-- The trust report line of an intrinsic (§12). -/
 def trustLine (i : Intrinsic) : String :=
   let arms := " or ".intercalate (i.arms.map fun a => s!"{", ".intercalate a.uses} (under {a.feature})")
-  s!"assumed     intrinsic {i.name}: {arms} compute its reference body in Clever/Prelude/hw.clv (tested by tests/hw/run.sh)"
+  s!"assumed     intrinsic {i.name}: {arms} compute its reference body in Clever/Prelude/hw.clvr (tested by tests/hw/run.sh)"
 
 end Clever.Prim.Hw

@@ -89,9 +89,9 @@ that have such calls, the heap and `lib/std` cases, `poly_generic_rec` with its 
 recursion), 15 are a skip there, every one for a float primitive (`f32.add`, `f64.fromu64`,
 `f64.toBits`, ...), and the two below fail. The other 594 have no compiled
 calls on either wasm route (584 `err_` cases, which only `clever check` runs, and ten with
-interpreter-only expectations, among them `lib/crypto/bn254.clv`, whose code
+interpreter-only expectations, among them `lib/crypto/bn254.clvr`, whose code
 `tests/cases/bn254_*` run on wasm-direct). Two
-programs, `tests/cases/gpu_flt.clv` and `gpu_reduce.clv`, fail on wasm and wasm-direct alike
+programs, `tests/cases/gpu_flt.clvr` and `gpu_reduce.clvr`, fail on wasm and wasm-direct alike
 because strict translation validation rejects a GPU reduce kernel (`maxGpu1`, `minGpu1`:
 "branch conditions differ"); `clever c` rejects them the same way, so it is the shared
 optimizer and validator, not either wasm route. Without `CLEVER_TV=strict` both pass on
@@ -143,7 +143,7 @@ What moved, and why:
 * **SHA-2** (1.41x → 1.04x, 1.22x → 1.07x). Three causes, all in the Flow before the
   emitter. The heuristic inliner copied `sha256CompressHw` into `sha256` from the module as
   it was before the intrinsics were inlined, leaving 28 multi-value calls per block
-  (`Optimize.Options.inlineKeep`). The reference bodies' FIPS forms of Ch and Maj (`hw.clv`)
+  (`Optimize.Options.inlineKeep`). The reference bodies' FIPS forms of Ch and Maj (`hw.clvr`)
   are now their 3- and 4-operation equivalents (LLVM's instcombine finds those). And a byte
   swap cost 4 operations per byte: `byteSwap` expands in log steps (`Prim/Scalar.lean`: 11
   operations at 64 bits, 6 at 32), and `Scalarize` turns a vector's big-endian load, taken

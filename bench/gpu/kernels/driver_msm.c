@@ -1,4 +1,4 @@
-/* GPU vs CPU benchmark driver for tests/cases/gpu_msm.clv (bench/gpu/kernels/run_msm.sh,
+/* GPU vs CPU benchmark driver for tests/cases/gpu_msm.clvr (bench/gpu/kernels/run_msm.sh,
  * SPEC-v3 §5): the bucket sums of a Vesta MSM and chains of Pasta Fq products.
  *
  *   bench_msm POINTS.bin N WINDOWS BUCKETS FQELEMS FQROUNDS SAMPLES

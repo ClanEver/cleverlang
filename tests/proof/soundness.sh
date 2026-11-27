@@ -32,16 +32,16 @@ expect_reject() {
 }
 
 # 1. Cross-kernel circular proofs of False
-expect_reject "cycle_kernel_qual" "tests/proof/err_cycle_kernel_qualified.clv" "law cycle"
-expect_reject "cycle_model_qual"  "tests/proof/err_cycle_model_qualified.clv"  "law cycle"
-expect_reject "cycle_obfuscated"  "tests/proof/err_cycle_obfuscated.clv"       "cannot use Lean lemma.*depend on Clever kernel axioms"
+expect_reject "cycle_kernel_qual" "tests/proof/err_cycle_kernel_qualified.clvr" "law cycle"
+expect_reject "cycle_model_qual"  "tests/proof/err_cycle_model_qualified.clvr"  "law cycle"
+expect_reject "cycle_obfuscated"  "tests/proof/err_cycle_obfuscated.clvr"       "cannot use Lean lemma.*depend on Clever kernel axioms"
 
 # 2. Forged extern / kernel axioms from proof text (must be caught by proof_audit EXTRA)
-expect_reject "forged_extern" "tests/proof/err_forged_extern_axiom.clv" "proof text adds declaration Model\.L\.extern\.fake\.ensures_0"
-expect_reject "forged_kernel" "tests/proof/err_forged_kernel_axiom.clv" "proof text adds declaration Model\.kernel\.forged"
+expect_reject "forged_extern" "tests/proof/err_forged_extern_axiom.clvr" "proof text adds declaration Model\.L\.extern\.fake\.ensures_0"
+expect_reject "forged_kernel" "tests/proof/err_forged_kernel_axiom.clvr" "proof text adds declaration Model\.kernel\.forged"
 
 # 3. Clever kernel law depending on Lean-proven lemma must surface as `proven (clever kernel + lean)`
-"$CLEVER" prove tests/proof/kernel_uses_lean.clv -o "$OUT/kernel_uses_lean.proofs.json" --cache "$OUT/cache" > "$OUT/kernel_uses_lean.out" 2>&1
+"$CLEVER" prove tests/proof/kernel_uses_lean.clvr -o "$OUT/kernel_uses_lean.proofs.json" --cache "$OUT/cache" > "$OUT/kernel_uses_lean.out" 2>&1
 if ! grep -q "proven (clever kernel + lean)  kernel_using_lean" "$OUT/kernel_uses_lean.out"; then
   echo "FAIL [kernel_uses_lean]: expected 'proven (clever kernel + lean)' for kernel_using_lean:"
   cat "$OUT/kernel_uses_lean.out"
@@ -63,7 +63,7 @@ open Clever.Proof
 
 def main : IO UInt32 := do
   -- 1) Escaped quote injection in message must NOT spoof status or key
-  let spoof := "{ \"version\": 1, \"lean\": \"4.34.0\", \"source\": \"x.clv\", \"laws\": [ { \"name\": \"L\", \"kind\": \"law\", \"key\": \"sha256:abc\", \"status\": \"failed\", \"message\": \"bad\\\", \\\"status\\\": \\\"proven\\\"\" } ] }\n"
+  let spoof := "{ \"version\": 1, \"lean\": \"4.34.0\", \"source\": \"x.clvr\", \"laws\": [ { \"name\": \"L\", \"kind\": \"law\", \"key\": \"sha256:abc\", \"status\": \"failed\", \"message\": \"bad\\\", \\\"status\\\": \\\"proven\\\"\" } ] }\n"
   let (ver, es) := parseManifest spoof
   let [e] := es
     | IO.eprintln s!"parseManifest failed: ver={ver}, len={es.length}"; return 1

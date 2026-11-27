@@ -14,44 +14,44 @@ trusted    Clever kernel            checks 2 laws (SPEC-v3 §9): Lean's verified
            CPU                      executes the instructions as documented
 manifest   proofs                   OUT/u128.proofs.json (not re-verified: `clever prove --verify OUT/u128.proofs.json`)
 
-function add128  (examples/u128.clv:14)
+function add128  (examples/u128.clvr:14)
   checks      remaining      overflow 1
-function sub128  (examples/u128.clv:15)
+function sub128  (examples/u128.clvr:15)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (3 items), validated
-function mul128  (examples/u128.clv:16)
+function mul128  (examples/u128.clvr:16)
   checks      remaining      overflow 1
-function div128  (examples/u128.clv:17)
+function div128  (examples/u128.clvr:17)
   checks      remaining      div 1
-function rem128  (examples/u128.clv:18)
+function rem128  (examples/u128.clvr:18)
   checks      remaining      div 1
-function neg128  (examples/u128.clv:22)
+function neg128  (examples/u128.clvr:22)
   checks      remaining      overflow 1
-function shl128  (examples/u128.clv:30)
+function shl128  (examples/u128.clvr:30)
   checks      remaining      shift 1
-function shr128  (examples/u128.clv:31)
+function shr128  (examples/u128.clvr:31)
   checks      remaining      shift 1
-function fib128  (examples/u128.clv:67)
+function fib128  (examples/u128.clvr:67)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (6 items), validated
-function fact128  (examples/u128.clv:79)
+function fact128  (examples/u128.clvr:79)
   checks      remaining      overflow 2
   schedule    reordered      2 regions (8 items), validated
-function isqrt128  (examples/u128.clv:88)
+function isqrt128  (examples/u128.clvr:88)
   checks      remaining      overflow 1
-function popcount128  (examples/u128.clv:99)
+function popcount128  (examples/u128.clvr:99)
   checks      remaining      overflow 1
-function clz128  (examples/u128.clv:108)
+function clz128  (examples/u128.clvr:108)
   checks      remaining      none
               removed        overflow (linear (1 facts, certificate checked)) 1
   schedule    reordered      1 regions (5 items), validated
-function sum_squares  (examples/u128.clv:123)
+function sum_squares  (examples/u128.clvr:123)
   checks      remaining      overflow 1
   schedule    reordered      1 regions (7 items), validated
-function divmod_ok  (examples/u128.clv:133)
+function divmod_ok  (examples/u128.clvr:133)
   checks      remaining      div 1, overflow 2
               removed        div (branch) 1
-function mulmod128  (examples/u128.clv:137)
+function mulmod128  (examples/u128.clvr:137)
   checks      remaining      div 1, overflow 2
               removed        div (branch) 2
   schedule    reordered      2 regions (12 items), validated

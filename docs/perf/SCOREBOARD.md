@@ -182,9 +182,9 @@ in three of the four, 2.28 ms in one).
 | Sum of the per-file means | 32.81 s | 39.06 s | +19.1% |
 | Sum of the per-file best | 30.71 s | 36.38 s | +18.5% |
 
-Largest files (mean, off / on): `ecdsa.clv` 10.14 / 12.24 s, `bls12381.clv` 6.36 / 8.03 s,
-`montfield.clv` 4.64 / 5.84 s, `vesta.clv` 3.66 / 3.88 s, `ed448.clv` 1.82 / 2.14 s,
-`x448.clv` 1.32 / 1.72 s (+29.7%, the largest increase); every other file is under 0.6 s.
+Largest files (mean, off / on): `ecdsa.clvr` 10.14 / 12.24 s, `bls12381.clvr` 6.36 / 8.03 s,
+`montfield.clvr` 4.64 / 5.84 s, `vesta.clvr` 3.66 / 3.88 s, `ed448.clvr` 1.82 / 2.14 s,
+`x448.clvr` 1.32 / 1.72 s (+29.7%, the largest increase); every other file is under 0.6 s.
 The validator's cost is within SPEC-v3 §6.12.7's budget of +20% (measured there as +18%,
 26.0 against 30.8 s at load below 3; the absolute times here are higher at load 4-5.5).
 
@@ -246,7 +246,7 @@ above (not the GPU Poseidon2 or MSM bucket sums of `bench/gpu/kernels`).
 
 ## Collections (`vec` rows, 2026-11-17)
 
-The nine `vec` rows of `bench/scoreboard.py` time `bench/vec/vec.clv`'s exports at 10^5
+The nine `vec` rows of `bench/scoreboard.py` time `bench/vec/vec.clvr`'s exports at 10^5
 elements through `bench/scoreboard/vecops.c` (Clever against itself across checkouts, the speed
 guard). Their Rust side (Vec, driftsort, ipnsort, the radix crates, VecDeque, BinaryHeap, in its
 fastest configuration) is `bench/vec/run.sh`; the before/after table against it is in SPEC-v3
@@ -284,7 +284,7 @@ left: SPEC-v3 §16.7.
 --rounds 15 --checkout before=<f2cd19cb>` in one `tools/heavy.sh` session after the HashMap
 pairs, both trees through the same compiler (no compiler or runtime change since
 f2cd19cb), load 3.5 at the start and 3.9 at the end. Of every scoreboard source only
-`bls12381.clv` and `ecdsa.clv` generate different C from before, so no other row can move.
+`bls12381.clvr` and `ecdsa.clvr` generate different C from before, so no other row can move.
 
 | Workload | now | before | Competitor | Its time | Ratio | Rounds won | Verdict |
 |---|---:|---:|---|---:|---:|---:|---|

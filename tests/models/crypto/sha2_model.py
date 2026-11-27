@@ -84,7 +84,7 @@ def _icbrt(n):
 
 
 class Sha2:
-    """SHA-256 (w = 32) or SHA-512 (w = 64) with the context layout of the .clv files:
+    """SHA-256 (w = 32) or SHA-512 (w = 64) with the context layout of the .clvr files:
     eight little-endian state words, the partial block, the byte count (8 bytes, LE)."""
 
     def __init__(self, w):
@@ -254,14 +254,14 @@ def expect_lines(alg):
 
 
 def check_consts(alg):
-    """The K and IV tables in the .clv source are the ones FIPS 180-4 defines."""
-    src = open(os.path.join(ROOT, "lib", "crypto", alg.name + ".clv")).read()
+    """The K and IV tables in the .clvr source are the ones FIPS 180-4 defines."""
+    src = open(os.path.join(ROOT, "lib", "crypto", alg.name + ".clvr")).read()
     ok = True
     for cname, want in (("K", alg.k), ("IV", alg.iv)):
         m = re.search(r"const %s: Array<U%d, %d> = \[(.*?)\]" % (cname, alg.w, len(want)), src, re.S)
         got = [int(x, 16) for x in re.findall(r"0x[0-9a-fA-F_]+", m.group(1))] if m else None
         if got != want:
-            print(f"lib/crypto/{alg.name}.clv: const {cname} is not the FIPS 180-4 table", file=sys.stderr)
+            print(f"lib/crypto/{alg.name}.clvr: const {cname} is not the FIPS 180-4 table", file=sys.stderr)
             ok = False
     return ok
 

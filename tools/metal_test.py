@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GPU differential tests (SPEC-v1 §10.5), driven by tests/metal/run.sh.
 
-For every program that contains `par(gpu) for` (tests/cases/gpu_*.clv and the examples that
+For every program that contains `par(gpu) for` (tests/cases/gpu_*.clvr and the examples that
 use it), and for the optimized and the `--no-opt` build of each:
 
   clever metal F -> C with the launch stubs -> clang, linked with runtime/clever_metal.m
@@ -46,8 +46,8 @@ TRAP_SIGNAL = signal.SIGTRAP if os.uname().machine in ("arm64", "aarch64") else 
 
 
 def programs(filters):
-    ps = sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.clv")))
-    ps += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clv")))
+    ps = sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.clvr")))
+    ps += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clvr")))
     ps = [p for p in ps if "par(gpu)" in open(p).read() and os.path.exists(p[:-4] + ".expect")]
     if filters:
         ps = [p for p in ps if any(f in os.path.basename(p) for f in filters)]
@@ -185,11 +185,11 @@ def main(argv):
         rows.append(row)
 
     # a program without par(gpu) is exactly `clever c`
-    plain = os.path.join(ROOT, "examples", "goldilocks.clv")
+    plain = os.path.join(ROOT, "examples", "goldilocks.clvr")
     a = sh([o.clever, "c", plain])
     b = sh([o.clever, "metal", plain])
     if a[0] != 0 or a != b:
-        failures.append("examples/goldilocks.clv: `clever metal` differs from `clever c`")
+        failures.append("examples/goldilocks.clvr: `clever metal` differs from `clever c`")
 
     w = max([len(r[0]) for r in rows] + [10])
     print(f"{'program':<{w}}  {'gpu (AOT)':<12} {'no device':<10} {'--msl-source':<12} {'--no-opt':<12}")

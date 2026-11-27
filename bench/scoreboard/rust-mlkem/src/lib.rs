@@ -1,6 +1,6 @@
 //! ML-KEM-768 (FIPS 203) from libcrux-ml-kem's NEON instantiation (on aarch64; the portable
 //! one elsewhere, for bench/wasm_direct's wasm32 build) behind the C signatures of the Clever
-//! exports of lib/crypto/mlkem768.clv (the deterministic `_internal` algorithms: keygen from
+//! exports of lib/crypto/mlkem768.clvr (the deterministic `_internal` algorithms: keygen from
 //! d || z, encaps from m), for bench/scoreboard/mlkem.c.
 #![no_std]
 #[cfg(target_arch = "aarch64")]

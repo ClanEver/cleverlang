@@ -1,1 +1,1 @@
-err_adt_double_optional.clv:2:10: `T??` is not allowed; write `Option<Option<T>>` if you mean it
+err_adt_double_optional.clvr:2:10: `T??` is not allowed; write `Option<Option<T>>` if you mean it

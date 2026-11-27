@@ -453,7 +453,7 @@ def cmdMutate (file : String) (only : Option String) (max n seed fuel : Nat)
     else
       IO.eprintln s!"note: law {lc.name} is not used ({r.status} on the unmutated program: {r.why})"
   -- vectors the program satisfies
-  let vpath := vectorFile.getD ((file.dropEnd 4).toString ++ ".expect")
+  let vpath := vectorFile.getD (Driver.stripSourceExt file ++ ".expect")
   let mut vectors : List Vector := []
   if !noVectors && (vectorFile.isSome || (← System.FilePath.pathExists vpath)) then
     let text ← try IO.FS.readFile vpath

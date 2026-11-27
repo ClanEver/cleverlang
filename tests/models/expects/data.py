@@ -1,4 +1,4 @@
-"""Expected outputs of the `data` cases of SPEC-v3 §1 (tests/cases/adt_*.clv): enums,
+"""Expected outputs of the `data` cases of SPEC-v3 §1 (tests/cases/adt_*.clvr): enums,
 `Option` / `Result`, smart casts and the Kotlin sugar `?.`, `?:`, `?`, `!!`. Loaded by
 tools/gen_case_expects.py, which calls `register`.
 

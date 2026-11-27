@@ -2,7 +2,7 @@
 name = "forkjoin_rayon"
 version = "0.1.0"
 edition = "2021"
-description = "The fork-join programs of bench/forkjoin/forkjoin.clv in Rust with rayon, for bench/forkjoin/run.sh"
+description = "The fork-join programs of bench/forkjoin/forkjoin.clvr in Rust with rayon, for bench/forkjoin/run.sh"
 
 [dependencies]
 rayon = "1.12"

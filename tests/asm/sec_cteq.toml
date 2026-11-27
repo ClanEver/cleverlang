@@ -1,6 +1,6 @@
 # SPEC-v1 §9.6: the 32-byte constant-time comparison (`verify` = declassify(ctEq)) has no
 # conditional branch at all: clang turns the fixed loop into vector xor/or and one compare.
-source = "tests/cases/sec_basic.clv"
+source = "tests/cases/sec_basic.clvr"
 function = "verify"
 arch = "arm64"
 no_branches = true

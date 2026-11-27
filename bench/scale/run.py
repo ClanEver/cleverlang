@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """bench/scale: @derive(Codec<Scale>) against parity-scale-codec 3 (derive).
 
-Builds scale.clv (`clever c`, clang -O3 -mcpu=native) and bench/scale/rust (cargo --release,
+Builds scale.clvr (`clever c`, clang -O3 -mcpu=native) and bench/scale/rust (cargo --release,
 -C target-cpu=native, fat LTO), checks that Clever's encoding of the block equals
 parity-scale-codec's byte for byte and that decoding parity's bytes re-encodes to them, then
 times encode and decode of a block of N transactions (best sample of `rounds` rounds in
@@ -24,9 +24,9 @@ def sh(*a, **k):
 def build(compiler, out, name):
     d = out / name
     d.mkdir(parents=True, exist_ok=True)
-    (d / "scale.clv").write_text((HERE / "scale.clv").read_text())
+    (d / "scale.clvr").write_text((HERE / "scale.clvr").read_text())
     (d / "clever.toml").write_text(f'[deps]\nstd = {{ path = "{(ROOT / "lib/std").resolve()}" }}\n')
-    sh(compiler, "c", d / "scale.clv", "-o", d / "scale.c")
+    sh(compiler, "c", d / "scale.clvr", "-o", d / "scale.c")
     sh("clang", "-O3", "-mcpu=native", "-w", d / "scale.c", HERE / "driver.c", "-o", d / "bench")
     return d / "bench"
 

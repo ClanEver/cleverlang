@@ -39,18 +39,18 @@ CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
 
 # files with laws proved `by bv`
 LAW_FILES = [
-    "examples/goldilocks.clv",
-    "examples/goldilocks_laws.clv",
-    "examples/u128.clv",
-    "lib/crypto/sha256.clv",
-    "lib/crypto/sha512.clv",
-    "lib/crypto/mlkem768.clv",
+    "examples/goldilocks.clvr",
+    "examples/goldilocks_laws.clvr",
+    "examples/u128.clvr",
+    "lib/crypto/sha256.clvr",
+    "lib/crypto/sha512.clvr",
+    "lib/crypto/mlkem768.clvr",
 ]
 
 
 def corpus():
-    fs = sorted(glob.glob(os.path.join(ROOT, "lib", "crypto", "*.clv")))
-    fs += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clv")))
+    fs = sorted(glob.glob(os.path.join(ROOT, "lib", "crypto", "*.clvr")))
+    fs += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clvr")))
     return [os.path.relpath(f, ROOT) for f in fs]
 
 

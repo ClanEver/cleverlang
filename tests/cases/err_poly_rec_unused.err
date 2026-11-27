@@ -1,1 +1,1 @@
-err_poly_rec_unused.clv:3:1: `twice` has a `decreases` measure but is not recursive
+err_poly_rec_unused.clvr:3:1: `twice` has a `decreases` measure but is not recursive

@@ -307,7 +307,7 @@ def renderParams (ps : List Core.Param) : String :=
 
 /-- Laws of the manifest `F.proofs.json` next to the file, if there is one. -/
 def manifestEntries (path : String) : IO (Option (List Proof.Entry)) := do
-  let m := (if path.endsWith ".clv" then (path.dropEnd 4).toString else path) ++ ".proofs.json"
+  let m := Driver.stripSourceExt path ++ ".proofs.json"
   try
     let text ← IO.FS.readFile m
     return some (Proof.parseManifest text).2

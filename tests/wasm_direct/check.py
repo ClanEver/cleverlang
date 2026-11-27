@@ -37,21 +37,21 @@ def main():
     validate = validator()
     for name, need in DIRECT:
         out = os.path.join(OUT, name + ".wasm")
-        r = subprocess.run([CLEVER, "wasm", "--direct", os.path.join(ROOT, "tests", "cases", name + ".clv"),
+        r = subprocess.run([CLEVER, "wasm", "--direct", os.path.join(ROOT, "tests", "cases", name + ".clvr"),
                             "-o", out], capture_output=True, text=True)
         if r.returncode != 0:
-            print(f"clever wasm --direct tests/cases/{name}.clv failed:\n{r.stderr}")
+            print(f"clever wasm --direct tests/cases/{name}.clvr failed:\n{r.stderr}")
             bad = 1
             continue
         code = open(out, "rb").read()
         for op in need:
             if op not in code:
-                print(f"tests/cases/{name}.clv --direct: no {op.hex()} instruction in the wasm")
+                print(f"tests/cases/{name}.clvr --direct: no {op.hex()} instruction in the wasm")
                 bad = 1
         if validate:
             v = subprocess.run(validate + [out], capture_output=True, text=True)
             if v.returncode != 0:
-                print(f"clever wasm --direct tests/cases/{name}.clv: invalid module:\n{v.stderr.strip()}")
+                print(f"clever wasm --direct tests/cases/{name}.clvr: invalid module:\n{v.stderr.strip()}")
                 bad = 1
     if not bad:
         how = f"validated by {validate[0]}" if validate else "not validated: no wasm-validate, no node"

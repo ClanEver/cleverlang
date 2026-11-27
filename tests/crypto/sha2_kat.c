@@ -1,4 +1,4 @@
-/* Known-answer driver for lib/crypto/sha256.clv and sha512.clv on the C path
+/* Known-answer driver for lib/crypto/sha256.clvr and sha512.clvr on the C path
    (tests/crypto/sha2_kat.py builds it with -DDLEN=32|64 -DCTXLEN=104|200 and the export
    names -DONESHOT, -DSPEC, -DPORTABLE, -DINIT, -DUPDATE, -DFINAL, and feeds it the vectors on stdin).
 

@@ -1,4 +1,4 @@
-/* tests/heap/poison/run.sh: the calls of peek.expect against a C build of peek.clv, one
+/* tests/heap/poison/run.sh: the calls of peek.expect against a C build of peek.clvr, one
  * line each. */
 #include <stdbool.h>
 #include <stdint.h>

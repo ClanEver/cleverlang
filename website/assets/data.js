@@ -1,10 +1,10 @@
 // 100% Verified CleverLang Repository Data for the 6-Act Optical Journey
 // Sources: README.md, SECURITY.md, docs/perf/{SCOREBOARD,TEXT,MAP,HASHMAP}.md,
 // docs/guides/PROOF_STATUS.md, apps/kv/README.md, tests/trust/golden/,
-// lib/crypto/*.clv, tests/wgsl/glass_field.clv (commit 8a4428e7), & Wave 2/3 results.
+// lib/crypto/*.clvr, tests/wgsl/glass_field.clvr (commit 8a4428e7), & Wave 2/3 results.
 
 export const WGSL_SNIPPETS = {
-  clv: `// tests/wgsl/glass_field.clv (commit 8a4428e7) — 0 unsafe
+  clv: `// tests/wgsl/glass_field.clvr (commit 8a4428e7) — 0 unsafe
 // Compiles to WebGPU WGSL (\`clever wgsl\`) AND runs identically on CPU (\`interp\` & \`c\`).
 
 kernel fun glassField(
@@ -41,7 +41,7 @@ kernel fun glassField(
   out[base +% 2u64] = clamp01(waveB * 0.90f32 + spec * 1.05f32)
   out[base +% 3u64] = 1.0f32
 }`,
-  wgsl: `// Emitted by \`clever wgsl tests/wgsl/glass_field.clv\` (Core WebGPU WGSL 1.0)
+  wgsl: `// Emitted by \`clever wgsl tests/wgsl/glass_field.clvr\` (Core WebGPU WGSL 1.0)
 // 32-bit limb legalization (zero u64/i64/f64 extensions) + atomic trap flag.
 
 @group(0) @binding(0) var<storage, read_write> k0_b0: array<f32>;
@@ -82,7 +82,7 @@ export const XRAY_BEATS = {
   ownership: {
     id: 'ownership',
     label: '01 · Owned Value Semantics',
-    leftTitle: 'Clever — Zero <\'a> Lifetimes (apps/kv/resp.clv)',
+    leftTitle: 'Clever — Zero <\'a> Lifetimes (apps/kv/resp.clvr)',
     rightTitle: 'Lowered C11 (-O3) + Lean 4 Core Model',
     badge: '0 lifetimes · 0 GC · 0 unsafe',
     badgeCls: 'badge-vermilion',
@@ -122,7 +122,7 @@ def parseCommand (b : Bytes) (s e : UInt64) (args : List UInt64)
   erasure: {
     id: 'erasure',
     label: '02 · Trap Erasure (@noabort)',
-    leftTitle: 'Clever — @noabort Decimal Parser (apps/kv/resp.clv)',
+    leftTitle: 'Clever — @noabort Decimal Parser (apps/kv/resp.clvr)',
     rightTitle: 'Emitted C11 — Watch Proven Checks Vanish',
     badge: 'PROVEN · 0 trap sites left',
     badgeCls: 'badge-emerald',
@@ -156,13 +156,13 @@ fun decimalAt(b: &Bytes, i: U64, j: U64): U64 {
       { kind: 'normal', text: '  return x;' },
       { kind: 'normal', text: '}' }
     ],
-    footer: 'Safe = Fast: arithmetic & bounds traps are ON by default and erased ONLY when a machine-checked linear certificate proves them unreachable. Across x25519.clv, 1,903 checks vanish.'
+    footer: 'Safe = Fast: arithmetic & bounds traps are ON by default and erased ONLY when a machine-checked linear certificate proves them unreachable. Across x25519.clvr, 1,903 checks vanish.'
   },
 
   bug: {
     id: 'bug',
     label: '03 · Plant 1-Token Bug',
-    leftTitle: 'Goldilocks Canonicalizer (examples/goldilocks_laws.clv)',
+    leftTitle: 'Goldilocks Canonicalizer (examples/goldilocks_laws.clvr)',
     rightTitle: 'Live Kernel Certificate / Refutation Output',
     footer: 'Random fuzzing has a 2^-64 chance of hitting x = P (1 in 18.4 quintillion). Clever\'s SAT bit-blaster catches the 1-token bug in 18 ms and fractures the build.'
   }
@@ -201,31 +201,31 @@ export const BOAST_BENCHMARKS = {
 
 // Act IV — Real 25-module lib/crypto/ Matrix (23/25 Secret<T> constant-time verified + 2 public-only)
 export const CRYPTO_MODULES_25 = [
-  { file: 'x25519.clv', name: 'X25519', group: 'ECDH', secret: true, note: 'RFC 7748 Montgomery ladder + safegcd; 12.56 us (0.67x dalek)' },
-  { file: 'x448.clv', name: 'X448', group: 'ECDH', secret: true, note: 'RFC 7748 Curve448 constant-time scalar multiplication' },
-  { file: 'ed25519.clv', name: 'Ed25519', group: 'Signatures', secret: true, note: 'RFC 8032 signing (Secret<T>) + fast public verify (19.00 us)' },
-  { file: 'ed448.clv', name: 'Ed448', group: 'Signatures', secret: true, note: 'RFC 8032 Ed448 Goldilocks curve signing & verification' },
-  { file: 'ecdsa.clv', name: 'ECDSA', group: 'Signatures', secret: true, note: 'RFC 6979 deterministic ECDSA over P-256 & secp256k1' },
-  { file: 'mlkem768.clv', name: 'ML-KEM-768', group: 'Post-Quantum', secret: true, note: 'FIPS 203 lattice KEM; 6.59 us keygen (0.66x libcrux), 7 laws proved' },
-  { file: 'chacha20poly1305.clv', name: 'ChaCha20-Poly1305', group: 'AEAD', secret: true, note: 'RFC 8439 AEAD; kernel-proved Poly1305 folding laws' },
-  { file: 'aes.clv', name: 'AES-128', group: 'Cipher', secret: true, note: 'FIPS 197 block and CTR on Arm / x86 AES instructions, bitsliced elsewhere' },
-  { file: 'sha256.clv', name: 'SHA-256', group: 'Hash', secret: true, note: 'FIPS 180-4; whole-algorithm compress == spec == Arm SHA2 hw proved' },
-  { file: 'sha512.clv', name: 'SHA-512', group: 'Hash', secret: true, note: 'FIPS 180-4; whole-algorithm compress == spec == Arm SHA512 hw proved' },
-  { file: 'blake2b.clv', name: 'BLAKE2b', group: 'Hash', secret: true, note: 'RFC 7693 64-bit hash; parity with blake2b_simd' },
-  { file: 'blake2s.clv', name: 'BLAKE2s', group: 'Hash', secret: true, note: 'RFC 7693 32-bit hash & keyed MAC' },
-  { file: 'keccak.clv', name: 'SHA-3 / Keccak', group: 'Hash', secret: true, note: 'FIPS 202 Keccak-f[1600]; 123.9 ns SHA3-256 (0.91x Rust sha3 asm)' },
-  { file: 'safegcd.clv', name: 'SafeGCD', group: 'Inversion', secret: true, note: 'Bernstein-Yang constant-time modular inversion (fixed steps)' },
-  { file: 'montfield.clv', name: 'MontField', group: 'Field', secret: true, note: 'Parametric constant-time Montgomery prime field arithmetic' },
-  { file: 'montcurve.clv', name: 'MontCurve', group: 'Curve', secret: true, note: 'Parametric Montgomery ladder over Secret<T> scalars' },
-  { file: 'edwards.clv', name: 'Edwards', group: 'Curve', secret: true, note: 'Twisted Edwards complete addition & constant-time scalar mul' },
-  { file: 'weierstrass.clv', name: 'Weierstrass', group: 'Curve', secret: true, note: 'Complete short-Weierstrass formulas for P-256 & secp256k1' },
-  { file: 'pasta.clv', name: 'Pasta Fp/Fq', group: 'ZK Field', secret: true, note: 'Pallas/Vesta prime fields; ties/beats Zakura aarch64 asm' },
-  { file: 'vesta.clv', name: 'Vesta Curve', group: 'ZK Curve', secret: true, note: 'Vesta curve ops + MSM (0.74-0.87x Zakura)' },
-  { file: 'bn254.clv', name: 'BN254', group: 'Pairing', secret: true, note: 'Barreto-Naehrig pairing curve with constant-time G1/G2 scalar mul' },
-  { file: 'bls12381.clv', name: 'BLS12-381', group: 'Pairing', secret: true, note: 'Optimal Ate pairing + Secret<T> secret-key scalar paths' },
-  { file: 'towers.clv', name: 'Fp2 / Fp6 / Fp12', group: 'Extension', secret: true, note: 'Quadratic/cubic/12-degree extension tower arithmetic' },
-  { file: 'groth16.clv', name: 'Groth16 Verify', group: 'Public Verifier', secret: false, note: 'Public zk-SNARK verifier only (inputs are public proof + VK)' },
-  { file: 'vesta-sqrt.clv', name: 'Vesta Sqrt', group: 'Public Helper', secret: false, note: 'Public point-decompression square root helper' }
+  { file: 'x25519.clvr', name: 'X25519', group: 'ECDH', secret: true, note: 'RFC 7748 Montgomery ladder + safegcd; 12.56 us (0.67x dalek)' },
+  { file: 'x448.clvr', name: 'X448', group: 'ECDH', secret: true, note: 'RFC 7748 Curve448 constant-time scalar multiplication' },
+  { file: 'ed25519.clvr', name: 'Ed25519', group: 'Signatures', secret: true, note: 'RFC 8032 signing (Secret<T>) + fast public verify (19.00 us)' },
+  { file: 'ed448.clvr', name: 'Ed448', group: 'Signatures', secret: true, note: 'RFC 8032 Ed448 Goldilocks curve signing & verification' },
+  { file: 'ecdsa.clvr', name: 'ECDSA', group: 'Signatures', secret: true, note: 'RFC 6979 deterministic ECDSA over P-256 & secp256k1' },
+  { file: 'mlkem768.clvr', name: 'ML-KEM-768', group: 'Post-Quantum', secret: true, note: 'FIPS 203 lattice KEM; 6.59 us keygen (0.66x libcrux), 7 laws proved' },
+  { file: 'chacha20poly1305.clvr', name: 'ChaCha20-Poly1305', group: 'AEAD', secret: true, note: 'RFC 8439 AEAD; kernel-proved Poly1305 folding laws' },
+  { file: 'aes.clvr', name: 'AES-128', group: 'Cipher', secret: true, note: 'FIPS 197 block and CTR on Arm / x86 AES instructions, bitsliced elsewhere' },
+  { file: 'sha256.clvr', name: 'SHA-256', group: 'Hash', secret: true, note: 'FIPS 180-4; whole-algorithm compress == spec == Arm SHA2 hw proved' },
+  { file: 'sha512.clvr', name: 'SHA-512', group: 'Hash', secret: true, note: 'FIPS 180-4; whole-algorithm compress == spec == Arm SHA512 hw proved' },
+  { file: 'blake2b.clvr', name: 'BLAKE2b', group: 'Hash', secret: true, note: 'RFC 7693 64-bit hash; parity with blake2b_simd' },
+  { file: 'blake2s.clvr', name: 'BLAKE2s', group: 'Hash', secret: true, note: 'RFC 7693 32-bit hash & keyed MAC' },
+  { file: 'keccak.clvr', name: 'SHA-3 / Keccak', group: 'Hash', secret: true, note: 'FIPS 202 Keccak-f[1600]; 123.9 ns SHA3-256 (0.91x Rust sha3 asm)' },
+  { file: 'safegcd.clvr', name: 'SafeGCD', group: 'Inversion', secret: true, note: 'Bernstein-Yang constant-time modular inversion (fixed steps)' },
+  { file: 'montfield.clvr', name: 'MontField', group: 'Field', secret: true, note: 'Parametric constant-time Montgomery prime field arithmetic' },
+  { file: 'montcurve.clvr', name: 'MontCurve', group: 'Curve', secret: true, note: 'Parametric Montgomery ladder over Secret<T> scalars' },
+  { file: 'edwards.clvr', name: 'Edwards', group: 'Curve', secret: true, note: 'Twisted Edwards complete addition & constant-time scalar mul' },
+  { file: 'weierstrass.clvr', name: 'Weierstrass', group: 'Curve', secret: true, note: 'Complete short-Weierstrass formulas for P-256 & secp256k1' },
+  { file: 'pasta.clvr', name: 'Pasta Fp/Fq', group: 'ZK Field', secret: true, note: 'Pallas/Vesta prime fields; ties/beats Zakura aarch64 asm' },
+  { file: 'vesta.clvr', name: 'Vesta Curve', group: 'ZK Curve', secret: true, note: 'Vesta curve ops + MSM (0.74-0.87x Zakura)' },
+  { file: 'bn254.clvr', name: 'BN254', group: 'Pairing', secret: true, note: 'Barreto-Naehrig pairing curve with constant-time G1/G2 scalar mul' },
+  { file: 'bls12381.clvr', name: 'BLS12-381', group: 'Pairing', secret: true, note: 'Optimal Ate pairing + Secret<T> secret-key scalar paths' },
+  { file: 'towers.clvr', name: 'Fp2 / Fp6 / Fp12', group: 'Extension', secret: true, note: 'Quadratic/cubic/12-degree extension tower arithmetic' },
+  { file: 'groth16.clvr', name: 'Groth16 Verify', group: 'Public Verifier', secret: false, note: 'Public zk-SNARK verifier only (inputs are public proof + VK)' },
+  { file: 'vesta-sqrt.clvr', name: 'Vesta Sqrt', group: 'Public Helper', secret: false, note: 'Public point-decompression square root helper' }
 ];
 
 // Act V — 1 Source -> 5 Execution Targets with synchronized hover groups (g1, g2, g3, g4)
@@ -251,7 +251,7 @@ export const PRISM_TARGETS_5 = {
   c11: {
     id: 'c11',
     label: 'C11 (Native)',
-    cmd: 'clever c goldilocks.clv -o goldilocks.c',
+    cmd: 'clever c goldilocks.clvr -o goldilocks.c',
     badge: 'Native __uint128_t · 0 traps',
     lines: [
       { group: null, text: '/* Native C11 (clang -O3 -mcpu=native) — 0 checks remaining */' },
@@ -271,7 +271,7 @@ export const PRISM_TARGETS_5 = {
   wasm: {
     id: 'wasm',
     label: 'WebAssembly',
-    cmd: 'clever wasm goldilocks.clv -o goldilocks.wasm',
+    cmd: 'clever wasm goldilocks.clvr -o goldilocks.wasm',
     badge: 'Inline 4-limb mul.hi · No __multi3',
     lines: [
       { group: null, text: ';; Consensus wasm32 route — avoids Rust\'s ~45% __multi3 call overhead' },
@@ -289,7 +289,7 @@ export const PRISM_TARGETS_5 = {
   js: {
     id: 'js',
     label: 'JavaScript',
-    cmd: 'clever js goldilocks.clv -o goldilocks.mjs',
+    cmd: 'clever js goldilocks.clvr -o goldilocks.mjs',
     badge: 'Zero BigInt · 32-bit Limb ES Module',
     lines: [
       { group: null, text: '// Standalone ES Module (w32 legalization: zero BigInt heap allocs)' },
@@ -307,7 +307,7 @@ export const PRISM_TARGETS_5 = {
   metal: {
     id: 'metal',
     label: 'Apple Metal',
-    cmd: 'clever metal bench/gpu/poseidon2.clv -o poseidon2.metallib',
+    cmd: 'clever metal bench/gpu/poseidon2.clvr -o poseidon2.metallib',
     badge: 'AOT .metallib · Hardware mulhi',
     lines: [
       { group: null, text: '// Apple Metal Shading Language (AOT compiled via xcrun metal)' },
@@ -327,7 +327,7 @@ export const PRISM_TARGETS_5 = {
   wgsl: {
     id: 'wgsl',
     label: 'WebGPU WGSL',
-    cmd: 'clever wgsl tests/wgsl/glass_field.clv -o glass_field.wgsl',
+    cmd: 'clever wgsl tests/wgsl/glass_field.clvr -o glass_field.wgsl',
     badge: 'Core WGSL 1.0 · 32-bit Limbs',
     lines: [
       { group: null, text: '// Core WebGPU WGSL 1.0 — zero u64/i64/f64 extensions required' },
@@ -359,7 +359,7 @@ export const TRUST_AUDIT_ROWS = [
 
 // Full transparent 37-row benchmark ledger for benchmarks.html
 export const ALL_BENCHMARKS = [
-  { name: 'proof by ring (lib/std/hash.clv)', category: 'proofs', clever: '50.7 ms', competitor: 'Lean 4 kernel check', compTime: '2,694.6 ms', ratio: 0.019, verdict: 'win', note: '53.1x faster native ring kernel; zero Lean startup overhead' },
+  { name: 'proof by ring (lib/std/hash.clvr)', category: 'proofs', clever: '50.7 ms', competitor: 'Lean 4 kernel check', compTime: '2,694.6 ms', ratio: 0.019, verdict: 'win', note: '53.1x faster native ring kernel; zero Lean startup overhead' },
   { name: 'ML-KEM-768 Keygen', category: 'crypto', clever: '6.59 us', competitor: 'libcrux-ml-kem 0.0.11 (NEON)', compTime: '10.07 us', ratio: 0.659, verdict: 'win', note: '15/15 rounds won; 7 field/compression laws proved' },
   { name: 'ML-KEM-768 Encaps', category: 'crypto', clever: '7.51 us', competitor: 'libcrux-ml-kem 0.0.11 (NEON)', compTime: '8.42 us', ratio: 0.894, verdict: 'win', note: '15/15 rounds won; quiet run' },
   { name: 'ML-KEM-768 Decaps', category: 'crypto', clever: '8.32 us', competitor: 'libcrux-ml-kem 0.0.11 (NEON)', compTime: '8.98 us', ratio: 0.925, verdict: 'win', note: '15/15 rounds won; quiet run' },
@@ -432,7 +432,7 @@ export const PIPELINE_STAGES = [
     tag: '53.1x RING KERNEL',
     tcb: 'Trusted Root (Lean 4.34)',
     files: 'Clever/Kernel/, Clever/Backend/LeanModel.lean',
-    desc: 'Laws live next to shipping code. Word kernel bit-blasts with Lean-checked LRAT certificates; Ring kernel proves algebraic identities like lib/std/hash.clv in 50.7 ms (vs 2,694.6 ms in Lean); complex proofs drop into inline `proof by lean:` blocks (core Lean 4.34, zero Mathlib).',
+    desc: 'Laws live next to shipping code. Word kernel bit-blasts with Lean-checked LRAT certificates; Ring kernel proves algebraic identities like lib/std/hash.clvr in 50.7 ms (vs 2,694.6 ms in Lean); complex proofs drop into inline `proof by lean:` blocks (core Lean 4.34, zero Mathlib).',
     guarantees: [
       ['Word Kernel', 'FromCoreSound.lean proves translation to CoreSem'],
       ['Ring Kernel', '50.7 ms vs 2,694.6 ms Lean (53.1x faster)'],
@@ -487,8 +487,8 @@ export const TCB_CATEGORIES = {
     count: 'Laws, Certificates & Lemmas',
     tagline: 'Machine-checked mathematically against Core or the generated Lean 4.34 model (zero sorry).',
     items: [
-      { name: 'Program Laws & Contracts', scope: 'Word / Rec / Ring Kernels & Lean 4.34', detail: '10 Goldilocks laws, 23 lazy Poseidon2 laws, 10 SHA-256 + 10 SHA-512 laws (whole-algorithm compress_spec + compressHw_spec), 7 ML-KEM-768 laws, 11 hash.clv laws (50.7 ms via proof by ring), 18 hashmap.clv SWAR/probe laws, derived Eq.lawful, and binary search loop invariants.' },
-      { name: 'Removed Overflow & Bounds Checks', scope: 'Proven Certificate Checker', detail: 'Arithmetic and array checks are ON by default. A check is deleted only when range analysis or a machine-checked linear certificate proves it unreachable (e.g., 1,903 checks removed in x25519.clv; 0 trap sites left in @noabort RESP2 parser).' },
+      { name: 'Program Laws & Contracts', scope: 'Word / Rec / Ring Kernels & Lean 4.34', detail: '10 Goldilocks laws, 23 lazy Poseidon2 laws, 10 SHA-256 + 10 SHA-512 laws (whole-algorithm compress_spec + compressHw_spec), 7 ML-KEM-768 laws, 11 hash.clvr laws (50.7 ms via proof by ring), 18 hashmap.clvr SWAR/probe laws, derived Eq.lawful, and binary search loop invariants.' },
+      { name: 'Removed Overflow & Bounds Checks', scope: 'Proven Certificate Checker', detail: 'Arithmetic and array checks are ON by default. A check is deleted only when range analysis or a machine-checked linear certificate proves it unreachable (e.g., 1,903 checks removed in x25519.clvr; 0 trap sites left in @noabort RESP2 parser).' },
       { name: 'Legalization Rewrites', scope: '108 Audited Lemmas (LegalizeProofs.lean)', detail: 'Per-target bitvector decompositions (64-bit pair ops, mulhiU, 32-bit limbs for JS/WGSL) carry audited Lean proofs verified by tests/trust/check.sh.' }
     ]
   },
@@ -500,7 +500,7 @@ export const TCB_CATEGORIES = {
     items: [
       { name: 'Optimizer Translation Validation', scope: 'SPEC-v3 §6.12 (+18.5% build time)', detail: 'Checks that every function\'s optimized Flow IR refines its unoptimized input across inlining, constant folding, pruning, promotion, field shadows, zero fills, ghost code, and linear check removals.' },
       { name: 'Constant-Time Secrecy Check', scope: '23/25 Crypto Modules (clever secrets)', detail: 'Statically rejects any branch, loop condition/measure, memory index, division, or trapping op that depends on Secret<T>. Explicit declassify marks every public boundary.' },
-      { name: 'Instruction Scheduler & Trap Counts', scope: 'Dependency Table + Remaining Traps', detail: 'Every reordered region (e.g. 244 regions in sha256.clv) is validated against the dependency graph, and every remaining trap site is itemized per function.' }
+      { name: 'Instruction Scheduler & Trap Counts', scope: 'Dependency Table + Remaining Traps', detail: 'Every reordered region (e.g. 244 regions in sha256.clvr) is validated against the dependency graph, and every remaining trap site is itemized per function.' }
     ]
   },
   tested: {
@@ -522,7 +522,7 @@ export const TCB_CATEGORIES = {
     items: [
       { name: 'Hardware Intrinsics', scope: 'Arm SHA2 / SHA512 / Keccak', detail: 'Proofs verify the hardware path against each intrinsic\'s reference body; CPU instruction conformance is listed under `assumed intrinsics` and tested on 10,000 random inputs.' },
       { name: 'Host ABI & Shared State', scope: 'Export Buffers, Locked<A>, Atomic<T>', detail: 'Exported C/wasm functions assume valid non-overlapping buffers and discard &mut memory after a trap. Locked/Atomic assume acquire/release mutexes and SC atomics (TSan-tested).' },
-      { name: 'Foreign & Unsafe Modules', scope: 'extern contracts & unsafe_buf.clv', detail: 'Any `extern` contract or `unsafe` block is itemized in the trust report; any dependency expanding its trust surface fails the build until reviewed in clever.lock.' }
+      { name: 'Foreign & Unsafe Modules', scope: 'extern contracts & unsafe_buf.clvr', detail: 'Any `extern` contract or `unsafe` block is itemized in the trust report; any dependency expanding its trust surface fails the build until reviewed in clever.lock.' }
     ]
   },
   trusted: {
@@ -542,7 +542,7 @@ export const MUTANTS = [
   {
     id: 'goldilocks-canon',
     label: 'Goldilocks: >= to >',
-    file: 'examples/goldilocks_laws.clv:27',
+    file: 'examples/goldilocks_laws.clvr:27',
     delLine: '- private fun canon(x: U64): U64 = if (x >= P) { x - P } else { x }',
     addLine: '+ private fun canon(x: U64): U64 = if (x > P) { x - P } else { x }',
     caughtBy: 'canon_lt (clever kernel: bv)',
@@ -552,7 +552,7 @@ export const MUTANTS = [
   {
     id: 'sha256-window',
     label: 'SHA-256: Window Index',
-    file: 'lib/crypto/sha256.clv:197',
+    file: 'lib/crypto/sha256.clvr:197',
     delLine: '- w[s & 15] = schedule(w[(s + 14) & 15], w[(s + 9) & 15], w[(s + 1) & 15], w[s & 15])',
     addLine: '+ w[s & 15] = schedule(w[(s + 13) & 15], w[(s + 9) & 15], w[(s + 1) & 15], w[s & 15])',
     caughtBy: 'compress_spec (Lean 4 whole-algorithm proof)',
@@ -562,7 +562,7 @@ export const MUTANTS = [
   {
     id: 'mlkem-round',
     label: 'ML-KEM: Rounding Off-by-1',
-    file: 'lib/crypto/mlkem768.clv (compress10)',
+    file: 'lib/crypto/mlkem768.clvr (compress10)',
     delLine: '- (((x.toU64() << 11) + 3329) * 315094 >> 32) & 0x3FF',
     addLine: '+ (((x.toU64() << 11) + 3328) * 315094 >> 32) & 0x3FF',
     caughtBy: 'compress10_spec (clever kernel: bv)',
@@ -572,7 +572,7 @@ export const MUTANTS = [
   {
     id: 'utf8-mask',
     label: 'UTF-8: 3-Byte Mask',
-    file: 'lib/std/strings.clv (utf8Encode)',
+    file: 'lib/std/strings.clvr (utf8Encode)',
     delLine: '- out.push((0xE0 | (c >> 12)).truncU8())',
     addLine: '+ out.push((0xC0 | (c >> 12)).truncU8())',
     caughtBy: 'utf8_encodes_table (clever kernel: data)',

@@ -1,1 +1,1 @@
-err_poly_data_infer.clv:6:11: cannot infer T in `Maybe.Nothing`: annotate the expected type (`val x: Maybe<T> = ..`)
+err_poly_data_infer.clvr:6:11: cannot infer T in `Maybe.Nothing`: annotate the expected type (`val x: Maybe<T> = ..`)

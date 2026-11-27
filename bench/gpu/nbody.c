@@ -1,4 +1,4 @@
-/* Driver for bench/gpu/nbody.clv (bench/gpu/run.sh): N bodies on a deterministic
+/* Driver for bench/gpu/nbody.clvr (bench/gpu/run.sh): N bodies on a deterministic
  * pseudo-random cloud, `accel` (exact F32) or, with a third argument `fast`, `accelFast`
  * (FastF32) run REPS times after one warm-up; prints the best time per call, pairs per
  * nanosecond, a checksum of the accelerations' bits and their largest distance in ulps

@@ -13,28 +13,28 @@ trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity 
            wasm engine              the host engine runs the module as the wasm specification says
            CPU                      executes the instructions as documented
 
-function sha512Finish  (lib/crypto/ed25519.clv:481)
+function sha512Finish  (lib/crypto/ed25519.clvr:481)
   checks      remaining      bounds 1
               removed        overflow (linear (1 facts, certificate checked)) 1
-function sha512  (lib/crypto/ed25519.clv:496)
+function sha512  (lib/crypto/ed25519.clvr:496)
   checks      remaining      none
               removed        bounds (range) 1, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1, bounds (linear (1 facts, certificate checked)) 1
-function sha512Ram  (lib/crypto/ed25519.clv:506)
+function sha512Ram  (lib/crypto/ed25519.clvr:506)
   checks      remaining      overflow 1
               removed        bounds (range) 8, bounds (branch) 2, overflow (range) 2, overflow (branch) 1, bounds (linear (1 facts, certificate checked)) 2, overflow (linear (2 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1
-function scNaf  (lib/crypto/ed25519.clv:612)
+function scNaf  (lib/crypto/ed25519.clvr:612)
   checks      remaining      shift 1, overflow 1
               removed        overflow (range) 1, overflow (linear (2 facts, certificate checked)) 2, shift (linear (3 facts, certificate checked)) 1
-function edAddB  (lib/crypto/ed25519.clv:700)
+function edAddB  (lib/crypto/ed25519.clvr:700)
   checks      remaining      overflow 1, bounds 2
               removed        overflow (linear (2 facts, certificate checked)) 2, overflow (linear (1 facts, certificate checked)) 2, bounds (linear (2 facts, certificate checked)) 4
-function edSubB  (lib/crypto/ed25519.clv:711)
+function edSubB  (lib/crypto/ed25519.clvr:711)
   checks      remaining      overflow 1, bounds 2
               removed        overflow (linear (2 facts, certificate checked)) 2, overflow (linear (1 facts, certificate checked)) 2, bounds (linear (2 facts, certificate checked)) 4
-function edDoubleScalarMul  (lib/crypto/ed25519.clv:724)
+function edDoubleScalarMul  (lib/crypto/ed25519.clvr:724)
   checks      remaining      overflow 2
               removed        shift (range) 4, overflow (range) 10, bounds (range) 12, overflow (linear (1 facts, certificate checked)) 6
-function edVerifyEncoded  (lib/crypto/ed25519.clv:827)
+function edVerifyEncoded  (lib/crypto/ed25519.clvr:827)
   checks      remaining      unreachable 1
-function ed25519_verify_zip215  (lib/crypto/ed25519.clv:878)
+function ed25519_verify_zip215  (lib/crypto/ed25519.clvr:878)
   checks      remaining      unreachable 2

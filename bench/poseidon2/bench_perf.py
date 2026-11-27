@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The Poseidon2 benchmark behind docs/perf/PERF.md: Clever against Rust, in one run.
 
-Sources: examples/poseidon2.clv (canonical field elements) and examples/poseidon2_lazy.clv
-(noncanonical words, proven field laws); more with `--variant name=path.clv`.
+Sources: examples/poseidon2.clvr (canonical field elements) and examples/poseidon2_lazy.clvr
+(noncanonical words, proven field laws); more with `--variant name=path.clvr`.
 Every Clever source is built three ways:
   * native `c-O3`:    `clever c` + clang -O3 (the plain build);
   * native `c-it100`: the same C with -O3 -mllvm -inline-threshold=100 (a tuned build,
@@ -66,8 +66,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     compiler = ROOT / ".lake/build/bin/clever"
 
-    sources = [("canonical", ROOT / "examples/poseidon2.clv"),
-               ("lazy", ROOT / "examples/poseidon2_lazy.clv")]
+    sources = [("canonical", ROOT / "examples/poseidon2.clvr"),
+               ("lazy", ROOT / "examples/poseidon2_lazy.clvr")]
     for v in opts.variant:
         name, _, path = v.partition("=")
         sources.append((name, Path(path).resolve()))

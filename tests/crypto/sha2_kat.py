@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Known-answer tests for lib/crypto/sha256.clv and sha512.clv on the compiled targets.
+"""Known-answer tests for lib/crypto/sha256.clvr and sha512.clvr on the compiled targets.
 
 Runs the complete NIST CAVP byte-oriented files in tests/vectors/nist-sha for each algorithm
 (ShortMsg, LongMsg and the 100,000-hash Monte Carlo test), plus messages of every length
@@ -66,7 +66,7 @@ def main(argv):
     bad = 0
     for alg in (sha2_model.Sha2(32), sha2_model.Sha2(64)):
         name = alg.name
-        src = os.path.join(ROOT, "lib", "crypto", name + ".clv")
+        src = os.path.join(ROOT, "lib", "crypto", name + ".clvr")
         if (names and name not in names) or not os.path.exists(src):
             continue
         text, nmsg = vectors(alg)

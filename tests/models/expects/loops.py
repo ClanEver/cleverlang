@@ -1,4 +1,4 @@
-"""Expected outputs of the `loops` cases of SPEC-v2 §5 (tests/cases/loop_*.clv): `break`
+"""Expected outputs of the `loops` cases of SPEC-v2 §5 (tests/cases/loop_*.clvr): `break`
 in every kind of loop, and `while (c) decreases (m)` with its measure check. Loaded by
 tools/gen_case_expects.py, which calls `register`.
 

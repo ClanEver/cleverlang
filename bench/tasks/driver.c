@@ -1,4 +1,4 @@
-/* bench/tasks/run.sh: times one export of bench/tasks/tasks.clv, best of REPS runs.
+/* bench/tasks/run.sh: times one export of bench/tasks/tasks.clvr, best of REPS runs.
  * Usage: driver PROG A B C REPS -> "PROG A B C RESULT SECONDS". */
 #include <inttypes.h>
 #include <stdio.h>

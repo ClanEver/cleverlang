@@ -10,8 +10,8 @@ mkdir -p "$OUT"
 for src in lib/crypto/sha256 lib/crypto/blake2b lib/crypto/keccak lib/crypto/x25519 \
            lib/crypto/ed25519 examples/poseidon2; do
   n=$(basename "$src")
-  "$C" wasm "$src.clv" -o "$OUT/$n.wasm"
-  "$C" js "$src.clv" -o "$OUT/$n.mjs"
+  "$C" wasm "$src.clvr" -o "$OUT/$n.wasm"
+  "$C" js "$src.clvr" -o "$OUT/$n.mjs"
 done
 [[ -n "${BUILD_ONLY:-}" ]] && exit 0
 [[ -d bench/js/npm/node_modules/@noble ]] || (cd bench/js/npm && npm ci --ignore-scripts)

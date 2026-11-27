@@ -1,4 +1,4 @@
-/* bench/scale: time one export of scale.clv, with the command line of bench/scale/rust
+/* bench/scale: time one export of scale.clvr, with the command line of bench/scale/rust
  * (encode N REPS | decode FILE REPS); the timing of bench/jsonstd/driver.c.
  * Prints `clever result best_seconds` (see below for what one rep is). stringify and encode write their
  * text to FILE.out.clever and people-N.clever. */

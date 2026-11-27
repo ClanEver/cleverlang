@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected values for lib/crypto/ecdsa.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+"""Expected values for lib/crypto/ecdsa.clvr (SPEC-v1 §1.2 rule 5: never from Clever).
 
 Sources (tests/vectors/crypto, Project Wycheproof `testvectors_v1/` at commit
 d5f724a21e449bbf8f142e032a6bf86884f2851c, Apache-2.0, unmodified):
@@ -249,7 +249,7 @@ def cases(native):
     return out
 
 
-# secp256k1's endomorphism split (lib/crypto/weierstrass.clv `mulGlv`, libsecp256k1's
+# secp256k1's endomorphism split (lib/crypto/weierstrass.clvr `mulGlv`, libsecp256k1's
 # secp256k1_scalar_split_lambda): k = k1 + k2 lambda mod n with |k1|, |k2| < 2^128, which
 # the 26 signed windows of a half need.
 K256_GLV = dict(

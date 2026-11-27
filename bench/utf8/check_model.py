@@ -9,7 +9,7 @@ import subprocess
 p=argparse.ArgumentParser()
 p.add_argument("--compiler",type=Path,required=True)
 o=p.parse_args()
-source=Path(__file__).resolve().parent/"validate.clv"
+source=Path(__file__).resolve().parent/"validate.clvr"
 rng=random.Random(714920)
 cases=[b"",b"hello",b"\x00",b"\xef\xbb\xbf",b"\xf4\x8f\xbf\xbf",
        b"\xc0\x80",b"\xe0\x80\x80",b"\xed\xa0\x80",b"\xf0\x80\x80\x80",

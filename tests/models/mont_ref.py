@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected outputs of examples/mont.clv, from Python big integers.
+"""Expected outputs of examples/mont.clvr, from Python big integers.
 
 `montN(r, a, b)` must set r = a * b * R^-1 mod p with R = 2^(64 N); `add4` / `sub4` are the
 modular sum and difference. The inputs are reduced (< p), as the functions require. The
@@ -33,11 +33,11 @@ def render(ls):
 
 
 def check_constants():
-    src = open(os.path.join(ROOT, "examples", "mont.clv")).read()
+    src = open(os.path.join(ROOT, "examples", "mont.clvr")).read()
     for name, p, n in (("4", R_FR, 4), ("6", P_FQ, 6)):
         m = re.search(r"const P%s: Array<U64, %d> =\s*\[([^\]]*)\]" % (name, n), src)
         got = [int(x.strip(), 16) for x in m.group(1).split(",")]
-        assert got == limbs(p, n), f"P{name} in examples/mont.clv is not the modulus"
+        assert got == limbs(p, n), f"P{name} in examples/mont.clvr is not the modulus"
         inv = int(re.search(r"const INV%s: U64 = (0x[0-9a-f]+)" % name, src).group(1), 16)
         assert inv == (-pow(p, -1, 1 << 64)) % (1 << 64), f"INV{name} is not -p^-1 mod 2^64"
 

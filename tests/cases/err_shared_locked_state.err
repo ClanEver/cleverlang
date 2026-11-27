@@ -1,1 +1,1 @@
-err_shared_locked_state.clv:7:11: the state of `locked class C` holds scalars, `Bytes`, `Buf`s of scalars and records of those; `C.a` has type Atomic$U64 (SPEC-v3 §10.12)
+err_shared_locked_state.clvr:7:11: the state of `locked class C` holds scalars, `Bytes`, `Buf`s of scalars and records of those; `C.a` has type Atomic$U64 (SPEC-v3 §10.12)

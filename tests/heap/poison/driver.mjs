@@ -1,4 +1,4 @@
-// tests/heap/poison/run.sh: the calls of peek.expect against a wasm build of peek.clv
+// tests/heap/poison/run.sh: the calls of peek.expect against a wasm build of peek.clvr
 // (`node driver.mjs peek.wasm`), one line each.
 import { readFileSync } from "node:fs";
 

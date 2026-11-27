@@ -249,7 +249,7 @@ async function startWebGPU(canvas, badge) {
 
   if (badge) {
     badge.textContent = hasCompute > 0.5
-      ? 'Compiled from .clv · Live clever wgsl + clever js'
+      ? 'Compiled from .clvr · Live clever wgsl + clever js'
       : 'WebGPU Optical Prism · clever js physics active';
   }
 
@@ -402,7 +402,7 @@ function startWebGL2(canvas, badge) {
   const uIor = gl.getUniformLocation(prog, 'u_ior');
   const uScr = gl.getUniformLocation(prog, 'u_scroll');
 
-  if (badge) badge.textContent = 'Compiled from .clv · clever js physics + WebGL2 fallback';
+  if (badge) badge.textContent = 'Compiled from .clvr · clever js physics + WebGL2 fallback';
   const start = performance.now();
 
   function frame(now) {
@@ -455,14 +455,14 @@ export function initGlassCanvas() {
       if (!startWebGL2(canvas, badge)) {
         canvas.style.display = 'none';
         if (fallback) fallback.classList.add('active');
-        if (badge) badge.textContent = 'Compiled from .clv · clever js active (SVG optical fallback)';
+        if (badge) badge.textContent = 'Compiled from .clvr · clever js active (SVG optical fallback)';
       }
     })
     .catch(() => {
       if (!startWebGL2(canvas, badge)) {
         canvas.style.display = 'none';
         if (fallback) fallback.classList.add('active');
-        if (badge) badge.textContent = 'Compiled from .clv · clever js active (SVG optical fallback)';
+        if (badge) badge.textContent = 'Compiled from .clvr · clever js active (SVG optical fallback)';
       }
     });
 }

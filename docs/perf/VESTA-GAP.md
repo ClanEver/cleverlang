@@ -1,6 +1,6 @@
 # Vesta MSM: where the gap to Zakura is (2026-11-10)
 
-Three independent investigations of `lib/crypto/vesta.clv` (main at ad030e9) against
+Three independent investigations of `lib/crypto/vesta.clvr` (main at ad030e9) against
 zakura-pasta-curves 4.0.0's generic GLV multiexp (features as deployed, aarch64-asm on, no
 `orbits`, one thread), 2,048 terms, c = 9, the same inputs as `msm_census.py`. The scripts
 and raw data were scratch files of that session; the numbers below are the record.
@@ -46,7 +46,7 @@ instruction counts).
 | the same with 4 lanes | +1.2M | 0.93-0.94 |
 | level-loop early exit alone | -1.08M | about 0.99 |
 | 2 lanes, not interleaved | +0.8M | about 0.99 |
-| Zakura's CIOS multiply transcribed into `pasta.clv` | +6.5M | about 1.10 (worse) |
+| Zakura's CIOS multiply transcribed into `pasta.clvr` | +6.5M | about 1.10 (worse) |
 
 Statement order is the lever, as in X25519 (docs/perf/X25519.md).
 
@@ -146,7 +146,7 @@ round holds 2 n W = 327,680 points (21 MB per level), which the caches no longer
 | 2,048 | 1.10x generic | 0.93x generic | 0.71x generic, 1.07x prepared |
 | 16,384 | 1.12x generic | 0.97x generic | 0.88x generic |
 
-### The scheduling pass costs vesta.clv about 20M instructions
+### The scheduling pass costs vesta.clvr about 20M instructions
 
 The §6 scheduling pass (842a505) landed while this work ran. With `clever c --opt-off sched`
 the same source compiles to far fewer instructions, and now also to fewer cycles (2,048
@@ -175,7 +175,7 @@ function is the obvious lever.
   de Bruijn table is not recognized by clang) and the `eta < 0` branch mispredicts.
 - Fixed bases at 16,384 terms are memory-bound in the bucket trees; splitting the tree
   rounds (as `vesta_msm` does) should recover part of the model's 0.69x.
-- tests/perf/expect: the static trap-site pins of vesta.clv (`checks.toml` 118, now 366
+- tests/perf/expect: the static trap-site pins of vesta.clvr (`checks.toml` 118, now 366
   with the new functions, and `roundBuckets` 37, now 55) fail; they were pinned on the old
   code and are not re-pinned here. The check executions of one 2,048-term MSM fell from
   999,918 to 946,987.

@@ -1,9 +1,9 @@
-# SPEC-v1 §8: one block of lib/crypto/sha512.clv's `sha512CompressHw` on an arm64 CPU with the
+# SPEC-v1 §8: one block of lib/crypto/sha512.clvr's `sha512CompressHw` on an arm64 CPU with the
 # SHA512 extension: 40 SHA512H and 40 SHA512H2 (two rounds each), 32 SHA512SU0 and 32
 # SHA512SU1 (two schedule words each), straight-line, with no call and no branch. clang
 # keeps the block function out of line at -O3 (the export is a single tail call), so the
 # inline threshold is raised to look at it inside the export.
-source = "tests/hw/sha512_kernel.clv"
+source = "tests/hw/sha512_kernel.clvr"
 function = "sha512_block"
 arch = "arm64"
 flags = ["-O3", "-march=armv8.2-a+sha2+sha3", "-mllvm", "-inline-threshold=10000"]

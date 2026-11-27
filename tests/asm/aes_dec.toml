@@ -1,7 +1,7 @@
 # SPEC-v1 §8: one block of AES-128 decryption through aesDecRound and aesDecLastRound on an arm64
 # CPU with the AES extension: 10 AESD with the round keys as key operand, 9 AESIMC, each right
 # after its AESD, and one EOR for the last round key, with no call and no branch.
-source = "tests/hw/aes_kernel.clv"
+source = "tests/hw/aes_kernel.clvr"
 function = "aes128_dec"
 arch = "arm64"
 flags = ["-O3", "-march=armv8.2-a+aes"]

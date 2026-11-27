@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`tbl16` with secret operands, on every lowering (SPEC-v1 §7.1). Run by tests/sec/run.sh.
 
-tests/cases/sec_tbl16.clv is compiled by `clever c`, `clever wasm`, `clever wasm --direct`
+tests/cases/sec_tbl16.clvr is compiled by `clever c`, `clever wasm`, `clever wasm --direct`
 (with and without SIMD) and `clever js`. Its C is built for every arm of `clv_tbl16`: AArch64
 TBL, x86-64 with SSSE3 (PSHUFB), x86-64 without it, wasm32 without SIMD, and the portable arm
 forced with -DCLEVER_NO_HW. Then
@@ -33,7 +33,7 @@ OUT = os.path.join(ROOT, "out", "sec")
 CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
 CC = os.environ.get("CC", "clang")
 LEVELS = ["-O1", "-O2", "-O3", "-Os"]
-SRC = os.path.join(ROOT, "tests", "cases", "sec_tbl16.clv")
+SRC = os.path.join(ROOT, "tests", "cases", "sec_tbl16.clvr")
 # function: number of pointer parameters (they come first)
 FUNCS = {"tblBoth": 3, "sbox4": 2, "secretTable": 3, "oneLane": 1, "declassified": 1}
 DARWIN = platform.system() == "Darwin"
@@ -406,18 +406,18 @@ def main():
 
     # the scans see what they are for
     ctl = os.path.join(OUT, "tbl16_control")
-    open(ctl + ".clv", "w").write(CONTROL)
-    sh([CLEVER, "c", ctl + ".clv", "-o", ctl + ".c"])
+    open(ctl + ".clvr", "w").write(CONTROL)
+    sh([CLEVER, "c", ctl + ".clvr", "-o", ctl + ".c"])
     for name, flags, scan, _ in arms():
         if "-DCLEVER_NO_HW" in flags:
             # -O1: at -O2 clang 21 makes the loop over the lanes a TBL on arm64
             asm = sh([CC, "-std=c11", "-O1", *flags, "-S", ctl + ".c", "-o", "-"]).stdout
             hits = scan(body_of(asm, "tblBoth"), 3)
             report(bool(hits), f"control {name}: lookup16 is found to read its table or branch ({len(hits)} places)")
-    sh([CLEVER, "wasm", "--direct", ctl + ".clv", "-o", ctl + ".wasm"], {"CLEVER_WASM_DIRECT_SIMD": "0"})
+    sh([CLEVER, "wasm", "--direct", ctl + ".clvr", "-o", ctl + ".wasm"], {"CLEVER_WASM_DIRECT_SIMD": "0"})
     hits = [l for n, b in wasm_functions(ctl + ".wasm").items() if n == "tblBoth" for l in wasm_scan(b, 3)]
     report(bool(hits), f"control wasm --direct without SIMD ({len(hits)} places)")
-    sh([CLEVER, "js", ctl + ".clv", "-o", ctl + ".mjs"])
+    sh([CLEVER, "js", ctl + ".clvr", "-o", ctl + ".mjs"])
     hits = js_scan(open(ctl + ".mjs").read(), "tblBoth")
     report(any("?" in l for l in hits), f"control JS ({len(hits)} places)")
     sys.exit(1 if bad else 0)

@@ -1,1 +1,1 @@
-err_poly_stored_template.clv:4:25: `twice` cannot be stored as a function value: only a plain function (not a template, generic, `suspend`, `extern`, `kernel` or `comptime` one) can (SPEC-v3 §3.5 P6)
+err_poly_stored_template.clvr:4:25: `twice` cannot be stored as a function value: only a plain function (not a template, generic, `suspend`, `extern`, `kernel` or `comptime` one) can (SPEC-v3 §3.5 P6)

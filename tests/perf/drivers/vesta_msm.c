@@ -1,4 +1,4 @@
-/* One Vesta MSM (lib/crypto/vesta.clv) between clv_prof_begin / clv_prof_end, for
+/* One Vesta MSM (lib/crypto/vesta.clvr) between clv_prof_begin / clv_prof_end, for
    `clever profile` and counting builds (SPEC-v2 §7.1, §7.3, tests/perf/expect).
    Usage: vesta_msm DATA n c [reps]
    DATA: 8n canonical base limbs (x, y) then 4n scalar limbs, little-endian u64, as

@@ -61,7 +61,7 @@ law append_len(a: List8, b: List8): len(appendList(a, b)) == len(a) +% len(b)
 
 ### Example: Lean 4 Proof (`proof by lean:`)
 
-When a claim goes beyond bit-blasting or built-in kernel tactics, drop into Lean 4 tactics right inside the `.clv` file. `clever prove` checks the proof with Lean's kernel and audits its axioms (only `propext`, `Classical.choice`, `Quot.sound` are permitted — no `sorryAx` or native `bv_decide` axioms):
+When a claim goes beyond bit-blasting or built-in kernel tactics, drop into Lean 4 tactics right inside the `.clvr` file. `clever prove` checks the proof with Lean's kernel and audits its axioms (only `propext`, `Classical.choice`, `Quot.sound` are permitted — no `sorryAx` or native `bv_decide` axioms):
 
 ```clever prove
 fun double(x: U64): U64 = x +% x
@@ -76,7 +76,7 @@ law double_is_mul2(x: U64): double(x) == x *% 2u64
     omega
 ```
 
-*(Inspect the generated Lean goal for any file with `clever lean F.clv -o Model.lean`.)*
+*(Inspect the generated Lean goal for any file with `clever lean F.clvr -o Model.lean`.)*
 
 ---
 
@@ -86,8 +86,8 @@ Proofs in Clever are not just documentation — **proofs pay rent in speed**.
 
 - `requires P` states a caller precondition. Inside the body, the optimizer assumes `P` to eliminate redundant overflow and bounds checks.
 - `ensures Q` states a postcondition on `result`. Once proven (and passed via `--use-proofs manifest.json`), callers assume `Q` automatically, discharging downstream `requires` and bounds checks across function boundaries.
-- `invariant I` on a `while` loop states an inductive invariant proven by the kernel; with `--use-proofs`, it eliminates bounds checks inside the loop body (used by `lib/std/collections.clv`'s `lowerBound` and `upperBound`).
-- `@noabort` asserts that **zero runtime trap sites survive optimization** (modulo out-of-memory resource traps). Enforce it in CI with `clever c F.clv --require-noabort`. Note that an `export fun` with `requires` keeps a boundary precondition check for untrusted callers, so `@noabort` exports validate their inputs explicitly (as in `apps/kv/resp.clv`).
+- `invariant I` on a `while` loop states an inductive invariant proven by the kernel; with `--use-proofs`, it eliminates bounds checks inside the loop body (used by `lib/std/collections.clvr`'s `lowerBound` and `upperBound`).
+- `@noabort` asserts that **zero runtime trap sites survive optimization** (modulo out-of-memory resource traps). Enforce it in CI with `clever c F.clvr --require-noabort`. Note that an `export fun` with `requires` keeps a boundary precondition check for untrusted callers, so `@noabort` exports validate their inputs explicitly (as in `apps/kv/resp.clvr`).
 
 ```clever prove
 const LIMIT: U64 = 1_000_000u64
@@ -121,11 +121,11 @@ export fun searchBound(b: &Buf<U64>, x: U64): U64 {
 }
 ```
 
-Use `clever checks F.clv` to see every trap site that survived optimization and why it was kept:
+Use `clever checks F.clvr` to see every trap site that survived optimization and why it was kept:
 
 ```sh
-clever checks F.clv --target c
-clever checks F.clv --input         # only trap sites reachable from untrusted export inputs
+clever checks F.clvr --target c
+clever checks F.clvr --input         # only trap sites reachable from untrusted export inputs
 ```
 
 ---
@@ -136,31 +136,31 @@ A proof of a vacuous law (`false || ...`) proves nothing. Clever ships built-in 
 
 ```sh
 # Property-test every law (especially laws without a `proof by` yet)
-clever test F.clv --n 1000
+clever test F.clvr --n 1000
 
 # Plain-English explanation of what each law states
-clever laws F.clv --explain
+clever laws F.clvr --explain
 
 # Flag laws whose precondition is rarely or never satisfied
-clever laws F.clv --vacuity
+clever laws F.clvr --vacuity
 
 # Search for counterexamples to broken laws
-clever laws F.clv --cex
+clever laws F.clvr --cex
 
 # Mutation-test specifications: plant bugs in code and verify laws catch them
-clever spec-mutate F.clv
+clever spec-mutate F.clvr
 
 # The same with proofs instead of tests: which changes do the proven laws not notice?
-clever mutate F.clv
+clever mutate F.clvr
 
 # Differential equivalence check between two functions (e.g. fast vs spec)
-clever equiv F.clv fastFn specFn
+clever equiv F.clvr fastFn specFn
 ```
 
 Cross-check Clever kernel laws against Lean's own kernel as a second opinion:
 
 ```sh
-clever prove F.clv --via lean
+clever prove F.clvr --via lean
 ```
 
 ---
@@ -168,7 +168,7 @@ clever prove F.clv --via lean
 ## One Command: `clever gate`
 
 ```sh
-clever gate F.clv -o receipt.json
+clever gate F.clvr -o receipt.json
 ```
 
 runs every check at once (`@noabort`, all laws proven, axioms, no trap or heap identifier in the
@@ -183,9 +183,9 @@ recorded. [The guide](../guides/GATE.md) has the checks, the exit codes and the 
 `clever prove` keeps what it found in `out/proof-cache` (`--cache DIR`), under keys that cover what each law depends on: editing one function, or a comment, leaves the laws that do not reach it. While editing, `--incremental` is the fast loop: it takes every verdict the cache has and proves the rest.
 
 ```sh
-clever prove F.clv --incremental     # cached verdicts are marked `cached`; writes no manifest
-clever prove F.clv                   # Clever's kernel checks every law; writes the manifest
-clever prove F.clv --verify F.proofs.json   # no cache at all, Lean included
+clever prove F.clvr --incremental     # cached verdicts are marked `cached`; writes no manifest
+clever prove F.clvr                   # Clever's kernel checks every law; writes the manifest
+clever prove F.clvr --verify F.proofs.json   # no cache at all, Lean included
 ```
 
 Only runs without `--incremental` write a manifest, and in them Clever's kernel checks every law again (from cached certificates and proof objects, so without the search). `CLEVER_PROVE_CACHE` names a directory shared by several checkouts; whoever can write it can make `--incremental` print a wrong verdict, but not license an assumption (SPEC-v1 §11.4).
@@ -197,9 +197,9 @@ Only runs without `--incremental` write a manifest, and in them Clever's kernel 
 ### Per-Build Trust Reports
 
 ```sh
-clever prove F.clv -o F.proofs.json
-clever trust F.clv --target c --use-proofs F.proofs.json
-clever c F.clv -o out.c --use-proofs F.proofs.json --trust-report out.trust.json
+clever prove F.clvr -o F.proofs.json
+clever trust F.clvr --target c --use-proofs F.proofs.json
+clever c F.clvr -o out.c --use-proofs F.proofs.json --trust-report out.trust.json
 ```
 
 Every report itemizes:

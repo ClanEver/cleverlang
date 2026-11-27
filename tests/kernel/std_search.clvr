@@ -1,0 +1,25 @@
+// The searches of std (lib/std/collections.clvr, SPEC-v3 §17.4) with lowerBound opaque: the data
+// kernel proves that lowerBound never answers past the end (from its loop's proven invariant), and
+// then binarySearch's specification by rewriting the call with that law instead of unfolding the
+// loop (`simp [lower_bound_spec]`). The same two laws are stated in lib/std/collections.clvr, whose
+// own `clever prove` does not reach the kernel while its model fails to check (the `.mono` proofs
+// of the sorting networks time out); this program instantiates only the searches.
+import std.*
+
+law lower_bound_spec(b: Buf<U64>, x: U64): b.lowerBound(x) <= b.len
+  proof by simp
+
+fun searchLaw(b: &Buf<U64>, x: U64): Bool {
+  val r = b.binarySearch(x)
+  val i = b.lowerBound(x)
+  if (r == null) { i == b.len || b[i] != x } else { r == i && i < b.len && b[i] == x }
+}
+
+law binary_search_spec(b: Buf<U64>, x: U64): searchLaw(b, x)
+  proof by simp [lower_bound_spec]
+
+export fun go(n: U64, x: U64): U64 {
+  var u = Buf<U64>()
+  for (i in 0u64 until n) { u.push(3u64 * i) }
+  u.binarySearch(x) ?: 18446744073709551615u64
+}

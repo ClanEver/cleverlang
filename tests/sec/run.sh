@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Secret data: what the differential suite cannot see (SPEC-v1 §9.6).
 #
-#   1. Labels do not change the code: tests/sec/labels.clv and its copy with its types
+#   1. Labels do not change the code: tests/sec/labels.clvr and its copy with its types
 #      labelled (`U64` as `Secret<U64>`, the elements of `Array<U8, 16>`, `Vec<U8, 16>`)
 #      compile to byte-identical C (native and wasm dialect).
 #   2. Clever/Tests/Secrecy.lean: the wasm expansion and the model term of `ctSelect`
@@ -11,7 +11,7 @@
 #      and no `if` / `br_if` in the wasm from the LLVM route.
 #   4. tests/sec/check_tbl16.py: `tbl16` on every lowering (SKIP_TBL16=1 leaves it out).
 #
-# 1 also covers the hardware intrinsics: the AES kernels of tests/hw/aes_kernel.clv with every
+# 1 also covers the hardware intrinsics: the AES kernels of tests/hw/aes_kernel.clvr with every
 # byte array Secret compile to the same C.
 #
 # The error cases (tests/cases/err_sec_*) and the value tests (tests/cases/sec_*) run in
@@ -27,14 +27,14 @@ mkdir -p "$OUT"
 echo "== labels do not change the generated code"
 # every type position: `U64` as a word (`toU64`, `truncU64` and the suffix `u64` are not),
 # `Array<U8, 16>`, and `Vec<U8, 16>` as a declared type (not `Vec<U8, 16>.loadLe`)
-perl -pe 'next if m{^\s*//}; s/\bU64\b/Secret<U64>/g; s/\bArray<U8, 16>/Array<Secret<U8>, 16>/g; s/(: )(Vec<U8, 16>)(?= =)/$1Secret<$2>/g' tests/sec/labels.clv > "$OUT/labels_secret.clv"
+perl -pe 'next if m{^\s*//}; s/\bU64\b/Secret<U64>/g; s/\bArray<U8, 16>/Array<Secret<U8>, 16>/g; s/(: )(Vec<U8, 16>)(?= =)/$1Secret<$2>/g' tests/sec/labels.clvr > "$OUT/labels_secret.clvr"
 for t in 'Secret<U64>' 'Array<Secret<U8>, 16>' ': Secret<Vec<U8, 16>> ='; do
-  grep -qF "$t" "$OUT/labels_secret.clv"
+  grep -qF "$t" "$OUT/labels_secret.clvr"
 done
-"$CLEVER" check "$OUT/labels_secret.clv" > /dev/null
+"$CLEVER" check "$OUT/labels_secret.clvr" > /dev/null
 for cmd in c wasm-c; do
-  "$CLEVER" $cmd tests/sec/labels.clv -o "$OUT/labels_public.$cmd.c"
-  "$CLEVER" $cmd "$OUT/labels_secret.clv" -o "$OUT/labels_secret.$cmd.c"
+  "$CLEVER" $cmd tests/sec/labels.clvr -o "$OUT/labels_public.$cmd.c"
+  "$CLEVER" $cmd "$OUT/labels_secret.clvr" -o "$OUT/labels_secret.$cmd.c"
   if cmp -s "$OUT/labels_public.$cmd.c" "$OUT/labels_secret.$cmd.c"; then
     echo "ok   clever $cmd: byte-identical ($(wc -c < "$OUT/labels_public.$cmd.c" | tr -d ' ') bytes)"
   else
@@ -46,11 +46,11 @@ done
 
 # every byte array and vector result of the AES kernels
 perl -pe 's/\bArray<U8,/Array<Secret<U8>,/g; s/\): Vec<U8, 16> =/): Secret<Vec<U8, 16>> =/' \
-  tests/hw/aes_kernel.clv > "$OUT/aes_secret.clv"
-[[ $(grep -c 'Secret<U8>' "$OUT/aes_secret.clv") -ge 4 ]]
+  tests/hw/aes_kernel.clvr > "$OUT/aes_secret.clvr"
+[[ $(grep -c 'Secret<U8>' "$OUT/aes_secret.clvr") -ge 4 ]]
 for cmd in c wasm-c; do
-  "$CLEVER" $cmd tests/hw/aes_kernel.clv -o "$OUT/aes_public.$cmd.c"
-  "$CLEVER" $cmd "$OUT/aes_secret.clv" -o "$OUT/aes_secret.$cmd.c"
+  "$CLEVER" $cmd tests/hw/aes_kernel.clvr -o "$OUT/aes_public.$cmd.c"
+  "$CLEVER" $cmd "$OUT/aes_secret.clvr" -o "$OUT/aes_secret.$cmd.c"
   if cmp -s "$OUT/aes_public.$cmd.c" "$OUT/aes_secret.$cmd.c"; then
     echo "ok   clever $cmd: the AES kernels on secrets are byte-identical"
   else

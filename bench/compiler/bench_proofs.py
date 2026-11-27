@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Do the proofs pay rent? One source, two builds, one run (SPEC-v1 §14.3).
 
-examples/goldilocks_contracts.clv is compiled without and with `--use-proofs` (the manifest
+examples/goldilocks_contracts.clvr is compiled without and with `--use-proofs` (the manifest
 is produced by `clever prove` first), linked into the same driver
 (bench/compiler/contracts/driver.c: `sumFirst` over 4096 elements) and timed as fresh
 processes in an alternating order that reverses every other round, after a discarded
@@ -19,7 +19,7 @@ import sys
 ROOT = next(p for p in __import__("pathlib").Path(__file__).resolve().parents
             if (p / "lakefile.toml").exists()).as_posix()
 OUT = os.path.join(ROOT, "out", "bench-proofs")
-SRC = os.path.join(ROOT, "examples", "goldilocks_contracts.clv")
+SRC = os.path.join(ROOT, "examples", "goldilocks_contracts.clvr")
 CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
 
 

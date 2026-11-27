@@ -1,10 +1,10 @@
 # SPEC-v1 §8: eight CTR blocks of AES-128 through aesEncRound4 and aesEncLastRound4
-# (Clever/Prelude/hw.clv, arms in Clever/Prim/Hw.lean) on an arm64 CPU with the AES extension:
+# (Clever/Prelude/hw.clvr, arms in Clever/Prim/Hw.lean) on an arm64 CPU with the AES extension:
 # 72 AESE/AESMC pairs, each AESMC right after its AESE (no other AESE, AESMC or EOR in between,
 # so the cores fuse them), and 8 AESE of the last round. The round keys are AESE's key operand: the only EORs are
 # the final ones (at most two per block: the last round key and the input, which a CPU with the
 # SHA-3 extension does in one EOR3). Straight-line, with no call and no branch.
-source = "tests/hw/aes_kernel.clv"
+source = "tests/hw/aes_kernel.clvr"
 function = "aes128_ctr8"
 arch = "arm64"
 flags = ["-O3", "-march=armv8.2-a+aes"]

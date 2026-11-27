@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The UTF-8 state machine of Clever/Prelude/text.clv (STR_UTF8_DFA), and its check.
+"""The UTF-8 state machine of Clever/Prelude/text.clvr (STR_UTF8_DFA), and its check.
 
   python3 tests/models/utf8_dfa.py table   print the table as a Clever constant
-  python3 tests/models/utf8_dfa.py check   exit 1 unless text.clv holds it and the machine
+  python3 tests/models/utf8_dfa.py check   exit 1 unless text.clvr holds it and the machine
                                            accepts exactly Python's UTF-8 on every sequence of
                                            up to 4 bytes from a set covering each boundary
 
@@ -18,7 +18,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SRC = os.path.join(ROOT, "Clever", "Prelude", "text.clv")
+SRC = os.path.join(ROOT, "Clever", "Prelude", "text.clvr")
 ACCEPT, ERROR, T1, T2, T3, E0, ED, F0, F4 = range(9)
 
 

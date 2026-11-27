@@ -1,0 +1,10 @@
+package dep
+
+// Fixture for `clever gate`: `app/plain.clvr` uses only `safe`, `app/risk.clvr` uses `risky`.
+fun safe(x: U32): U32 = x
+
+unsafe fun danger(x: U32): U32 = x
+
+fun risky(x: U32): U32 {
+  unsafe { danger(x) }
+}

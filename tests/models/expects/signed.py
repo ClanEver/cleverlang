@@ -10,7 +10,7 @@ before `MIN / -1` (`overflow`); `>>` is floor division by `2^k`; a conversion ke
 number (`toT`, `checkedT`) or the low bits (`truncT`). Nothing here is derived from
 `clever run`.
 
-`python3 tests/models/expects/signed.py` (re)writes the `tests/cases/sgn_*.clv` sources, which are
+`python3 tests/models/expects/signed.py` (re)writes the `tests/cases/sgn_*.clvr` sources, which are
 regular: one file per width with the same functions. The inputs are the edge grid
 `{MIN, MIN+1, -2, -1, 0, 1, 2, MAX-1, MAX}` squared plus 200 pairs from a seeded generator
 (half uniform bit patterns, half of magnitude below `2^(w/2)` so products sometimes fit).
@@ -168,7 +168,7 @@ SOURCES["sgn_conv"] = conv_source
 
 def write_sources(root):
     for name, gen in SOURCES.items():
-        with open(os.path.join(root, "tests", "cases", name + ".clv"), "w") as f:
+        with open(os.path.join(root, "tests", "cases", name + ".clvr"), "w") as f:
             f.write(gen())
 
 

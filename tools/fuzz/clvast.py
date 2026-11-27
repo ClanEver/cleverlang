@@ -2,7 +2,7 @@
 
 The fuzzer builds programs as trees of the classes below. Each tree can be
 
-* printed as `.clv` source (`emit_program`), with unsuffixed integer literals only where
+* printed as `.clvr` source (`emit_program`), with unsuffixed integer literals only where
   Clever's elaborator types them from context (`fix_literals` decides which literal needs
   a suffix, following the rules documented in `Clever/Core/Elab.lean`), and
 * evaluated by `Model`, a direct big-step evaluator written from the semantics in docs/spec/SPEC-v0.md

@@ -1,4 +1,4 @@
-/* bench/map/run.sh: time one export of map.clv. Usage: driver OP N REPS; prints
+/* bench/map/run.sh: time one export of map.clvr. Usage: driver OP N REPS; prints
  * `OP N result best_seconds` (best of REPS runs). The ops `finsert`, `flookup`, `fremove` run
  * the `*Fresh` exports with seed 1 + 1000003 k on repetition k (fresh keys every time); their
  * result is the sum over the repetitions. */

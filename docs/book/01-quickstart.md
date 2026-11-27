@@ -30,7 +30,7 @@ alias clever="$PWD/.lake/build/bin/clever"
 
 ## Your First Verified Program
 
-Save the following as `clamp.clv`. Notice three things immediately:
+Save the following as `clamp.clvr`. Notice three things immediately:
 
 1. Arithmetic (`+`, `-`, `*`) is **checked by default** — overflow traps rather than silently wrapping.
 2. `export fun` exposes a function to C, Wasm, and JS hosts.
@@ -72,17 +72,17 @@ law midpoint_in_range(a: U64, b: U64):
 ### 1. Type-check, ownership-check, and secrecy-check
 
 ```sh
-clever check clamp.clv
+clever check clamp.clvr
 # ok: 2 functions, 3 laws
 ```
 
 ### 2. Run in the reference interpreter
 
 ```sh
-clever run clamp.clv clamp 42 10 20
+clever run clamp.clvr clamp 42 10 20
 # 20
 
-clever run clamp.clv midpoint 18446744073709551614 18446744073709551615
+clever run clamp.clvr midpoint 18446744073709551614 18446744073709551615
 # 18446744073709551614
 ```
 
@@ -91,7 +91,7 @@ If an expression traps (overflow, division by zero, out-of-bounds index, failed 
 ### 3. Prove laws and emit a proof manifest
 
 ```sh
-clever prove clamp.clv -o clamp.proofs.json
+clever prove clamp.clvr -o clamp.proofs.json
 ```
 
 Each `proof by bv` law is translated from Core, bit-blasted, refuted by SAT, and its LRAT certificate is verified by Clever's kernel (`proven (clever kernel)`). The manifest `clamp.proofs.json` records each law's proof status keyed by the cryptographic hash of the code.
@@ -99,7 +99,7 @@ Each `proof by bv` law is translated from Core, bit-blasted, refuted by SAT, and
 ### 4. Inspect the trust report
 
 ```sh
-clever trust clamp.clv --use-proofs clamp.proofs.json
+clever trust clamp.clvr --use-proofs clamp.proofs.json
 ```
 
 `clever trust` lists five sections:
@@ -115,23 +115,23 @@ Use `--json` for machine-readable output, or pass `--trust-report report.json` d
 
 ## Compiling to Every Target
 
-From the same `clamp.clv` source:
+From the same `clamp.clvr` source:
 
 ### Native C (library or standalone executable)
 
 ```sh
 # Emit C11 source (build with clang -std=c11 -O3)
-clever c clamp.clv -o clamp.c --use-proofs clamp.proofs.json
+clever c clamp.clvr -o clamp.c --use-proofs clamp.proofs.json
 
 # Generate a matching C header or Rust FFI module with layout assertions
-clever header clamp.clv -o clamp.h
-clever rust clamp.clv -o clamp.rs
+clever header clamp.clvr -o clamp.h
+clever rust clamp.clvr -o clamp.rs
 ```
 
 For programs with `fun main(io: Io)` (see [Chapter 5](05-capabilities-concurrency-gpu.md)), `--exe` compiles and links a native executable directly:
 
 ```sh
-clever c hello.clv --exe -o hello
+clever c hello.clvr --exe -o hello
 ./hello
 ```
 
@@ -146,7 +146,7 @@ fun main(io: Io) {
 Run it in the interpreter without even invoking a C compiler:
 
 ```sh
-clever run hello.clv main
+clever run hello.clvr main
 # Hello from Clever!
 ```
 
@@ -155,7 +155,7 @@ clever run hello.clv main
 Compiles through freestanding wasm32 C and `clang`/`wasm-ld` (the consensus route):
 
 ```sh
-clever wasm clamp.clv -o clamp.wasm
+clever wasm clamp.clvr -o clamp.wasm
 ```
 
 ### JavaScript (`clever js`)
@@ -163,7 +163,7 @@ clever wasm clamp.clv -o clamp.wasm
 Emits a zero-dependency ES module (64-bit and 128-bit arithmetic automatically legalized to 32-bit limbs):
 
 ```sh
-clever js clamp.clv -o clamp.mjs
+clever js clamp.clvr -o clamp.mjs
 ```
 
 ### Lean 4 Model (`clever lean`)
@@ -171,7 +171,7 @@ clever js clamp.clv -o clamp.mjs
 Emits a core Lean 4.34 module with every function and `law` as a Lean theorem:
 
 ```sh
-clever lean clamp.clv -o ClampModel.lean
+clever lean clamp.clvr -o ClampModel.lean
 ```
 
 ---

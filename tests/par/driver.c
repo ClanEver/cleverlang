@@ -1,5 +1,5 @@
 /* tests/par/run.sh: hash the leaves of the sizes on the command line with
- * examples/par_hash.clv and print one FNV-1a-64 of the digests per size.
+ * examples/par_hash.clvr and print one FNV-1a-64 of the digests per size.
  * Leaf byte k of a message of n bytes with seed s is ((k * 2654435761 + s) >> 13) & 255,
  * the formula tests/par/check.py uses. */
 #include <inttypes.h>

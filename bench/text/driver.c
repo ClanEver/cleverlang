@@ -1,4 +1,4 @@
-/* bench/text/run.py: time one export of text.clv. Usage: driver OP ARG REPS; prints
+/* bench/text/run.py: time one export of text.clvr. Usage: driver OP ARG REPS; prints
  * `OP clever checksum best_ns` (best of REPS runs), as text_bench does for Rust. The
  * formatters' timed runs return the text's length; their checksum comes from one more run.
  * Their 10^5 values are generated here, untimed (as text_bench collects them first).

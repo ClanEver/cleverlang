@@ -13,7 +13,7 @@ import clvsig  # noqa: E402
 import difftest  # noqa: E402
 
 CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
-SRC = os.path.join(ROOT, "examples", "goldilocks_contracts.clv")
+SRC = os.path.join(ROOT, "examples", "goldilocks_contracts.clvr")
 OUT = os.path.join(ROOT, "out", "contracts")
 fails = 0
 
@@ -102,7 +102,7 @@ def main():
     check("(c) the proofs remove trap sites", traps(proofs) < traps(plain),
           f"{traps(plain)} without, {traps(proofs)} with --use-proofs")
     # (d) editing one token of `add` makes its entry stop matching: the checks return
-    edited = os.path.join(OUT, "edited.clv")
+    edited = os.path.join(OUT, "edited.clvr")
     # the copy keeps `package examples` (SPEC-v3 §8.1): its directory is that package
     open(os.path.join(OUT, "clever.toml"), "w").write('[package]\nname = "examples"\n')
     text = open(SRC).read()

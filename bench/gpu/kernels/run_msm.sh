@@ -1,7 +1,7 @@
 #!/bin/sh
 # GPU vs CPU benchmark on the macOS host (SPEC-v3 §5): MSM bucket sums and Fq products.
 #   bench/gpu/kernels/run_msm.sh [N] [WINDOWS] [BUCKETS] [FQELEMS] [FQROUNDS] [SAMPLES]
-# Expects out/bench_gpu/msm.c, the `clever metal` output of tests/cases/gpu_msm.clv,
+# Expects out/bench_gpu/msm.c, the `clever metal` output of tests/cases/gpu_msm.clvr,
 # generated in the VM. One process per thread count (1 and all cores).
 set -eu
 cd "$(dirname "$0")"; while [ ! -f lakefile.toml ]; do cd ..; done

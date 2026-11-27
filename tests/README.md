@@ -1,7 +1,7 @@
 # Clever Zero tests
 
 The interpreter (`Clever/Flow/Interp.lean`) is the reference semantics. Every backend must
-agree with it bit for bit, so most tests are **differential**: one `.clv` program, many
+agree with it bit for bit, so most tests are **differential**: one `.clvr` program, many
 targets, one expected output.
 
 ## Layout
@@ -10,14 +10,14 @@ targets, one expected output.
 tests/
   README.md
   cases/                 one directory entry per test program
-    NAME.clv             the program
+    NAME.clvr             the program
     NAME.expect          expected `clever run` output, one block per call (see below)
     NAME.err             (instead of .expect) expected compile error: a substring of
                          `clever check` stderr; the test passes if compilation fails with it.
                          Several lines: each must appear, in order (one per error, with
                          its `  help:` line); a first line `# errors: N` also requires
                          exactly N errors (SPEC-v3 §7.10)
-  fuzz/regressions/      minimised fuzzer finds (tools/fuzz), same NAME.clv / NAME.expect
+  fuzz/regressions/      minimised fuzzer finds (tools/fuzz), same NAME.clvr / NAME.expect
                          format; OPEN lists the ones whose bug is not fixed yet
   run.sh                 the test suite: its sections in parallel, then tiers (see "Tiers")
   bench.sh               Poseidon2 benchmark: C, wasm, Rust oracle (bench/poseidon2/bench.py)
@@ -27,7 +27,7 @@ tests/
                          words, in the fast tier)
   leanmodel/packages.sh  the Lean model and `clever prove` of the files of a package and of
                          programs that import one (--fast: the models only)
-  par/run.sh             the `par for` thread runtime: examples/par_hash.clv with and
+  par/run.sh             the `par for` thread runtime: examples/par_hash.clvr with and
                          without threads and under ThreadSanitizer, and a runtime unit test
   hw/run.sh              hardware intrinsics (SPEC-v1 §8.4): each intrinsic with its
                          instruction and with -DCLEVER_NO_HW against a Python model and
@@ -75,31 +75,31 @@ interpreter); `tools/gen_case_expects.py` writes it from its `ULP` table.
 
 ## Differential runner (`tests/run.sh`)
 
-For every `cases/NAME.clv`, `examples/NAME.clv` and `fuzz/regressions/NAME.clv` (except
+For every `cases/NAME.clvr`, `examples/NAME.clvr` and `fuzz/regressions/NAME.clvr` (except
 the names listed in `fuzz/regressions/OPEN`, whose bug is still open; they are named under
 the table):
 
 1. `clever check` must succeed (or, for `.err` cases, fail with exit 1 and the expected
    message).
 2. **interp**: run each `>>>` call with `clever run` and compare with `.expect` exactly
-   (exit code 3 exactly for traps). The calls go through `clever run NAME.clv --calls FILE`
+   (exit code 3 exactly for traps). The calls go through `clever run NAME.clvr --calls FILE`
    in chunks of at least 24 (the program is elaborated once per chunk; each call's block,
-   exit code and time are what a separate `clever run NAME.clv fn args` gives, and the
+   exit code and time are what a separate `clever run NAME.clvr fn args` gives, and the
    120 s limit per call still holds); a call a batch does not answer is rerun on its own.
    `--no-batch` runs one process per call. `clever run` is the fast interpreter
    (`Clever/Flow/InterpFast.lean`, SPEC-v3 §6.11).
    **interp-spec**: the same calls with `--interp=check`: the reference interpreter's text,
    after the fast interpreter's whole result (outcome, memory, step count, heap, output) was
    compared with the reference's.
-3. **C**: `clever c NAME.clv -o out/difftest/NAME.c`, compile with a generated harness
+3. **C**: `clever c NAME.clvr -o out/difftest/NAME.c`, compile with a generated harness
    (`clang -std=c11 -O2`), run each call; a trap must abort (fatal signal), otherwise the
    printed value must match.
-4. **wasm**: `clever wasm NAME.clv -o out/difftest/NAME.wasm` (the default LLVM route:
+4. **wasm**: `clever wasm NAME.clvr -o out/difftest/NAME.wasm` (the default LLVM route:
    wasm32 C linked by clang; `CLEVER_CC` picks the clang), check it with `wasm-validate`
    restricted to MVP + multi-value (if WABT is installed), run each call with Node 24 (fresh
    instance per call, `unreachable` ⇒ trap; V8's call stack
    error ⇒ the expected `trap: stack overflow`, and nothing else), compare.
-5. **lean**: `clever lean NAME.clv -o out/difftest/lean/NAME.lean --calls CALLS` and
+5. **lean**: `clever lean NAME.clvr -o out/difftest/lean/NAME.lean --calls CALLS` and
    `lake env lean` it. The model must check with no diagnostics except a `sorry` warning on
    each law it lists as unproved (laws without a proof), and its `#eval` of every call must
    print exactly the `.expect` block, trap reasons included.
@@ -138,7 +138,7 @@ imports a copy of the records each worktree kept in its own `out/difftest-cache/
 
 The fingerprint is not a hash of the whole tree, so a library edit reruns only the
 programs that reach the edited code. A program's build holds only the functions it reaches,
-so `lib/std/strings.clv` changing `parseF64` changes the artifacts of the programs that call
+so `lib/std/strings.clvr` changing `parseF64` changes the artifacts of the programs that call
 it and no other. The key of one (program, target) is a hash of:
 
 * **the artifact the target consumes**, made by the command and options the runner itself
@@ -253,7 +253,7 @@ concurrency section runs each TSan build 3 times per thread count (was 20).
 
 ## Bit-exact reference programs
 
-- `examples/goldilocks.clv`, `examples/u128.clv`: small hand-checked vectors in `cases/`.
-- `examples/poseidon2.clv`: chained permutations compared against
+- `examples/goldilocks.clvr`, `examples/u128.clvr`: small hand-checked vectors in `cases/`.
+- `examples/poseidon2.clvr`: chained permutations compared against
   `tests/vectors/poseidon2_perm_vectors.txt` (the outputs of Plonky3's
   `default_goldilocks_poseidon2_12`, recorded once; no Rust is built or run by the tests).

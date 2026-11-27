@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # `clever lsp` (SPEC-v3 §7.6): scripted JSON-RPC sessions (tests/lsp/NAME.json, driven by
 # tests/lsp/client.py) compared with the recorded transcripts tests/lsp/NAME.out.jsonl:
-#   session   hover, definition, symbols, diagnostics (tests/lsp/sample.clv, broken.clv, pkg/)
+#   session   hover, definition, symbols, diagnostics (tests/lsp/sample.clvr, broken.clvr, pkg/)
 #   features  semantic tokens, completion, signature help, references, rename, formatting,
-#             warnings, completion while the text does not compile (tests/lsp/features.clv),
+#             warnings, completion while the text does not compile (tests/lsp/features.clvr),
 #             the conversions after `x.` on an integer, and a script (tests/lsp/script.clvs:
 #             hover, every error, completion)
 # The transcripts are Clever's own output, so they are regression goldens; their positions,
-# types, token classes and edits were checked by hand against the .clv files when they were
+# types, token classes and edits were checked by hand against the .clvr files when they were
 # recorded (`tests/lsp/run.sh --record` rewrites them).
 set -euo pipefail
 cd "$(dirname "$0")/../.."

@@ -54,7 +54,7 @@ export function snapshot(text) {
   return out.join("\n") + "\n";
 }
 
-const files = readdirSync(dir).filter((f) => f.endsWith(".clv") || f.endsWith(".clvs")).sort();
+const files = readdirSync(dir).filter((f) => f.endsWith(".clvr") || f.endsWith(".clv") || f.endsWith(".clvs")).sort();
 let failed = 0;
 for (const f of files) {
   const snapPath = join(dir, f + ".snap");

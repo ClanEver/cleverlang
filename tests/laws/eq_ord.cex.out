@@ -16,7 +16,7 @@ ok law Eq.transitive<Wrap> (227 inputs)
 FAIL law Ord.consistent<Wrap>: claim is false
   a = Wrap(0)
   b = Wrap(256)
-  rerun: clever test tests/laws/eq_ord.clv --law Ord.consistent<Wrap> --seed 1 --n 200
+  rerun: clever test tests/laws/eq_ord.clvr --law Ord.consistent<Wrap> --seed 1 --n 200
 ok law Ord.antisymmetric<Wrap> (209 inputs)
 ok law Ord.leTransitive<Wrap> (227 inputs)
 ok law Eq.reflexive<Loop> (203 inputs)
@@ -28,7 +28,7 @@ FAIL law Ord.leTransitive<Loop>: claim is false
   a = Loop.A
   b = Loop.B
   c = Loop.C
-  rerun: clever test tests/laws/eq_ord.clv --law Ord.leTransitive<Loop> --seed 1 --n 200
+  rerun: clever test tests/laws/eq_ord.clvr --law Ord.leTransitive<Loop> --seed 1 --n 200
 ok law Eq.reflexive<Bool> (202 inputs)
 ok law Eq.symmetric<Bool> (204 inputs)
 ok law Eq.transitive<Bool> (208 inputs)

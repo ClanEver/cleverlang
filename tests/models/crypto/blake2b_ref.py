@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected outputs for lib/crypto/blake2b.clv (BLAKE2b, RFC 7693).
+"""Expected outputs for lib/crypto/blake2b.clvr (BLAKE2b, RFC 7693).
 
   python3 tests/models/crypto/blake2b_ref.py expect     # tests/crypto/blake2b.expect (every target)
   python3 tests/models/crypto/blake2b_ref.py native     # tests/crypto/blake2b.native.expect (C, wasm)
@@ -198,15 +198,15 @@ def native_lines():
 
 
 def check_consts():
-    """The IV and SIGMA tables of lib/crypto/blake2b.clv are the ones above."""
-    src = open(os.path.join(ROOT, "lib", "crypto", "blake2b.clv")).read()
+    """The IV and SIGMA tables of lib/crypto/blake2b.clvr are the ones above."""
+    src = open(os.path.join(ROOT, "lib", "crypto", "blake2b.clvr")).read()
 
     def table(name):
         m = re.search(name + r":\s*Array<[^>]*>\s*=\s*\[(.*?)\]", src, re.S)
         return [int(x, 0) for x in re.findall(r"0x[0-9a-fA-F]+|\d+", m.group(1))]
     ok = table("IV") == IV and table("SIGMA") == [x for r in SIGMA + SIGMA[:2] for x in r]
     if not ok:
-        print("lib/crypto/blake2b.clv: IV or SIGMA differs from RFC 7693", file=sys.stderr)
+        print("lib/crypto/blake2b.clvr: IV or SIGMA differs from RFC 7693", file=sys.stderr)
     return ok
 
 

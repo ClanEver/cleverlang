@@ -1,0 +1,566 @@
+// The fast text paths of lib/std (SPEC-v3 §17.2) against their references, many inputs at a
+// time: compiled by `clever c` with tests/std/textcheck.c (tests/std/run.sh runs a sample;
+// `textcheck all` the exhaustive F32 and digit sweeps). Each export returns the number of
+// inputs on which the two disagree.
+import std.*
+
+// the template formatter (the prelude's strFmtU64) gives the reference's text
+fun tplAsRef(x: U64): Bool {
+  val t = "$x"
+  t == x.toStringRadix(10u32)
+}
+
+fun mix(s: U64): U64 {
+  var z = s
+  z = (z ^ (z >> 30)) *% 13787848793156543929u64
+  z = (z ^ (z >> 27)) *% 10723151780598845931u64
+  z ^ (z >> 31)
+}
+
+// toStr (Schubfach) against ftShortest on n random F64 bit patterns
+export fun fmt64Random(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    if (!f64FormatsAsRef(mix(seed +% i *% 0x9e3779b97f4a7c15u64))) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// toStr's one-product digits against Schubfach's (f64FormatsAsSchubfach) on n doubles: random
+// bits; an exponent field and a significand of at most three set bits, or within 64 of the
+// least or the largest one (exact products and ties); the doubles nearest m / 10^j for m of
+// 1 to 17 digits and j up to 22, and their neighbours (texts people write, whose decimals
+// lie on or near the edge of the rounding interval)
+export fun fmt64Fast(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  var p10 = 1.0f64
+  for (i in 0u64 until n) {
+    val r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    val kind = r % 4u64
+    val r2 = mix(r)
+    var bits = r2
+    if (kind == 1u64) {
+      val frac =
+        (1u64 << (r2 % 52u64)) | (1u64 << ((r2 >> 8) % 52u64)) | (1u64 << ((r2 >> 16) % 52u64))
+      bits = ((r2 >> 24) % 2047u64) << 52 | frac
+    } else if (kind == 2u64) {
+      val near = (r2 >> 8) % 64u64
+      val frac = if (r2 % 2u64 == 0u64) { near } else { 0xfffffffffffffu64 - near }
+      bits = ((r2 >> 24) % 2047u64) << 52 | frac
+    } else if (kind == 3u64) {
+      val digits = r2 % 17u64 + 1u64
+      var m = (r2 >> 8) % 100000000000000000u64
+      for (d in digits until 17u64) { m = m / 10u64 }
+      var x = m.toF64()
+      for (j in 0u64 until (r2 >> 56) % 23u64) { x = x / 10.0f64 }
+      bits = x.toBits() +% (r2 >> 40) % 3u64 -% 1u64
+    }
+    if ((bits >> 52) & 0x7ffu64 == 0x7ffu64) { bits = bits ^ (1u64 << 62) }
+    if (!f64FormatsAsSchubfach(bits)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// the i-th double of `fmt64Fast`'s kinds for a seed (random bits; few set bits; near the
+// ends of the significand; near a short decimal), for the checks below
+fun f64Probe(seed: U64, i: U64): U64 {
+  val r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+  val kind = r % 4u64
+  val r2 = mix(r)
+  var bits = r2
+  if (kind == 1u64) {
+    val frac =
+      (1u64 << (r2 % 52u64)) | (1u64 << ((r2 >> 8) % 52u64)) | (1u64 << ((r2 >> 16) % 52u64))
+    bits = ((r2 >> 24) % 2047u64) << 52 | frac
+  } else if (kind == 2u64) {
+    val near = (r2 >> 8) % 64u64
+    val frac = if (r2 % 2u64 == 0u64) { near } else { 0xfffffffffffffu64 - near }
+    bits = ((r2 >> 24) % 2047u64) << 52 | frac
+  } else if (kind == 3u64) {
+    val digits = r2 % 17u64 + 1u64
+    var m = (r2 >> 8) % 100000000000000000u64
+    for (d in digits until 17u64) { m = m / 10u64 }
+    var x = m.toF64()
+    for (j in 0u64 until (r2 >> 56) % 23u64) { x = x / 10.0f64 }
+    bits = x.toBits() +% (r2 >> 40) % 3u64 -% 1u64
+  }
+  if ((bits >> 52) & 0x7ffu64 == 0x7ffu64) { bits = bits ^ (1u64 << 62) }
+  bits
+}
+
+// the in-place one-product writer (`ftFormat64At`, which lib/std/json.clvr prints with)
+// against the one that appends (`ftFormat64Fast`): the same text and the same give-ups, both
+// signs
+export fun fmt64At(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    val bits = f64Probe(seed, i)
+    if (!ftFormat64AtAsRef(bits)) { bad = bad + 1u64 }
+    if (!ftFormat64AtAsRef(bits ^ (1u64 << 63))) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// a JSON number's text against `F64.toStr`'s on the same doubles, both signs
+export fun jsonNumText(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    val bits = f64Probe(seed, i)
+    if (!jsonNumTextAsRef(bits)) { bad = bad + 1u64 }
+    if (!jsonNumTextAsRef(bits ^ (1u64 << 63))) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// F64.toFixed's fast path against the big integers (`ftFixedLaw`: both signs, 0 to 25
+// digits, exponents from where the fast path branches, exact ties) on n draws
+export fun fixedRef(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    val r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    val r2 = mix(r)
+    if (!ftFixedLaw(r, r2, (r2 >> 56).truncU8())) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// the F64s near every power of two and of ten, and the least subnormals: `n` bit patterns on
+// either side of each
+export fun fmt64Edges(n: U64): U64 {
+  var bad = 0u64
+  for (be in 0u64 until 2047u64) {
+    for (j in 0u64 until n) {
+      val lo = (be << 52) +% j
+      val hi = (be << 52) -% j -% 1u64
+      if (!f64FormatsAsRef(lo)) { bad = bad + 1u64 }
+      if (be > 0u64 && !f64FormatsAsRef(hi)) { bad = bad + 1u64 }
+    }
+  }
+  var x = 1.0f64
+  for (k in 0u64 until 308u64) {
+    for (j in 0u64 until n) {
+      if (!f64FormatsAsRef(x.toBits() +% j)) { bad = bad + 1u64 }
+      if (!f64FormatsAsRef(x.toBits() -% j)) { bad = bad + 1u64 }
+    }
+    x = x * 10.0f64
+  }
+  bad
+}
+
+// toStr of F32 against ftShortest for the bit patterns lo .. hi - 1 (positive)
+export fun fmt32Range(lo: U64, hi: U64): U64 {
+  var bad = 0u64
+  for (b in lo until hi) {
+    if (!f32FormatsAsRef(b.truncU32())) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// parseF64 / parseF32 (Eisel-Lemire) against big integers on n random `m e x` texts: m of
+// 1 to 19 digits, x from -360 to 330; and halfway points: m 2^k + 2^(k-1) style tails
+export fun parseRandom(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    val r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    val digits = r % 19u64 + 1u64
+    var m = mix(r) % FT_TEST_POW10[digits]
+    val e = (mix(r +% 1u64) % 691u64).truncI64() - 360i64
+    if (!parsesAsRef(m, e.truncI16())) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// parseF64 / parseF32 against big integers on n texts `m e x` around Clinger's fast path:
+// m below 2^53 + 2 (every other one of 1 to 6 digits), x from -24 to 24
+export fun parseClinger(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    val r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    val m =
+      if (i % 2u64 == 0u64) { mix(r) % 9007199254740994u64 } else { mix(r) % FT_TEST_POW10[r % 6u64 + 1u64] }
+    val e = (mix(r +% 1u64) % 49u64).truncI64() - 24i64
+    if (!parsesAsRef(m, e.truncI16())) { bad = bad + 1u64 }
+  }
+  for (k in 0u64 until 4u64) {
+    for (e in 0u64 until 49u64) {
+      if (!parsesAsRef(
+        9007199254740990u64 + k,
+        (e.truncI64() - 24i64).truncI16()
+      )) { bad = bad + 1u64 }
+    }
+  }
+  bad
+}
+
+// texts m e q that are exactly halfway between two F64s (M odd of 54 bits times 2^E) or two
+// F32s (25 bits), with q in the ranges where Eisel-Lemire's product can be exact (-4 .. 23
+// for F64, -17 .. 10 for F32): the ties to even
+export fun parseTies(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    val r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    val nb = if (i % 2u64 == 0u64) { 54u64 } else { 25u64 }
+    val q =
+      if (nb == 54u64) { (r % 27u64).truncI64() - 3i64 } else { (r % 28u64).truncI64() - 17i64 }
+    val aq = if (q < 0i64) { (-q).truncU64() } else { q.truncU64() }
+    var p5 = 1u64
+    for (j in 0u64 until aq) { p5 = p5 * 5u64 }
+    val lo = 1u64 << (nb - 1u64)
+    val r2 = mix(r +% 7u64)
+    var m = 0u64
+    if (q >= 0i64) {
+      // m 5^q odd of nb bits
+      val a = (lo + p5 - 1u64) / p5
+      val b = (lo << 1) / p5
+      if (b > a + 1u64) { m = (a + r2 % (b - a)) | 1u64 }
+      if (m * p5 >= lo << 1) { m = 0u64 }
+    } else {
+      // M odd of nb bits times 5^-q
+      val mm = (lo | (r2 % lo)) | 1u64
+      if (mm <= 10000000000000000000u64 / p5) { m = mm * p5 }
+    }
+    if (m != 0u64 && !parsesAsRef(m, q.truncI16())) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// the UTF-8 validator against utf8DecodeAt on n texts of up to 560 bytes: random scalar
+// values (every length of sequence) and ASCII runs, then sometimes one byte changed, cut
+// off or a surrogate / overlong / too-large sequence put in
+export fun utf8Random(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    val len = r % 300u64
+    var b = Bytes()
+    // every other text: an ASCII prefix of 0 to 259 bytes first (the validator's 64-byte
+    // ASCII loop, then its two halves or its single run)
+    if (i % 2u64 == 1u64) {
+      r = mix(r)
+      for (j in 0u64 until r % 260u64) { b.push(((r >> (j % 16u64)) % 95u64 + 32u64).truncU8()) }
+    }
+    var k = 0u64
+    while (b.len < len && k < 400u64) decreases (400u64 - k) {
+      k = k + 1u64
+      r = mix(r)
+      val kind = r % 8u64
+      if (kind < 3u64) {
+        for (j in 0u64 until r % 40u64) { b.push(((r >> (j % 8u64)) % 95u64 + 32u64).truncU8()) }
+      } else {
+        val c =
+          if (kind == 3u64) { (r >> 8) % 0x80u64 } else if (kind == 4u64) { 0x80u64 + (r >> 8) % 0x780u64 }
+        else if (kind == 5u64) { 0x800u64 + (r >> 8) % 0xf800u64 } else { 0x10000u64 + (r >> 8) % 0x100000u64 }
+        utf8Encode(b, c.truncU32())
+      }
+    }
+    r = mix(r)
+    val what = r % 6u64
+    if (b.len > 0u64 && what == 1u64) { b[(r >> 8) % b.len] = (r >> 16).truncU8() }
+    if (b.len > 0u64 && what == 2u64) { b.truncate((r >> 8) % b.len) }
+    if (what == 3u64) {
+      b.append(b"\xed\xa0\x80")
+    }
+    if (what == 4u64) {
+      b.push(0xc0u8)
+      b.push(0xafu8)
+    }
+    if (what == 5u64) {
+      b.append(b"\xf4\x90\x80\x80")
+    }
+    if (!utf8ValidAsRef(b)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// parseF64 / parseF32 against the big-integer reference on n random texts made of the
+// pieces of the syntax: signs, runs of zeros and digits (up to 45 of them), points,
+// exponents, and now and then a stray byte: valid numbers of every length and every error
+export fun parseTexts(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    var b = Bytes()
+    val parts = r % 9u64 + 1u64
+    for (k in 0u64 until parts) {
+      r = mix(r)
+      val kind = r % 16u64
+      if (kind == 0u64) { b.push(45u8) } else if (kind == 1u64) { b.push(43u8) }
+      else if (kind == 2u64) { b.push(46u8) } else if (kind == 3u64) { b.push(101u8) }
+      else if (kind == 4u64) { b.push(((r >> 8) % 128u64).truncU8()) }
+      else if (kind < 8u64) {
+        for (j in 0u64 until (r >> 8) % 12u64) { b.push(48u8) }
+      } else {
+        val len = if (kind < 12u64) { (r >> 8) % 8u64 + 1u64 } else { (r >> 8) % 45u64 + 1u64 }
+        var x = mix(r +% 3u64)
+        for (j in 0u64 until len) {
+          if (j % 16u64 == 15u64) { x = mix(x) }
+          b.push(48u8 + (x % 10u64).truncU8())
+          x = x / 10u64
+        }
+      }
+    }
+    val s = String.fromUtf8(b) ?: ""
+    if (!parseTextAsRef(s)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// one of the bytes a number is made of, or any byte
+fun numByte(r: U64): U8 {
+  val k = r % 16u64
+  if (k < 8u64) { 48u8 + ((r >> 8) % 10u64).truncU8() } else if (k < 10u64) { 46u8 } else if (k == 10u64) { 101u8 }
+  else if (k == 11u64) { 69u8 } else if (k == 12u64) { 45u8 } else if (k == 13u64) { 43u8 } else { (r >> 8).truncU8() }
+}
+
+// parseF64In / parseF32In against the big-integer reference on n numbers inside a buffer, of
+// the shape the parser reads without a scan and around it: a sign one time in four, 0 to 9
+// digits, a point seven times in eight, 0 to 21 digits, an exponent half of the time (e or
+// E, a sign or none, 0 to 7 digits, mostly 1 to 3), one byte in eight texts replaced by a
+// byte numbers are made of, between 0 to 11 such bytes on either side (the word reads of
+// the parser see them and must not use them)
+export fun parseFloatsIn(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    var b = Bytes()
+    for (j in 0u64 until r % 12u64) {
+      r = mix(r)
+      b.push(numByte(r))
+    }
+    val from = b.len
+    r = mix(r)
+    if (r % 4u64 == 0u64) { b.push(if (r % 8u64 == 0u64) { 45u8 } else { 43u8 }) }
+    r = mix(r)
+    val il = if (r % 8u64 == 0u64) { (r >> 8) % 26u64 } else { (r >> 8) % 4u64 }
+    for (j in 0u64 until il) {
+      r = mix(r)
+      b.push(48u8 + (r % 10u64).truncU8())
+    }
+    r = mix(r)
+    if (r % 8u64 != 0u64) { b.push(46u8) }
+    r = mix(r)
+    val fl = (r >> 8) % 22u64
+    // zeros first one time in four: few significant digits in a long run, so a digit read
+    // past the end of the range changes the value
+    val zeros = if (r % 4u64 == 0u64) { (r >> 16) % 20u64 } else { 0u64 }
+    for (j in 0u64 until fl) {
+      r = mix(r)
+      b.push(if (j < zeros) { 48u8 } else { 48u8 + (r % 10u64).truncU8() })
+    }
+    r = mix(r)
+    if (r % 2u64 == 0u64) {
+      b.push(if (r % 4u64 == 0u64) { 69u8 } else { 101u8 })
+      r = mix(r)
+      if (r % 2u64 == 0u64) { b.push(if (r % 8u64 < 6u64) { 45u8 } else { 43u8 }) }
+      r = mix(r)
+      val el = if (r % 8u64 == 0u64) { (r >> 8) % 8u64 } else { (r >> 8) % 3u64 + 1u64 }
+      // the first digit small: three-digit exponents on both sides of the largest and the
+      // least ones
+      for (j in 0u64 until el) {
+        r = mix(r)
+        b.push(48u8 + (if (j == 0u64) { r % 4u64 } else { r % 10u64 }).truncU8())
+      }
+    }
+    val to = b.len
+    r = mix(r)
+    if (r % 8u64 == 0u64 && to > from) { b[from + (r >> 8) % (to - from)] = numByte(r >> 40) }
+    r = mix(r)
+    for (j in 0u64 until r % 12u64) {
+      r = mix(r)
+      b.push(numByte(r))
+    }
+    if (!floatParsesInAsRef(b, from, to)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// ftDigits16 (vector lanes) against ftDigits8 of the two halves (digits16AsRef) for
+// a = lo .. hi - 1 in the first half and 10^8 - 1 - a in the second: every 8-digit number in both lanes when the
+// range is 0 .. 10^8
+export fun digits16Range(lo: U64, hi: U64): U64 {
+  var bad = 0u64
+  for (a in lo until hi) {
+    if (!digits16AsRef(a, 99999999u64 - a)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// parseF64 / parseF32 of `D.000` (k zeros: the big-integer quotient path, x = -k) against
+// `D` (x = 0: exact multiplication, no division) for n integers D of 1 to 45 digits: an
+// oracle independent of parseF64Ref for long decimals (the quotient once overflowed 64
+// bits for values of 2^64 or more, and the reference shared the bug)
+export fun parseLong(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    var b = Bytes()
+    b.push(49u8 + (r % 9u64).truncU8())
+    val len = (r >> 8) % 45u64
+    var x = mix(r +% 5u64)
+    for (j in 0u64 until len) {
+      if (j % 16u64 == 15u64) { x = mix(x) }
+      b.push(48u8 + (x % 10u64).truncU8())
+      x = x / 10u64
+    }
+    val d = String.fromUtf8(b.share()) ?: ""
+    b.push(46u8)
+    for (j in 0u64 until (r >> 16) % 30u64 + 1u64) { b.push(48u8) }
+    val z = String.fromUtf8(b) ?: ""
+    val a = parseF64(d).ok() ?: 0.0
+    val c = parseF64(z).ok() ?: 1.0
+    val a32 = parseF32(d).ok() ?: 0.0f32
+    val c32 = parseF32(z).ok() ?: 1.0f32
+    if (a.toBits() != c.toBits() || a32.toBits() != c32.toBits()) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// base64Decode's strictness (law base64_canonical: a text that decodes is the encoding of
+// what it decodes to) on n encodings of random bytes (0 to 40) with one byte replaced by a
+// random one: near-valid texts, which random Bytes almost never are
+export fun b64Corrupt(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    var b = Bytes()
+    for (j in 0u64 until r % 41u64) { b.push(mix(r +% j).truncU8()) }
+    val e = base64Encode(b)
+    var t = Bytes()
+    t.append(e.utf8)
+    r = mix(r)
+    if (t.len > 0u64) { t[r % t.len] = (r >> 16).truncU8() }
+    if (!base64Canonical(t)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// parseU64In / parseI64In in base 10 against the digit-by-digit reference on n numbers inside
+// a buffer: 0 to 23 digits (the longest ones near 2^63 and 2^64, where overflow starts), a
+// sign one time in four, one byte in eight texts replaced by another, between 0 to 11 bytes
+// on either side that are digits half of the time (the word reads of the fast path see
+// them and must not use them)
+export fun parseIntsIn(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    var b = Bytes()
+    for (j in 0u64 until r % 12u64) {
+      r = mix(r)
+      b.push(if (r % 2u64 == 0u64) { 48u8 + (r >> 8).truncU8() % 10u8 } else { (r >> 8).truncU8() })
+    }
+    val from = b.len
+    r = mix(r)
+    if (r % 4u64 == 0u64) { b.push(if (r % 8u64 == 0u64) { 45u8 } else { 43u8 }) }
+    r = mix(r)
+    val kind = r % 4u64
+    if (kind == 0u64) {
+      // near the largest values: 2^63 or 2^64 plus or minus a little, or 20 random digits
+      r = mix(r)
+      val base = if (r % 2u64 == 0u64) { 0x8000000000000000u64 } else { 0xffffffffffffffffu64 }
+      val t = (base -% (r >> 8) % 40u64 +% (r >> 20) % 3u64 *% 20u64).toStringRadix(10u32)
+      b.append(t.utf8)
+      // the last digit changed: just above or below the limit
+      r = mix(r)
+      if (r % 2u64 == 0u64) { b[b.len - 1u64] = 48u8 + (r >> 8).truncU8() % 10u8 }
+    } else {
+      val len = (r >> 8) % 24u64
+      for (j in 0u64 until len) {
+        r = mix(r)
+        b.push(48u8 + (r >> 8).truncU8() % 10u8)
+      }
+    }
+    val to = b.len
+    r = mix(r)
+    if (r % 8u64 == 0u64 && to > from) { b[from + (r >> 8) % (to - from)] = (r >> 40).truncU8() }
+    r = mix(r)
+    for (j in 0u64 until r % 12u64) {
+      r = mix(r)
+      b.push(if (r % 2u64 == 0u64) { 48u8 + (r >> 8).truncU8() % 10u8 } else { (r >> 8).truncU8() })
+    }
+    if (!intParsesInAsRef(b, from, to)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// parseU64 / parseI64 against the digit-by-digit reference on n texts of digits (up to 25),
+// letters and signs, in every base 0 .. 37 (the bad ones included)
+export fun parseInts(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    var b = Bytes()
+    if (r % 4u64 == 0u64) { b.push(if (r % 8u64 == 0u64) { 45u8 } else { 43u8 }) }
+    val len = (r >> 8) % 26u64
+    val base = ((r >> 16) % 38u64).truncU32()
+    for (j in 0u64 until len) {
+      r = mix(r)
+      val k = r % 40u64
+      b.push(if (k < 30u64) { 48u8 + (r >> 8).truncU8() % 10u8 } else if (k < 38u64) { 97u8 + (r >> 8).truncU8() % 26u8 }
+        else { (r >> 8).truncU8() % 128u8 })
+    }
+    val s = String.fromUtf8(b) ?: ""
+    if (!intParsesAsRef(s, base)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// decimal text against the reference for x in lo .. hi - 1, and for n random x of every
+// length (with tplAsRef)
+export fun decRange(lo: U64, hi: U64): U64 {
+  var bad = 0u64
+  for (x in lo until hi) {
+    if (!decAsRef(x) || !tplAsRef(x)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+export fun decRandom(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    val r = mix(seed +% i)
+    if (!decAsRef(r >> (r % 64u64)) || !tplAsRef(r >> (r % 64u64))) { bad = bad + 1u64 }
+    if (!decAsRef(FT_TEST_POW10[i % 20u64] -% (r % 3u64))) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+// find (the first occurrence, law find_finds), replace, split and lines against the references on n texts over a small alphabet (so the
+// separators occur, overlap and repeat), with CR, LF and a two-byte letter
+export fun piecesRandom(seed: U64, n: U64): U64 {
+  var bad = 0u64
+  for (i in 0u64 until n) {
+    var r = mix(seed +% i *% 0x9e3779b97f4a7c15u64)
+    var t = Bytes()
+    var a = Bytes()
+    var c = Bytes()
+    for (j in 0u64 until r % 200u64) { pushLetter(t, mix(r +% j)) }
+    r = mix(r)
+    for (j in 0u64 until (if (r % 5u64 == 0u64) { r % 10u64 } else { r % 4u64 })) { pushLetter(
+      a,
+      mix(r +% j)
+    ) }
+    r = mix(r)
+    for (j in 0u64 until r % 3u64) { pushLetter(c, mix(r +% j)) }
+    val ts = String.fromUtf8(t) ?: ""
+    val as = String.fromUtf8(a) ?: ""
+    if (!piecesAsRef(ts, as, String.fromUtf8(c) ?: "") || !findFinds(ts, as)) { bad = bad + 1u64 }
+  }
+  bad
+}
+
+fun pushLetter(b: &mut Buf<U8>, r: U64) {
+  val k = r % 7u64
+  if (k == 5u64) {
+    b.push(0xc3u8)
+    b.push(0xa9u8)
+  } else {
+    b.push(if (k == 0u64) { 97u8 } else if (k == 1u64) { 98u8 } else if (k == 2u64) { 10u8 } else if (k == 3u64) { 13u8 } else { 97u8 })
+  }
+}
+
+const FT_TEST_POW10: Array<U64, 20> = [
+  1u64, 10u64, 100u64, 1000u64, 10000u64, 100000u64, 1000000u64, 10000000u64, 100000000u64,
+  1000000000u64, 10000000000u64, 100000000000u64, 1000000000000u64, 10000000000000u64,
+  100000000000000u64, 1000000000000000u64, 10000000000000000u64, 100000000000000000u64,
+  1000000000000000000u64, 10000000000000000000u64
+]

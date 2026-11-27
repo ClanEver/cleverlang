@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected outputs for lib/crypto/mlkem768.clv.
+"""Expected outputs for lib/crypto/mlkem768.clvr.
 
 A textbook model of ML-KEM-768 (FIPS 203): polynomials are lists of integers mod q, the
 NTT is the double loop of Algorithms 9 and 10 with zeta powers computed by `pow`, and every

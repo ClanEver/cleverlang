@@ -1,4 +1,4 @@
-"""Expected outputs of the `checks` cases of SPEC-v2 §1 (tests/cases/chk_*.clv): programs
+"""Expected outputs of the `checks` cases of SPEC-v2 §1 (tests/cases/chk_*.clvr): programs
 whose guards the linear fact engine removes, and off-by-one twins whose guards stay. The
 models follow the source operation by operation and trap where it traps; removing a check
 must never change an outcome, so these are the same with and without the optimizer.

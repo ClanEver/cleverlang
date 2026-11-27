@@ -1,1 +1,1 @@
-err_conc_lent_write.clv:5:13: `t` is lent to a task until the end of its scope; it cannot be changed before the scope ends (SPEC-v3 §10.2)
+err_conc_lent_write.clvr:5:13: `t` is lent to a task until the end of its scope; it cannot be changed before the scope ends (SPEC-v3 §10.2)

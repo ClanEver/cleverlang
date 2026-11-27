@@ -1,4 +1,4 @@
-// bench/map/run.sh: the work of bench/map/map.clv on std::collections::BTreeMap.
+// bench/map/run.sh: the work of bench/map/map.clvr on std::collections::BTreeMap.
 // Usage: map_btree OP N REPS; prints `OP N result best_seconds`. `finsert`, `flookup` and
 // `fremove` use the keys of seed 1 + 1000003 k on repetition k (as driver.c) and print the sum
 // of the results.

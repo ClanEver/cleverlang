@@ -40,7 +40,7 @@ def main():
     out = opts.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     compiler = ROOT / '.lake/build/bin/clever'
-    source = ROOT / 'examples/poseidon2_lazy.clv'
+    source = ROOT / 'examples/poseidon2_lazy.clvr'
     manifest = ROOT / 'bench/poseidon2/rust/Cargo.toml'
     sysroot = Path(run(['rustc', '--print', 'target-libdir', '--target', 'wasm32-unknown-unknown']).strip())
     builtins = next(sysroot.glob('libcompiler_builtins-*.rlib'))
@@ -57,24 +57,24 @@ def main():
     proved = [int(n.replace('_', ''), 16) for n in re.findall(r'0x[0-9A-Fa-f_]+', proof)]
     if len(expected) != 118 or expected != proved:
         raise RuntimeError('Lean proof table does not match source round constants')
-    if expected != round_constants((ROOT / 'examples/poseidon2.clv').read_text()):
+    if expected != round_constants((ROOT / 'examples/poseidon2.clvr').read_text()):
         raise RuntimeError('Round constants differ from the canonical reference')
     run([Path.home() / '.elan/bin/lake', 'build', 'Clever.Tests.LazyFieldConstants'])
     sig = clvsig.signatures(source.read_text())['perm_chain_xor_fast']
     harness = out / 'harness.c'
     harness.write_text(c_harness.generate([sig], [], bench=True))
     # Match the source shape and export set in the canonical control.
-    old = (ROOT / 'examples/poseidon2.clv').read_text()
+    old = (ROOT / 'examples/poseidon2.clvr').read_text()
     lazy = source.read_text()
     field = old[old.index('const P:'):old.index('// END FIELD')]
     consts = old[old.index('// BEGIN CONSTANTS'):old.index('// END CONSTANTS') + len('// END CONSTANTS')]
-    # the round constants are computed by the comptime functions of poseidon2_rc.clv, a
+    # the round constants are computed by the comptime functions of poseidon2_rc.clvr, a
     # file of the `examples` package (SPEC-v3 §7.3, §8.1): bring them along without the header
-    rc = (ROOT / 'examples/poseidon2_rc.clv').read_text().replace('package examples\n', '', 1)
+    rc = (ROOT / 'examples/poseidon2_rc.clvr').read_text().replace('package examples\n', '', 1)
     consts = consts + '\n' + rc
     tail = lazy[lazy.index('fun reduceW('):].replace('reduceRaw(', 'reduce128(')
     tail = tail.replace('exp7Raw(addRoundConstant(', 'exp7(add(')
-    canonical = out / 'canonical.clv'
+    canonical = out / 'canonical.clvr'
     canonical.write_text(field + '\n' + consts + '\n' + tail)
     cases = []
     for name, src, flags in [
@@ -94,7 +94,7 @@ def main():
              cfile, builtins, '-o', wasm])
         cases.append(dict(name=name, native=str(native), wasm=str(wasm), flags=flags))
     # Test general word arithmetic separately; these extra exports are not shipped/sized.
-    fields_src = out / 'field-tests.clv'
+    fields_src = out / 'field-tests.clvr'
     fields_src.write_text(lazy + '''
 export fun field_add(a: U64, b: U64): U64 = canon(addRaw(a,b))
 export fun field_round(a: U64, b: U64): U64 = canon(addRoundConstant(a,b))

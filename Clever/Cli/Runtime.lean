@@ -14,7 +14,7 @@ compiler was built with:
     cc -O3 -I$(RT) out.c $(RT)/clever_cuda.c -lcuda -lnvrtc -lm -lpthread
 
 Lake does not track `include_str`: after editing a runtime or `lib/std` file, edit this
-comment too (rev 17) so the binary is rebuilt with it.
+comment too (rev 18) so the binary is rebuilt with it.
 -/
 
 namespace Clever.Cli.Runtime
@@ -38,24 +38,24 @@ def files : List (String × String) := [
 
 /-- `(file name, contents)` of package `std` (`lib/std`). -/
 def stdFiles : List (String × String) := [
-  ("algebra.clv", include_str "../../lib/std/algebra.clv"),
-  ("async.clv", include_str "../../lib/std/async.clv"),
-  ("base64.clv", include_str "../../lib/std/base64.clv"),
-  ("bignum.clv", include_str "../../lib/std/bignum.clv"),
+  ("algebra.clvr", include_str "../../lib/std/algebra.clvr"),
+  ("async.clvr", include_str "../../lib/std/async.clvr"),
+  ("base64.clvr", include_str "../../lib/std/base64.clvr"),
+  ("bignum.clvr", include_str "../../lib/std/bignum.clvr"),
   ("clever.toml", include_str "../../lib/std/clever.toml"),
-  ("collections.clv", include_str "../../lib/std/collections.clv"),
-  ("dma.clv", include_str "../../lib/std/dma.clv"),
-  ("floattext.clv", include_str "../../lib/std/floattext.clv"),
-  ("hash.clv", include_str "../../lib/std/hash.clv"),
-  ("hashmap.clv", include_str "../../lib/std/hashmap.clv"),
-  ("io.clv", include_str "../../lib/std/io.clv"),
-  ("json.clv", include_str "../../lib/std/json.clv"),
-  ("log.clv", include_str "../../lib/std/log.clv"),
-  ("math.clv", include_str "../../lib/std/math.clv"),
-  ("path.clv", include_str "../../lib/std/path.clv"),
-  ("strings.clv", include_str "../../lib/std/strings.clv"),
-  ("time.clv", include_str "../../lib/std/time.clv"),
-  ("unsafe_buf.clv", include_str "../../lib/std/unsafe_buf.clv")]
+  ("collections.clvr", include_str "../../lib/std/collections.clvr"),
+  ("dma.clvr", include_str "../../lib/std/dma.clvr"),
+  ("floattext.clvr", include_str "../../lib/std/floattext.clvr"),
+  ("hash.clvr", include_str "../../lib/std/hash.clvr"),
+  ("hashmap.clvr", include_str "../../lib/std/hashmap.clvr"),
+  ("io.clvr", include_str "../../lib/std/io.clvr"),
+  ("json.clvr", include_str "../../lib/std/json.clvr"),
+  ("log.clvr", include_str "../../lib/std/log.clvr"),
+  ("math.clvr", include_str "../../lib/std/math.clvr"),
+  ("path.clvr", include_str "../../lib/std/path.clvr"),
+  ("strings.clvr", include_str "../../lib/std/strings.clvr"),
+  ("time.clvr", include_str "../../lib/std/time.clvr"),
+  ("unsafe_buf.clvr", include_str "../../lib/std/unsafe_buf.clvr")]
 
 def run (dir : String) : IO UInt32 := do
   try

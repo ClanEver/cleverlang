@@ -1,0 +1,1798 @@
+package std
+
+// Exact conversions between binary floats and decimal text (SPEC-v3 §17.2): the shortest
+// digits that read back to the same float (Burger and Dybvig's free-format algorithm on big
+// integers, so the closest such digits, a tie to the even digit), fixed-point digits rounded
+// exactly, and correct rounding (to nearest, ties to even) of any decimal input. A format is
+// its precision `p` (53 for F64, 24 for F32) and least exponent `minE` (the exponent of the
+// least subnormal: -1074, -149); the largest finite exponent is `2 - minE - p` (1023, 127).
+
+// floor(L * log10(2)) for a binary exponent L (|L| < 2^20)
+internal fun ftLog10Pow2(l: I64): I64 {
+  if (l >= 0i64) { return (l.truncU64() * 78913u64 / 262144u64).truncI64() }
+  val m = (-l).truncU64() * 78913u64
+  -((m + 262143u64) / 262144u64).truncI64()
+}
+
+// the shortest decimal digits (ASCII) of the positive float f * 2^e (f below 2^p, e >= minE,
+// f >= 2^(p-1) unless e = minE) and k, with value = 0.digits * 10^k
+internal fun ftShortest(f: U64, e: I64, p: U64, minE: I64): (Bytes, I64) {
+  val even = f % 2u64 == 0u64
+  val hidden = 1u64 << (p - 1u64)
+  var r = bnOf(f)
+  var s = bnOf(1u64)
+  var mp = bnOf(1u64)
+  var mm = bnOf(1u64)
+  if (e >= 0i64) {
+    val ue = e.truncU64()
+    if (f != hidden) {
+      bnShl(r, ue + 1u64)
+      s = bnOf(2u64)
+      mp = bnPow2(ue)
+      mm = bnPow2(ue)
+    } else {
+      bnShl(r, ue + 2u64)
+      s = bnOf(4u64)
+      mp = bnPow2(ue + 1u64)
+      mm = bnPow2(ue)
+    }
+  } else {
+    val ne = (-e).truncU64()
+    if (e == minE || f != hidden) {
+      bnShl(r, 1u64)
+      s = bnPow2(ne + 1u64)
+    } else {
+      bnShl(r, 2u64)
+      s = bnPow2(ne + 2u64)
+      mp = bnOf(2u64)
+    }
+  }
+  // k: the least integer with value + m+ below 10^k (at most, when f is even)
+  val l = e + (64u64 - clz(f).toU64()).truncI64() - 1i64
+  var k = ftLog10Pow2(l) + 1i64
+  if (k >= 0i64) {
+    bnMulPow10(s, k.truncU64())
+  } else {
+    val nk = (-k).truncU64()
+    bnMulPow10(r, nk)
+    bnMulPow10(mp, nk)
+    bnMulPow10(mm, nk)
+  }
+  var guard = 0u64
+  var hi = r.share()
+  bnAdd(hi, mp)
+  while (guard < 4u64 && (if (even) { bnCmp(
+    hi,
+    s
+  ) >= 0i32 } else { bnCmp(hi, s) > 0i32 })) decreases (4u64 - guard) {
+    bnMulSmall(s, 10u64)
+    k = k + 1i64
+    guard = guard + 1u64
+  }
+  var hi10 = hi.share()
+  bnMulSmall(hi10, 10u64)
+  while (guard < 8u64 && (if (even) { bnCmp(
+    hi10,
+    s
+  ) < 0i32 } else { bnCmp(hi10, s) <= 0i32 })) decreases (8u64 - guard) {
+    bnMulSmall(r, 10u64)
+    bnMulSmall(mp, 10u64)
+    bnMulSmall(mm, 10u64)
+    bnMulSmall(hi10, 10u64)
+    k = k - 1i64
+    guard = guard + 1u64
+  }
+  // digits
+  var out = Bytes()
+  var done = false
+  var n = 0u64
+  while (!done && n < 800u64) decreases (800u64 - n) {
+    n = n + 1u64
+    bnMulSmall(r, 10u64)
+    bnMulSmall(mp, 10u64)
+    bnMulSmall(mm, 10u64)
+    var d = 0u8
+    for (t in 0u32 until 10u32) {
+      if (bnCmp(r, s) >= 0i32) {
+        bnSub(r, s)
+        d = d + 1u8
+      }
+    }
+    val c1 = bnCmp(r, mm)
+    val tc1 = if (even) { c1 <= 0i32 } else { c1 < 0i32 }
+    var rp = r.share()
+    bnAdd(rp, mp)
+    val c2 = bnCmp(rp, s)
+    val tc2 = if (even) { c2 >= 0i32 } else { c2 > 0i32 }
+    if (!tc1 && !tc2) {
+      out.push(48u8 + d)
+    } else {
+      done = true
+      if (tc1 && !tc2) {
+        out.push(48u8 + d)
+      } else if (!tc1 && tc2) {
+        out.push(49u8 + d)
+      } else {
+        var r2 = r.share()
+        bnShl(r2, 1u64)
+        val c = bnCmp(r2, s)
+        if (c < 0i32 || (c == 0i32 && d % 2u8 == 0u8)) { out.push(48u8 + d) } else { out.push(49u8 + d) }
+      }
+    }
+  }
+  (out, k)
+}
+
+// the text of the value 0.digits * 10^k, negated when `neg`, in the form of ECMAScript's
+// Number::toString: plain decimals for 10^-7 < |x| < 10^21, else `d.ddde+X` / `d.ddde-X`
+internal fun ftLayout(out: &mut Buf<U8>, neg: Bool, digits: &Bytes, k: I64) {
+  if (neg) { out.push(45u8) }
+  val nd = digits.len.truncI64()
+  if (nd <= k && k <= 21i64) {
+    out.append(digits)
+    for (i in 0u64 until (k - nd).truncU64()) { out.push(48u8) }
+  } else if (0i64 < k && k <= 21i64) {
+    for (i in 0u64 until k.truncU64()) { out.push(digits[i]) }
+    out.push(46u8)
+    for (i in k.truncU64() until digits.len) { out.push(digits[i]) }
+  } else if (-6i64 < k && k <= 0i64) {
+    out.push(48u8)
+    out.push(46u8)
+    for (i in 0u64 until (-k).truncU64()) { out.push(48u8) }
+    out.append(digits)
+  } else {
+    out.push(digits[0u64])
+    if (digits.len > 1u64) {
+      out.push(46u8)
+      for (i in 1u64 until digits.len) { out.push(digits[i]) }
+    }
+    out.push(101u8)
+    val x = k - 1i64
+    if (x < 0i64) { out.push(45u8) } else { out.push(43u8) }
+    var buf = bnOf(if (x < 0i64) { (-x).truncU64() } else { x.truncU64() })
+    bnDecimal(out, buf)
+  }
+}
+
+// ---- fast shortest digits: Schubfach ------------------------------------------------------
+//
+// Giulietti, "The Schubfach way to render doubles" (2021), as in the JDK's DoubleToDecimal
+// and FloatToDecimal, except that one digit is enough (the JDK keeps two, so it tries one
+// digit fewer only from s >= 100; here from s >= 10): the shortest decimal in the rounding interval of the float, the closest
+// of them to it, a tie to the even one: the same digits as `ftShortest` (the law
+// `f64_shortest_ref` / `f32_shortest_ref` in strings.clvr compares the two), from three
+// 128-bit products instead of big integers. FT_G is generated and checked by
+// tests/models/floattext_tables.py.
+
+// floor(q log10 2), floor(q log10 2 + log10 3/4) and floor(e log2 10), exact for |q| <= 1500
+// and |e| <= 400 (the formulas of the JDK's MathUtils)
+private fun ftFlog10Pow2(q: I64): I64 = (q * 661971961083i64) >> 41
+private fun ftFlog10ThreeQuartersPow2(q: I64): I64 = (q * 661971961083i64 - 274743187321i64) >> 41
+private fun ftFlog2Pow10(e: I64): I64 = (e * 913124641741i64) >> 38
+
+// the 126-bit g = g1 2^63 + g0 times cp, scaled and rounded to odd (Schubfach §9.8.3)
+private fun ftRop(g1: U64, g0: U64, cp: U64): U64 {
+  val x1 = mulHi(g0, cp)
+  val y0 = g1 *% cp
+  val y1 = mulHi(g1, cp)
+  val z = (y0 >> 1) + x1
+  val vbp = y1 + (z >> 63)
+  vbp | (((z & 0x7fffffffffffffffu64) + 0x7fffffffffffffffu64) >> 63)
+}
+
+// the shortest decimal s * 10^k of the positive double c * 2^q (c < 2^53, c >= 2^52 unless
+// q = -1074, and c >= 3 when q = -1074), the closest such, a tie to the even s
+private fun ftSchubfach64(q: I64, c: U64): (U64, I64) {
+  val out = c & 1u64
+  val cb = c << 2
+  val cbr = cb + 2u64
+  val regular = c != 0x10000000000000u64 || q == -1074i64
+  val cbl = if (regular) { cb - 2u64 } else { cb - 1u64 }
+  val k = if (regular) { ftFlog10Pow2(q) } else { ftFlog10ThreeQuartersPow2(q) }
+  val h = (q + ftFlog2Pow10(-k) + 2i64).truncU64()
+  val i = (2i64 * (k + 324i64)).truncU64()
+  val g1 = FT_G[i]
+  val g0 = FT_G[i + 1u64]
+  val vb = ftRop(g1, g0, cb << h)
+  val vbl = ftRop(g1, g0, cbl << h)
+  val vbr = ftRop(g1, g0, cbr << h)
+  val s = vb >> 2
+  if (s >= 10u64) {
+    // one digit fewer: floor(s / 10) * 10 and the next multiple of 10
+    val sp10 = 10u64 * mulHi(s, 1844674407370955168u64)
+    val tp10 = sp10 + 10u64
+    val upin = vbl + out <= sp10 << 2
+    val wpin = (tp10 << 2) + out <= vbr
+    if (upin != wpin) { return (if (upin) { sp10 } else { tp10 }, k) }
+  }
+  val t = s + 1u64
+  val uin = vbl + out <= s << 2
+  val win = (t << 2) + out <= vbr
+  if (uin != win) { return (if (uin) { s } else { t }, k) }
+  val mid = (s + t) << 1
+  (if (vb < mid || (vb == mid && s & 1u64 == 0u64)) { s } else { t }, k)
+}
+
+private fun ftRop32(g: U64, cp: U64): U64 {
+  val x1 = mulHi(g, cp)
+  (x1 >> 31) | (((x1 & 0xffffffffu64) + 0xffffffffu64) >> 32)
+}
+
+// the same for the float c * 2^q (c < 2^24, c >= 2^23 unless q = -149, c >= 8 when q = -149)
+private fun ftSchubfach32(q: I64, c: U64): (U64, I64) {
+  val out = c & 1u64
+  val cb = c << 2
+  val cbr = cb + 2u64
+  val regular = c != 0x800000u64 || q == -149i64
+  val cbl = if (regular) { cb - 2u64 } else { cb - 1u64 }
+  val k = if (regular) { ftFlog10Pow2(q) } else { ftFlog10ThreeQuartersPow2(q) }
+  val h = (q + ftFlog2Pow10(-k) + 33i64).truncU64()
+  val g = FT_G[(2i64 * (k + 324i64)).truncU64()] + 1u64
+  val vb = ftRop32(g, cb << h)
+  val vbl = ftRop32(g, cbl << h)
+  val vbr = ftRop32(g, cbr << h)
+  val s = vb >> 2
+  if (s >= 10u64) {
+    val sp10 = 10u64 * ((s * 1717986919u64) >> 34)
+    val tp10 = sp10 + 10u64
+    val upin = vbl + out <= sp10 << 2
+    val wpin = (tp10 << 2) + out <= vbr
+    if (upin != wpin) { return (if (upin) { sp10 } else { tp10 }, k) }
+  }
+  val t = s + 1u64
+  val uin = vbl + out <= s << 2
+  val win = (t << 2) + out <= vbr
+  if (uin != win) { return (if (uin) { s } else { t }, k) }
+  val mid = (s + t) << 1
+  (if (vb < mid || (vb == mid && s & 1u64 == 0u64)) { s } else { t }, k)
+}
+
+// ---- decimal digits -----------------------------------------------------------------------
+
+// 10^i for i = 0 .. 19
+internal const FT_POW10: Array<U64, 20> = [
+  1u64, 10u64, 100u64, 1000u64, 10000u64, 100000u64, 1000000u64, 10000000u64, 100000000u64,
+  1000000000u64, 10000000000u64, 100000000000u64, 1000000000000u64, 10000000000000u64,
+  100000000000000u64, 1000000000000000u64, 10000000000000000u64, 100000000000000000u64,
+  1000000000000000000u64, 10000000000000000000u64
+]
+
+// 10^0 .. 10^22 as F64 bit patterns, each exact (Clinger's fast path in parseF64;
+// tests/models/floattext_tables.py)
+internal const FT_EXACT10: Array<U64, 23> = [
+  0x3ff0000000000000u64, 0x4024000000000000u64, 0x4059000000000000u64, 0x408f400000000000u64,
+  0x40c3880000000000u64, 0x40f86a0000000000u64, 0x412e848000000000u64, 0x416312d000000000u64,
+  0x4197d78400000000u64, 0x41cdcd6500000000u64, 0x4202a05f20000000u64, 0x42374876e8000000u64,
+  0x426d1a94a2000000u64, 0x42a2309ce5400000u64, 0x42d6bcc41e900000u64, 0x430c6bf526340000u64,
+  0x4341c37937e08000u64, 0x4376345785d8a000u64, 0x43abc16d674ec800u64, 0x43e158e460913d00u64,
+  0x4415af1d78b58c40u64, 0x444b1ae4d6e2ef50u64, 0x4480f0cf064dd592u64
+]
+
+// the number of decimal digits of x (1 for 0)
+internal fun ftDecLen(x: U64): U64 {
+  val y = x | 1u64
+  val t = ((64u64 - clz(y).toU64()) * 1233u64) >> 12
+  if (y < FT_POW10[t]) { t } else { t + 1u64 }
+}
+
+// the 8 decimal digits of x < 10^8 as ASCII, the first in the low byte: two 4-digit halves
+// in the two 32-bit halves, then 2-digit quarters in the 16-bit lanes, then digits in the
+// bytes, each step a multiply by a reciprocal (exact below the bounds; tests exhaustively
+// check every x below 10^8, tests/std/digits.c)
+internal fun ftDigits8(x: U64): U64 {
+  val hi = x / 10000u64
+  val lo = x - hi * 10000u64
+  val merged = hi | (lo << 32)
+  val top = ((merged * 10486u64) >> 20) & 0x0000007f0000007fu64
+  val hundreds = ((merged - 100u64 * top) << 16) + top
+  val tens = ((hundreds * 103u64) >> 10) & 0x000f000f000f000fu64
+  tens + ((hundreds - 10u64 * tens) << 8) + 0x3030303030303030u64
+}
+
+// x < 10^n as exactly n (1 .. 20) decimal digits, zeros first, written at t[p ..] eight at a
+// time (each store may also write zeros up to 8 bytes past the digits); the offset after them
+private fun ftWriteDigits(t: &mut Array<U8, 48>, p0: U64, x: U64, n: U64): U64
+  requires n >= 1u64 && n <= 20u64
+{
+  var p = p0
+  var y = x
+  var m = n
+  if (m > 16u64) {
+    val top = y / 10000000000000000u64
+    t.storeLe64(p, ftDigits8(top) >> (192u64 - 8u64 * m))
+    p = p + (m - 16u64)
+    y = y - top * 10000000000000000u64
+    m = 16u64
+  }
+  if (m > 8u64) {
+    val top = y / 100000000u64
+    t.storeLe64(p, ftDigits8(top) >> (128u64 - 8u64 * m))
+    p = p + (m - 8u64)
+    y = y - top * 100000000u64
+    m = 8u64
+  }
+  t.storeLe64(p, ftDigits8(y) >> (64u64 - 8u64 * m))
+  p + m
+}
+
+// the decimal digits of x: its 20 digits with zeros first in a local array (4 of
+// x / 10^16, which is below 1845, then 16 from ftDigits16), the last n of them appended as 24
+// bytes at once and the length cut back, so the buffer is written once
+internal fun ftPushDec(out: &mut Buf<U8>, x: U64) {
+  // 20 less the number of digits (ftDecLen)
+  val y = x | 1u64
+  val k = ((64u64 - clz(y)) * 1233u64) >> 12
+  val skip = 19u64 - k + (y < FT_POW10[k]).toU64()
+  val top = x / 10000000000000000u64
+  val (w0, w1) = ftDigits16(x % 10000000000000000u64)
+  val a = top / 100u64
+  val c = top % 100u64
+  var t: Array<U8, 48> = [0u8; 48]
+  t.storeLe64(
+    0u64,
+    (a / 10u64 | (a % 10u64 << 8) | (c / 10u64 << 16) | (c % 10u64 << 24)) + 0x30303030u64
+  )
+  t.storeLe64(4u64, w0)
+  t.storeLe64(12u64, w1)
+  val at = out.len
+  out.append(t.sub(skip, 24u64))
+  out.truncate(at + (20u64 - skip))
+}
+
+// the text of f * 10^e (f > 0), negated when `neg`, as ftLayout lays it out: written in a
+// local array of 48 '0's (so the zeros of the layout need no writes), then appended at once
+internal fun ftLayoutDec(out: &mut Buf<U8>, neg: Bool, f0: U64, e0: I64) {
+  var f = f0
+  var e = e0
+  // without trailing zeros
+  for (r in 0u64 until 2u64) {
+    if (f % 100000000u64 == 0u64) {
+      f = f / 100000000u64
+      e = e + 8i64
+    }
+  }
+  // fewer than 8 zeros left: 4, 2, 1 of them
+  if (f % 10000u64 == 0u64) {
+    f = f / 10000u64
+    e = e + 4i64
+  }
+  if (f % 100u64 == 0u64) {
+    f = f / 100u64
+    e = e + 2i64
+  }
+  if (f % 10u64 == 0u64) {
+    f = f / 10u64
+    e = e + 1i64
+  }
+  var t: Array<U8, 48> = [48u8; 48]
+  var p = 0u64
+  if (neg) {
+    t[0u64] = 45u8
+    p = 1u64
+  }
+  val nd = ftDecLen(f)
+  val ndi = nd.truncI64()
+  val k = e + ndi
+  if (ndi <= k && k <= 21i64) {
+    // digits, then k - nd zeros (rewritten: a store may have spilled zero bytes on them)
+    p = ftWriteDigits(t, p, f, nd)
+    t.storeLe64(p, 0x3030303030303030u64)
+    t.storeLe64(p + 8u64, 0x3030303030303030u64)
+    t.storeLe64(p + 16u64, 0x3030303030303030u64)
+    p = p + (k - ndi).truncU64()
+  } else if (0i64 < k && k <= 21i64) {
+    val ku = k.truncU64()
+    val m = FT_POW10[nd - ku]
+    val ip = f / m
+    p = ftWriteDigits(t, p, ip, ku)
+    t[p] = 46u8
+    p = ftWriteDigits(t, p + 1u64, f - ip * m, nd - ku)
+  } else if (-6i64 < k && k <= 0i64) {
+    // 0. and -k zeros (the array's '0's)
+    t[p + 1u64] = 46u8
+    p = ftWriteDigits(t, p + 2u64 + (-k).truncU64(), f, nd)
+  } else {
+    // d.ddd: the digits one place on, the first moved back over the point
+    val q = ftWriteDigits(t, p + 1u64, f, nd)
+    t[p] = t[p + 1u64]
+    if (nd > 1u64) {
+      t[p + 1u64] = 46u8
+      p = q
+    } else {
+      p = p + 1u64
+    }
+    t[p] = 101u8
+    val x = k - 1i64
+    t[p + 1u64] = if (x < 0i64) { 45u8 } else { 43u8 }
+    val ax = if (x < 0i64) { (-x).truncU64() } else { x.truncU64() }
+    p = ftWriteDigits(t, p + 2u64, ax, ftDecLen(ax))
+  }
+  out.append(t.sub(0u64, p))
+}
+
+// ---- F64: one 192-bit product -------------------------------------------------------------
+//
+// The shortest digits of a regular normal double v = c 2^q (2^52 < c < 2^53; be = q + 1075 the
+// exponent field, 1 .. 2045) from one product instead of Schubfach's three, as zmij does
+// (github.com/vitaut/zmij, to_decimal; the scaling by 10^-(k+1) is Xiang JunBo's): with
+// k = floor(log10 2^q), x = v / 10^(k+1) has an integer part of 15 or 16 digits, and the
+// rounding interval of v is x -+ hu with hu = 2^(q-1) / 10^(k+1) in [1/20, 1/2). So
+//   * floor(x) + 1 lies in the interval (frac(x) + hu >= 1): it is the shortest;
+//   * floor(x) does (frac(x) <= hu): it is;
+//   * neither: no 16-digit decimal is in the interval, and the closest 17-digit one is
+//     10 floor(x) + round(10 frac(x)), which is (its distance is at most 10^k / 2 <= 2^(q-1)).
+// These are Schubfach's answers: its one-digit-shorter candidates are 10 floor(x) and
+// 10 floor(x) + 10, and its s is 10 floor(x) + floor(10 frac(x)).
+//
+// x is computed in fixed point with 64 fraction bits from 10^-(k+1) as the 128 bits 4 g of
+// FT_G's entry: 4 g exceeds the exact scaled power by at most 4, the product drops 64 bits,
+// so the fraction `f` and `hu` are each within one unit (2^-64) of the exact values. Every
+// decision above is a comparison; when one is within 16 units of its threshold (256 for the
+// rounding of 10 frac(x), whose error is ten times larger), or an exact tie, the function
+// gives up and the caller uses Schubfach (ftSchubfach64), which is exact. So the digits are
+// Schubfach's for every input; the law `f64_shortest_ref` and tests/std/textcheck compare
+// them with the big integers, and tests/models/floattext_tables.py checks the exponent
+// arithmetic below for every `be`.
+
+// floor(log10 2^(be - 1075)) + 325 = ((be - 1075) * 661971961083 >> 41) + 325 for be <= 2045
+private const FT_KB: U64 = 3062699890175u64
+
+// floor((324 - kb) log2 10) + 971 = ((616 - kb) * 913124641741 + FT_FB) >> 38 for kb <= 616
+private const FT_FB: U64 = 274052254252u64
+
+// the 16 decimal digits of x < 10^16 as ASCII, the first in the low byte of the first word:
+// two 8-digit numbers in 32-bit lanes, 4-digit halves, 2-digit quarters, then digits, each
+// step a doubling multiply-high by a reciprocal and `lane - d q + 2^b q` (the quotient in
+// the high half of the lane, the remainder in the low half); the bytes of each half are then
+// reversed. The same digits as ftDigits8 of the halves (tests/std/textcheck: every x below
+// 10^8 in both lanes)
+internal fun ftDigits16(x: U64): (U64, U64) {
+  val v = Vec<U32, 4>.from(Vec<U64, 2>(x / 100000000u64 | ((x % 100000000u64) << 32), 0u64))
+  // v / 10^4 = v 109951163 >> 40 (v < 10^8)
+  val q4 = mulHiDbl(v, Vec<U32, 4>.splat(109951163u32)) >> 9
+  val h4 = Vec<U16, 8>.from(v +% q4 *% Vec<U32, 4>.splat(55536u32))
+  val w = mulWideLo(h4, Vec<U16, 8>.splat(1u16))
+  // w / 100 = w 5243 >> 19 (w < 10^4)
+  val q2 = mulHiDbl(w, Vec<U32, 4>.splat(21475328u32))
+  val h2 = Vec<U16, 8>.from(w +% q2 *% Vec<U32, 4>.splat(65436u32))
+  // h / 10 = h 6592 >> 16 (h < 100)
+  val q1 = mulHiDbl(h2, Vec<U16, 8>.splat(3296u16))
+  val d = Vec<U8, 16>.from(h2 +% q1 *% Vec<U16, 8>.splat(246u16))
+  val r = Vec<U64, 2>.from(d.shuffle(7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8) +%
+      Vec<U8, 16>.splat(48u8))
+  (r.lane(0), r.lane(1))
+}
+
+// ftDigits16 of the 16 digits made of a and c (each taken below 10^8) gives ftDigits8's
+// digits of a and of c (the law `digits16_ref`; tests/std/textcheck runs every a)
+fun digits16AsRef(a0: U64, c0: U64): Bool {
+  val a = a0 % 100000000u64
+  val c = c0 % 100000000u64
+  val (w0, w1) = ftDigits16(a * 100000000u64 + c)
+  w0 == ftDigits8(a) && w1 == ftDigits8(c)
+}
+
+// The text of the double with sign `neg`, exponent field `be` and significand c = 2^52 + its
+// fraction field, appended to `out`; false (and nothing appended) when a decision is too close
+// to call. The layout is ftLayoutDec's (ECMAScript's Number::toString).
+private fun ftFormat64Fast(out: &mut Buf<U8>, neg: Bool, be: U64, c: U64): Bool
+  requires be >= 1u64 && be <= 2045u64 && c < 0x20000000000000u64
+{
+  // kb = k + 1 + 324 (1 .. 616); sh in 3 .. 6 places the point: x = (c << sh) 4g / 2^134,
+  // sh = be + floor(-(k+1) log2 10) + 971 - 2039, and 2040 is a multiple of 8
+  val kb = (be * 661971961083u64 + FT_KB) >> 41
+  val fb = ((616u64 - kb) * 913124641741u64 + FT_FB) >> 38
+  val sh = (be + fb + 1u64) & 7u64
+  val g1 = FT_G[2u64 * kb]
+  val g0 = FT_G[2u64 * kb + 1u64]
+  val ph = (g1 << 1) | (g0 >> 62)
+  val pl = g0 << 2
+  val y = c << sh
+  // the high 128 bits h : l of the 192-bit product (ph 2^64 + pl) y
+  val (l, c0) = addCarry(ph *% y, mulHi(pl, y), false)
+  val (h, c1) = addCarry(mulHi(ph, y), 0u64, c0)
+  val f = (h << 58) | (l >> 6)
+  val hu = ph >> (7u64 - sh)
+  val (su, up) = addCarry(f, hu, false)
+  // the 17th digit, 10 f rounded to nearest: 0 when a neighbour of x is in the interval
+  val t = f *% 10u64
+  val none = up.toU64() | (f < hu).toU64()
+  val (dr, c2) = addCarry(mulHi(f, 10u64), 0u64, t > 0x8000000000000000u64)
+  val dg = dr & ((none -% 1u64) & 15u64)
+  // too close to a threshold: Schubfach decides
+  if (su +% 16u64 < 32u64 || f -% hu +% 16u64 < 32u64 || t -% 0x8000000000000000u64 +% 256u64 < 512u64) {
+    return false
+  }
+  // 16 digits: a 15-digit integer part takes the 17th digit (or a zero) as its 16th
+  val s0 = (h >> 6) + up.toU64()
+  val short = (s0 < 1000000000000000u64).toU64()
+  val sig = select(short == 1u64, s0 * 10u64 + dg, s0)
+  val d17 = dg & (short -% 1u64)
+  val (w0, w1) = ftDigits16(sig)
+  // n significant digits: 17, or 16 without the trailing zeros (bytes above the last digit)
+  val z0 = w0 ^ 0x3030303030303030u64
+  val z1 = w1 ^ 0x3030303030303030u64
+  val tz = (clz(z1) >> 3) + (if (z1 == 0u64) { clz(z0) >> 3 } else { 0u64 })
+  val n = if (d17 != 0u64) { 17u64 } else { 16u64 - tz }
+  val c17 = 0x30u64 | d17
+  // the value is 0.d1 .. dn * 10^(kk - 324)
+  val kk = kb + 16u64 - short
+  var t48: Array<U8, 48> = [0u8; 48]
+  t48[0u64] = 45u8
+  val p = if (neg) { 1u64 } else { 0u64 }
+  var end = 0u64
+  var plain = false
+  if (kk <= 345u64) {
+    if (kk > 324u64) {
+      plain = true
+      val r = kk - 324u64
+      if (r >= n) {
+        // the digits (trailing zeros included), then zeros up to the point
+        t48.storeLe64(p, w0)
+        t48.storeLe64(p + 8u64, w1)
+        t48.storeLe64(p + 16u64, c17 | 0x3030303030303000u64)
+        end = p + r
+      } else {
+        // r digits, the point, the rest
+        if (r < 8u64) {
+          val m = (1u64 << (8u64 * r)) - 1u64
+          t48.storeLe64(p, (w0 & m) | (46u64 << (8u64 * r)) | ((w0 & ~m) << 8))
+          t48.storeLe64(p + 8u64, (w0 >> 56) | (w1 << 8))
+          t48.storeLe64(p + 16u64, (w1 >> 56) | (c17 << 8))
+        } else if (r < 16u64) {
+          val j = r - 8u64
+          val m = (1u64 << (8u64 * j)) - 1u64
+          t48.storeLe64(p, w0)
+          t48.storeLe64(p + 8u64, (w1 & m) | (46u64 << (8u64 * j)) | ((w1 & ~m) << 8))
+          t48.storeLe64(p + 16u64, (w1 >> 56) | (c17 << 8))
+        } else {
+          t48.storeLe64(p, w0)
+          t48.storeLe64(p + 8u64, w1)
+          t48.storeLe64(p + 16u64, 46u64 | (c17 << 8))
+        }
+        end = p + n + 1u64
+      }
+    } else {
+      // 0. and z zeros (at most 5), then the digits
+      val z = 324u64 - kk
+      if (z <= 5u64) {
+        plain = true
+        t48.storeLe64(p, 0x3030303030302e30u64)
+        val o = p + 2u64 + z
+        t48.storeLe64(o, w0)
+        t48.storeLe64(o + 8u64, w1)
+        t48.storeLe64(o + 16u64, c17)
+        end = o + n
+      }
+    }
+  }
+  if (!plain) {
+    // d.ddd e+x / e-x with x = kk - 325
+    t48.storeLe64(p, (w0 & 0xffu64) | 0x2e00u64 | ((w0 >> 8) << 16))
+    t48.storeLe64(p + 8u64, (w0 >> 56) | (w1 << 8))
+    t48.storeLe64(p + 16u64, (w1 >> 56) | (c17 << 8))
+    val q = p + n + (n > 1u64).toU64()
+    val ax = if (kk < 325u64) { 325u64 - kk } else { kk - 325u64 }
+    val sgn = if (kk < 325u64) { 45u64 } else { 43u64 }
+    val nd = 1u64 + (ax >= 10u64).toU64() + (ax >= 100u64).toU64()
+    val three = (ax / 100u64 | ((ax % 100u64) / 10u64 << 8) | (ax % 10u64 << 16)) + 0x303030u64
+    t48.storeLe64(q, 101u64 | (sgn << 8) | ((three >> (8u64 * (3u64 - nd))) << 16))
+    end = q + 2u64 + nd
+  }
+  // 32 bytes at once (the text is at most 25), then the length cut back
+  val at = out.len
+  out.append(t48.sub(0u64, 32u64))
+  out.truncate(at + end)
+  true
+}
+
+// `ftFormat64Fast` written in place: the same text at o[p0 ..] and the offset after it, or
+// `p0` when a decision is too close to call (the bytes from `p0` on are then whatever was
+// stored). The text is at most 25 bytes; the stores reach up to 32 bytes from `p0`, which
+// the caller owns. The digits and the layout are `ftFormat64Fast`'s line for line (the law
+// `f64_format_at_ref` compares the two; lib/std/json.clvr prints its numbers with this one).
+internal fun ftFormat64At(o: &mut Bytes, p0: U64, neg: Bool, be: U64, c: U64): U64
+  requires be >= 1u64 && be <= 2045u64 && c < 0x20000000000000u64 && p0 <= o.len &&
+  o.len - p0 >= 32u64
+{
+  val kb = (be * 661971961083u64 + FT_KB) >> 41
+  val fb = ((616u64 - kb) * 913124641741u64 + FT_FB) >> 38
+  val sh = (be + fb + 1u64) & 7u64
+  val g1 = FT_G[2u64 * kb]
+  val g0 = FT_G[2u64 * kb + 1u64]
+  val ph = (g1 << 1) | (g0 >> 62)
+  val pl = g0 << 2
+  val y = c << sh
+  val (l, c0) = addCarry(ph *% y, mulHi(pl, y), false)
+  val (h, c1) = addCarry(mulHi(ph, y), 0u64, c0)
+  val f = (h << 58) | (l >> 6)
+  val hu = ph >> (7u64 - sh)
+  val (su, up) = addCarry(f, hu, false)
+  val t = f *% 10u64
+  val none = up.toU64() | (f < hu).toU64()
+  val (dr, c2) = addCarry(mulHi(f, 10u64), 0u64, t > 0x8000000000000000u64)
+  val dg = dr & ((none -% 1u64) & 15u64)
+  if (su +% 16u64 < 32u64 || f -% hu +% 16u64 < 32u64 || t -% 0x8000000000000000u64 +% 256u64 < 512u64) {
+    return p0
+  }
+  val s0 = (h >> 6) + up.toU64()
+  val short = (s0 < 1000000000000000u64).toU64()
+  val sig = select(short == 1u64, s0 * 10u64 + dg, s0)
+  val d17 = dg & (short -% 1u64)
+  val (w0, w1) = ftDigits16(sig)
+  val z0 = w0 ^ 0x3030303030303030u64
+  val z1 = w1 ^ 0x3030303030303030u64
+  val tz = (clz(z1) >> 3) + (if (z1 == 0u64) { clz(z0) >> 3 } else { 0u64 })
+  val n = if (d17 != 0u64) { 17u64 } else { 16u64 - tz }
+  val c17 = 0x30u64 | d17
+  val kk = kb + 16u64 - short
+  // the sign, which the first store of a positive number overwrites
+  o[p0] = 45u8
+  val p = if (neg) { p0 + 1u64 } else { p0 }
+  if (kk <= 345u64) {
+    if (kk > 324u64) {
+      val r = kk - 324u64
+      if (r >= n) {
+        // the digits (trailing zeros included), then zeros up to the point
+        o.storeLe64(p, w0)
+        o.storeLe64(p + 8u64, w1)
+        o.storeLe64(p + 16u64, c17 | 0x3030303030303000u64)
+        return p + r
+      }
+      // r digits, the point, the rest
+      if (r < 8u64) {
+        val m = (1u64 << (8u64 * r)) - 1u64
+        o.storeLe64(p, (w0 & m) | (46u64 << (8u64 * r)) | ((w0 & ~m) << 8))
+        o.storeLe64(p + 8u64, (w0 >> 56) | (w1 << 8))
+        o.storeLe64(p + 16u64, (w1 >> 56) | (c17 << 8))
+      } else if (r < 16u64) {
+        val j = r - 8u64
+        val m = (1u64 << (8u64 * j)) - 1u64
+        o.storeLe64(p, w0)
+        o.storeLe64(p + 8u64, (w1 & m) | (46u64 << (8u64 * j)) | ((w1 & ~m) << 8))
+        o.storeLe64(p + 16u64, (w1 >> 56) | (c17 << 8))
+      } else {
+        o.storeLe64(p, w0)
+        o.storeLe64(p + 8u64, w1)
+        o.storeLe64(p + 16u64, 46u64 | (c17 << 8))
+      }
+      return p + n + 1u64
+    }
+    // 0. and z zeros (at most 5), then the digits
+    val z = 324u64 - kk
+    if (z <= 5u64) {
+      o.storeLe64(p, 0x3030303030302e30u64)
+      val q = p + 2u64 + z
+      o.storeLe64(q, w0)
+      o.storeLe64(q + 8u64, w1)
+      o.storeLe64(q + 16u64, c17)
+      return q + n
+    }
+  }
+  // d.ddd e+x / e-x with x = kk - 325
+  o.storeLe64(p, (w0 & 0xffu64) | 0x2e00u64 | ((w0 >> 8) << 16))
+  o.storeLe64(p + 8u64, (w0 >> 56) | (w1 << 8))
+  o.storeLe64(p + 16u64, (w1 >> 56) | (c17 << 8))
+  val q = p + n + (n > 1u64).toU64()
+  val ax = if (kk < 325u64) { 325u64 - kk } else { kk - 325u64 }
+  val sgn = if (kk < 325u64) { 45u64 } else { 43u64 }
+  val nd = 1u64 + (ax >= 10u64).toU64() + (ax >= 100u64).toU64()
+  val three = (ax / 100u64 | ((ax % 100u64) / 10u64 << 8) | (ax % 10u64 << 16)) + 0x303030u64
+  o.storeLe64(q, 101u64 | (sgn << 8) | ((three >> (8u64 * (3u64 - nd))) << 16))
+  q + 2u64 + nd
+}
+
+// `ftFormat64At` on a buffer of its own gives what `ftFormat64Fast` appends, and gives up on
+// the same doubles (the law `f64_format_at_ref`)
+fun ftFormat64AtAsRef(bits: U64): Bool {
+  val be = (bits >> 52) & 0x7ffu64
+  if (be < 1u64 || be > 2045u64) { return true }
+  val neg = bits >> 63 == 1u64
+  val c = (bits & 0xfffffffffffffu64) + 0x10000000000000u64
+  var a = Bytes()
+  val ok = ftFormat64Fast(a, neg, be, c)
+  var o = Bytes()
+  o.resize(40u64, 0u8)
+  val e = ftFormat64At(o, 3u64, neg, be, c)
+  if (!ok) { return e == 3u64 }
+  if (e != 3u64 + a.len) { return false }
+  var same = true
+  for (i in 0u64 until a.len) {
+    if (o[3u64 + i] != a[i]) { same = false }
+  }
+  same
+}
+
+law f64_format_at_ref(bits: U64): ftFormat64AtAsRef(bits)
+
+// the shortest text of the F64 with these bits: the one-product digits; Schubfach's when
+// they are too close to call, for the irregular (a power of two), subnormal and largest
+// doubles; an integer below 2^53 is its own digits
+internal fun ftFormat64(out: &mut Buf<U8>, bits: U64) {
+  val be = (bits >> 52) & 0x7ffu64
+  val frac = bits & 0xfffffffffffffu64
+  if (be >= 1u64) {
+    if (be <= 2045u64) {
+      if (frac != 0u64) {
+        val neg = bits >> 63 == 1u64
+        val c = frac + 0x10000000000000u64
+        if (be >= 1023u64) {
+          if (be < 1075u64) {
+            val sh = 1075u64 - be
+            if ((c >> sh) << sh == c) {
+              ftLayoutDec(out, neg, c >> sh, 0i64)
+              return
+            }
+          }
+        }
+        if (!ftFormat64Fast(out, neg, be, c)) {
+          val (s, k) = ftSchubfach64(be.truncI64() - 1075i64, c)
+          ftLayoutDec(out, neg, s, k)
+        }
+        return
+      }
+    }
+  }
+  ftFormatGen(out, bits, 64u64, 53u64, -1074i64)
+}
+
+// the shortest text of a float given as its bits (p, minE as above; `w` its width in bits)
+internal fun ftFormat(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64) {
+  if (p == 53u64) { ftFormat64(out, bits) } else { ftFormatGen(out, bits, w, p, minE) }
+}
+
+// the same by Schubfach's digits alone (an integer below 2^p: its own digits; the least two
+// or seven subnormals: ftShortest's): F32, and what ftFormat64 falls back to
+internal fun ftFormatGen(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64) {
+  val neg = (bits >> (w - 1u64)) & 1u64 == 1u64
+  val emask = (1u64 << (w - p)) - 1u64
+  val be = (bits >> (p - 1u64)) & emask
+  val frac = bits & ((1u64 << (p - 1u64)) - 1u64)
+  if (be == emask || (be == 0u64 && frac < (if (p == 53u64) { 3u64 } else { 8u64 }))) {
+    ftFormatRef(out, bits, w, p, minE)
+    return
+  }
+  val f = if (be == 0u64) { frac } else { frac | (1u64 << (p - 1u64)) }
+  val e = if (be == 0u64) { minE } else { minE + be.truncI64() - 1i64 }
+  if (e < 0i64 && e > -p.truncI64()) {
+    val sh = (-e).truncU64()
+    if ((f >> sh) << sh == f) {
+      ftLayoutDec(out, neg, f >> sh, 0i64)
+      return
+    }
+  }
+  val (s, k) = if (p == 53u64) { ftSchubfach64(e, f) } else { ftSchubfach32(e, f) }
+  ftLayoutDec(out, neg, s, k)
+}
+
+// the same by ftShortest (big integers): the reference the laws compare ftFormat with
+internal fun ftFormatRef(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64) {
+  val neg = (bits >> (w - 1u64)) & 1u64 == 1u64
+  val emask = (1u64 << (w - p)) - 1u64
+  val be = (bits >> (p - 1u64)) & emask
+  val frac = bits & ((1u64 << (p - 1u64)) - 1u64)
+  if (be == emask) {
+    if (frac != 0u64) {
+      out.append(b"NaN")
+    } else {
+      if (neg) { out.push(45u8) }
+      out.append(b"Infinity")
+    }
+    return
+  }
+  if (be == 0u64 && frac == 0u64) {
+    if (neg) { out.push(45u8) }
+    out.push(48u8)
+    return
+  }
+  val f = if (be == 0u64) { frac } else { frac | (1u64 << (p - 1u64)) }
+  val e = if (be == 0u64) { minE } else { minE + be.truncI64() - 1i64 }
+  val (digits, k) = ftShortest(f, e, p, minE)
+  ftLayout(out, neg, digits, k)
+}
+
+// `digits` digits after the point, the exact value rounded half away from zero (ECMAScript's
+// toFixed, for any magnitude: no exponent form), appended to `out`: an F64 below 2^64 with at
+// most 22 digits by `ftFixed64`, everything else by the big integers of `ftFixedRef`
+internal fun ftFixed(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64, digits: U64) {
+  if (p == 53u64) {
+    if (ftFixed64(out, bits, digits)) { return }
+  }
+  ftFixedRef(out, bits, w, p, minE, digits)
+}
+
+// `ftFixedRef` for the F64 `bits` without big integers; false (and nothing appended) when it
+// is not finite, 2^64 or more in magnitude, or has a fraction and `digits` is above 22.
+//   * No fraction bit (the exponent field is 1075 .. 1086): the integer f 2^e in a U64 by
+//     `ftPushDec`, then the point and `digits` zeros (any number of them).
+//   * Otherwise the value is f / 2^sh with sh = 1 .. 1074 and f < 2^53, and the text is the
+//     digits of n = round(f 10^digits / 2^sh), half away from zero. m = f 10^digits is below
+//     2^53 10^22 < 2^127, so it is one U128, n = (m + 2^(sh-1)) >> sh for sh <= 127 (the sum
+//     is below 2^128), and n = 0 from sh = 128 on (m / 2^sh is below 1/2). n is below 10^38:
+//     two halves of 19 digits, written with zeros first to max(its digits, digits + 1)
+//     places in a local array; the last `digits` of them then move up one place for the
+//     point (whole words, loaded before any is stored), and the array is appended at once.
+internal fun ftFixed64(out: &mut Buf<U8>, bits: U64, digits: U64): Bool {
+  val be = (bits >> 52) & 0x7ffu64
+  val frac = bits & 0xfffffffffffffu64
+  val neg = bits >> 63 == 1u64
+  if (be >= 1075u64) {
+    if (be > 1086u64) { return false }
+    if (neg) { out.push(45u8) }
+    ftPushDec(out, (frac + 0x10000000000000u64) << (be - 1075u64))
+    if (digits > 0u64) {
+      out.push(46u8)
+      out.resize(out.len + digits, 48u8)
+    }
+    return true
+  }
+  if (digits > 22u64) { return false }
+  val f = if (be == 0u64) { frac } else { frac + 0x10000000000000u64 }
+  val sh = if (be == 0u64) { 1074u64 } else { 1075u64 - be }
+  var hi = 0u64
+  var lo = 0u64
+  if (sh <= 127u64) {
+    // m = f 10^digits: f 10^19 at most as one product, then times 10, 100 or 1000 by halves
+    // (the high half is below 2^53, so its product stays in a word)
+    val low = if (digits > 19u64) { 19u64 } else { digits }
+    var m = mulWide(f, FT_POW10[low])
+    if (digits > 19u64) {
+      val k = FT_POW10[digits - 19u64]
+      m = mulWide(m.truncU64(), k) + (((m >> 64u64).truncU64() * k).toU128() << 64u64)
+    }
+    val n = (m + (1u128 << (sh - 1u64))) >> sh
+    if (n >> 64u64 == 0u128) {
+      // (below 2^64, which is less than 2 10^19)
+      lo = n.truncU64()
+      if (lo >= 10000000000000000000u64) {
+        hi = 1u64
+        lo = lo - 10000000000000000000u64
+      }
+    } else {
+      hi = (n / 10000000000000000000u128).truncU64()
+      lo = (n % 10000000000000000000u128).truncU64()
+    }
+  }
+  val len = if (hi != 0u64) { ftDecLen(hi) + 19u64 } else { ftDecLen(lo) }
+  val places = if (len > digits) { len } else { digits + 1u64 }
+  var t: Array<U8, 48> = [0u8; 48]
+  var p = 0u64
+  if (neg && (hi | lo) != 0u64) {
+    t[0u64] = 45u8
+    p = 1u64
+  }
+  var end = 0u64
+  if (places > 19u64) {
+    val q = ftWriteDigits(t, p, hi, places - 19u64)
+    end = ftWriteDigits(t, q, lo, 19u64)
+  } else {
+    end = ftWriteDigits(t, p, lo, places)
+  }
+  if (digits > 0u64) {
+    val src = end - digits
+    val x0 = t.loadLe64(src)
+    if (digits > 8u64) {
+      val x1 = t.loadLe64(src + 8u64)
+      if (digits > 16u64) {
+        val x2 = t.loadLe64(src + 16u64)
+        t.storeLe64(src + 17u64, x2)
+      }
+      t.storeLe64(src + 9u64, x1)
+    }
+    t.storeLe64(src + 1u64, x0)
+    t[src] = 46u8
+    end = end + 1u64
+  }
+  val at = out.len
+  out.append(t.sub(0u64, 48u64))
+  out.truncate(at + end)
+  true
+}
+
+// The same by big integers, for any float, magnitude and number of digits: the reference
+// the law `f64_fixed_ref` compares `ftFixed` with, and the path of F32, of F64 from 2^64 on
+// and of more than 22 digits.
+internal fun ftFixedRef(out: &mut Buf<U8>, bits: U64, w: U64, p: U64, minE: I64, digits: U64) {
+  val neg = (bits >> (w - 1u64)) & 1u64 == 1u64
+  val emask = (1u64 << (w - p)) - 1u64
+  val be = (bits >> (p - 1u64)) & emask
+  val frac = bits & ((1u64 << (p - 1u64)) - 1u64)
+  if (be == emask) {
+    ftFormat(out, bits, w, p, minE)
+    return
+  }
+  val f = if (be == 0u64) { frac } else { frac | (1u64 << (p - 1u64)) }
+  val e = if (be == 0u64) { minE } else { minE + be.truncI64() - 1i64 }
+  // n = round(f * 2^e * 10^digits)
+  var n = bnOf(f)
+  bnMulPow10(n, digits)
+  if (e >= 0i64) {
+    bnShl(n, e.truncU64())
+  } else {
+    val sh = (-e).truncU64()
+    val half = sh > 0u64 && bnBit(n, sh - 1u64)
+    var q = Buf<U64>()
+    val nb = bnBits(n)
+    if (nb > sh) {
+      // n >> sh, limb by limb
+      var i = sh
+      while (i < nb) decreases (nb - i) {
+        q.push(bnBitsAt(n, i))
+        i = i + 64u64
+      }
+      bnTrim(q)
+    }
+    if (half) { bnAddSmall(q, 1u64) }
+    n = q
+  }
+  if (neg && n.len != 0u64) { out.push(45u8) }
+  var text = Bytes()
+  bnDecimal(text, n)
+  if (digits == 0u64) {
+    out.append(text)
+    return
+  }
+  if (text.len <= digits) {
+    out.push(48u8)
+    out.push(46u8)
+    for (i in text.len until digits) { out.push(48u8) }
+    out.append(text)
+  } else {
+    val ip = text.len - digits
+    for (i in 0u64 until ip) { out.push(text[i]) }
+    out.push(46u8)
+    for (i in ip until text.len) { out.push(text[i]) }
+  }
+}
+
+// `ftFixed` gives the text of the big integers for the F64 `bits`
+fun ftFixedAsRef(bits: U64, digits: U64): Bool {
+  var a = Bytes()
+  var b = Bytes()
+  ftFixed(a, bits, 64u64, 53u64, -1074i64, digits)
+  ftFixedRef(b, bits, 64u64, 53u64, -1074i64, digits)
+  a == b
+}
+
+// A double for the law `f64_fixed_ref` from two words, its exponent field drawn from where
+// `ftFixed64` branches (`r`'s low three bits say how): any; 940 .. 955 (the shift 135 ..
+// 120, around the U128's last); 1070 .. 1089 (around the first double without a fraction
+// bit, 1075, and 2^64, 1087); 0 (subnormals); 1000 .. 1079 (2^-23 .. 2^56); 1013 .. 1036
+// with only the top 14 fraction bits (few binary places: exact ties); 1023 .. 1062 (1 ..
+// 2^40); any, with a fraction within 64 of its least or largest.
+fun ftFixedProbe(r: U64, frac0: U64): U64 {
+  val kind = r % 8u64
+  val x = r >> 8
+  var be = x % 2047u64
+  var frac = frac0 & 0xfffffffffffffu64
+  if (kind == 1u64) {
+    be = 940u64 + x % 16u64
+  } else if (kind == 2u64) {
+    be = 1070u64 + x % 20u64
+  } else if (kind == 3u64) {
+    be = 0u64
+  } else if (kind == 4u64) {
+    be = 1000u64 + x % 80u64
+  } else if (kind == 5u64) {
+    be = 1013u64 + x % 24u64
+    frac = frac & 0xfffc000000000u64
+  } else if (kind == 6u64) {
+    be = 1023u64 + x % 40u64
+  } else if (kind == 7u64) {
+    frac = if ((x >> 16) % 2u64 == 0u64) { frac % 64u64 } else { 0xfffffffffffffu64 - frac % 64u64 }
+  }
+  (be << 52) | frac
+}
+
+// `ftFixedAsRef` on the double of `ftFixedProbe`, both signs, with 0 .. 25 digits (22 is the
+// fast path's last); for the doubles of few binary places with the number of digits that
+// leaves exactly one half, when there is one (the value is a / 2^j with a odd: j - 1 digits)
+fun ftFixedLaw(r: U64, frac0: U64, d: U8): Bool {
+  val bits = ftFixedProbe(r, frac0)
+  var digits = d.toU64() % 26u64
+  if (r % 8u64 == 5u64) {
+    val be = bits >> 52
+    val low = ctz((bits & 0xfffffffffffffu64) | 0x10000000000000u64).toU64()
+    if (be + low < 1075u64) {
+      val j = 1075u64 - be - low
+      if (j <= 23u64) { digits = j - 1u64 }
+    }
+  }
+  ftFixedAsRef(bits, digits) && ftFixedAsRef(bits | 0x8000000000000000u64, digits)
+}
+
+law f64_fixed_ref(r: U64, frac: U64, d: U8): ftFixedLaw(r, frac, d)
+
+// the float nearest n * 2^sh (ties to even; `sticky`: the true value is a little above it),
+// as bits of the format (p, minE)
+internal fun ftRound(n: &Buf<U64>, sh: I64, sticky: Bool, p: U64, minE: I64): U64 {
+  val nb = bnBits(n)
+  if (nb == 0u64) { return 0u64 }
+  val top = nb.truncI64() - 1i64 + sh
+  val lsb = if (top - (p.truncI64() - 1i64) > minE) { top - (p.truncI64() - 1i64) } else { minE }
+  // the all-ones exponent field (infinity) and the largest finite exponent, 2 - minE - p
+  val maxB = (2i64 * (3i64 - minE - p.truncI64()) - 1i64).truncU64()
+  val inf = maxB << (p - 1u64)
+  if (top > 2i64 - minE - p.truncI64()) { return inf }
+  val drop = lsb - sh
+  var mant = 0u64
+  if (drop <= 0i64) {
+    mant = bnBitsAt(n, 0u64) << (-drop).truncU64()
+  } else {
+    val d = drop.truncU64()
+    mant = bnBitsAt(n, d)
+    val half = bnBit(n, d - 1u64)
+    val rest = sticky || bnLowBits(n, d - 1u64)
+    if (half && (rest || mant % 2u64 == 1u64)) { mant = mant + 1u64 }
+  }
+  var mexp = lsb
+  if (mant == 1u64 << p) {
+    mant = mant >> 1
+    mexp = mexp + 1i64
+  }
+  val hidden = 1u64 << (p - 1u64)
+  if (mant < hidden) { return mant }
+  val biased = (mexp - minE + 1i64).truncU64()
+  if (biased >= maxB) { return inf }
+  (biased << (p - 1u64)) + mant - hidden
+}
+
+// the float nearest d * 10^x (ties to even), as bits without the sign
+internal fun ftFromDecimal(d: &Buf<U64>, x: I64, p: U64, minE: I64): U64 {
+  if (d.len == 0u64) { return 0u64 }
+  if (x >= 0i64) {
+    var n = d.share()
+    bnMulPow10(n, x.truncU64())
+    return ftRound(n, 0i64, false, p, minE)
+  }
+  var pw = bnOf(1u64)
+  bnMulPow10(pw, (-x).truncU64())
+  val pb = bnBits(pw)
+  val db = bnBits(d)
+  // d * 2^s / 10^-x has p + 3 or p + 4 bits (enough to round, with the sticky bit, and
+  // below 2^64 as bnDivSmallQ needs): s > 0 shifts d up, s < 0 shifts the divisor up (a
+  // long d with a value of 2^64 or more, such as 100000000000000000000.0)
+  val s = (pb + p + 3u64).truncI64() - db.truncI64()
+  var num = d.share()
+  if (s > 0i64) { bnShl(num, s.truncU64()) } else if (s < 0i64) { bnShl(pw, (-s).truncU64()) }
+  val (q, sticky) = bnDivSmallQ(num, pw)
+  val qn = bnOf(q)
+  ftRound(qn, -s, sticky, p, minE)
+}
+
+// ---- fast correct rounding: Eisel-Lemire --------------------------------------------------
+
+// The float nearest w * 10^q (0 < w < 10^19) in the format of precision p (53 or 24), ties
+// to even, as its bits without the sign. Eisel and Lemire's algorithm (Lemire, "Number
+// Parsing at a Gigabyte per Second", Software: Practice and Experience 51(8), 2021) as
+// fast_float computes it: one or two 64x128-bit products with the 128-bit 5^q of FT_P5,
+// which Mushtak and Lemire ("Fast Number Parsing Without Fallback", 2023) show is exact
+// enough for every w below 2^64, so no fallback is needed. Tested, not proven, against
+// `ftFromDecimal` (big integers) by the law `f64_parse_ref` and tests/std/floattext.
+// The exponent is given as qb = q + 342 (below q = -342 the result is 0 for every w, which
+// the caller says itself), so the arithmetic is unsigned and its ranges are the table's.
+internal inline fun ftEiselLemire(w: U64, qb: U64, p: U64): U64 requires w != 0u64 {
+  val dbl = p == 53u64
+  val infExp = if (dbl) { 0x7ffu64 } else { 0xffu64 }
+  val inf = infExp << (p - 1u64)
+  // below these w 10^q rounds to 0, above them to infinity, for every w < 10^19 (F32: q
+  // from -64 to 38; F64: to 308)
+  if (qb < (if (dbl) { 0u64 } else { 278u64 })) { return 0u64 }
+  if (qb > (if (dbl) { 650u64 } else { 380u64 })) { return inf }
+  val lz = clz(w) & 63u64
+  val x = w << lz
+  val idx = 2u64 * qb
+  val t = FT_P5[idx]
+  var hi = mulHi(x, t)
+  var lo = x *% t
+  // the bits below the significand and the two rounding bits all ones: add the low word
+  val mask = 0xffffffffffffffffu64 >> (p + 2u64)
+  if (hi & mask == mask) {
+    val more = mulHi(x, FT_P5[idx + 1u64])
+    lo = lo +% more
+    if (more > lo) { hi = hi + 1u64 }
+  }
+  val upper = hi >> 63
+  val shift = upper + 62u64 - p
+  var m = hi >> shift
+  // the biased exponent pw = floor(217706 q / 2^16) + 63 + upper - lz + 1023 (or 127), and
+  // floor(217706 q / 2^16) = ((217706 qb + 58980) >> 16) - 1137; `pp` is pw + tp with
+  // tp = 1138 - 1023 (or 127), so it is positive
+  val tp = if (dbl) { 115u64 } else { 1011u64 }
+  val pp = ((217706u64 * qb + 58980u64) >> 16) + upper + 64u64 - lz
+  if (pp <= tp) {
+    // a subnormal or 0; rounding up to the least normal gives its bits too
+    val s = tp + 1u64 - pp
+    if (s >= 64u64) { return 0u64 }
+    m = m >> s
+    return (m + (m & 1u64)) >> 1
+  }
+  // a tie to even: the product is exact only for these exponents (q from -4 to 23; F32:
+  // -17 to 10), and then the bits below the significand decide
+  val rteLo = if (dbl) { 338u64 } else { 325u64 }
+  val rteHi = if (dbl) { 365u64 } else { 352u64 }
+  if (lo <= 1u64 && qb >= rteLo && qb <= rteHi && m & 3u64 == 1u64 && m << shift == hi) { m = m & ~1u64 }
+  m = (m + (m & 1u64)) >> 1
+  var be = pp - tp
+  val hidden = 1u64 << (p - 1u64)
+  if (m >= hidden << 1) {
+    m = hidden
+    be = be + 1u64
+  }
+  if (be >= infExp) { return inf }
+  (be << (p - 1u64)) | (m & (hidden - 1u64))
+}
+
+// ---- the public surface -------------------------------------------------------------------
+
+// The shortest text that reads back (with parseF64) to exactly this float: `1.5`, `0.1`,
+// `1e+21`, `5e-324`, `-0`, `NaN`, `Infinity` (ECMAScript's Number::toString layout).
+fun F64.toStr(this): String {
+  var b = Bytes()
+  ftFormat(b, this.toBits(), 64u64, 53u64, -1074i64)
+  String(b)
+}
+
+// The same for F32 (the shortest digits that read back with parseF32).
+fun F32.toStr(this): String {
+  var b = Bytes()
+  ftFormat(b, this.toBits().toU64(), 32u64, 24u64, -149i64)
+  String(b)
+}
+
+// `digits` digits after the point, the exact value rounded half away from zero; no exponent
+// form at any magnitude. `NaN` and `Infinity` as toStr.
+fun F64.toFixed(this, digits: U32): String {
+  var b = Bytes()
+  ftFixed(b, this.toBits(), 64u64, 53u64, -1074i64, digits.toU64())
+  String(b)
+}
+
+fun F32.toFixed(this, digits: U32): String {
+  var b = Bytes()
+  ftFixed(b, this.toBits().toU64(), 32u64, 24u64, -149i64, digits.toU64())
+  String(b)
+}
+
+// ---- tables (tests/models/floattext_tables.py) ---------------------------------------------
+
+internal const FT_G: Array<U64, 1234> = [
+  0x4f0cedc95a718dd4u64, 0x5b01e8b09aa0d1b5u64, 0x7e7b160ef71c1621u64, 0x119ca780f767b5eeu64,
+  0x652f44d8c5b011b4u64, 0x0e16ec672c52f7f2u64, 0x50f29d7a37c00e29u64, 0x581256b8f0425ff5u64,
+  0x40c21794f96671bau64, 0x79a84560c0351991u64, 0x679cf287f570b5f7u64, 0x75da089acd21c281u64,
+  0x52e3f5399126f7f9u64, 0x44ae6d48a41b0201u64, 0x424ff76140ebf994u64, 0x36f1f106e9af34cdu64,
+  0x6a198bcece465c20u64, 0x57e981a4a918547bu64, 0x54e13ca571d1e34du64, 0x2cbace1d541376c9u64,
+  0x43e763b78e4182a4u64, 0x23c8a4e44342c56eu64, 0x6ca56c58e39c043au64, 0x060dd4a06b9e08b0u64,
+  0x56eabd13e9499cfbu64, 0x1e7176e6bc7e6d59u64, 0x458897432107b0c8u64, 0x7ec12bebc9febde1u64,
+  0x6f40f20501a5e7a7u64, 0x7e01dfdfa9979635u64, 0x5900c19d9aeb1fb9u64, 0x4b34b319547944f7u64,
+  0x4733ce17af227fc7u64, 0x55c3c27aa9fa9d93u64, 0x71ec7cf2b1d0cc72u64, 0x560603f7765dc8eau64,
+  0x5b2397288e40a38eu64, 0x7804cff92b7e3a55u64, 0x48e945ba0b66e93fu64, 0x13370cc755fe9511u64,
+  0x74a86f90123e41feu64, 0x51f1ae0bbcca881bu64, 0x5d538c7341cb67feu64, 0x74c1580963d539afu64,
+  0x4aa93d29016f8665u64, 0x43cde0078310faf3u64, 0x77752ea8024c0a3cu64, 0x0616333f381b2b1eu64,
+  0x5f90f22001d66e96u64, 0x3811c298f9af55b1u64, 0x4c73f4e667debedeu64, 0x600e35472e25de28u64,
+  0x7a532170a6313164u64, 0x3349eed849d6303fu64, 0x61dc1ac084f42783u64, 0x42a18be03b11c033u64,
+  0x4e49af006a5cec69u64, 0x1bb46fe695a7ccf5u64, 0x7d42b19a43c7e0a8u64, 0x2c53e63dbc3fae55u64,
+  0x64355ae1cfd31a20u64, 0x237651cafcffbeaau64, 0x502aaf1b0ca8e1b3u64, 0x35f8416f30cc9888u64,
+  0x402225af3d53e7c2u64, 0x5e603458f3d6e06du64, 0x669d0918621fd937u64, 0x4a3386f4b957cd7bu64,
+  0x52173a79e8197a92u64, 0x6e8f9f2a2ddfd796u64, 0x41ac2ec7ece12edbu64, 0x720c7f54f17fdfabu64,
+  0x69137e0cae3517c6u64, 0x1ce0cbbb1bffcc45u64, 0x540f980a24f74638u64, 0x171a3c95afffd69eu64,
+  0x433facd4ea5f6b60u64, 0x127b63aaf3331218u64, 0x6b991487dd657899u64, 0x6a5f05de51eb5026u64,
+  0x5614106cb11dfa14u64, 0x5518d17ea7ef7352u64, 0x44dcd9f08db194ddu64, 0x2a7a41321ff2c2a8u64,
+  0x6e2e2980e2b5bafbu64, 0x5d906850331e043fu64, 0x5824ee00b55e2f2fu64, 0x647386a68f4b3699u64,
+  0x4683f19a2ab1bf59u64, 0x36c2d21ed908f87bu64, 0x70d31c29dde93228u64, 0x579e1cfe280e5a5du64,
+  0x5a427cee4b20f4edu64, 0x2c7e7d98200b7b7eu64, 0x483530bea280c3f1u64, 0x09fecae019a2c932u64,
+  0x73884dfdd0ce064eu64, 0x43314499c29e0eb6u64, 0x5c6d0b3173d8050bu64, 0x4f5a9d47cee4d891u64,
+  0x49f0d5c129799da2u64, 0x72aee4397250ad41u64, 0x764e22cea8c295d1u64, 0x377e39f583b44868u64,
+  0x5ea4e8a553cede41u64, 0x12cb61913629d387u64, 0x4bb72084430be500u64, 0x756f8140f8217605u64,
+  0x792500d39e796e67u64, 0x6f18cece59cf233cu64, 0x60ea670fb1fabeb9u64, 0x3f470bd847d8e8fdu64,
+  0x4d885272f4c89894u64, 0x329f3cad064720cau64, 0x7c0d50b7ee0dc0edu64, 0x37652de1a3a50143u64,
+  0x633dda2cbe716724u64, 0x2c50f1814fb73436u64, 0x4f64ae8a31f45283u64, 0x3d0d8e010c92902bu64,
+  0x7f077da9e986ea6bu64, 0x7b48e334e0ea8045u64, 0x659f97bb2138bb89u64, 0x49071c2a4d88669du64,
+  0x514c796280fa2fa1u64, 0x20d27ceea46d1ee4u64, 0x4109fab533fb594du64, 0x670eca58838a7f1du64,
+  0x680ff788532bc216u64, 0x0b4add5a6c10cb62u64, 0x533ff939dc2301abu64, 0x22a24aaebcda3c4eu64,
+  0x4299942e49b59aefu64, 0x354ea22563e1c9d8u64, 0x6a8f537d42bc2b18u64, 0x554a9d089fcfa95au64,
+  0x553f75fdcefcef46u64, 0x776ee406e63fbaaeu64, 0x4432c4cb0bfd8c38u64, 0x5f8be99f1e996225u64,
+  0x6d1e07ab466279f4u64, 0x327975cb64289d08u64, 0x574b3955d1e86190u64, 0x28612b091ced4a6du64,
+  0x45d5c777db204e0du64, 0x06b4226db0bdd524u64, 0x6fbc72595e9a167bu64, 0x24536a491ac95506u64,
+  0x59638eade54811fcu64, 0x1d0f883a7bd44405u64, 0x4782d88b1dd34196u64, 0x4a72d361fca9d004u64,
+  0x726af411c952028au64, 0x43eaebcffaa94cd3u64, 0x5b88c3416ddb353bu64, 0x4fef230cc88770a9u64,
+  0x493a35cdf17c2a96u64, 0x0cbf4f3d6d3926eeu64, 0x7529efafe8c6aa89u64, 0x61321862485b717cu64,
+  0x5dbb262653d22207u64, 0x675b46b506af8dfdu64, 0x4afc1e850fdb4e6cu64, 0x52af6bc405593e64u64,
+  0x77f9ca6e7fc54a47u64, 0x377f12d33bc1fd6du64, 0x5ffb085866376e9fu64, 0x45ff42429634cabdu64,
+  0x4cc8d379eb5f8bb2u64, 0x6b329b68782a3bcbu64, 0x7adaebf64565ac51u64, 0x2b842bda59dd2c77u64,
+  0x6248bcc5045156a7u64, 0x3c69bcaeae4a89f9u64, 0x4ea0970403744552u64, 0x6387ca25583ba194u64,
+  0x7dcdbe6cd253a21eu64, 0x05a6103bc05f68edu64, 0x64a498570ea94e7eu64, 0x37b80cfc99e5ed8au64,
+  0x5083ad1272210b98u64, 0x2c933d96e184be08u64, 0x40695741f4e73c79u64, 0x7075cadf1ad09807u64,
+  0x670ef2032171fa5cu64, 0x4d8944982ae759a4u64, 0x52725b35b45b2eb0u64, 0x3e076a135585e150u64,
+  0x41f515c49048f226u64, 0x64d2bb42aad1810du64, 0x698822d41a0e503eu64, 0x07b7920444826815u64,
+  0x546ce8a9ae71d9cbu64, 0x1fc60e69d0685344u64, 0x438a53baf1f4ae3cu64, 0x196b3ebb0d20429du64,
+  0x6c1085f7e9877d2du64, 0x0f11fdf815006a94u64, 0x56739e5fee05fdbdu64, 0x58db319344005543u64,
+  0x45294b7ff19e6497u64, 0x60af5adc3666aa9cu64, 0x6ea878ccb5ca3a8cu64, 0x344bc4938a3dddc7u64,
+  0x5886c70a2b082ed6u64, 0x5d096a0fa1cb17d2u64, 0x46d238d4ef39bf12u64, 0x173abb3fb4a27975u64,
+  0x71505aee4b8f981du64, 0x0b912b992103f588u64, 0x5aa6af25093face4u64, 0x0940efadb4032ad3u64,
+  0x488558ea6dcc8a50u64, 0x07672624900288a9u64, 0x74088e43e2e0dd4cu64, 0x723ea36db337410eu64,
+  0x5cd3a5031be71770u64, 0x5b654f8af5c5cda5u64, 0x4a42ea68e31f45f3u64, 0x62b772d5916b0aebu64,
+  0x76d1770e38320986u64, 0x0458b7bc1bde77ddu64, 0x5f0df8d82cf4d46bu64, 0x1d13c630164b9318u64,
+  0x4c0b2d79bd90a9efu64, 0x30dc9e8cdea2dc13u64, 0x79ab7bf5fc1aa97fu64, 0x0160fdae31049351u64,
+  0x6155fcc4c9aeedffu64, 0x1ab3fe24f403a90eu64, 0x4dde63d0a158be65u64, 0x6229981d9002eda5u64,
+  0x7c97061a9bc130a2u64, 0x69dc2695b337e2a1u64, 0x63ac04e2163426e8u64, 0x54b01ede28f9821bu64,
+  0x4fbcd0b4de901f20u64, 0x43c018b1ba6134e2u64, 0x7f9481216419cb67u64, 0x1f99c11c5d68549du64,
+  0x6610674de9ae3c52u64, 0x4c7b00e37ded107eu64, 0x51a6b90b21583042u64, 0x09fc00b5fe574065u64,
+  0x41522da2811359ceu64, 0x3b3000919845cd1du64, 0x68837c3734ebc2e3u64, 0x784ccdb5c06fae95u64,
+  0x539c635f5d8968b6u64, 0x2d0a3e2b00595877u64, 0x42e382b2b13aba2bu64, 0x3da1cb5599e11393u64,
+  0x6b059deab52ac378u64, 0x629c7888f634ec1eu64, 0x559e17eef755692du64, 0x3549fa072b5d89b1u64,
+  0x447e798bf91120f1u64, 0x1107fb38ef7e07c1u64, 0x6d9728dff4e834b5u64, 0x01a65ec17f300c68u64,
+  0x57ac20b32a535d5du64, 0x4e1eb23465c009edu64, 0x46234d5c21dc4ab1u64, 0x24e55b5d1e333b24u64,
+  0x70387bc69c93aab5u64, 0x216ef894fd1ec506u64, 0x59c6c96bb076222au64, 0x4df2607730e56a6cu64,
+  0x47d23abc8d2b4e88u64, 0x3e5b805f5a5121f0u64, 0x72e9f79415121740u64, 0x63c59a322a1b697fu64,
+  0x5bee5fa9aa74df67u64, 0x03047b5b54e2baccu64, 0x498b7fbaeec3e5ecu64, 0x0269fc4910b5623du64,
+  0x75abff917e063cacu64, 0x6a432d41b45569fbu64, 0x5e2332dacb38308au64, 0x21cf5767c37787fcu64,
+  0x4b4f5be23c2cf3a1u64, 0x67d912b9692c6ccau64, 0x787ef969f9e185cfu64, 0x595b5128a8471476u64,
+  0x60659454c7e79e3fu64, 0x6115da86ed05a9f8u64, 0x4d1e1043d31fb1ccu64, 0x4dab1538bd9e2193u64,
+  0x7b634d3951cc4fadu64, 0x62ab552795c9cf52u64, 0x62b5d7610e3d0c8bu64, 0x0222aa86116e3f75u64,
+  0x4ef7df80d830d6d5u64, 0x4e822204dabe992au64, 0x7e59659af38157bcu64, 0x17369cd49130f510u64,
+  0x65145148c2cddfc9u64, 0x5f5ee3dd40f3f740u64, 0x50dd0dd3cf0b196eu64, 0x1918b64a9a5cc5cdu64,
+  0x40b0d7dca5a27abeu64, 0x4746f83baeb09e3eu64, 0x678159610903f797u64, 0x253e59f91780fd2fu64,
+  0x52cde11a6d9cc612u64, 0x50feae60df9a6426u64, 0x423e4daebe1704dbu64, 0x5a65584d7faeb685u64,
+  0x69fd4917968b3af9u64, 0x10a226e265e4573bu64, 0x54caa0dfaba29594u64, 0x0d4e8581eb1d1295u64,
+  0x43d54d7fbc821143u64, 0x243ed134bc174211u64, 0x6c887bff94034ed2u64, 0x06cae85460253682u64,
+  0x56d396661002a574u64, 0x6bd586a9e6842b9bu64, 0x457611eb40021df7u64, 0x09779eee52035616u64,
+  0x6f234fdeccd02ff1u64, 0x5bf297e3b66bbcefu64, 0x58e90cb23d73598eu64, 0x165bacb62b8963f3u64,
+  0x4720d6f4fdf5e13eu64, 0x451623c4efa11cc2u64, 0x71ce24bb2fefcecau64, 0x3b569fa17f682e03u64,
+  0x5b0b5095bff30bd5u64, 0x15dee61acc535803u64, 0x48d5da11665c0977u64, 0x2b18b8157042accfu64,
+  0x74895ce8a3c6758bu64, 0x5e8df355806aae18u64, 0x5d3ab0ba1c9ec46fu64, 0x653e5c4466bbbe7au64,
+  0x4a955a2e7d4bd059u64, 0x3765169d1efc9861u64, 0x77555d172edfb3c2u64, 0x256e8a94fe60f3cfu64,
+  0x5f777dac257fc301u64, 0x6abed543feb3f63fu64, 0x4c5f97bceacc9c01u64, 0x3bcbddcffef65e99u64,
+  0x7a328c6177adc668u64, 0x5fac961997f0975bu64, 0x61c209e792f16b86u64, 0x7fbd44e1465a12afu64,
+  0x4e34d4b9425abc6bu64, 0x7fca9d810514dbbfu64, 0x7d21545b9d5dfa46u64, 0x32ddc8ce6e87c5ffu64,
+  0x641aa9e2e44b2e9eu64, 0x5be4a0a525396b32u64, 0x501554b5836f587eu64, 0x7cb6e6ea842def5cu64,
+  0x4011109135f2ad32u64, 0x30925255368b25e3u64, 0x6681b41b89844850u64, 0x4db6ea21f0dea304u64,
+  0x52015ce2d469d373u64, 0x57c5881b2718826au64, 0x419ab0b576bb0f8fu64, 0x5fd139af527a01efu64,
+  0x68f781225791b27fu64, 0x4c81f5e550c3364au64, 0x53f9341b79415b99u64, 0x239b2b1dda35c508u64,
+  0x432dc3492dcde2e1u64, 0x02e288e4ae916a6du64, 0x6b7c6ba849496b01u64, 0x516a74a1174f10aeu64,
+  0x55fd22ed076def34u64, 0x4121f6e745d8da25u64, 0x44ca82573924bf5du64, 0x1a8192529e4714ebu64,
+  0x6e10d08b8ea1322eu64, 0x5d9c1d50fd3e87ddu64, 0x580d73a2d880f4f2u64, 0x17b01773fdcb9fe4u64,
+  0x4671294f139a5d8eu64, 0x4626792997d61984u64, 0x70b50ee4ec2a2f4au64, 0x3d0a5b75bfbcf59fu64,
+  0x5a2a7250bcee8c3bu64, 0x4a6eaf916630c47fu64, 0x4821f50d63f209c9u64, 0x21f2260deb5a36ccu64,
+  0x736988156cb6760eu64, 0x69837016455d247au64, 0x5c546cddf091f80bu64, 0x6e02c011d1175062u64,
+  0x49dd23e4c074c66fu64, 0x719bccdb0dac404eu64, 0x762e9fd467213d7fu64, 0x68f947c4e2ad33b0u64,
+  0x5e8bb3105280fdffu64, 0x6d94396a4ef0f627u64, 0x4ba2f5a6a8673199u64, 0x3e102deea58d91b9u64,
+  0x7904bc3dda3eb5c2u64, 0x3019e3176f48e927u64, 0x60d09697e1cbc49bu64, 0x4014b5ac590720ecu64,
+  0x4d73abacb4a303afu64, 0x4cdd5e237a6c1a57u64, 0x7bec45e12104d2b2u64, 0x47c8969f2a46908au64,
+  0x63236b1a80d0a88eu64, 0x6ca0787f5505406fu64, 0x4f4f88e200a6ed3fu64, 0x0a19f9ff773766bfu64,
+  0x7ee5a7d0010b1531u64, 0x5cf65ccbf1f23dfeu64, 0x6584864000d5aa8eu64, 0x172b7d6ff4c1cb32u64,
+  0x5136d1cccd77bba4u64, 0x78ef978cc3ce3c28u64, 0x40f8a7d70ac62fb7u64, 0x13f2dfa3cfd83020u64,
+  0x67f43fbe77a37f8bu64, 0x398499061959e699u64, 0x5329cc985fb5ffa2u64, 0x6136e0d1ade18548u64,
+  0x4287d6e04c91994fu64, 0x00f8b3daf181376du64, 0x6a72f166e0e8f54bu64, 0x1b27862b1c01f247u64,
+  0x5528c11f1a53f76fu64, 0x2f52d1bc1667f506u64, 0x44209a7f48432c59u64, 0x0c424163451ff738u64,
+  0x6d00f7320d3846f4u64, 0x7a039bd208332526u64, 0x5733f8f4d76038c3u64, 0x7b361641a028ea85u64,
+  0x45c32d90ac4cfa36u64, 0x2f5e78348020bb9eu64, 0x6f9eaf4de07b29f0u64, 0x4bca59ed99cdf8fcu64,
+  0x594bbf71806287f3u64, 0x563b7b247b0b2d96u64, 0x476fcc5acd1b9ff6u64, 0x11c92f50626f57acu64,
+  0x724c7a2ae1c5ccbdu64, 0x02db7ee703e55912u64, 0x5b7061bbe7d17097u64, 0x1be2cbec031de0dcu64,
+  0x4926b496530df3acu64, 0x164f09899c17e716u64, 0x750aba8a1e7cb913u64, 0x3d4b4275c68ca4f0u64,
+  0x5da22ed4e530940fu64, 0x4aa29b916ba3b726u64, 0x4ae825771dc07672u64, 0x6ee87c74561c9285u64,
+  0x77d9d58b62cd8a51u64, 0x3173fa53bcfa8408u64, 0x5fe177a2b5713b74u64, 0x278ffb7630c869a0u64,
+  0x4cb45fb55df42f90u64, 0x1fa662c4f3d387b3u64, 0x7aba32bbc986b280u64, 0x32a3d13b1fb8d91fu64,
+  0x622e8efca1388ecdu64, 0x0ee9742f4c93e0e6u64, 0x4e8ba596e760723du64, 0x58bac3590a0fe71eu64,
+  0x7dac3c24a5671d2fu64, 0x412ad228101971c9u64, 0x6489c9b6eab8e426u64, 0x00ef0e8673478e3bu64,
+  0x506e3af8bbc71cebu64, 0x1a58d86b8f6c71c9u64, 0x40582f2d6305b0bcu64, 0x1513e0560c56c16eu64,
+  0x66f37eaf04d5e793u64, 0x3b530089ad579be2u64, 0x525c6558d0ab1fa9u64, 0x15dc006e2446164fu64,
+  0x41e384470d55b2edu64, 0x5e4999f1b69e783fu64, 0x696c06d81555eb15u64, 0x7d428fe92430c065u64,
+  0x54566be0111188deu64, 0x31020cba835a3384u64, 0x4378564cda746d7eu64, 0x5a680a2ecf7b5c69u64,
+  0x6bf3bd47c3ed7bfdu64, 0x770cdd17b25efa42u64, 0x565c976c9cbdfccbu64, 0x1270b0dfc1e59502u64,
+  0x4516df8a16fe63d5u64, 0x5b8d5a4c9b1e10ceu64, 0x6e8aff4357fd6c89u64, 0x127bc3adc4fce7b0u64,
+  0x586f329c466456d4u64, 0x0ec96957d0ca52f3u64, 0x46bf5bb038504576u64, 0x3f07877973d50f29u64,
+  0x71322c4d26e6d58au64, 0x31a5a58f1fbb4b75u64, 0x5a8e89d75252446eu64, 0x5aeaead8e62f6f91u64,
+  0x487207df750e9d25u64, 0x2f22557a51bf8c74u64, 0x73e9a63254e42ea2u64, 0x1836ef2a1c65ad86u64,
+  0x5cbaeb5b771cf21bu64, 0x2cf8bf54e3848ad2u64, 0x4a2f22af927d8e7cu64, 0x23fa32aa4f9d3bdbu64,
+  0x76b1d118ea627d93u64, 0x5329eaaa18fb92f8u64, 0x5ef4a74721e86476u64, 0x0f54bbbb472fa8c6u64,
+  0x4bf6ec38e7ed1d2bu64, 0x25dd62fc38f2ed6cu64, 0x798b138e3fe1c845u64, 0x22fbd1938e517bdfu64,
+  0x613c0fa4ffe7d36au64, 0x4f2fdadc71dac97fu64, 0x4dc9a61d998642bbu64, 0x58f3157d27e23accu64,
+  0x7c75d695c2706ac5u64, 0x74b82261d969f7adu64, 0x63917877cec0556bu64, 0x10934eb4adee5fbeu64,
+  0x4fa793930bcd1122u64, 0x4075d8908b251965u64, 0x7f7285b812e1b504u64, 0x00bc8db411d4f56eu64,
+  0x65f537c675815d9cu64, 0x66fd3e29a7dd9125u64, 0x5190f96b91344ae3u64, 0x6bfdcb54864ada84u64,
+  0x4140c78940f6a24fu64, 0x6ffe3c439ea2486au64, 0x6867a5a867f103b2u64, 0x7ffd2d38fdd073dcu64,
+  0x53861e2053273628u64, 0x6664242d97d9f64au64, 0x42d1b1b375b8f820u64, 0x51e9b68adfe191d5u64,
+  0x6ae91c5255f4c034u64, 0x1ca924116635b621u64, 0x558749db77f70029u64, 0x63ba83411e915e81u64,
+  0x446c3b15f9926687u64, 0x6962029a7edab201u64, 0x6d79f82328ea3da6u64, 0x0f03375d97c45001u64,
+  0x5794c6828721caebu64, 0x259c2c4adfd04001u64, 0x46109eced2816f22u64, 0x5149bd08b30d0001u64,
+  0x701a97b150cf1837u64, 0x3542c80deb480001u64, 0x59aedfc10d7279c5u64, 0x7768a00b22a00001u64,
+  0x47bf19673df52e37u64, 0x79208008e8800001u64, 0x72cb5bd86321e38cu64, 0x5b67334174000001u64,
+  0x5bd5e313828182d6u64, 0x7c528f6790000001u64, 0x4977e8dc68679bdfu64, 0x16a872b940000001u64,
+  0x758ca7c70d7292feu64, 0x5773eac200000001u64, 0x5e0a1fd271287598u64, 0x45f6556800000001u64,
+  0x4b3b4ca85a86c47au64, 0x04c5112000000001u64, 0x785ee10d5da46d90u64, 0x07a1b50000000001u64,
+  0x604be73de4838ad9u64, 0x52e7c40000000001u64, 0x4d0985cb1d3608aeu64, 0x0f1fd00000000001u64,
+  0x7b426fab61f00de3u64, 0x31cc800000000001u64, 0x629b8c891b267182u64, 0x5b0a000000000001u64,
+  0x4ee2d6d415b85aceu64, 0x7c08000000000001u64, 0x7e37be2022c0914bu64, 0x1340000000000001u64,
+  0x64f964e68233a76fu64, 0x2900000000000001u64, 0x50c783eb9b5c85f2u64, 0x5400000000000001u64,
+  0x409f9cbc7c4a04c2u64, 0x1000000000000001u64, 0x6765c793fa10079du64, 0x0000000000000001u64,
+  0x52b7d2dcc80cd2e4u64, 0x0000000000000001u64, 0x422ca8b0a00a4250u64, 0x0000000000000001u64,
+  0x69e10de76676d080u64, 0x0000000000000001u64, 0x54b40b1f852bda00u64, 0x0000000000000001u64,
+  0x43c33c1937564800u64, 0x0000000000000001u64, 0x6c6b935b8bbd4000u64, 0x0000000000000001u64,
+  0x56bc75e2d6310000u64, 0x0000000000000001u64, 0x4563918244f40000u64, 0x0000000000000001u64,
+  0x6f05b59d3b200000u64, 0x0000000000000001u64, 0x58d15e1762800000u64, 0x0000000000000001u64,
+  0x470de4df82000000u64, 0x0000000000000001u64, 0x71afd498d0000000u64, 0x0000000000000001u64,
+  0x5af3107a40000000u64, 0x0000000000000001u64, 0x48c2739500000000u64, 0x0000000000000001u64,
+  0x746a528800000000u64, 0x0000000000000001u64, 0x5d21dba000000000u64, 0x0000000000000001u64,
+  0x4a817c8000000000u64, 0x0000000000000001u64, 0x7735940000000000u64, 0x0000000000000001u64,
+  0x5f5e100000000000u64, 0x0000000000000001u64, 0x4c4b400000000000u64, 0x0000000000000001u64,
+  0x7a12000000000000u64, 0x0000000000000001u64, 0x61a8000000000000u64, 0x0000000000000001u64,
+  0x4e20000000000000u64, 0x0000000000000001u64, 0x7d00000000000000u64, 0x0000000000000001u64,
+  0x6400000000000000u64, 0x0000000000000001u64, 0x5000000000000000u64, 0x0000000000000001u64,
+  0x4000000000000000u64, 0x0000000000000001u64, 0x6666666666666666u64, 0x3333333333333334u64,
+  0x51eb851eb851eb85u64, 0x0f5c28f5c28f5c29u64, 0x4189374bc6a7ef9du64, 0x5916872b020c49bbu64,
+  0x68db8bac710cb295u64, 0x74f0d844d013a92bu64, 0x53e2d6238da3c211u64, 0x43f3e0370cdc8755u64,
+  0x431bde82d7b634dau64, 0x698fe69270b06c44u64, 0x6b5fca6af2bd215eu64, 0x0f4ca41d811a46d4u64,
+  0x55e63b88c230e77eu64, 0x3f70834acdae9f10u64, 0x44b82fa09b5a52cbu64, 0x4c5a02a23e254c0du64,
+  0x6df37f675ef6eadfu64, 0x2d5cd10396a21347u64, 0x57f5ff85e592557fu64, 0x3de3da69454e75d3u64,
+  0x465e6604b7a84465u64, 0x7e4fe1edd10b9175u64, 0x709709a125da0709u64, 0x4a19697c81ac1befu64,
+  0x5a126e1a84ae6c07u64, 0x54e1213067bce326u64, 0x480ebe7b9d58566cu64, 0x43e74dc052fd8285u64,
+  0x734aca5f6226f0adu64, 0x530baf9a1e626a6du64, 0x5c3bd5191b525a24u64, 0x426fbfae7eb521f1u64,
+  0x49c97747490eae83u64, 0x4ebfcc8b9890e7f4u64, 0x760f253edb4ab0d2u64, 0x4acc7a78f41b0cbau64,
+  0x5e72843249088d75u64, 0x223d2ec729af3d62u64, 0x4b8ed0283a6d3df7u64, 0x34fdbf05baf29781u64,
+  0x78e480405d7b9658u64, 0x54c931a2c4b758cfu64, 0x60b6cd004ac94513u64, 0x5d6dc14f03c5e0a5u64,
+  0x4d5f0a66a23a9da9u64, 0x31249aa59c9e4d51u64, 0x7bcb43d769f762a8u64, 0x4ea0f76f60fd4882u64,
+  0x63090312bb2c4eedu64, 0x254d92bf80caa068u64, 0x4f3a68dbc8f03f24u64, 0x1dd7a89933d54d20u64,
+  0x7ec3daf941806506u64, 0x62f2a75b86221500u64, 0x65697bfa9acd1d9fu64, 0x025bb91604e810cdu64,
+  0x51212ffbaf0a7e18u64, 0x684960de6a5340a4u64, 0x40e7599625a1fe7au64, 0x203ab3e521dc33b6u64,
+  0x67d88f56a29cca5du64, 0x19f7863b696052bdu64, 0x5313a5dee87d6eb0u64, 0x7b2c6b62bab37564u64,
+  0x42761e4bed31255au64, 0x2f56bc4efbc2c450u64, 0x6a5696dfe1e83bc3u64, 0x655793b192d13a1au64,
+  0x5512124cb4b9c969u64, 0x377942f475742e7bu64, 0x440e750a2a2e3abau64, 0x5f9435905df68b96u64,
+  0x6ce3ee76a9e3912au64, 0x65b9ef4d63241289u64, 0x571cbec554b60dbbu64, 0x6afb25d782834207u64,
+  0x45b0989ddd5e7163u64, 0x08c8eb12cecf6806u64, 0x6f80f42fc8971bd1u64, 0x5adb11b7b14bd9a3u64,
+  0x5933f68ca078e30eu64, 0x157c0e2c8dd647b5u64, 0x475cc53d4d2d8271u64, 0x5dfcd823a4ab6c91u64,
+  0x722e086215159d82u64, 0x632e269f6ddf141bu64, 0x5b5806b4ddaae468u64, 0x4f581ee5f17f4349u64,
+  0x49133890b1558386u64, 0x72ace584c1329c3bu64, 0x74eb8db44eef38d7u64, 0x6aae3c079b842d2au64,
+  0x5d893e29d8bf60acu64, 0x5558300616035755u64, 0x4ad431bb13cc4d56u64, 0x7779c004de6912abu64,
+  0x77b9e92b52e07bbeu64, 0x258f99a163db5111u64, 0x5fc7edbc424d2fcbu64, 0x37a614811caf740du64,
+  0x4c9ff163683dbfd5u64, 0x7951aa00e3bf900bu64, 0x7a998238a6c932efu64, 0x754f7667d2cc19abu64,
+  0x6214682d523a8f26u64, 0x2aa5f8530f09ae22u64, 0x4e76b9bddb620c1eu64, 0x55519375a5a1581bu64,
+  0x7d8ac2c95f034697u64, 0x3bb5b8bc3c3559c5u64, 0x646f023ab2690545u64, 0x7c9160969691149eu64,
+  0x5058ce955b87376bu64, 0x16dab3ababa743b2u64, 0x40470baaaf9f5f88u64, 0x78aef622efb902f5u64,
+  0x66d812aab29898dbu64, 0x0de4bd04b2c19e54u64, 0x524675555bad4715u64, 0x57ea30d08f014b76u64,
+  0x41d1f7777c8a9f44u64, 0x4654f3da0c01092cu64, 0x694ff258c7443207u64, 0x23bb1fc346680eacu64,
+  0x543ff513d29cf4d2u64, 0x4fc8e635d1ecd88au64, 0x43665da9754a5d75u64, 0x263a51c4a7f0ad3bu64,
+  0x6bd6fc425543c8bbu64, 0x56c3b607731aaec4u64, 0x5645969b77696d62u64, 0x789c919f8f488bd0u64,
+  0x4504787c5f878ab5u64, 0x46e3a7b2d906d640u64, 0x6e6d8d93cc0c1122u64, 0x3e390c515b3e239au64,
+  0x5857a4763cd6741bu64, 0x4b60d6a77c31b615u64, 0x46ac8391ca4529afu64, 0x55e7121f968e2b44u64,
+  0x711405b6106ea919u64, 0x0971b698f0e3786du64, 0x5a766af80d255414u64, 0x078e2bad8d82c6bdu64,
+  0x485ebbf9a41ddcdcu64, 0x6c71bc8ad79bd231u64, 0x73cac65c39c96161u64, 0x2d82c7448c2c8382u64,
+  0x5ca23849c7d44de7u64, 0x3e023903a356cf9bu64, 0x4a1b603b06437185u64, 0x7e682d9c82abd949u64,
+  0x76923391a39f1c09u64, 0x4a4048fa6aac8edbu64, 0x5edb5c7482e5b007u64, 0x55003a61eef07249u64,
+  0x4be2b05d35848cd2u64, 0x773361e7f259f507u64, 0x796ab3c855a0e151u64, 0x3eb89ca6508fee71u64,
+  0x6122296d114d810du64, 0x7efa16eb73a6585bu64, 0x4db4edf0daa4673eu64, 0x3261abef8fb846afu64,
+  0x7c54afe7c43a3ecau64, 0x1d691318e5f3a44bu64, 0x6376f31fd02e98a1u64, 0x64540f471e5c836fu64,
+  0x4f925c1973587a1bu64, 0x0376729f4b7d35f3u64, 0x7f50935bebc0c35eu64, 0x38bd84321261efebu64,
+  0x65da0f7cbc9a35e5u64, 0x13cad0280eb4bfefu64, 0x517b3f96fd482b1du64, 0x5ca240200bc3ccbfu64,
+  0x412f66126439bc17u64, 0x63b50019a3030a33u64, 0x684bd683d38f9359u64, 0x1f88002904d1a9eau64,
+  0x536fdecfdc72dc47u64, 0x32d3335403daee55u64, 0x42bfe57316c249d2u64, 0x5bdc291003158b77u64,
+  0x6acca251be03a951u64, 0x12f9db4cd1bc1258u64, 0x557081dafe695440u64, 0x7594af70a7c9a847u64,
+  0x445a017bfebaa9cdu64, 0x4476f2c0863aed06u64, 0x6d5ccf2ccac442e2u64, 0x3a57eacda3917b3cu64,
+  0x577d728a3bd03581u64, 0x7b7988a482dac8fdu64, 0x45fdf53b630cf79bu64, 0x15fad3b6cf156d97u64,
+  0x6ffcbb923814bf5eu64, 0x565e1f8ae4ef15beu64, 0x5996fc74f9aa32b2u64, 0x11e4e608b725aaffu64,
+  0x47abfd2a6154f55bu64, 0x27ea51a0928488ccu64, 0x72acc843ceee555eu64, 0x7310829a84074146u64,
+  0x5bbd6d030bf1dde5u64, 0x42739baed005cdd2u64, 0x49645735a327e4b7u64, 0x4ec2e2f24004a4a8u64,
+  0x756d5855d1d96df2u64, 0x4ad16b1d333aa10cu64, 0x5df11377db1457f5u64, 0x2241227dc2954da3u64,
+  0x4b2742c648dd132au64, 0x4e9a81fe35443e1cu64, 0x783ed13d4161b844u64, 0x175d9cc9eed39694u64,
+  0x603240fdcde7c69cu64, 0x7917b0a18bdc7876u64, 0x4cf500cb0b1fd217u64, 0x1412f3b46fe39392u64,
+  0x7b219ade7832e9beu64, 0x535185ed7fd285b6u64, 0x628148b1f9c25498u64, 0x42a79e57997537c5u64,
+  0x4ecdd3c1949b76e0u64, 0x3552e512e12a9304u64, 0x7e161f9c20f8be33u64, 0x6eeb081e3510eb39u64,
+  0x64de7fb01a609829u64, 0x3f226ce4f740bc2eu64, 0x50b1ffc0151a1354u64, 0x3281f0b72c33c9beu64,
+  0x408e66334414dc43u64, 0x42018d5f568fd498u64, 0x674a3d1ed354939fu64, 0x1ccf48988a7fba8du64,
+  0x52a1ca7f0f76dc7fu64, 0x30a5d3ad3b99620bu64, 0x421b0865a5f8b065u64, 0x73b7dc8a96144e6fu64,
+  0x69c4da3c3cc11a3cu64, 0x52bfc7442353b0b1u64, 0x549d7b6363cdae96u64, 0x756639034f7626f4u64,
+  0x43b12f82b63e2545u64, 0x4451c735d92b525du64, 0x6c4eb26abd303ba2u64, 0x3a1c71efc1deea2eu64,
+  0x56a55b889759c94eu64, 0x61b05b2634b254f2u64, 0x45511606df7b0772u64, 0x1af37c1e908eaa5bu64,
+  0x6ee8233e325e7250u64, 0x2b1f2cfdb41776f8u64, 0x58b9b5cb5b7ec1d9u64, 0x6f4c23fe29ac5f2du64,
+  0x46faf7d5e2cbce47u64, 0x72a34ffe87bd18f1u64, 0x71918c896adfb073u64, 0x04387ffda5fb5b1bu64,
+  0x5adad6d4557fc05cu64, 0x0360666484c915afu64, 0x48af1243779966b0u64, 0x02b3851d3707448cu64,
+  0x744b506bf28f0ab3u64, 0x1dec082ebe720746u64, 0x5d090d2328726ef5u64, 0x64bcd358985b3905u64,
+  0x4a6da41c205b8bf7u64, 0x6a30a913ad15c738u64, 0x7715d36033c5acbfu64, 0x5d1aa81f7b560b8cu64,
+  0x5f44a919c3048a32u64, 0x7daeece5fc44d609u64, 0x4c36edae359d3b5bu64, 0x7e258a51969d7808u64,
+  0x79f17c49ef61f893u64, 0x16a276e8f0fbf33fu64, 0x618dfd07f2b4c6dcu64, 0x121b9253f3fcc299u64,
+  0x4e0b30d328909f16u64, 0x41afa84329970214u64, 0x7cdeb4850db431bdu64, 0x4f7f739ea8f19cedu64,
+  0x63e55d373e29c164u64, 0x3f99294bba5ae3f1u64, 0x4feab0f8fe87cde9u64, 0x7fadbaa2fb7be98du64,
+  0x7fdde7f4ca72e30fu64, 0x7f7c5dd1925fdc15u64, 0x664b1ff7085be8d9u64, 0x4c637e4141e649abu64,
+  0x51d5b32c06afed7au64, 0x704f983434b83aefu64, 0x4177c2899ef32462u64, 0x26a6135cf6f9c8bfu64,
+  0x68bf9da8fe51d3d0u64, 0x3dd685618b294132u64, 0x53cc7e20cb74a973u64, 0x4b12044e08edcdc2u64,
+  0x4309fe80a2c3bac2u64, 0x6f419d0b3a57d7ceu64, 0x6b4330cdd1392ad1u64, 0x320294dec3bfbfb0u64,
+  0x55cf5a3e40fa88a7u64, 0x419baa4bcfcc995au64, 0x44a5e1cb672ed3b9u64, 0x1ae2eea30ca3ade1u64,
+  0x6dd636123eb152c1u64, 0x77d17dd1add2afcfu64, 0x57de91a832277567u64, 0x797464a7be42263fu64,
+  0x464ba7b9c1b92ab9u64, 0x4790508631ce84ffu64, 0x70790c5c6928445cu64, 0x0c1a1a704fb0d4ccu64,
+  0x59fa7049edb9d049u64, 0x567b4859d95a43d6u64, 0x47fb8d07f161736eu64, 0x11fc39e17aae9cabu64,
+  0x732c14d98235857du64, 0x032d2968c44a9445u64, 0x5c2343e134f79dfdu64, 0x4f575453d03ba9d1u64,
+  0x49b5cfe75d92e4cau64, 0x72ac4376402fbb0eu64, 0x75efb30bc8eb07abu64, 0x0446d256cd192b49u64,
+  0x5e595c096d88d2efu64, 0x1d0575123dadbc3au64, 0x4b7ab0078ad3dbf2u64, 0x4a6ac40e97be302fu64,
+  0x78c44cd8de1fc650u64, 0x771139b0f2c9e6b1u64, 0x609d0a4718196b73u64, 0x78da948d8f07ebc1u64,
+  0x4d4a6e9f467abc5cu64, 0x60aedd3e0c065634u64, 0x7baa4a9870c46094u64, 0x344afb9679a3bd20u64,
+  0x62eea2138d69e6ddu64, 0x103bfc78614fca80u64, 0x4f254e760abb1f17u64, 0x26966393810ca200u64,
+  0x7ea21723445e9825u64, 0x2423d2859b476999u64, 0x654e78e9037ee01du64, 0x69b642047c392148u64,
+  0x510b93ed9c658017u64, 0x6e2b680396941aa0u64, 0x40d60ff149eaccdfu64, 0x71bc53361210154du64,
+  0x67bce64edcaae166u64, 0x1c6085235019bbaeu64, 0x52fd850be3bbe784u64, 0x7d1a041c40149625u64,
+  0x42646a6fe9631f9du64, 0x4a7b367d0010781du64, 0x6a3a43e642383295u64, 0x5d91f0c8001a59c8u64,
+  0x54fb698501c68edeu64, 0x17a7f3d3334847d4u64, 0x43fc546a67d20be4u64, 0x79532975c2a03976u64,
+  0x6cc6ed770c83463bu64, 0x0eeb75893766c256u64, 0x57058ac5a39c382fu64, 0x25892ad42c523512u64,
+  0x459e089e1c7cf9bfu64, 0x37a0ef102374f742u64, 0x6f6340fcfa618f98u64, 0x59017e8038bb2536u64,
+  0x591c33fd951ad946u64, 0x7a67986693c8ea91u64, 0x4749c33144157a9fu64, 0x151fad1edca0bba8u64,
+  0x720f9eb539bbf765u64, 0x0832ae97c76792a5u64, 0x5b3fb22a94965f84u64, 0x068ef21305ec7551u64,
+  0x48ffc1bbaa11e603u64, 0x1ed8c1a8d189f774u64, 0x74cc692c434fd66bu64, 0x4af4690e1c0ff253u64,
+  0x5d705423690cab89u64, 0x225d20d816732843u64, 0x4ac0434f873d5607u64, 0x35174d79ab8f5369u64,
+  0x779a054c0b955672u64, 0x21bee25c45b21f0eu64, 0x5fae6aa33c77785bu64, 0x3498b5169e2818d8u64,
+  0x4c8b888296c5f9e2u64, 0x5d46f7454b534713u64, 0x7a78da6a8ad65c9du64, 0x7ba4bed545520b52u64,
+  0x61fa48553bdeb07eu64, 0x2fb6ff110441a2a8u64, 0x4e61d37763188d31u64, 0x72f8cc0d9d014eedu64,
+  0x7d6952589e8daeb6u64, 0x1e5ae015c80217e1u64, 0x645441e07ed7bef8u64, 0x1848b344a001acb4u64,
+  0x504367e6cbdfcbf9u64, 0x603a2903b3348a2au64, 0x4035ecb8a3196ffbu64, 0x002e873628f6d4eeu64,
+  0x66bcadf43828b32bu64, 0x19e40b89db2487e3u64, 0x52308b29c686f5bcu64, 0x14b66fa17c1d3983u64,
+  0x41c06f549ed25e30u64, 0x1091f2e7967dc79cu64, 0x6933e554315096b3u64, 0x341cb7d8f0c93f5fu64,
+  0x542984435aa6def5u64, 0x767d5fe0c0a0ff80u64, 0x435469cf7bb8b25eu64, 0x2b977fe70080cc66u64,
+  0x6bba42e592c11d63u64, 0x5f58cca4cd9ae0a3u64, 0x562e9beadbcdb11cu64, 0x4c470a1d7148b3b6u64,
+  0x44f216557ca48db0u64, 0x3d05a1b1276d5c92u64, 0x6e5023bbfaa0e2b3u64, 0x7b3c35e83f1560e9u64,
+  0x58401c96621a4ef6u64, 0x2f635e5365aab3edu64, 0x4699b0784e7b725eu64, 0x591c4b75eaeef658u64,
+  0x70f5e726e3f8b6fdu64, 0x74fa125644b18a26u64, 0x5a5e5285832d5f31u64, 0x43fb41de9d5ad4ebu64,
+  0x484b75379c244c27u64, 0x4ffc34b2177bdd89u64, 0x73abeebf603a1372u64, 0x4cc6bab68bf96274u64,
+  0x5c898bcc4cfb42c2u64, 0x0a38955ed6611b90u64, 0x4a07a309d72f689bu64, 0x21c6dde5784dafa7u64,
+  0x76729e762518a75eu64, 0x693e2fd58d49190bu64, 0x5ec2185e8413b918u64, 0x5431bfde0aa0e0d5u64,
+  0x4bce79e536762dadu64, 0x29c1664b3bb3e711u64, 0x794a5ca1f0bd15e2u64, 0x0f9bd6dec5eca4e8u64,
+  0x61084a1b26fdab1bu64, 0x2616457f04bd50bau64, 0x4da03b48ebfe227cu64, 0x1e783798d09773c8u64,
+  0x7c33920e46636a60u64, 0x30c058f480f252d9u64, 0x635c74d8384f884du64, 0x0d66ad9067284247u64,
+  0x4f7d2a469372d370u64, 0x711ef14052869b6cu64, 0x7f2eaa0a85848581u64, 0x34fe4ecd50d75f14u64,
+  0x65beee6ed136d134u64, 0x2a650bd773df7f43u64, 0x51658b8bda9240f6u64, 0x551da312c319329cu64,
+  0x411e093caedb672bu64, 0x5db14f4235adc217u64, 0x68300ec77e2bd845u64, 0x7c4ee536bc49368au64,
+  0x5359a56c64efe037u64, 0x7d0bea92303a9208u64, 0x42ae1df050bfe693u64, 0x173cbba8269541a0u64,
+  0x6ab02fe6e79970ebu64, 0x3ec792a6a422029au64, 0x5559bfebec7ac0bcu64, 0x3239421ee9b4cee1u64,
+  0x4447ccbcbd2f0096u64, 0x5b6101b25490a581u64, 0x6d3fadfac84b3424u64, 0x2bce691d541aa268u64,
+  0x576624c8a03c29b6u64, 0x563eba7ddce21b87u64, 0x45eb50a08030215eu64, 0x78322ecb171b4939u64,
+  0x6fdee76733803564u64, 0x59e9e47824f87527u64, 0x597f1f85c2ccf783u64, 0x6187e9f9b72d2a86u64,
+  0x4798e6049bd72c69u64, 0x346cbb2e2c242205u64, 0x728e3cd42c8b7a42u64, 0x20adf849e039d007u64,
+  0x5ba4fd768a092e9bu64, 0x33be603b19c7d99fu64, 0x4950cac53b3a8bafu64, 0x42feb3627b0647b3u64,
+  0x754e113b91f745e5u64, 0x5197856a5e7072b8u64, 0x5dd80dc941929e51u64, 0x27ac6abb7ec05bc6u64,
+  0x4b133e3a9adbb1dau64, 0x52f05562cbcd1638u64, 0x781ec9f75e2c4fc4u64, 0x1e4d556adfae89f3u64,
+  0x6018a192b1bd0c9cu64, 0x7ea444557fbed4c3u64, 0x4ce0814227ca707du64, 0x4bb69d1132ff109cu64,
+  0x7b00ced03faa4d95u64, 0x5f8a94e851981a93u64, 0x62670bd9cc883e11u64, 0x32d543ed0e134875u64,
+  0x4eb8d647d6d364dau64, 0x5bddcff0d80f6d2bu64, 0x7df48a0c8aebd491u64, 0x12fc7fe7c018aeabu64,
+  0x64c3a1a3a25643a7u64, 0x28c9ffec99ad5889u64, 0x509c814fb511cfb9u64, 0x0707fff07af113a1u64,
+  0x407d343fc40e3fc7u64, 0x1f39998d2f2742e7u64, 0x672eb9ffa016cc71u64, 0x7ec28f484b7204a4u64,
+  0x528bc7ffb345705bu64, 0x189ba5d36f8e6a1du64, 0x42096ccc8f6ac048u64, 0x7a161e42bfa521b1u64,
+  0x69a8ae1418aacd41u64, 0x435696d132a1cf81u64, 0x5486f1a9ad557101u64, 0x1c454574288172ceu64,
+  0x439f27baf1112734u64, 0x169dd129ba0128a5u64, 0x6c31d92b1b4ea520u64, 0x242fb50f9001daa1u64,
+  0x568e4755af721db3u64, 0x368c90d940017bb4u64, 0x453e9f77bf8e7e29u64, 0x120a0d7a999ac95du64,
+  0x6eca98bf98e3fd0eu64, 0x50101590f5c47561u64, 0x58a213cc7a4ffda5u64, 0x26734473f7d05de8u64,
+  0x46e80fd6c83ffe1du64, 0x6b8f69f65fd9e4b9u64, 0x71734c8ad9fffcfcu64, 0x45b24323cc8fd45cu64,
+  0x5ac2a3a247fffd96u64, 0x6af502830a0ca9e3u64, 0x489bb61b6ccccadfu64, 0x08c402026e7087e9u64,
+  0x742c569247ae1164u64, 0x746cd003e3e73fdbu64, 0x5cf04541d2f1a783u64, 0x76bd73364fec3315u64,
+  0x4a59d101758e1f9cu64, 0x5efdf5c50cbcf5abu64, 0x76f61b3588e365c7u64, 0x4b2fefa1adfb22abu64,
+  0x5f2b48f7a0b5eb06u64, 0x08f3261af195b555u64, 0x4c22a0c61a2b226bu64, 0x20c284e25ade2aabu64,
+  0x79d1013cf6ab6a45u64, 0x1ad0d49d5e304444u64, 0x617400fd9222bb6au64, 0x48a7107de4f369d0u64,
+  0x4df6673141b562bbu64, 0x53b8d9fe50c2bb0du64, 0x7cbd71e869223792u64, 0x52c15cca1ad12b48u64,
+  0x63cac186ba81c60eu64, 0x75677d6e7bda8906u64, 0x4fd5679efb9b04d8u64, 0x5dec645863153a6cu64,
+  0x7fbbd8fe5f5e6e27u64, 0x497a3a2704eec3dfu64
+]
+
+internal const FT_P5: Array<U64, 1302> = [
+  0xeef453d6923bd65au64, 0x113faa2906a13b3fu64, 0x9558b4661b6565f8u64, 0x4ac7ca59a424c507u64,
+  0xbaaee17fa23ebf76u64, 0x5d79bcf00d2df649u64, 0xe95a99df8ace6f53u64, 0xf4d82c2c107973dcu64,
+  0x91d8a02bb6c10594u64, 0x79071b9b8a4be869u64, 0xb64ec836a47146f9u64, 0x9748e2826cdee284u64,
+  0xe3e27a444d8d98b7u64, 0xfd1b1b2308169b25u64, 0x8e6d8c6ab0787f72u64, 0xfe30f0f5e50e20f7u64,
+  0xb208ef855c969f4fu64, 0xbdbd2d335e51a935u64, 0xde8b2b66b3bc4723u64, 0xad2c788035e61382u64,
+  0x8b16fb203055ac76u64, 0x4c3bcb5021afcc31u64, 0xaddcb9e83c6b1793u64, 0xdf4abe242a1bbf3du64,
+  0xd953e8624b85dd78u64, 0xd71d6dad34a2af0du64, 0x87d4713d6f33aa6bu64, 0x8672648c40e5ad68u64,
+  0xa9c98d8ccb009506u64, 0x680efdaf511f18c2u64, 0xd43bf0effdc0ba48u64, 0x0212bd1b2566def2u64,
+  0x84a57695fe98746du64, 0x014bb630f7604b57u64, 0xa5ced43b7e3e9188u64, 0x419ea3bd35385e2du64,
+  0xcf42894a5dce35eau64, 0x52064cac828675b9u64, 0x818995ce7aa0e1b2u64, 0x7343efebd1940993u64,
+  0xa1ebfb4219491a1fu64, 0x1014ebe6c5f90bf8u64, 0xca66fa129f9b60a6u64, 0xd41a26e077774ef6u64,
+  0xfd00b897478238d0u64, 0x8920b098955522b4u64, 0x9e20735e8cb16382u64, 0x55b46e5f5d5535b0u64,
+  0xc5a890362fddbc62u64, 0xeb2189f734aa831du64, 0xf712b443bbd52b7bu64, 0xa5e9ec7501d523e4u64,
+  0x9a6bb0aa55653b2du64, 0x47b233c92125366eu64, 0xc1069cd4eabe89f8u64, 0x999ec0bb696e840au64,
+  0xf148440a256e2c76u64, 0xc00670ea43ca250du64, 0x96cd2a865764dbcau64, 0x380406926a5e5728u64,
+  0xbc807527ed3e12bcu64, 0xc605083704f5ecf2u64, 0xeba09271e88d976bu64, 0xf7864a44c633682eu64,
+  0x93445b8731587ea3u64, 0x7ab3ee6afbe0211du64, 0xb8157268fdae9e4cu64, 0x5960ea05bad82964u64,
+  0xe61acf033d1a45dfu64, 0x6fb92487298e33bdu64, 0x8fd0c16206306babu64, 0xa5d3b6d479f8e056u64,
+  0xb3c4f1ba87bc8696u64, 0x8f48a4899877186cu64, 0xe0b62e2929aba83cu64, 0x331acdabfe94de87u64,
+  0x8c71dcd9ba0b4925u64, 0x9ff0c08b7f1d0b14u64, 0xaf8e5410288e1b6fu64, 0x07ecf0ae5ee44dd9u64,
+  0xdb71e91432b1a24au64, 0xc9e82cd9f69d6150u64, 0x892731ac9faf056eu64, 0xbe311c083a225cd2u64,
+  0xab70fe17c79ac6cau64, 0x6dbd630a48aaf406u64, 0xd64d3d9db981787du64, 0x092cbbccdad5b108u64,
+  0x85f0468293f0eb4eu64, 0x25bbf56008c58ea5u64, 0xa76c582338ed2621u64, 0xaf2af2b80af6f24eu64,
+  0xd1476e2c07286faau64, 0x1af5af660db4aee1u64, 0x82cca4db847945cau64, 0x50d98d9fc890ed4du64,
+  0xa37fce126597973cu64, 0xe50ff107bab528a0u64, 0xcc5fc196fefd7d0cu64, 0x1e53ed49a96272c8u64,
+  0xff77b1fcbebcdc4fu64, 0x25e8e89c13bb0f7au64, 0x9faacf3df73609b1u64, 0x77b191618c54e9acu64,
+  0xc795830d75038c1du64, 0xd59df5b9ef6a2417u64, 0xf97ae3d0d2446f25u64, 0x4b0573286b44ad1du64,
+  0x9becce62836ac577u64, 0x4ee367f9430aec32u64, 0xc2e801fb244576d5u64, 0x229c41f793cda73fu64,
+  0xf3a20279ed56d48au64, 0x6b43527578c1110fu64, 0x9845418c345644d6u64, 0x830a13896b78aaa9u64,
+  0xbe5691ef416bd60cu64, 0x23cc986bc656d553u64, 0xedec366b11c6cb8fu64, 0x2cbfbe86b7ec8aa8u64,
+  0x94b3a202eb1c3f39u64, 0x7bf7d71432f3d6a9u64, 0xb9e08a83a5e34f07u64, 0xdaf5ccd93fb0cc53u64,
+  0xe858ad248f5c22c9u64, 0xd1b3400f8f9cff68u64, 0x91376c36d99995beu64, 0x23100809b9c21fa1u64,
+  0xb58547448ffffb2du64, 0xabd40a0c2832a78au64, 0xe2e69915b3fff9f9u64, 0x16c90c8f323f516cu64,
+  0x8dd01fad907ffc3bu64, 0xae3da7d97f6792e3u64, 0xb1442798f49ffb4au64, 0x99cd11cfdf41779cu64,
+  0xdd95317f31c7fa1du64, 0x40405643d711d583u64, 0x8a7d3eef7f1cfc52u64, 0x482835ea666b2572u64,
+  0xad1c8eab5ee43b66u64, 0xda3243650005eecfu64, 0xd863b256369d4a40u64, 0x90bed43e40076a82u64,
+  0x873e4f75e2224e68u64, 0x5a7744a6e804a291u64, 0xa90de3535aaae202u64, 0x711515d0a205cb36u64,
+  0xd3515c2831559a83u64, 0x0d5a5b44ca873e03u64, 0x8412d9991ed58091u64, 0xe858790afe9486c2u64,
+  0xa5178fff668ae0b6u64, 0x626e974dbe39a872u64, 0xce5d73ff402d98e3u64, 0xfb0a3d212dc8128fu64,
+  0x80fa687f881c7f8eu64, 0x7ce66634bc9d0b99u64, 0xa139029f6a239f72u64, 0x1c1fffc1ebc44e80u64,
+  0xc987434744ac874eu64, 0xa327ffb266b56220u64, 0xfbe9141915d7a922u64, 0x4bf1ff9f0062baa8u64,
+  0x9d71ac8fada6c9b5u64, 0x6f773fc3603db4a9u64, 0xc4ce17b399107c22u64, 0xcb550fb4384d21d3u64,
+  0xf6019da07f549b2bu64, 0x7e2a53a146606a48u64, 0x99c102844f94e0fbu64, 0x2eda7444cbfc426du64,
+  0xc0314325637a1939u64, 0xfa911155fefb5308u64, 0xf03d93eebc589f88u64, 0x793555ab7eba27cau64,
+  0x96267c7535b763b5u64, 0x4bc1558b2f3458deu64, 0xbbb01b9283253ca2u64, 0x9eb1aaedfb016f16u64,
+  0xea9c227723ee8bcbu64, 0x465e15a979c1cadcu64, 0x92a1958a7675175fu64, 0x0bfacd89ec191ec9u64,
+  0xb749faed14125d36u64, 0xcef980ec671f667bu64, 0xe51c79a85916f484u64, 0x82b7e12780e7401au64,
+  0x8f31cc0937ae58d2u64, 0xd1b2ecb8b0908810u64, 0xb2fe3f0b8599ef07u64, 0x861fa7e6dcb4aa15u64,
+  0xdfbdcece67006ac9u64, 0x67a791e093e1d49au64, 0x8bd6a141006042bdu64, 0xe0c8bb2c5c6d24e0u64,
+  0xaecc49914078536du64, 0x58fae9f773886e18u64, 0xda7f5bf590966848u64, 0xaf39a475506a899eu64,
+  0x888f99797a5e012du64, 0x6d8406c952429603u64, 0xaab37fd7d8f58178u64, 0xc8e5087ba6d33b83u64,
+  0xd5605fcdcf32e1d6u64, 0xfb1e4a9a90880a64u64, 0x855c3be0a17fcd26u64, 0x5cf2eea09a55067fu64,
+  0xa6b34ad8c9dfc06fu64, 0xf42faa48c0ea481eu64, 0xd0601d8efc57b08bu64, 0xf13b94daf124da26u64,
+  0x823c12795db6ce57u64, 0x76c53d08d6b70858u64, 0xa2cb1717b52481edu64, 0x54768c4b0c64ca6eu64,
+  0xcb7ddcdda26da268u64, 0xa9942f5dcf7dfd09u64, 0xfe5d54150b090b02u64, 0xd3f93b35435d7c4cu64,
+  0x9efa548d26e5a6e1u64, 0xc47bc5014a1a6dafu64, 0xc6b8e9b0709f109au64, 0x359ab6419ca1091bu64,
+  0xf867241c8cc6d4c0u64, 0xc30163d203c94b62u64, 0x9b407691d7fc44f8u64, 0x79e0de63425dcf1du64,
+  0xc21094364dfb5636u64, 0x985915fc12f542e4u64, 0xf294b943e17a2bc4u64, 0x3e6f5b7b17b2939du64,
+  0x979cf3ca6cec5b5au64, 0xa705992ceecf9c42u64, 0xbd8430bd08277231u64, 0x50c6ff782a838353u64,
+  0xece53cec4a314ebdu64, 0xa4f8bf5635246428u64, 0x940f4613ae5ed136u64, 0x871b7795e136be99u64,
+  0xb913179899f68584u64, 0x28e2557b59846e3fu64, 0xe757dd7ec07426e5u64, 0x331aeada2fe589cfu64,
+  0x9096ea6f3848984fu64, 0x3ff0d2c85def7621u64, 0xb4bca50b065abe63u64, 0x0fed077a756b53a9u64,
+  0xe1ebce4dc7f16dfbu64, 0xd3e8495912c62894u64, 0x8d3360f09cf6e4bdu64, 0x64712dd7abbbd95cu64,
+  0xb080392cc4349decu64, 0xbd8d794d96aacfb3u64, 0xdca04777f541c567u64, 0xecf0d7a0fc5583a0u64,
+  0x89e42caaf9491b60u64, 0xf41686c49db57244u64, 0xac5d37d5b79b6239u64, 0x311c2875c522ced5u64,
+  0xd77485cb25823ac7u64, 0x7d633293366b828bu64, 0x86a8d39ef77164bcu64, 0xae5dff9c02033197u64,
+  0xa8530886b54dbdebu64, 0xd9f57f830283fdfcu64, 0xd267caa862a12d66u64, 0xd072df63c324fd7bu64,
+  0x8380dea93da4bc60u64, 0x4247cb9e59f71e6du64, 0xa46116538d0deb78u64, 0x52d9be85f074e608u64,
+  0xcd795be870516656u64, 0x67902e276c921f8bu64, 0x806bd9714632dff6u64, 0x00ba1cd8a3db53b6u64,
+  0xa086cfcd97bf97f3u64, 0x80e8a40eccd228a4u64, 0xc8a883c0fdaf7df0u64, 0x6122cd128006b2cdu64,
+  0xfad2a4b13d1b5d6cu64, 0x796b805720085f81u64, 0x9cc3a6eec6311a63u64, 0xcbe3303674053bb0u64,
+  0xc3f490aa77bd60fcu64, 0xbedbfc4411068a9cu64, 0xf4f1b4d515acb93bu64, 0xee92fb5515482d44u64,
+  0x991711052d8bf3c5u64, 0x751bdd152d4d1c4au64, 0xbf5cd54678eef0b6u64, 0xd262d45a78a0635du64,
+  0xef340a98172aace4u64, 0x86fb897116c87c34u64, 0x9580869f0e7aac0eu64, 0xd45d35e6ae3d4da0u64,
+  0xbae0a846d2195712u64, 0x8974836059cca109u64, 0xe998d258869facd7u64, 0x2bd1a438703fc94bu64,
+  0x91ff83775423cc06u64, 0x7b6306a34627ddcfu64, 0xb67f6455292cbf08u64, 0x1a3bc84c17b1d542u64,
+  0xe41f3d6a7377eecau64, 0x20caba5f1d9e4a93u64, 0x8e938662882af53eu64, 0x547eb47b7282ee9cu64,
+  0xb23867fb2a35b28du64, 0xe99e619a4f23aa43u64, 0xdec681f9f4c31f31u64, 0x6405fa00e2ec94d4u64,
+  0x8b3c113c38f9f37eu64, 0xde83bc408dd3dd04u64, 0xae0b158b4738705eu64, 0x9624ab50b148d445u64,
+  0xd98ddaee19068c76u64, 0x3badd624dd9b0957u64, 0x87f8a8d4cfa417c9u64, 0xe54ca5d70a80e5d6u64,
+  0xa9f6d30a038d1dbcu64, 0x5e9fcf4ccd211f4cu64, 0xd47487cc8470652bu64, 0x7647c3200069671fu64,
+  0x84c8d4dfd2c63f3bu64, 0x29ecd9f40041e073u64, 0xa5fb0a17c777cf09u64, 0xf468107100525890u64,
+  0xcf79cc9db955c2ccu64, 0x7182148d4066eeb4u64, 0x81ac1fe293d599bfu64, 0xc6f14cd848405530u64,
+  0xa21727db38cb002fu64, 0xb8ada00e5a506a7cu64, 0xca9cf1d206fdc03bu64, 0xa6d90811f0e4851cu64,
+  0xfd442e4688bd304au64, 0x908f4a166d1da663u64, 0x9e4a9cec15763e2eu64, 0x9a598e4e043287feu64,
+  0xc5dd44271ad3cdbau64, 0x40eff1e1853f29fdu64, 0xf7549530e188c128u64, 0xd12bee59e68ef47cu64,
+  0x9a94dd3e8cf578b9u64, 0x82bb74f8301958ceu64, 0xc13a148e3032d6e7u64, 0xe36a52363c1faf01u64,
+  0xf18899b1bc3f8ca1u64, 0xdc44e6c3cb279ac1u64, 0x96f5600f15a7b7e5u64, 0x29ab103a5ef8c0b9u64,
+  0xbcb2b812db11a5deu64, 0x7415d448f6b6f0e7u64, 0xebdf661791d60f56u64, 0x111b495b3464ad21u64,
+  0x936b9fcebb25c995u64, 0xcab10dd900beec34u64, 0xb84687c269ef3bfbu64, 0x3d5d514f40eea742u64,
+  0xe65829b3046b0afau64, 0x0cb4a5a3112a5112u64, 0x8ff71a0fe2c2e6dcu64, 0x47f0e785eaba72abu64,
+  0xb3f4e093db73a093u64, 0x59ed216765690f56u64, 0xe0f218b8d25088b8u64, 0x306869c13ec3532cu64,
+  0x8c974f7383725573u64, 0x1e414218c73a13fbu64, 0xafbd2350644eeacfu64, 0xe5d1929ef90898fau64,
+  0xdbac6c247d62a583u64, 0xdf45f746b74abf39u64, 0x894bc396ce5da772u64, 0x6b8bba8c328eb783u64,
+  0xab9eb47c81f5114fu64, 0x066ea92f3f326564u64, 0xd686619ba27255a2u64, 0xc80a537b0efefebdu64,
+  0x8613fd0145877585u64, 0xbd06742ce95f5f36u64, 0xa798fc4196e952e7u64, 0x2c48113823b73704u64,
+  0xd17f3b51fca3a7a0u64, 0xf75a15862ca504c5u64, 0x82ef85133de648c4u64, 0x9a984d73dbe722fbu64,
+  0xa3ab66580d5fdaf5u64, 0xc13e60d0d2e0ebbau64, 0xcc963fee10b7d1b3u64, 0x318df905079926a8u64,
+  0xffbbcfe994e5c61fu64, 0xfdf17746497f7052u64, 0x9fd561f1fd0f9bd3u64, 0xfeb6ea8bedefa633u64,
+  0xc7caba6e7c5382c8u64, 0xfe64a52ee96b8fc0u64, 0xf9bd690a1b68637bu64, 0x3dfdce7aa3c673b0u64,
+  0x9c1661a651213e2du64, 0x06bea10ca65c084eu64, 0xc31bfa0fe5698db8u64, 0x486e494fcff30a62u64,
+  0xf3e2f893dec3f126u64, 0x5a89dba3c3efccfau64, 0x986ddb5c6b3a76b7u64, 0xf89629465a75e01cu64,
+  0xbe89523386091465u64, 0xf6bbb397f1135823u64, 0xee2ba6c0678b597fu64, 0x746aa07ded582e2cu64,
+  0x94db483840b717efu64, 0xa8c2a44eb4571cdcu64, 0xba121a4650e4ddebu64, 0x92f34d62616ce413u64,
+  0xe896a0d7e51e1566u64, 0x77b020baf9c81d17u64, 0x915e2486ef32cd60u64, 0x0ace1474dc1d122eu64,
+  0xb5b5ada8aaff80b8u64, 0x0d819992132456bau64, 0xe3231912d5bf60e6u64, 0x10e1fff697ed6c69u64,
+  0x8df5efabc5979c8fu64, 0xca8d3ffa1ef463c1u64, 0xb1736b96b6fd83b3u64, 0xbd308ff8a6b17cb2u64,
+  0xddd0467c64bce4a0u64, 0xac7cb3f6d05ddbdeu64, 0x8aa22c0dbef60ee4u64, 0x6bcdf07a423aa96bu64,
+  0xad4ab7112eb3929du64, 0x86c16c98d2c953c6u64, 0xd89d64d57a607744u64, 0xe871c7bf077ba8b7u64,
+  0x87625f056c7c4a8bu64, 0x11471cd764ad4972u64, 0xa93af6c6c79b5d2du64, 0xd598e40d3dd89bcfu64,
+  0xd389b47879823479u64, 0x4aff1d108d4ec2c3u64, 0x843610cb4bf160cbu64, 0xcedf722a585139bau64,
+  0xa54394fe1eedb8feu64, 0xc2974eb4ee658828u64, 0xce947a3da6a9273eu64, 0x733d226229feea32u64,
+  0x811ccc668829b887u64, 0x0806357d5a3f525fu64, 0xa163ff802a3426a8u64, 0xca07c2dcb0cf26f7u64,
+  0xc9bcff6034c13052u64, 0xfc89b393dd02f0b5u64, 0xfc2c3f3841f17c67u64, 0xbbac2078d443ace2u64,
+  0x9d9ba7832936edc0u64, 0xd54b944b84aa4c0du64, 0xc5029163f384a931u64, 0x0a9e795e65d4df11u64,
+  0xf64335bcf065d37du64, 0x4d4617b5ff4a16d5u64, 0x99ea0196163fa42eu64, 0x504bced1bf8e4e45u64,
+  0xc06481fb9bcf8d39u64, 0xe45ec2862f71e1d6u64, 0xf07da27a82c37088u64, 0x5d767327bb4e5a4cu64,
+  0x964e858c91ba2655u64, 0x3a6a07f8d510f86fu64, 0xbbe226efb628afeau64, 0x890489f70a55368bu64,
+  0xeadab0aba3b2dbe5u64, 0x2b45ac74ccea842eu64, 0x92c8ae6b464fc96fu64, 0x3b0b8bc90012929du64,
+  0xb77ada0617e3bbcbu64, 0x09ce6ebb40173744u64, 0xe55990879ddcaabdu64, 0xcc420a6a101d0515u64,
+  0x8f57fa54c2a9eab6u64, 0x9fa946824a12232du64, 0xb32df8e9f3546564u64, 0x47939822dc96abf9u64,
+  0xdff9772470297ebdu64, 0x59787e2b93bc56f7u64, 0x8bfbea76c619ef36u64, 0x57eb4edb3c55b65au64,
+  0xaefae51477a06b03u64, 0xede622920b6b23f1u64, 0xdab99e59958885c4u64, 0xe95fab368e45ecedu64,
+  0x88b402f7fd75539bu64, 0x11dbcb0218ebb414u64, 0xaae103b5fcd2a881u64, 0xd652bdc29f26a119u64,
+  0xd59944a37c0752a2u64, 0x4be76d3346f0495fu64, 0x857fcae62d8493a5u64, 0x6f70a4400c562ddbu64,
+  0xa6dfbd9fb8e5b88eu64, 0xcb4ccd500f6bb952u64, 0xd097ad07a71f26b2u64, 0x7e2000a41346a7a7u64,
+  0x825ecc24c873782fu64, 0x8ed400668c0c28c8u64, 0xa2f67f2dfa90563bu64, 0x728900802f0f32fau64,
+  0xcbb41ef979346bcau64, 0x4f2b40a03ad2ffb9u64, 0xfea126b7d78186bcu64, 0xe2f610c84987bfa8u64,
+  0x9f24b832e6b0f436u64, 0x0dd9ca7d2df4d7c9u64, 0xc6ede63fa05d3143u64, 0x91503d1c79720dbbu64,
+  0xf8a95fcf88747d94u64, 0x75a44c6397ce912au64, 0x9b69dbe1b548ce7cu64, 0xc986afbe3ee11abau64,
+  0xc24452da229b021bu64, 0xfbe85badce996168u64, 0xf2d56790ab41c2a2u64, 0xfae27299423fb9c3u64,
+  0x97c560ba6b0919a5u64, 0xdccd879fc967d41au64, 0xbdb6b8e905cb600fu64, 0x5400e987bbc1c920u64,
+  0xed246723473e3813u64, 0x290123e9aab23b68u64, 0x9436c0760c86e30bu64, 0xf9a0b6720aaf6521u64,
+  0xb94470938fa89bceu64, 0xf808e40e8d5b3e69u64, 0xe7958cb87392c2c2u64, 0xb60b1d1230b20e04u64,
+  0x90bd77f3483bb9b9u64, 0xb1c6f22b5e6f48c2u64, 0xb4ecd5f01a4aa828u64, 0x1e38aeb6360b1af3u64,
+  0xe2280b6c20dd5232u64, 0x25c6da63c38de1b0u64, 0x8d590723948a535fu64, 0x579c487e5a38ad0eu64,
+  0xb0af48ec79ace837u64, 0x2d835a9df0c6d851u64, 0xdcdb1b2798182244u64, 0xf8e431456cf88e65u64,
+  0x8a08f0f8bf0f156bu64, 0x1b8e9ecb641b58ffu64, 0xac8b2d36eed2dac5u64, 0xe272467e3d222f3fu64,
+  0xd7adf884aa879177u64, 0x5b0ed81dcc6abb0fu64, 0x86ccbb52ea94baeau64, 0x98e947129fc2b4e9u64,
+  0xa87fea27a539e9a5u64, 0x3f2398d747b36224u64, 0xd29fe4b18e88640eu64, 0x8eec7f0d19a03aadu64,
+  0x83a3eeeef9153e89u64, 0x1953cf68300424acu64, 0xa48ceaaab75a8e2bu64, 0x5fa8c3423c052dd7u64,
+  0xcdb02555653131b6u64, 0x3792f412cb06794du64, 0x808e17555f3ebf11u64, 0xe2bbd88bbee40bd0u64,
+  0xa0b19d2ab70e6ed6u64, 0x5b6aceaeae9d0ec4u64, 0xc8de047564d20a8bu64, 0xf245825a5a445275u64,
+  0xfb158592be068d2eu64, 0xeed6e2f0f0d56712u64, 0x9ced737bb6c4183du64, 0x55464dd69685606bu64,
+  0xc428d05aa4751e4cu64, 0xaa97e14c3c26b886u64, 0xf53304714d9265dfu64, 0xd53dd99f4b3066a8u64,
+  0x993fe2c6d07b7fabu64, 0xe546a8038efe4029u64, 0xbf8fdb78849a5f96u64, 0xde98520472bdd033u64,
+  0xef73d256a5c0f77cu64, 0x963e66858f6d4440u64, 0x95a8637627989aadu64, 0xdde7001379a44aa8u64,
+  0xbb127c53b17ec159u64, 0x5560c018580d5d52u64, 0xe9d71b689dde71afu64, 0xaab8f01e6e10b4a6u64,
+  0x9226712162ab070du64, 0xcab3961304ca70e8u64, 0xb6b00d69bb55c8d1u64, 0x3d607b97c5fd0d22u64,
+  0xe45c10c42a2b3b05u64, 0x8cb89a7db77c506au64, 0x8eb98a7a9a5b04e3u64, 0x77f3608e92adb242u64,
+  0xb267ed1940f1c61cu64, 0x55f038b237591ed3u64, 0xdf01e85f912e37a3u64, 0x6b6c46dec52f6688u64,
+  0x8b61313bbabce2c6u64, 0x2323ac4b3b3da015u64, 0xae397d8aa96c1b77u64, 0xabec975e0a0d081au64,
+  0xd9c7dced53c72255u64, 0x96e7bd358c904a21u64, 0x881cea14545c7575u64, 0x7e50d64177da2e54u64,
+  0xaa242499697392d2u64, 0xdde50bd1d5d0b9e9u64, 0xd4ad2dbfc3d07787u64, 0x955e4ec64b44e864u64,
+  0x84ec3c97da624ab4u64, 0xbd5af13bef0b113eu64, 0xa6274bbdd0fadd61u64, 0xecb1ad8aeacdd58eu64,
+  0xcfb11ead453994bau64, 0x67de18eda5814af2u64, 0x81ceb32c4b43fcf4u64, 0x80eacf948770ced7u64,
+  0xa2425ff75e14fc31u64, 0xa1258379a94d028du64, 0xcad2f7f5359a3b3eu64, 0x096ee45813a04330u64,
+  0xfd87b5f28300ca0du64, 0x8bca9d6e188853fcu64, 0x9e74d1b791e07e48u64, 0x775ea264cf55347eu64,
+  0xc612062576589ddau64, 0x95364afe032a819eu64, 0xf79687aed3eec551u64, 0x3a83ddbd83f52205u64,
+  0x9abe14cd44753b52u64, 0xc4926a9672793543u64, 0xc16d9a0095928a27u64, 0x75b7053c0f178294u64,
+  0xf1c90080baf72cb1u64, 0x5324c68b12dd6339u64, 0x971da05074da7beeu64, 0xd3f6fc16ebca5e04u64,
+  0xbce5086492111aeau64, 0x88f4bb1ca6bcf585u64, 0xec1e4a7db69561a5u64, 0x2b31e9e3d06c32e6u64,
+  0x9392ee8e921d5d07u64, 0x3aff322e62439fd0u64, 0xb877aa3236a4b449u64, 0x09befeb9fad487c3u64,
+  0xe69594bec44de15bu64, 0x4c2ebe687989a9b4u64, 0x901d7cf73ab0acd9u64, 0x0f9d37014bf60a11u64,
+  0xb424dc35095cd80fu64, 0x538484c19ef38c95u64, 0xe12e13424bb40e13u64, 0x2865a5f206b06fbau64,
+  0x8cbccc096f5088cbu64, 0xf93f87b7442e45d4u64, 0xafebff0bcb24aafeu64, 0xf78f69a51539d749u64,
+  0xdbe6fecebdedd5beu64, 0xb573440e5a884d1cu64, 0x89705f4136b4a597u64, 0x31680a88f8953031u64,
+  0xabcc77118461cefcu64, 0xfdc20d2b36ba7c3eu64, 0xd6bf94d5e57a42bcu64, 0x3d32907604691b4du64,
+  0x8637bd05af6c69b5u64, 0xa63f9a49c2c1b110u64, 0xa7c5ac471b478423u64, 0x0fcf80dc33721d54u64,
+  0xd1b71758e219652bu64, 0xd3c36113404ea4a9u64, 0x83126e978d4fdf3bu64, 0x645a1cac083126eau64,
+  0xa3d70a3d70a3d70au64, 0x3d70a3d70a3d70a4u64, 0xccccccccccccccccu64, 0xcccccccccccccccdu64,
+  0x8000000000000000u64, 0x0000000000000000u64, 0xa000000000000000u64, 0x0000000000000000u64,
+  0xc800000000000000u64, 0x0000000000000000u64, 0xfa00000000000000u64, 0x0000000000000000u64,
+  0x9c40000000000000u64, 0x0000000000000000u64, 0xc350000000000000u64, 0x0000000000000000u64,
+  0xf424000000000000u64, 0x0000000000000000u64, 0x9896800000000000u64, 0x0000000000000000u64,
+  0xbebc200000000000u64, 0x0000000000000000u64, 0xee6b280000000000u64, 0x0000000000000000u64,
+  0x9502f90000000000u64, 0x0000000000000000u64, 0xba43b74000000000u64, 0x0000000000000000u64,
+  0xe8d4a51000000000u64, 0x0000000000000000u64, 0x9184e72a00000000u64, 0x0000000000000000u64,
+  0xb5e620f480000000u64, 0x0000000000000000u64, 0xe35fa931a0000000u64, 0x0000000000000000u64,
+  0x8e1bc9bf04000000u64, 0x0000000000000000u64, 0xb1a2bc2ec5000000u64, 0x0000000000000000u64,
+  0xde0b6b3a76400000u64, 0x0000000000000000u64, 0x8ac7230489e80000u64, 0x0000000000000000u64,
+  0xad78ebc5ac620000u64, 0x0000000000000000u64, 0xd8d726b7177a8000u64, 0x0000000000000000u64,
+  0x878678326eac9000u64, 0x0000000000000000u64, 0xa968163f0a57b400u64, 0x0000000000000000u64,
+  0xd3c21bcecceda100u64, 0x0000000000000000u64, 0x84595161401484a0u64, 0x0000000000000000u64,
+  0xa56fa5b99019a5c8u64, 0x0000000000000000u64, 0xcecb8f27f4200f3au64, 0x0000000000000000u64,
+  0x813f3978f8940984u64, 0x4000000000000000u64, 0xa18f07d736b90be5u64, 0x5000000000000000u64,
+  0xc9f2c9cd04674edeu64, 0xa400000000000000u64, 0xfc6f7c4045812296u64, 0x4d00000000000000u64,
+  0x9dc5ada82b70b59du64, 0xf020000000000000u64, 0xc5371912364ce305u64, 0x6c28000000000000u64,
+  0xf684df56c3e01bc6u64, 0xc732000000000000u64, 0x9a130b963a6c115cu64, 0x3c7f400000000000u64,
+  0xc097ce7bc90715b3u64, 0x4b9f100000000000u64, 0xf0bdc21abb48db20u64, 0x1e86d40000000000u64,
+  0x96769950b50d88f4u64, 0x1314448000000000u64, 0xbc143fa4e250eb31u64, 0x17d955a000000000u64,
+  0xeb194f8e1ae525fdu64, 0x5dcfab0800000000u64, 0x92efd1b8d0cf37beu64, 0x5aa1cae500000000u64,
+  0xb7abc627050305adu64, 0xf14a3d9e40000000u64, 0xe596b7b0c643c719u64, 0x6d9ccd05d0000000u64,
+  0x8f7e32ce7bea5c6fu64, 0xe4820023a2000000u64, 0xb35dbf821ae4f38bu64, 0xdda2802c8a800000u64,
+  0xe0352f62a19e306eu64, 0xd50b2037ad200000u64, 0x8c213d9da502de45u64, 0x4526f422cc340000u64,
+  0xaf298d050e4395d6u64, 0x9670b12b7f410000u64, 0xdaf3f04651d47b4cu64, 0x3c0cdd765f114000u64,
+  0x88d8762bf324cd0fu64, 0xa5880a69fb6ac800u64, 0xab0e93b6efee0053u64, 0x8eea0d047a457a00u64,
+  0xd5d238a4abe98068u64, 0x72a4904598d6d880u64, 0x85a36366eb71f041u64, 0x47a6da2b7f864750u64,
+  0xa70c3c40a64e6c51u64, 0x999090b65f67d924u64, 0xd0cf4b50cfe20765u64, 0xfff4b4e3f741cf6du64,
+  0x82818f1281ed449fu64, 0xbff8f10e7a8921a4u64, 0xa321f2d7226895c7u64, 0xaff72d52192b6a0du64,
+  0xcbea6f8ceb02bb39u64, 0x9bf4f8a69f764490u64, 0xfee50b7025c36a08u64, 0x02f236d04753d5b4u64,
+  0x9f4f2726179a2245u64, 0x01d762422c946590u64, 0xc722f0ef9d80aad6u64, 0x424d3ad2b7b97ef5u64,
+  0xf8ebad2b84e0d58bu64, 0xd2e0898765a7deb2u64, 0x9b934c3b330c8577u64, 0x63cc55f49f88eb2fu64,
+  0xc2781f49ffcfa6d5u64, 0x3cbf6b71c76b25fbu64, 0xf316271c7fc3908au64, 0x8bef464e3945ef7au64,
+  0x97edd871cfda3a56u64, 0x97758bf0e3cbb5acu64, 0xbde94e8e43d0c8ecu64, 0x3d52eeed1cbea317u64,
+  0xed63a231d4c4fb27u64, 0x4ca7aaa863ee4bddu64, 0x945e455f24fb1cf8u64, 0x8fe8caa93e74ef6au64,
+  0xb975d6b6ee39e436u64, 0xb3e2fd538e122b44u64, 0xe7d34c64a9c85d44u64, 0x60dbbca87196b616u64,
+  0x90e40fbeea1d3a4au64, 0xbc8955e946fe31cdu64, 0xb51d13aea4a488ddu64, 0x6babab6398bdbe41u64,
+  0xe264589a4dcdab14u64, 0xc696963c7eed2dd1u64, 0x8d7eb76070a08aecu64, 0xfc1e1de5cf543ca2u64,
+  0xb0de65388cc8ada8u64, 0x3b25a55f43294bcbu64, 0xdd15fe86affad912u64, 0x49ef0eb713f39ebeu64,
+  0x8a2dbf142dfcc7abu64, 0x6e3569326c784337u64, 0xacb92ed9397bf996u64, 0x49c2c37f07965404u64,
+  0xd7e77a8f87daf7fbu64, 0xdc33745ec97be906u64, 0x86f0ac99b4e8dafdu64, 0x69a028bb3ded71a3u64,
+  0xa8acd7c0222311bcu64, 0xc40832ea0d68ce0cu64, 0xd2d80db02aabd62bu64, 0xf50a3fa490c30190u64,
+  0x83c7088e1aab65dbu64, 0x792667c6da79e0fau64, 0xa4b8cab1a1563f52u64, 0x577001b891185938u64,
+  0xcde6fd5e09abcf26u64, 0xed4c0226b55e6f86u64, 0x80b05e5ac60b6178u64, 0x544f8158315b05b4u64,
+  0xa0dc75f1778e39d6u64, 0x696361ae3db1c721u64, 0xc913936dd571c84cu64, 0x03bc3a19cd1e38e9u64,
+  0xfb5878494ace3a5fu64, 0x04ab48a04065c723u64, 0x9d174b2dcec0e47bu64, 0x62eb0d64283f9c76u64,
+  0xc45d1df942711d9au64, 0x3ba5d0bd324f8394u64, 0xf5746577930d6500u64, 0xca8f44ec7ee36479u64,
+  0x9968bf6abbe85f20u64, 0x7e998b13cf4e1ecbu64, 0xbfc2ef456ae276e8u64, 0x9e3fedd8c321a67eu64,
+  0xefb3ab16c59b14a2u64, 0xc5cfe94ef3ea101eu64, 0x95d04aee3b80ece5u64, 0xbba1f1d158724a12u64,
+  0xbb445da9ca61281fu64, 0x2a8a6e45ae8edc97u64, 0xea1575143cf97226u64, 0xf52d09d71a3293bdu64,
+  0x924d692ca61be758u64, 0x593c2626705f9c56u64, 0xb6e0c377cfa2e12eu64, 0x6f8b2fb00c77836cu64,
+  0xe498f455c38b997au64, 0x0b6dfb9c0f956447u64, 0x8edf98b59a373fecu64, 0x4724bd4189bd5eacu64,
+  0xb2977ee300c50fe7u64, 0x58edec91ec2cb657u64, 0xdf3d5e9bc0f653e1u64, 0x2f2967b66737e3edu64,
+  0x8b865b215899f46cu64, 0xbd79e0d20082ee74u64, 0xae67f1e9aec07187u64, 0xecd8590680a3aa11u64,
+  0xda01ee641a708de9u64, 0xe80e6f4820cc9495u64, 0x884134fe908658b2u64, 0x3109058d147fdcddu64,
+  0xaa51823e34a7eedeu64, 0xbd4b46f0599fd415u64, 0xd4e5e2cdc1d1ea96u64, 0x6c9e18ac7007c91au64,
+  0x850fadc09923329eu64, 0x03e2cf6bc604ddb0u64, 0xa6539930bf6bff45u64, 0x84db8346b786151cu64,
+  0xcfe87f7cef46ff16u64, 0xe612641865679a63u64, 0x81f14fae158c5f6eu64, 0x4fcb7e8f3f60c07eu64,
+  0xa26da3999aef7749u64, 0xe3be5e330f38f09du64, 0xcb090c8001ab551cu64, 0x5cadf5bfd3072cc5u64,
+  0xfdcb4fa002162a63u64, 0x73d9732fc7c8f7f6u64, 0x9e9f11c4014dda7eu64, 0x2867e7fddcdd9afau64,
+  0xc646d63501a1511du64, 0xb281e1fd541501b8u64, 0xf7d88bc24209a565u64, 0x1f225a7ca91a4226u64,
+  0x9ae757596946075fu64, 0x3375788de9b06958u64, 0xc1a12d2fc3978937u64, 0x0052d6b1641c83aeu64,
+  0xf209787bb47d6b84u64, 0xc0678c5dbd23a49au64, 0x9745eb4d50ce6332u64, 0xf840b7ba963646e0u64,
+  0xbd176620a501fbffu64, 0xb650e5a93bc3d898u64, 0xec5d3fa8ce427affu64, 0xa3e51f138ab4cebeu64,
+  0x93ba47c980e98cdfu64, 0xc66f336c36b10137u64, 0xb8a8d9bbe123f017u64, 0xb80b0047445d4184u64,
+  0xe6d3102ad96cec1du64, 0xa60dc059157491e5u64, 0x9043ea1ac7e41392u64, 0x87c89837ad68db2fu64,
+  0xb454e4a179dd1877u64, 0x29babe4598c311fbu64, 0xe16a1dc9d8545e94u64, 0xf4296dd6fef3d67au64,
+  0x8ce2529e2734bb1du64, 0x1899e4a65f58660cu64, 0xb01ae745b101e9e4u64, 0x5ec05dcff72e7f8fu64,
+  0xdc21a1171d42645du64, 0x76707543f4fa1f73u64, 0x899504ae72497ebau64, 0x6a06494a791c53a8u64,
+  0xabfa45da0edbde69u64, 0x0487db9d17636892u64, 0xd6f8d7509292d603u64, 0x45a9d2845d3c42b6u64,
+  0x865b86925b9bc5c2u64, 0x0b8a2392ba45a9b2u64, 0xa7f26836f282b732u64, 0x8e6cac7768d7141eu64,
+  0xd1ef0244af2364ffu64, 0x3207d795430cd926u64, 0x8335616aed761f1fu64, 0x7f44e6bd49e807b8u64,
+  0xa402b9c5a8d3a6e7u64, 0x5f16206c9c6209a6u64, 0xcd036837130890a1u64, 0x36dba887c37a8c0fu64,
+  0x802221226be55a64u64, 0xc2494954da2c9789u64, 0xa02aa96b06deb0fdu64, 0xf2db9baa10b7bd6cu64,
+  0xc83553c5c8965d3du64, 0x6f92829494e5acc7u64, 0xfa42a8b73abbf48cu64, 0xcb772339ba1f17f9u64,
+  0x9c69a97284b578d7u64, 0xff2a760414536efbu64, 0xc38413cf25e2d70du64, 0xfef5138519684abau64,
+  0xf46518c2ef5b8cd1u64, 0x7eb258665fc25d69u64, 0x98bf2f79d5993802u64, 0xef2f773ffbd97a61u64,
+  0xbeeefb584aff8603u64, 0xaafb550ffacfd8fau64, 0xeeaaba2e5dbf6784u64, 0x95ba2a53f983cf38u64,
+  0x952ab45cfa97a0b2u64, 0xdd945a747bf26183u64, 0xba756174393d88dfu64, 0x94f971119aeef9e4u64,
+  0xe912b9d1478ceb17u64, 0x7a37cd5601aab85du64, 0x91abb422ccb812eeu64, 0xac62e055c10ab33au64,
+  0xb616a12b7fe617aau64, 0x577b986b314d6009u64, 0xe39c49765fdf9d94u64, 0xed5a7e85fda0b80bu64,
+  0x8e41ade9fbebc27du64, 0x14588f13be847307u64, 0xb1d219647ae6b31cu64, 0x596eb2d8ae258fc8u64,
+  0xde469fbd99a05fe3u64, 0x6fca5f8ed9aef3bbu64, 0x8aec23d680043beeu64, 0x25de7bb9480d5854u64,
+  0xada72ccc20054ae9u64, 0xaf561aa79a10ae6au64, 0xd910f7ff28069da4u64, 0x1b2ba1518094da04u64,
+  0x87aa9aff79042286u64, 0x90fb44d2f05d0842u64, 0xa99541bf57452b28u64, 0x353a1607ac744a53u64,
+  0xd3fa922f2d1675f2u64, 0x42889b8997915ce8u64, 0x847c9b5d7c2e09b7u64, 0x69956135febada11u64,
+  0xa59bc234db398c25u64, 0x43fab9837e699095u64, 0xcf02b2c21207ef2eu64, 0x94f967e45e03f4bbu64,
+  0x8161afb94b44f57du64, 0x1d1be0eebac278f5u64, 0xa1ba1ba79e1632dcu64, 0x6462d92a69731732u64,
+  0xca28a291859bbf93u64, 0x7d7b8f7503cfdcfeu64, 0xfcb2cb35e702af78u64, 0x5cda735244c3d43eu64,
+  0x9defbf01b061adabu64, 0x3a0888136afa64a7u64, 0xc56baec21c7a1916u64, 0x088aaa1845b8fdd0u64,
+  0xf6c69a72a3989f5bu64, 0x8aad549e57273d45u64, 0x9a3c2087a63f6399u64, 0x36ac54e2f678864bu64,
+  0xc0cb28a98fcf3c7fu64, 0x84576a1bb416a7ddu64, 0xf0fdf2d3f3c30b9fu64, 0x656d44a2a11c51d5u64,
+  0x969eb7c47859e743u64, 0x9f644ae5a4b1b325u64, 0xbc4665b596706114u64, 0x873d5d9f0dde1feeu64,
+  0xeb57ff22fc0c7959u64, 0xa90cb506d155a7eau64, 0x9316ff75dd87cbd8u64, 0x09a7f12442d588f2u64,
+  0xb7dcbf5354e9beceu64, 0x0c11ed6d538aeb2fu64, 0xe5d3ef282a242e81u64, 0x8f1668c8a86da5fau64,
+  0x8fa475791a569d10u64, 0xf96e017d694487bcu64, 0xb38d92d760ec4455u64, 0x37c981dcc395a9acu64,
+  0xe070f78d3927556au64, 0x85bbe253f47b1417u64, 0x8c469ab843b89562u64, 0x93956d7478ccec8eu64,
+  0xaf58416654a6babbu64, 0x387ac8d1970027b2u64, 0xdb2e51bfe9d0696au64, 0x06997b05fcc0319eu64,
+  0x88fcf317f22241e2u64, 0x441fece3bdf81f03u64, 0xab3c2fddeeaad25au64, 0xd527e81cad7626c3u64,
+  0xd60b3bd56a5586f1u64, 0x8a71e223d8d3b074u64, 0x85c7056562757456u64, 0xf6872d5667844e49u64,
+  0xa738c6bebb12d16cu64, 0xb428f8ac016561dbu64, 0xd106f86e69d785c7u64, 0xe13336d701beba52u64,
+  0x82a45b450226b39cu64, 0xecc0024661173473u64, 0xa34d721642b06084u64, 0x27f002d7f95d0190u64,
+  0xcc20ce9bd35c78a5u64, 0x31ec038df7b441f4u64, 0xff290242c83396ceu64, 0x7e67047175a15271u64,
+  0x9f79a169bd203e41u64, 0x0f0062c6e984d386u64, 0xc75809c42c684dd1u64, 0x52c07b78a3e60868u64,
+  0xf92e0c3537826145u64, 0xa7709a56ccdf8a82u64, 0x9bbcc7a142b17ccbu64, 0x88a66076400bb691u64,
+  0xc2abf989935ddbfeu64, 0x6acff893d00ea435u64, 0xf356f7ebf83552feu64, 0x0583f6b8c4124d43u64,
+  0x98165af37b2153deu64, 0xc3727a337a8b704au64, 0xbe1bf1b059e9a8d6u64, 0x744f18c0592e4c5cu64,
+  0xeda2ee1c7064130cu64, 0x1162def06f79df73u64, 0x9485d4d1c63e8be7u64, 0x8addcb5645ac2ba8u64,
+  0xb9a74a0637ce2ee1u64, 0x6d953e2bd7173692u64, 0xe8111c87c5c1ba99u64, 0xc8fa8db6ccdd0437u64,
+  0x910ab1d4db9914a0u64, 0x1d9c9892400a22a2u64, 0xb54d5e4a127f59c8u64, 0x2503beb6d00cab4bu64,
+  0xe2a0b5dc971f303au64, 0x2e44ae64840fd61du64, 0x8da471a9de737e24u64, 0x5ceaecfed289e5d2u64,
+  0xb10d8e1456105dadu64, 0x7425a83e872c5f47u64, 0xdd50f1996b947518u64, 0xd12f124e28f77719u64,
+  0x8a5296ffe33cc92fu64, 0x82bd6b70d99aaa6fu64, 0xace73cbfdc0bfb7bu64, 0x636cc64d1001550bu64,
+  0xd8210befd30efa5au64, 0x3c47f7e05401aa4eu64, 0x8714a775e3e95c78u64, 0x65acfaec34810a71u64,
+  0xa8d9d1535ce3b396u64, 0x7f1839a741a14d0du64, 0xd31045a8341ca07cu64, 0x1ede48111209a050u64,
+  0x83ea2b892091e44du64, 0x934aed0aab460432u64, 0xa4e4b66b68b65d60u64, 0xf81da84d5617853fu64,
+  0xce1de40642e3f4b9u64, 0x36251260ab9d668eu64, 0x80d2ae83e9ce78f3u64, 0xc1d72b7c6b426019u64,
+  0xa1075a24e4421730u64, 0xb24cf65b8612f81fu64, 0xc94930ae1d529cfcu64, 0xdee033f26797b627u64,
+  0xfb9b7cd9a4a7443cu64, 0x169840ef017da3b1u64, 0x9d412e0806e88aa5u64, 0x8e1f289560ee864eu64,
+  0xc491798a08a2ad4eu64, 0xf1a6f2bab92a27e2u64, 0xf5b5d7ec8acb58a2u64, 0xae10af696774b1dbu64,
+  0x9991a6f3d6bf1765u64, 0xacca6da1e0a8ef29u64, 0xbff610b0cc6edd3fu64, 0x17fd090a58d32af3u64,
+  0xeff394dcff8a948eu64, 0xddfc4b4cef07f5b0u64, 0x95f83d0a1fb69cd9u64, 0x4abdaf101564f98eu64,
+  0xbb764c4ca7a4440fu64, 0x9d6d1ad41abe37f1u64, 0xea53df5fd18d5513u64, 0x84c86189216dc5edu64,
+  0x92746b9be2f8552cu64, 0x32fd3cf5b4e49bb4u64, 0xb7118682dbb66a77u64, 0x3fbc8c33221dc2a1u64,
+  0xe4d5e82392a40515u64, 0x0fabaf3feaa5334au64, 0x8f05b1163ba6832du64, 0x29cb4d87f2a7400eu64,
+  0xb2c71d5bca9023f8u64, 0x743e20e9ef511012u64, 0xdf78e4b2bd342cf6u64, 0x914da9246b255416u64,
+  0x8bab8eefb6409c1au64, 0x1ad089b6c2f7548eu64, 0xae9672aba3d0c320u64, 0xa184ac2473b529b1u64,
+  0xda3c0f568cc4f3e8u64, 0xc9e5d72d90a2741eu64, 0x8865899617fb1871u64, 0x7e2fa67c7a658892u64,
+  0xaa7eebfb9df9de8du64, 0xddbb901b98feeab7u64, 0xd51ea6fa85785631u64, 0x552a74227f3ea565u64,
+  0x8533285c936b35deu64, 0xd53a88958f87275fu64, 0xa67ff273b8460356u64, 0x8a892abaf368f137u64,
+  0xd01fef10a657842cu64, 0x2d2b7569b0432d85u64, 0x8213f56a67f6b29bu64, 0x9c3b29620e29fc73u64,
+  0xa298f2c501f45f42u64, 0x8349f3ba91b47b8fu64, 0xcb3f2f7642717713u64, 0x241c70a936219a73u64,
+  0xfe0efb53d30dd4d7u64, 0xed238cd383aa0110u64, 0x9ec95d1463e8a506u64, 0xf4363804324a40aau64,
+  0xc67bb4597ce2ce48u64, 0xb143c6053edcd0d5u64, 0xf81aa16fdc1b81dau64, 0xdd94b7868e94050au64,
+  0x9b10a4e5e9913128u64, 0xca7cf2b4191c8326u64, 0xc1d4ce1f63f57d72u64, 0xfd1c2f611f63a3f0u64,
+  0xf24a01a73cf2dccfu64, 0xbc633b39673c8cecu64, 0x976e41088617ca01u64, 0xd5be0503e085d813u64,
+  0xbd49d14aa79dbc82u64, 0x4b2d8644d8a74e18u64, 0xec9c459d51852ba2u64, 0xddf8e7d60ed1219eu64,
+  0x93e1ab8252f33b45u64, 0xcabb90e5c942b503u64, 0xb8da1662e7b00a17u64, 0x3d6a751f3b936243u64,
+  0xe7109bfba19c0c9du64, 0x0cc512670a783ad4u64, 0x906a617d450187e2u64, 0x27fb2b80668b24c5u64,
+  0xb484f9dc9641e9dau64, 0xb1f9f660802dedf6u64, 0xe1a63853bbd26451u64, 0x5e7873f8a0396973u64,
+  0x8d07e33455637eb2u64, 0xdb0b487b6423e1e8u64, 0xb049dc016abc5e5fu64, 0x91ce1a9a3d2cda62u64,
+  0xdc5c5301c56b75f7u64, 0x7641a140cc7810fbu64, 0x89b9b3e11b6329bau64, 0xa9e904c87fcb0a9du64,
+  0xac2820d9623bf429u64, 0x546345fa9fbdcd44u64, 0xd732290fbacaf133u64, 0xa97c177947ad4095u64,
+  0x867f59a9d4bed6c0u64, 0x49ed8eabcccc485du64, 0xa81f301449ee8c70u64, 0x5c68f256bfff5a74u64,
+  0xd226fc195c6a2f8cu64, 0x73832eec6fff3111u64, 0x83585d8fd9c25db7u64, 0xc831fd53c5ff7eabu64,
+  0xa42e74f3d032f525u64, 0xba3e7ca8b77f5e55u64, 0xcd3a1230c43fb26fu64, 0x28ce1bd2e55f35ebu64,
+  0x80444b5e7aa7cf85u64, 0x7980d163cf5b81b3u64, 0xa0555e361951c366u64, 0xd7e105bcc332621fu64,
+  0xc86ab5c39fa63440u64, 0x8dd9472bf3fefaa7u64, 0xfa856334878fc150u64, 0xb14f98f6f0feb951u64,
+  0x9c935e00d4b9d8d2u64, 0x6ed1bf9a569f33d3u64, 0xc3b8358109e84f07u64, 0x0a862f80ec4700c8u64,
+  0xf4a642e14c6262c8u64, 0xcd27bb612758c0fau64, 0x98e7e9cccfbd7dbdu64, 0x8038d51cb897789cu64,
+  0xbf21e44003acdd2cu64, 0xe0470a63e6bd56c3u64, 0xeeea5d5004981478u64, 0x1858ccfce06cac74u64,
+  0x95527a5202df0ccbu64, 0x0f37801e0c43ebc8u64, 0xbaa718e68396cffdu64, 0xd30560258f54e6bau64,
+  0xe950df20247c83fdu64, 0x47c6b82ef32a2069u64, 0x91d28b7416cdd27eu64, 0x4cdc331d57fa5441u64,
+  0xb6472e511c81471du64, 0xe0133fe4adf8e952u64, 0xe3d8f9e563a198e5u64, 0x58180fddd97723a6u64,
+  0x8e679c2f5e44ff8fu64, 0x570f09eaa7ea7648u64
+]

@@ -1,5 +1,5 @@
 /* Driver for the "proofs pay rent" pair (SPEC-v1 §14.3): the same source,
-   examples/goldilocks_contracts.clv, built without and with --use-proofs. It calls
+   examples/goldilocks_contracts.clvr, built without and with --use-proofs. It calls
    sumFirst over a 4096-element buffer REPS times and prints the result and ns per element. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdint.h>

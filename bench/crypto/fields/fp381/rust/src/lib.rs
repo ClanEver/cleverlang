@@ -1,4 +1,4 @@
-//! Rust baselines for the BLS12-381 Montgomery multiplications of examples/mont.clv,
+//! Rust baselines for the BLS12-381 Montgomery multiplications of examples/mont.clvr,
 //! behind the C signature of the Clever exports: `f(r, a, b)` on little-endian 64-bit
 //! limbs in Montgomery form (R = 2^384 for Fq, 2^256 for Fr).
 //!

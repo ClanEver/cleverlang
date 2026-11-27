@@ -1,5 +1,5 @@
 /* SPEC-v3 §2.4, §2.11: `--trap=return` and `clv_reset` from a C host. Every export of
- * reset.clv returns a status (0 ok, 1 overflow, 3 index out of bounds, 11 out of memory,
+ * reset.clvr returns a status (0 ok, 1 overflow, 3 index out of bounds, 11 out of memory,
  * 255 trapped and not reset) and writes its result through its last pointer parameter.
  * Prints one line per step; tests/heap/reset/run.sh compares them with reset.expect. */
 #include <stdint.h>

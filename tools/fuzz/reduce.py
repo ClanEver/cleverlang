@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Minimise a failing fuzz seed to a small program that still shows the same mismatch.
 
-    python3 tools/fuzz/reduce.py SEED KIND [--call I] [-o out.clv]
+    python3 tools/fuzz/reduce.py SEED KIND [--call I] [-o out.clvr]
 
 KIND is a mismatch kind from the fuzz report (`c2-vs-interp`, `interp-vs-model`,
 `error:clang c0`, ...). The reducer regenerates the seed's AST and greedily applies
@@ -130,7 +130,7 @@ class Reducer:
     def errkey(self, info):
         if not self.kind.startswith("error:") or info is None:
             return None
-        m = re.sub(r"^.*?(error:|p\.clv:\d+:\d+:|p\.clv:)", "", info)
+        m = re.sub(r"^.*?(error:|p\.clvr:\d+:\d+:|p\.clvr:)", "", info)
         return re.sub(r"\d+", "N", m)[:60]
 
     def args_text(self, f, args):
@@ -149,7 +149,7 @@ class Reducer:
         f = prog.funcs[self.fn]
         if len(f.params) != len(args):
             return False, "arity"
-        path = os.path.join(self.tmp, "p.clv")
+        path = os.path.join(self.tmp, "p.clvr")
         with open(path, "w") as fh:
             fh.write(src)
         argt = [gen.fmt_arg(a) for a in args]
@@ -321,7 +321,7 @@ def main(argv):
     prog, args = r.run()
     src = A.emit_program(copy.deepcopy(prog))
     argt = " ".join(gen.fmt_arg(a) for a in args)
-    path = os.path.join(r.tmp, "p.clv")
+    path = os.path.join(r.tmp, "p.clvr")
     with open(path, "w") as fh:
         fh.write(src)
     res = backends.run_all(path, [(r.fn, argt.split())], backends.OPT_TARGETS, r.tmp)

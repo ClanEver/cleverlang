@@ -1,5 +1,5 @@
-/* Exhaustive check of the 8-digit word conversions of lib/std/json.clv (and
- * Clever/Prelude/json.clv's jsonWordOf8Digits), transcribed operation by operation:
+/* Exhaustive check of the 8-digit word conversions of lib/std/json.clvr (and
+ * Clever/Prelude/json.clvr's jsonWordOf8Digits), transcribed operation by operation:
  * for every x < 10^8, jsonDigits8(x) is the ASCII text "%08d" of x, first digit in the lowest
  * byte, and jsonEightValue of that word gives x back. A transcription, so this tests the
  * formulas, not the Clever source (SPEC-v3 §17.5).

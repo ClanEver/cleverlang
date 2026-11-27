@@ -1,1 +1,1 @@
-err_adt_nonexhaustive.clv:4:20: `when` is not exhaustive: missing `B`; add arms for them or an `else ->` arm
+err_adt_nonexhaustive.clvr:4:20: `when` is not exhaustive: missing `B`; add arms for them or an `else ->` arm

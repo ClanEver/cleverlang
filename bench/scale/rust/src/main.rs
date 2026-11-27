@@ -1,4 +1,4 @@
-// bench/scale: parity-scale-codec 3 (derive) on the work of bench/scale/scale.clv.
+// bench/scale: parity-scale-codec 3 (derive) on the work of bench/scale/scale.clvr.
 //   scale_bench encode N REPS     a block of N transactions to bytes; writes block-N.rust
 //   scale_bench decode FILE REPS  the block back: its transaction count
 // Prints `rust result best_seconds` (each rep one call, best of REPS).

@@ -35,11 +35,11 @@ echo "opacity (Lean module system): $n tactics as expected"
 
 # What the models of package programs do today (SPEC-v3 §8.9): another package's function is
 # sealed (`Classical.choose` with `@[implemented_by]` its body), unless `transparent fun`.
-# app/main.clv's laws: one needs geom's opaque `area` (must fail), one geom's transparent
+# app/main.clvr's laws: one needs geom's opaque `area` (must fail), one geom's transparent
 # `double` and one its own function (both proven). app.prove is the expected report.
 C=${CLEVER:-$SRC/../../../.lake/build/bin/clever}
 set +e
-"$C" prove "$SRC/app/main.clv" -o "$T/app.proofs.json" --cache "$T/cache" > "$T/app.log" 2>&1
+"$C" prove "$SRC/app/main.clvr" -o "$T/app.proofs.json" --cache "$T/cache" > "$T/app.log" 2>&1
 code=$?
 set -e
 got=$( { echo "exit $code"; grep -E '^(proven |FAILED |unproven )' "$T/app.log" \

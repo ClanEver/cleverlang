@@ -1,4 +1,4 @@
-// bench/json: Clever's json.clv next to simdjson. Modes:
+// bench/json: Clever's json.clvr next to simdjson. Modes:
 //
 //   bench info                         simdjson's active implementation
 //   bench dump LIST OUTDIR             for every file named in LIST (one per line): both
@@ -66,7 +66,7 @@ struct Guarded {
   ~Guarded() { munmap(base, total); }
 };
 
-// Buffers sized as json.clv requires; allocated once, outside any timed loop.
+// Buffers sized as json.clvr requires; allocated once, outside any timed loop.
 struct Work {
   std::vector<uint32_t> idx;
   std::vector<uint64_t> tape, stack;

@@ -1,1 +1,1 @@
-err_poly_trait_missing.clv:6:1: `impl Size for P` does not define `size`
+err_poly_trait_missing.clvr:6:1: `impl Size for P` does not define `size`

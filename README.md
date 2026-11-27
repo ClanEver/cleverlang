@@ -113,28 +113,28 @@ alias clever="$PWD/.lake/build/bin/clever"
 
 ```sh
 # Parse, type-check, ownership-check, and secrecy-check
-clever check examples/goldilocks_laws.clv
+clever check examples/goldilocks_laws.clvr
 
 # Run a function in the interpreter (traps exit with code 3)
-clever run examples/goldilocks.clv gl_mul 18446744069414584320 2
-clever run examples/goldilocks.clv gl_add_raw 18446744073709551615 18446744073709551615
+clever run examples/goldilocks.clvr gl_mul 18446744069414584320 2
+clever run examples/goldilocks.clvr gl_add_raw 18446744073709551615 18446744073709551615
 # -> trap: overflow
 
 # Prove all laws (Clever kernel + Lean model) and write a proof manifest
-clever prove examples/goldilocks_laws.clv -o goldilocks.proofs.json
+clever prove examples/goldilocks_laws.clvr -o goldilocks.proofs.json
 
 # Print the itemized trust report for the native C build
-clever trust examples/goldilocks_laws.clv --use-proofs goldilocks.proofs.json
+clever trust examples/goldilocks_laws.clvr --use-proofs goldilocks.proofs.json
 
 # Every check at once, with a JSON receipt; and which changes the laws would not notice
-clever gate examples/goldilocks_laws.clv -o receipt.json
-clever mutate examples/goldilocks_laws.clv --fn canon
+clever gate examples/goldilocks_laws.clvr -o receipt.json
+clever mutate examples/goldilocks_laws.clvr --fn canon
 
 # Compile to C, WebAssembly, JavaScript, or a standalone native executable
-clever c examples/goldilocks.clv -o goldilocks.c
-clever wasm examples/goldilocks.clv -o goldilocks.wasm
-clever js examples/goldilocks.clv -o goldilocks.mjs
-clever c apps/kv/main.clv --exe -o kv
+clever c examples/goldilocks.clvr -o goldilocks.c
+clever wasm examples/goldilocks.clvr -o goldilocks.wasm
+clever js examples/goldilocks.clvr -o goldilocks.mjs
+clever c apps/kv/main.clvr --exe -o kv
 ```
 
 ---
@@ -152,7 +152,7 @@ clever c apps/kv/main.clv --exe -o kv
 | **CUDA GPU (`clever cuda`)** | Supported (NVIDIA host) | `par(gpu) for` and `kernel fun` as CUDA C++: device buffers, queued launches, launch graphs, warp reductions; tested on a CUDA GPU by `tests/cuda/run.sh` (skipped without one, so not part of CI). |
 | **WGSL (`clever wgsl`)** | Shader output only | WebGPU WGSL compute shaders, checked structurally (and by `naga`/`tint` when installed); no host runtime, not run on a device in the suite. |
 | **Freestanding C (`clever c --freestanding`)** | Supported | C11 without libc, heap or runtime; the build fails if a heap operation or a trap remains. `Mmio` capability (register bounds and alignment proven), `std::dma`, and three drivers: PL011 UART, VirtIO ring, NVMe queues ([guide](docs/guides/freestanding-drivers.md)). |
-| **Async runtime (`suspend`)** | Linux & macOS | Work-stealing tasks (Chase–Lev deques) over a kqueue / epoll reactor: non-blocking `Net`, `Clock` timers, channels ([`lib/std/async.clv`](lib/std/async.clv)); `-DCLEVER_SIM` and `clever sim` run the same program deterministically. The suite runs it on macOS, with ASan, UBSan and TSan. |
+| **Async runtime (`suspend`)** | Linux & macOS | Work-stealing tasks (Chase–Lev deques) over a kqueue / epoll reactor: non-blocking `Net`, `Clock` timers, channels ([`lib/std/async.clvr`](lib/std/async.clvr)); `-DCLEVER_SIM` and `clever sim` run the same program deterministically. The suite runs it on macOS, with ASan, UBSan and TSan. |
 | **Clever kernel (`proof by bv` / scripts)** | Supported | Word kernel (`FromCoreSound` proven against `CoreSem`) & data kernel (enums, `&mut`, loops, `Bytes`, arrays; tested via `rec-diff`). |
 | **Translation validation (`--tv`)** | On by default | Per-function refinement check on `Optimize` + certificate-checked linear check elimination (`--tv=strict` in CI). |
 | **IDE & Developer Tools** | Supported | `clever fmt`, `clever lsp`, VS Code extension ([`editors/`](editors/)), `clever script` (`.clvs`), `clever header` / `clever rust`. |

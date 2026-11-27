@@ -127,7 +127,7 @@ SOURCES = {"flt_arith_32": lambda: arith_source(32), "flt_arith_64": lambda: ari
 
 def write_sources(root):
     for name, gen in SOURCES.items():
-        with open(os.path.join(root, "tests", "cases", name + ".clv"), "w") as f:
+        with open(os.path.join(root, "tests", "cases", name + ".clvr"), "w") as f:
             f.write(gen())
 
 
@@ -237,7 +237,7 @@ def register(m):
             conv.append((f"f{fw}to{it}", tr, [[a(fw, x)] for x in trunc_edges(fw, s, iw)]))
     CASE["flt_conv"] = conv
 
-    # ---- hand-written cases (tests/cases/flt_*.clv, not generated)
+    # ---- hand-written cases (tests/cases/flt_*.clvr, not generated)
     def lits(w, vals):
         return lambda: Tup(F(w, fm.bits(w, v)) for v in vals)
 
@@ -477,7 +477,7 @@ def register(m):
             out += [fm.sqrt(32, p & 0x7FFFFFFF), fm.fma(32, p, q, one),
                     one if fm.cmp(32, "lt", p, q) else 0]
         return m.Out(None, ("out", fl(out)))
-    # ---- gpu_warp (Clever/Prelude/gpu.clv): the fixed tree over 32 lanes (SPEC-v3 §5.4)
+    # ---- gpu_warp (Clever/Prelude/gpu.clvr): the fixed tree over 32 lanes (SPEC-v3 §5.4)
     def lanes(n, start, step_val):
         """For each lane l, fold step_val(acc, i) over i = l, l + 32, ... below n."""
         return [functools.reduce(step_val, range(l, n, 32), start) for l in range(32)]

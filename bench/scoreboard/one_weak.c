@@ -1,7 +1,7 @@
 /* Weak stand-ins for every Clever export bench/crypto/pasta/one.c references, so that one.c
-   links with one Clever object: lib/crypto/pasta.clv for the field rows, vesta.clv for the
-   MSM rows (since packages, vesta.clv's C no longer carries pasta.clv's exports), and
-   vesta.clv of older checkouts, which lack the threaded and fixed-base MSMs.
+   links with one Clever object: lib/crypto/pasta.clvr for the field rows, vesta.clvr for the
+   MSM rows (since packages, vesta.clvr's C no longer carries pasta.clvr's exports), and
+   vesta.clvr of older checkouts, which lack the threaded and fixed-base MSMs.
    bench/scoreboard.py links this file into every one.c binary; the object's definitions
    override the stand-ins, and a row only calls functions its object defines, so the
    stand-ins never run. */

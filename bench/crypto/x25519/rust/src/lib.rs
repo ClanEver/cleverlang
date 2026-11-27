@@ -1,5 +1,5 @@
-//! Rust baselines with the C signatures of the Clever exports in lib/crypto/x25519.clv and
-//! lib/crypto/ed25519.clv, so one driver (../driver.c) times every implementation.
+//! Rust baselines with the C signatures of the Clever exports in lib/crypto/x25519.clvr and
+//! lib/crypto/ed25519.clvr, so one driver (../driver.c) times every implementation.
 #![no_std]
 
 #[panic_handler]

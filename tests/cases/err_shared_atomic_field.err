@@ -1,1 +1,1 @@
-err_shared_atomic_field.clv:4:3: an `Atomic` is used only through its operations (`load`, `store`, `swap`, `fetchAdd`, `fetchSub`, `fetchAnd`, `fetchOr`, `compareAndSwap`; SPEC-v3 §10.12)
+err_shared_atomic_field.clvr:4:3: an `Atomic` is used only through its operations (`load`, `store`, `swap`, `fetchAdd`, `fetchSub`, `fetchAnd`, `fetchOr`, `compareAndSwap`; SPEC-v3 §10.12)

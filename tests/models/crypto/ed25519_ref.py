@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected values for lib/crypto/ed25519.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+"""Expected values for lib/crypto/ed25519.clvr (SPEC-v1 §1.2 rule 5: never from Clever).
 
 Sources:
   * RFC 8032 §7.1: the five Ed25519 vectors (tests/vectors/crypto/rfc8032_ed25519.json,
@@ -17,7 +17,7 @@ unless the model agrees with every published vector.
 
   python3 tests/models/crypto/ed25519_ref.py expect   # tests/crypto/ed25519.expect (all targets)
   python3 tests/models/crypto/ed25519_ref.py native   # tests/crypto/ed25519.native.expect (C, wasm)
-  python3 tests/models/crypto/ed25519_ref.py consts   # the CONSTANTS block of lib/crypto/ed25519.clv
+  python3 tests/models/crypto/ed25519_ref.py consts   # the CONSTANTS block of lib/crypto/ed25519.clvr
 """
 import hashlib
 import json
@@ -148,7 +148,7 @@ def wycheproof():
 
     Cases marked `acceptable` (29: public keys of small or mixed order) are valid under
     RFC 8032 §5.1.7, which checks the equation without the cofactor and does not reject
-    such keys; lib/crypto/ed25519.clv implements exactly that, so they count as valid."""
+    such keys; lib/crypto/ed25519.clvr implements exactly that, so they count as valid."""
     doc = json.load(open(os.path.join(VECTORS, "ed25519_test.json")))
     out, skipped = [], 0
     for g in doc["testGroups"]:
@@ -302,7 +302,7 @@ def limbs(x):
 
 
 def consts():
-    """The CONSTANTS block of lib/crypto/ed25519.clv: curve constants as 51-bit limbs and
+    """The CONSTANTS block of lib/crypto/ed25519.clvr: curve constants as 51-bit limbs and
     the odd multiples B, 3B, ..., 127B of the base point as (y + x, y - x, 2 d x y)."""
     fe = lambda x: "[" + ", ".join(hex(v) for v in limbs(x % p)) + "]"  # noqa: E731
     def primes(n):

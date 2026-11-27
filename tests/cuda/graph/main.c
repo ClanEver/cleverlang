@@ -5,7 +5,7 @@
 #include <string.h>
 #include "clever_cuda.h"
 
-/* graph.clv's step; an F32 argument travels as its bits */
+/* graph.clvr's step; an F32 argument travels as its bits */
 void step(float *y, uint64_t y_n, float *z, uint64_t z_n, const float *x, uint64_t x_n,
           const uint64_t *sel, uint64_t sel_n, uint32_t a);
 

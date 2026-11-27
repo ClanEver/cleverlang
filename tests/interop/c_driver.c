@@ -1,4 +1,4 @@
-/* SPEC-v3 §4.8: a C host of tests/interop/interop.clv, written against the header that
+/* SPEC-v3 §4.8: a C host of tests/interop/interop.clvr, written against the header that
  * `clever header` prints (its _Static_asserts check the layouts when this file compiles).
  * Every expected value is computed here by hand; prints `c: N checks ok` or the first
  * failure. */

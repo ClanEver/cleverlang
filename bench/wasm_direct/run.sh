@@ -18,8 +18,8 @@ for src in examples/poseidon2_lazy lib/crypto/sha256 lib/crypto/sha512 lib/crypt
            lib/crypto/blake2b lib/crypto/keccak lib/crypto/x25519 lib/crypto/ed25519 \
            bench/hashmap/hashmap bench/vec/vec; do
   n=$(basename "$src")
-  "$C" wasm "$src.clv" --direct -o "$OUT/$n.direct.wasm"
-  "$C" wasm "$src.clv" -o "$OUT/$n.llvm.wasm"
+  "$C" wasm "$src.clvr" --direct -o "$OUT/$n.direct.wasm"
+  "$C" wasm "$src.clvr" -o "$OUT/$n.llvm.wasm"
 done
 if [[ ${RUST:-1} != 0 ]] && command -v cargo >/dev/null; then
   # NAME crate-dir lib-name: OUT/NAME.rust.wasm and OUT/NAME.rust-simd.wasm

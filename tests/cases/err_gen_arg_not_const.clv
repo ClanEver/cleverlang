@@ -1,9 +1,0 @@
-// SPEC-v2 §3.1, SPEC-v3 §7.3: an instance argument is a constant expression, computed at
-// compile time with no capabilities; `two` is a host function. (Since SPEC-v3 an ordinary
-// logic function is allowed here: tests/cases/comptime_table.clv.)
-module M(K: U64) {
-  fun f(): U64 = K
-}
-pure extern fun two(): U64
-instance A = M(two())
-export fun g(): U64 = A.f()

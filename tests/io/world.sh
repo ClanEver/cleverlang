@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPEC-v3 §4.4: programs over the files, the network and the arguments of `Io`. Each line of
-# tests/io/world/cases runs a program of tests/io (copy.clv, a file-copy tool; wc.clv, a
-# line-count tool; du.clv, through `withUnder`; echo_server.clv and echo_client.clv, a TCP echo
+# tests/io/world/cases runs a program of tests/io (copy.clvr, a file-copy tool; wc.clvr, a
+# line-count tool; du.clvr, through `withUnder`; echo_server.clvr and echo_client.clvr, a TCP echo
 # server and its client) with
 # its arguments, on a fresh copy of tests/io/root, in the interpreter (`clever run --root
 # --net -- ARGS`), natively (`clever c --exe`, CLEVER_ROOT / CLEVER_NET) and on wasm
@@ -35,8 +35,8 @@ check() {  # check <case> <host> <dir>
   n=$((n + 1))
 }
 for p in copy wc du echo_server echo_client poll_echo; do
-  "$CLEVER" c tests/io/$p.clv --exe -o "$OUT/$p"
-  "$CLEVER" wasm tests/io/$p.clv -o "$OUT/$p.wasm"
+  "$CLEVER" c tests/io/$p.clvr --exe -o "$OUT/$p"
+  "$CLEVER" wasm tests/io/$p.clvr -o "$OUT/$p.wasm"
 done
 while IFS='|' read -r name prog net args; do
   name=$(echo $name); prog=$(echo $prog); net=$(echo $net)
@@ -49,7 +49,7 @@ while IFS='|' read -r name prog net args; do
     cp -R tests/io/root "$d/root"
     case $h in
       interp)
-        "$CLEVER" run tests/io/$prog.clv main --root "$d/root" ${netf:+--net "$netf"} -- ${argv[@]+"${argv[@]}"} \
+        "$CLEVER" run tests/io/$prog.clvr main --root "$d/root" ${netf:+--net "$netf"} -- ${argv[@]+"${argv[@]}"} \
           < /dev/null > "$d/stdout" 2> "$d/stderr" ;;
       native)
         CLEVER_ROOT="$d/root" CLEVER_NET="$netf" "$OUT/$prog" ${argv[@]+"${argv[@]}"} \

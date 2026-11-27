@@ -1,5 +1,5 @@
 /* Reductions at scale (SPEC-v3 §5.4, §5.9 "2^24 elements"), host only: links the
- * `clever metal` output of tests/cases/gpu_reduce.clv. Checks maxGpu / maxCpu / sumGpu /
+ * `clever metal` output of tests/cases/gpu_reduce.clvr. Checks maxGpu / maxCpu / sumGpu /
  * linGpu / linGpu1 on N elements against C models of the fixed tree (linGpu's combine
  * 3a + b is not associative, so only the exact tree matches), then times maxGpu against
  * maxCpu.

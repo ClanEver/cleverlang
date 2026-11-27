@@ -1,1 +1,1 @@
-err_poly_tyarg.clv:3:24: type argument T = Unit of `id` is not allowed
+err_poly_tyarg.clvr:3:24: type argument T = Unit of `id` is not allowed

@@ -1,6 +1,6 @@
 # Text: lib/std's strings, float text, UTF-8, search and Base64 against Rust
 
-`bench/text/run.py` builds `bench/text/text.clv` (`clever c`, clang `-O3 -mcpu=native`)
+`bench/text/run.py` builds `bench/text/text.clvr` (`clever c`, clang `-O3 -mcpu=native`)
 against a standard library and `bench/text/rust` (cargo `--release`, `-C target-cpu=native`,
 LTO, one codegen unit), then for every row runs each implementation as a fresh process (best
 of 7 runs inside it) for 9 rounds, the order alternating. Ratio = the median of the paired
@@ -115,7 +115,7 @@ group and the rest (SPEC-v3 §17.13). Same runner, 7 rounds, best of 7 per proce
 | Base64 encode 1 MiB (not changed) | 61.6 us | 61.4 us | base64 242 us: 0.26 -> 0.25; base64-simd 82–89 us: 0.75 -> 0.72 (6/7) |
 
 The JS target (`bench/text/js/run.py`: `clever js`, Node, the exports of
-`bench/text/js/b64.clv` on 1 MiB, 7 rounds, before and after alternating, best of 5 per
+`bench/text/js/b64.clvr` on 1 MiB, 7 rounds, before and after alternating, best of 5 per
 process):
 
 | Row | before | after | after / before |

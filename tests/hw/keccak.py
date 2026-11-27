@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The Keccak intrinsics with and without the SHA-3 instructions against the model (SPEC-v1 §8.4).
 
-The prelude intrinsics keccakP1600 and keccakP1600x2 (Clever/Prelude/hw.clv; their
+The prelude intrinsics keccakP1600 and keccakP1600x2 (Clever/Prelude/hw.clvr; their
 hardware arms in Clever/Prim/Hw.lean use EOR3, RAX1, XAR and BCAX under
-__ARM_FEATURE_SHA3) are exported by tests/hw/keccak_kernel.clv, whose C is built twice:
+__ARM_FEATURE_SHA3) are exported by tests/hw/keccak_kernel.clvr, whose C is built twice:
 
   hw     clang -O2 for a CPU with the extensions (on arm64: -march=armv8.2-a+sha2+sha3);
          the build log (-DCLEVER_HW_REPORT) must name the instructions for both
@@ -100,7 +100,7 @@ def main(argv):
     o = ap.parse_args(argv)
     os.makedirs(OUT, exist_ok=True)
     cfile = os.path.join(OUT, "keccak.c")
-    code, _, err = sh([CLEVER, "c", os.path.join(HERE, "keccak_kernel.clv"), "-o", cfile])
+    code, _, err = sh([CLEVER, "c", os.path.join(HERE, "keccak_kernel.clvr"), "-o", cfile])
     if code != 0:
         print(f"clever c failed: {err}")
         return 1
@@ -148,7 +148,7 @@ def main(argv):
     # the interpreter on the first pairs
     for k in range(min(o.interp, o.n)):
         s0, s1 = sts[2 * k], sts[2 * k + 1]
-        code, so, _ = sh([CLEVER, "run", os.path.join(HERE, "keccak_kernel.clv"), "keccak_x2",
+        code, so, _ = sh([CLEVER, "run", os.path.join(HERE, "keccak_kernel.clvr"), "keccak_x2",
                           "[" + ",".join(map(str, s0)) + "]", "[" + ",".join(map(str, s1)) + "]"])
         got = [[int(x) for x in m.split(",")] for m in re.findall(r"s[01] = \[([^\]]*)\]", so)]
         if code != 0 or got != [keccak_f(s0), keccak_f(s1)]:

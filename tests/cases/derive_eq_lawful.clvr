@@ -1,0 +1,36 @@
+// `Eq.lawful` and the `Eq` laws proven in the Lean model (SPEC-v3 §3.4): derived impls on
+// records, enums and nested types, the signed integers' impls, and one hand-written impl
+// that claims the derived proofs (`law .. proof by lean: clever_eq_laws`), which is where
+// proofs/eq_lawful.py plants its mutants. `clever prove tests/cases/derive_eq_lawful.clvr`.
+
+@derive(Eq)
+data Point(val x: U32, val y: I16, val on: Bool)
+
+@derive(Eq)
+enum Shape { Dot, Circle(val r: U32), Rect(val w: U32, val h: U32), At(val p: Point) }
+
+@derive(Eq)
+data Scene(val a: Point, val s: Shape, val tag: I64)
+
+@derive(Eq)
+data Empty()
+
+// written by hand, with the derived impls' proofs: it is equality, so they check
+data Pair(val lo: U64, val hi: U8)
+impl Eq for Pair {
+  fun eq(&this, other: &Pair): Bool = this.lo == other.lo && this.hi == other.hi
+  law reflexive proof by lean: clever_eq_laws
+  law symmetric proof by lean: clever_eq_laws
+  law transitive proof by lean: clever_eq_laws
+}
+
+// a user impl that is not equality: its laws stay tested, not proven
+data Loose(val v: U32)
+impl Eq for Loose {
+  fun eq(&this, other: &Loose): Bool = (this.v & 255u32) == (other.v & 255u32)
+}
+
+export fun same(a: U32, b: U32, k: I64): Bool =
+  Scene(Point(a, 1i16, true), Shape.At(Point(b, 2i16, false)), k) ==
+  Scene(Point(b, 1i16, true), Shape.At(Point(a, 2i16, false)), k) &&
+  Pair(a.toU64(), 1u8) == Pair(b.toU64(), 1u8) && Loose(a) == Loose(b) && Empty() == Empty()

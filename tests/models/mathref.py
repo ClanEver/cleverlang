@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Reference values for lib/std/math.clv (SPEC-v3 §17.3), independent of the Clever code:
+"""Reference values for lib/std/math.clvr (SPEC-v3 §17.3), independent of the Clever code:
 exact or high-precision (Python's decimal module at 60+ digits, pi from Machin's formula)
 results rounded once to the float format by tests/models/floatmodel.py.
 
-  python3 tests/models/mathref.py table     the 2/pi words of math.clv (checked by `check`)
-  python3 tests/models/mathref.py check     exit 1 unless math.clv's table matches
+  python3 tests/models/mathref.py table     the 2/pi words of math.clvr (checked by `check`)
+  python3 tests/models/mathref.py check     exit 1 unless math.clvr's table matches
   python3 tests/models/mathref.py acc N     max ulp error of every function on N inputs each
-                                     (builds tests/std/mathacc.clv with clever c)
+                                     (builds tests/std/mathacc.clvr with clever c)
   python3 tests/models/mathref.py bound N   the same, exit 1 if a function exceeds its documented
                                      bound (BOUND; the tests/std section runs it)
 """
@@ -301,7 +301,7 @@ def accuracy(n, seed=1):
     clever = os.path.join(ROOT, ".lake", "build", "bin", "clever")
     csrc = os.path.join(outdir, "mathacc.c")
     exe = os.path.join(outdir, "mathacc")
-    subprocess.run([clever, "c", os.path.join(ROOT, "tests", "std", "mathacc.clv"), "-o", csrc], check=True)
+    subprocess.run([clever, "c", os.path.join(ROOT, "tests", "std", "mathacc.clvr"), "-o", csrc], check=True)
     subprocess.run(["clang", "-std=c11", "-O2", "-w", csrc, os.path.join(ROOT, "tests", "std", "mathacc.c"),
                     "-o", exe, "-lm"], check=True)
     rng = random.Random(seed)
@@ -341,9 +341,9 @@ def main(argv):
         print(table_text())
         return 0
     if argv[:1] == ["check"]:
-        src = open(os.path.join(ROOT, "lib", "std", "math.clv")).read()
+        src = open(os.path.join(ROOT, "lib", "std", "math.clvr")).read()
         ok = table_text() in src
-        print("math.clv 2/pi table " + ("matches" if ok else "DIFFERS from tests/models/mathref.py"))
+        print("math.clvr 2/pi table " + ("matches" if ok else "DIFFERS from tests/models/mathref.py"))
         return 0 if ok else 1
     print(__doc__)
     return 2

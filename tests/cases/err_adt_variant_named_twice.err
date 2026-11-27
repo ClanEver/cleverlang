@@ -1,1 +1,1 @@
-err_adt_variant_named_twice.clv:4:28: argument `w` of variant `R` is given twice
+err_adt_variant_named_twice.clvr:4:28: argument `w` of variant `R` is given twice

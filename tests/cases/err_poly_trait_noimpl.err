@@ -1,1 +1,1 @@
-err_poly_trait_noimpl.clv:7:30: Bool does not implement trait `Size`
+err_poly_trait_noimpl.clvr:7:30: Bool does not implement trait `Size`

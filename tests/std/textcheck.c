@@ -1,4 +1,4 @@
-/* tests/std/textcheck.clv's exports, run natively: `textcheck quick [SCALE]` (tests/std/run.sh;
+/* tests/std/textcheck.clvr's exports, run natively: `textcheck quick [SCALE]` (tests/std/run.sh;
  * SCALE times as many random inputs), `textcheck all` (adds every positive F32 and every
  * 8-digit block) or `textcheck digits` (only the 8-digit blocks: every x below 10^8 through
  * the integer formatter and through both lanes of the vector digits) or `textcheck fmt64 N`

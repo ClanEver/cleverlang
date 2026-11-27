@@ -1,4 +1,4 @@
-/* Vesta MSM: lib/crypto/vesta.clv (Clever) against zakura-pasta-curves 4.0.0's
+/* Vesta MSM: lib/crypto/vesta.clvr (Clever) against zakura-pasta-curves 4.0.0's
    try_multiexp_vartime (the GLV path halo2's best_multiexp takes first), on the same
    points ([s]G for seeded s) and seeded scalars. For each size: the Clever result must equal
    Zakura's at every window width c = 5..14; then the best width's time (best of 5) against

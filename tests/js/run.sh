@@ -4,7 +4,7 @@
 #  * runtime/clever_rt.mjs is a valid ES module, and every emitted module of this script
 #    passes `node --check`;
 #  * the module run as a script (`node f.mjs FN ARGS...`) prints what `clever run` prints;
-#  * the typed API (`instantiate(..).api`: number, bigint, Uint8Array) of tests/js/api.clv
+#  * the typed API (`instantiate(..).api`: number, bigint, Uint8Array) of tests/js/api.clvr
 #    against BigInt arithmetic in tests/js/api_test.mjs, traps as `CleverTrap` with the
 #    interpreter's reason;
 #  * the w32 legalization in the reference semantics: `clever run --target js` (the
@@ -22,7 +22,7 @@ mkdir -p "$out"
 
 "$NODE" --check runtime/clever_rt.mjs
 
-"$C" js tests/js/api.clv -o "$out/api.mjs"
+"$C" js tests/js/api.clvr -o "$out/api.mjs"
 "$NODE" --check "$out/api.mjs"
 "$NODE" tests/js/api_test.mjs "$out/api.mjs"
 
@@ -33,7 +33,7 @@ while IFS='|' read -r fn args; do
   # being read as a glob (a file named `0` in the working directory turned it into `0`)
   # shellcheck disable=SC2086
   set +e -f
-  want=$("$C" run tests/js/api.clv "$fn" $args); wc=$?
+  want=$("$C" run tests/js/api.clvr "$fn" $args); wc=$?
   got=$("$NODE" "$out/api.mjs" "$fn" $args); gc=$?
   set -e +f
   if [[ "$want" != "$got" || $wc != "$gc" ]]; then
@@ -63,11 +63,11 @@ floor32|2147483648
 CALLS
 echo "ok script entry"
 
-"$C" flow tests/js/api.clv --target w32 | grep -q "target := some (Clever.Flow.Target.w32)" \
+"$C" flow tests/js/api.clvr --target w32 | grep -q "target := some (Clever.Flow.Target.w32)" \
   || { echo "clever flow --target w32: module not legalized for w32"; exit 1; }
 
-if msg=$("$C" wgsl tests/js/api.clv 2>&1); then
-  echo "clever wgsl succeeded on non-GPU file tests/js/api.clv"; exit 1
+if msg=$("$C" wgsl tests/js/api.clvr 2>&1); then
+  echo "clever wgsl succeeded on non-GPU file tests/js/api.clvr"; exit 1
 fi
 grep -q "no GPU kernels" <<<"$msg" \
   || { echo "clever wgsl: unexpected message: $msg"; exit 1; }

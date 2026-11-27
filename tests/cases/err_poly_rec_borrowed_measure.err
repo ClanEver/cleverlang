@@ -1,1 +1,1 @@
-err_poly_rec_borrowed_measure.clv:2:39: invalid `decreases` measure: parameter `n` is borrowed
+err_poly_rec_borrowed_measure.clvr:2:39: invalid `decreases` measure: parameter `n` is borrowed

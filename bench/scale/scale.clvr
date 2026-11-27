@@ -1,0 +1,86 @@
+// SCALE (`@derive(Codec<Scale>)`, Clever/Prelude/codec.clvr, SPEC-v3 §3.6) on the work of
+// bench/scale/rust (parity-scale-codec 3 with its derive): a block of `n` transactions encoded,
+// and decoded back. run.sh compares the bytes with parity-scale-codec's and times both.
+import std.*
+
+@limits(heap = 4096 MiB)
+
+@derive(Codec<Scale>)
+data Tx(
+  val nonce: Compact<U64>,
+  val from: Array<U8, 32>,
+  val to: Array<U8, 32>,
+  val amount: U128,
+  val fee: Compact<U128>,
+  val memo: Bytes,
+  val tip: U64?,
+  val ok: Bool,
+  val ids: Buf<U32>
+)
+
+@derive(Codec<Scale>)
+data Block(val number: U32, val txs: Buf<Tx>)
+
+fun mix(s: U64): U64 {
+  var z = s
+  z = (z ^ (z >> 30)) *% 13787848793156543929u64
+  z = (z ^ (z >> 27)) *% 10723151780598845931u64
+  z ^ (z >> 31)
+}
+
+fun key(r: U64): Array<U8, 32> {
+  var a: Array<U8, 32> = [0u8; 32]
+  for (i in 0u64 until 32u64) { a[i] = (mix(r +% i) >> 24).truncU8() }
+  a
+}
+
+// `n` transactions from the seed 1, as bench/scale/rust's `block`
+fun block(n: U64): Block {
+  var txs = Buf<Tx>()
+  for (i in 0u64 until n) {
+    val r = mix(i +% 1u64)
+    var memo = Bytes()
+    for (k in 0u64 until r % 40u64) { memo.push((r >> (k % 56u64)).truncU8()) }
+    var ids = Buf<U32>()
+    for (k in 0u64 until (r >> 8) % 5u64) { ids.push((r >> (8u64 * k)).truncU32()) }
+    val tip: U64? = if (r % 3u64 == 0u64) { null } else { r >> 20 }
+    txs.push(Tx(Compact(r >> ((r % 8u64) * 8u64)), key(r), key(r >> 1), mulWide(r, r ^ 0x5555u64),
+      Compact(r.toU128() >> ((r % 5u64) * 13u64)), memo, tip, r % 2u64 == 0u64, ids))
+  }
+  Block(n.truncU32(), txs)
+}
+
+// encode the block of `n` transactions `reps` times into `out`: the length
+export fun encode(n: U64, reps: U64, out: &mut Slice<U8>): U64 {
+  val b = block(n)
+  var e = Bytes()
+  for (r in 0u64 until reps) {
+    e = Bytes()
+    b.encode(e)
+  }
+  if (e.len > out.len) { return 0u64 }
+  for (i in 0u64 until e.len) { out[i] = e[i] }
+  e.len
+}
+
+// decode the bytes `inp` `reps` times: the number of transactions, and the block re-encoded
+// into `out` (its length in the high half; 0 on an error)
+export fun decode(inp: &Bytes, reps: U64, out: &mut Slice<U8>): U64 {
+  var b = Bytes.withCapacity(inp.len)
+  b.append(inp)
+  var count = 0u64
+  var again = Bytes()
+  for (r in 0u64 until reps) {
+    val d = Block.decode(b, 0u64)
+    when (d) {
+      is Ok -> {
+        count = d.value.value.txs.len
+        if (r == 0u64) { d.value.value.encode(again) }
+      }
+      is Err -> return 0u64
+    }
+  }
+  if (again.len > out.len) { return 0u64 }
+  for (i in 0u64 until again.len) { out[i] = again[i] }
+  count | (again.len << 32)
+}

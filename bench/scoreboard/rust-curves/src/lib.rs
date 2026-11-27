@@ -1,5 +1,5 @@
 //! Competitors for the curve rows of bench/scoreboard.py, behind the C signatures of the
-//! Clever exports in lib/crypto/ecdsa.clv and lib/crypto/bls12381.clv, so one driver
+//! Clever exports in lib/crypto/ecdsa.clvr and lib/crypto/bls12381.clvr, so one driver
 //! (../curve.c) times every implementation:
 //!
 //!   bool ECDH(uint8_t out[32], const uint8_t d[32], const uint8_t *pub, uint32_t len);

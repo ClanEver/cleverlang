@@ -3,8 +3,8 @@
 #
 # * Golden trust reports (tests/trust/golden/): for every lib/crypto program the report
 #   `clever c` and `clever wasm` write with `--trust-report R --no-env`, and the text and
-#   JSON reports of examples/goldilocks_contracts.clv, tests/cases/eff_stf.clv and
-#   examples/u128.clv (laws proven by the Clever kernel, their translation proven) built
+#   JSON reports of examples/goldilocks_contracts.clvr, tests/cases/eff_stf.clvr and
+#   examples/u128.clvr (laws proven by the Clever kernel, their translation proven) built
 #   with the manifest `clever prove` writes for them. The goldens are produced by Clever,
 #   so they are regression tests, reviewed by hand when they change (§6.9), not oracles:
 #   after a deliberate change run `tests/trust/check.sh --update` and read the diff.
@@ -31,23 +31,23 @@ golden() {  # golden <name> <file produced>
 n=0
 # the lib/crypto builds are independent: run them in parallel, then compare in order
 build() {  # build <c|wasm> <src>
-  local name; name=$(basename "$2" .clv)
+  local name; name=$(basename "$2" .clvr)
   "$CLEVER" "$1" "$2" -o "$OUT/$name.$1" --trust-report "$OUT/$name.$1.txt" --no-env \
     > "$OUT/$name.$1.log" 2>&1 || { echo "clever $1 $2 failed (log: $OUT/$name.$1.log)"; return 1; }
 }
 export -f build
 JOBS=${CLEVER_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}
-for src in lib/crypto/*.clv; do printf '%s\0%s\0' c "$src" wasm "$src"; done \
+for src in lib/crypto/*.clvr; do printf '%s\0%s\0' c "$src" wasm "$src"; done \
   | CLEVER="$CLEVER" OUT="$OUT" xargs -0 -n 2 -P "$JOBS" bash -c 'build "$0" "$1"' || bad=1
-for src in lib/crypto/*.clv; do
-  name=$(basename "$src" .clv)
+for src in lib/crypto/*.clvr; do
+  name=$(basename "$src" .clvr)
   for t in c wasm; do
     [[ -f $OUT/$name.$t.txt ]] && golden "$name.$t.txt" "$OUT/$name.$t.txt"
     n=$((n + 1))
   done
 done
-for src in examples/goldilocks_contracts.clv tests/cases/eff_stf.clv examples/u128.clv; do
-  name=$(basename "$src" .clv)
+for src in examples/goldilocks_contracts.clvr tests/cases/eff_stf.clvr examples/u128.clvr; do
+  name=$(basename "$src" .clvr)
   "$CLEVER" prove "$src" -o "$OUT/$name.proofs.json" --cache "$OUT/cache" > "$OUT/$name.prove.log" 2>&1 \
     || { echo "clever prove $src failed (log: $OUT/$name.prove.log)"; bad=1; continue; }
   "$CLEVER" trust "$src" --use-proofs "$OUT/$name.proofs.json" --no-env > "$OUT/$name.trust.txt"
@@ -61,9 +61,9 @@ for src in examples/goldilocks_contracts.clv tests/cases/eff_stf.clv examples/u1
 done
 # programs without laws to prove: Mono instances (poly), externs with models (effects), the
 # assumed lock and atomics of shared state (SPEC-v3 §10.12)
-for src in tests/cases/poly_generic_fun.clv tests/cases/eff_extern_models.clv tests/cases/adt_result.clv \
-    tests/cases/shared_locked.clv tests/cases/shared_atomic.clv; do
-  name=$(basename "$src" .clv)
+for src in tests/cases/poly_generic_fun.clvr tests/cases/eff_extern_models.clvr tests/cases/adt_result.clvr \
+    tests/cases/shared_locked.clvr tests/cases/shared_atomic.clvr; do
+  name=$(basename "$src" .clvr)
   "$CLEVER" trust "$src" --no-env > "$OUT/$name.trust.txt"
   golden "$name.trust.txt" "$OUT/$name.trust.txt"
   n=$((n + 1))
@@ -76,7 +76,7 @@ done
 echo "golden trust reports: $n compared"
 
 # environment rows
-"$CLEVER" wasm lib/crypto/sha256.clv -o "$OUT/env.wasm" --trust-report "$OUT/env.txt" 2> "$OUT/env.log"
+"$CLEVER" wasm lib/crypto/sha256.clvr -o "$OUT/env.wasm" --trust-report "$OUT/env.txt" 2> "$OUT/env.log"
 want_size=$(python3 tests/trust/wasm_code_size.py "$OUT/env.wasm")
 grep -q "^size  *wasm code section  *$want_size B$" "$OUT/env.txt" \
   || { echo "size row: expected $want_size B (tests/trust/wasm_code_size.py)"; grep '^size' "$OUT/env.txt" || true; bad=1; }
@@ -101,9 +101,9 @@ echo "legalization lemmas: $(grep -c '^#check' "$OUT/lemmas.lean") names resolve
 for t in c wasm; do
   ext=$t; [[ $t == wasm ]] && ext=wasm
   set +e
-  "$CLEVER" $t tests/trust/budget/small.clv -o "$OUT/budget_small.$ext" > /dev/null 2> "$OUT/budget_small.$t.log"
+  "$CLEVER" $t tests/trust/budget/small.clvr -o "$OUT/budget_small.$ext" > /dev/null 2> "$OUT/budget_small.$t.log"
   c1=$?
-  "$CLEVER" $t tests/trust/budget/ample.clv -o "$OUT/budget_ample.$ext" > /dev/null 2> "$OUT/budget_ample.$t.log"
+  "$CLEVER" $t tests/trust/budget/ample.clvr -o "$OUT/budget_ample.$ext" > /dev/null 2> "$OUT/budget_ample.$t.log"
   c2=$?
   set -e
   [[ $c1 == 1 ]] && grep -q "exceeds the budget of 16 B" "$OUT/budget_small.$t.log" \

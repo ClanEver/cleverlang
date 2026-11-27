@@ -1,1 +1,1 @@
-err_poly_trait_sig.clv:5:21: `size` of `impl Size for U32` has the signature
+err_poly_trait_sig.clvr:5:21: `size` of `impl Size for U32` has the signature

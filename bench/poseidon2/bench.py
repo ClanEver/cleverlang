@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Poseidon2 chained-permutation benchmark (driven by bench/poseidon2/bench.sh).
 
-Times `perm_chain_xor(N)` from examples/poseidon2.clv compiled to C (clang -O3, generated
+Times `perm_chain_xor(N)` from examples/poseidon2.clvr compiled to C (clang -O3, generated
 driver from tools/c_harness.py) and to wasm (Node, tools/wasm_run.mjs), against the Rust
 oracle `oracle perm N` (bench/poseidon2/rust) (its own internal timer). Best of REPS runs each. Every
 result must equal the xor of the oracle's 12 output elements; exit 1 otherwise.
@@ -20,7 +20,7 @@ sys.path.insert(0, TOOLS)
 import c_harness  # noqa: E402
 import clvsig  # noqa: E402
 
-SRC = os.path.join(ROOT, "examples", "poseidon2.clv")
+SRC = os.path.join(ROOT, "examples", "poseidon2.clvr")
 
 
 def run(cmd, **kw):

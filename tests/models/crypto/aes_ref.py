@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected outputs for lib/crypto/aes.clv (AES-128, FIPS 197, and its counter mode).
+"""Expected outputs for lib/crypto/aes.clvr (AES-128, FIPS 197, and its counter mode).
 
   python3 tests/models/crypto/aes_ref.py expect   # tests/crypto/aes.expect (every target)
   python3 tests/models/crypto/aes_ref.py native   # tests/crypto/aes.native.expect (C and wasm)

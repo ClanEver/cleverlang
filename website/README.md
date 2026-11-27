@@ -3,13 +3,13 @@
 Zero-dependency static website for **CleverLang**, choreographed as a **6-Act Optical Journey** whose live browser engine and WebGPU optical compute shader are **genuinely compiled from Clever** (`clever js` + `clever wgsl`)!
 
 ## Clever-Compiled Core Engine
-- `clever/site_engine.clv` &rarr; `generated/site_engine.mjs` (compiled via `clever js`):
+- `clever/site_engine.clvr` &rarr; `generated/site_engine.mjs` (compiled via `clever js`):
   - Live 1-token-bug `CleverTrap` execution in Act II (`glCanonSafe` vs `glCanonBuggy` throwing a real `CleverTrap("overflow")` inside the browser; plus `checkedReadBuggy` throwing `CleverTrap("index out of bounds")`)
   - Spring-damped optical prism physics (`stepSpring`, `fresnelSchlick`) running every animation frame
   - Side-channel oscilloscope waveform generator (`oscSample`) and live 100k-round `U64` SplitMix64 runner (`hashMix64`, `hashBench`)
-- `clever/glass_field.clv` &rarr; `generated/glass_field.wgsl` (compiled via `clever wgsl`):
+- `clever/glass_field.clvr` &rarr; `generated/glass_field.wgsl` (compiled via `clever wgsl`):
   - Core WebGPU WGSL 1.0 compute kernel (`@compute @workgroup_size(64)`) driving the live hero refractive glass field (with WebGL2 and static optical SVG fallbacks)
-- `build.sh` — Reproducible script to recompile `website/generated/*` from `website/clever/*.clv`.
+- `build.sh` — Reproducible script to recompile `website/generated/*` from `website/clever/*.clvr`.
 
 ## Design System
 - **Canvas & Surfaces:** `#FAFAFA` canvas, `#FFFFFF` cards (`1px solid #E4E4E7`), `#0F1115` Obsidian Graphite code & CLI frames
@@ -28,7 +28,7 @@ Zero-dependency static website for **CleverLang**, choreographed as a **6-Act Op
 ## Rebuild & Preview Locally
 
 ```sh
-# Optional: regenerate generated/{site_engine.mjs,glass_field.wgsl} from clever/*.clv
+# Optional: regenerate generated/{site_engine.mjs,glass_field.wgsl} from clever/*.clvr
 bash website/build.sh
 
 # Serve locally over HTTP (required for ES modules & WGSL fetch)

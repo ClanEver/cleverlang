@@ -1,4 +1,4 @@
-// bench/jsonstd: serde_json and sonic-rs on the work of bench/jsonstd/jsonstd.clv.
+// bench/jsonstd: serde_json and sonic-rs on the work of bench/jsonstd/jsonstd.clvr.
 //   jsonstd_bench parse FILE REPS IMPL        dynamic value: count of nodes
 //   jsonstd_bench stringify FILE REPS IMPL    print a parsed value; writes it to FILE.out.IMPL
 //   jsonstd_bench encode N REPS IMPL          typed records to text; writes it to people-N.IMPL

@@ -43,7 +43,7 @@ names (`var` bindings and `&mut` parameters) are underlined.
 
 ### Language server (`clever lsp`)
 
-The extension starts `clever lsp` for `.clv` files:
+The extension starts `clever lsp` for `.clvr` files:
 
 - **Diagnostics** as you type: the compiler's first error (each pass stops at its first
   error) or its warnings (a `val` shadowing a `var`, ...), on the range of the token.
@@ -92,7 +92,7 @@ running; click it for the log.
 
 ## Screenshots (described)
 
-1. **Highlighting of `lib/crypto/sha256.clv`.** `private fun specCh(x: U32, y: U32, z: U32): U32`
+1. **Highlighting of `lib/crypto/sha256.clvr`.** `private fun specCh(x: U32, y: U32, z: U32): U32`
    shows `private` and `fun` as keywords, `specCh` as a function name, the parameters
    `x y z` in the parameter color and `U32` as a built-in type. In `h +% specBigSigma1(e)`
    the wrapping `+%` stands out from plain `+`. The table `K` reads as a constant and its
@@ -145,7 +145,7 @@ code --install-extension clever-lang.vsix
 `npm test` reads `Clever/Syntax/*.lean` and fails when a keyword, contextual keyword,
 operator, literal suffix or attribute of the lexer or parser is missing from
 `scripts/grammar.mjs`. The snapshots in `test/grammar/` are tokenizations (by
-`vscode-textmate`, the engine VS Code uses) of copies of `lib/crypto/sha256.clv`,
-`lib/crypto/weierstrass.clv`, `tests/cases/heap_map_laws.clv`, `tests/script/laws.clvs`
+`vscode-textmate`, the engine VS Code uses) of copies of `lib/crypto/sha256.clvr`,
+`lib/crypto/weierstrass.clvr`, `tests/cases/heap_map_laws.clvr`, `tests/script/laws.clvs`
 and a syntax tour that `clever check` accepts. `tests/run.sh` runs all of this as the
 section "VS Code extension" (`editors/vscode/test.sh`), skipped when `node` is missing.

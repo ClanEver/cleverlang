@@ -2,7 +2,7 @@
 tests/cases/std_io_*, tests/cases/std_log*. Loaded by tools/gen_case_expects.py, which calls
 `register`.
 
-Every model is written from the rules stated in lib/std/path.clv, io.clv and log.clv, not
+Every model is written from the rules stated in lib/std/path.clvr, io.clvr and log.clvr, not
 from their code: Python's str methods for paths (Rust's std::path conventions), a byte
 stream with chunked reads for the buffered reader and writer, and zlib's CRC-32 for the
 record log with a crash simulated at every byte of its writes.
@@ -124,7 +124,7 @@ PATHS = ["", "/", "//", "a", "/a", "a/", "a//b", "a/b/c", "/a/b/c/", "./a", "a/.
 
 def register_paths(m):
     def laws(p, n):
-        # every law of path.clv holds (bits 0..6); the law over the joined name needs a name
+        # every law of path.clvr holds (bits 0..6); the law over the joined name needs a name
         return 127
 
     m.CASE["std_path"] = [
@@ -332,7 +332,7 @@ def l_workload(seed):
 
 
 def l_events(seed):
-    """The workload's changes, one per unit (log.clv's cost rules): creating `db.log` and
+    """The workload's changes, one per unit (log.clvr's cost rules): creating `db.log` and
     truncating it to 0 (the first open), a byte at a time for each record and for the
     pointer written to `db.tmp`, creating (or truncating) `db.tmp`, renaming it over `db.ptr`.
     Also, after each event, how many records a crash just after it leaves committed."""

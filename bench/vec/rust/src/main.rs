@@ -1,4 +1,4 @@
-// bench/vec/run.sh: the work of bench/vec/vec.clv on Vec, String and BTreeMap.
+// bench/vec/run.sh: the work of bench/vec/vec.clvr on Vec, String and BTreeMap.
 // Usage: vec_bench OP N REPS; prints `OP N result best_seconds best_cycles`.
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};

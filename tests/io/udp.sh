@@ -11,8 +11,8 @@ mkdir -p "$OUT"
 S=tests/io/sys
 fail() { echo "io udp: $*"; exit 1; }
 
-"$CLEVER" c tests/io/sysudp.clv --exe -o "$OUT/sysudp"
-"$CLEVER" wasm tests/io/sysudp.clv -o "$OUT/sysudp.wasm"
+"$CLEVER" c tests/io/sysudp.clvr --exe -o "$OUT/sysudp"
+"$CLEVER" wasm tests/io/sysudp.clvr -o "$OUT/sysudp.wasm"
 
 n=0
 for h in interp interp2 native wasm; do
@@ -20,7 +20,7 @@ for h in interp interp2 native wasm; do
   mkdir -p "$d"
   case $h in
     interp|interp2)
-      "$CLEVER" run tests/io/sysudp.clv main --net $S/udp.net -- oracle 127.0.0.1 \
+      "$CLEVER" run tests/io/sysudp.clvr main --net $S/udp.net -- oracle 127.0.0.1 \
         < /dev/null > "$d/stdout" 2> "$d/stderr" ;;
     native)
       CLEVER_NET=$PWD/$S/udp.net "$OUT/sysudp" oracle 127.0.0.1 \

@@ -40,14 +40,14 @@ has() { grep -qE -- "$2" "$OUT/m.lean" || fail "$1: the model has no line matchi
 hasnt() { if grep -qE -- "$2" "$OUT/m.lean"; then fail "$1: the model has a line matching $2"; fi; }
 
 # 1. declaration order across files and packages
-model $D/order/src/a.clv
+model $D/order/src/a.clvr
 order=$(grep -oE '^structure («ord::)?(Leaf|Mid|Top)»?' "$OUT/m.lean" | sed -E 's/structure («ord::)?//; s/»//' | tr '\n' ' ')
 [[ $order == "Leaf Mid Top " ]] || fail "$D/order: structures in the order '$order', want 'Leaf Mid Top'"
-model $D/deep/app/app.clv
-model $D/words/app/m.clv
+model $D/deep/app/app.clvr
+model $D/words/app/m.clvr
 
 # 2. par for in generics of another package
-P=$D/par/app/main.clv
+P=$D/par/app/main.clvr
 model $P
 has $P '^theorem .*steps\$parlib::Add».mono'
 has $P '^theorem .*walk\$Xor\$\$par0».mono'
@@ -57,15 +57,15 @@ hasnt $P 'def «parlib::Op.ap\$Xor».impl '
 has $P 'def «parlib::Op.ap\$parlib::Add».impl '
 
 # 3. the laws of impls, in the text of the model
-"$C" lean $D/eqlaws/src/a.clv -o "$OUT/m.lean"
-has a.clv '^theorem «Eq.lawful\$R»'
-"$C" lean $D/eqlaws/src/b.clv -o "$OUT/m.lean"
-hasnt b.clv 'Eq.lawful\$eq::'
-hasnt b.clv 'def «Eq.eq\$eq::R».impl '
-"$C" lean $D/eqlaws/src/c.clv -o "$OUT/m.lean"
-has c.clv '^theorem «Eq.lawful\$eq::R»'
-has c.clv '^theorem «Eq.lawful\$Mine»'
-for f in dep/e.clv dep/q.clv dep2/d.clv dep3/e.clv; do
+"$C" lean $D/eqlaws/src/a.clvr -o "$OUT/m.lean"
+has a.clvr '^theorem «Eq.lawful\$R»'
+"$C" lean $D/eqlaws/src/b.clvr -o "$OUT/m.lean"
+hasnt b.clvr 'Eq.lawful\$eq::'
+hasnt b.clvr 'def «Eq.eq\$eq::R».impl '
+"$C" lean $D/eqlaws/src/c.clvr -o "$OUT/m.lean"
+has c.clvr '^theorem «Eq.lawful\$eq::R»'
+has c.clvr '^theorem «Eq.lawful\$Mine»'
+for f in dep/e.clvr dep/q.clvr dep2/d.clvr dep3/e.clvr; do
   "$C" lean $D/eqlaws/$f -o "$OUT/m.lean"
   hasnt $f 'Eq.lawful\$[a-zA-Z0-9]*::'
   hasnt $f 'Eq.lawful\$Far'
@@ -73,7 +73,7 @@ done
 
 # 4. the lock
 cp -R $D/eqlaws "$OUT/lockws"
-rm -rf "$OUT/lockws/src/bad.clv" "$OUT/lockws/dep"
+rm -rf "$OUT/lockws/src/bad.clvr" "$OUT/lockws/dep"
 "$C" lock --accept "$OUT/lockws/dep2" > /dev/null || fail "clever lock $D/eqlaws/dep2"
 deps=$(grep '^dep ' "$OUT/lockws/dep2/clever.lock" | tr '\n' ' ')
 [[ $deps == "dep eq " ]] || fail "the lock of dep2 names '$deps', want 'dep eq'"
@@ -95,9 +95,9 @@ if [[ $fast == 1 ]]; then
 fi
 
 # 3. the laws of impls, proven: every file's report first, a few at a time
-files=(eqlaws/src/a.clv eqlaws/src/c.clv eqlaws/src/bad.clv eqlaws/src/ord.clv eqlaws/src/b.clv
-  eqlaws/dep/e.clv eqlaws/dep/q.clv eqlaws/dep/o.clv eqlaws/dep/lemma.clv eqlaws/dep2/d.clv
-  eqlaws/dep3/e.clv par/app/main.clv)
+files=(eqlaws/src/a.clvr eqlaws/src/c.clvr eqlaws/src/bad.clvr eqlaws/src/ord.clvr eqlaws/src/b.clvr
+  eqlaws/dep/e.clvr eqlaws/dep/q.clvr eqlaws/dep/o.clvr eqlaws/dep/lemma.clvr eqlaws/dep2/d.clvr
+  eqlaws/dep3/e.clvr par/app/main.clvr)
 report() { echo "$OUT/report.${1//\//_}"; }
 n=0
 for f in "${files[@]}"; do
@@ -115,47 +115,47 @@ prove() {  # FILE -> its report in $OUT/report, the exit code in $code
 }
 is() { grep -qE "^$2 +$3( |\$)" "$OUT/report" || fail "$1: $3 is not $2"; }
 code_is() { [[ $code == "$2" ]] || fail "clever prove $1: exit $code, want $2"; }
-prove eqlaws/src/a.clv
-code_is src/a.clv 0
-for t in R P; do for l in lawful reflexive symmetric transitive; do is a.clv proven "Eq\.$l<$t>"; done; done
-prove eqlaws/src/c.clv
-code_is src/c.clv 0
-for t in Mine eq::R; do for l in lawful reflexive symmetric transitive; do is c.clv proven "Eq\.$l<$t>"; done; done
-prove eqlaws/src/bad.clv
-code_is src/bad.clv 4
-is bad.clv FAILED 'Eq\.lawful<Q>'
-is bad.clv FAILED 'Eq\.symmetric<Q>'
-if grep -qE '^proven +Eq\.[a-z]+<Q>' "$OUT/report"; then fail "bad.clv: $(grep -m1 -E '^proven +Eq\.[a-z]+<Q>' "$OUT/report")"; fi
-prove eqlaws/src/ord.clv
-code_is src/ord.clv 0
-is ord.clv proven 'Eq\.lawful<V>'
-is ord.clv unproven 'Ord\.consistent<V>'
-is ord.clv proven 'Norm\.again<N>'
-for f in src/b.clv dep/e.clv; do
+prove eqlaws/src/a.clvr
+code_is src/a.clvr 0
+for t in R P; do for l in lawful reflexive symmetric transitive; do is a.clvr proven "Eq\.$l<$t>"; done; done
+prove eqlaws/src/c.clvr
+code_is src/c.clvr 0
+for t in Mine eq::R; do for l in lawful reflexive symmetric transitive; do is c.clvr proven "Eq\.$l<$t>"; done; done
+prove eqlaws/src/bad.clvr
+code_is src/bad.clvr 4
+is bad.clvr FAILED 'Eq\.lawful<Q>'
+is bad.clvr FAILED 'Eq\.symmetric<Q>'
+if grep -qE '^proven +Eq\.[a-z]+<Q>' "$OUT/report"; then fail "bad.clvr: $(grep -m1 -E '^proven +Eq\.[a-z]+<Q>' "$OUT/report")"; fi
+prove eqlaws/src/ord.clvr
+code_is src/ord.clvr 0
+is ord.clvr proven 'Eq\.lawful<V>'
+is ord.clvr unproven 'Ord\.consistent<V>'
+is ord.clvr proven 'Norm\.again<N>'
+for f in src/b.clvr dep/e.clvr; do
   prove eqlaws/$f
   code_is $f 0
   if grep -q "FAILED" "$OUT/report"; then fail "$f: $(grep -m2 FAILED "$OUT/report")"; fi
   for t in R P; do for l in reflexive symmetric transitive; do is $f unproven "Eq\.$l<eq::$t>"; done; done
   if grep -q "Eq.lawful<eq::" "$OUT/report"; then fail "$f: states $(grep -m1 "Eq.lawful<eq::" "$OUT/report")"; fi
 done
-prove eqlaws/dep/q.clv
-code_is dep/q.clv 0
-is dep/q.clv unproven 'Eq\.symmetric<eq::Q>'
-prove eqlaws/dep/o.clv
-code_is dep/o.clv 0
-is dep/o.clv unproven 'Eq\.reflexive<eq::V>'
-is dep/o.clv unproven 'eq::Norm\.again<eq::N>'
-prove eqlaws/dep/lemma.clv
-code_is dep/lemma.clv 4
-is dep/lemma.clv FAILED viaR
-for f in dep2/d.clv dep3/e.clv; do
+prove eqlaws/dep/q.clvr
+code_is dep/q.clvr 0
+is dep/q.clvr unproven 'Eq\.symmetric<eq::Q>'
+prove eqlaws/dep/o.clvr
+code_is dep/o.clvr 0
+is dep/o.clvr unproven 'Eq\.reflexive<eq::V>'
+is dep/o.clvr unproven 'eq::Norm\.again<eq::N>'
+prove eqlaws/dep/lemma.clvr
+code_is dep/lemma.clvr 4
+is dep/lemma.clvr FAILED viaR
+for f in dep2/d.clvr dep3/e.clvr; do
   prove eqlaws/$f
   code_is $f 0
   is $f unproven 'Eq\.reflexive<(dep2::)?Far>'
 done
 
 # 2. a proof about an impl of another package's trait
-prove par/app/main.clv
+prove par/app/main.clvr
 code_is $P 0
 is $P proven xorAp
 

@@ -1,4 +1,4 @@
-The UTF-8 classification tables and lookup algorithm in validate.clv are adapted
+The UTF-8 classification tables and lookup algorithm in validate.clvr are adapted
 from simdutf, src/generic/utf8_validation/utf8_lookup4_algorithm.h, commit
 63e59983e8f7c3eda3e90d0d9b8125f203496cc4.
 

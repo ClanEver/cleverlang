@@ -62,22 +62,22 @@ rounds; `main-before` is already there, so the library rewrite did not cause it)
 
 | File | pre-v2 | main-before | now |
 |---|---:|---:|---:|
-| lib/crypto/vesta.clv | 635 | 1,117 | 941 |
-| lib/crypto/pasta.clv (+ tools/gen_pasta.py) | 406 (+265) | 314 | 254 |
-| lib/crypto/x25519.clv | 426 | 415 | 275 |
-| lib/crypto/safegcd.clv (new, shared) | | | 161 |
+| lib/crypto/vesta.clvr | 635 | 1,117 | 941 |
+| lib/crypto/pasta.clvr (+ tools/gen_pasta.py) | 406 (+265) | 314 | 254 |
+| lib/crypto/x25519.clvr | 426 | 415 | 275 |
+| lib/crypto/safegcd.clvr (new, shared) | | | 161 |
 
-vesta.clv grew between pre-v2 and main-before because the batched running sums and the
+vesta.clvr grew between pre-v2 and main-before because the batched running sums and the
 fixed-base MSM were added (docs/perf/VESTA-GAP.md); the rewrite took 176 lines out of it.
 
 - **Generic field and computed constants** (§3): Fp and Fq are one `module PastaField(M)`;
   the test and benchmark exports are written once as inline functions of the module (14
   hand-copied exports gone); R mod m and R^3 mod m are computed at compile time
-  (`Fq.ONE`, `Fq.R3`), so vesta.clv has no Montgomery literals left.
+  (`Fq.ONE`, `Fq.R3`), so vesta.clvr has no Montgomery literals left.
 - **Signed integers and generics in safegcd** (§2, §3): Bernstein-Yang inversion is one
   `module Safegcd(M)` on `I64`/`I128`, with m in signed62 form and m^-1 mod 2^62 computed
-  by `const fun`s. x25519.clv and vesta.clv each carried a copy with hand-written shift
-  and wide-multiply helpers; x25519.clv's 145 lines became 6, and vesta.clv's constant-time
+  by `const fun`s. x25519.clvr and vesta.clvr each carried a copy with hand-written shift
+  and wide-multiply helpers; x25519.clvr's 145 lines became 6, and vesta.clvr's constant-time
   and variable-time inverses share the module's update and normalization.
 - **GLV split on signed integers**: the two halves are below 2^127 in magnitude, so they
   are computed modulo 2^128 and read as `I128`; `mul128`, `sub256` and `storeHalf` are gone.
@@ -226,7 +226,7 @@ by the fix that keeps definition axioms on their own paths (SPEC-v2 §1.3): vest
 already short of query budget, spends it differently: three bounds checks of
 `collectBuckets`'s arguments are now kept for budget and two checks in vesta_msm_fixed go
 (static sites 555 to 556 on C), 3 more executions per MSM. The static pins
-(vesta.clv 118, roundBuckets 37, pasta.clv 10) already fail on main-before (584, 55, 13)
+(vesta.clvr 118, roundBuckets 37, pasta.clvr 10) already fail on main-before (584, 55, 13)
 and are left as they are (SPEC-v2 §11 records why pasta's moved).
 
 ## X25519 and Ed25519
@@ -279,15 +279,15 @@ configuration on this CPU Clever loses both workloads; the macOS host run of X25
 The ladder step is now in RFC 7748's order. `tests/sched/bench.py` (15 samples, load 0.9):
 textbook order with the pass 12,534 ns, hand order 12,555 ns (paired 0.999, tie);
 textbook order without the pass 13,929 ns (1.107x). The pass is what makes the plainer
-source free. Static trap sites in x25519.clv's C: 36 in pre-v2, 5 now.
+source free. Static trap sites in x25519.clvr's C: 36 in pre-v2, 5 now.
 
 The Ed25519 gap to dalek seen here (8%) does not exist on the host (Clever 13% faster
 there); in the VM both are generic-target builds of different code.
 
 ## SHA-256 and SHA-512
 
-`bench/crypto/sha2/bench.py --samples 21`, load 1.0. Clever is lib/crypto/sha256.clv /
-sha512.clv with the SHA-2 intrinsics (SPEC-v1 §8.4); pre-v2 is the scalar code.
+`bench/crypto/sha2/bench.py --samples 21`, load 1.0. Clever is lib/crypto/sha256.clvr /
+sha512.clvr with the SHA-2 intrinsics (SPEC-v1 §8.4); pre-v2 is the scalar code.
 
 | Algorithm, message | Clever | pre-v2 | Rust sha2 hw | Rust hw native | OpenSSL |
 |---|---:|---:|---:|---:|---:|
@@ -319,7 +319,7 @@ compiler. Times are the MSM at 2,048 terms unless stated.
 
 | Feature | Measured effect |
 |---|---|
-| §1 checks (`linear`) | check executions 1.67M -> 0.92M per MSM (-45%), static sites 1,142 -> 555; time 0.972 (tie); instructions +3%. x25519.clv sites 36 -> 5, unchanged time. |
+| §1 checks (`linear`) | check executions 1.67M -> 0.92M per MSM (-45%), static sites 1,142 -> 555; time 0.972 (tie); instructions +3%. x25519.clvr sites 36 -> 5, unchanged time. |
 | §2 signed integers | code: safegcd and the GLV split without hand-written sign helpers. Time: tie (the signed stream measured X25519 0.998). |
 | §3 generics, `const fun` | code: one field module, one safegcd module, no generator script, constants computed. Machine code of the field functions identical apart from names. |
 | §4 views, records | code: no offset arithmetic in the MSM's window code. With the contiguous terms array, the rewrite is 0.957 of main-before (tie, 21/21 rounds) and 0.937 at 16,384 terms (win). |

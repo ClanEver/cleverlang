@@ -21,7 +21,7 @@ exports.run = async function run() {
   const results = [];
   const check = (name, ok, detail = "") => results.push({ name, ok: !!ok, detail: String(detail).slice(0, 300) });
   try {
-    const uri = vscode.Uri.file(path.join(root, "tests/lsp/features.clv"));
+    const uri = vscode.Uri.file(path.join(root, "tests/lsp/features.clvr"));
     const doc = await vscode.workspace.openTextDocument(uri);
     await vscode.window.showTextDocument(doc);
     check("language id", doc.languageId === "clever", doc.languageId);

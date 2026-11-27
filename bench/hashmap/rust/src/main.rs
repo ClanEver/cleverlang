@@ -1,4 +1,4 @@
-// bench/hashmap/run.sh: the work of bench/hashmap/hashmap.clv on std::collections::HashMap
+// bench/hashmap/run.sh: the work of bench/hashmap/hashmap.clvr on std::collections::HashMap
 // (hashbrown) with three hashers. Usage: hashmap_bench OP N REPS HASHER (sip: the default
 // RandomState, SipHash-1-3; fold: foldhash::fast::FixedState; ahash: ahash::RandomState;
 // fx: rustc_hash::FxBuildHasher; hb: the hashbrown crate's own HashMap with its default

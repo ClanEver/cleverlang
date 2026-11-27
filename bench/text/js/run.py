@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """bench/text/js: base64Encode / base64Decode of lib/std on the JS target (`clever js`, Node).
 
-For every (compiler, standard library) pair given, builds b64.clv to an ES module; then for
+For every (compiler, standard library) pair given, builds b64.clvr to an ES module; then for
 ROUNDS rounds, the pairs alternating, runs each as a fresh Node process that calls the export
 with `reps` repetitions (best of 5 after a warm-up) and with 0 (the setup), and prints the
 median time per call and the checksums, which must agree across the pairs.
@@ -65,10 +65,10 @@ def main():
         clever, std = rest.split(":", 1)
         d = os.path.join(OUT, name)
         os.makedirs(d, exist_ok=True)
-        shutil.copy(os.path.join(HERE, stem + ".clv"), d)
+        shutil.copy(os.path.join(HERE, stem + ".clvr"), d)
         with open(os.path.join(d, "clever.toml"), "w") as f:
             f.write('[deps]\nstd = { path = "%s" }\n' % os.path.abspath(std))
-        subprocess.check_call([clever, "js", os.path.join(d, stem + ".clv"), "-o", os.path.join(d, stem + ".mjs")])
+        subprocess.check_call([clever, "js", os.path.join(d, stem + ".clvr"), "-o", os.path.join(d, stem + ".mjs")])
         mods[name] = os.path.join(d, stem + ".mjs")
     for fn in funcs:
         times = {k: [] for k in mods}

@@ -1,1 +1,1 @@
-err_adt_extern.clv:6:1: not implemented yet: enums, Option and Result at an extern boundary
+err_adt_extern.clvr:6:1: not implemented yet: enums, Option and Result at an extern boundary

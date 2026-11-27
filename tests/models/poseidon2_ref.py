@@ -6,8 +6,8 @@ tests/vectors/poseidon2_constants.json.
 Initial external linear layer, 4 initial external rounds, 22 internal rounds, 4 terminal
 external rounds (the round structure of the Poseidon2 paper, eprint 2023/323). `check`
 compares it with the outputs Plonky3 itself produced (tests/vectors/poseidon2_perm_vectors.txt);
-`expect` and `expect-lazy` print the expected outputs of examples/poseidon2.clv and
-examples/poseidon2_lazy.clv.
+`expect` and `expect-lazy` print the expected outputs of examples/poseidon2.clvr and
+examples/poseidon2_lazy.clvr.
 
   python3 tests/models/poseidon2_ref.py perm N          # N chained perms from [0..11], 12 lines
   python3 tests/models/poseidon2_ref.py check           # compare with tests/vectors/poseidon2_perm_vectors.txt

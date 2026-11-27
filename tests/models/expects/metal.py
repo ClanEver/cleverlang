@@ -1,4 +1,4 @@
-"""Expected outputs of the `par(gpu) for` cases (SPEC-v1 §10.5): tests/cases/gpu_*.clv.
+"""Expected outputs of the `par(gpu) for` cases (SPEC-v1 §10.5): tests/cases/gpu_*.clvr.
 Loaded by tools/gen_case_expects.py, which calls `register`.
 
 A `par(gpu) for` means the sequential chunk loop, so each model is a plain Python loop over

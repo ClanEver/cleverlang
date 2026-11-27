@@ -1,5 +1,5 @@
 /* Hand-written CUDA C++ N-body baseline (exact IEEE-754 F32 and FastF32) matching
- * bench/gpu/nbody.clv algorithm and checksum bit-for-bit. Compiled with `nvcc -O3`. */
+ * bench/gpu/nbody.clvr algorithm and checksum bit-for-bit. Compiled with `nvcc -O3`. */
 #include <cuda_runtime.h>
 #include <stdint.h>
 #include <stdio.h>

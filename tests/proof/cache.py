@@ -185,9 +185,9 @@ KERNEL_EDITS = [
 
 
 def kernel():
-    base = open(f"{SRC}/base.clv").read()
+    base = open(f"{SRC}/base.clvr").read()
     cache = fresh("cache")
-    p = write("p.clv", base)
+    p = write("p.clvr", base)
     r0 = Run(p, cache)
     laws = {n for n, s in r0.status.items() if s != "unproven"}
     check("the program proves", r0.code == 0 and "FAILED" not in r0.out and len(laws) >= 11, r0.out + r0.err)
@@ -199,7 +199,7 @@ def kernel():
     print("  " + "; ".join(l for l in r1.err.splitlines() if l.startswith("prove:")))
     runs = []
     for i, (what, edits, broken, hits) in enumerate(KERNEL_EDITS):
-        path = write(f"edit{i}.clv", edit(base, *edits))
+        path = write(f"edit{i}.clvr", edit(base, *edits))
         r = Run(path, cache)
         if hits == "all":
             hits = laws
@@ -214,13 +214,13 @@ def kernel():
 
     # an imported file
     write("pkg/clever.toml", '[package]\nname = "pkg"\n')
-    b = write("pkg/b.clv", "package pkg\n\nfun helper(x: U32): U32 = x & 7u32\n\nfun idle(x: U32): U32 = x\n")
-    a = write("pkg/a.clv", "package pkg\n\nlaw small(x: U32): helper(x) <= 7u32\n  proof by bv\n")
+    b = write("pkg/b.clvr", "package pkg\n\nfun helper(x: U32): U32 = x & 7u32\n\nfun idle(x: U32): U32 = x\n")
+    a = write("pkg/a.clvr", "package pkg\n\nlaw small(x: U32): helper(x) <= 7u32\n  proof by bv\n")
     Run(a, cache)
     check("an imported file, unchanged: a hit", "small" in Run(a, cache).cached)
-    write("pkg/b.clv", open(b).read().replace("fun idle(x: U32): U32 = x\n", "fun idle(x: U32): U32 = x +% 1u32\n"))
+    write("pkg/b.clvr", open(b).read().replace("fun idle(x: U32): U32 = x\n", "fun idle(x: U32): U32 = x +% 1u32\n"))
     check("an unrelated function of an imported file: a hit", "small" in Run(a, cache).cached)
-    write("pkg/b.clv", open(b).read().replace("x & 7u32", "x & 15u32"))
+    write("pkg/b.clvr", open(b).read().replace("x & 7u32", "x & 15u32"))
     r = Run(a, cache)
     check("a function of an imported file: a miss, FAILED", r.status.get("small") == "FAILED" and "small" not in r.cached, r.out + r.err)
 
@@ -318,7 +318,7 @@ def kernel():
     r = Run(p, cache, shared=shared)
     check("the local directory comes first", not r.missed())
     os.chmod(shared, 0o555)
-    r = Run(write("q.clv", base.replace("7u32", "6u32")), fresh("cache_e"), shared=shared)
+    r = Run(write("q.clvr", base.replace("7u32", "6u32")), fresh("cache_e"), shared=shared)
     check("a shared directory that cannot be written is left alone", r.code == 0, r.out + r.err)
     os.chmod(shared, 0o755)
     check("no temporary files are left", not [f for d in ("cache", "shared") for f in os.listdir(os.path.join(OUT, d)) if f.startswith(".tmp")])
@@ -329,20 +329,20 @@ def kernel():
     check("four writers of one cache", codes == [0] * 4 and not Run(p, d).missed(), str(codes))
 
     # @noabort: the whole program is the key
-    nb = open(f"{SRC}/noabort.clv").read()
+    nb = open(f"{SRC}/noabort.clvr").read()
     cache = fresh("cache_nb")
-    n = write("n.clv", nb)
+    n = write("n.clvr", nb)
     r0 = Run(n, cache)
     check("@noabort holds", r0.code == 0 and r0.status.get("look") == "noabort" and "look" not in r0.cached, r0.out + r0.err)
     check("@noabort: a hit", "look" in Run(n, cache).cached)
-    check("@noabort: a comment, a hit", "look" in Run(write("n.clv", "// more\n\n" + nb), cache).cached)
-    r = Run(write("n.clv", edit(nb, ("x +% 1u64", "x +% 2u64"))), cache)
+    check("@noabort: a comment, a hit", "look" in Run(write("n.clvr", "// more\n\n" + nb), cache).cached)
+    r = Run(write("n.clvr", edit(nb, ("x +% 1u64", "x +% 2u64"))), cache)
     check("@noabort: any other edit, a miss", r.status.get("look") == "noabort" and "look" not in r.cached, r.out)
-    r = Run(write("n.clv", edit(nb, ("x & 3u64", "x & 7u64"))), cache)
+    r = Run(write("n.clvr", edit(nb, ("x & 3u64", "x & 7u64"))), cache)
     check("@noabort: a broken callee", r.status.get("look") == "noabort FAILED" and r.code == 4, r.out)
-    r = Run(write("n.clv", edit(nb, ("    proof by bv\n", ""))), cache)
+    r = Run(write("n.clvr", edit(nb, ("    proof by bv\n", ""))), cache)
     check("@noabort: without the fact it rests on", r.status.get("look") == "noabort FAILED" and r.code == 4, r.out)
-    write("n.clv", nb)
+    write("n.clvr", nb)
     r = Run(n, cache, incremental=False)
     check("@noabort is computed in a manifest run", r.status.get("look") == "noabort" and not r.cached, r.out)
 
@@ -362,16 +362,16 @@ LEAN_EDITS = [
 
 
 def lean():
-    base = open(f"{SRC}/lean.clv").read()
+    base = open(f"{SRC}/lean.clvr").read()
     cache = fresh("cache")
-    p = write("l.clv", base)
+    p = write("l.clvr", base)
     r0 = Run(p, cache, incremental=False)
     check("the program proves with Lean", r0.code == 0 and r0.lean_ran and len(r0.status) == 4 and "FAILED" not in r0.out, r0.out + r0.err)
     r = Run(p, cache, incremental=False)
     check("a second run does not start Lean", not r.lean_ran and r.status == r0.status, r.out)
     print(f"all cached: {r.secs * 1000:.0f} ms, with Lean {r0.secs * 1000:.0f} ms")
     for what, edits, broken, runs in LEAN_EDITS:
-        path = write("l.clv", edit(base, *edits))
+        path = write("l.clvr", edit(base, *edits))
         r = Run(path, cache, incremental=False)
         check(f"{what}: Lean {'runs' if runs else 'is not started'}", r.lean_ran == runs, r.out + r.err)
         for l in broken:
@@ -380,15 +380,15 @@ def lean():
             check(f"{what}: the verdicts", r.status == r0.status, r.out)
     # one opaque proof text: every key is the whole model
     opaque = base + "\nlaw viaTactic(x: U64): x == x\n  proof by lean:\n    intro x\n    run_tac pure ()\n    exact beq_self_eq_true _\n"
-    o = write("o.clv", opaque)
+    o = write("o.clvr", opaque)
     r = Run(o, cache, incremental=False)
     check("an opaque proof: Lean runs", r.lean_ran, r.out + r.err)
     check("... and is cached as a whole", not Run(o, cache, incremental=False).lean_ran)
-    r = Run(write("o.clv", opaque.replace("x *% 3u64", "x *% 5u64")), cache, incremental=False)
+    r = Run(write("o.clvr", opaque.replace("x *% 3u64", "x *% 5u64")), cache, incremental=False)
     check("an opaque proof: an unrelated edit runs Lean again", r.lean_ran, r.out)
     # the shared directory never gives a manifest run a verdict
     shared = fresh("shared")
-    write("l.clv", base)
+    write("l.clvr", base)
     Run(p, fresh("cache_a"), incremental=False, shared=shared)
     r = Run(p, fresh("cache_b"), incremental=False, shared=shared)
     check("a manifest run takes no Lean verdict from the shared directory", r.lean_ran, r.out)
@@ -404,11 +404,11 @@ def lean():
           "  law transitive proof by lean: clever_eq_laws\n}\n\nfun get(x: U64): U64 = x +% 1u64\n\n"
           "export fun same(a: U64, b: U64): Bool = Pair(a, 1u8) == Pair(b, 1u8)\n")
     ec = fresh("cache_eq")
-    e0 = Run(write("e.clv", eq), ec, incremental=False)
+    e0 = Run(write("e.clvr", eq), ec, incremental=False)
     check("built law names: the program proves", e0.code == 0 and "FAILED" not in e0.out, e0.out + e0.err)
-    e1 = Run(write("e.clv", eq.replace("fun get(", "fun traps(")), ec, incremental=False)
+    e1 = Run(write("e.clvr", eq.replace("fun get(", "fun traps(")), ec, incremental=False)
     check("built law names: a renamed function leaves every law proven", e1.code == 0 and "FAILED" not in e1.out, e1.out + e1.err)
-    e2 = Run(os.path.join(OUT, "e.clv"), ec, incremental=False)
+    e2 = Run(os.path.join(OUT, "e.clvr"), ec, incremental=False)
     check("built law names: ... and so does the next run, from the cache",
           e2.code == 0 and "FAILED" not in e2.out and not e2.lean_ran, e2.out + e2.err)
     # the compiler is in the key

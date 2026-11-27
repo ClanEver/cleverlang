@@ -1,1 +1,1 @@
-err_heap_string_index.clv:2:31: cannot index a value of type String
+err_heap_string_index.clvr:2:31: cannot index a value of type String

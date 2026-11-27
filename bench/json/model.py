@@ -1,4 +1,4 @@
-"""Independent models of bench/json/json.clv, written from RFC 8259 byte by byte.
+"""Independent models of bench/json/json.clvr, written from RFC 8259 byte by byte.
 
   validate(b)   is `b` one JSON text (RFC 8259 §2) in UTF-8, nested at most 1024 deep?
   minify(b)     `b` without the whitespace outside strings, or None if it ends in a string

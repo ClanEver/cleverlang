@@ -1,1 +1,1 @@
-err_heap_use_after_move.clv:6:7: `b` was moved at 5:11; write `b.share()` before the move
+err_heap_use_after_move.clvr:6:7: `b` was moved at 5:11; write `b.share()` before the move

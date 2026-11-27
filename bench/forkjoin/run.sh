@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fork-join benchmarks (SPEC-v3 §10.9): bench/forkjoin/forkjoin.clv compiled by `clever c`
+# Fork-join benchmarks (SPEC-v3 §10.9): bench/forkjoin/forkjoin.clvr compiled by `clever c`
 # on the work-stealing runtime, against the same programs in Rust with rayon
 # (bench/forkjoin/rust). Each row: best of REPS runs, on 1 thread and on all cores
 # (CLEVER_THREADS / RAYON_NUM_THREADS). Run on a quiet host: take the bench lock first.
@@ -14,7 +14,7 @@ CC=${CC:-clang}
 OUT=out/forkjoin
 mkdir -p "$OUT"
 ALL=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
-.lake/build/bin/clever c bench/forkjoin/forkjoin.clv -o "$OUT/forkjoin.c"
+.lake/build/bin/clever c bench/forkjoin/forkjoin.clvr -o "$OUT/forkjoin.c"
 $CC -std=c11 -O3 -w "$OUT/forkjoin.c" bench/forkjoin/driver.c runtime/clever_rt.c -o "$OUT/clever" -lpthread
 if [[ $REPS == --check-psort ]]; then
   $CC -std=c11 -O3 -w -DCLEVER_RT_SEQUENTIAL "$OUT/forkjoin.c" bench/forkjoin/driver.c runtime/clever_rt.c -o "$OUT/sequential" -lpthread

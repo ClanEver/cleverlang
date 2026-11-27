@@ -1,0 +1,59 @@
+// SPEC-v3 §11.4 (U1): lib/std/unsafe_buf.clvr, the heap runtime's Buf<U8> operations as unsafe
+// Clever, against the built-in `Bytes` (Clever/Flow/Heap.lean): the same operations on both,
+// the lengths, capacities and contents compared after each. A second reference shares the
+// block until a push makes it unique (copy-on-write), and keeps its own contents.
+import std.ubufAlloc
+import std.ubufLen
+import std.ubufCap
+import std.ubufGet
+import std.ubufShare
+import std.ubufDrop
+import std.ubufReserve
+import std.ubufPush
+
+// push `n` bytes (`seed` + 7 i) to both; share at `at`, keep pushing to the first; 1 when the
+// two implementations agree throughout, the final length and capacity (len * 10^6 + cap) of
+// the first; 2^64 - 1 when they differ
+export fun agree(n: U64, at: U64, seed: U8): U64 = unsafe {
+  var b = Bytes()
+  var keep = Bytes()
+  val (h0, p0) = ubufAlloc(0, 0)
+  // the second token stands for nothing until the buffer is shared
+  val (pa, pb) = p0.split(0)
+  var h = h0
+  var perm = pa
+  var k = h0
+  var kperm = pb
+  var shared = false
+  var ok = true
+  for (i in 0u64 until n) {
+    if (i == at) {
+      keep = b.share()
+      val (a, c) = ubufShare(h, perm)
+      perm = a
+      kperm = c
+      k = h
+      shared = true
+    }
+    val v = seed +% (7 * i).truncU8()
+    b.push(v)
+    val (h1, p1) = ubufPush(h, perm, v)
+    h = h1
+    perm = p1
+    if (ubufLen(h, perm) != b.len) { ok = false }
+    for (j in 0u64 until b.len) {
+      if (ubufGet(h, j, perm) != b[j].toU64()) { ok = false }
+    }
+    if (shared) {
+      if (ubufLen(k, kperm) != keep.len) { ok = false }
+      for (j in 0u64 until keep.len) {
+        if (ubufGet(k, j, kperm) != keep[j].toU64()) { ok = false }
+      }
+    }
+  }
+  val len = ubufLen(h, perm)
+  val cap = ubufCap(h, perm)
+  ubufDrop(h, perm)
+  if (shared) { ubufDrop(k, kperm) }
+  if (ok) { len * 1000000 + cap } else { 18446744073709551615u64 }
+}

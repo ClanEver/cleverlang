@@ -1,5 +1,5 @@
-/* Poseidon2 driver for bench/scoreboard.py, shared by Clever (examples/poseidon2.clv,
-   poseidon2_lazy.clv) and Plonky3 (bench/poseidon2/rust): FN (-DFN=symbol) is
+/* Poseidon2 driver for bench/scoreboard.py, shared by Clever (examples/poseidon2.clvr,
+   poseidon2_lazy.clvr) and Plonky3 (bench/poseidon2/rust): FN (-DFN=symbol) is
    `uint64_t FN(uint32_t n)`, n chained width-12 Goldilocks permutations from the state
    [0..11], returning the xor of the output lanes.
 

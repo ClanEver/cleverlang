@@ -1,1 +1,1 @@
-err_conc_par_heap.clv:8:16: par for bodies may not allocate (they read heap values through `&` but may not allocate, move, share or drop one: a call of `mk`; SPEC-v3 §2.3)
+err_conc_par_heap.clvr:8:16: par for bodies may not allocate (they read heap values through `&` but may not allocate, move, share or drop one: a call of `mk`; SPEC-v3 §2.3)

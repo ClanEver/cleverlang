@@ -154,7 +154,7 @@ When porting code from Rust that returned a `&'a T` slice or reference, Clever u
 
 | Rust pattern | Idiomatic Clever pattern |
 |---|---|
-| Returning `&'a [u8]` slice into an input buffer | Return a `(offset: U64, len: U64)` span (see `apps/kv/resp.clv`'s zero-copy RESP2 parser) |
+| Returning `&'a [u8]` slice into an input buffer | Return a `(offset: U64, len: U64)` span (see `apps/kv/resp.clvr`'s zero-copy RESP2 parser) |
 | Returning `&'a mut Entry` from a container | Pass a key/index or write a method taking `&mut this` that updates in place |
 | Borrowing disjoint elements of a buffer in parallel | `par for (i, chunk in buf.chunksExact(N))` — disjoint chunks verified statically |
 | Borrowing a struct field to mutate it | Pass `var` buffers (`Buf<U64>`) or call `&mut this` methods on the owning type |

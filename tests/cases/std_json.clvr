@@ -1,0 +1,324 @@
+// lib/std/json.clvr and `@derive(Codec<Json>)` (SPEC-v3 §17.5): JSON texts parsed and printed
+// compactly, reads by key and index, errors with their offset, values built by hand, typed
+// records encoded and decoded (and refused when not canonical); the laws on chosen inputs.
+// Compared on every target with tests/models/expects/stdlib.py (Python's json module).
+import std.*
+
+// the compact text of `s`, or its error
+export fun compact(s: String): String {
+  val r = parseJson(s)
+  when (r) {
+    is Ok -> r.value.stringify()
+    is Err -> "error"
+  }
+}
+
+// where and why a text is not JSON
+export fun errorOf(s: String): String {
+  val r = parseJson(s)
+  when (r) {
+    is Ok -> "ok"
+    is Err -> "${r.error}"
+  }
+}
+
+// the value at `key`, then element `i` of that
+export fun query(s: String, key: String, i: U64): String {
+  val r = parseJson(s)
+  val dash = "-"
+  var sb = stringBuilder()
+  when (r) {
+    is Ok -> {
+      val v = r.value.get(key)
+      if (v != null) {
+        val e = v.at(i)
+        if (e != null) {
+          val n = e.asF64()
+          val t = e.asStr()
+          val num = if (n != null) { n.toStr() } else { dash.share() }
+          val str = if (t != null) { t } else { dash }
+          val size = v.size()
+          val text = e.stringify()
+          sb.add("$size $text $num $str")
+        } else {
+          sb.add("no element")
+        }
+      } else {
+        sb.add("no key")
+      }
+    }
+    is Err -> sb.add("error")
+  }
+  sb.build()
+}
+
+// an object built member by member
+export fun build(n: U64): String {
+  var arr = jsonArray()
+  for (i in 0u64 until n) { arr = arr.plus(jsonNum(i.toF64() / 4.0f64)) }
+  var o = jsonObject()
+  o = o.with("name", jsonStr("a\"b\n\x01"))
+  o = o.with("list", arr)
+  o = o.with("ok", jsonBool(n % 2u64 == 0u64))
+  o = o.with("none", jsonNull())
+  o.stringify()
+}
+
+@derive(Codec<Json>)
+data Point(val x: I32, val y: I32)
+
+@derive(Codec<Json>)
+data User(
+  val name: String,
+  val age: U8,
+  val admin: Bool,
+  val tags: Buf<U16>,
+  val home: Point?,
+  val key: Bytes,
+  val pair: Array<U64, 2>,
+  val delta: I64
+)
+
+// a user encoded, decoded back and encoded again
+export fun typed(name: String, age: U8, n: U64, d: I64): String {
+  var tags = Buf<U16>()
+  for (i in 0u64 until n) { tags.push((i * 300u64).truncU16()) }
+  val home: Point? = if (n % 2u64 == 0u64) { Point(-3i32, n.truncI32()) } else { null }
+  val u = User(name, age, n % 3u64 == 0u64, tags, home, x"0aff", [n, 18446744073709551615u64], d)
+  var out = Bytes()
+  u.encode(out)
+  val r = User.decode(out, 0u64)
+  val same = when (r) {
+    is Ok -> {
+      var again = Bytes()
+      r.value.value.encode(again)
+      again == out && r.value.next == out.len
+    }
+    is Err -> false
+  }
+  "${String(out)} $same"
+}
+
+// decoding a Point from a text: the point, or the error (spaces, other key orders, leading
+// zeros and out-of-range numbers are refused: the encoding is canonical)
+export fun decodePoint(s: String): String {
+  val r = Point.decode(s.utf8, 0u64)
+  when (r) {
+    is Ok -> "${r.value.value.x},${r.value.value.y} next ${r.value.next}"
+    is Err -> "err ${derr(r.error)}"
+  }
+}
+
+fun derr(e: DecodeError): String =
+  when (e) {
+    DecodeError.Eof -> "Eof"
+    DecodeError.Invalid -> "Invalid"
+    DecodeError.NonCanonical -> "NonCanonical"
+    DecodeError.Overflow -> "Overflow"
+  }
+
+// bits 0..1: the json laws on `s`
+export fun laws(s: String): U8 {
+  var r = 0u8
+  if (jsonNormal(s)) { r = r | 1u8 }
+  if (jsonStringRoundTrips(s)) { r = r | 2u8 }
+  r
+}
+
+// a number printed by `stringify` (the one-product digits in place, Schubfach's when those
+// give up, and `ftFormat` for 0 and the two least subnormals), from its bits
+export fun numText(bits: U64): String = jsonNum(F64.fromBits(bits)).stringify()
+
+// the bits of the number a text parses to (Eisel-Lemire, or `parseF64` past 19 digits and
+// beyond the doubles), or 1 for an error or another kind of value
+export fun numBits(s: String): U64 {
+  val r = parseJson(s)
+  when (r) {
+    is Ok -> {
+      val v = r.value.asF64() ?: return 1u64
+      v.toBits()
+    }
+    is Err -> 1u64
+  }
+}
+
+// the printer agrees with `F64.toStr` (Burger and Dybvig on big integers) on `n` doubles from
+// splitmix64 with seed `seed`, every exponent (finite, non-zero ones; NaN and infinities print
+// as null)
+export fun numAgrees(seed: U64, n: U64): Bool {
+  var s = seed
+  for (i in 0u64 until n) {
+    s = s +% 0x9E3779B97F4A7C15u64
+    var z = s
+    z = (z ^ (z >> 30)) *% 0xBF58476D1CE4E5B9u64
+    z = (z ^ (z >> 27)) *% 0x94D049BB133111EBu64
+    z = z ^ (z >> 31)
+    val x = F64.fromBits(z)
+    if (x == x && x - x == 0.0f64) {
+      if (jsonNum(x).stringify() != x.toStr()) { return false }
+    }
+  }
+  true
+}
+
+@derive(Codec<Json>)
+data Num3(val a: U64, val b: I64, val s: String)
+
+// a record of a U64, an I64 and a String encoded (every digit count, strings with escapes at
+// every offset of a word), decoded and encoded again
+export fun typedNum(a: U64, b: I64, s: String): String {
+  val x = Num3(a, b, s)
+  var out = Bytes()
+  x.encode(out)
+  val r = Num3.decode(out, 0u64)
+  val same = when (r) {
+    is Ok -> {
+      var again = Bytes()
+      r.value.value.encode(again)
+      again == out && r.value.next == out.len
+    }
+    is Err -> false
+  }
+  "${String(out)} $same"
+}
+
+// `parseJsonBytes` on bytes that need not be UTF-8: the error, or the compact text
+export fun parseBytes(b: &Bytes): String {
+  val r = parseJsonBytes(b)
+  when (r) {
+    is Ok -> {
+      var out = Bytes()
+      r.value.writeTo(out)
+      String.fromUtf8(out) ?: "not UTF-8"
+    }
+    is Err -> "${r.error}"
+  }
+}
+
+fun kindName(k: JsonKind): String =
+  when (k) {
+    JsonKind.Null -> "null"
+    JsonKind.Bool -> "bool"
+    JsonKind.Num -> "num"
+    JsonKind.Str -> "str"
+    JsonKind.Arr -> "arr"
+    JsonKind.Obj -> "obj"
+  }
+
+// The value at node `n` as the node walk sees it (`firstOf`, `nextOf`, `sizeOf`, `keyOf`,
+// `weightOf` and the readers by node): z, t, f, n, <string>, [size:weight:elements] and
+// {size:weight:key=value,..}. `m` is the measure: the node's weight.
+fun shapeAt(v: &JsonValue, n: U64, m: U64, out: &mut Buf<U8>) decreases (m) {
+  val k = v.kindOf(n)
+  val size = v.sizeOf(n)
+  when (k) {
+    JsonKind.Null -> out.append(if (v.isNullOf(n)) { b"z" } else { b"?" })
+    JsonKind.Bool -> out.append(if (v.boolOf(n) ?: false) { b"t" } else { b"f" })
+    JsonKind.Num -> out.append(if (v.f64Of(n) != null) { b"n" } else { b"?" })
+    JsonKind.Str -> {
+      val s = v.strOf(n) ?: "?"
+      out.push(60u8)
+      out.append(s.utf8)
+      out.push(62u8)
+    }
+    else -> {
+      val isObj = k == JsonKind.Obj
+      val head = "$size:${v.weightOf(n)}:"
+      out.push(if (isObj) { 123u8 } else { 91u8 })
+      out.append(head.utf8)
+      var p = v.firstOf(n)
+      for (i in 0u64 until size) {
+        if (i > 0u64) { out.push(44u8) }
+        val key = v.keyOf(p)
+        if (key != null) {
+          out.append(key.utf8)
+          out.push(61u8)
+        }
+        if ((key != null) != isObj) { out.push(33u8) }
+        shapeAt(v, p, v.weightOf(p), out)
+        p = v.nextOf(p)
+      }
+      out.push(if (isObj) { 125u8 } else { 93u8 })
+    }
+  }
+}
+
+// the shape of a text's value, by the node walk
+export fun shape(s: String): String {
+  val r = parseJson(s)
+  when (r) {
+    is Ok -> {
+      var out = Bytes()
+      val n = r.value.node()
+      shapeAt(r.value, n, r.value.weightOf(n), out)
+      String.fromUtf8(out) ?: "not UTF-8"
+    }
+    is Err -> "error"
+  }
+}
+
+// element `i` of the value at `key`, by node (`getOf`, `atOf`, `valueOf`) and by handle:
+// its kind, whether it is null, its boolean, its key by node and by index, its size, its
+// weight and its text
+export fun probe(s: String, key: String, i: U64): String {
+  val r = parseJson(s)
+  var sb = stringBuilder()
+  when (r) {
+    is Ok -> {
+      val n = r.value.getOf(r.value.node(), key)
+      if (n != null) {
+        val c = r.value.valueOf(n)
+        val e = r.value.atOf(n, i)
+        if (e != null) {
+          val h = r.value.valueOf(e)
+          val b = h.asBool()
+          val bt = if (b != null) { if (b) { "true" } else { "false" } } else { "-" }
+          val k1 = r.value.keyOf(e) ?: "-"
+          val k2 = c.keyAt(i) ?: "-"
+          val kind = kindName(h.kind())
+          val text = h.stringify()
+          sb.add("$kind ${h.isNull()} $bt $k1 $k2 ${h.size()} ${r.value.weightOf(e)} $text")
+        } else {
+          sb.add("no element")
+        }
+      } else {
+        sb.add("no key")
+      }
+    }
+    is Err -> sb.add("error")
+  }
+  sb.build()
+}
+
+// values put together from parsed ones (`plus`, `with`: their nodes and strings are copied
+// into a new document): [a, k, b.get(k) if any, a's first element if any] under the key `k`,
+// then b, then a number; its text, its size and its weight
+export fun grow(s: String, t: String, k: String): String {
+  val ra = parseJson(s)
+  val rb = parseJson(t)
+  when (ra) {
+    is Ok -> {
+      when (rb) {
+        is Ok -> {
+          var arr = jsonArray()
+          arr = arr.plus(ra.value.share())
+          arr = arr.plus(jsonStr(k.share()))
+          val sub = rb.value.get(k)
+          if (sub != null) { arr = arr.plus(sub) }
+          val first = ra.value.at(0u64)
+          if (first != null) { arr = arr.plus(first) }
+          var o = jsonObject()
+          o = o.with(k.share(), arr)
+          o = o.with("b", rb.value.share())
+          o = o.with("n", jsonNum(1.5f64))
+          // `plus` leaves an object as it is, `with` an array
+          o = o.plus(jsonNull())
+          val text = o.stringify()
+          "$text ${o.size()} ${o.weightOf(o.node())}"
+        }
+        is Err -> "error"
+      }
+    }
+    is Err -> "error"
+  }
+}

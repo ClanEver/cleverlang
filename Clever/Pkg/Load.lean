@@ -55,17 +55,21 @@ def display (p : FilePath) : IO String := do
   if real.toString.startsWith c then return (real.toString.drop c.length).toString
   return p.toString
 
-/-- The `.clv` files of a directory, sorted by name. -/
+/-- Is `name` a Clever source file (`.clvr` canonical, `.clv` legacy alias)? -/
+def isSourceFile (name : String) : Bool :=
+  name.endsWith ".clvr" || name.endsWith ".clv"
+
+/-- The `.clvr`/`.clv` files of a directory, sorted by name. -/
 def clvFiles (dir : FilePath) : IO (List FilePath) := do
   let es ← dir.readDir
-  let fs := es.toList.filter (·.fileName.endsWith ".clv") |>.map (·.path)
+  let fs := es.toList.filter (fun e => isSourceFile e.fileName) |>.map (·.path)
   return fs.mergeSort (fun a b => a.toString ≤ b.toString)
 
-/-- The files that make up a package: `clever.toml`, the `.clv` files of its directory and
+/-- The files that make up a package: `clever.toml`, the `.clvr`/`.clv` files of its directory and
 the `[link] objects` its manifest lists, as paths relative to the directory, sorted. -/
 def packageFiles (dir : FilePath) : IO (List String) := do
   let es ← dir.readDir
-  let mut names := (es.toList.map (·.fileName)).filter (fun n => n.endsWith ".clv" || n == manifestFile)
+  let mut names := (es.toList.map (·.fileName)).filter (fun n => isSourceFile n || n == manifestFile)
   if names.contains manifestFile then
     if let .ok m := parseManifest manifestFile (← IO.FS.readFile (dir / manifestFile)) then
       for o in m.objects do
@@ -233,7 +237,7 @@ def loadPackage (dir : FilePath) (override : List (String × FilePath) := []) :
   let real ← try IO.FS.realPath dir catch _ => pure dir
   let pkgs ← collect real m override
   let some first := (pkgs.headD default).files.head?
-    | throw (IO.userError s!"package `{name}` in {← display dir} has no .clv file")
+    | throw (IO.userError s!"package `{name}` in {← display dir} has no .clvr file")
   let src ← combine first name (m.deps.map (·.name)) "package" pkgs
   return (src, m, pkgs)
 

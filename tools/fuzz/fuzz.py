@@ -4,10 +4,10 @@
     python3 tools/fuzz/fuzz.py --count 5000 [--start 0] [--jobs 16] [--targets ...]
     python3 tools/fuzz/fuzz.py --count 5000 --targets opt --profile opt   # Flow.Optimize
 
-Per seed: `gen.generate(seed)` writes out/fuzz/work/<seed>/p.clv, then backends.run_all
+Per seed: `gen.generate(seed)` writes out/fuzz/work/<seed>/p.clvr, then backends.run_all
 runs the interpreter, C (-O0, -O2, -O1 with sanitizers) and wasm (direct and via LLVM), and
 backends.compare checks interp == model and every backend == interp. A failing seed is
-kept under out/fuzz/fail/<seed>/ (p.clv, calls.txt, report.json, and case.pkl, the AST
+kept under out/fuzz/fail/<seed>/ (p.clvr, calls.txt, report.json, and case.pkl, the AST
 that tools/fuzz/reduce.py shrinks); passing work dirs are deleted.
 A summary (counts per mismatch kind, trap / value mix) is printed and written to
 out/fuzz/summary.json. Exit status 1 if any seed failed.
@@ -44,7 +44,7 @@ def one_(seed, targets, keep, avoid, profile, out, timeout):
     t0 = time.time()
     case = gen.generate(seed, parens="all" if seed % 7 == 3 else "min", avoid=avoid,
                         profile=profile)
-    src = os.path.join(work, "p.clv")
+    src = os.path.join(work, "p.clvr")
     with open(src, "w") as fh:
         fh.write(case.src)
     calls = [(fn, args) for fn, args, _ in case.calls]
@@ -57,7 +57,7 @@ def one_(seed, targets, keep, avoid, profile, out, timeout):
         fail = os.path.join(out, "fail", str(seed))
         shutil.rmtree(fail, ignore_errors=True)
         os.makedirs(fail)
-        shutil.copy(src, os.path.join(fail, "p.clv"))
+        shutil.copy(src, os.path.join(fail, "p.clvr"))
         with open(os.path.join(fail, "case.pkl"), "wb") as fh:
             pickle.dump(case, fh)
         with open(os.path.join(fail, "calls.txt"), "w") as fh:

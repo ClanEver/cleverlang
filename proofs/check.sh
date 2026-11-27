@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Regenerate the Lean models of the files with laws and check their proofs:
-#   examples/goldilocks_laws.clv  (canonical Goldilocks field, copied from goldilocks.clv)
-#   examples/poseidon2_lazy.clv   (noncanonical field ops and linear layers; laws in the source)
+#   examples/goldilocks_laws.clvr  (canonical Goldilocks field, copied from goldilocks.clvr)
+#   examples/poseidon2_lazy.clvr   (noncanonical field ops and linear layers; laws in the source)
 # and, through `clever prove`, the laws of lib/crypto (tests/crypto/sha2_proofs.py) and
-# Eq.lawful with the derived Eq laws (proofs/eq_lawful.py, tests/cases/derive_eq_lawful.clv),
+# Eq.lawful with the derived Eq laws (proofs/eq_lawful.py, tests/cases/derive_eq_lawful.clvr),
 # and the Gate 0 metatheory model (proofs/gate0/check.sh, docs/spec/GATE0.md).
 #
 #   proofs/check.sh               # build, drift check, model check, axiom audit, mutants
@@ -11,8 +11,8 @@
 #   SKIP_BUILD=1 proofs/check.sh  # reuse .lake/build/bin/clever
 #
 # Steps (any failure exits nonzero):
-#  1. the FIELD block of examples/goldilocks_laws.clv is byte-identical to the one in
-#     examples/goldilocks.clv (the laws must be about the code that ships);
+#  1. the FIELD block of examples/goldilocks_laws.clvr is byte-identical to the one in
+#     examples/goldilocks.clvr (the laws must be about the code that ships);
 #  2. for each file, `clever lean` emits out/proofs/<Model>.lean and `lake env lean` checks it
 #     with no errors; the laws it proves with `sorry` must be exactly the ones the file's
 #     section of docs/guides/PROOF_STATUS.md marks **sorry**, and every law must have a row there;
@@ -43,13 +43,13 @@ fi
 
 field() { sed -n '/^\/\/ BEGIN FIELD$/,/^\/\/ END FIELD$/p' "$1"; }
 
-echo "== field code matches examples/goldilocks.clv"
-if ! diff <(field examples/goldilocks.clv) <(field examples/goldilocks_laws.clv) >/dev/null; then
-  echo "FAIL: the FIELD block of examples/goldilocks_laws.clv differs from examples/goldilocks.clv:"
-  diff <(field examples/goldilocks.clv) <(field examples/goldilocks_laws.clv) || true
+echo "== field code matches examples/goldilocks.clvr"
+if ! diff <(field examples/goldilocks.clvr) <(field examples/goldilocks_laws.clvr) >/dev/null; then
+  echo "FAIL: the FIELD block of examples/goldilocks_laws.clvr differs from examples/goldilocks.clvr:"
+  diff <(field examples/goldilocks.clvr) <(field examples/goldilocks_laws.clvr) || true
   exit 1
 fi
-[[ -n "$(field examples/goldilocks_laws.clv)" ]] || { echo "FAIL: no FIELD block"; exit 1; }
+[[ -n "$(field examples/goldilocks_laws.clvr)" ]] || { echo "FAIL: no FIELD block"; exit 1; }
 echo "ok"
 
 check_model() {
@@ -143,7 +143,7 @@ check_model() {
       # the mutant sits in a copy of its package (SPEC-v3 §8.1: clever.toml and the other files)
       mdir=$OUT/$NAME-mutant$i
       rm -rf "$mdir"; mkdir -p "$mdir"
-      cp "$(dirname "$SRC")"/clever.toml "$(dirname "$SRC")"/*.clv "$mdir"/
+      cp "$(dirname "$SRC")"/clever.toml "$(dirname "$SRC")"/*.clvr "$mdir"/
       mclv=$mdir/$(basename "$SRC")
       python3 - "$SRC" "$mclv" "$from" "$to" <<'EOF'
 import sys
@@ -181,7 +181,7 @@ mutants=(
   "sub borrow off by one|    d - EPSILON|    d - EPSILON + 1"
   "reduce128 drops 2^96 term|  var t0 = lo -% hiHi|  var t0 = lo"
 )
-check_model examples/goldilocks_laws.clv GoldilocksLaws
+check_model examples/goldilocks_laws.clvr GoldilocksLaws
 
 mutants=(
   "canon keeps p itself|fun canon(x: U64): U64 = if (x >= P) { x - P } else { x }|fun canon(x: U64): U64 = if (x > P) { x - P } else { x }"
@@ -194,7 +194,7 @@ mutants=(
   "external lane 4 column|  s[4] = extLane(b1.y0, c0, a[4])|  s[4] = extLane(b1.y0, c1, a[4])"
   "internal base misses y|  val base = rest +% y.toU128()|  val base = rest"
 )
-check_model examples/poseidon2_lazy.clv Poseidon2Lazy
+check_model examples/poseidon2_lazy.clvr Poseidon2Lazy
 
 # ---- compiler proofs: the U128 -> U64-pair rewrites of Clever/Flow/Legalize.lean, and the
 # limb rewrite against CallSem (Clever/Flow/LegalizeSound.lean) ----

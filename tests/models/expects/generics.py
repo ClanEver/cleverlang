@@ -236,7 +236,7 @@ def register(m):
     ]
 
     # ------------------------------------------------------------- gen_safegcd
-    # lib/crypto/safegcd.clv's `Safegcd(M)`: 1 / a mod m in [0, m), 0 for a = 0, and the
+    # lib/crypto/safegcd.clvr's `Safegcd(M)`: 1 / a mod m in [0, m), 0 for a = 0, and the
     # constants it derives from M at compile time
     def limbs(x, n):
         return [(x >> (64 * i)) & M64 for i in range(n)]

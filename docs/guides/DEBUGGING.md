@@ -1,19 +1,19 @@
 # Debugging Clever programs
 
 This page covers the compiler's error messages and how to debug a compiled program at
-the level of its `.clv` lines. The specification is SPEC-v3 §6.6 (debug information) and
+the level of its `.clvr` lines. The specification is SPEC-v3 §6.6 (debug information) and
 §7.10 (diagnostics).
 
 ## Error messages
 
-`clever check F.clv` (and every command that compiles) reports **every** error the lexer,
+`clever check F.clvr` (and every command that compiles) reports **every** error the lexer,
 the parser and the elaborator find, one per line, sorted by position, at most 25:
 
 ```
-prog.clv:4:15: unknown name `missing`
-prog.clv:9:22: type mismatch: expected U64, found U32
+prog.clvr:4:15: unknown name `missing`
+prog.clvr:9:22: type mismatch: expected U64, found U32
   help: convert it with `.toU64()` (every U32 fits in U64)
-prog.clv:11:27: unknown type `Pont`
+prog.clvr:11:27: unknown type `Pont`
   help: did you mean `Point`?
 ```
 
@@ -34,23 +34,23 @@ prog.clv:11:27: unknown type `Pont`
 ## Native code: `clever c -g`
 
 ```
-clever c -g prog.clv --exe -o prog     # a debug executable of main(io: Io)
-clever c -g prog.clv -o prog.c         # or just the C, to build yourself with -g
+clever c -g prog.clvr --exe -o prog     # a debug executable of main(io: Io)
+clever c -g prog.clvr -o prog.c         # or just the C, to build yourself with -g
 ```
 
-`-g` puts a `#line N "prog.clv"` before every line of C that a statement of the program
+`-g` puts a `#line N "prog.clvr"` before every line of C that a statement of the program
 produces, turns the Flow optimizer off (each statement keeps its own code), and with `--exe`
-compiles with `-g -O0`. Clang's DWARF then maps the machine code to `.clv` lines:
+compiles with `-g -O0`. Clang's DWARF then maps the machine code to `.clvr` lines:
 
 ```
 $ lldb ./prog
-(lldb) b prog.clv:6              # break at a line of the Clever source
+(lldb) b prog.clvr:6              # break at a line of the Clever source
 (lldb) run
 (lldb) next                      # step one Clever statement
 (lldb) frame variable            # the locals
 (uint64_t) v1_acc = 0
 (uint64_t) v2_i = 1
-(lldb) bt                        # frames name prog.clv lines
+(lldb) bt                        # frames name prog.clvr lines
 ```
 
 - **Locals** are C variables named `v<N>_<name>`: `v1_acc` is the Clever `acc`. A
@@ -68,19 +68,19 @@ $ lldb ./prog
 The module is built from the same `#line` C, with `-g -O1`: it has DWARF sections
 (`.debug_line`, `.debug_info`, ...) and a `name` section, so stack traces name the
 functions, and a DWARF-aware debugger (Chrome DevTools with the C/C++ DWARF extension,
-lldb's wasm support) shows `.clv` lines. (`-O1` rather than `-O0`: unoptimized wasm32
+lldb's wasm support) shows `.clvr` lines. (`-O1` rather than `-O0`: unoptimized wasm32
 code uses much more of the shadow stack, and deep recursion overflowed it.)
 
 ## JavaScript: `clever js -g`
 
 The module ends in an inline source map (`//# sourceMappingURL=data:...`) that maps
-every line of each statement's JS to its `.clv` line. Node shows it with
+every line of each statement's JS to its `.clvr` line. Node shows it with
 `--enable-source-maps`:
 
 ```
 $ node --enable-source-maps run.mjs
 CleverTrap: trap: division by zero
-    at f1_boom (/path/to/trap.clv:10:1)
+    at f1_boom (/path/to/trap.clvr:10:1)
 ```
 
 Browsers' devtools read the same map. Only lines are mapped (every column is 1).

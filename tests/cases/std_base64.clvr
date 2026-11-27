@@ -1,0 +1,25 @@
+// lib/std/base64.clvr (SPEC-v3 §17.13): encoding (RFC 4648 §10's vectors and more), strict
+// decoding (padding, the alphabet, the unused bits), against tests/models/expects/stdlib.py
+// (Python's base64 module, a text valid exactly when it is the encoding of what it decodes
+// to); the module's laws on chosen inputs (`laws`).
+import std.*
+
+export fun enc(b: Bytes): String = base64Encode(b)
+
+// the decoded bytes in hex, or null
+export fun dec(t: Bytes): String {
+  val d = base64Decode(t)
+  if (d == null) { "null" } else {
+    val h = d.copyRange(0u64, d.len) ?: Bytes()
+    "hex $h"
+  }
+}
+
+// bit 0: roundtrip, 1: canonical, 2: the table encoder is the reference
+export fun laws(b: Bytes, t: Bytes): U64 {
+  var r = 0u64
+  if (base64RoundTrips(b)) { r = r | 1u64 }
+  if (base64Canonical(t)) { r = r | 2u64 }
+  if (base64AsRef(b)) { r = r | 4u64 }
+  r
+}

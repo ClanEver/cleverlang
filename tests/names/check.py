@@ -215,11 +215,11 @@ export suspend fun task(x: U64): U64 {
 
 def compile_(name, program=PROGRAM):
     """The C of the program under a method name, or its diagnostics."""
-    src = os.path.join(OUT, f"names_{name}.clv")
+    src = os.path.join(OUT, f"names_{name}.clvr")
     open(src, "w").write(program.replace("METHOD", name))
     r = subprocess.run([CLEVER, "c", src, "-o", src + ".c"], capture_output=True, text=True)
     if r.returncode != 0:
-        return False, re.sub(r"^\S+\.clv:", "", r.stderr.strip())
+        return False, re.sub(r"^\S+\.clvr:", "", r.stderr.strip())
     return True, open(src + ".c").read()
 
 

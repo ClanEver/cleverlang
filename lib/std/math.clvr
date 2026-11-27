@@ -1,0 +1,891 @@
+package std
+
+// Elementary functions of F64 and F32 (SPEC-v3 §17.3), in Clever over the IEEE operations of
+// §5.7 (+ - * / sqrt fma and the bits), so every target computes the same bits. The F64
+// algorithms are fdlibm's (Sun Microsystems, 1993: "Permission to use, copy, modify, and
+// distribute this software is freely granted, provided that this notice is preserved"), with
+// its constants; the reduction of large trigonometric arguments is Payne and Hanek's on the
+// exact product with 1280 bits of 2/pi (bignum.clvr; the table is written and checked by
+// tests/models/mathref.py). Measured errors are in SPEC-v3 §17.3. F32 `exp`, `ln` and `tanh`
+// compute in F32 (with F32 fma), so GPU kernels, which have no F64, can use them; the other
+// F32 functions compute in F64 and round once, so they are within 1 ulp (and usually correctly
+// rounded) but CPU-only.
+
+// ---- words ---------------------------------------------------------------------------------
+
+// the high 32 bits as a signed value, and the low 32 bits
+private fun hiW(x: F64): I64 = (x.toBits() >> 32).truncU32().truncI32().toI64()
+
+// v >> 20 rounded down (an arithmetic shift: `>>` is logical)
+private fun sar20(v: I64): I64 =
+  if (v >= 0i64) { v / 1048576i64 } else { -((-v + 1048575i64) / 1048576i64) }
+private fun loW(x: F64): U64 = x.toBits() & 0xffffffffu64
+// x with its low word zero
+private fun clearLo(x: F64): F64 = F64.fromBits(x.toBits() & 0xffffffff00000000u64)
+// x with its high word `h`
+private fun withHi(x: F64, h: I64): F64 =
+  F64.fromBits((h.truncU64() << 32) | (x.toBits() & 0xffffffffu64))
+private fun f(bits: U64): F64 = F64.fromBits(bits)
+
+// 2^k for -1074 <= k <= 1023
+private fun pow2(k: I64): F64 =
+  if (k >= -1022i64) {
+    F64.fromBits((k + 1023i64).truncU64() << 52)
+  } else {
+    F64.fromBits(1u64 << (k + 1074i64).truncU64())
+  }
+
+// x * 2^n, rounded once
+fun F64.scaleB(this, n: I64): F64 {
+  var x = this
+  var k = n
+  if (k > 1023i64) {
+    x = x * pow2(1023i64)
+    k = k - 1023i64
+    if (k > 1023i64) {
+      x = x * pow2(1023i64)
+      k = k - 1023i64
+      if (k > 1023i64) { k = 1023i64 }
+    }
+  } else if (k < -1022i64) {
+    // two steps: the first exact (to the least normal exponent and 53 bits above it)
+    x = x * pow2(-1022i64 + 53i64)
+    k = k + 1022i64 - 53i64
+    if (k < -1022i64) {
+      x = x * pow2(-1022i64 + 53i64)
+      k = k + 1022i64 - 53i64
+      if (k < -1022i64) { k = -1022i64 }
+    }
+  }
+  x * pow2(k)
+}
+
+// ---- rounding to integers (exact) -----------------------------------------------------------
+
+// toward zero
+fun F64.trunc(this): F64 {
+  val b = this.toBits()
+  val e = ((b >> 52) & 0x7ffu64).truncI64() - 1023i64
+  if (e >= 52i64) { return this }
+  if (e < 0i64) { return F64.fromBits(b & 0x8000000000000000u64) }
+  val mask = (1u64 << (52i64 - e).truncU64()) - 1u64
+  F64.fromBits(b & ~mask)
+}
+
+fun F64.floor(this): F64 {
+  val t = this.trunc()
+  if (this < 0.0f64 && t != this) { t - 1.0f64 } else { t }
+}
+
+fun F64.ceil(this): F64 {
+  val t = this.trunc()
+  if (this > 0.0f64 && t != this) { t + 1.0f64 } else { t }
+}
+
+// to the nearest integer, a half away from zero
+fun F64.round(this): F64 {
+  val t = this.trunc()
+  val d = this - t
+  if (d >= 0.5f64) { t + 1.0f64 } else if (d <= -0.5f64) { t - 1.0f64 } else { t }
+}
+
+// to the nearest integer, a half to the even one
+fun F64.roundEven(this): F64 {
+  val t = this.trunc()
+  val d = (this - t).abs()
+  if (d > 0.5f64 || (d == 0.5f64 && (t * 0.5f64).trunc() != t * 0.5f64)) {
+    if (this < 0.0f64) { t - 1.0f64 } else { t + 1.0f64 }
+  } else {
+    t
+  }
+}
+
+// ---- exp (fdlibm e_exp.c) -------------------------------------------------------------------
+
+private fun expP(t: F64): F64 =
+  t * (f(0x3fc555555555553eu64) + t * (f(0xbf66c16c16bebd93u64) + t * (f(0x3f11566aaf25de2cu64) +
+      t * (f(0xbebbbd41c5d26bf1u64) + t * f(0x3e66376972bea4d0u64)))))
+
+// e^x: within 1 ulp
+fun F64.exp(this): F64 {
+  val x0 = this
+  if (x0 != x0) { return x0 + x0 }
+  if (x0 > f(0x40862e42fefa39efu64)) { return F64.fromBits(0x7ff0000000000000u64) }
+  if (x0 < f(0xc0874910d52d3051u64)) { return 0.0f64 }
+  val hx = hiW(x0) & 0x7fffffffi64
+  val neg = x0 < 0.0f64
+  val ln2hi = f(0x3fe62e42fee00000u64)
+  val ln2lo = f(0x3dea39ef35793c76u64)
+  var x = x0
+  var hi = 0.0f64
+  var lo = 0.0f64
+  var k = 0i64
+  if (hx > 0x3fd62e42i64) {
+    if (hx < 0x3ff0a2b2i64) {
+      // |x| < 1.5 ln2
+      if (neg) {
+        hi = x + ln2hi
+        lo = -ln2lo
+        k = -1i64
+      } else {
+        hi = x - ln2hi
+        lo = ln2lo
+        k = 1i64
+      }
+    } else {
+      val half = if (neg) { -0.5f64 } else { 0.5f64 }
+      k = (f(0x3ff71547652b82feu64) * x + half).truncI64()
+      val t = k.toF64()
+      hi = x - t * ln2hi
+      lo = t * ln2lo
+    }
+    x = hi - lo
+  } else if (hx < 0x3e300000i64) {
+    // |x| < 2^-28
+    return 1.0f64 + x
+  }
+  val t = x * x
+  val c = x - expP(t)
+  if (k == 0i64) { return 1.0f64 - ((x * c) / (c - 2.0f64) - x) }
+  val y = 1.0f64 - ((lo - (x * c) / (2.0f64 - c)) - hi)
+  y.scaleB(k)
+}
+
+// ---- log (fdlibm e_log.c) -------------------------------------------------------------------
+
+// the natural logarithm: within 1 ulp; -Infinity at ±0, NaN below 0
+fun F64.ln(this): F64 {
+  var x = this
+  var hx = hiW(x)
+  val lx = loW(x)
+  var k = 0i64
+  if (hx < 0x00100000i64) {
+    if ((hx & 0x7fffffffi64) == 0i64 && lx == 0u64) { return F64.fromBits(0xfff0000000000000u64) }
+    if (hx < 0i64) { return F64.fromBits(0x7ff8000000000000u64) }
+    // subnormal: scale up
+    k = k - 54i64
+    x = x * f(0x4350000000000000u64)
+    hx = hiW(x)
+  }
+  if (hx >= 0x7ff00000i64) { return x + x }
+  k = k + (hx >> 20) - 1023i64
+  hx = hx & 0x000fffffi64
+  val i = (hx + 0x95f64i64) & 0x100000i64
+  // x or x/2 in [sqrt(2)/2, sqrt(2))
+  x = withHi(x, hx | (i ^ 0x3ff00000i64))
+  k = k + (i >> 20)
+  val fx = x - 1.0f64
+  val dk = k.toF64()
+  val ln2hi = f(0x3fe62e42fee00000u64)
+  val ln2lo = f(0x3dea39ef35793c76u64)
+  if ((0x000fffffi64 & (2i64 + hx)) < 3i64) {
+    // -2^-20 <= f < 2^-20
+    if (fx == 0.0f64) {
+      if (k == 0i64) { return 0.0f64 }
+      return dk * ln2hi + dk * ln2lo
+    }
+    val r = fx * fx * (0.5f64 - f(0x3fd5555555555555u64) * fx)
+    if (k == 0i64) { return fx - r }
+    return dk * ln2hi - ((r - dk * ln2lo) - fx)
+  }
+  val s = fx / (2.0f64 + fx)
+  val z = s * s
+  var ii = hx - 0x6147ai64
+  val w = z * z
+  val j = 0x6b851i64 - hx
+  val t1 =
+    w * (f(0x3fd999999997fa04u64) + w * (f(0x3fcc71c51d8e78afu64) + w * f(0x3fc39a09d078c69fu64)))
+  val t2 =
+    z * (f(0x3fe5555555555593u64) + w * (f(0x3fd2492494229359u64) + w * (f(0x3fc7466496cb03deu64) +
+        w * f(0x3fc2f112df3e5244u64))))
+  ii = ii | j
+  val r = t2 + t1
+  if (ii > 0i64) {
+    val hfsq = 0.5f64 * fx * fx
+    if (k == 0i64) { return fx - (hfsq - s * (hfsq + r)) }
+    return dk * ln2hi - ((hfsq - (s * (hfsq + r) + dk * ln2lo)) - fx)
+  }
+  if (k == 0i64) { return fx - s * (fx - r) }
+  dk * ln2hi - ((s * (fx - r) - dk * ln2lo) - fx)
+}
+
+// log2 and log10: ln scaled by a double-double constant (within 2 ulps)
+fun F64.log2(this): F64 {
+  val l = this.ln()
+  // 1/ln2 = ivln2hi + ivln2lo
+  l * f(0x3ff7154760000000u64) + l * f(0x3e54ae0bf85ddf44u64)
+}
+
+fun F64.log10(this): F64 {
+  val l = this.ln()
+  // 1/ln10 = 0x3fdbcb7b1526e50e (hi) + 0x3c695355baaafad3 (lo)
+  l * f(0x3fdbcb7b1526e50eu64) + l * f(0x3c695355baaafad3u64)
+}
+
+// ---- pow (fdlibm e_pow.c) -------------------------------------------------------------------
+
+// x^y: within 1 ulp; the special cases of C99 Annex F (pow(x, ±0) = 1, pow(1, y) = 1,
+// pow(-1, ±∞) = 1, a negative x to a non-integer power is NaN, ...)
+fun F64.pow(this, y: F64): F64 {
+  val x = this
+  val hx = hiW(x)
+  val lx = loW(x)
+  val hy = hiW(y)
+  val ly = loW(y)
+  var ix = hx & 0x7fffffffi64
+  val iy = hy & 0x7fffffffi64
+  val one = 1.0f64
+  val huge = f(0x7e37e43c8800759cu64)
+  val tiny = f(0x01a56e1fc2f8f359u64)
+  if (iy == 0i64 && ly == 0u64) { return one }
+  if (hx == 0x3ff00000i64 && lx == 0u64) { return one }
+  if (ix > 0x7ff00000i64 || (ix == 0x7ff00000i64 && lx != 0u64) || iy > 0x7ff00000i64 ||
+      (iy == 0x7ff00000i64 && ly != 0u64)) {
+    return (x + 0.0f64) + (y + 0.0f64)
+  }
+  // yisint: 0 not an integer, 1 odd, 2 even (when x < 0)
+  var yisint = 0i64
+  if (hx < 0i64) {
+    if (iy >= 0x43400000i64) {
+      yisint = 2i64
+    } else if (iy >= 0x3ff00000i64) {
+      val k = (iy >> 20) - 0x3ffi64
+      if (k > 20i64) {
+        val j = ly >> (52i64 - k).truncU64()
+        if ((j << (52i64 - k).truncU64()) == ly) { yisint = 2i64 - (j & 1u64).truncI64() }
+      } else if (ly == 0u64) {
+        val j = iy >> (20i64 - k).truncU64()
+        if ((j << (20i64 - k).truncU64()) == iy) { yisint = 2i64 - (j & 1i64) }
+      }
+    }
+  }
+  if (ly == 0u64) {
+    if (iy == 0x7ff00000i64) {
+      // y is ±inf
+      if (ix == 0x3ff00000i64 && lx == 0u64) { return one }
+      if (ix >= 0x3ff00000i64) { return if (hy >= 0i64) { y } else { 0.0f64 } }
+      return if (hy < 0i64) { -y } else { 0.0f64 }
+    }
+    if (iy == 0x3ff00000i64) { return if (hy < 0i64) { one / x } else { x } }
+    if (hy == 0x40000000i64) { return x * x }
+    if (hy == 0x3fe00000i64 && hx >= 0i64) { return x.sqrt() }
+  }
+  var ax = x.abs()
+  if (lx == 0u64) {
+    if (ix == 0x7ff00000i64 || ix == 0i64 || ix == 0x3ff00000i64) {
+      // x is ±0, ±inf, ±1
+      var z = ax
+      if (hy < 0i64) { z = one / z }
+      if (hx < 0i64) {
+        if (ix == 0x3ff00000i64 && yisint == 0i64) {
+          z = F64.fromBits(0x7ff8000000000000u64)
+        } else if (yisint == 1i64) {
+          z = -z
+        }
+      }
+      return z
+    }
+  }
+  val xneg = hx < 0i64
+  if (xneg && yisint == 0i64) { return F64.fromBits(0x7ff8000000000000u64) }
+  // the sign of the result
+  val s = if (xneg && yisint == 1i64) { -one } else { one }
+  var t1 = 0.0f64
+  var t2 = 0.0f64
+  if (iy > 0x41e00000i64) {
+    // |y| > 2^31
+    if (iy > 0x43f00000i64) {
+      if (ix <= 0x3fefffffi64) { return if (hy < 0i64) { huge * huge } else { tiny * tiny } }
+      if (ix >= 0x3ff00000i64) { return if (hy > 0i64) { huge * huge } else { tiny * tiny } }
+    }
+    if (ix < 0x3fefffffi64) { return if (hy < 0i64) { s * huge * huge } else { s * tiny * tiny } }
+    if (ix > 0x3ff00000i64) { return if (hy > 0i64) { s * huge * huge } else { s * tiny * tiny } }
+    // |1 - x| <= 2^-20: log(x) by x - x^2/2 + x^3/3 - x^4/4
+    val t = ax - one
+    val w = (t * t) * (0.5f64 - t * (f(0x3fd5555555555555u64) - t * 0.25f64))
+    val u = f(0x3ff7154760000000u64) * t
+    val v = t * f(0x3e54ae0bf85ddf44u64) - w * f(0x3ff71547652b82feu64)
+    t1 = clearLo(u + v)
+    t2 = v - (t1 - u)
+  } else {
+    var n = 0i64
+    if (ix < 0x00100000i64) {
+      ax = ax * f(0x4340000000000000u64)
+      n = n - 53i64
+      ix = hiW(ax)
+    }
+    n = n + (ix >> 20) - 0x3ffi64
+    val j = ix & 0x000fffffi64
+    ix = j | 0x3ff00000i64
+    var k = 0i64
+    if (j <= 0x3988ei64) {
+      k = 0i64
+    } else if (j < 0xbb67ai64) {
+      k = 1i64
+    } else {
+      k = 0i64
+      n = n + 1i64
+      ix = ix - 0x00100000i64
+    }
+    ax = withHi(ax, ix)
+    val bp = if (k == 0i64) { 1.0f64 } else { 1.5f64 }
+    val dph = if (k == 0i64) { 0.0f64 } else { f(0x3fe2b80340000000u64) }
+    val dpl = if (k == 0i64) { 0.0f64 } else { f(0x3e4cfdeb43cfd006u64) }
+    // ss = s_h + s_l = (x - 1)/(x + 1) or (x - 1.5)/(x + 1.5)
+    val u0 = ax - bp
+    val v0 = one / (ax + bp)
+    val ss = u0 * v0
+    val sh = clearLo(ss)
+    // t_h = ax + bp, high part
+    var th = withHi(0.0f64, ((ix >> 1) | 0x20000000i64) + 0x00080000i64 + (k << 18))
+    var tl = ax - (th - bp)
+    val sl = v0 * ((u0 - sh * th) - sh * tl)
+    // log(ax)
+    var s2 = ss * ss
+    var r = s2 * s2 * (f(0x3fe3333333333303u64) + s2 * (f(0x3fdb6db6db6fabffu64) + s2 *
+        (f(0x3fd55555518f264du64) + s2 * (f(0x3fd17460a91d4101u64) + s2 * (f(0x3fcd864a93c9db65u64) +
+            s2 * f(0x3fca7e284a454eefu64))))))
+    r = r + sl * (sh + ss)
+    s2 = sh * sh
+    th = clearLo(3.0f64 + s2 + r)
+    tl = r - ((th - 3.0f64) - s2)
+    // u + v = ss * (1 + ...)
+    val u = sh * th
+    val v = sl * th + tl * ss
+    // 2/(3 log2) * (ss + ...)
+    val ph = clearLo(u + v)
+    val pl = v - (ph - u)
+    val cph = f(0x3feec709e0000000u64)
+    val cpl = f(0xbe3e2fe0145b01f5u64)
+    val cp = f(0x3feec709dc3a03fdu64)
+    val zh = cph * ph
+    val zl = cpl * ph + pl * cp + dpl
+    // log2(ax) = n + dp_h + z_h + z_l
+    val t = n.toF64()
+    t1 = clearLo(((zh + zl) + dph) + t)
+    t2 = zl - (((t1 - t) - dph) - zh)
+  }
+  // (y1 + y2) * (t1 + t2)
+  val y1 = clearLo(y)
+  var pl = (y - y1) * t1 + y * t2
+  var ph = y1 * t1
+  var z = pl + ph
+  val j = hiW(z)
+  val i = loW(z)
+  if (j >= 0x40900000i64) {
+    // z >= 1024
+    if (j != 0x40900000i64 || i != 0u64) { return s * huge * huge }
+    if (pl + f(0x3c971547652b82feu64) > z - ph) { return s * huge * huge }
+  } else if ((j & 0x7fffffffi64) >= 0x4090cc00i64) {
+    // z <= -1075
+    if (j != (0xc090cc00i64 - 0x100000000i64) || i != 0u64) { return s * tiny * tiny }
+    if (pl <= z - ph) { return s * tiny * tiny }
+  }
+  // 2^(p_h + p_l)
+  val ia = j & 0x7fffffffi64
+  var k = (ia >> 20) - 0x3ffi64
+  var n = 0i64
+  if (ia > 0x3fe00000i64) {
+    // |z| > 0.5: n = [z + 0.5]
+    n = j + (0x00100000i64 >> (k + 1i64).truncU64())
+    k = ((n & 0x7fffffffi64) >> 20) - 0x3ffi64
+    val t = withHi(0.0f64, n & ~(0x000fffffi64 >> k.truncU64()))
+    n = ((n & 0x000fffffi64) | 0x00100000i64) >> (20i64 - k).truncU64()
+    if (j < 0i64) { n = -n }
+    ph = ph - t
+  }
+  val t = clearLo(pl + ph)
+  val u = t * f(0x3fe62e4300000000u64)
+  val v = (pl - (t - ph)) * f(0x3fe62e42fefa39efu64) + t * f(0xbe205c610ca86c39u64)
+  z = u + v
+  val w = v - (z - u)
+  val tt = z * z
+  val tt1 = z - expP(tt)
+  val r = (z * tt1) / (tt1 - 2.0f64) - (w + z * w)
+  z = one - (r - z)
+  val jz = hiW(z) + n * 1048576i64
+  if (sar20(jz) <= 0i64) { z = z.scaleB(n) } else { z = withHi(z, jz) }
+  s * z
+}
+
+// ---- trigonometric functions ----------------------------------------------------------------
+
+// fdlibm k_sin.c: sin(x + y) for |x| <= pi/4, y the tail of x (iy = 0: y is 0)
+private fun kSin(x: F64, y: F64, iy: Bool): F64 {
+  if (hiW(x) & 0x7fffffffi64 < 0x3e400000i64) { return x }
+  val z = x * x
+  val v = z * x
+  val r = f(0x3f8111111110f8a6u64) + z * (f(0xbf2a01a019c161d5u64) + z * (f(0x3ec71de357b1fe7du64) +
+      z * (f(0xbe5ae5e68a2b9cebu64) + z * f(0x3de5d93a5acfd57cu64))))
+  val s1 = f(0xbfc5555555555549u64)
+  if (!iy) { return x + v * (s1 + z * r) }
+  x - ((z * (0.5f64 * y - v * r) - y) - v * s1)
+}
+
+// fdlibm k_cos.c (FreeBSD): cos(x + y) for |x| <= pi/4
+private fun kCos(x: F64, y: F64): F64 {
+  val z = x * x
+  var w = z * z
+  val r =
+    z * (f(0x3fa555555555554cu64) + z * (f(0xbf56c16c16c15177u64) + z * f(0x3efa01a019cb1590u64))) +
+    w * w *
+    (f(0xbe927e4f809c52adu64) + z * (f(0x3e21ee9ebdb4b1c4u64) + z * f(0xbda8fae9be8838d4u64)))
+  val hz = 0.5f64 * z
+  w = 1.0f64 - hz
+  w + (((1.0f64 - w) - hz) + (z * r - x * y))
+}
+
+// fdlibm k_tan.c (FreeBSD): tan(x + y) (odd = true) or -1/tan(x + y) for |x| <= pi/4
+private fun kTan(x0: F64, y0: F64, odd: Bool): F64 {
+  var x = x0
+  var y = y0
+  val hx = hiW(x)
+  val ix = hx & 0x7fffffffi64
+  val big = ix >= 0x3fe59428i64
+  if (big) {
+    if (hx < 0i64) {
+      x = -x
+      y = -y
+    }
+    val z = f(0x3fe921fb54442d18u64) - x
+    val w = f(0x3c81a62633145c07u64) - y
+    x = z + w
+    y = 0.0f64
+  }
+  val z = x * x
+  var w = z * z
+  var r = f(0x3fc111111110fe7au64) + w * (f(0x3f9664f48406d637u64) + w * (f(0x3f6d6d22c9560328u64) +
+      w *
+      (f(0x3f4344d8f2f26501u64) + w * (f(0x3f147e88a03792a6u64) + w * f(0xbef375cbdb605373u64)))))
+  var v =
+    z * (f(0x3faba1ba1bb341feu64) + w * (f(0x3f8226e3e96e8493u64) + w * (f(0x3f57dbc8fee08315u64) +
+        w *
+        (f(0x3f3026f71a8d1068u64) + w * (f(0x3f12b80f32f0a7e9u64) + w * f(0x3efb2a7074bf7ad4u64))))))
+  val s = z * x
+  r = y + z * (s * (r + v) + y)
+  r = r + f(0x3fd5555555555563u64) * s
+  w = x + r
+  if (big) {
+    v = if (odd) { 1.0f64 } else { -1.0f64 }
+    val sign = if (hx < 0i64) { -1.0f64 } else { 1.0f64 }
+    return sign * (v - 2.0f64 * (x - (w * w / (w + v) - r)))
+  }
+  if (odd) { return w }
+  // -1/(x + r), accurately
+  val zz = clearLo(w)
+  v = r - (zz - x)
+  val a = -1.0f64 / w
+  val t = clearLo(a)
+  val ss = 1.0f64 + t * zz
+  t + a * (ss + t * v)
+}
+
+// the reduction x = n pi/2 + y (|y| <= pi/4 about): n mod 4 and y as a head and a tail
+data Reduced(val n: U64, val y0: F64, val y1: F64)
+
+// floor(2/pi * 2^1280), little-endian (tests/models/mathref.py table)
+const twoOverPi: Array<U64, 20> = [
+  0xf0cfbc209af4361du64, 0x56033046fc7b6babu64, 0x6bfb5fb11f8d5d08u64, 0x3d0739f78a5292eau64,
+  0x7527bac7ebe5f17bu64, 0x4f463f669e5fea2du64, 0x6d367ecf27cb09b7u64, 0xef2f118b5a0a6d1fu64,
+  0x1ff897ffde05980fu64, 0x9c845f8bbdf9283bu64, 0x3991d639835339f4u64, 0xe99c7026b45f7e41u64,
+  0xe88235f52ebb4484u64, 0xfe1deb1cb129a73eu64, 0x06492eea09d1921cu64, 0xb7246e3a424dd2e0u64,
+  0xfe5163abdebbc561u64, 0xdb6295993c439041u64, 0xfc2757d1f534ddc0u64, 0xa2f9836e4e441529u64
+]
+
+// Cody and Waite with pi/2 in three parts (fdlibm e_rem_pio2.c), for |x| < 2^20 pi/2
+private fun remPio2Medium(x: F64): Reduced {
+  val ix = hiW(x) & 0x7fffffffi64
+  val t = x.abs()
+  val n = (t * f(0x3fe45f306dc9c883u64) + 0.5f64).truncI64()
+  val fn = n.toF64()
+  var r = t - fn * f(0x3ff921fb54400000u64)
+  var w = fn * f(0x3dd0b4611a626331u64)
+  val jx = ix >> 20
+  var y0 = r - w
+  var i = jx - ((hiW(y0) >> 20) & 0x7ffi64)
+  if (i > 16i64) {
+    // a second step, good to 118 bits
+    var tt = r
+    w = fn * f(0x3dd0b4611a600000u64)
+    r = tt - w
+    w = fn * f(0x3ba3198a2e037073u64) - ((tt - r) - w)
+    y0 = r - w
+    i = jx - ((hiW(y0) >> 20) & 0x7ffi64)
+    if (i > 49i64) {
+      // a third, good to 151 bits
+      tt = r
+      w = fn * f(0x3ba3198a2e000000u64)
+      r = tt - w
+      w = fn * f(0x397b839a252049c1u64) - ((tt - r) - w)
+      y0 = r - w
+    }
+  }
+  val y1 = (r - y0) - w
+  if (x < 0.0f64) { Reduced(
+    (0u64 -% n.truncU64()) & 3u64,
+    -y0,
+    -y1
+  ) } else { Reduced(n.truncU64() & 3u64, y0, y1) }
+}
+
+// Payne and Hanek: x * 2/pi exactly (x = m 2^e times the table), the two bits above the point
+// give n, the 128 below it the fraction, times pi/2 in double-double
+private fun remPio2Large(x: F64): Reduced {
+  val b = x.toBits()
+  val be = ((b >> 52) & 0x7ffu64).truncI64()
+  val m = (b & 0xfffffffffffffu64) | 0x10000000000000u64
+  // x = m * 2^e
+  val e = be - 1075i64
+  var p = Buf<U64>()
+  for (i in 0u64 until 20u64) { p.push(twoOverPi[i]) }
+  bnMulSmall(p, m)
+  // the point of x * 2/pi is at bit 1280 - e of p
+  val pt = (1280i64 - e).truncU64()
+  var n = (bnBitsAt(p, pt) & 3u64)
+  var hi = bnBitsAt(p, pt - 64u64)
+  var lo = bnBitsAt(p, pt - 128u64)
+  // a fraction of at least one half: subtract one (n + 1, a negative fraction)
+  val neg = hi >= 0x8000000000000000u64
+  if (neg) {
+    n = (n + 1u64) & 3u64
+    // the two's complement of hi:lo, as a magnitude
+    lo = 0u64 -% lo
+    hi = ~hi +% (if (lo == 0u64) { 1u64 } else { 0u64 })
+  }
+  // the fraction hi:lo / 2^128 as fh + fl (its top 53 bits and the rest), then times pi/2
+  val lz = if (hi == 0u64) { 64u64 + clz(lo).toU64() } else { clz(hi).toU64() }
+  val top =
+    if (lz >= 64u64) { lo << (lz - 64u64) } else if (lz == 0u64) { hi } else { (hi << lz) | (lo >> (64u64 - lz)) }
+  val rest = if (lz >= 64u64) { 0u64 } else { lo << lz }
+  val fh = (top >> 11).toF64().scaleB(-53i64 - lz.truncI64())
+  val fl =
+    ((top & 0x7ffu64).toF64() + rest.toF64() * f(0x3bf0000000000000u64)).scaleB(-64i64 - lz.truncI64())
+  val p1 = f(0x3ff921fb54442d18u64)
+  val p2 = f(0x3c91a62633145c07u64)
+  val ph = fh * p1
+  val pe = fh.fma(p1, -ph) + (fh * p2 + fl * p1)
+  var y0 = ph + pe
+  var y1 = pe - (y0 - ph)
+  if (neg) {
+    y0 = -y0
+    y1 = -y1
+  }
+  if (x < 0.0f64) { Reduced((0u64 -% n) & 3u64, -y0, -y1) } else { Reduced(n, y0, y1) }
+}
+
+// x - n pi/2 for |x| > pi/4 (finite)
+fun remPio2(x: F64): Reduced =
+  if (hiW(x) & 0x7fffffffi64 <= 0x413921fbi64) { remPio2Medium(x) } else { remPio2Large(x) }
+
+// sin, cos, tan: within 1 ulp for every finite argument (NaN for ±inf and NaN)
+fun F64.sin(this): F64 {
+  val ix = hiW(this) & 0x7fffffffi64
+  if (ix <= 0x3fe921fbi64) { return kSin(this, 0.0f64, false) }
+  if (ix >= 0x7ff00000i64) { return this - this }
+  val r = remPio2(this)
+  when (r.n) {
+    0u64 -> kSin(r.y0, r.y1, true)
+    1u64 -> kCos(r.y0, r.y1)
+    2u64 -> -kSin(r.y0, r.y1, true)
+    else -> -kCos(r.y0, r.y1)
+  }
+}
+
+fun F64.cos(this): F64 {
+  val ix = hiW(this) & 0x7fffffffi64
+  if (ix <= 0x3fe921fbi64) { return kCos(this, 0.0f64) }
+  if (ix >= 0x7ff00000i64) { return this - this }
+  val r = remPio2(this)
+  when (r.n) {
+    0u64 -> kCos(r.y0, r.y1)
+    1u64 -> -kSin(r.y0, r.y1, true)
+    2u64 -> -kCos(r.y0, r.y1)
+    else -> kSin(r.y0, r.y1, true)
+  }
+}
+
+fun F64.tan(this): F64 {
+  val ix = hiW(this) & 0x7fffffffi64
+  if (ix <= 0x3fe921fbi64) { return kTan(this, 0.0f64, true) }
+  if (ix >= 0x7ff00000i64) { return this - this }
+  val r = remPio2(this)
+  kTan(r.y0, r.y1, r.n % 2u64 == 0u64)
+}
+
+// ---- atan, atan2 (fdlibm s_atan.c, e_atan2.c) -----------------------------------------------
+
+// the arctangent, in [-pi/2, pi/2]: within 1 ulp
+fun F64.atan(this): F64 {
+  var x = this
+  val hx = hiW(x)
+  val ix = hx & 0x7fffffffi64
+  if (ix >= 0x44100000i64) {
+    // |x| >= 2^66
+    if (x != x) { return x + x }
+    val a = f(0x3ff921fb54442d18u64) + f(0x3c91a62633145c07u64)
+    return if (hx > 0i64) { a } else { -a }
+  }
+  var id = -1i64
+  if (ix < 0x3fdc0000i64) {
+    // |x| < 0.4375
+    if (ix < 0x3e400000i64) { return x }
+  } else {
+    x = x.abs()
+    if (ix < 0x3ff30000i64) {
+      if (ix < 0x3fe60000i64) {
+        id = 0i64
+        x = (2.0f64 * x - 1.0f64) / (2.0f64 + x)
+      } else {
+        id = 1i64
+        x = (x - 1.0f64) / (x + 1.0f64)
+      }
+    } else if (ix < 0x40038000i64) {
+      id = 2i64
+      x = (x - 1.5f64) / (1.0f64 + 1.5f64 * x)
+    } else {
+      id = 3i64
+      x = -1.0f64 / x
+    }
+  }
+  val z = x * x
+  val w = z * z
+  val s1 =
+    z * (f(0x3fd555555555550du64) + w * (f(0x3fc24924920083ffu64) + w * (f(0x3fb745cdc54c206eu64) +
+        w *
+        (f(0x3fb10d66a0d03d51u64) + w * (f(0x3fa97b4b24760debu64) + w * f(0x3f90ad3ae322da11u64))))))
+  val s2 =
+    w * (f(0xbfc999999998ebc4u64) + w * (f(0xbfbc71c6fe231671u64) + w * (f(0xbfb3b0f2af749a6du64) +
+        w * (f(0xbfadde2d52defd9au64) + w * f(0xbfa2b4442c6a6c2fu64)))))
+  if (id < 0i64) { return x - x * (s1 + s2) }
+  val hi = when (id) {
+    0i64 -> f(0x3fddac670561bb4fu64)
+    1i64 -> f(0x3fe921fb54442d18u64)
+    2i64 -> f(0x3fef730bd281f69bu64)
+    else -> f(0x3ff921fb54442d18u64)
+  }
+  val lo = when (id) {
+    0i64 -> f(0x3c7a2b7f222f65e2u64)
+    1i64 -> f(0x3c81a62633145c07u64)
+    2i64 -> f(0x3c7007887af0cbbdu64)
+    else -> f(0x3c91a62633145c07u64)
+  }
+  val r = hi - ((x * (s1 + s2) - lo) - x)
+  if (hx < 0i64) { -r } else { r }
+}
+
+// the angle of the point (x, this) from the positive x axis, in [-pi, pi]: within 2 ulps;
+// the special cases of C99 Annex F (signed zeros and infinities)
+fun F64.atan2(this, x: F64): F64 {
+  val y = this
+  if (x != x || y != y) { return x + y }
+  val pi = f(0x400921fb54442d18u64)
+  val pio2 = f(0x3ff921fb54442d18u64)
+  val pio4 = f(0x3fe921fb54442d18u64)
+  val pilo = f(0x3ca1a62633145c07u64)
+  if (x == 1.0f64) { return y.atan() }
+  val hx = hiW(x)
+  val hy = hiW(y)
+  val ix = hx & 0x7fffffffi64
+  val iy = hy & 0x7fffffffi64
+  // 2 sign(x) + sign(y)
+  val m = (if (hy < 0i64) { 1i64 } else { 0i64 }) | (if (hx < 0i64) { 2i64 } else { 0i64 })
+  if (y == 0.0f64) {
+    return when (m) {
+      0i64, 1i64 -> y
+      2i64 -> pi
+      else -> -pi
+    }
+  }
+  if (x == 0.0f64) { return if (hy < 0i64) { -pio2 } else { pio2 } }
+  if (ix == 0x7ff00000i64) {
+    if (iy == 0x7ff00000i64) {
+      return when (m) {
+        0i64 -> pio4
+        1i64 -> -pio4
+        2i64 -> 3.0f64 * pio4
+        else -> -3.0f64 * pio4
+      }
+    }
+    return when (m) {
+      0i64 -> 0.0f64
+      1i64 -> -0.0f64
+      2i64 -> pi
+      else -> -pi
+    }
+  }
+  if (iy == 0x7ff00000i64) { return if (hy < 0i64) { -pio2 } else { pio2 } }
+  val k = sar20(iy - ix)
+  var z = 0.0f64
+  var mm = m
+  if (k > 60i64) {
+    z = pio2 + 0.5f64 * pilo
+    mm = m & 1i64
+  } else if (hx < 0i64 && k < -60i64) {
+    z = 0.0f64
+  } else {
+    z = (y / x).abs().atan()
+  }
+  when (mm) {
+    0i64 -> z
+    1i64 -> -z
+    2i64 -> pi - (z - pilo)
+    else -> (z - pilo) - pi
+  }
+}
+
+// ---- F32 in F32 arithmetic only: usable in GPU kernels ---------------------------------------
+
+private fun fb(bits: U32): F32 = F32.fromBits(bits)
+
+// 2^k for -126 <= k <= 127
+private fun pow2f(k: I32): F32 = F32.fromBits((k + 127i32).truncU32() << 23)
+
+// v * 2^k, rounded once, for v in [0.5, 2] and -151 <= k <= 129
+private fun scaleF(v: F32, k: I32): F32 =
+  if (k > 127i32) { v * pow2f(127i32) * pow2f(k - 127i32) }
+  else if (k < -126i32) { v * pow2f(k + 64i32) * pow2f(-64i32) }
+  else { v * pow2f(k) }
+
+// x with the sign of s
+private fun withSign(x: F32, s: F32): F32 =
+  F32.fromBits((x.toBits() & 0x7fffffffu32) | (s.toBits() & 0x80000000u32))
+
+// e^x: x = k ln2 + r + rlo (ln2 in three parts, the products of the first two exact, the
+// rounding error of r kept by TwoSum), e^(r + rlo) = 1 + r + (r^2 q(r) + rlo (1 + r)) with
+// q the Taylor polynomial of (e^r - 1 - r) / r^2 to r^5, summed in two parts, rounded once
+// and scaled by 2^k
+fun F32.exp(this): F32 {
+  val x = this
+  if (x != x) { return x + x }
+  if (x >= fb(0x42b17218u32)) { return fb(0x7f800000u32) }
+  if (x < fb(0xc2d00000u32)) { return 0.0f32 }
+  val m = fb(0x4b400000u32)
+  val kf = x * fb(0x3fb8aa3bu32) + m - m
+  val r1 = (-kf).fma(fb(0x3f317200u32), x)
+  val c = kf * fb(0x35bfbf00u32)
+  val r = r1 - c
+  val bb = r - r1
+  val e = (r1 - (r - bb)) + (-c - bb)
+  val rlo = (-kf).fma(fb(0xad630865u32), e)
+  val q = r.fma(r.fma(r.fma(r.fma(r.fma(fb(0x39500d01u32), fb(0x3ab60b61u32)),
+    fb(0x3c088889u32)), fb(0x3d2aaaabu32)), fb(0x3e2aaaabu32)), fb(0x3f000000u32))
+  val t = (r * r).fma(q, r.fma(rlo, rlo))
+  val hi = 1.0f32 + r
+  val lo = (1.0f32 - hi) + r
+  scaleF(hi + (lo + t), kf.truncI32())
+}
+
+// the natural logarithm: x = 2^k m with m in [sqrt(2)/2, sqrt(2)), f = m - 1, s = f / (2 + f),
+// ln(1 + f) = f - f^2/2 + s (f^2/2 + R(s^2)) (fdlibm e_logf.c, FreeBSD's coefficients)
+fun F32.ln(this): F32 {
+  val x = this
+  if (x != x) { return x + x }
+  if (x < 0.0f32) { return fb(0x7fc00000u32) }
+  if (x == 0.0f32) { return fb(0xff800000u32) }
+  if (x == fb(0x7f800000u32)) { return x }
+  var b = x.toBits()
+  var k = 0i32
+  if (b < 0x00800000u32) {
+    // subnormal: times 2^25, exactly
+    b = (x * fb(0x4c000000u32)).toBits()
+    k = -25i32
+  }
+  val i = b & 0x7fffffu32
+  val big = i >= 0x3504f3u32
+  k = k + (b >> 23).truncI32() - (if (big) { 126i32 } else { 127i32 })
+  val f = F32.fromBits(i | (if (big) { 0x3f000000u32 } else { 0x3f800000u32 })) - 1.0f32
+  val s = f / (2.0f32 + f)
+  val z = s * s
+  val w = z * z
+  val rr = z * w.fma(fb(0x3e91e9eeu32), fb(0x3f2aaaaau32)) + w * w.fma(fb(0x3e789e26u32), fb(0x3eccce13u32))
+  val hfsq = 0.5f32 * f * f
+  val dk = k.toF32()
+  dk * fb(0x3f317180u32) - ((hfsq - (s * (hfsq + rr) + dk * fb(0x3717f7d1u32))) - f)
+}
+
+// tanh: x itself below 2^-12; an odd Taylor polynomial (to x^15) below 0.4; (e - 1) / (e + 1)
+// with e = e^(2|x|) up to 20; 1 beyond; the sign of x
+fun F32.tanh(this): F32 {
+  val x = this
+  if (x != x) { return x + x }
+  val a = x.abs()
+  val y = if (a < fb(0x39800000u32)) { a }
+    else if (a < fb(0x3ecccccdu32)) {
+      val z = a * a
+      val p = z.fma(z.fma(z.fma(z.fma(z.fma(z.fma(fb(0xbabed1b2u32), fb(0x3b6b69e8u32)),
+        fb(0xbc11371bu32)), fb(0x3cb327a4u32)), fb(0xbd5d0dd1u32)), fb(0x3e088889u32)), fb(0xbeaaaaabu32))
+      (a * z).fma(p, a)
+    } else if (a < 1.0f32) {
+      val e = (a + a).exp()
+      (e - 1.0f32) / (e + 1.0f32)
+    } else if (a < 20.0f32) {
+      1.0f32 - 2.0f32 / ((a + a).exp() + 1.0f32)
+    } else { 1.0f32 }
+  withSign(y, x)
+}
+
+// ---- F32: computed in F64, rounded once ----------------------------------------------------
+
+fun F32.log2(this): F32 = this.toF64().log2().toF32()
+fun F32.log10(this): F32 = this.toF64().log10().toF32()
+fun F32.pow(this, y: F32): F32 = this.toF64().pow(y.toF64()).toF32()
+fun F32.sin(this): F32 = this.toF64().sin().toF32()
+fun F32.cos(this): F32 = this.toF64().cos().toF32()
+fun F32.tan(this): F32 = this.toF64().tan().toF32()
+fun F32.atan(this): F32 = this.toF64().atan().toF32()
+fun F32.atan2(this, x: F32): F32 = this.toF64().atan2(x.toF64()).toF32()
+fun F32.trunc(this): F32 = this.toF64().trunc().toF32()
+fun F32.floor(this): F32 = this.toF64().floor().toF32()
+fun F32.ceil(this): F32 = this.toF64().ceil().toF32()
+fun F32.round(this): F32 = this.toF64().round().toF32()
+fun F32.roundEven(this): F32 = this.toF64().roundEven().toF32()
+
+// ---- laws ----------------------------------------------------------------------------------
+
+law floor_bounds(x: F64): floorLaw(x)
+law round_nearest(x: F64): roundLaw(x)
+law sin_cos(x: F64): pythagoras(x)
+law atan2_quadrant(y: F64, x: F64): atan2Quadrant(y, x)
+
+// floor(x) is an integer with floor(x) <= x < floor(x) + 1 (finite x)
+fun floorLaw(x: F64): Bool {
+  if (x != x || x.abs() == F64.fromBits(0x7ff0000000000000u64)) { return true }
+  val fl = x.floor()
+  fl.trunc() == fl && fl <= x && (x.abs() >= 4503599627370496.0f64 || x < fl + 1.0f64)
+}
+
+// round(x) is an integer at most a half from x (finite x)
+fun roundLaw(x: F64): Bool {
+  if (x != x || x.abs() == F64.fromBits(0x7ff0000000000000u64)) { return true }
+  val r = x.round()
+  val e = roundEvenOk(x)
+  r.trunc() == r && (r - x).abs() <= 0.5f64 && e
+}
+
+private fun roundEvenOk(x: F64): Bool {
+  val r = x.roundEven()
+  val d = (r - x).abs()
+  r.trunc() == r && d <= 0.5f64 && (d < 0.5f64 || (r * 0.5f64).trunc() == r * 0.5f64)
+}
+
+// sin^2 + cos^2 is 1 within 2^-50, and both are in [-1, 1] (finite x)
+fun pythagoras(x: F64): Bool {
+  if (x != x || x.abs() == F64.fromBits(0x7ff0000000000000u64)) { return true }
+  val s = x.sin()
+  val c = x.cos()
+  (s * s + c * c - 1.0f64).abs() <= 0.00000000000000089f64 && s.abs() <= 1.0f64 && c.abs() <= 1.0f64
+}
+
+// atan2(y, x) lies in the quadrant of (x, y), and in [-pi, pi]
+fun atan2Quadrant(y: F64, x: F64): Bool {
+  if (x != x || y != y) { return true }
+  val a = y.atan2(x)
+  val pi = F64.fromBits(0x400921fb54442d18u64)
+  val inRange = a.abs() <= pi
+  val signOk =
+    if (y.toBits() >> 63 == 1u64) { a.toBits() >> 63 == 1u64 } else { a.toBits() >> 63 == 0u64 }
+  val half = F64.fromBits(0x3ff921fb54442d18u64)
+  val sideOk =
+    if (x > 0.0f64) { a.abs() <= half } else if (x < 0.0f64) { a.abs() >= half } else { true }
+  inRange && signOk && sideOk
+}

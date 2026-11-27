@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected values for lib/crypto/x25519.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+"""Expected values for lib/crypto/x25519.clvr (SPEC-v1 §1.2 rule 5: never from Clever).
 
 Sources:
   * RFC 7748 §5.2: two X25519 vectors and the iterated function after 1 and 1000 steps;

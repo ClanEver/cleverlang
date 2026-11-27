@@ -17,7 +17,7 @@ if [[ ! -d node_modules/vscode-textmate || ! -d node_modules/typescript ]]; then
   fi
 fi
 C=${CLEVER:-../../.lake/build/bin/clever}
-"$C" check test/grammar/syntax_tour.clv
+"$C" check test/grammar/syntax_tour.clvr
 npm test --silent
 npx tsc -p . --noEmit
 echo "vscode extension: grammar, snapshots and types ok"

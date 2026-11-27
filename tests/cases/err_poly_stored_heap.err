@@ -1,1 +1,1 @@
-err_poly_stored_heap.clv:4:25: not implemented yet: a stored function capturing the heap value `b` (its environment holds copies of scalars, arrays, records and other functions; SPEC-v3 §3.5 P6)
+err_poly_stored_heap.clvr:4:25: not implemented yet: a stored function capturing the heap value `b` (its environment holds copies of scalars, arrays, records and other functions; SPEC-v3 §3.5 P6)

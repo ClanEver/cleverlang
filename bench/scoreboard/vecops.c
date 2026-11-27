@@ -1,5 +1,5 @@
 /* Collections driver for bench/scoreboard.py (the `vec` rows; SPEC-v3 §17.4): FN (-DFN=symbol)
-   is an export of bench/vec/vec.clv, `uint64_t FN(uint64_t n)`, which builds its input of n
+   is an export of bench/vec/vec.clvr, `uint64_t FN(uint64_t n)`, which builds its input of n
    elements and runs one operation over it (a sort, n searches, n deque steps, ...), returning
    a checksum. Rust's side of the same work is bench/vec/run.sh.
 

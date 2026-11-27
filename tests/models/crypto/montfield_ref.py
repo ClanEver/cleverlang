@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected values for lib/crypto/montfield.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+"""Expected values for lib/crypto/montfield.clvr (SPEC-v1 §1.2 rule 5: never from Clever).
 
 The model is Python integer arithmetic modulo each test prime (`pow` for inverses and
 exponentiation, `pow(a, -1, m)` for safegcd's result). The square-root model takes any root

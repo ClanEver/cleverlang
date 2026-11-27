@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected outputs for lib/crypto/keccak.clv.
+"""Expected outputs for lib/crypto/keccak.clvr.
 
 The FIPS 202 functions come from Python's hashlib (OpenSSL), the permutation from the
 model below, which follows FIPS 202 §3.2 step by step (rotation offsets from the (t+1)(t+2)/2

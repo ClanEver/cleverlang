@@ -1,6 +1,6 @@
 # JSON: validate, minify and parse, against simdjson
 
-`json.clv` is a JSON validator, minifier and parser written in Clever after simdjson's
+`json.clvr` is a JSON validator, minifier and parser written in Clever after simdjson's
 design (Langdale and Lemire, "Parsing Gigabytes of JSON per Second", VLDB Journal 2019).
 `run.py` checks it against independent references and then times it next to simdjson
 v5.1.1 on simdjson's standard files. Summary (after two profiling rounds): correct on
@@ -249,7 +249,7 @@ twitter); its loop is about 130 instructions per 64 bytes.
 
 ## Files
 
-`json.clv` (the parser), `bench.cpp` (driver: `info`, `dump`, `time`), `run.py`
+`json.clvr` (the parser), `bench.cpp` (driver: `info`, `dump`, `time`), `run.py`
 (harness), `check.py` (native correctness), `check_model.py` (interpreter), `model.py`
 (independent reference), `pow5.py` (the powers-of-five table), `NOTICE`.
 

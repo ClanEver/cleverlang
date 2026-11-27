@@ -8,7 +8,7 @@ update dep -> dep2
   dep: new law dep::clamp_small
   dep: law dep::scale_zero changed from proven to tested
 re-proving the laws of dep (clever prove):
-  unproven  scale_zero  (dep2/dep.clv)
-  proven  clamp_small  (dep2/dep.clv)
-  unproven  clampTo.ensures.0  (dep2/dep.clv)
+  unproven  scale_zero  (dep2/dep.clvr)
+  proven  clamp_small  (dep2/dep.clvr)
+  unproven  clampTo.ensures.0  (dep2/dep.clvr)
 lock unchanged (--accept records it)

@@ -1,1 +1,1 @@
-err_conc_par_assign.clv:9:16: `n` is declared outside this `par(..)`: a component may read it, but not assign it, write through it or borrow it as `&mut` (SPEC-v3 §10.4) (in `f`)
+err_conc_par_assign.clvr:9:16: `n` is declared outside this `par(..)`: a component may read it, but not assign it, write through it or borrow it as `&mut` (SPEC-v3 §10.4) (in `f`)

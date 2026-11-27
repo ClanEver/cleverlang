@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Contracts end to end (SPEC-v1 §6.7): prove examples/goldilocks_contracts.clv, compile it
+# Contracts end to end (SPEC-v1 §6.7): prove examples/goldilocks_contracts.clvr, compile it
 # with and without the proof manifest, and check that the proofs remove checks and that
 # nothing but a matching, kernel-proven entry can.
 #

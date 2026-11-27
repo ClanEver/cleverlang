@@ -1,7 +1,7 @@
-# SPEC-v1 §8: the intrinsic udotU8 (Clever/Prelude/hw.clv, arm in Clever/Prim/Hw.lean) on
+# SPEC-v1 §8: the intrinsic udotU8 (Clever/Prelude/hw.clvr, arm in Clever/Prim/Hw.lean) on
 # an arm64 CPU with the DotProd extension is one UDOT instruction, straight-line, with no
 # call and no branch.
-source = "tests/hw/udot_kernel.clv"
+source = "tests/hw/udot_kernel.clvr"
 function = "udot_block"
 arch = "arm64"
 flags = ["-O3", "-march=armv8.2-a+dotprod"]

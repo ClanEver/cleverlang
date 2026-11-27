@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Proof check for the laws in lib/crypto/sha256.clv, sha512.clv, mlkem768.clv and
-chacha20poly1305.clv.
+"""Proof check for the laws in lib/crypto/sha256.clvr, sha512.clvr, mlkem768.clvr and
+chacha20poly1305.clvr.
 
 For each file:
   1. `clever prove` must report exactly the statuses in EXPECTED below: `proven (clever
@@ -108,18 +108,18 @@ def prove(src, tag):
 
 
 def mutant(name, k, old, new):
-    text = open(os.path.join(ROOT, "lib", "crypto", name + ".clv")).read()
+    text = open(os.path.join(ROOT, "lib", "crypto", name + ".clvr")).read()
     if text.count(old) != 1:
         return f"mutant {k}: `{old}` occurs {text.count(old)} times in the source, expected once"
     d = os.path.join(OUT, f"{name}-mutant{k}")
     os.makedirs(d, exist_ok=True)
-    path = os.path.join(d, name + ".clv")
+    path = os.path.join(d, name + ".clvr")
     open(path, "w").write(text.replace(old, new))
     # the package manifest (SPEC-v3 §8.1: a `package crypto` file needs its clever.toml)
     open(os.path.join(d, "clever.toml"), "w").write(open(os.path.join(ROOT, "lib", "crypto", "clever.toml")).read())
     # the rest of the package, unchanged, next to it (`import crypto.keccak`, ...)
     for dep in os.listdir(os.path.join(ROOT, "lib", "crypto")):
-        if dep.endswith(".clv") and dep != name + ".clv":
+        if dep.endswith(".clvr") and dep != name + ".clvr":
             open(os.path.join(d, dep), "w").write(open(os.path.join(ROOT, "lib", "crypto", dep)).read())
     got = prove(path, f"{name}-mutant{k}")
     if isinstance(got, str):
@@ -134,7 +134,7 @@ def main(argv):
     os.makedirs(OUT, exist_ok=True)
     bad = 0
     for name in names:
-        src = os.path.join(ROOT, "lib", "crypto", name + ".clv")
+        src = os.path.join(ROOT, "lib", "crypto", name + ".clvr")
         if not os.path.exists(src):
             continue
         got = prove(src, name)

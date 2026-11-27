@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected outputs for tests/packages/ws/app/main.clv (SPEC-v3 §8.1), from this model
+"""Expected outputs for tests/packages/ws/app/main.clvr (SPEC-v3 §8.1), from this model
 of the workspace's four packages (never from Clever). SHA-256 is hashlib's.
 
   python3 tests/packages/ws_ref.py            # print the .expect text
@@ -28,12 +28,12 @@ def area(kind, a, b):
 
 
 def perimeter(kind, a, b):
-    twice = lambda x: chk(x + x)          # shape.clv's private `twice`
+    twice = lambda x: chk(x + x)          # shape.clvr's private `twice`
     return twice(twice(a)) if kind == 0 else twice(chk(a + b))
 
 
 def shift(p, d):
-    twice = lambda x: chk(chk(x * 2) + 1)  # move.clv's private `twice`
+    twice = lambda x: chk(chk(x * 2) + 1)  # move.clvr's private `twice`
     return (chk(p[0] + twice(d)), chk(p[1] + d))
 
 

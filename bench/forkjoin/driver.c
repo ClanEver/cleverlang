@@ -1,4 +1,4 @@
-/* bench/forkjoin/run.sh: time one program of forkjoin.clv (compiled by `clever c`, linked
+/* bench/forkjoin/run.sh: time one program of forkjoin.clvr (compiled by `clever c`, linked
  * with runtime/clever_rt.c). Usage: driver PROG SIZE CUT REPS, PROG one of
  *   fib N        Fibonacci(N) by fork-join
  *   sort N       mergesort of N pseudo-random U64 (splitmix64, seed 1); checks the order

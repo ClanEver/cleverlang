@@ -1,5 +1,5 @@
-"""Expected values of tests/cases/std_hash*.clv and std_hashmap*.clv (SPEC-v3 §17.11):
-an independent model of lib/std/hash.clv and lib/std/hashmap.clv. SipHash is checked against
+"""Expected values of tests/cases/std_hash*.clvr and std_hashmap*.clvr (SPEC-v3 §17.11):
+an independent model of lib/std/hash.clvr and lib/std/hashmap.clvr. SipHash is checked against
 the published vectors below (copied from the SipHash reference implementation's vectors.h,
 `vectors_sip64`, and from Rust's `library/coretests/tests/hash/sip.rs`, `test_siphash_1_3`;
 key 00..0f, message i = bytes 00..i-1, each vector the output's little-endian bytes); the

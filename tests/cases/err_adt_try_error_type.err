@@ -1,1 +1,1 @@
-err_adt_try_error_type.clv:5:11: `?` propagates the error type U8, but the function returns Result<U32, U16>; the error types must be equal (map the error first)
+err_adt_try_error_type.clvr:5:11: `?` propagates the error type U8, but the function returns Result<U32, U16>; the error types must be equal (map the error first)

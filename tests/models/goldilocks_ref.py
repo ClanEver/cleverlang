@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference model of examples/goldilocks.clv.
+"""Reference model of examples/goldilocks.clvr.
 
 Two layers:
 * `model_*`: a line-by-line transliteration of the Clever code using explicit u64
@@ -57,7 +57,7 @@ def mulhi(a, b):
     return (a * b) >> 64
 
 
-# ---- transliteration of examples/goldilocks.clv ----
+# ---- transliteration of examples/goldilocks.clvr ----
 
 def model_canon(x):
     return chk_sub(x, P) if x >= P else x

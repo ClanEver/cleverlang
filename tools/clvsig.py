@@ -1,4 +1,4 @@
-"""Read function signatures out of a `.clv` source (just enough for the test harnesses).
+"""Read function signatures out of a `.clvr` source (just enough for the test harnesses).
 
 Only `export fun` / `extern fun` headers are parsed. A signature is *native* when the C
 and wasm harnesses can call it: scalars (Bool, U8..U128, I8..I128) by value, arrays of scalars by
@@ -25,7 +25,7 @@ HEADER_LINE = re.compile(r"\s*(?://[^\n]*\n\s*)*(package|import)\b")
 
 
 def load_source(path):
-    """The text of a `.clv` program. A file that starts with `package` or `import` lines is
+    """The text of a `.clvr` program. A file that starts with `package` or `import` lines is
     read with `clever expand` (SPEC-v3 §8.1): the entry file, then every other file of its
     build after a `// ---- clever ...` marker. Only the entry file's `export`s are exports of
     the program, so the other files' `export` keywords are dropped here; their `data`,

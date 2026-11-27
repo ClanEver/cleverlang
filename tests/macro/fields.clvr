@@ -1,0 +1,40 @@
+// SPEC-v3 §7.4: one macro writes the modular addition of two fields. The expansions are
+// materialised in fields.gen.clvr, which is checked in; `clever gen --update` rewrites it.
+
+comptime fun cat(out: &mut Buf<U8>, s: &Bytes) {
+  out.append(s)
+}
+
+// the decimal digits of x
+comptime fun decimal(out: &mut Buf<U8>, x: U64) {
+  var digits: Array<U8, 20> = [0; 20]
+  var n = 0u64
+  var v = x
+  for (i in 0u64 until 20) {
+    if (v > 0u64 || i == 0u64) {
+      digits[n] = (v % 10u64).truncU8() + 48u8
+      n = n + 1u64
+      v = v / 10u64
+    }
+  }
+  for (i in 0u64 until n) {
+    out.push(digits[n - 1u64 - i])
+  }
+}
+
+// `fun <name>Add(a, b)`: (a + b) mod p for any a, b
+macro fun modAdd(name: &Bytes, p: U64): Bytes {
+  var out = Bytes()
+  cat(out, b"fun ")
+  cat(out, name)
+  cat(out, b"Add(a: U64, b: U64): U64 = ((a.toU128() + b.toU128()) % ")
+  decimal(out, p)
+  cat(out, b"u128).truncU64()\n")
+  out
+}
+
+generate modAdd(b"Fp", 18446744069414584321)
+generate modAdd(b"Fm", 2305843009213693951)
+
+export fun addP(a: U64, b: U64): U64 = FpAdd(a, b)
+export fun addM(a: U64, b: U64): U64 = FmAdd(a, b)

@@ -1,0 +1,4 @@
+import eq.*
+
+// names the type whose `Eq` is wrong: that is src/bad.clvr's failure, not this file's
+export fun f(v: U32): U32 = mkQ(v).lo

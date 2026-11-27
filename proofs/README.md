@@ -22,9 +22,9 @@ Current targets, all proven with no `sorry` (the Lean model states the kernel la
 them proven by the kernel), every Lean proof checked by the Lean kernel using only
 `propext`, `Classical.choice` and `Quot.sound`:
 
-* `examples/goldilocks_laws.clv` — ten laws about the canonical Goldilocks field code
+* `examples/goldilocks_laws.clvr` — ten laws about the canonical Goldilocks field code
   (`canon`, `add`, `sub`, `mulHi`, `reduce128`, `mul`), eight by the Clever kernel;
-* `examples/poseidon2_lazy.clv` — laws written in the kernel's own source: every
+* `examples/poseidon2_lazy.clvr` — laws written in the kernel's own source: every
   noncanonical word operation (`canon`, `addRaw`, `addRoundConstant`, `reduceRaw`, `mulRaw`,
   `exp7Raw`) is congruent mod p to the exact result for all inputs, and so is every lane of
   the external and internal linear layers, which sum exactly in U128 and reduce once (18
@@ -32,7 +32,7 @@ them proven by the kernel), every Lean proof checked by the Lean kernel using on
 * `proofs/poseidon2_loops.lean` — the whole lazy permutation against the canonical one
   (`Poseidon2.permute_equiv`: for every canonical state both succeed through all 4 + 22 + 4
   rounds and every lazy lane is congruent mod p to the canonical lane), against the models of
-  `examples/poseidon2.clv` and `examples/poseidon2_lazy.clv`; `proofs/check_poseidon2_loops.sh`.
+  `examples/poseidon2.clvr` and `examples/poseidon2_lazy.clvr`; `proofs/check_poseidon2_loops.sh`.
 
 ## Check
 
@@ -44,14 +44,14 @@ SKIP_BUILD=1 proofs/check.sh  # reuse .lake/build/bin/clever
 
 What it does (generated files go to `out/proofs/`, git-ignored):
 
-1. **Drift check.** v0 has no imports, so `examples/goldilocks_laws.clv` carries a copy of
-   the `// BEGIN FIELD` … `// END FIELD` block of `examples/goldilocks.clv`. The script
+1. **Drift check.** v0 has no imports, so `examples/goldilocks_laws.clvr` carries a copy of
+   the `// BEGIN FIELD` … `// END FIELD` block of `examples/goldilocks.clvr`. The script
    fails unless the two blocks are byte-identical, so the laws are about the code that
-   ships (and that `examples/poseidon2.clv` copies).
-2. **Model.** `clever lean examples/goldilocks_laws.clv -o out/proofs/GoldilocksLaws.lean`,
+   ships (and that `examples/poseidon2.clvr` copies).
+2. **Model.** `clever lean examples/goldilocks_laws.clvr -o out/proofs/GoldilocksLaws.lean`,
    then `lake env lean` on it: no errors allowed. The laws the model proves by `sorry` (its
    header lists them) must be exactly the rows marked **sorry** in the
-   `examples/goldilocks_laws.clv` table of `docs/guides/PROOF_STATUS.md`, and every law needs a row.
+   `examples/goldilocks_laws.clvr` table of `docs/guides/PROOF_STATUS.md`, and every law needs a row.
 3. **Axiom audit.** `#print axioms` for every law. Anything beyond `propext`,
    `Classical.choice`, `Quot.sound` fails the check: that rules out `sorryAx` hidden in a
    proof and the per-call axioms `bv_decide` adds when it uses its native-code SAT
@@ -96,8 +96,8 @@ its reach and keep Lean proofs.
   A law proven by Clever's kernel is the axiom `kernel.L` in the model; `clever prove`
   accepts a Lean proof that uses it only if the kernel proved `L` in the same run.
 * To see the goal, generate the model and look at the `theorem`:
-  `clever lean examples/goldilocks_laws.clv -o out/proofs/GoldilocksLaws.lean`. Iterate on
-  the generated file (add `trace_state`), then copy the proof back into the `.clv`.
+  `clever lean examples/goldilocks_laws.clvr -o out/proofs/GoldilocksLaws.lean`. Iterate on
+  the generated file (add `trace_state`), then copy the proof back into the `.clvr`.
 
 ### Whole functions: loops
 
@@ -115,7 +115,7 @@ more than the default heartbeat budget: start the text with `set_option maxHeart
 (the model moves it in front of the theorem). Unfold the model's functions with `unfold f`, not
 `simp only [f]`: simp makes Lean generate the equation lemma `f.eq_1` inside the proof, and
 `clever prove` refuses proof text that adds a declaration (the prelude's `Range64.forIn_eq`
-exists for this reason). `compress_spec` in `lib/crypto/sha256.clv` is the
+exists for this reason). `compress_spec` in `lib/crypto/sha256.clvr` is the
 worked example.
 
 ### Shape of the model

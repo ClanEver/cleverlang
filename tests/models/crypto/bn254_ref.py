@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected values for lib/crypto/bn254.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+"""Expected values for lib/crypto/bn254.clvr (SPEC-v1 §1.2 rule 5: never from Clever).
 
 Published values:
   * the BN-254 (alt_bn128) parameters of EIP-196 / EIP-197: p and r, derived here from the
@@ -15,7 +15,7 @@ Published values:
     verdicts the model must reproduce;
   * two authentic Sprout JoinSplit proofs (the compressed A and A' points; Zcash mainnet
     heights 396 and 347499) and the alpha-A point of the Sprout verifying key, as
-    tests/cases/bn254_fixed_pairing.clv quotes them (the key's coordinates in Montgomery
+    tests/cases/bn254_fixed_pairing.clvr quotes them (the key's coordinates in Montgomery
     form, R = 2^256): the model checks that alpha-A is in G2 and that both proofs satisfy
     their first verification equation e(A, alpha_A) = e(A', G2).
 
@@ -26,7 +26,7 @@ v2.0.0 (commit d960b75de02097c806afb1a2d4982a5f85caf4e1): G1 is 33 bytes, the le
 0x0a | [FE2IP(y) > FE2IP(-y)] (`G2_PREFIX_MASK`, `y_gt`), then FE2IP(x) = x.c1 * p + x.c0
 (`fq2_to_bigint`) as 64 big-endian bytes, which must be below p^2 ("element is not in Fq2");
 x below p for G1 ("element is not in Fq"). Decoding takes the square root of x^3 + b and
-rejects G2 points outside the order-r subgroup (`to_libsnark_g2`). lib/crypto/bn254.clv
+rejects G2 points outside the order-r subgroup (`to_libsnark_g2`). lib/crypto/bn254.clvr
 implements exactly these rules (bn254DecodeG1, bnUnpackX, bnFp2Greater, bn254DecodeG2) and
 returns None where Zcash throws or asserts (also for an x with no square root).
 
@@ -44,7 +44,7 @@ power prime to r), so the model's verdicts are the module's. Field elements prin
 Montgomery form (R = 2^256), Fp2 as c0's limbs then c1's, points as (X : Y : Z) with Z = 1
 after decoding, the identity (0 : 1 : 0).
 
-bn254.clv has no exports, so the compiled targets have nothing to call: every call is in
+bn254.clvr has no exports, so the compiled targets have nothing to call: every call is in
 bn254.expect (the interpreter; the Lean model runs the first eight) and bn254.native.expect
 is a comment.
 
@@ -394,7 +394,7 @@ def geth_vectors():
     return out
 
 
-# Sprout (tests/cases/bn254_fixed_pairing.clv): mainnet height 396, txid ec31a1b3e18533702c74a67d91c49d622717bd53d6192c5cb23b9bdf080416a5,
+# Sprout (tests/cases/bn254_fixed_pairing.clvr): mainnet height 396, txid ec31a1b3e18533702c74a67d91c49d622717bd53d6192c5cb23b9bdf080416a5,
 # and height 347499, txid f0d641d82bbccf78bac001af0511ef56c29077cc278c4fb0a275803d0494f50a: (A, A')
 SPROUT = [("022cbbb59465c880f50d42d0d49d6422197b5f823c2b3ffdb341869b98ed2eb2fd",
            "031b271702bda61ff885788363a7cf980a134c09a24c9911dc94cbe970bd613b70"),
@@ -448,7 +448,7 @@ def main():
     assert mode in ("expect", "native")
     vectors, alpha = check_published()
     if mode == "native":
-        print("# lib/crypto/bn254.clv has no exports, so the compiled targets have no call to run:\n"
+        print("# lib/crypto/bn254.clvr has no exports, so the compiled targets have no call to run:\n"
               "# every known-answer call is in tests/crypto/bn254.expect (tests/models/crypto/bn254_ref.py).")
         return
     rng = random.Random("bn254-expect")

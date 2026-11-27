@@ -134,7 +134,7 @@ static void test_symlink_sandbox(void) {
   snprintf(path, sizeof path, "%s/sym_dangling_out", root);
   assert(symlink(target, path) == 0);
 
-  /* Confined internal symlinks (matching tests/io/sysfs.clv `links`) */
+  /* Confined internal symlinks (matching tests/io/sysfs.clvr `links`) */
   snprintf(path, sizeof path, "%s/sym_internal", root);
   assert(symlink("inside.txt", path) == 0);
   snprintf(path, sizeof path, "%s/sym_dangling_in", root);

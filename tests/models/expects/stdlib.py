@@ -644,7 +644,7 @@ def register(m):
 
 
 def b64_dec(t):
-    """Strict Base64 (lib/std/base64.clv): valid exactly when `t` is the encoding of what it
+    """Strict Base64 (lib/std/base64.clvr): valid exactly when `t` is the encoding of what it
     decodes to."""
     import base64
     try:

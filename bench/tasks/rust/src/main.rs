@@ -1,4 +1,4 @@
-//! bench/tasks/tasks.clv on tokio: the same algorithms, bounded mpsc channels of the same
+//! bench/tasks/tasks.clvr on tokio: the same algorithms, bounded mpsc channels of the same
 //! capacities, an actor as a task with a mailbox and a oneshot reply per message (as
 //! Clever's actor call, the sender waits until the message is handled). Arithmetic wraps
 //! exactly where Clever's `*%` / `+%` do, so the results are equal.

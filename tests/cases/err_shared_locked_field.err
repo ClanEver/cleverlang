@@ -1,1 +1,1 @@
-err_shared_locked_field.clv:8:3: a locked object is used only through its members (SPEC-v3 §10.12)
+err_shared_locked_field.clvr:8:3: a locked object is used only through its members (SPEC-v3 §10.12)

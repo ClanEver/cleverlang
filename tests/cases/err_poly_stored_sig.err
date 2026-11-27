@@ -1,1 +1,1 @@
-err_poly_stored_sig.clv:4:25: type mismatch: `sq` is a function (U64) -> U64, expected (U32) -> U32
+err_poly_stored_sig.clvr:4:25: type mismatch: `sq` is a function (U64) -> U64, expected (U32) -> U32

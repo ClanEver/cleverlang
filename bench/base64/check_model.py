@@ -16,7 +16,7 @@ for n in lengths:
         expected = base64.b64encode(data)
         actual = subprocess.check_output([
             str(ROOT / ".lake/build/bin/clever"), "run",
-            str(ROOT / "bench/base64/encode.clv"), "base64_encode",
+            str(ROOT / "bench/base64/encode.clvr"), "base64_encode",
             json.dumps([0]*len(expected)), json.dumps(list(data)),
         ], text=True).splitlines()
         assert int(actual[0]) == len(expected), (n, actual)

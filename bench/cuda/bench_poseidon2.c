@@ -1,5 +1,5 @@
 /* Clever CUDA vs CPU Poseidon2 Goldilocks-12 batch benchmark driver.
- * Linked with `clever cuda` output of tests/cases/gpu_poseidon2.clv (or p2lazy.clv),
+ * Linked with `clever cuda` output of tests/cases/gpu_poseidon2.clvr (or p2lazy.clvr),
  * runtime/clever_cuda.c, and runtime/clever_rt.c. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdint.h>

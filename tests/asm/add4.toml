@@ -1,6 +1,6 @@
 # SPEC-v1 §5.3: a four-limb add written with addCarry is one `adds` and three `adcs`, with
 # no carry materialized between them. The one `cset` is the returned carry.
-source = "tests/cases/carry_basic.clv"
+source = "tests/cases/carry_basic.clvr"
 function = "add4"
 arch = "arm64"
 sequence = ["adds", "adcs", "adcs", "adcs"]

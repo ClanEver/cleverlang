@@ -1,1 +1,1 @@
-err_heap_move_borrowed.clv:3:32: cannot move `b` out of a borrowed parameter
+err_heap_move_borrowed.clvr:3:32: cannot move `b` out of a borrowed parameter

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deterministic simulation testing (SPEC-v3 §10.6): `clever sim` finds the planted
-# interleaving bug of tests/sim/bank.clv within 1,000 seeds, the seed it prints replays the
+# interleaving bug of tests/sim/bank.clvr within 1,000 seeds, the seed it prints replays the
 # failure on the interpreter and natively (`clever c --seed S`), the atomic version passes
 # every seed, and tests/sim/check.py checks schedule independence of the conc_* cases and
 # that the interpreter, C and wasm agree seed by seed; then the native multi-core task
@@ -15,28 +15,28 @@ OUT=out/sim
 mkdir -p "$OUT"
 fail=0
 
-if out=$($B sim tests/sim/bank.clv --entry racy 10 --seeds 1000); then
+if out=$($B sim tests/sim/bank.clvr --entry racy 10 --seeds 1000); then
   echo "FAIL bank racy: clever sim found no failing seed: $out"; fail=1
 else
   seed=$(sed -n 's/^seed \([0-9]*\):.*/\1/p' <<<"$out")
-  got=$($B run tests/sim/bank.clv racy 10 --seed "$seed" || true)
+  got=$($B run tests/sim/bank.clvr racy 10 --seed "$seed" || true)
   if [[ $got != "trap: precondition failed" ]]; then
     echo "FAIL bank racy: seed $seed does not replay on the interpreter: $got"; fail=1
   fi
-  $B c tests/sim/bank.clv --seed "$seed" -o "$OUT/bank_bad.c"
-  $B c tests/sim/bank.clv --seed 0 -o "$OUT/bank_ok.c"
+  $B c tests/sim/bank.clvr --seed "$seed" -o "$OUT/bank_bad.c"
+  $B c tests/sim/bank.clvr --seed 0 -o "$OUT/bank_ok.c"
   printf '#include <stdint.h>\n#include <stdio.h>\nuint64_t racy(uint64_t);\nint main(void) { printf("%%llu\\n", (unsigned long long)racy(10)); return 0; }\n' > "$OUT/bank_main.c"
   $CC -std=c11 -O2 -w -DCLEVER_SIM "$OUT/bank_bad.c" "$OUT/bank_main.c" -o "$OUT/bank_bad"
   $CC -std=c11 -O2 -w -DCLEVER_SIM "$OUT/bank_ok.c" "$OUT/bank_main.c" -o "$OUT/bank_ok"
   if bash -c '"$0" >/dev/null 2>&1' "$OUT/bank_bad" 2>/dev/null; then
     echo "FAIL bank racy: seed $seed does not trap natively"; fail=1
   fi
-  if [[ $($B run tests/sim/bank.clv racy 10 --seed 0) != 100 || $("$OUT/bank_ok") != 100 ]]; then
+  if [[ $($B run tests/sim/bank.clvr racy 10 --seed 0) != 100 || $("$OUT/bank_ok") != 100 ]]; then
     echo "FAIL bank racy: seed 0 should conserve the total on the interpreter and natively"; fail=1
   fi
   echo "ok   bank racy: clever sim finds seed $seed; it replays on the interpreter and natively"
 fi
-out=$($B sim tests/sim/bank.clv --entry atomic 10 --seeds 1000) || { echo "FAIL bank atomic: $out"; fail=1; }
+out=$($B sim tests/sim/bank.clvr --entry atomic 10 --seeds 1000) || { echo "FAIL bank atomic: $out"; fail=1; }
 [[ $out == "1000 seeds passed (1 distinct result)" ]] || { echo "FAIL bank atomic: $out"; fail=1; }
 echo "ok   bank atomic: $out"
 python3 tests/sim/check.py "$B" "$OUT" || fail=1
@@ -48,7 +48,7 @@ export TSAN_OPTIONS="halt_on_error=1 exitcode=66"
 # TSan run is ~30x slower, and its happens-before analysis reports a race from any run in
 # which both accesses happen, without needing the interleaving that breaks the result)
 runs() { if [[ $1 == *tsan* ]]; then echo 3; else echo 20; fi; }
-$B c tests/cases/conc_parlet.clv -o "$OUT/parlet.c"
+$B c tests/cases/conc_parlet.clvr -o "$OUT/parlet.c"
 cat > "$OUT/parlet_main.c" <<'C'
 #include <stdint.h>
 #include <stdio.h>
@@ -79,12 +79,12 @@ for b in "pthread|-O2 -DCLEVER_RT_FORCE_PTHREAD" "pthread-tsan|-O1 -g -fsanitize
   done
   echo "ok   parallel let ($name): 2,000 calls of three exports, 1, 4 and 16 threads"
 done
-# suspend tasks on the multi-core executor (SPEC-v3 §10.9 C5): tests/sim/workers.clv and the
+# suspend tasks on the multi-core executor (SPEC-v3 §10.9 C5): tests/sim/workers.clvr and the
 # atomic bank built without -DCLEVER_SIM, on 1, 4 and 16 threads, with and without
 # ThreadSanitizer, 20 runs each (3 under TSan, `runs`): every result is the interpreter's (they hold for every
 # schedule), and TSan stays silent (halt_on_error); the -DCLEVER_SIM build gives the same
-$B c tests/sim/workers.clv -o "$OUT/workers.c"
-$B c tests/sim/bank.clv -o "$OUT/bank_par.c"
+$B c tests/sim/workers.clvr -o "$OUT/workers.c"
+$B c tests/sim/bank.clvr -o "$OUT/bank_par.c"
 cat > "$OUT/workers_main.c" <<'C'
 #include <stdint.h>
 #include <stdio.h>
@@ -97,8 +97,8 @@ int main(void) {
 }
 C
 printf '#include <stdint.h>\n#include <stdio.h>\nuint64_t atomic(uint64_t);\nint main(void) { printf("%%llu\\n", (unsigned long long)atomic(10)); return 0; }\n' > "$OUT/bank_atomic_main.c"
-want_w="$($B run tests/sim/workers.clv fan 20000) $($B run tests/sim/workers.clv stages 300) $($B run tests/sim/workers.clv fan 3)"
-want_b=$($B run tests/sim/bank.clv atomic 10)
+want_w="$($B run tests/sim/workers.clvr fan 20000) $($B run tests/sim/workers.clvr stages 300) $($B run tests/sim/workers.clvr fan 3)"
+want_b=$($B run tests/sim/bank.clvr atomic 10)
 for b in "executor|-O2" "executor-tsan|-O1 -g -fsanitize=thread" "sim|-O2 -DCLEVER_SIM"; do
   name=${b%%|*}
   read -r -a flags <<<"${b#*|}"
@@ -114,13 +114,13 @@ for b in "executor|-O2" "executor-tsan|-O1 -g -fsanitize=thread" "sim|-O2 -DCLEV
       fi
     done
   done
-  echo "ok   suspend tasks ($name): workers.clv and the atomic bank, 1, 4 and 16 threads, $(runs "$name") runs each"
+  echo "ok   suspend tasks ($name): workers.clvr and the atomic bank, 1, 4 and 16 threads, $(runs "$name") runs each"
 done
 # shared state (SPEC-v3 §10.12): atomics and a locked class from four tasks, natively on 1, 4
 # and 16 threads, under ThreadSanitizer and on the seeded scheduler, against the interpreter
-$B c tests/sim/shared.clv -o "$OUT/shared.c"
+$B c tests/sim/shared.clvr -o "$OUT/shared.c"
 printf '#include <stdint.h>\n#include <stdio.h>\nuint64_t atomics(uint64_t);\nuint64_t locked(uint64_t);\nint main(void) { printf("%%llu %%llu\\n", (unsigned long long)atomics(20000), (unsigned long long)locked(2000)); return 0; }\n' > "$OUT/shared_main.c"
-want_s="$($B run tests/sim/shared.clv atomics 20000) $($B run tests/sim/shared.clv locked 2000)"
+want_s="$($B run tests/sim/shared.clvr atomics 20000) $($B run tests/sim/shared.clvr locked 2000)"
 for b in "executor|-O2" "executor-tsan|-O1 -g -fsanitize=thread" "sim|-O2 -DCLEVER_SIM" "executor-O3|-O3"; do
   name=${b%%|*}
   read -r -a flags <<<"${b#*|}"
@@ -136,11 +136,11 @@ for b in "executor|-O2" "executor-tsan|-O1 -g -fsanitize=thread" "sim|-O2 -DCLEV
 done
 # the benchmark programs (bench/tasks) at -O3, where the C compiler reorders the most (the
 # shared state must not be read across the task lock), 1, 4 and 18 threads, 10 runs each
-$B c bench/tasks/tasks.clv -o "$OUT/tasks.c"
+$B c bench/tasks/tasks.clvr -o "$OUT/tasks.c"
 $CC -std=c11 -O3 -w "$OUT/tasks.c" bench/tasks/driver.c runtime/clever_rt.c -o "$OUT/tasks_o3" -lpthread
 for job in "crawl 20000 16 50" "pipeline 5000 50" "fanout 5000 50"; do
   read -r -a jw <<<"$job"
-  want=$($B run bench/tasks/tasks.clv "${jw[@]}")
+  want=$($B run bench/tasks/tasks.clvr "${jw[@]}")
   args=("${jw[@]}"); while [[ ${#args[@]} -lt 4 ]]; do args+=(0); done
   for threads in 1 4 18; do
     for run in $(seq 1 10); do

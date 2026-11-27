@@ -1,5 +1,5 @@
 /* Hand-written CUDA C++ 256-bit Pasta Fq Montgomery multiplication baseline matching
- * tests/cases/gpu_msm.clv `fqMulChainBatch` bit-for-bit. Compiled with `nvcc -O3`. */
+ * tests/cases/gpu_msm.clvr `fqMulChainBatch` bit-for-bit. Compiled with `nvcc -O3`. */
 #include <cuda_runtime.h>
 #include <stdint.h>
 #include <stdio.h>

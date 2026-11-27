@@ -1,4 +1,4 @@
-/* ML-KEM-768 driver for bench/scoreboard.py, shared by Clever (lib/crypto/mlkem768.clv)
+/* ML-KEM-768 driver for bench/scoreboard.py, shared by Clever (lib/crypto/mlkem768.clvr)
    and libcrux: the implementation is chosen at link time with -DPFX= (empty for Clever,
    rs_ for the baseline), the operation at run time.
 

@@ -1,4 +1,4 @@
-/* bench/hashmap/run.sh: time one export of hashmap.clv. Usage: driver OP N REPS MODE; prints
+/* bench/hashmap/run.sh: time one export of hashmap.clvr. Usage: driver OP N REPS MODE; prints
  * `OP N result best_seconds` (best of REPS runs). MODE: 0 HashMap (FoldHasher), 1 HashMap
  * (SipHash-1-3), 2 Map (B+tree). The separate shared op uses mode 0 or 1. */
 #include <inttypes.h>

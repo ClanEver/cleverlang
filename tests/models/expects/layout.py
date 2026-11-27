@@ -1,5 +1,5 @@
-"""Expected outputs of the layout cases of SPEC-v3 §6.13 (tests/cases/layout_hints.clv,
-musttail_cycle.clv) and of tests/cases/shared_locked_alias.clv. Loaded by
+"""Expected outputs of the layout cases of SPEC-v3 §6.13 (tests/cases/layout_hints.clvr,
+musttail_cycle.clvr) and of tests/cases/shared_locked_alias.clvr. Loaded by
 tools/gen_case_expects.py, which calls `register`.
 
 A hint is its argument and `@musttail` calls are calls, so each model is the program with

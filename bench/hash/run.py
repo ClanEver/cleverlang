@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""bench/hash: std's FoldHasher and SipHasher (lib/std/hash.clv) against Rust's hashers.
+"""bench/hash: std's FoldHasher and SipHasher (lib/std/hash.clvr) against Rust's hashers.
 
-Builds hash.clv (`clever c`, clang -O3 -mcpu=native) and bench/hash/rust (cargo --release,
+Builds hash.clvr (`clever c`, clang -O3 -mcpu=native) and bench/hash/rust (cargo --release,
 -C target-cpu=native, fat LTO), checks that Clever's SipHash-1-3 and SipHash-2-4 sums equal the
 siphasher crate's and FoldHasher's foldhash's (fast, FixedState) on every row (the same byte
 stream and keys, so the same hashes), then times each row:
@@ -31,13 +31,13 @@ def main():
     p.add_argument("--out", type=Path, default=ROOT / "out/hash")
     p.add_argument("--lens", default=",".join(map(str, LENS)))
     p.add_argument("--base-std", type=Path,
-                   help="also time hash.clv built against this lib/std (e.g. main's) as base:*")
+                   help="also time hash.clvr built against this lib/std (e.g. main's) as base:*")
     o = p.parse_args()
     o.out.mkdir(parents=True, exist_ok=True)
-    sh(o.compiler, "c", HERE / "hash.clv", "-o", o.out / "hash.c")
+    sh(o.compiler, "c", HERE / "hash.clvr", "-o", o.out / "hash.c")
     sh("clang", "-std=c11", "-O3", "-mcpu=native", "-w", o.out / "hash.c", HERE / "driver.c",
        "-o", o.out / "hash")
-    sh(o.compiler, "c", HERE / "seeded.clv", "-o", o.out / "seeded.c")
+    sh(o.compiler, "c", HERE / "seeded.clvr", "-o", o.out / "seeded.c")
     sh("clang", "-std=c11", "-O3", "-mcpu=native", "-w", "-DSEEDED", o.out / "seeded.c",
        HERE / "driver.c", "-o", o.out / "seeded")
     subprocess.check_call(["cargo", "build", "--release", "-q"], cwd=HERE / "rust")
@@ -46,9 +46,9 @@ def main():
     if o.base_std:
         bd = o.out / "base"
         bd.mkdir(exist_ok=True)
-        (bd / "hash.clv").write_text((HERE / "hash.clv").read_text())
+        (bd / "hash.clvr").write_text((HERE / "hash.clvr").read_text())
         (bd / "clever.toml").write_text(f'[deps]\nstd = {{ path = "{o.base_std.resolve()}" }}\n')
-        sh(o.compiler, "c", bd / "hash.clv", "-o", bd / "hash.c")
+        sh(o.compiler, "c", bd / "hash.clvr", "-o", bd / "hash.c")
         sh("clang", "-std=c11", "-O3", "-mcpu=native", "-w", bd / "hash.c", HERE / "driver.c",
            "-o", bd / "hash")
         base = bd / "hash"

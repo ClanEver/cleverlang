@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Correctness of bench/json before any timing: the native build of json.clv (through
+"""Correctness of bench/json before any timing: the native build of json.clvr (through
 `bench dump`, with guard pages after every input) against the independent model of
 model.py, Python's json module and simdjson.
 

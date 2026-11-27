@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Suspend-task benchmarks (SPEC-v3 §10.9 C5): bench/tasks/tasks.clv compiled by `clever c`
+# Suspend-task benchmarks (SPEC-v3 §10.9 C5): bench/tasks/tasks.clvr compiled by `clever c`
 # on the multi-core task executor of runtime/clever_rt.c, against the same programs on
 # tokio (bench/tasks/rust). Each row: best of REPS runs, on 1 thread and on all cores
 # (CLEVER_THREADS / TOKIO_WORKERS); results must be equal. Also the seeded single-thread
@@ -13,7 +13,7 @@ CC=${CC:-clang}
 OUT=out/tasks
 mkdir -p "$OUT"
 ALL=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
-.lake/build/bin/clever c bench/tasks/tasks.clv -o "$OUT/tasks.c"
+.lake/build/bin/clever c bench/tasks/tasks.clvr -o "$OUT/tasks.c"
 $CC -std=c11 -O3 -w "$OUT/tasks.c" bench/tasks/driver.c runtime/clever_rt.c -o "$OUT/clever" -lpthread
 $CC -std=c11 -O3 -w -DCLEVER_SIM "$OUT/tasks.c" bench/tasks/driver.c runtime/clever_rt.c -o "$OUT/clever_sim" -lpthread
 (cd bench/tasks/rust && cargo build --release --offline -q)

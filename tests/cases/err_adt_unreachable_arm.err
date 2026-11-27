@@ -1,1 +1,1 @@
-err_adt_unreachable_arm.clv:7:3: unreachable arm: `A` is already covered
+err_adt_unreachable_arm.clvr:7:3: unreachable arm: `A` is already covered

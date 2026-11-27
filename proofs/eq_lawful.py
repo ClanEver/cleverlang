@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Proof check for `Eq.lawful` and the `Eq` laws proven in the Lean model (SPEC-v3 §3.4).
 
-  1. `clever prove tests/cases/derive_eq_lawful.clv` must report: every `Eq.lawful<T>` and every `Eq`
+  1. `clever prove tests/cases/derive_eq_lawful.clvr` must report: every `Eq.lawful<T>` and every `Eq`
      law of the derived impls, the hand-written `Pair` impl and the signed integers `proven`
      (Lean, axiom audit: no axiom beyond propext, Classical.choice, Quot.sound); the
      unsigned integers' and `Bool`'s `Eq` laws `proven (clever kernel)`; the laws of the
@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, "tests", "cases", "derive_eq_lawful.clv")
+SRC = os.path.join(ROOT, "tests", "cases", "derive_eq_lawful.clvr")
 OUT = os.path.join(ROOT, "out", "eq-proofs")
 CLEVER = os.path.join(ROOT, ".lake", "build", "bin", "clever")
 KERNEL = "proven (clever kernel)"
@@ -60,7 +60,7 @@ def mutant(k, old, new):
         return f"mutant {k}: `{old}` occurs {text.count(old)} times, expected once"
     d = os.path.join(OUT, f"mutant{k}")
     os.makedirs(d, exist_ok=True)
-    path = os.path.join(d, "derive_eq_lawful.clv")
+    path = os.path.join(d, "derive_eq_lawful.clvr")
     open(path, "w").write(text.replace(old, new))
     got = prove(path, f"mutant{k}")
     if isinstance(got, str):

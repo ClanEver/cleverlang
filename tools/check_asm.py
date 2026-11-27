@@ -5,7 +5,7 @@ Each tests/asm/NAME.toml names a Clever source, an exported function and what it
 assembly (`clever c` + clang -O3 -S) must look like. Owners add checks by adding a file;
 this tool does not change (SPEC-v1 §13.2).
 
-  source   = "tests/cases/carry_basic.clv"   # relative to the repository root
+  source   = "tests/cases/carry_basic.clvr"   # relative to the repository root
   function = "add4"                           # an exported function
   arch     = "arm64"                          # the check is skipped on other machines
   flags    = ["-O3"]                          # optional clang flags (default -O3)

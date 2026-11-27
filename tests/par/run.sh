@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The CPU runtime of `par for` (SPEC-v1 §10.7): runtime/clever_rt.c on its own
-# (tests/par/rt_test.c), and examples/par_hash.clv on 50 seeded sizes from 0 to 2^20 bytes
+# (tests/par/rt_test.c), and examples/par_hash.clvr on 50 seeded sizes from 0 to 2^20 bytes
 # of leaves, built with the runtime, with -DCLEVER_RT_SEQUENTIAL, with ThreadSanitizer,
 # and with the pthread pool (-DCLEVER_RT_FORCE_PTHREAD, the default off macOS) with and
 # without ThreadSanitizer, each run with CLEVER_THREADS unset, 1, 2 and 16. Every output
@@ -8,7 +8,7 @@
 # (halt_on_error: a report fails the run). On macOS TSan does not report races between
 # dispatch_apply iterations (a deliberate race is reported in the pthread build only), so
 # the pthread-tsan build is the one that checks the runtime and the loop bodies for races.
-# The same builds run tests/cases/conc_nested.clv through tests/par/nested_driver.c
+# The same builds run tests/cases/conc_nested.clvr through tests/par/nested_driver.c
 # (recursive fork-join, nested `par for` and parallel `let`, SPEC-v3 §10.4): every output
 # must equal the sequential build's.
 #
@@ -20,10 +20,10 @@ OUT=out/par
 mkdir -p "$OUT"
 export TSAN_OPTIONS="halt_on_error=1 exitcode=66"
 
-.lake/build/bin/clever c examples/par_hash.clv -o "$OUT/par_hash.c"
+.lake/build/bin/clever c examples/par_hash.clvr -o "$OUT/par_hash.c"
 read -r -a sizes <<<"$(python3 tests/par/check.py sizes)"
 python3 tests/par/check.py expect > "$OUT/expect.txt"
-.lake/build/bin/clever c tests/cases/conc_nested.clv -o "$OUT/conc_nested.c"
+.lake/build/bin/clever c tests/cases/conc_nested.clvr -o "$OUT/conc_nested.c"
 $CC -std=c11 -w -O2 -DCLEVER_RT_SEQUENTIAL tests/par/nested_driver.c "$OUT/conc_nested.c" runtime/clever_rt.c -o "$OUT/nested_ref"
 "$OUT/nested_ref" > "$OUT/nested_expect.txt"
 

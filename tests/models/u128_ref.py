@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference model of examples/u128.clv; prints examples/u128.expect.
+"""Reference model of examples/u128.clvr; prints examples/u128.expect.
 
   python3 tests/models/u128_ref.py > examples/u128.expect
 """

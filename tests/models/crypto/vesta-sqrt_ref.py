@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected values for lib/crypto/vesta-sqrt.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+"""Expected values for lib/crypto/vesta-sqrt.clvr (SPEC-v1 §1.2 rule 5: never from Clever).
 
   python3 tests/models/crypto/vesta-sqrt_ref.py expect   # tests/crypto/vesta-sqrt.expect (all targets)
   python3 tests/models/crypto/vesta-sqrt_ref.py native   # tests/crypto/vesta-sqrt.native.expect (C, wasm)

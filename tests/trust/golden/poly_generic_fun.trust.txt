@@ -9,23 +9,23 @@ assumed    mono instances           16 (`.mono` theorems not checked: no manifes
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            CPU                      executes the instructions as documented
 
-function swapped  (tests/cases/poly_generic_fun.clv:41)
+function swapped  (tests/cases/poly_generic_fun.clvr:41)
   checks      remaining      bounds 2
               removed        bounds (branch) 2
   schedule    reordered      2 regions (16 items), validated
-function points  (tests/cases/poly_generic_fun.clv:46)
+function points  (tests/cases/poly_generic_fun.clvr:46)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function nested  (tests/cases/poly_generic_fun.clv:51)
+function nested  (tests/cases/poly_generic_fun.clvr:51)
   checks      remaining      none
   schedule    reordered      1 regions (21 items), validated
-function rotate<U64>  (tests/cases/poly_generic_fun.clv:20)
+function rotate<U64>  (tests/cases/poly_generic_fun.clvr:20)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function swapIn<U16>  (tests/cases/poly_generic_fun.clv:21)
+function swapIn<U16>  (tests/cases/poly_generic_fun.clvr:21)
   checks      remaining      bounds 2
               removed        bounds (branch) 2
   schedule    reordered      1 regions (8 items), validated
-function rotate<U8>  (tests/cases/poly_generic_fun.clv:20)
+function rotate<U8>  (tests/cases/poly_generic_fun.clvr:20)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated

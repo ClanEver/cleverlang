@@ -14,22 +14,22 @@ trusted    Lean kernel              checks every proof listed as proven
            CPU                      executes the instructions as documented
 manifest   proofs                   OUT/eff_stf.proofs.json (not re-verified: `clever prove --verify OUT/eff_stf.proofs.json`)
 
-function Ledger$get  (tests/cases/eff_stf.clv:10)
+function Ledger$get  (tests/cases/eff_stf.clvr:10)
   checks      remaining      none
               removed        bounds (branch) 1
-function Ledger$set  (tests/cases/eff_stf.clv:11)
+function Ledger$set  (tests/cases/eff_stf.clvr:11)
   checks      remaining      none
               removed        bounds (branch) 1
-function total  (tests/cases/eff_stf.clv:26)
+function total  (tests/cases/eff_stf.clvr:26)
   checks      remaining      none
   schedule    reordered      1 regions (11 items), validated
-function transfer  (tests/cases/eff_stf.clv:30)
+function transfer  (tests/cases/eff_stf.clvr:30)
   laws        transfer.ensures.0  proven  (total(s) == total(old(s)))
   checks      remaining      none
               removed        bounds (branch) 2, overflow (linear (2 facts, certificate checked)) 1
               not used       transfer.ensures.0  proven, not used: a call
   schedule    reordered      1 regions (4 items), validated
-function twoTransfers  (tests/cases/eff_stf.clv:60)
+function twoTransfers  (tests/cases/eff_stf.clvr:60)
   checks      remaining      overflow 1
               removed        bounds (branch) 4, overflow (range) 1, overflow (linear (2 facts, certificate checked)) 2
   schedule    reordered      3 regions (10 items), validated

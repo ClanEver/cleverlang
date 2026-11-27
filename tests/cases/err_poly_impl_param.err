@@ -1,1 +1,1 @@
-err_poly_impl_param.clv:4:6: type parameter `T` of `impl Sized for Box<U32>` does not occur in the head (SPEC-v3 §3.4 rule 4)
+err_poly_impl_param.clvr:4:6: type parameter `T` of `impl Sized for Box<U32>` does not occur in the head (SPEC-v3 §3.4 rule 4)

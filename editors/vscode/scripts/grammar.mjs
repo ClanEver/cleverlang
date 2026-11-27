@@ -113,7 +113,7 @@ function grammar() {
     $schema: "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
     name: "Clever",
     scopeName: "source.clever",
-    fileTypes: ["clv", "clvs"],
+    fileTypes: ["clvr", "clv", "clvs"],
     patterns: [{ include: "#toplevel" }],
     repository: {
       toplevel: {

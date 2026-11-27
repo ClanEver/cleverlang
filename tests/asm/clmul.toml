@@ -1,7 +1,7 @@
-# SPEC-v1 §8: the intrinsics clmulLo and clmulHi (Clever/Prelude/hw.clv, arms in
+# SPEC-v1 §8: the intrinsics clmulLo and clmulHi (Clever/Prelude/hw.clvr, arms in
 # Clever/Prim/Hw.lean) on an arm64 CPU with the AES extension are one PMULL and one PMULL2,
 # with no call and no loop of the reference body.
-source = "tests/hw/clmul_kernel.clv"
+source = "tests/hw/clmul_kernel.clvr"
 function = "clmulLoHi"
 arch = "arm64"
 flags = ["-O3", "-march=armv8.2-a+aes"]

@@ -349,13 +349,13 @@ subtler stays a branch for LLVM to remove or keep; `clever trust` counts what re
 
 ### 3.8 Required tests
 
-`tests/cases/sl_*.clv` with Python models: index and `sub` at 0, `len-1`, `len`, `len+1`,
+`tests/cases/sl_*.clvr` with Python models: index and `sub` at 0, `len-1`, `len`, `len+1`,
 `2^64-1`; empty slices; nested `sub`; `sub` passed as `&Array<U8, 64>`; all twelve load/store
 helpers at every offset 0..8 of a 16-byte buffer and at the last valid offset; `copyFrom`
 with equal and unequal lengths; `fill`; `&mut` results visible to the caller; an array
 `const` as `&Slice`; chunk loops with one, two and three sources, `len` not a multiple of
 `N`, `len < N`, empty sources, unequal counts (trap), a `&mut` chunk written and a read-only
-one. `err_sl_*.clv`: `chunksExact(0)`, a non-constant chunk size, one writable root in two
+one. `err_sl_*.clvr`: `chunksExact(0)`, a non-constant chunk size, one writable root in two
 sources, the source root named in the body; slice in `val`, in a record, as a result; `&mut` slice
 of a `val`; same root passed twice; `Slice<U128>`; store through `&`. A wasm test that calls
 an export with a buffer placed above `__heap_base`. One Flow-optimizer test that counts trap
@@ -413,10 +413,10 @@ component. No tuple operation traps by itself.
 
 ### 4.5 Status and tests
 
-Everything is tested. `tests/cases/tup_*.clv`: two to eight components of mixed widths
+Everything is tested. `tests/cases/tup_*.clvr`: two to eight components of mixed widths
 including `Bool` and `U128`; tuple through `if`, `when`, early `return`; evaluation order
 with a trapping second component; tuple-returning `export` on every target; `_` patterns.
-`err_tup_*.clv`: tuple parameter, tuple `var`, arity mismatch, nested tuple, tuple in array.
+`err_tup_*.clvr`: tuple parameter, tuple `var`, arity mismatch, nested tuple, tuple in array.
 
 ### 4.6 Small arrays by value (optimized pipeline only)
 
@@ -441,8 +441,8 @@ constant arguments and the caller's facts reach the body's checks:
 function is printed `static inline __attribute__((always_inline))` if it is an `inline fun`
 with a remaining copy, a `clv_hw_*` wrapper (§8), or a non-exported function with a `Vec`
 parameter or result (256- and 512-bit vectors are otherwise passed in memory on arm64).
-Tests: `tests/cases/inl_*.clv` (results equal the non-inline copy; a trap inside an inlined
-body), `err_inl_*.clv` (`inline export`), and a Flow test that the NTT layer above has zero
+Tests: `tests/cases/inl_*.clvr` (results equal the non-inline copy; a trap inside an inlined
+body), `err_inl_*.clvr` (`inline export`), and a Flow test that the NTT layer above has zero
 trap sites.
 
 ---
@@ -498,7 +498,7 @@ limit, not something Clever can fix. `tools/check_asm.py` pins the good form (§
 which clang lowers to `rbit` + `clz` / `clz` on AArch64; both wasm routes and the Lean model
 use the same branch-free binary search (`expand?`: for k = 32, 16, .., 1 below the width, if
 the low (high) k bits are zero, count k and shift them out; a 0 left at the end counts one
-more); interp `Prim.eval`. Tests: `tests/cases/bitcount.clv` (every width, 0, 1, powers of
+more); interp `Prim.eval`. Tests: `tests/cases/bitcount.clvr` (every width, 0, 1, powers of
 two, all ones) against Python's `bit_length`. Rejected on a secret operand (§9.2: the C
 lowering tests for zero).
 | interp | `Prim.eval` over naturals | existing | `Prim.eval` |
@@ -506,14 +506,14 @@ lowering tests for zero).
 ### 5.3 Status and tests
 
 Tested; the lowering to add-with-carry instructions is a performance expectation, not a
-semantic one. Tests: `tests/cases/carry_*.clv` with Python models over the edge grid
+semantic one. Tests: `tests/cases/carry_*.clvr` with Python models over the edge grid
 `{0, 1, 2^w-2, 2^w-1, 2^(w-1)} × same × {false, true}` plus 200 fixed random triples, both
 widths; a 4-limb and a 6-limb add, sub and Montgomery multiply against Python big integers
-(`examples/fe25519.clv`, `examples/mont.clv`); `select` evaluating a trapping unselected
+(`examples/fe25519.clvr`, `examples/mont.clvr`); `select` evaluating a trapping unselected
 operand (must trap); `byteSwap` at each width. `tools/check_asm.py` (new): compile `add4`
 with clang `-O3` for arm64 and fail unless the function body is one `adds` and three `adcs`
 with no `cset` between them; the same for `sub4` with `subs` / `sbcs`; and no `cset`
-inside a multiplication row of `examples/mont.clv` at 4 and at 6 limbs. `Clever/Tests/Carry`
+inside a multiplication row of `examples/mont.clvr` at 4 and at 6 limbs. `Clever/Tests/Carry`
 holds the `emitLean` and `expand?` differentials of §2 F3 (a borrow computed as `a < b`,
 dropping `c`, must fail there).
 
@@ -690,12 +690,12 @@ check between the two calls.
 
 ### 6.7 Required tests
 
-`tests/cases/req_*.clv`: a false `requires` traps `precondition failed` from an internal call
+`tests/cases/req_*.clvr`: a false `requires` traps `precondition failed` from an internal call
 and from an export; clause order (first false clause wins; a trapping clause reports its own
 reason); `requires` reading a `&` array; `ensures` with `result`, `result.1`, `old`; a
-function with only `ensures` is not split (inspect `clever flow`). `err_req_*.clv`:
+function with only `ensures` is not split (inspect `clever flow`). `err_req_*.clvr`:
 assignment in a clause, `ensures` on `extern`, `old` of a by-value parameter, `result` in
-`requires`. `tests/contracts/run.sh`: for `examples/goldilocks_contracts.clv` (the field code
+`requires`. `tests/contracts/run.sh`: for `examples/goldilocks_contracts.clvr` (the field code
 with contracts and proofs), run `clever prove`, then compile with and without
 `--use-proofs`, and check (a) both builds agree on all vectors, (b) the trust report lists
 the discharged preconditions, (c) the number of trap sites drops, (d) editing one token of
@@ -836,7 +836,7 @@ model: each byte value as the index of each lane, tables loaded and constant);
 tables, on x86-64 under Rosetta 2 too; no conditional branch and no data-dependent address in
 the code clang makes of any arm, in both wasm routes or in the JS);
 `tests/asm/tbl16.toml`. The laws `tree_in_range` and `tree_out_of_range` (the tree of masked
-selects, one lane) and `pshufb_index` (the x86 rule) of `tests/cases/vec_tbl16.clv` are proven by the Clever kernel;
+selects, one lane) and `pshufb_index` (the x86 rule) of `tests/cases/vec_tbl16.clvr` are proven by the Clever kernel;
 they are about scalar Clever copies of the two forms, which the tests tie to the generated
 code.
 
@@ -1037,20 +1037,20 @@ testing first); tactic support for `Vector` goals is not promised. Vector operat
 outside the Clever kernel's fragment (SPEC-v3 §9): `proof by bv` on a `law` over vector values
 fails with `not in the kernel fragment`, naming `Vec`. Such a law is tested (`clever test`),
 or proven against the Lean model by `proof by lean:` (`tbl16_rule`, every lane of `tbl16`, and
-`eor3_vec_is_xor` in `tests/cases/vec_tbl16.clv`).
+`eor3_vec_is_xor` in `tests/cases/vec_tbl16.clvr`).
 
 ### 7.6 Required tests
 
 `tests/vec/run.sh`: for every primitive and every allowed `(T, N)`, a generated program
 applies it to 1,000 seeded random inputs plus the edge lanes `{0, 1, 2^b-1, 2^(b-1)}`, and
 the C result (native, `-O0` and `-O3`), the wasm-c result and `VecPrim.eval` must agree.
-`tests/cases/vec_*.clv` with Python models: each row of §7.1; loads and stores at offsets
+`tests/cases/vec_*.clvr` with Python models: each row of §7.1; loads and stores at offsets
 0..3 and at the last valid offset; out-of-range load traps; `from` between every pair of
 lane widths; shuffles including duplicates; local `Array<Vec<..>, M>` with constant and
 variable indices and an out-of-range index. `mulHiDbl*` and `sar` include the lanes
 `2^(b-1)` and `2^(b-1) ± 1` in every position. `Clever/Tests/VecPrim` holds the `emitLean`
-differential of §2 F3 for every vector primitive. `err_vec_*.clv`: each rule of §7.2.
-`examples/chacha20.clv` against RFC 8439 vectors on interp, C, wasm-c and lean.
+differential of §2 F3 for every vector primitive. `err_vec_*.clvr`: each rule of §7.2.
+`examples/chacha20.clvr` against RFC 8439 vectors on interp, C, wasm-c and lean.
 
 ---
 
@@ -1061,7 +1061,7 @@ Owner: Vector.
 ### 8.1 Design
 
 A hardware intrinsic **is its reference implementation**: an ordinary Clever function in the
-prelude `Clever/Prelude/hw.clv`, marked `@hw("name")`. The prelude is embedded in the
+prelude `Clever/Prelude/hw.clvr`, marked `@hw("name")`. The prelude is embedded in the
 compiler and added to a program only when the program names one of its functions, so other
 programs are unaffected. `@hw` is rejected in user files.
 
@@ -1149,7 +1149,7 @@ Boyar and Peralta on bit planes in `U64` words. One block fills a quarter of the
 four blocks fill them all, so `aesEncRound4` costs about a third of four `aesEncRound` where the
 reference is the code. AES-128-ECB over 16 KiB on an M5 Max, MB/s, one block and four blocks
 per round call: `-DCLEVER_NO_HW` 88 and 273, `clever wasm` (Node 24) 91 and 270, `clever wasm
---direct` 89 and 269. With the instructions, AES-128-CTR over 16 KiB (`lib/crypto/aes.clv`,
+--direct` 89 and 269. With the instructions, AES-128-CTR over 16 KiB (`lib/crypto/aes.clvr`,
 `aes128_ctr32`): 18.6 GB/s, OpenSSL 18.4, a loop of eight blocks in C with the same
 instructions 20.0.
 
@@ -1163,7 +1163,7 @@ functions, because their references are one-line expressions.
 
 ### 8.3 Constant time
 
-Every intrinsic of `Clever/Prelude/hw.clv` is constant time: there is no variable-time
+Every intrinsic of `Clever/Prelude/hw.clvr` is constant time: there is no variable-time
 exemption. A call takes secrets in any parameter, without `declassify`. **If one argument is
 secret** (a value, or memory borrowed by `&` or `&mut`), **every result is secret**, each
 component of a tuple too, and all memory the call borrows by `&mut` must be declared secret.
@@ -1187,9 +1187,9 @@ assumed (§9.4).
 | Instruction equals reference | **assumed**, tested as below; listed by `clever trust` (C target) |
 | Fallback is used when the feature is absent | tested with `-DCLEVER_NO_HW` |
 
-**Landed (SHA only).** The prelude `Clever/Prelude/hw.clv` holds `sha256Rounds4`,
+**Landed (SHA only).** The prelude `Clever/Prelude/hw.clvr` holds `sha256Rounds4`,
 `sha256Sched4`, `sha512Rounds2` and `sha512Sched2`; `Clever/Prim/Hw.lean` holds their C arms.
-`lib/crypto/sha256.clv` and `sha512.clv` use them in `compressHw`, which the exports call;
+`lib/crypto/sha256.clvr` and `sha512.clvr` use them in `compressHw`, which the exports call;
 the scalar `compress` stays as the portable reference (`sha256_portable`,
 `sha512_portable`, law `compressHw_spec`, tested). On the M5 (OrbStack Linux VM) the hardware
 path hashes 1 MiB 5.7x (SHA-256) and 2.0x (SHA-512) faster than the scalar code and ties
@@ -1204,7 +1204,7 @@ body runs at the speed of the scalar code. Status of the tests below:
   `lib/crypto` with the instructions, with `-DCLEVER_NO_HW` and on wasm), and
   `tests/asm/sha256_hw.toml`, `sha512_hw.toml` (exact `sha256h/h2/su0/su1` and
   `sha512h/h2/su0/su1` counts of one block). The known answers use `lib/crypto` instead of
-  separate `examples/sha*_hw.clv`.
+  separate `examples/sha*_hw.clvr`.
 - On Linux aarch64 clang targets plain armv8-a, so the hardware builds name
   `-march=armv8.2-a+sha2+sha3`; Apple clang's default arm64 CPU has the extensions.
 - **`clmulLo` (2026-11-14).** The prelude's `clmulLo` is the carry-less product of the low
@@ -1218,7 +1218,7 @@ body runs at the speed of the scalar code. Status of the tests below:
 - **Keccak (2026-11-11, `crypto-speed`).** `keccakP1600(s)` and `keccakP1600x2(s0, s1)`
   on `&mut Array<U64, 25>`: reference body the scalar FIPS 202 round; C arm (under
   `__ARM_FEATURE_SHA3`) one `uint64x2_t` per lane, a round in 10 EOR3, 5 RAX1, 24 XAR, 25
-  BCAX and 2 EOR, the second state of `x2` in the upper halves. `lib/crypto/keccak.clv`'s
+  BCAX and 2 EOR, the second state of `x2` in the upper halves. `lib/crypto/keccak.clvr`'s
   `keccakF1600` and `keccakF1600x2` are these intrinsics; ML-KEM-768 samples its matrix and
   noise two polynomials at a time. Tested by `tests/hw/keccak.py` (both builds and the
   FIPS 202 model of `tests/models/crypto/keccak_ref.py` on 10,000 pairs of states, the
@@ -1232,13 +1232,13 @@ body runs at the speed of the scalar code. Status of the tests below:
   the Arm build, the `-DCLEVER_NO_HW` build, an x86-64 build run by Rosetta 2 on a Mac, the
   model; the interpreter on 518), `tests/cases/hw_aes` (every target: the FIPS 197 and SP
   800-38A vectors for the three key sizes, both directions, the whole S-box) and the two
-  assembly checks above. `clever prove tests/hw/aes_kernel.clv` proves `@noabort(strict)`.
+  assembly checks above. `clever prove tests/hw/aes_kernel.clvr` proves `@noabort(strict)`.
 - **Secret operands (2026-11-25).** `tests/cases/sec_hw` (every intrinsic family on secrets,
   every target) and `err_sec_hw_*`: a result that decides a branch, indexes, is returned as
   public, is stored in public memory or enters checked arithmetic; one secret operand of
   several; a tuple component; a public `&mut` state beside a secret one; a wrapper, a helper
   and a GPU intrinsic, which stay monomorphic. ML-KEM-768 hashes its secrets this way
-  (`lib/crypto/keccak.clv`, the `..Secret` functions).
+  (`lib/crypto/keccak.clvr`, the `..Secret` functions).
 - Not done: x86 arms of the SHA, CRC and dot product intrinsics; AES on a GPU (`Vec` values
   and CPU intrinsics are outside the kernel profile, §10.5).
 
@@ -1296,7 +1296,7 @@ in the direct wasm backend a `Vec<U8, 16>` is 16 scalars, `Flow/Scalarize.lean`)
   helpers, as `strIsUtf8Vec` calls `strUtf8Run` under 64 bytes.)
 - **"The alternative computes the reference" is assumed**, as "the instruction computes
   the reference" is in §8.1. It is tested three ways: a law of the library states it
-  (`utf8_native_ref` in `lib/std/strings.clv`) and `clever test` runs it in the
+  (`utf8_native_ref` in `lib/std/strings.clvr`) and `clever test` runs it in the
   interpreter, where each name is its own body; every differential test compares the two,
   since the interpreter, wasm and JS run the reference and C the alternative; and the C
   build is compared natively with an independent decoder (`tests/std/textcheck`).
@@ -1439,11 +1439,11 @@ property; that the CPU's multiply, shift and vector instructions take data-indep
 | Machine code keeps it | assumed (clang); the `ctBool` barrier reduces the risk |
 | Each `declassify` is justified | assumed, listed by position |
 
-`tests/cases/sec_*.clv`: the three examples above; public-to-secret coercion at every
-position; secret arrays, slices, records, tuples, vectors. `err_sec_*.clv`: one program per
+`tests/cases/sec_*.clvr`: the three examples above; public-to-secret coercion at every
+position; secret arrays, slices, records, tuples, vectors. `err_sec_*.clvr`: one program per
 row of the rejection table and per construct in it (at least 20), plus `Secret<Secret<U8>>`,
 unannotated `var` assigned a secret, secret returned from a public function. A test that the
-C for a secret-labelled copy of `examples/goldilocks.clv` (with `+%` where needed) is
+C for a secret-labelled copy of `examples/goldilocks.clvr` (with `+%` where needed) is
 byte-identical to the public copy. `tools/check_asm.py`: `cswap`, `ctEq` and a hand-written
 mask select (`m = 0u64 -% (x < y).toU64(); b ^ ((a ^ b) & m)`) compiled at `-O3` contain no
 conditional branch other than the loop back edge, natively and in the wasm-c output (no
@@ -1552,8 +1552,8 @@ what the interpreter, the Lean model, `clever c` and both wasm routes run (in a 
 compiled by them the construct is that loop, nothing else). Only `clever metal` launches:
 
 ```sh
-clever metal F.clv -o out.c        # host C; each par(gpu) for is a call of its launch stub
-clever metal F.clv --msl           # the MSL of every kernel, to read
+clever metal F.clvr -o out.c        # host C; each par(gpu) for is a call of its launch stub
+clever metal F.clvr --msl           # the MSL of every kernel, to read
 clang -O3 out.c runtime/clever_metal.m -fobjc-arc -framework Metal -framework Foundation
 ```
 
@@ -1599,7 +1599,7 @@ threads run to completion: memory after a trap is unspecified (§1.2 rule 1).
 
 *Status*: the Flow checks above, the MSL printer, the Metal compiler, the GPU driver and
 the runtime are **trusted**; that a GPU run equals the interpreter is **tested**, on
-`tests/cases/gpu_*.clv` and the examples that use the construct, by `tests/metal/run.sh`
+`tests/cases/gpu_*.clvr` and the examples that use the construct, by `tests/metal/run.sh`
 (optimized and `--no-opt` kernels, every call compared with the independent `.expect` and
 with `clever run`, traps included; the no-device abort; `clever metal` equal to `clever c`
 for a program without the construct). It skips on a machine without a Metal device.
@@ -1613,13 +1613,13 @@ for a program without the construct). It skips on a machine without a Metal devi
 
 ### 10.7 Required tests
 
-`tests/cases/par_*.clv` (run on every target; sequential there except native C): chunk sizes
+`tests/cases/par_*.clvr` (run on every target; sequential there except native C): chunk sizes
 that divide and do not divide the length; `n > len`; `n = len + 1`; `n = 2^64 - 1` with
 `len = 5` (one chunk); `len == 0`; `n == 0` traps; a body that traps in chunk 3 of 8;
 captures of every allowed kind; the `chunksExact` form with one and two sources and with
-unequal counts (trap). `err_par_*.clv`: each rule of §10.2, including an `extern` call and a
+unequal counts (trap). `err_par_*.clvr`: each rule of §10.2, including an `extern` call and a
 `par for` reached through a called function.
-`tests/par/run.sh`: build `examples/par_hash.clv` with the runtime, with
+`tests/par/run.sh`: build `examples/par_hash.clvr` with the runtime, with
 `-DCLEVER_RT_SEQUENTIAL`, and with `-fsanitize=thread`; for 50 seeded sizes from 0 to 2^20
 bytes all three outputs must be identical and TSan silent; run with `CLEVER_THREADS` 1, 2
 and 16; the pthread pool is also built and tested on macOS with `-DCLEVER_RT_FORCE_PTHREAD`.
@@ -1631,7 +1631,7 @@ and 16; the pthread pool is also built and tested on macOS with `-DCLEVER_RT_FOR
 Exit codes for all tools: 0 success; 1 compile error; 2 usage or I/O error; 3 trap
 (`clever run`); **4** counterexample found; **5** surviving mutants; **6** unknown.
 
-### 11.1 `clever test F.clv [--law NAME] [--n 1000] [--seed S]`
+### 11.1 `clever test F.clvr [--law NAME] [--n 1000] [--seed S]`
 
 Owner: Safety/Parallel. Runs every law (and every `ensures` law) in the reference
 interpreter on generated inputs and prints counterexamples.
@@ -1658,12 +1658,12 @@ interpreter on generated inputs and prints counterexamples.
   FAIL law add_spec: claim is false
     a = 18446744069414584320
     b = 1
-    rerun: clever test F.clv --law add_spec --seed 7 --n 1000
+    rerun: clever test F.clvr --law add_spec --seed 7 --n 1000
   ```
 
   and exit code 4. Counterexamples are shrunk by trying, per parameter, 0, then halving.
 
-### 11.2 `clever spec-mutate F.clv [--fn NAME] [--max 200] [--n 300] [--seed S]`
+### 11.2 `clever spec-mutate F.clvr [--fn NAME] [--max 200] [--n 300] [--seed S]`
 
 Owner: Safety/Parallel. Asks whether the laws would notice a wrong implementation.
 
@@ -1684,7 +1684,7 @@ Owner: Safety/Parallel. Asks whether the laws would notice a wrong implementatio
   input on which the behaviors differ. Exit 5 if anything survived. A survivor means the
   specification is weak there; the fix is a law, not a change to the tool.
 
-#### `clever mutate F.clv [--fn NAME] [--max N] [--timeout 60] [--n 100] [--seed S] [--all] [--json] [-o FILE] [--cache DIR]`
+#### `clever mutate F.clvr [--fn NAME] [--max N] [--timeout 60] [--n 100] [--seed S] [--all] [--json] [-o FILE] [--cache DIR]`
 
 The same mutants, decided by proof (`Clever/Tools/ProveMutate.lean`; docs/guides/GATE.md).
 
@@ -1715,7 +1715,7 @@ The proofs of a mutant are checked against the mutated program in every step: th
 scripts name are elaborated by a front end that makes the same change
 (`Proof.kernelEntries`, `elab_`).
 
-### 11.3 `clever equiv F.clv f g [--n 10000] [--timeout 60]`
+### 11.3 `clever equiv F.clvr f g [--n 10000] [--timeout 60]`
 
 Owner: Safety/Parallel. `f` and `g` must have identical signatures.
 
@@ -1731,7 +1731,7 @@ Owner: Safety/Parallel. `f` and `g` must have identical signatures.
 Functions with slice parameters skip step 2 in v1 and can only answer `counterexample` or
 `unknown`.
 
-### 11.4 `clever prove F.clv [-o F.proofs.json] [--cache DIR] [--verify M] [--incremental]`
+### 11.4 `clever prove F.clvr [-o F.proofs.json] [--cache DIR] [--verify M] [--incremental]`
 
 Owner: Core. Runs Lean on the model and writes the **proof manifest**.
 
@@ -1811,7 +1811,7 @@ Owner: Core. Runs Lean on the model and writes the **proof manifest**.
 - **Manifest.**
 
   ```json
-  { "version": 1, "lean": "4.34.0", "source": "examples/goldilocks_contracts.clv",
+  { "version": 1, "lean": "4.34.0", "source": "examples/goldilocks_contracts.clvr",
     "laws": [
       { "name": "add.ensures.0", "kind": "ensures", "function": "add",
         "key": "sha256:9f2c…", "status": "proven",
@@ -1837,7 +1837,7 @@ Owner: Core. Runs Lean on the model and writes the **proof manifest**.
 
 Exit 0 if no law is `failed`; 4 if any is.
 
-### 11.5 `clever trust F.clv [--use-proofs M] [--target c|wasm] [--json] [--lines]`
+### 11.5 `clever trust F.clvr [--use-proofs M] [--target c|wasm] [--json] [--lines]`
 
 Owner: Core. Prints the trust report (§12). `--lines` adds the north-star metric of
 `THESIS.md`, using a `clever spec-mutate` result file if one is given (`--mutants R.json`),
@@ -1849,7 +1849,7 @@ and otherwise counting every function body as unpinned.
 mutants `proofs/check.sh` already uses, within the default budget, and passes the unmutated
 files; a law that traps is reported as failing; an `ensures` law whose body traps on some
 inputs passes, and one whose clause traps fails; seeds are reproducible. `clever spec-mutate`
-on `examples/goldilocks_laws.clv` kills every non-equivalent mutant of `add`, `sub`, `mul`,
+on `examples/goldilocks_laws.clvr` kills every non-equivalent mutant of `add`, `sub`, `mul`,
 and reports survivors for a copy of the file with the `_spec` laws removed. `clever equiv`
 answers `proven` for `canon` against a rewritten `canon`, `counterexample` for `add` against
 `addRaw`, and `unknown` for two Poseidon2 variants. `clever prove` twice in a row starts
@@ -1866,7 +1866,7 @@ it must not produce an assume).
 `clever trust` prints, for the chosen target:
 
 ```
-function add  (examples/goldilocks_contracts.clv:12)
+function add  (examples/goldilocks_contracts.clvr:12)
   laws        add.ensures.0  proven  [sha256:9f2c…; axioms: propext]
               add_comm       tested  (1256 inputs)
   checks      remaining      overflow 0, bounds 0, shift 0, div 0, precondition 2
@@ -1899,7 +1899,7 @@ The data comes from: the Core program (laws, Elab's elided checks), an elision l
 `Flow/Optimize` returns alongside the module (function, trap reason, justification), the
 final Flow (remaining trap sites by reason), and the manifest.
 
-Required test: a golden-file test of the report for `examples/goldilocks_contracts.clv` with
+Required test: a golden-file test of the report for `examples/goldilocks_contracts.clvr` with
 and without `--use-proofs`, and a check that the counts of remaining trap sites equal the
 number of `__builtin_trap()` reachable sites in the emitted C for three programs.
 
@@ -1915,10 +1915,10 @@ and `clever c` warn when a `val` declares the name of a `var` of an enclosing sc
 same function (not for a `val` over a `val` or a parameter):
 
 ```
-f.clv:6:5: warning: `val acc` shadows the `var acc` declared at 4:3; to update that variable write `acc = …`
+f.clvr:6:5: warning: `val acc` shadows the `var acc` declared at 4:3; to update that variable write `acc = …`
 ```
 
-Test: `tests/checks/run.sh` (`tests/checks/shadow.clv`).
+Test: `tests/checks/run.sh` (`tests/checks/shadow.clvr`).
 
 **A check that always fails.** A trap is defined behaviour (§1.2): a program whose check fails whenever it is reached is
 still a valid program, it compiles, and reaching the check traps exactly as the interpreter
@@ -1926,7 +1926,7 @@ does. Such a check is almost always a mistake (`inp.loadLe64(640)` on a 640-byte
 `clever c` reports it as a **warning** on standard error, one per source position:
 
 ```
-aead.clv:41:12: warning: `inp.load(640)` always fails its bounds check: it traps whenever it runs (in seal)
+aead.clvr:41:12: warning: `inp.load(640)` always fails its bounds check: it traps whenever it runs (in seal)
 ```
 
 The rule: the optimizer's folder (`Flow/Optimize.foldBody`, the `fold` phase) reduces the
@@ -1971,14 +1971,14 @@ so that this is rarely needed.
 
 | Owner | Files |
 |---|---|
-| **Core** (slices and chunk loops, tuples, carries, contracts, `inline fun`, small arrays by value, local vector arrays in Elab/Lower, proofs) | `Clever/Prim.lean`, `Clever/Prim/Scalar.lean`, `Clever/Flow/Facts.lean`, `Clever/Proof/{Sha256,Key,Manifest,Prove,Trust}.lean`, `tools/proof_audit.lean`, `Clever/Cli/Core.lean`, `Clever/Tests/{Slices,Tuples,Carry,Contracts,Facts,Inline}.lean`, `tests/models/expects/core.py`, `tools/check_asm.py`, `tests/asm/{add4,sub4,mont,restrict}.toml`, `tests/cases/{sl,tup,carry,req,inl}_*`, `tests/cases/err_{sl,tup,req,inl}_*`, `tests/contracts/`, `examples/{fe25519,mont,sha256,goldilocks_contracts}.clv`, `tests/perf/crypto/{x25519,fp256,fp381,sha256_scalar}/` |
-| **Vector** (SIMD, hardware intrinsics) | `Clever/Prim/Vec.lean`, `Clever/Prelude.lean`, `Clever/Prelude/hw.clv`, `Clever/Backend/CVec.lean`, `Clever/Cli/Vector.lean`, `Clever/Tests/{VecPrim,Hw}.lean`, `tests/models/expects/vector.py`, `tests/cases/{vec,hw}_*`, `tests/cases/err_vec_*`, `tests/vec/`, `tests/hw/`, `examples/{chacha20,poly1305,aes,ghash,aes_gcm,sha256_hw,sha512_hw,keccak,mlkem_ntt}.clv`, `tools/bench_crypto.py`, `tests/perf/crypto/{sha256,sha512,keccak,chacha20poly1305,aes256gcm,mlkem_ntt}/` |
-| **Safety/Parallel** (secret types, parallel construct, runtime, law tooling) | `Clever/Prim/Ct.lean`, `Clever/Core/{Secrecy,ParOutline}.lean`, `Clever/Flow/ParThunk.lean`, `Clever/Tools/{Gen,Test,Mutate,Equiv}.lean`, `Clever/Cli/Safety.lean`, `Clever/Backend/Metal.lean` (stage 2), `runtime/*`, `Clever/Tests/{Secrecy,Par,Tools}.lean`, `tests/models/expects/safety.py`, `tests/cases/{sec,par}_*`, `tests/cases/err_{sec,par}_*`, `tests/par/`, `tests/tools/`, `examples/{par_hash,x25519_secret}.clv`, `tests/perf/crypto/par_hash/` |
+| **Core** (slices and chunk loops, tuples, carries, contracts, `inline fun`, small arrays by value, local vector arrays in Elab/Lower, proofs) | `Clever/Prim.lean`, `Clever/Prim/Scalar.lean`, `Clever/Flow/Facts.lean`, `Clever/Proof/{Sha256,Key,Manifest,Prove,Trust}.lean`, `tools/proof_audit.lean`, `Clever/Cli/Core.lean`, `Clever/Tests/{Slices,Tuples,Carry,Contracts,Facts,Inline}.lean`, `tests/models/expects/core.py`, `tools/check_asm.py`, `tests/asm/{add4,sub4,mont,restrict}.toml`, `tests/cases/{sl,tup,carry,req,inl}_*`, `tests/cases/err_{sl,tup,req,inl}_*`, `tests/contracts/`, `examples/{fe25519,mont,sha256,goldilocks_contracts}.clvr`, `tests/perf/crypto/{x25519,fp256,fp381,sha256_scalar}/` |
+| **Vector** (SIMD, hardware intrinsics) | `Clever/Prim/Vec.lean`, `Clever/Prelude.lean`, `Clever/Prelude/hw.clvr`, `Clever/Backend/CVec.lean`, `Clever/Cli/Vector.lean`, `Clever/Tests/{VecPrim,Hw}.lean`, `tests/models/expects/vector.py`, `tests/cases/{vec,hw}_*`, `tests/cases/err_vec_*`, `tests/vec/`, `tests/hw/`, `examples/{chacha20,poly1305,aes,ghash,aes_gcm,sha256_hw,sha512_hw,keccak,mlkem_ntt}.clvr`, `tools/bench_crypto.py`, `tests/perf/crypto/{sha256,sha512,keccak,chacha20poly1305,aes256gcm,mlkem_ntt}/` |
+| **Safety/Parallel** (secret types, parallel construct, runtime, law tooling) | `Clever/Prim/Ct.lean`, `Clever/Core/{Secrecy,ParOutline}.lean`, `Clever/Flow/ParThunk.lean`, `Clever/Tools/{Gen,Test,Mutate,Equiv}.lean`, `Clever/Cli/Safety.lean`, `Clever/Backend/Metal.lean` (stage 2), `runtime/*`, `Clever/Tests/{Secrecy,Par,Tools}.lean`, `tests/models/expects/safety.py`, `tests/cases/{sec,par}_*`, `tests/cases/err_{sec,par}_*`, `tests/par/`, `tests/tools/`, `examples/{par_hash,x25519_secret}.clvr`, `tests/perf/crypto/par_hash/` |
 
 `tools/check_asm.py` takes its expectations from one file per check under
 `tests/asm/<name>.toml`, so Vector and Safety add checks without editing the tool.
 `tools/bench_crypto.py` discovers benchmarks as directories under `tests/perf/crypto/`, each
-with a `bench.toml`, a `.clv` source (or a path into `examples/`) and a `rust/` crate
+with a `bench.toml`, a `.clvr` source (or a path into `examples/`) and a `rust/` crate
 exporting the same C signature (§14).
 
 ### 13.3 Dependencies between implementers
@@ -2187,7 +2187,7 @@ the text: if a rule turns out wrong or unimplementable, amend first, then implem
   - §8.2: the `sha512Rounds2` lowering is derived above from the Arm ARM pseudocode and
     confirmed on the M5.
   - §8.4: the SHA known answers go through `lib/crypto` (`sha2_kat.py`, built with and
-    without the instructions) rather than `examples/sha*_hw.clv`.
+    without the instructions) rather than `examples/sha*_hw.clvr`.
   - §7.4: wasm-direct scalarizes vectors (`Flow/Scalarize.lean`) instead of rejecting
     them, so the programs that use the prelude run on all five targets.
 

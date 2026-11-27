@@ -6,7 +6,7 @@ disagreement. Python 3.9+, clang, Node 24 (and Lean for the optional `lean` targ
 ```
 python3 tools/fuzz/fuzz.py --count 5000 [--start 0] [--jobs 16] [--targets interp,c0,c2,csan,wasm]
 python3 tools/fuzz/fuzz.py --count 5000 --targets opt --profile opt  # Flow.Optimize campaign
-python3 tools/fuzz/reduce.py SEED KIND [--call I] [-o repro.clv]     # minimise a failure
+python3 tools/fuzz/reduce.py SEED KIND [--call I] [-o repro.clvr]     # minimise a failure
 python3 tools/fuzz/regress.py [NAME ...]                              # tests/fuzz/regressions
 python3 tools/fuzz/gen.py SEED [PROFILE]                               # print one program
 ```
@@ -15,7 +15,7 @@ python3 tools/fuzz/gen.py SEED [PROFILE]                               # print o
 |---|---|
 | `clvast.py` | typed AST, the printer (`emit_program`), Elab's literal-context rules (`LitFixer`), and `Model`, an independent evaluator of the AST |
 | `gen.py` | the program generator (`generate(seed)` → source + calls + model outcomes) |
-| `backends.py` | runs one `.clv` on interp / C / wasm (/ Lean) and compares outcomes |
+| `backends.py` | runs one `.clvr` on interp / C / wasm (/ Lean) and compares outcomes |
 | `fuzz.py` | parallel campaign driver; failing seeds go to `out/fuzz/fail/SEED/` |
 | `reduce.py` | AST-level greedy reducer for a failing seed |
 | `regress.py` | checks the minimised repros in `tests/fuzz/regressions/` |
@@ -103,7 +103,7 @@ else they get a suffix.
 **ALL_DIVERGE**: an `if` / `when` expression whose branches all `return` is not
 generated. Such an expression has no type of its own: Elab now types it from the other
 operand or the operator (regression `elab_diverging_if_left_operand`, fixed;
-`tests/cases/diverging.clv` covers every operator position), but where nothing gives it a
+`tests/cases/diverging.clvr` covers every operator position), but where nothing gives it a
 type (`val x = <it>`, an array made of it) it stays `Unit`, and `LitFixer` does not model
 which positions are which.
 
@@ -141,7 +141,7 @@ Mutation check (ten broken copies of `Optimize.lean`, 200 opt seeds each, `--tim
 The last five were first missed (0 seeds) and are found since the edge, merge and
 `p % (n + 2)` guard shapes were added. The overlap test cannot be reached from source:
 each buffer has one element type. One reduced seed per caught mutation is kept in
-`tests/cases/opt_mutants.clv`, so `tests/run.sh` alone fails on each of them.
+`tests/cases/opt_mutants.clvr`, so `tests/run.sh` alone fails on each of them.
 
 ## The `v2` profile (`gen_v2.py`)
 
@@ -170,7 +170,7 @@ and two checking targets: `ielide` / `iwelide` are `clever run --target c|wasm
 --check-elisions`, so every guard the optimizer removed stays as an assumption the
 interpreter checks (SPEC-v2 §1.7), and a removal that a call refutes shows up as an
 interpreter error naming it. `reduce.py` does not handle v2 cases (their AST is not kept):
-cut a failing `p.clv` by hand.
+cut a failing `p.clvr` by hand.
 
 Shapes include near misses: a second `if` after the merge with the same test or one off by
 one (`derived`, `guard2`), a `requires` one too weak for its body, `<=` instead of `<` in a

@@ -13,30 +13,30 @@ All of it is in docs/spec/SPEC-v0.md or the AST/Core contracts; listed because e
   (`sub(0, canon(a))`), and **array indices** (`s[0]`, `a[4 - i]`). For an index literal
   with no other context Elab must pick some width (any is fine; `idx` "is any uint").
 * `for (i in 0u32 until 12u32)` (both bounds suffixed) and the annotated form
-  `for (i: U64 in 0 until n)` (tests/cases/loops.clv `pow2`).
+  `for (i: U64 in 0 until n)` (tests/cases/loops.clvr `pow2`).
 * Expression bodies continuing on the next line after `=`, and expressions continued after
-  a trailing binary operator (records.clv `mixedSum`, intrinsics.clv `recombine`).
-* `when { c -> { r = 1 } ... }` with block arms, used as a statement (control.clv).
+  a trailing binary operator (records.clvr `mixedSum`, intrinsics.clvr `recombine`).
+* `when { c -> { r = 1 } ... }` with block arms, used as a statement (control.clvr).
 * `10 + (if (c) { x } else { x * 2 })`, `val y = if (x == 0) { return 7 } else { x + 1 }`.
 * Postfix chains on calls / parenthesised expressions / index results:
   `mulHi(a, b).toU128()`, `(a & b).toU8()`, `iota()[i]`, `pts[i].x`, `m.arr[0].toU128()`,
   `b[i].toU32()`.
 * Multi-line array literals (`[` ... `]` over several lines, poseidon2 constants).
 * `law name(..): claim` followed by `  proof by <tactic>` on the next, indented line, and a
-  multi-line indented proof block (laws.clv); laws without proofs (goldilocks.clv, u128.clv).
-* Compound assignments including `+%= -%= *%= <<= >>= &= |= ^= %= /=` (bindings.clv).
+  multi-line indented proof block (laws.clvr); laws without proofs (goldilocks.clvr, u128.clvr).
+* Compound assignments including `+%= -%= *%= <<= >>= &= |= ^= %= /=` (bindings.clvr).
 * `-x` = checked `0 - x`; `~~x`, `!!b`.
 * `mulHi` / `mulWide` at U8/U16/U32 as well as U64 (Core says Elab accepts 8..64).
 * Shift / rotate amounts narrower than the value (`U64 << U8`, `U128 << U32`).
-* Shadowing a `val` in an inner block (bindings.clv `shadow`).
+* Shadowing a `val` in an inner block (bindings.clvr `shadow`).
 * No recursion: v0 functions are total, so Elab rejects direct and mutual recursion
-  (err_recursion.clv); calls.clv writes `gcd`, `fact` and `ackermann` with bounded loops.
+  (err_recursion.clvr); calls.clvr writes `gcd`, `fact` and `ackermann` with bounded loops.
   An expression-bodied function with an inferred result type used before its declaration
-  (calls.clv `lowBit`).
-* `extern fun` declared but not called on the tested paths (extern.clv).
+  (calls.clvr `lowBit`).
+* `extern fun` declared but not called on the tested paths (extern.clvr).
 
-Compile-error cases (`tests/cases/err_*.clv`) expect `clever check` to fail with exit 1 and
-an error positioned on the line of the offending construct (`.err` = `NAME.clv:LINE:`).
+Compile-error cases (`tests/cases/err_*.clvr`) expect `clever check` to fail with exit 1 and
+an error positioned on the line of the offending construct (`.err` = `NAME.clvr:LINE:`).
 `err_literal_context` assumes `x + 300` with `x: U8` is an error (literal out of range for
 the type taken from context); `err_alias_mut_read` assumes reading `x[1]` by value in the
 same call as `&mut x` is rejected (Ownership doc: "neither borrowed nor read by value").
@@ -75,7 +75,7 @@ model) plus the Poseidon2 vectors / Rust oracle.
 
 * `tests/models/poseidon2_ref.py check`: the Python Poseidon2 equals `tests/vectors/poseidon2_perm_vectors.txt`
   (perm 1, 2, 10, 1000); the oracle agrees for other N.
-* Hand-written C transliterations of `examples/poseidon2.clv` (both `permute` and
+* Hand-written C transliterations of `examples/poseidon2.clvr` (both `permute` and
   `permuteFast`), and independent C implementations of the goldilocks and u128 exports, run
   through the real C driver: all expectations match (43/43, 131/131, poseidon2 vectors and
   oracle N = 1, 3, 100, 5000). The transliterated `permuteFast` C runs 100k permutations in

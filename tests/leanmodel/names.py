@@ -529,7 +529,7 @@ class Run:
         return p
 
     def check(self, text):
-        p = self.write("check.clv", text)
+        p = self.write("check.clvr", text)
         r = subprocess.run([CLEVER, "check", p], capture_output=True, text=True)
         return r.returncode == 0, r.stdout + r.stderr
 
@@ -563,7 +563,7 @@ class Run:
 
     def model(self, name, text, calls):
         """Errors of the model of `text`, with its calls compared with `clever run`."""
-        src = self.write(name + ".clv", text)
+        src = self.write(name + ".clvr", text)
         cfile = self.write(name + ".calls", "\n".join(calls) + "\n")
         lean = os.path.join(self.d, name + ".lean")
         r = subprocess.run([CLEVER, "lean", src, "-o", lean, "--calls", cfile],
@@ -589,7 +589,7 @@ class Run:
 
 
     def proofs(self):
-        src = self.write("proofs.clv", PROOFS)
+        src = self.write("proofs.clvr", PROOFS)
         r = subprocess.run([CLEVER, "prove", src, "-o", os.path.join(self.d, "p.json"), "--cache",
                             os.path.join(self.d, "cache")], capture_output=True, text=True, cwd=ROOT)
         got = {m[1]: m[0] for m in
@@ -638,7 +638,7 @@ def main():
         bad |= report("cross", run.model("cross", CROSS, CROSS_CALLS))
     else:
         probe = os.path.join(tmp, "probe.lean")
-        subprocess.run([CLEVER, "lean", run.write("probe.clv", SINK), "-o", probe], check=True)
+        subprocess.run([CLEVER, "lean", run.write("probe.clvr", SINK), "-o", probe], check=True)
         src = lean_text("LeanModel.lean")
         words = (list_literal(lean_text("LeanKeywords.lean"), "def leanTokenWords") +
                  CONTEXT.split() + list_literal(src, "def reservedNames") +

@@ -1,5 +1,5 @@
 /* Hand-written CUDA C++ Goldilocks-12 Poseidon2 baseline (exact same algorithm and Plonky3
- * round constants as examples/poseidon2.clv `permuteFast`), verifying bit-identical digest
+ * round constants as examples/poseidon2.clvr `permuteFast`), verifying bit-identical digest
  * against Clever CUDA. Compiled with `nvcc -O3`. */
 #include <cuda_runtime.h>
 #include <stdint.h>

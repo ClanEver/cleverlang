@@ -3,9 +3,9 @@
 #  * `clever script NAME.clvs` prints what tests/script/model.py (an independent Python
 #    model) computes, for every script that has a model;
 #  * `clever promote NAME.clvs` writes the typed program (inserted shares and literal
-#    suffixes explicit, top-level statements in `main`), equal to NAME.promoted.clv (a
+#    suffixes explicit, top-level statements in `main`), equal to NAME.promoted.clvr (a
 #    regression golden, read by hand when recorded); the promoted program checks as a
-#    `.clv` and its `main` computes the same value;
+#    `.clvr` and its `main` computes the same value;
 #  * `clever script --test laws.clvs` runs the script's laws as property tests;
 #  * `clever script --native` builds through C: the same output for basic and shares, a
 #    second run reuses the cached binary, edge values of every printable scalar type print
@@ -19,12 +19,12 @@ for name in basic shares; do
   want=$(python3 tests/script/model.py "$name")
   got=$("$C" script "tests/script/$name.clvs")
   [[ "$got" == "$want" ]] || { echo "script: $name.clvs printed $got, the model says $want"; exit 1; }
-  "$C" promote "tests/script/$name.clvs" -o "$tmp/$name.clv"
-  if [[ "${1:-}" == --record ]]; then cp "$tmp/$name.clv" "tests/script/$name.promoted.clv"; fi
-  diff -u "tests/script/$name.promoted.clv" "$tmp/$name.clv" \
+  "$C" promote "tests/script/$name.clvs" -o "$tmp/$name.clvr"
+  if [[ "${1:-}" == --record ]]; then cp "$tmp/$name.clvr" "tests/script/$name.promoted.clvr"; fi
+  diff -u "tests/script/$name.promoted.clvr" "$tmp/$name.clvr" \
     || { echo "script: promote $name.clvs differs"; exit 1; }
-  "$C" check "$tmp/$name.clv" >/dev/null
-  got2=$("$C" run "$tmp/$name.clv" main)
+  "$C" check "$tmp/$name.clvr" >/dev/null
+  got2=$("$C" run "$tmp/$name.clvr" main)
   [[ "$got2" == "$want" ]] || { echo "script: promoted $name main gives $got2, want $want"; exit 1; }
 done
 # --native (the binary cache in $tmp, so the test leaves nothing behind)
@@ -71,9 +71,9 @@ echo "script: basic, shares run, run --native (cached) and promote as modelled; 
 printf 'three.txt: 3\none.txt: 1\ntotal: 4\n' > "$tmp/io.want"
 "$C" script tests/script/io.clvs --root tests/script/root -- three.txt one.txt < /dev/null > "$tmp/io.i"
 "$C" script --native tests/script/io.clvs --root tests/script/root -- three.txt one.txt < /dev/null > "$tmp/io.n"
-"$C" promote tests/script/io.clvs -o "$tmp/io.clv"
-grep -q '^fun main(io: Io) {' "$tmp/io.clv" || { echo "script: promote io.clvs: no main(io: Io)"; exit 1; }
-"$C" run "$tmp/io.clv" main --root tests/script/root -- three.txt one.txt < /dev/null > "$tmp/io.p"
+"$C" promote tests/script/io.clvs -o "$tmp/io.clvr"
+grep -q '^fun main(io: Io) {' "$tmp/io.clvr" || { echo "script: promote io.clvs: no main(io: Io)"; exit 1; }
+"$C" run "$tmp/io.clvr" main --root tests/script/root -- three.txt one.txt < /dev/null > "$tmp/io.p"
 for t in i n p; do
   cmp -s "$tmp/io.want" "$tmp/io.$t" || { echo "script: io.clvs ($t) differs:"; diff "$tmp/io.want" "$tmp/io.$t"; exit 1; }
 done

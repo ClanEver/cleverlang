@@ -1,4 +1,4 @@
-"""Expected outputs of the `effects` cases of SPEC-v3 §4 (tests/cases/eff_*.clv). Loaded by
+"""Expected outputs of the `effects` cases of SPEC-v3 §4 (tests/cases/eff_*.clvr). Loaded by
 tools/gen_case_expects.py, which calls `register`.
 
 Each model follows the Clever source operation by operation, in Clever's evaluation order,

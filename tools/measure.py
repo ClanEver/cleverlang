@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Measurement tools of SPEC-v2 §7, behind `clever profile` and `clever asm`.
 
-  python3 tools/measure.py profile F.clv --driver D.c [--samples N] [--hz 1000] [--json]
+  python3 tools/measure.py profile F.clvr --driver D.c [--samples N] [--hz 1000] [--json]
                                     [--opt-off P1,P2] [--cc-flags "-O3 ..."] [-- driver args]
-  python3 tools/measure.py asm F.clv --fn NAME [--cc-flags "-O3 ..."] [--opt-off P1,P2]
+  python3 tools/measure.py asm F.clvr --fn NAME [--cc-flags "-O3 ..."] [--opt-off P1,P2]
                                 [--against OBJ_OR_LIB:SYMBOL] [--full] [--json]
   python3 tools/measure.py machine          # the machine label alone
 
 `clever profile ...` and `clever asm ...` run this file with the same arguments (the
 `clever` binary is passed in $CLEVER). Works on Linux and macOS, aarch64 and x86_64.
 
-profile (§7.1): builds `clever c F.clv` with the driver and runtime/clever_prof.c (clang
+profile (§7.1): builds `clever c F.clvr` with the driver and runtime/clever_prof.c (clang
 -O3), runs it N times as fresh processes and prints per run and median: wall time, user and
 system CPU time and maximum RSS (os.wait4 in the parent), the hardware counters the
 platform allows (else why not), and per-function attribution from SIGPROF samples. The

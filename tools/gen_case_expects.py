@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected outputs for tests/cases/*.clv, from Python models of each test function.
+"""Expected outputs for tests/cases/*.clvr, from Python models of each test function.
 
 The v0 cases are modelled here; the v1 cases live in `tests/models/expects/{core,vector,safety,metal}.py`
 and the v2 ones in `tests/models/expects/{views,signed,checks,loops,generics,sched}.py`, one module per owner (SPEC-v1 §2 F5), and are
@@ -1186,8 +1186,8 @@ def main(argv):
     bad = 0
     for name in sorted(CASE):
         path = os.path.join(CASES, name + ".expect")
-        if not os.path.exists(os.path.join(CASES, name + ".clv")):
-            print(f"missing {name}.clv")
+        if not os.path.exists(os.path.join(CASES, name + ".clvr")):
+            print(f"missing {name}.clvr")
             bad += 1
             continue
         text = expect_text(name)

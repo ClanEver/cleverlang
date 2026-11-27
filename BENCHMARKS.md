@@ -296,14 +296,14 @@ Source: [`docs/perf/WASM-DIRECT.md`](docs/perf/WASM-DIRECT.md#L170-L176) (2026-1
 
 | Module | `wasm --direct` | LLVM Wasm | Winner |
 |---|---:|---:|---|
-| `x448.clv` | **2.1 s** | 2.7 s | Direct |
-| `ed448.clv` | **3.5 s** | 4.5 s | Direct |
-| `vesta.clv` | **5.6 s** | 11.4 s | Direct (2.0× faster) |
-| `montfield.clv` | **10.6 s** | 16.4 s | Direct (1.5× faster) |
-| `ecdsa.clv` | **30.7 s** | 31.7 s | Direct |
-| `bn254.clv` | 24.3 s | **11.2 s** | LLVM |
-| `groth16.clv` | 29.7 s | **19.2 s** | LLVM |
-| `bls12381.clv` | 29.9 s | **19.2 s** | LLVM |
+| `x448.clvr` | **2.1 s** | 2.7 s | Direct |
+| `ed448.clvr` | **3.5 s** | 4.5 s | Direct |
+| `vesta.clvr` | **5.6 s** | 11.4 s | Direct (2.0× faster) |
+| `montfield.clvr` | **10.6 s** | 16.4 s | Direct (1.5× faster) |
+| `ecdsa.clvr` | **30.7 s** | 31.7 s | Direct |
+| `bn254.clvr` | 24.3 s | **11.2 s** | LLVM |
+| `groth16.clvr` | 29.7 s | **19.2 s** | LLVM |
+| `bls12381.clvr` | 29.9 s | **19.2 s** | LLVM |
 
 ---
 

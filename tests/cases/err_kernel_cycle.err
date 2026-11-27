@@ -1,1 +1,1 @@
-err_kernel_cycle.clv:7:3: law cycle: a -> b -> a (a law cannot be used in its own proof)
+err_kernel_cycle.clvr:7:3: law cycle: a -> b -> a (a law cannot be used in its own proof)

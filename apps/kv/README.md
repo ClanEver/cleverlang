@@ -6,7 +6,7 @@ loop. The runtime underneath is the standard `Net`, `Clock`, `Fs` and `Rng` capa
 (SPEC-v3 §4.13, with the readiness amendment of 2026-11-13) and the task executor (§10.11).
 
 ```sh
-clever c apps/kv/main.clv --exe -o kv          # or: clang -O3 kv.c runtime/clever_rt.c -lpthread
+clever c apps/kv/main.clvr --exe -o kv          # or: clang -O3 kv.c runtime/clever_rt.c -lpthread
 CLEVER_THREADS=2 ./kv --port 6379              # one event loop
 CLEVER_THREADS=5 ./kv --port 6379 --threads 4  # 4 loops on one key space of 16 locked stripes
 CLEVER_THREADS=5 ./kv --port 6379 --shards 4   # 4 loops, each owning a shard of the keys
@@ -25,16 +25,16 @@ needs one thread per loop plus one.
 
 | File | What |
 |---|---|
-| `resp.clv` | RESP2: the incremental command parser (`@noabort`), a value decoder, the encoder, their laws |
-| `table.clv` | the key space: open addressing over two byte buffers, seeded wyhash, expiry, compaction |
-| `table_laws.clv` | the table against a `Map` model over random operation sequences |
-| `lists.clv` | lists as linked nodes in the table's arena |
-| `cmd.clv` | the commands |
-| `cmd_laws.clv` | laws of the glob matcher and the integer parser |
-| `server.clv` | connection buffers, reading, flushing, running a batch of commands |
-| `main.clv` | arguments, the single loop, starting the multi-loop modes, the append-only file |
-| `stripes.clv` | `--threads N`: the `locked class Stripe` (SPEC-v3 §10.12), 16 stripes, commands over them, the loop |
-| `shards.clv` | `--shards N`: share-nothing loops, routing by key, frames between loops, replies in order |
+| `resp.clvr` | RESP2: the incremental command parser (`@noabort`), a value decoder, the encoder, their laws |
+| `table.clvr` | the key space: open addressing over two byte buffers, seeded wyhash, expiry, compaction |
+| `table_laws.clvr` | the table against a `Map` model over random operation sequences |
+| `lists.clvr` | lists as linked nodes in the table's arena |
+| `cmd.clvr` | the commands |
+| `cmd_laws.clvr` | laws of the glob matcher and the integer parser |
+| `server.clvr` | connection buffers, reading, flushing, running a batch of commands |
+| `main.clvr` | arguments, the single loop, starting the multi-loop modes, the append-only file |
+| `stripes.clvr` | `--threads N`: the `locked class Stripe` (SPEC-v3 §10.12), 16 stripes, commands over them, the loop |
+| `shards.clvr` | `--shards N`: share-nothing loops, routing by key, frames between loops, replies in order |
 | `test.sh` | the suite's section: laws, `@noabort`, an oracle session on three hosts, TCP on localhost |
 
 ## Commands
@@ -89,7 +89,7 @@ CROSSSLOT.
   removes only its key.
 - The glob matcher: `*` matches everything, an escaped string matches exactly itself, `?`
   exactly one byte, `prefix*` every extension; `parseI64` reads back `writeI64` for every
-  I64 (`cmd_laws.clv`).
+  I64 (`cmd_laws.clvr`).
 - The server on the network oracle (`clever run --net`) gives byte-identical transcripts on
   the interpreter, natively and on wasm, read whole and 5 bytes at a time.
 
@@ -106,7 +106,7 @@ Fixed on the way (landed separately, SPEC-v3 §15, 2026-11-13):
 - `b.append(b"...")` and `b.append(f())` were refused (only places could be appended).
 - `clever fmt` printed `s !is T` as `s! is T`.
 - `==` on a smart-cast `y != null` of a heap enum with a derived `Eq` was refused as if the
-  enum had no impl (`resp.clv`'s laws compare decoded values with it).
+  enum had no impl (`resp.clvr`'s laws compare decoded values with it).
 
 Not fixed (worked around):
 

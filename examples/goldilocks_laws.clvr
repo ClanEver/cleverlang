@@ -1,0 +1,233 @@
+package examples
+
+// Goldilocks field laws: machine-checked claims about the field arithmetic of
+// examples/goldilocks.clvr.
+//
+// v0 has no imports, so the code between BEGIN FIELD / END FIELD is a verbatim copy of the
+// same block in examples/goldilocks.clvr; proofs/check.sh fails if the two drift apart.
+// The laws below are stated over the Clever functions themselves. `proof by bv` is checked
+// by the Clever kernel (SPEC-v3 §9: bit-blasting, an LRAT certificate from a SAT solver,
+// checked by the kernel); `proof by lean:` is Lean tactic text run against the model
+// `clever lean` emits for this file (reduce128_spec and mul_spec: their 128-bit reduction
+// mod p is out of reach of bit-blasting).
+// Workflow and status: proofs/README.md, docs/guides/PROOF_STATUS.md.
+//
+// Reading the laws:
+// * "for canonical inputs" is written `a >= P || b >= P || claim`: `||` short-circuits, so
+//   the claim (including "does not trap") is only required when a < P and b < P.
+// * "agrees with ... mod p over Nat" is written in U128, where the operands cannot wrap
+//   (a + b, a + (p - b) and a * b are all < 2^128), so the U128 value is the Nat value.
+
+// BEGIN FIELD
+private const P: U64 = 0xFFFF_FFFF_0000_0001
+// 2^64 mod p = 2^32 - 1
+private const EPSILON: U64 = 0xFFFF_FFFF
+
+// Canonical representative of any U64 (x < 2^64 < 2p, so one subtraction suffices).
+private fun canon(x: U64): U64 = if (x >= P) { x - P } else { x }
+
+// a + b mod p for canonical a, b.
+private fun add(a: U64, b: U64): U64 {
+  val s = a +% b
+  if (s < a) {
+    // carried out of 64 bits: a + b = s + 2^64 = s + EPSILON (mod p), and s + EPSILON < p
+    s + EPSILON
+  } else {
+    canon(s)
+  }
+}
+
+// a - b mod p for canonical a, b.
+private fun sub(a: U64, b: U64): U64 {
+  val d = a -% b
+  if (a < b) {
+    // borrowed: d = a - b + 2^64, and a - b + p = d - EPSILON (no underflow: d > EPSILON)
+    d - EPSILON
+  } else {
+    d
+  }
+}
+
+// (hi * 2^64 + lo) mod p, using 2^64 = EPSILON and 2^96 = -1 (mod p).
+private fun reduce128(lo: U64, hi: U64): U64 {
+  val hiHi = hi >> 32
+  val hiLo = hi & EPSILON
+  var t0 = lo -% hiHi
+  if (lo < hiHi) {
+    // borrow: subtract 2^64 = EPSILON once more; t0 >= 2^64 - 2^32 + 1 here, no underflow
+    t0 = t0 - EPSILON
+  }
+  // hiLo < 2^32, so the product fits in 64 bits (checked `*` never traps)
+  val t1 = hiLo * EPSILON
+  val t2 = t0 +% t1
+  // carry: add 2^64 = EPSILON back; t2 < 2^64 - 2^33 + 2 here, no overflow
+  val r = if (t2 < t1) { t2 + EPSILON } else { t2 }
+  canon(r)
+}
+
+// a * b mod p (any U64 inputs).
+private fun mul(a: U64, b: U64): U64 = reduce128(a *% b, mulHi(a, b))
+
+private fun exp7(x: U64): U64 {
+  val x2 = mul(x, x)
+  val x3 = mul(x2, x)
+  val x4 = mul(x2, x2)
+  mul(x3, x4)
+}
+// END FIELD
+
+// ---- laws ----
+
+// canon: always canonical, and the identity on canonical values (so idempotent).
+private law canon_lt(x: U64): canon(x) < P
+  proof by bv
+
+law canon_idem(x: U64): canon(canon(x)) == canon(x)
+  proof by bv
+
+// mulHi is the high word of the exact 128-bit product, i.e. (a * b) / 2^64 over Nat.
+law mulHi_spec(a: U64, b: U64): mulHi(a, b).toU128() == (a.toU128() * b.toU128()) >> 64
+  proof by bv
+
+// add: (a + b) mod p over Nat for canonical a, b; hence canonical and trap-free.
+law add_spec(a: U64, b: U64): a >= P || b >= P ||
+  add(a, b).toU128() == (a.toU128() + b.toU128()) % P.toU128()
+  proof by bv
+
+law add_lt(a: U64, b: U64): a >= P || b >= P || add(a, b) < P
+  proof by bv
+
+// sub: (a + (p - b)) mod p over Nat for canonical a, b (the Nat form of a - b mod p);
+// canonical and trap-free.
+law sub_spec(a: U64, b: U64): a >= P || b >= P ||
+  sub(a, b).toU128() == (a.toU128() + (P - b).toU128()) % P.toU128()
+  proof by bv
+
+law sub_lt(a: U64, b: U64): a >= P || b >= P || sub(a, b) < P
+  proof by bv
+
+// reduce128: (hi * 2^64 + lo) mod p, for every 128-bit input (never traps). This is the
+// lemma the mul laws are built on.
+law reduce128_spec(lo: U64, hi: U64): reduce128(lo, hi).toU128() ==
+  ((hi.toU128() << 64) | lo.toU128()) % P.toU128()
+  proof by lean:
+    intro lo hi
+    -- the 128-bit value hi:lo as a sum (no bv_decide: keeps the proof kernel-checked)
+    have hc : ∀ hi lo : UInt64, ((hi.toBitVec.setWidth 128) <<< (64#128)) ||| (lo.toBitVec.setWidth 128)
+        = (hi.toBitVec.setWidth 128) <<< 64 + lo.toBitVec.setWidth 128 := by
+      intro hi lo
+      have hh := hi.toNat_lt
+      have hl := lo.toNat_lt
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.shiftLeft_eq', BitVec.toNat_or, BitVec.toNat_add, BitVec.toNat_shiftLeft,
+        BitVec.toNat_setWidth, UInt64.toNat_toBitVec, BitVec.toNat_ofNat, Nat.reducePow,
+        Nat.reduceMod]
+      have hh' : hi.toNat % 340282366920938463463374607431768211456 = hi.toNat := by omega
+      have hl' : lo.toNat % 340282366920938463463374607431768211456 = lo.toNat := by omega
+      have hs : hi.toNat <<< 64 % 340282366920938463463374607431768211456 = hi.toNat <<< 64 := by
+        rw [Nat.shiftLeft_eq]; omega
+      rw [hh', hl', hs, ← Nat.shiftLeft_add_eq_or_of_lt hl, Nat.mod_eq_of_lt]
+      rw [Nat.shiftLeft_eq]; omega
+    rw [hc]; clear hc
+    have hlo := lo.toNat_lt
+    have hhi := hi.toNat_lt
+    -- 2^64 = EPSILON and 2^96 = -1 (mod p): fold hi * 2^64 + lo to a value below 3p
+    have hkey : ∀ X, X = hi.toNat * 18446744073709551616 + lo.toNat →
+        X % 18446744069414584321 = (lo.toNat + hi.toNat % 4294967296 * 4294967295
+          + 18446744069414584321 - hi.toNat / 4294967296) % 18446744069414584321 := by
+      intro X hX
+      have h : X + 18446744069414584321 = (lo.toNat + hi.toNat % 4294967296 * 4294967295
+          + 18446744069414584321 - hi.toNat / 4294967296)
+          + 18446744069414584321 * (hi.toNat / 4294967296 * 4294967297 + hi.toNat % 4294967296) := by
+        omega
+      rw [← Nat.add_mod_right, h, Nat.add_mul_mod_self_left]
+    have hP : P.toNat = 18446744069414584321 := rfl
+    have hE : EPSILON.toNat = 4294967295 := rfl
+    have hand : ∀ x : Nat, x &&& 4294967295 = x % 4294967296 :=
+      fun x => Nat.and_two_pow_sub_one_eq_mod x 32
+    unfold reduce128 canon U64.subC U64.addC
+    dsimp only
+    repeat' (first | split | rw [except_ok_bind] | rw [except_error_bind] | rw [except_pure_ok])
+    all_goals simp only [Except.ok.injEq, reduceCtorEq, beq_iff_eq, ← BitVec.toNat_inj,
+      decide_eq_true_eq, BitVec.uaddOverflow, ge_iff_le, UInt64.lt_iff_toNat_lt,
+      UInt64.le_iff_toNat_le, UInt64.toNat_add, UInt64.toNat_sub, UInt64.toNat_mul,
+      UInt64.toNat_and, UInt64.toNat_shiftRight, UInt64.toNat_toBitVec, hP, hE, hand,
+      BitVec.toNat_setWidth, BitVec.toNat_umod, BitVec.toNat_add, BitVec.toNat_shiftLeft,
+      Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow, UInt64.reduceToNat, Nat.reducePow,
+      Nat.reduceMod] at *
+    all_goals
+      try rw [hkey _ (by omega)]
+      have h1 : hi.toNat / 4294967296 < 4294967296 := by omega
+      have h0 : hi.toNat % 4294967296 < 4294967296 := by omega
+      clear hkey
+      generalize hi.toNat / 4294967296 = H1 at *
+      generalize hi.toNat % 4294967296 = H0 at *
+      generalize lo.toNat = L at *
+      clear hhi
+      have hm1 : ∀ x : Nat, x < 18446744073709551616 → x % 18446744073709551616 = x :=
+        fun x h => Nat.mod_eq_of_lt h
+      have hm2 : ∀ x : Nat, 18446744073709551616 ≤ x → x < 36893488147419103232 →
+          x % 18446744073709551616 = x - 18446744073709551616 := by
+        intro x h1 h2; omega
+      have hm3 : ∀ x : Nat, x < 340282366920938463463374607431768211456 →
+          x % 340282366920938463463374607431768211456 = x :=
+        fun x h => Nat.mod_eq_of_lt h
+      have hfin : ∀ r m : Nat, r < 18446744069414584321 →
+          L + H0 * 4294967295 + 18446744069414584321 - H1 = r + 18446744069414584321 * m →
+          r = (L + H0 * 4294967295 + 18446744069414584321 - H1) % 18446744069414584321 := by
+        intro r m hr hm
+        rw [hm, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hr]
+      have ht1 : H0 * 4294967295 ≤ 18446744065119617025 := by omega
+      generalize H0 * 4294967295 = T1 at *
+      try simp (disch := omega) only [hm1, hm2, hm3]
+      first
+        | omega
+        | exact hfin _ 0 (by omega) (by omega)
+        | exact hfin _ 1 (by omega) (by omega)
+        | exact hfin _ 2 (by omega) (by omega)
+        | exact hfin _ 3 (by omega) (by omega)
+
+// mul: a * b mod p for every pair of U64 inputs (canonical or not), and canonical.
+law mul_spec(a: U64, b: U64): mul(a, b).toU128() == (a.toU128() * b.toU128()) % P.toU128()
+  proof by lean:
+    intro a b
+    have h := reduce128_spec (a * b) (U64.mulHi a b)
+    have hc : ∀ hi lo : UInt64, ((hi.toBitVec.setWidth 128) <<< (64#128)) ||| (lo.toBitVec.setWidth 128)
+        = (hi.toBitVec.setWidth 128) <<< 64 + lo.toBitVec.setWidth 128 := by
+      intro hi lo
+      have hh := hi.toNat_lt
+      have hl := lo.toNat_lt
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.shiftLeft_eq', BitVec.toNat_or, BitVec.toNat_add, BitVec.toNat_shiftLeft,
+        BitVec.toNat_setWidth, UInt64.toNat_toBitVec, BitVec.toNat_ofNat, Nat.reducePow,
+        Nat.reduceMod]
+      have hh' : hi.toNat % 340282366920938463463374607431768211456 = hi.toNat := by omega
+      have hl' : lo.toNat % 340282366920938463463374607431768211456 = lo.toNat := by omega
+      have hs : hi.toNat <<< 64 % 340282366920938463463374607431768211456 = hi.toNat <<< 64 := by
+        rw [Nat.shiftLeft_eq]; omega
+      rw [hh', hl', hs, ← Nat.shiftLeft_add_eq_or_of_lt hl, Nat.mod_eq_of_lt]
+      rw [Nat.shiftLeft_eq]; omega
+    have hab : a.toNat * b.toNat < 340282366920938463463374607431768211456 :=
+      Nat.mul_lt_mul'' a.toNat_lt b.toNat_lt
+    have hprod : ((U64.mulHi a b).toBitVec.setWidth 128) <<< (64#128) ||| ((a * b).toBitVec.setWidth 128)
+        = a.toBitVec.setWidth 128 * b.toBitVec.setWidth 128 := by
+      rw [hc]
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_add, BitVec.toNat_shiftLeft, BitVec.toNat_mul, BitVec.toNat_setWidth,
+        BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.toNat_setWidth]
+      have ha := a.toNat_lt
+      have hb := b.toNat_lt
+      have ha' : a.toNat % 340282366920938463463374607431768211456 = a.toNat :=
+        Nat.mod_eq_of_lt (by omega)
+      have hb' : b.toNat % 340282366920938463463374607431768211456 = b.toNat :=
+        Nat.mod_eq_of_lt (by omega)
+      simp only [U64.mulHi, UInt64.toNat_toBitVec, UInt64.toNat_ofBitVec, BitVec.extractLsb'_toNat,
+        BitVec.toNat_mul, BitVec.toNat_setWidth, UInt64.toNat_mul, Nat.shiftLeft_eq,
+        Nat.shiftRight_eq_div_pow, Nat.reducePow, ha', hb']
+      generalize a.toNat * b.toNat = n at *
+      omega
+    rw [hprod] at h
+    exact h
+
+law mul_lt(a: U64, b: U64): mul(a, b) < P
+  proof by bv

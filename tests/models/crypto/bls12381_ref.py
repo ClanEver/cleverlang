@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected values for lib/crypto/bls12381.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+"""Expected values for lib/crypto/bls12381.clvr (SPEC-v1 §1.2 rule 5: never from Clever).
 
 Published values: the BLS12-381 parameters and the G1 and G2 generators of
 draft-irtf-cfrg-pairing-friendly-curves-11 §4.2.1 (also zkcrypto/bls12_381 and
@@ -194,7 +194,7 @@ def miller(P, Q):
 
 
 def pairing(P, Q):
-    """The cube of the reduced pairing, e(P, Q)^3 (lib/crypto/bls12381.clv's convention,
+    """The cube of the reduced pairing, e(P, Q)^3 (lib/crypto/bls12381.clvr's convention,
     and zkcrypto's and blst's): the final exponent is 3 (p^12 - 1) / r."""
     return ppow(miller(P, Q), 3 * ((p**12 - 1) // r))
 
@@ -216,7 +216,7 @@ def tower_words(a):
 # tower and order as `tower_words`, each as 6 little-endian limbs in Montgomery form
 # (R = 2^384), copied unmodified. zkcrypto's final exponentiation raises to
 # 3 (p^4 - p^2 + 1) / r (the addition chain of Hayashida, Hayasaka and Teruya), so its
-# e(G1, G2) is the cube of the reduced pairing, as is lib/crypto/bls12381.clv's and
+# e(G1, G2) is the cube of the reduced pairing, as is lib/crypto/bls12381.clvr's and
 # `pairing` below; cubing is a bijection on GT (3 does not divide r). `main` asserts that
 # the model's e(G1, G2) is this value.
 ZK_GT_GENERATOR = [
@@ -247,7 +247,7 @@ def enc1(P):
 
 
 def enc2(P):
-    # x = c1 || c0, y = c1 || c0 (lib/crypto/towers.clv's QuadExt.toBytes)
+    # x = c1 || c0, y = c1 || c0 (lib/crypto/towers.clvr's QuadExt.toBytes)
     f = lambda a: a[1].to_bytes(48, "big") + a[0].to_bytes(48, "big")
     return b"\x04" + f(P[0]) + f(P[1])
 

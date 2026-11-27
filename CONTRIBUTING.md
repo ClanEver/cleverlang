@@ -39,7 +39,7 @@ lake build test-validate test-optimize test-sched test-linear test-native
 Clever compiles source through a clean multi-stage IR pipeline:
 
 ```text
-Surface (.clv)
+Surface (.clvr)
   │  Clever/Syntax/          Lexer, Parser, AST
   ▼
 Core
@@ -70,7 +70,7 @@ Top-level layout:
 | [`lib/crypto/`](lib/crypto/) | Cryptographic primitives and curve kit (SHA-2/3, BLAKE2, ChaCha20-Poly1305, X25519/Ed25519, ML-KEM-768, curves, pairings) |
 | [`examples/`](examples/) | Annotated starter programs (Goldilocks field, Poseidon2, parallel Merkle hashing) |
 | [`apps/kv/`](apps/kv/) | Redis-compatible RESP2 server written in Clever |
-| [`tests/`](tests/) | Differential test cases (`.clv` / `.expect` / `.err`), feature suites, and Python reference models |
+| [`tests/`](tests/) | Differential test cases (`.clvr` / `.expect` / `.err`), feature suites, and Python reference models |
 | [`proofs/`](proofs/) | Proof verification scripts, Gate 0 metatheory (`proofs/gate0/`), and axiom audits |
 | [`tools/`](tools/) | Differential test runner (`difftest.py`), fuzzer (`tools/fuzz/`), doc-tester (`check_docs.py`), profiler/asm helpers |
 | [`docs/`](docs/) | v0.1 Book ([`docs/book/`](docs/book/)), specifications ([`docs/spec/`](docs/spec/)), guides, internals, and perf reports |
@@ -113,8 +113,8 @@ python3 tools/check_docs.py
 
 ### Writing new tests
 - **Expected values must come from an independent model**, never from running the compiler and copying its output. Add reference models under `tests/models/` or `tools/gen_case_expects.py`.
-- **Positive tests:** `tests/cases/NAME.clv` + `tests/cases/NAME.expect`.
-- **Negative (compile-error) tests:** `tests/cases/err_NAME.clv` + `tests/cases/err_NAME.err` (substrings expected on `clever check` stderr).
+- **Positive tests:** `tests/cases/NAME.clvr` + `tests/cases/NAME.expect`.
+- **Negative (compile-error) tests:** `tests/cases/err_NAME.clvr` + `tests/cases/err_NAME.err` (substrings expected on `clever check` stderr).
 
 ---
 
@@ -140,8 +140,8 @@ lake env lean --run proofs/lower_audit.lean
 
 When adding or editing laws:
 1. Prefer Clever's own kernel (`proof by bv`, `simp`, `decide`, `cases`, `induction`) when the claim is within the kernel fragment; fall back to `proof by lean:` for wide nonlinear arithmetic or multi-pass loop simulations.
-2. Run `clever laws F.clv --vacuity` and `clever laws F.clv --cex` to check for vacuous preconditions or counterexamples.
-3. Run `clever spec-mutate F.clv` or `clever mutate F.clv` (or add a planted one-token mutant in `proofs/`) to confirm the law actually pins the implementation.
+2. Run `clever laws F.clvr --vacuity` and `clever laws F.clvr --cex` to check for vacuous preconditions or counterexamples.
+3. Run `clever spec-mutate F.clvr` or `clever mutate F.clvr` (or add a planted one-token mutant in `proofs/`) to confirm the law actually pins the implementation.
 4. Keep [`docs/guides/PROOF_STATUS.md`](docs/guides/PROOF_STATUS.md) accurate if you add, prove, or modify repository laws.
 5. Do **not** introduce `sorry` or `Lean.ofReduceBool` / `bv_decide` native axioms into audited proofs.
 
@@ -158,7 +158,7 @@ When adding or editing laws:
 
 ## 6. Formatting & Pull Requests
 
-- Format `.clv` files with `clever fmt`.
+- Format `.clvr` files with `clever fmt`.
 - Keep PRs focused on a single concern (a compiler pass, a library module, a bugfix with regression test, or docs).
 - Before opening a PR, run:
   1. `lake build`

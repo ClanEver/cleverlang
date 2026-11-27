@@ -1,4 +1,4 @@
-// The typed API of `clever js` (SPEC-v3 §11.2) on tests/js/api.clv:
+// The typed API of `clever js` (SPEC-v3 §11.2) on tests/js/api.clvr:
 //   node tests/js/api_test.mjs out/js/api.mjs
 // Every expected value is computed here with BigInt arithmetic (never by Clever); the
 // arguments are fixed edge cases plus 200 pseudo-random draws per export (xorshift, fixed

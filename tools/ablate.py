@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Phase ablation (SPEC-v2 §7.2).
 
-  python3 tools/ablate.py F.clv --driver D.c --phases linear,sched [--samples 7] [--hz 1000]
+  python3 tools/ablate.py F.clvr --driver D.c --phases linear,sched [--samples 7] [--hz 1000]
                           [--cc-flags "-O3"] [-- driver args]
 
-Builds F.clv with the driver as `clever profile` does (runtime/clever_prof.c, clang -O3):
+Builds F.clvr with the driver as `clever profile` does (runtime/clever_prof.c, clang -O3):
 the baseline and one build per phase with `--opt-off PHASE`. Runs them alternating in one
 session (round r starts with build r mod k, so no build always runs first) and prints, per
 phase, the paired median ratio phase-off / baseline of the region wall time (the

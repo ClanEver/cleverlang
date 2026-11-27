@@ -1,1 +1,1 @@
-err_poly_trait_super_cycle.clv:2:1: trait `A` is its own supertrait (A : B : A)
+err_poly_trait_super_cycle.clvr:2:1: trait `A` is its own supertrait (A : B : A)

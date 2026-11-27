@@ -1,4 +1,4 @@
-// Known-answer driver for lib/crypto/sha256.clv and sha512.clv on wasm
+// Known-answer driver for lib/crypto/sha256.clvr and sha512.clvr on wasm
 // (tests/crypto/sha2_kat.py): the same checks as sha2_kat.c, with the buffers placed in
 // the module's memory above `__heap_base`.
 //

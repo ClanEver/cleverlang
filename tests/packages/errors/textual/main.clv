@@ -1,5 +1,0 @@
-package e.textual
-
-import "../../ws/geom/shape.clv"
-
-export fun f(x: U64): U64 = x

@@ -3,7 +3,7 @@
 
 Implementations, all linked into the same C driver (driver_*.c: same buffers, same calls)
 and required to print the same checksum:
-  * Clever            lib/crypto/*.clv -> `clever c` -> clang -O3
+  * Clever            lib/crypto/*.clvr -> `clever c` -> clang -O3
   * Clever native     the same C with -mcpu=native
   * dalek             x25519-dalek 3.0.0 / ed25519-dalek 3.0.0 on curve25519-dalek 5.0.0,
                       release + LTO, the default backend (serial, 64-bit, 51-bit limbs)
@@ -49,10 +49,10 @@ OUT = os.path.join(ROOT, "out", "bench-x25519")
 # (key, label, source, driver, exported symbol, default iterations); a baseline exports
 # the same function as <prefix>_<symbol>
 WORKLOADS = [
-    ("x25519", "X25519 scalar multiplication (RFC 7748 iteration)", "lib/crypto/x25519.clv",
+    ("x25519", "X25519 scalar multiplication (RFC 7748 iteration)", "lib/crypto/x25519.clvr",
      "driver.c", "x25519", 1000),
     ("ed25519", "Ed25519 verification (RFC 8032), 32 keys, messages of 32 to 156 bytes",
-     "lib/crypto/ed25519.clv", "driver_ed25519.c", "ed25519_verify", 2000),
+     "lib/crypto/ed25519.clvr", "driver_ed25519.c", "ed25519_verify", 2000),
 ]
 RUST_BUILDS = [  # (label, crate directory, library, RUSTFLAGS, symbol prefix)
     ("dalek", "rust", "libx25519_baseline.a", "", "base"),

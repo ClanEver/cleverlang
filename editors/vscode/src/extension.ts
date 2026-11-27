@@ -159,7 +159,7 @@ function quote(a: string): string {
 async function currentFile(langs = LANGS): Promise<vscode.TextDocument | undefined> {
   const ed = vscode.window.activeTextEditor;
   if (!ed || !langs.includes(ed.document.languageId)) {
-    vscode.window.showWarningMessage("Clever: open a Clever file (.clv) first.");
+    vscode.window.showWarningMessage("Clever: open a Clever file (.clvr) first.");
     return undefined;
   }
   if (ed.document.isUntitled) {
@@ -317,7 +317,7 @@ class CliFormatter implements vscode.DocumentFormattingEditProvider {
     if (client && client.state === State.Running && doc.languageId === "clever") return [];
     const bin = resolveClever(doc.uri);
     if (!bin) return [];
-    const tmp = path.join(os.tmpdir(), `clever-fmt-${process.pid}${path.extname(doc.fileName) || ".clv"}`);
+    const tmp = path.join(os.tmpdir(), `clever-fmt-${process.pid}${path.extname(doc.fileName) || ".clvr"}`);
     fs.writeFileSync(tmp, doc.getText());
     try {
       const out = cp.execFileSync(bin, ["fmt", "--stdout", tmp], { encoding: "utf8" });
@@ -409,7 +409,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   await startClient(context);
   if (!client) {
-    // no server (disabled or no binary yet): the CLI formatter covers `.clv` files too
+    // no server (disabled or no binary yet): the CLI formatter covers `.clvr` files too
     context.subscriptions.push(
       vscode.languages.registerDocumentFormattingEditProvider([{ language: "clever" }], new CliFormatter()),
     );

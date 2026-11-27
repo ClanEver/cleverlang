@@ -1,1 +1,1 @@
-err_adt_null_untyped.clv:3:11: cannot infer the type of `null`: it needs an expected optional type T? (annotate the binding, or compare it with a value)
+err_adt_null_untyped.clvr:3:11: cannot infer the type of `null`: it needs an expected optional type T? (annotate the binding, or compare it with a value)

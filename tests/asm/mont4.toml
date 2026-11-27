@@ -1,5 +1,5 @@
-# The four-limb multiplication of examples/mont.clv (same shape as mont6).
-source = "examples/mont.clv"
+# The four-limb multiplication of examples/mont.clvr (same shape as mont6).
+source = "examples/mont.clvr"
 function = "mont4"
 arch = "arm64"
 no_branches = true

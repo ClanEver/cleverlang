@@ -2,7 +2,7 @@ ok law add_spec (456 inputs)
 ok law vacuous (218 inputs)
 FAIL law half_double: claim is false
   x = 1
-  rerun: clever test tests/laws/sample.clv --law half_double --seed 1 --n 200
+  rerun: clever test tests/laws/sample.clvr --law half_double --seed 1 --n 200
 ok law half_le (215 inputs)
 bv ok law add_spec: no counterexample (the solver's refutation checked by the Clever kernel)
 bv ok law vacuous: no counterexample (the solver's refutation checked by the Clever kernel)

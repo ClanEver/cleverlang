@@ -1,0 +1,5 @@
+package eq
+
+// a derived `Eq` over R of a.clvr: R's laws are proven here too, because these need them
+@derive(Eq)
+data Mine(val r: R, val z: U64)

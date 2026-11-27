@@ -73,7 +73,7 @@ were compared with `main`'s compiler for every non-error program in `tests/cases
 `e12f5bb` and after rebasing onto `caef766` (36 programs, 72 outputs).
 
 A check is removed only where the analysis decides its guard: e.g. in
-`tests/cases/optimizer.clv`, `guarded` (`if (i < 4) a[i]`) loses its bounds check, while
+`tests/cases/optimizer.clvr`, `guarded` (`if (i < 4) a[i]`) loses its bounds check, while
 `guardedOffByOne` (`if (i <= 4) a[i]`) keeps it. No trap is disabled by a flag.
 
 ## Field shadows
@@ -106,7 +106,7 @@ stores to (a scalar store of exactly that cell, by its own or by inlined code). 
 where memory costs: a load that waits for the store before it. A cell only callees write
 is loaded after each of them either way, and clang merges repeated loads of it itself.
 Shadowing every loaded cell gave every limb of every big-integer temporary a shadow (2,400
-in one function of `lib/crypto/bls12381.clv`, 15,593 in the file) and made `clever c` 30%
+in one function of `lib/crypto/bls12381.clvr`, 15,593 in the file) and made `clever c` 30%
 slower on it (9.1 s to 11.8 s) for nothing.
 
 **What it does.** Each such cell gets a *shadow*, a mutable local that is *valid* (it holds
@@ -186,12 +186,12 @@ What was tried on the way, each measured on `bench/vec` `deque` and `bench/hashm
 |---|---|---|
 | a reload right after every write of a cell (no stale state) | 1.43 / 1.29 / 1.40 (cycles 1.39 / 1.28 / 1.36; before 1.91 / 1.66 / 1.66) | insert 249.0 → 256.1, lookup 302.9 → 310.0, remove 342.4 → 347.5: a loop calling `m.set` reloaded `m`'s fields each time |
 | lazy reloads, pointer cells shadowed too | 1.59 / 1.29 / 1.43 (before 2.00 / 1.74 / 1.77) | insert 249.7 → 256.9, lookup 303.4 → 310.5, remove 343.2 → 354.9: clang reloads `this.ctrl` in `rebuild`'s loop |
-| lazy reloads, no pointer cells, every loaded cell | 1.50 / 1.49 / 1.30 (before 2.00 / 1.73 / 1.62) | insert 249.3 → 249.2, remove 342.9 → 352.1 (`m`'s scalar fields reloaded after `findSlot`, which only reads them); `clever c lib/crypto/bls12381.clv` 9.1 s → 11.8 s |
+| lazy reloads, no pointer cells, every loaded cell | 1.50 / 1.49 / 1.30 (before 2.00 / 1.73 / 1.62) | insert 249.3 → 249.2, remove 342.9 → 352.1 (`m`'s scalar fields reloaded after `findSlot`, which only reads them); `clever c lib/crypto/bls12381.clvr` 9.1 s → 11.8 s |
 | final: no pointer cells, only cells the function stores to, stale only after a callee that may write | the table above | unchanged |
 
 Compile time (CPU seconds of `clever c --tv=strict`, alternating with main's compiler, 3
-runs each, the lock held): `bench/vec/vec.clv` 2.81–2.87 against 2.84–2.93;
-`lib/crypto/bls12381.clv` 8.2–8.3 against 7.5–7.7 (19 shadows in the file); `ecdsa.clv`
+runs each, the lock held): `bench/vec/vec.clvr` 2.81–2.87 against 2.84–2.93;
+`lib/crypto/bls12381.clvr` 8.2–8.3 against 7.5–7.7 (19 shadows in the file); `ecdsa.clvr`
 12.8–13.2 against 11.5–12.2 (1,336 shadows). The two module scans and the per-function
 pointer scan cost 6–10% on the largest files; single runs on this host vary by as much.
 
@@ -239,7 +239,7 @@ round loop with a large body is one long straight-line block in which LLVM may h
 sink work that the source interleaved by hand.
 
 The finding behind the cost model: a ChaCha20-Poly1305 seal written blind from RFC 8439
-(now `lib/crypto/chacha20poly1305.clv`) interleaves Poly1305 blocks with the ChaCha20
+(now `lib/crypto/chacha20poly1305.clvr`) interleaves Poly1305 blocks with the ChaCha20
 rounds of the next chunk. With every 10-iteration round loop expanded, `clever c` took 3.3 s
 and printed 45k lines of C, and the seal ran at about 2.0 GB/s; with `--opt-off expand`,
 0.33 s, 7k lines and 3.1 GB/s, because in the expanded build LLVM had moved the Poly1305
@@ -273,7 +273,7 @@ expanded: each round there absorbs a constant-length slice of Poly1305 blocks (`
 
 ## Compile time
 
-`lake exe phase-profile F.clv [--opt-off P] [--top N]` (`Clever/Tools/PhaseProfile.lean`)
+`lake exe phase-profile F.clvr [--opt-off P] [--top N]` (`Clever/Tools/PhaseProfile.lean`)
 runs the `clever c` pipeline step by step and prints the time of each phase (front end,
 Lower, every step of the optimizer per function, scheduler, Legalize, C printer) with each
 function's size before and after optimization; it checks that its copy of the pipeline
@@ -302,7 +302,7 @@ emitter, taken before the wasm-only steps and the LLVM wasm route. Current numbe
 Rust are in [PERF.md](../perf/PERF.md).
 
 Apple M5 Max, Clang -O3, Node v24.14.1 wasm, 100,000 chained permutations of
-`examples/poseidon2.clv` per sample, seven samples in alternating order with a warmup per
+`examples/poseidon2.clvr` per sample, seven samples in alternating order with a warmup per
 process; medians. Every timed run reproduces the Rust oracle's lane XOR. The machine was
 shared with other benchmark jobs in every run, so differences of a few percent are noise.
 "Pre-rebase" ran on `track/perf` based on `e12f5bb`; "post-rebase" after rebasing onto `main`
@@ -343,13 +343,13 @@ Further optimization should weigh code size, instruction-cache pressure and more
   after the rebase onto `caef766` (57/57 before it; `main` added fuzz regressions), both
   with the optimizer (`tests/run.sh`) and without it (`tests/run.sh --no-opt`). The Ackermann
   rejection that the original branch reported as its single pre-existing failure is gone:
-  `main` rewrote `tests/cases/calls.clv` without recursion and moved recursion to
+  `main` rewrote `tests/cases/calls.clvr` without recursion and moved recursion to
   `err_recursion` / `err_mutual_recursion`, which are expected rejections.
-- `tests/cases/optimizer.clv` has 43 calls (19 from the branch plus 24 for early returns in
+- `tests/cases/optimizer.clvr` has 43 calls (19 from the branch plus 24 for early returns in
   expanded loops, escaping buffers, the inlining depth limit, branch-refined bounds checks,
   constant U128 shifts and narrowing). Its `.expect` comes from a Python model in
   `tools/gen_case_expects.py`, not from the interpreter.
-- Poseidon2 (`examples/poseidon2.clv`, `examples/poseidon2_lazy.clv`) is checked against
+- Poseidon2 (`examples/poseidon2.clvr`, `examples/poseidon2_lazy.clvr`) is checked against
   `tests/vectors/poseidon2_perm_vectors.txt` and the Rust oracle; an extra run with
   `--oracle-perms 1,3,100,5000,100000,1000000` also passed on C and wasm in both modes,
   before and after the rebase.

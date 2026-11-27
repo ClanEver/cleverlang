@@ -1,7 +1,7 @@
 # SPEC-v1 §7.1: compressLanes on NEON is two TBL of the data (the halves packed in place by
 # the 8-entry index rows of the mask's bytes, then the high half moved down by the row of
 # the low half's count), with no call and no loop over the lanes.
-source = "tests/cases/vec_compress.clv"
+source = "tests/cases/vec_compress.clvr"
 function = "noSpaces"
 arch = "arm64"
 flags = ["-O3"]

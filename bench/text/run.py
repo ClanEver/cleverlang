@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """bench/text: lib/std's text functions (SPEC-v3 §17.2) against Rust crates, on the host.
 
-Builds bench/text/text.clv with `clever c` (+ clang -O3 -mcpu=native) against the given
+Builds bench/text/text.clvr with `clever c` (+ clang -O3 -mcpu=native) against the given
 standard library, and bench/text/rust (cargo --release, -C target-cpu=native, LTO), generates
 the inputs, then for every row runs each implementation as a fresh process (best of REPS runs
 inside it) for ROUNDS rounds, the order alternating and reversed every other round. Prints
@@ -76,21 +76,21 @@ def build_clever(clever, std, driver, hex_rows, reference=False):
     os.makedirs(OUT, exist_ok=True)
     src = os.path.join(OUT, driver + "-src")
     os.makedirs(src, exist_ok=True)
-    with open(os.path.join(HERE, "text.clv")) as f:
+    with open(os.path.join(HERE, "text.clvr")) as f:
         source = f.read()
     if hex_rows:
-        with open(os.path.join(HERE, "hex-rows.clv")) as f:
+        with open(os.path.join(HERE, "hex-rows.clvr")) as f:
             source += "\n" + f.read()
         if reference:
-            with open(os.path.join(HERE, "hex-reference.clv")) as f:
+            with open(os.path.join(HERE, "hex-reference.clvr")) as f:
                 source += "\n" + f.read()
         else:
             source = source.replace("benchHexEncode", "hexEncode").replace("benchHexDecode", "hexDecode")
-    with open(os.path.join(src, "text.clv"), "w") as f:
+    with open(os.path.join(src, "text.clvr"), "w") as f:
         f.write(source)
     with open(os.path.join(src, "clever.toml"), "w") as f:
         f.write('[deps]\nstd = { path = "%s" }\n' % os.path.abspath(std))
-    sh([clever, "c", os.path.join(src, "text.clv"), "-o", os.path.join(src, "text.c")])
+    sh([clever, "c", os.path.join(src, "text.clvr"), "-o", os.path.join(src, "text.c")])
     flags = ["-DBENCH_HEX"] if hex_rows else []
     sh(["clang", "-std=c11", "-O3", "-mcpu=native", "-w", *flags, os.path.join(src, "text.c"),
         os.path.join(HERE, "driver.c"), "-o", os.path.join(OUT, driver)])

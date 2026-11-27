@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CUDA GPU differential tests, driven by tests/cuda/run.sh.
 
-For every program that contains `par(gpu) for` (tests/cases/gpu_*.clv and examples that
+For every program that contains `par(gpu) for` (tests/cases/gpu_*.clvr and examples that
 use it), and for both the optimized and `--no-opt` builds of each:
 
   clever cuda F -> C with embedded CUDA launch stubs -> cc linked with
@@ -61,8 +61,8 @@ def cuda_flags():
 
 
 def programs(filters):
-    ps = sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.clv")))
-    ps += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clv")))
+    ps = sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.clvr")))
+    ps += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clvr")))
     ps = [p for p in ps if "par(gpu)" in open(p).read() and os.path.exists(p[:-4] + ".expect")]
     if filters:
         ps = [p for p in ps if any(f in os.path.basename(p) for f in filters)]
@@ -101,12 +101,12 @@ def emit_bundle(o, dest):
     os.makedirs(dest, exist_ok=True)
     manifest = {"programs": [], "plain_ok": True, "errors": []}
 
-    plain = os.path.join(ROOT, "examples", "goldilocks.clv")
+    plain = os.path.join(ROOT, "examples", "goldilocks.clvr")
     a = sh([o.clever, "c", plain])
     b = sh([o.clever, "cuda", plain])
     if a[0] != 0 or a != b:
         manifest["plain_ok"] = False
-        manifest["errors"].append("examples/goldilocks.clv: `clever cuda` differs from `clever c`")
+        manifest["errors"].append("examples/goldilocks.clvr: `clever cuda` differs from `clever c`")
 
     for src in programs(o.filter):
         rel = os.path.relpath(src, ROOT)
@@ -171,7 +171,7 @@ def emit_bundle(o, dest):
     os.makedirs(os.path.join(dest, "expanded"), exist_ok=True)
     for entry in manifest["programs"]:
         src = os.path.join(ROOT, entry["rel"])
-        open(os.path.join(dest, "expanded", entry["stem"] + ".clv"), "w").write(
+        open(os.path.join(dest, "expanded", entry["stem"] + ".clvr"), "w").write(
             clvsig.load_source(src))
 
     open(os.path.join(dest, "manifest.json"), "w").write(json.dumps(manifest, indent=2))
@@ -223,7 +223,7 @@ def run_bundle(o, bundle_dir):
     for entry in manifest["programs"]:
         rel = entry["rel"]
         stem = entry["stem"]
-        exp_src = open(os.path.join(bundle_dir, "expanded", stem + ".clv")).read()
+        exp_src = open(os.path.join(bundle_dir, "expanded", stem + ".clvr")).read()
         sigs = clvsig.signatures(exp_src)
         row = [rel]
 
@@ -469,11 +469,11 @@ def main(argv):
         row.append(cu_status)
         rows.append(row)
 
-    plain = os.path.join(ROOT, "examples", "goldilocks.clv")
+    plain = os.path.join(ROOT, "examples", "goldilocks.clvr")
     a = sh([o.clever, "c", plain])
     b = sh([o.clever, "cuda", plain])
     if a[0] != 0 or a != b:
-        failures.append("examples/goldilocks.clv: `clever cuda` differs from `clever c`")
+        failures.append("examples/goldilocks.clvr: `clever cuda` differs from `clever c`")
 
     print_rows(rows, "--cu")
     for f in failures if o.verbose else failures[:20]:

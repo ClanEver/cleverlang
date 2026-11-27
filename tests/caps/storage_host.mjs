@@ -1,5 +1,5 @@
 // SPEC-v3 §4.6: the host storage of tests/caps/storage_host.c for a wasm `--caps=host` build
-// of tests/cases/eff_storage.clv: the imports `env.storage_get`, `env.storage_set` and
+// of tests/cases/eff_storage.clvr: the imports `env.storage_get`, `env.storage_set` and
 // `env.storage_remove` over a JavaScript Map holding at most 16 keys. Replays the operation
 // sequences of tests/caps/driver.c (same generator) and prints the same transcript.
 import { readFileSync } from "node:fs";

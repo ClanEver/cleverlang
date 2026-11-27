@@ -7,7 +7,7 @@ verification; ML-KEM-768 keygen, encaps and decaps; Poseidon2
 (canonical and lazy); the Pasta Fp / Fq multiply and square latencies and multiply
 throughput; the Vesta MSM at 256, 2,048 and 16,384 terms, one thread; secp256k1 and P-256
 ECDH and the BLS12-381 pairing (the curve kit, SPEC-v3 §16); the collections of
-lib/std/collections.clv on 10^5 elements (sorts, binary search, Deque, MinHeap; SPEC-v3 §17.4;
+lib/std/collections.clvr on 10^5 elements (sorts, binary search, Deque, MinHeap; SPEC-v3 §17.4;
 their Rust side is bench/vec/run.sh). Each row runs the
 same C driver as bench/crypto/{sha2,x25519,pasta} (or bench/scoreboard/{aead,mlkem,perm,curve,vecops}.c), with
 the implementation chosen at link time, and every implementation of a row must print the
@@ -115,13 +115,13 @@ class Row:
 def hash_rows():
     rows = []
     algos = [
-        ("sha256", "SHA-256", "lib/crypto/sha256.clv", "sha256", 32,
+        ("sha256", "SHA-256", "lib/crypto/sha256.clvr", "sha256", 32,
          [("Rust sha2 hw", "rust-sha2", "rust_sha256"), ("OpenSSL", "openssl", "ossl_sha256")]),
-        ("sha512", "SHA-512", "lib/crypto/sha512.clv", "sha512", 64,
+        ("sha512", "SHA-512", "lib/crypto/sha512.clvr", "sha512", 64,
          [("Rust sha2 hw", "rust-sha2", "rust_sha512"), ("OpenSSL", "openssl", "ossl_sha512")]),
-        ("blake2b", "BLAKE2b-512", "lib/crypto/blake2b.clv", "blake2b512", 64,
+        ("blake2b", "BLAKE2b-512", "lib/crypto/blake2b.clvr", "blake2b512", 64,
          [("blake2b_simd", "rust-hash", "rs_blake2b512")]),
-        ("sha3-256", "SHA3-256", "lib/crypto/keccak.clv", "sha3_256", 32,
+        ("sha3-256", "SHA3-256", "lib/crypto/keccak.clvr", "sha3_256", 32,
          [("Rust sha3", "rust-hash", "rs_sha3_256")]),
     ]
     for key, name, src, sym, dlen, comps in algos:
@@ -133,59 +133,59 @@ def hash_rows():
 
 
 ROWS = hash_rows() + [
-    Row("x25519", "x25519", "X25519 (RFC 7748 iteration)", "lib/crypto/x25519.clv", "x25519",
+    Row("x25519", "x25519", "X25519 (RFC 7748 iteration)", "lib/crypto/x25519.clvr", "x25519",
         "x25519", lambda it: [str(it)], 200,
         [("dalek", "dalek", "base_x25519"), ("AWS-LC _alt", "awslc", "awslcalt_x25519")]),
-    Row("ed25519", "ed25519", "Ed25519 verify (32 keys, 32-156 B messages)", "lib/crypto/ed25519.clv",
+    Row("ed25519", "ed25519", "Ed25519 verify (32 keys, 32-156 B messages)", "lib/crypto/ed25519.clvr",
         "ed25519", "ed25519_verify", lambda it: [str(it)], 200,
         [("dalek", "dalek", "base_ed25519_verify"), ("AWS-LC _alt", "awslc", "awslcalt_ed25519_verify")]),
 ] + [
-    # written blind from RFC 8439 (lib/crypto/chacha20poly1305.clv); no competitor yet
+    # written blind from RFC 8439 (lib/crypto/chacha20poly1305.clvr); no competitor yet
     Row(f"chacha20poly1305-{sname.replace(' ', '').lower()}", "chacha20poly1305",
-        f"ChaCha20-Poly1305 seal, {sname}", "lib/crypto/chacha20poly1305.clv", "aead",
+        f"ChaCha20-Poly1305 seal, {sname}", "lib/crypto/chacha20poly1305.clvr", "aead",
         "chacha20poly1305_seal", (lambda s: lambda it: [str(s), str(it)])(size),
         max(4, 2_000_000 // (size + 64)), size=size)
     for size, sname in ((64, "64 B"), (1024, "1 KiB"), (1048576, "1 MiB"))
 ] + [
-    Row(f"mlkem768-{op}", "mlkem768", f"ML-KEM-768 {op}", "lib/crypto/mlkem768.clv", "mlkem", None,
+    Row(f"mlkem768-{op}", "mlkem768", f"ML-KEM-768 {op}", "lib/crypto/mlkem768.clvr", "mlkem", None,
         (lambda o: lambda it: [o, str(it)])(op), 200, [("libcrux neon", "libcrux", "rs_")])
     for op in ("keygen", "encaps", "decaps")
 ] + [
     Row("poseidon2", "poseidon2", "Poseidon2 permutation (Goldilocks, width 12), canonical",
-        "examples/poseidon2.clv", "perm", "perm_chain_xor", lambda it: ["1000", str(it)], 4,
+        "examples/poseidon2.clvr", "perm", "perm_chain_xor", lambda it: ["1000", str(it)], 4,
         [("Plonky3", "poseidon", "perm_chain_xor")], per_iter=1000),
     Row("poseidon2-lazy", "poseidon2", "Poseidon2 permutation, lazy reduction",
-        "examples/poseidon2_lazy.clv", "perm", "perm_chain_xor_fast", lambda it: ["1000", str(it)], 4,
+        "examples/poseidon2_lazy.clvr", "perm", "perm_chain_xor_fast", lambda it: ["1000", str(it)], 4,
         [("Plonky3", "poseidon", "perm_chain_xor")], per_iter=1000),
 ] + [
-    Row(f"{f}-{op}", "pasta", f"Pasta {f.upper()} {title}", "lib/crypto/pasta.clv", "pasta", None,
+    Row(f"{f}-{op}", "pasta", f"Pasta {f.upper()} {title}", "lib/crypto/pasta.clvr", "pasta", None,
         (lambda f, op: lambda it: ["field", "@impl", f, op, str(it)])(f, op), 200_000,
         [("Zakura", "zakura", "zakura")])
     for f in ("fp", "fq")
     for op, title in (("mul", "multiply latency"), ("sq", "square latency"),
                       ("tput", "multiply throughput (4 chains)"))
 ] + [
-    Row(f"msm-{n}", "msm", f"Vesta MSM, {n:,} terms, one thread (c = {c})", "lib/crypto/vesta.clv",
+    Row(f"msm-{n}", "msm", f"Vesta MSM, {n:,} terms, one thread (c = {c})", "lib/crypto/vesta.clvr",
         "pasta", None, (lambda n, c: lambda it: ["msm", "@impl", f"@data{n}", str(n), str(c), str(it)])(n, c),
         2, [("Zakura", "zakura", "zakura")], unit="us")
     for n, c in MSM_C.items()
 ] + [
     # the curve kit (SPEC-v3 §16, bench/scoreboard/curve.c): ECDH = SEC 1 decoding of a fixed
     # point and the constant-time variable-base multiplication, chained d <- x([d] Q)
-    Row("k256-ecdh", "curves", "secp256k1 ECDH (decode Q, constant-time [d] Q)", "lib/crypto/ecdsa.clv",
+    Row("k256-ecdh", "curves", "secp256k1 ECDH (decode Q, constant-time [d] Q)", "lib/crypto/ecdsa.clvr",
         "curve", "k256_ecdh", lambda it: ["k256", str(it)], 20,
         [("RustCrypto k256", "rust-curves", "rs_k256_ecdh"), ("AWS-LC", "rust-curves", "awslc_k256_ecdh")],
         unit="us"),
-    Row("p256-ecdh", "curves", "P-256 ECDH (decode Q, constant-time [d] Q)", "lib/crypto/ecdsa.clv",
+    Row("p256-ecdh", "curves", "P-256 ECDH (decode Q, constant-time [d] Q)", "lib/crypto/ecdsa.clvr",
         "curve", "p256_ecdh", lambda it: ["p256", str(it)], 20,
         [("RustCrypto p256", "rust-curves", "rs_p256_ecdh"), ("AWS-LC", "rust-curves", "awslc_p256_ecdh")],
         unit="us"),
-    Row("bls12381-pairing", "curves", "BLS12-381 pairing e(G1, G2) from encodings", "lib/crypto/bls12381.clv",
+    Row("bls12381-pairing", "curves", "BLS12-381 pairing e(G1, G2) from encodings", "lib/crypto/bls12381.clvr",
         "curve-pair", "bls_pair", lambda it: ["pair", str(it)], 2, [("blst asm", "rust-curves", "blst_pair")],
         unit="us"),
 ] + [
     Row(f"msm-fixed-{n}", "msm-fixed", f"Vesta fixed-base MSM, {n:,} terms, one thread (c = {c})",
-        "lib/crypto/vesta.clv", "pasta", None,
+        "lib/crypto/vesta.clvr", "pasta", None,
         (lambda n, c: lambda it: ["msm", "@impl", f"@data{n}", str(n), str(c), str(it)])(n, c),
         2, [("Zakura prepared", "zakura", "prepared")] if n < 16384 else [], unit="us",
         carg="fixed", needs="vesta_msm_fixed")
@@ -193,7 +193,7 @@ ROWS = hash_rows() + [
 ]
 
 
-# the collections (SPEC-v3 §17.4): exports of bench/vec/vec.clv over 10^5 elements, ns per
+# the collections (SPEC-v3 §17.4): exports of bench/vec/vec.clvr over 10^5 elements, ns per
 # element (input building included, as in bench/vec/run.sh, whose Rust twin is the competitor)
 VEC_OPS = [
     ("sort-u64", "u64Sort", "Buf<U64>.sort() (stable), random"),
@@ -207,7 +207,7 @@ VEC_OPS = [
     ("min-heap", "heap", "MinHeap: n push, n pop"),
 ]
 ROWS += [
-    Row(f"vec-{key}", "vec", f"{title}, 10^5", "bench/vec/vec.clv", "vec", sym,
+    Row(f"vec-{key}", "vec", f"{title}, 10^5", "bench/vec/vec.clvr", "vec", sym,
         lambda it: ["100000", str(it)], 3, (), per_iter=1)
     for key, sym, title in VEC_OPS
 ]

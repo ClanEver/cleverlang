@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Differential tests: every tests/cases/*.clv, examples/*.clv, lib/crypto/*.clv (known
+# Differential tests: every tests/cases/*.clvr, examples/*.clvr, lib/crypto/*.clvr (known
 # answers in tests/crypto/, see tests/crypto/README.md) and fixed fuzz regression
-# (tests/fuzz/regressions/*.clv not listed in its OPEN file) through the interpreter
+# (tests/fuzz/regressions/*.clvr not listed in its OPEN file) through the interpreter
 # (`clever run`), the C path (`clever c` + clang + generated driver), the wasm path
 # (`clever wasm`, the LLVM route, + Node), the JS printer (`clever js` + Node, SPEC-v3 §11.2) and the
 # Lean model (`clever lean --calls` + `lake env lean`),
@@ -145,40 +145,40 @@ for ref in tests/models/crypto/*_ref.py; do
   python3 "$ref" native | diff -q - "tests/crypto/$name.native.expect" >/dev/null \
     || { echo "tests/crypto/$name.native.expect is out of date ($ref native)"; exit 1; }
 done
-# the constant tables of ed25519.clv are the ones the Python model computes
+# the constant tables of ed25519.clvr are the ones the Python model computes
 python3 tests/models/crypto/ed25519_ref.py consts \
-  | diff -q - <(sed -n '/^\/\/ BEGIN CONSTANTS/,/^\/\/ END CONSTANTS$/p' lib/crypto/ed25519.clv) >/dev/null \
-  || { echo "the CONSTANTS block of lib/crypto/ed25519.clv is out of date (tests/models/crypto/ed25519_ref.py consts)"; exit 1; }
-# the K and IV tables of sha256.clv and sha512.clv are the FIPS 180-4 ones
+  | diff -q - <(sed -n '/^\/\/ BEGIN CONSTANTS/,/^\/\/ END CONSTANTS$/p' lib/crypto/ed25519.clvr) >/dev/null \
+  || { echo "the CONSTANTS block of lib/crypto/ed25519.clvr is out of date (tests/models/crypto/ed25519_ref.py consts)"; exit 1; }
+# the K and IV tables of sha256.clvr and sha512.clvr are the FIPS 180-4 ones
 python3 tests/models/crypto/sha256_ref.py consts && python3 tests/models/crypto/sha512_ref.py consts || exit 1
-# the IV and SIGMA tables of blake2b.clv are RFC 7693's
+# the IV and SIGMA tables of blake2b.clvr are RFC 7693's
 python3 tests/models/crypto/blake2b_ref.py consts || exit 1
 
 @@ assembly expectations (tests/asm/*.toml)
-inputs: tools/check_asm.py tests/asm/ tests/cases/ tests/layout/layout.clv
+inputs: tools/check_asm.py tests/asm/ tests/cases/ tests/layout/layout.clvr
 python3 tools/check_asm.py
 
 @@ tbl16 with secret operands: values, branches and addresses of every lowering (tests/sec/check_tbl16.py)
-inputs: tests/sec/check_tbl16.py tests/cases/sec_tbl16.clv tests/cases/vec_tbl16.clv Clever/Prim/Vec.lean Clever/Flow/Scalarize.lean
+inputs: tests/sec/check_tbl16.py tests/cases/sec_tbl16.clvr tests/cases/vec_tbl16.clvr Clever/Prim/Vec.lean Clever/Flow/Scalarize.lean
 python3 tests/sec/check_tbl16.py
 
 @@ secret data: labels leave the code alone, the checker's unit tests, barriers (tests/sec)
 tier: full
-inputs: tests/sec/ tests/cases/sec_basic.clv tests/cases/sec_agg.clv tests/cases/sec_tbl16.clv Clever/Tests/Secrecy.lean
+inputs: tests/sec/ tests/cases/sec_basic.clvr tests/cases/sec_agg.clvr tests/cases/sec_tbl16.clvr Clever/Tests/Secrecy.lean
 SKIP_BUILD=1 SKIP_TBL16=1 tests/sec/run.sh
 
-@@ tbl16 and eor3: proven laws (tests/cases/vec_tbl16.clv)
+@@ tbl16 and eor3: proven laws (tests/cases/vec_tbl16.clvr)
 tier: full
-inputs: tests/cases/vec_tbl16.clv Clever/Prim/Vec.lean Clever/Backend/LeanModel.lean Clever/Kernel/ Clever/Proof/
-out=$(.lake/build/bin/clever prove tests/cases/vec_tbl16.clv) || { echo "$out"; exit 1; }
+inputs: tests/cases/vec_tbl16.clvr Clever/Prim/Vec.lean Clever/Backend/LeanModel.lean Clever/Kernel/ Clever/Proof/
+out=$(.lake/build/bin/clever prove tests/cases/vec_tbl16.clvr) || { echo "$out"; exit 1; }
 [[ $(grep -c '^proven' <<<"$out") == 6 ]] || { echo "$out"; echo "expected 6 proven laws"; exit 1; }
 
 @@ code layout: branch hints, cold and inlined functions, tail calls 10^8 deep (SPEC-v3 §6.13)
-inputs: tests/layout/ tests/cases/layout_hints.clv tests/cases/shared_locked_alias.clv Clever/Flow/TailCall.lean Clever/Flow/TailRec.lean Clever/Backend/C.lean
+inputs: tests/layout/ tests/cases/layout_hints.clvr tests/cases/shared_locked_alias.clvr Clever/Flow/TailCall.lean Clever/Flow/TailRec.lean Clever/Backend/C.lean
 tests/layout/run.sh
 
 @@ wasm --direct: every vector and scalar operation is well-typed and right (tests/wasm_direct)
-inputs: tests/wasm_direct/ tests/cases/vec_lanemask_u64.clv tests/cases/sec_tbl16.clv Clever/Backend/ Clever/Tests/WasmCheck.lean
+inputs: tests/wasm_direct/ tests/cases/vec_lanemask_u64.clvr tests/cases/sec_tbl16.clvr Clever/Backend/ Clever/Tests/WasmCheck.lean
 lake env lean Clever/Tests/WasmCheck.lean || exit 1
 python3 tests/wasm_direct/check.py || exit 1
 python3 tests/wasm_direct/gen.py --quick
@@ -198,7 +198,7 @@ inputs: Clever/Tests/GpuFence.lean Clever/Flow/GpuFence.lean
 lake env lean Clever/Tests/GpuFence.lean
 
 @@ native alternatives: the pair's rules, which target calls which body (SPEC-v1 §8.5)
-inputs: Clever/Tests/Native.lean Clever/Core/Native.lean Clever/Prelude/text.clv
+inputs: Clever/Tests/Native.lean Clever/Core/Native.lean Clever/Prelude/text.clvr
 .lake/build/bin/test-native | tail -n 1
 
 @@ Flow optimizer: interval samples, promotion, the wasm steps (docs/guides/OPTIMIZER.md)
@@ -238,7 +238,7 @@ lake env lean --run proofs/map_model_audit.lean | tail -n 1
 
 @@ Eq.lawful and the Eq laws of derived impls proven in the Lean model, mutants (SPEC-v3 §3.4)
 tier: full
-inputs: proofs/eq_lawful.py tests/cases/derive_eq_lawful.clv Clever/Core/Derive.lean Clever/Prelude/ord.clv Clever/Backend/LeanModel.lean Clever/Proof/
+inputs: proofs/eq_lawful.py tests/cases/derive_eq_lawful.clvr Clever/Core/Derive.lean Clever/Prelude/ord.clvr Clever/Backend/LeanModel.lean Clever/Proof/
 python3 proofs/eq_lawful.py
 
 @@ Lean model: names, type order, par for in generics, laws of other files (SPEC-v3 §3.8, §8.9)
@@ -308,7 +308,7 @@ tests/tools/run.sh gate
 inputs: tests/script/
 tests/script/run.sh
 
-@@ macros: generate, F.gen.clv, clever gen --update (SPEC-v3 §7.4)
+@@ macros: generate, F.gen.clvr, clever gen --update (SPEC-v3 §7.4)
 inputs: tests/macro/
 tests/macro/run.sh
 
@@ -337,17 +337,17 @@ inputs: tests/interop/ tests/heap/
 tests/interop/run.sh
 
 @@ main(io: Io): interpreter, native and wasm hosts, the end-to-end example (SPEC-v3 §4.5)
-inputs: tests/io/ runtime/clever_io.c Clever/Prelude/io.clv lib/std/io.clv lib/std/log.clv lib/std/path.clv
+inputs: tests/io/ runtime/clever_io.c Clever/Prelude/io.clvr lib/std/io.clvr lib/std/log.clvr lib/std/path.clvr
 tests/io/run.sh
 
 @@ mapped files: every host and sanitizer build (SPEC-v3 §4.13, tests/io/mapfile.sh)
 tier: full
-inputs: tests/io/ runtime/ Clever/Prelude/io.clv
+inputs: tests/io/ runtime/ Clever/Prelude/io.clvr
 bash tests/io/mapfile.sh
 
 @@ kv: the Redis-compatible server in Clever: laws, @noabort parser, network oracle on three hosts, TCP on localhost (apps/kv)
 tier: full
-inputs: apps/kv/ runtime/clever_io.c Clever/Prelude/io.clv tests/io/main.mjs
+inputs: apps/kv/ runtime/clever_io.c Clever/Prelude/io.clvr tests/io/main.mjs
 apps/kv/test.sh
 
 @@ concurrency: deterministic simulation, seeds replayed natively, parallel let under TSan (SPEC-v3 §10)
@@ -357,17 +357,17 @@ tests/sim/run.sh
 
 @@ async runtime: extern models, non-blocking Net and Fs, 1,024 TCP connections, ASan/UBSan/TSan (tests/io/async_runtime.sh)
 tier: full
-inputs: tests/io/ tests/caps/extern_models_host.clv runtime/ Clever/Prelude/io.clv lib/std/async.clv
+inputs: tests/io/ tests/caps/extern_models_host.clvr runtime/ Clever/Prelude/io.clvr lib/std/async.clvr
 bash tests/io/async_runtime.sh
 
 @@ freestanding C and drivers: no libc, no heap, no traps, MMIO laws, device emulators (tests/drivers)
 tier: full
-inputs: tests/drivers/ examples/drivers/ Clever/Prelude/mmio.clv lib/std/dma.clv Clever/Backend/C.lean
+inputs: tests/drivers/ examples/drivers/ Clever/Prelude/mmio.clvr lib/std/dma.clvr Clever/Backend/C.lean
 bash tests/drivers/run.sh
 
 @@ thread runtime: par for, nested fork-join, work stealing, TSan (SPEC-v1 §10.7, SPEC-v3 §10.9)
 tier: full
-inputs: tests/par/ runtime/ examples/par_hash.clv tests/cases/conc_nested.clv
+inputs: tests/par/ runtime/ examples/par_hash.clvr tests/cases/conc_nested.clvr
 tests/par/run.sh
 
 @@ packages: imports, visibility, lock, update review, fetch, hermetic builds (SPEC-v3 §8)
@@ -386,7 +386,7 @@ inputs: tests/kernel/ tests/cases/ tests/crypto/ examples/ lib/ proofs/
 tests/kernel/run.sh | grep -E '^(ok|FAIL|KERNEL)'
 
 @@ contracts end to end: clever prove (cached results need no Lean), --use-proofs (SPEC-v1 §6.7, §11.4)
-inputs: tests/contracts/ examples/goldilocks_contracts.clv examples/goldilocks_contracts.expect
+inputs: tests/contracts/ examples/goldilocks_contracts.clvr examples/goldilocks_contracts.expect
 tests/contracts/run.sh
 
 @@ proof soundness: circular and forged proofs, keys, the proof cache's keys (SPEC-v1 §11.4)
@@ -417,12 +417,12 @@ inputs: tests/unsafe/
 tests/unsafe/check.sh
 
 @@ standard library laws: clever test of every law in lib/std (SPEC-v3 §17)
-inputs: lib/std/ tests/std/ tests/models/mathref.py tests/models/floattext_tables.py tests/models/utf8_dfa.py tests/cases/std_json.clv Clever/Prelude/json.clv Clever/Prelude/text.clv
+inputs: lib/std/ tests/std/ tests/models/mathref.py tests/models/floattext_tables.py tests/models/utf8_dfa.py tests/cases/std_json.clvr Clever/Prelude/json.clvr Clever/Prelude/text.clvr
 tests/std/run.sh
 
-@@ standard library proofs: clever prove of hash.clv and hashmap.clv (SPEC-v3 §17.11)
+@@ standard library proofs: clever prove of hash.clvr and hashmap.clvr (SPEC-v3 §17.11)
 tier: full
-inputs: lib/std/hash.clv lib/std/hashmap.clv tests/std/run.sh Clever/Proof/
+inputs: lib/std/hash.clvr lib/std/hashmap.clvr tests/std/run.sh Clever/Proof/
 tests/std/run.sh --proofs
 
 @@ scoreboard rows: every bench/scoreboard.py row names an existing export (docs/perf/SCOREBOARD.md)

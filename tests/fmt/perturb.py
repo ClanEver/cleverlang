@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scramble the horizontal layout of a .clv file without changing its tokens, for the
+"""Scramble the horizontal layout of a .clvr file without changing its tokens, for the
 `clever fmt` tests (SPEC-v3 §7.5): `fmt(perturb(x)) == fmt(x)` must hold for every file.
 
 Only lines that hold code and nothing the formatter keeps verbatim are touched: lines with
@@ -8,7 +8,7 @@ block comment are left alone. On the others the indentation becomes 0..9 spaces 
 run of spaces inside the line becomes 1..3 spaces (whitespace is only ever widened or
 moved, never removed between two tokens, so no two tokens can merge).
 
-  python3 tests/fmt/perturb.py SEED < in.clv > out.clv
+  python3 tests/fmt/perturb.py SEED < in.clvr > out.clvr
 """
 import random
 import re

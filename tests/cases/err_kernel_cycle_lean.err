@@ -1,1 +1,1 @@
-err_kernel_cycle_lean.clv:5:3: law cycle: one -> two -> one (a law cannot be used in its own proof)
+err_kernel_cycle_lean.clvr:5:3: law cycle: one -> two -> one (a law cannot be used in its own proof)

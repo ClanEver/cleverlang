@@ -2,7 +2,7 @@
 # call on its own. The cycle is recursive, so it has stack checks (SPEC-v3 §2.5): `evenExport` is
 # the wrapper that reads the thread's stack limit and calls the body `clv_g_evenExport` once; the
 # body is where the cycle runs.
-source = "tests/layout/layout.clv"
+source = "tests/layout/layout.clvr"
 function = "clv_g_evenExport"
 arch = "arm64"
 flags = ["-O0"]

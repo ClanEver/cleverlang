@@ -1,1 +1,1 @@
-err_adt_discriminant_dup.clv:2:22: discriminant 7 of `P.B` is already used
+err_adt_discriminant_dup.clvr:2:22: discriminant 7 of `P.B` is already used

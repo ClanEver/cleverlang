@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `clever checks --input` (SPEC-v3 §1.2): on tests/checks/input.clv it lists exactly the two
+# `clever checks --input` (SPEC-v3 §1.2): on tests/checks/input.clvr it lists exactly the two
 # bounds checks of `decodeTrapping` (its index reads the bytes the host passed), on C and on
 # wasm; `decodeChecked` rejects short input and keeps no input-dependent site; the overflow
 # sites of `mix` see only a loop counter and are left out (they are listed without --input).
@@ -7,8 +7,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 C=${CLEVER:-.lake/build/bin/clever}
 for t in c wasm; do
-  "$C" checks tests/checks/input.clv --target $t --input --json > out/checks_input.$t.json
-  "$C" checks tests/checks/input.clv --target $t --json > out/checks_all.$t.json
+  "$C" checks tests/checks/input.clvr --target $t --input --json > out/checks_input.$t.json
+  "$C" checks tests/checks/input.clvr --target $t --json > out/checks_all.$t.json
   python3 - "$t" <<'PY'
 import json, sys
 t = sys.argv[1]
@@ -27,8 +27,8 @@ done
 # A check that fails whenever it is reached is a warning of `clever c` with its position
 # (SPEC-v1 §12.1), not an error; the C has one zeroing per `[0; N]` and compiles without
 # -Wall warnings (no `x != x` guards).
-"$C" c tests/checks/always.clv -o out/checks_always.c 2> out/checks_always.err
-got=$(grep -o '^tests/checks/always.clv:[0-9]*:[0-9]*: warning: .* always fails its bounds check' out/checks_always.err | cut -d: -f2,3 | tr '\n' ' ')
+"$C" c tests/checks/always.clvr -o out/checks_always.c 2> out/checks_always.err
+got=$(grep -o '^tests/checks/always.clvr:[0-9]*:[0-9]*: warning: .* always fails its bounds check' out/checks_always.err | cut -d: -f2,3 | tr '\n' ' ')
 if [ "$got" != "5:46 10:38 " ]; then
   echo "clever c warnings: got '$got', want '5:46 10:38 '"; cat out/checks_always.err; exit 1
 fi
@@ -41,9 +41,9 @@ fi
 echo "clever c: 2 always-failing checks warned, guarded one not; clean C, one zeroing per buffer"
 
 # A `val` that shadows an outer `var` of the same name is a warning (SPEC-v1 §12.1).
-"$C" check tests/checks/shadow.clv 2> out/checks_shadow.err > /dev/null
-want='tests/checks/shadow.clv:6:5: warning: `val acc` shadows the `var acc` declared at 4:3; to update that variable write `acc = …`'
+"$C" check tests/checks/shadow.clvr 2> out/checks_shadow.err > /dev/null
+want='tests/checks/shadow.clvr:6:5: warning: `val acc` shadows the `var acc` declared at 4:3; to update that variable write `acc = …`'
 if [ "$(cat out/checks_shadow.err)" != "$want" ]; then
-  echo "clever check shadow.clv: got"; cat out/checks_shadow.err; echo "want"; echo "$want"; exit 1
+  echo "clever check shadow.clvr: got"; cat out/checks_shadow.err; echo "want"; echo "$want"; exit 1
 fi
 echo "clever check: a val shadowing a var is warned, a val shadowing a val is not"

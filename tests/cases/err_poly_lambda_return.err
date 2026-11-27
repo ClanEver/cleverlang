@@ -1,1 +1,1 @@
-err_poly_lambda_return.clv:7:37: non-local exit from a lambda: `return` cannot leave a lambda's body; its value is its last expression (SPEC-v3 §3.5)
+err_poly_lambda_return.clvr:7:37: non-local exit from a lambda: `return` cannot leave a lambda's body; its value is its last expression (SPEC-v3 §3.5)

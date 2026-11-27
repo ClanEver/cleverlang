@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPEC-v3 §2.4, "Uninitialized capacity": the heap-poison oracle itself. peek.clv reads heap
+# SPEC-v3 §2.4, "Uninitialized capacity": the heap-poison oracle itself. peek.clvr reads heap
 # bytes that nothing wrote (unsafe `resizeUninit`) along each allocator path: a fresh slab
 # block, a fresh malloc block, the slack of a zero-filled slab block grown within or out of
 # its class, growth by realloc, and growth by malloc + copy once a large block was freed.
@@ -14,7 +14,7 @@ CC=${CC:-clang}
 NODE=${NODE:-node}
 OUT=out/heap-poison
 mkdir -p "$OUT"
-src=tests/heap/poison/peek.clv
+src=tests/heap/poison/peek.clvr
 want=tests/heap/poison/peek.expect
 calls=$(cut -d: -f1 "$want")
 fail() { echo "heap poison oracle ($1) differs from $want:"; diff "$want" "$2" | head; exit 1; }

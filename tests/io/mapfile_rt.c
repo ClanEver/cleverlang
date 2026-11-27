@@ -1,7 +1,7 @@
 /* The host half of Fs.withMappedFile (runtime/clever_io.c), called directly: every error path
  * gives back its file descriptor, mapping and table entry; ids are checked; a mapped file is
  * not opened for writing, also while threads map and open at once. tests/io/mapfile.sh builds
- * it under ASan + UBSan, under TSan and with -DCLEVER_SIM; argv[1] is the tree of mapfile.clv. */
+ * it under ASan + UBSan, under TSan and with -DCLEVER_SIM; argv[1] is the tree of mapfile.clvr. */
 #undef NDEBUG
 #include <assert.h>
 #include <fcntl.h>

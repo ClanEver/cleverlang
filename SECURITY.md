@@ -1,7 +1,7 @@
 # Security Policy & Trusted Computing Base (TCB)
 
 Clever's core rule is: **nothing is called verified without stating what that claim rests on.**
-Every build can emit a machine-readable, diffable trust report (`clever trust F.clv` or
+Every build can emit a machine-readable, diffable trust report (`clever trust F.clvr` or
 `clever c|wasm ... --trust-report report.json`) that separates what was **proven**, what is
 **checked at run time**, what is only **tested**, what is **assumed**, and what is in the
 **trusted computing base (TCB)**.
@@ -38,7 +38,7 @@ build is itemized in `clever trust`.
 
 ### Constant-Time Cryptography (`Secret<T>`)
 - **Checked by the compiler:** Values of type `Secret<T>` cannot influence control flow (`if`, `when`, `while`, `&&`, `||`), memory addresses/indices, variable-time operations (`/` and `%`), secret-dependent traps, or vector lane shuffles (`lookup*`, `compressLanes`). Conditional selection uses `select(...)` backed by an opaque barrier (`__asm__ volatile`).
-- **Explicit boundary:** Moving a value from `Secret<T>` to `T` requires `declassify(expr)`. Every `declassify` site with file/line/column is listed by `clever secrets F.clv`.
+- **Explicit boundary:** Moving a value from `Secret<T>` to `T` requires `declassify(expr)`. Every `declassify` site with file/line/column is listed by `clever secrets F.clvr`.
 - **Not claimed by `Secret<T>`:**
   - Compiler backend preservation: the opaque barrier prevents clang from introducing branches on tested targets (`tests/sec/run.sh`), but clang/LLVM itself is not formally proven constant-time.
   - Microarchitectural side channels: speculative execution (Spectre/Meltdown), cache state left by prior code, or hardware data-dependent timing when CPU DIT (`PSTATE.DIT` / `DOITM`) is not enabled.
@@ -73,7 +73,7 @@ Examples of high-priority security issues:
 1. **Do not open a public issue** for exploitable soundness, sandbox-escape, or cryptographic side-channel vulnerabilities.
 2. Report privately via **GitHub Security Advisories** ("Security" → "Report a vulnerability" on the repository) or contact the maintainers directly.
 3. Include:
-   - A minimal `.clv` reproducer (and `clever` command + flags)
+   - A minimal `.clvr` reproducer (and `clever` command + flags)
    - Expected behavior vs. observed behavior
    - Output of `clever trust` or `clever prove` if relevant
    - Platform, OS, and `clang --version`

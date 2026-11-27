@@ -2,14 +2,14 @@
 # Branch hints, `@cold`, `@inline(always)` and `@musttail` in the generated C (SPEC-v3 §6.13),
 # and the pointer parameters that are not `restrict` (SPEC-v1 §3.4).
 #
-#   1. the C of layout.clv has the attributes and `__builtin_expect`s the source asks for, and
+#   1. the C of layout.clvr has the attributes and `__builtin_expect`s the source asks for, and
 #      compiles without warnings (also with -pedantic);
 #   2. mutual cycles and a dispatcher run 10^8 calls deep at -O0, where clang makes no tail
 #      call it is not told to make, and give the model's results; the same program built with
 #      -DCLEVER_NO_MUSTTAIL at that depth dies (so the depth tests the stack);
 #   3. a compiler without the attribute is an #error;
 #   4. --trap=return: the status of a trap at the bottom of the cycle, and unlikely trap arms;
-#   5. the laws of tests/cases/layout_hints.clv that mention hints are proven.
+#   5. the laws of tests/cases/layout_hints.clvr that mention hints are proven.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="$HOME/.elan/bin:$PATH"
@@ -17,7 +17,7 @@ CLEVER=${CLEVER:-.lake/build/bin/clever}
 CC=${CC:-clang}
 OUT=out/layout
 mkdir -p "$OUT"
-src=tests/layout/layout.clv
+src=tests/layout/layout.clvr
 W="-std=c11 -Wall -Wextra -Werror -pedantic"
 bad=0
 fail() { echo "layout: $*"; bad=1; }
@@ -43,7 +43,7 @@ fi
 # handles passed by value are not `restrict` (two may be shares of one block)
 want "$C" '^static uint64_t clv_f[0-9]+_sumLens\(uint8_t \*v[0-9]+_a, uint8_t \*v[0-9]+_b, uint64_t' 'handle parameters'
 # a locked object behind `&` is neither `const` nor `restrict`; its members' fields are
-"$CLEVER" c tests/cases/shared_locked_alias.clv -o "$OUT/locked.c"
+"$CLEVER" c tests/cases/shared_locked_alias.clvr -o "$OUT/locked.c"
 want "$OUT/locked.c" '^static uint64_t clv_f[0-9]+_twice\(uint8_t \*v[0-9]+_a, uint8_t \*v[0-9]+_b, uint64_t' 'locked borrows'
 # a `&mut` aggregate is still `restrict`
 want "$C" '^static void clv_f[0-9]+_push\(uint64_t v[0-9]+_n, uint8_t \*restrict v' '&mut'
@@ -85,10 +85,10 @@ if grep -q '__builtin_expect(!!(v[0-9]*_dz)' "$C"; then
 fi
 
 set +e
-"$CLEVER" prove tests/cases/layout_hints.clv -o "$OUT/hints.json" --cache "$OUT/cache" > "$OUT/prove.log" 2>&1
+"$CLEVER" prove tests/cases/layout_hints.clvr -o "$OUT/hints.json" --cache "$OUT/cache" > "$OUT/prove.log" 2>&1
 code=$?
 set -e
-[[ $code == 0 ]] || { cat "$OUT/prove.log"; fail "clever prove tests/cases/layout_hints.clv: exit $code"; }
+[[ $code == 0 ]] || { cat "$OUT/prove.log"; fail "clever prove tests/cases/layout_hints.clvr: exit $code"; }
 for l in branchHint pickHint maxBound; do want "$OUT/prove.log" "^proven \\(clever kernel\\) +$l " "law $l"; done
 want "$OUT/prove.log" '^proven +hintIsId ' 'law hintIsId'
 

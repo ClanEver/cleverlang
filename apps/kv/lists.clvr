@@ -1,0 +1,287 @@
+package kv
+
+// Lists: a doubly linked list of nodes in the table's arena (apps/kv/table.clvr). A list key's
+// value is 24 bytes, [head][tail][length] (node offsets, 0 for none); a node is
+//   [prev: U64][next: U64][len: U32][room: U32][bytes, room of them, a multiple of 8]
+// Pushing and popping at either end are O(1); LRANGE and LINDEX walk from the nearer end.
+// Popped nodes are garbage, reclaimed by the arena's compaction (which relinks the nodes it
+// copies, list by list).
+
+const nodeHead: U64 = 24u64
+
+fun lHead(t: &Table, e: U64): U64 = t.ar.loadLe64(eValOff(t, e))
+fun lTail(t: &Table, e: U64): U64 = t.ar.loadLe64(eValOff(t, e) + 8u64)
+fun lLen(t: &Table, e: U64): U64 = t.ar.loadLe64(eValOff(t, e) + 16u64)
+fun setList(t: &mut Table, e: U64, head: U64, tail: U64, len: U64) {
+  val vo = eValOff(t, e)
+  t.ar.storeLe64(vo, head)
+  t.ar.storeLe64(vo + 8u64, tail)
+  t.ar.storeLe64(vo + 16u64, len)
+}
+
+fun nPrev(t: &Table, n: U64): U64 = t.ar.loadLe64(n)
+fun nNext(t: &Table, n: U64): U64 = t.ar.loadLe64(n + 8u64)
+fun nLen(t: &Table, n: U64): U64 = lo32(t.ar.loadLe64(n + 16u64))
+fun nSize(t: &Table, n: U64): U64 = nodeHead + hi32(t.ar.loadLe64(n + 16u64))
+fun setPrev(t: &mut Table, n: U64, p: U64) { t.ar.storeLe64(n, p) }
+fun setNext(t: &mut Table, n: U64, x: U64) { t.ar.storeLe64(n + 8u64, x) }
+
+// a new node holding b[off, off + len): its offset
+fun newNode(t: &mut Table, prev: U64, next: U64, b: &Bytes, off: U64, len: U64): U64 {
+  val n = t.ar.len
+  val room = (len + 7u64) & 18446744073709551608u64
+  t.ar.pushLe64(prev)
+  t.ar.pushLe64(next)
+  t.ar.pushLe64(len | (room << 32))
+  t.ar.append(b.sub(off, len))
+  for (k in len until room) { t.ar.push(0u8) }
+  n
+}
+
+// the nodes of list entry e become garbage (the key itself is left to the caller)
+fun listFree(t: &mut Table, e: U64) {
+  var n = lHead(t, e)
+  var g = 0u64
+  for (k in 0u64 until lLen(t, e)) {
+    if (n == 0u64) { break }
+    g = g + nSize(t, n)
+    n = nNext(t, n)
+  }
+  setHdr(t, hGarbage, hdr(t, hGarbage) + g)
+  setList(t, e, 0u64, 0u64, 0u64)
+}
+
+// Copies list entry e's nodes, in order, to the end of `ar`, relinked; the entry (already
+// copied to `ne` in `ar`) gets the new head and tail.
+fun copyList(t: &Table, e: U64, ar: &mut Buf<U8>, ne: U64) {
+  var n = lHead(t, e)
+  var prev = 0u64
+  var head = 0u64
+  for (k in 0u64 until lLen(t, e)) {
+    if (n == 0u64) { break }
+    val m = ar.len
+    val size = nSize(t, n)
+    ar.append(t.ar.sub(n, size))
+    ar.storeLe64(m, prev)
+    ar.storeLe64(m + 8u64, 0u64)
+    if (prev != 0u64) { ar.storeLe64(prev + 8u64, m) } else { head = m }
+    prev = m
+    n = nNext(t, n)
+  }
+  val vo = ne + entryHead + eKeyLen(t, e)
+  ar.storeLe64(vo, head)
+  ar.storeLe64(vo + 8u64, prev)
+}
+
+// The list of key 1 for a push: its entry (created when absent), or noEntry after writing
+// WRONGTYPE.
+fun listFor(t: &mut Table, rq: &Bytes, args: &Buf<U64>, out: &mut Buf<U8>, now: U64): U64 {
+  val e = lookup(t, rq, aOff(args, 1u64), aLen(args, 1u64), now)
+  if (e != noEntry) {
+    if (eKind(t, e) != kindList) {
+      errWrongType(out)
+      return noEntry
+    }
+    return e
+  }
+  val empty = Bytes.zeros(24u64)
+  set(t, rq, aOff(args, 1u64), aLen(args, 1u64), empty, 0u64, 24u64, kindList, 0u64)
+}
+
+// LPUSH / RPUSH key v...: the new length
+fun cmdPush(
+  t: &mut Table,
+  rq: &Bytes,
+  args: &Buf<U64>,
+  out: &mut Buf<U8>,
+  now: U64,
+  left: Bool
+): U64 {
+  val e = listFor(t, rq, args, out, now)
+  if (e == noEntry) { return actNone }
+  var head = lHead(t, e)
+  var tail = lTail(t, e)
+  var len = lLen(t, e)
+  for (i in 2u64 until nArgs(args)) {
+    if (left) {
+      val n = newNode(t, 0u64, head, rq, aOff(args, i), aLen(args, i))
+      if (head != 0u64) { setPrev(t, head, n) } else { tail = n }
+      head = n
+    } else {
+      val n = newNode(t, tail, 0u64, rq, aOff(args, i), aLen(args, i))
+      if (tail != 0u64) { setNext(t, tail, n) } else { head = n }
+      tail = n
+    }
+    len = len + 1u64
+  }
+  setList(t, e, head, tail, len)
+  writeInt(out, len.truncI64())
+  actWrite
+}
+
+// LPOP / RPOP key [count]
+fun cmdPop(
+  t: &mut Table,
+  rq: &Bytes,
+  args: &Buf<U64>,
+  out: &mut Buf<U8>,
+  now: U64,
+  left: Bool
+): U64 {
+  var want = 1u64
+  val counted = nArgs(args) == 3u64
+  if (counted) {
+    val c = parseI64(rq, aOff(args, 2u64), aLen(args, 2u64)) ?: -1i64
+    if (c < 0i64) {
+      out.append(b"-ERR value is out of range, must be positive\r\n")
+      return actNone
+    }
+    want = c.truncU64()
+  }
+  val e = lookup(t, rq, aOff(args, 1u64), aLen(args, 1u64), now)
+  if (e == noEntry) {
+    if (counted) { out.append(b"*-1\r\n") } else { writeNil(out) }
+    return actNone
+  }
+  if (eKind(t, e) != kindList) {
+    errWrongType(out)
+    return actNone
+  }
+  var head = lHead(t, e)
+  var tail = lTail(t, e)
+  var len = lLen(t, e)
+  val k = if (want < len) want else len
+  if (counted) { writeArrayHeader(out, k) }
+  var g = 0u64
+  for (i in 0u64 until k) {
+    val n = if (left) head else tail
+    writeBulkAt(out, t.ar, n + nodeHead, nLen(t, n))
+    g = g + nSize(t, n)
+    if (left) {
+      head = nNext(t, n)
+      if (head != 0u64) { setPrev(t, head, 0u64) } else { tail = 0u64 }
+    } else {
+      tail = nPrev(t, n)
+      if (tail != 0u64) { setNext(t, tail, 0u64) } else { head = 0u64 }
+    }
+    len = len - 1u64
+  }
+  setHdr(t, hGarbage, hdr(t, hGarbage) + g)
+  if (len == 0u64) {
+    setList(t, e, 0u64, 0u64, 0u64)
+    del(t, rq, aOff(args, 1u64), aLen(args, 1u64), now)
+  } else {
+    setList(t, e, head, tail, len)
+  }
+  maybeCompact(t)
+  actWrite
+}
+
+// an index of a list of `len` elements, Redis style (negative from the end), clamped to
+// [0, len]: the offset, and whether it was below 0 before clamping
+fun clampIndex(v: I64, len: U64): U64 {
+  if (v < 0i64) {
+    val back = (0i64 - v).truncU64()
+    return if (back > len) 0u64 else len - back
+  }
+  val f = v.truncU64()
+  if (f > len) len else f
+}
+
+// the node at index i (< length) of list e
+fun nodeAt(t: &Table, e: U64, i: U64): U64 {
+  val len = lLen(t, e)
+  if (i < len / 2u64) {
+    var n = lHead(t, e)
+    for (k in 0u64 until i) { n = nNext(t, n) }
+    return n
+  }
+  var n = lTail(t, e)
+  for (k in 0u64 until len - 1u64 - i) { n = nPrev(t, n) }
+  n
+}
+
+fun cmdLrange(t: &mut Table, rq: &Bytes, args: &Buf<U64>, out: &mut Buf<U8>, now: U64) {
+  val a = parseI64(rq, aOff(args, 2u64), aLen(args, 2u64))
+  val b = parseI64(rq, aOff(args, 3u64), aLen(args, 3u64))
+  if (a == null || b == null) {
+    errInt(out)
+    return
+  }
+  val e = lookup(t, rq, aOff(args, 1u64), aLen(args, 1u64), now)
+  if (e == noEntry) {
+    writeArrayHeader(out, 0u64)
+    return
+  }
+  if (eKind(t, e) != kindList) {
+    errWrongType(out)
+    return
+  }
+  val len = lLen(t, e)
+  val start = clampIndex(a, len)
+  // the inclusive end: past the last element when b is at or beyond it
+  var stop = 0u64
+  if (b < 0i64) {
+    val back = (0i64 - b).truncU64()
+    if (back > len) {
+      writeArrayHeader(out, 0u64)
+      return
+    }
+    stop = len - back + 1u64
+  } else {
+    val f = b.truncU64()
+    stop = if (f >= len) len else f + 1u64
+  }
+  if (start >= stop) {
+    writeArrayHeader(out, 0u64)
+    return
+  }
+  writeArrayHeader(out, stop - start)
+  var n = nodeAt(t, e, start)
+  for (i in start until stop) {
+    writeBulkAt(out, t.ar, n + nodeHead, nLen(t, n))
+    n = nNext(t, n)
+  }
+}
+
+fun cmdLlen(t: &mut Table, rq: &Bytes, args: &Buf<U64>, out: &mut Buf<U8>, now: U64) {
+  val e = lookup(t, rq, aOff(args, 1u64), aLen(args, 1u64), now)
+  if (e == noEntry) { writeInt(out, 0i64) }
+  else if (eKind(t, e) != kindList) { errWrongType(out) }
+  else { writeInt(out, lLen(t, e).truncI64()) }
+}
+
+fun cmdLindex(t: &mut Table, rq: &Bytes, args: &Buf<U64>, out: &mut Buf<U8>, now: U64) {
+  val v = parseI64(rq, aOff(args, 2u64), aLen(args, 2u64))
+  if (v == null) {
+    errInt(out)
+    return
+  }
+  val e = lookup(t, rq, aOff(args, 1u64), aLen(args, 1u64), now)
+  if (e == noEntry) {
+    writeNil(out)
+    return
+  }
+  if (eKind(t, e) != kindList) {
+    errWrongType(out)
+    return
+  }
+  val len = lLen(t, e)
+  var i = 0u64
+  if (v < 0i64) {
+    val back = (0i64 - v).truncU64()
+    if (back > len) {
+      writeNil(out)
+      return
+    }
+    i = len - back
+  } else {
+    i = v.truncU64()
+  }
+  if (i >= len) {
+    writeNil(out)
+    return
+  }
+  val n = nodeAt(t, e, i)
+  writeBulkAt(out, t.ar, n + nodeHead, nLen(t, n))
+}

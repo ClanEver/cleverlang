@@ -5594,7 +5594,7 @@ partial def elabParReduce (p : Pos) (gpu : Bool) (grain : Option Syntax.Expr) (i
   let some mn := mn
     | throwAt p s!"not implemented yet: `par reduce` over values of type {mty} (an unsigned integer, Bool, a float, or a record of them)"
   unless (← get).impls.any (fun i => i.trait == "Monoid" && i.head == mn) do
-    throwAt p s!"`par reduce`: the body's type {mn} has no `impl Monoid` (`fun empty(): This`, `fun combine(a: This, b: This): This`; lib/std/algebra.clv)"
+    throwAt p s!"`par reduce`: the body's type {mn} has no `impl Monoid` (`fun empty(): This`, `fun combine(a: This, b: This): This`; lib/std/algebra.clvr)"
   let fields : List (Option String × Ty) ← match mty with
     | .record n => do pure ((← getData p n).fields.map fun f => (some f.name, f.ty))
     | t => pure [(none, t)]

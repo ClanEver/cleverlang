@@ -1,1 +1,1 @@
-err_poly_trait_typaram.clv:5:15: `impl Size for T`: `T` is not a type declared here
+err_poly_trait_typaram.clvr:5:15: `impl Size for T`: `T` is not a type declared here

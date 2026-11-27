@@ -5,7 +5,7 @@
                                            [--icount] [--counts-out FILE] [--src FILE]
                                            [--data-only]
 
-For `--src` (default lib/crypto/vesta.clv) compiled by `--clever` (default
+For `--src` (default lib/crypto/vesta.clvr) compiled by `--clever` (default
 .lake/build/bin/clever):
 
 * static trap sites in the emitted C, in total and per function;
@@ -33,7 +33,7 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 HERE = os.path.dirname(os.path.abspath(__file__))
-# vesta.clv has `par for` (vesta_msm_par): its C calls the thread runtime (SPEC-v1 §10.4)
+# vesta.clvr has `par for` (vesta_msm_par): its C calls the thread runtime (SPEC-v1 §10.4)
 RT = [os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "runtime", "clever_rt.c")] + \
     (["-lpthread"] if platform.system() == "Linux" else [])
 
@@ -122,7 +122,7 @@ def instrument(ctext):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--clever", default=os.path.join(ROOT, ".lake/build/bin/clever"))
-    ap.add_argument("--src", default=os.path.join(ROOT, "lib/crypto/vesta.clv"))
+    ap.add_argument("--src", default=os.path.join(ROOT, "lib/crypto/vesta.clvr"))
     ap.add_argument("--n", type=int, default=2048)
     ap.add_argument("--c", type=int, default=9)
     ap.add_argument("--icount", action="store_true")

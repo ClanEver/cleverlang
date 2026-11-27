@@ -46,7 +46,7 @@ Also on `main`, and kept dormant: a WGSL stub (`Clever/Backend/WGSL.lean`, which
 with "not implemented"), `Target.wgsl` (the 32-bit-limb legalization target in
 `Clever/Flow/IR.lean` and `LegalizeLimb.lean`) and the `clever wgsl` command. No v3 stream
 extends the stub; §11.1 renames the target and §5.8 says what happens to the command.
-Textual `import "file.clv"` (10 uses) and `clever expand F` (which inlines those imports)
+Textual `import "file.clvr"` (10 uses) and `clever expand F` (which inlines those imports)
 also exist; §8.1 says how they migrate.
 
 What does not exist, and what v3 adds: heap memory of any kind, sum types, `Option` and
@@ -134,8 +134,8 @@ functions are opaque. In addition:
    unification across statements, no instance search. Each section states its inference
    rule; anything that needs more is an error that asks for an annotation.
 5. **Generated code is printable.** Every desugaring (derive, templates, smart casts,
-   defaults, state passing, coroutines) produces ordinary Core that `clever core F.clv`
-   prints and `clever expand --sugar F.clv` prints as surface Clever (plain
+   defaults, state passing, coroutines) produces ordinary Core that `clever core F.clvr`
+   prints and `clever expand --sugar F.clvr` prints as surface Clever (plain
    `clever expand F` keeps its current meaning, textual import expansion, until §8.1 PK1).
    A reviewer can always read what runs.
 6. **Logic stays consistent.** No construct lets the logic fragment call the program
@@ -270,7 +270,7 @@ which the foundation (§0.8) lands as declarations before any stream fills them 
 
 | Interface | Provided by | Used before the provider lands by | Interim rule |
 |---|---|---|---|
-| `Option<T>`, `Result<T, E>` as Core types with fixed layout and Lean mapping | foundation F5 (`data`) | bytes (`get` returns `T?`), effects (`Storage.get`), poly (trait laws) | built-in generic enums, the only generic *enums* before `poly` P2 (`Buf<T>` is the builtin generic heap type, row 3); after P2 they become ordinary `enum Option<T>` in `lib/std/prelude.clv` with the same layout and rendering; the Lean printer keeps an explicit special case keyed by the names `std.Option`/`std.Result` that maps them to Lean `Option` and `Clever.Result` (no output change) |
+| `Option<T>`, `Result<T, E>` as Core types with fixed layout and Lean mapping | foundation F5 (`data`) | bytes (`get` returns `T?`), effects (`Storage.get`), poly (trait laws) | built-in generic enums, the only generic *enums* before `poly` P2 (`Buf<T>` is the builtin generic heap type, row 3); after P2 they become ordinary `enum Option<T>` in `lib/std/prelude.clvr` with the same layout and rendering; the Lean printer keeps an explicit special case keyed by the names `std.Option`/`std.Result` that maps them to Lean `Option` and `Clever.Result` (no output change) |
 | Heap and affine types: `Ty.isHeap env`, `Ty.isAffine env` | foundation F2 (`bytes`; `isAffine` with `effects`) | data (enum fields of heap type), effects (cap models) | both take the type environment and are computed once per declaration (a record or `adt` is heap or affine by its declaration); total from F2 on; heap values are rejected by every construct that does not yet handle them with `not implemented yet: heap values in <construct>` |
 | Generic signatures | foundation F2 (`Ty.tvar`) | bytes (`Buf<T>`, `Map<K,V>` builtin methods), data (`Option<T>`) | builtin generic types and their methods are typed by the per-type tables in `Clever/Core/Builtins.lean` with `tvar`s instantiated by first-order matching (§3.3); user generics wait for `poly` |
 | Effect bits on `Core.Func` | foundation F2 (`effects`) | poly (template effects), bytes (`partial` comptime) | every function is `{abort}` until `effects` E1 infers the bits |
@@ -606,7 +606,7 @@ of the expressions involved.
 
 ### 1.6 Required tests
 
-`tests/cases/adt_*.clv` with models in `tests/models/expects/data.py`: unit, payload and repr
+`tests/cases/adt_*.clvr` with models in `tests/models/expects/data.py`: unit, payload and repr
 enums (max discriminant, 256 and 257 variants: tag width change); every pattern kind;
 exhaustive `when` as statement and expression; lazy arms (a trapping arm not taken); smart
 casts in `when`, `if (x is ..)`, `if (x != null)`, after `if (x == null) return`; `?.` chains
@@ -619,7 +619,7 @@ arrays, records, enums with `this`, `&this`, `&mut this`; value classes with and
 wasm-c, including an out-of-range tag and a `Bool` byte of 2 passed by the host (trap
 `boundary`); `adt_vc_boundary_*`: a value class with `requires` used as an index, received
 through an export parameter, an extern result and a derived decoder with a violating
-value (trap `boundary`, trap `boundary`, `Err`). `err_adt_*.clv`: non-exhaustive `when`,
+value (trap `boundary`, trap `boundary`, `Err`). `err_adt_*.clvr`: non-exhaustive `when`,
 unreachable arm, smart cast of a `var`, `null` without expected type, `T??`, `?.` on a
 `Result` (message suggests `(e?).f`), `?` with a different `E`, `?` outside a
 `Result`/`Option` function, field access without smart cast, duplicate extension,
@@ -867,7 +867,7 @@ attribute `@limits(heap = N unit, stack = N unit)` with units `B`, `KiB`, `MiB`.
   To grow a buffer through a borrow, the parameter is `&mut Buf<U8>` (or `&mut Buf<T>`).
   `&Buf<T>` is a read borrow of the handle (rarely needed; `&Slice<T>` is preferred).
 - **`String`**: `value class String(val utf8: Bytes) requires isUtf8(utf8)` in
-  `lib/std/string.clv`, so every construction validates (§1.2: `String(x"ff")` traps
+  `lib/std/string.clvr`, so every construction validates (§1.2: `String(x"ff")` traps
   `precondition failed`; a literal is validated at compile time). Literals and templates
   build it without a run-time check (their bytes are valid by construction, and the
   elaborator proves `isUtf8` of each piece's formatter output by a lemma of the prelude);
@@ -1292,7 +1292,7 @@ write into a block another reference sees.
 
 | Stage | Lowering |
 |---|---|
-| Core | `Ty.buf`; `Map`, `Set`, `String` are library types (`lib/std/{map,string}.clv`), written in Clever over `Buf` (Map v3.0 was a sorted `Buf<Pair<K,V>>` with binary search, O(n) insert; since 2026-11-13 a B+tree in one buffer, §17.1, behind the same API and the same Lean model); builtin `Buf` methods are `Expr.sliceOp` nodes with the `SliceOp.buf*` operations (a `Buf` place is a slice place of its elements, so `len`, indexing, `sub`, loads, stores and every pass's slice handling apply unchanged); a move is a `Expr.var` read of a heap type, every other use is a place; `Clever/Core/Moves.lean` (run after Ownership) rejects uses after a move; drops are not Core nodes in B1: Lower emits them at the end of each scope (cells, §2.4), so `clever core` shows the moves and the scopes that determine them |
+| Core | `Ty.buf`; `Map`, `Set`, `String` are library types (`lib/std/{map,string}.clvr`), written in Clever over `Buf` (Map v3.0 was a sorted `Buf<Pair<K,V>>` with binary search, O(n) insert; since 2026-11-13 a B+tree in one buffer, §17.1, behind the same API and the same Lean model); builtin `Buf` methods are `Expr.sliceOp` nodes with the `SliceOp.buf*` operations (a `Buf` place is a slice place of its elements, so `len`, indexing, `sub`, loads, stores and every pass's slice handling apply unchanged); a move is a `Expr.var` read of a heap type, every other use is a place; `Clever/Core/Moves.lean` (run after Ownership) rejects uses after a move; drops are not Core nodes in B1: Lower emits them at the end of each scope (cells, §2.4), so `clever core` shows the moves and the scopes that determine them |
 | Flow | `halloc`/`hfree`/arena instructions, generated helpers (§2.4), `stackCost` |
 | interp | heap region and allocator in `Interp.lean`; use-after-free, double free, arena escape and a non-zero `heapUsed` after an export returns (minus returned values) are **errors** (leak check) |
 | C | `runtime/clever_heap.{c,h}`; helpers are plain C functions from Flow |
@@ -1308,12 +1308,12 @@ write into a block another reference sees.
 | The heap runtime (Flow helpers + allocator) refines the `Array T` model | tested (differential); proof target of §11.4 (until then the trust report lists `heap runtime refines model: tested`) |
 | `out of memory` at the same point on every backend | tested (`tests/cases/mem_limit_*` on interp, C, wasm-c with `-O0` and `-O3`) |
 | Unbounded recursion ends in `stack overflow`, not in a stack fault (§2.5; at a build-dependent point) | tested (`tests/cases/stack_overflow`, `tests/stack/`: C `-O0`..`-O3`, ASan, threads, `--trap=return`, wasm, JS) |
-| `Map` operations keep keys sorted; `get` after `set` | (built: proven of `Clever/Model/Map.lean`; the compiled map is tested against the same laws, `tests/cases/heap_map_laws`) proven in the model prelude (`Clever.Map` lemmas, under the hypothesis that `K`'s `Ord` is a lawful total order, which a `Map<K, _>` requires to be proven, §2.2) and laws in `lib/std/map.clv` |
+| `Map` operations keep keys sorted; `get` after `set` | (built: proven of `Clever/Model/Map.lean`; the compiled map is tested against the same laws, `tests/cases/heap_map_laws`) proven in the model prelude (`Clever.Map` lemmas, under the hypothesis that `K`'s `Ord` is a lawful total order, which a `Map<K, _>` requires to be proven, §2.2) and laws in `lib/std/map.clvr` |
 | `--trap=return` + `clv_reset` restores the post-init state | tested (`tests/heap/reset/`) |
 
 ### 2.11 Required tests
 
-`tests/cases/heap_*.clv` with models in `tests/models/expects/bytes.py`: push/pop/append/resize
+`tests/cases/heap_*.clvr` with models in `tests/models/expects/bytes.py`: push/pop/append/resize
 around capacity boundaries (growth policy visible through `withCapacity` + accounting);
 COW after `share` (write to one, read the other), including a write through every kind
 of `&mut` view (`&mut Bytes`, `&mut Slice`, `&mut Buf`, `withSlice`, `update`, a `par for`
@@ -1328,7 +1328,7 @@ vectors (overlong, surrogates, truncated sequences); templates of every formatte
 `Map` with 0, 1, 1000 keys inserted in random and sorted order, iteration order, `range`,
 `remove`; `Set`. `mem_limit_*`: `out of memory` exactly at the allocation the Python model
 predicts, for heap limits 1 KiB..1 MiB, identical across interp, C and wasm-c; `stack
-overflow` for unbounded recursion (§2.5; its point is not compared). `err_heap_*.clv`: use after move,
+overflow` for unbounded recursion (§2.5; its point is not compared). `err_heap_*.clvr`: use after move,
 `share` of a moved value, moving a field out of a record, heap value escaping an arena
 (result and assignment), `push` to an outer `&mut Buf` inside an arena, allocation in a
 `par for` body (direct and through a call), `&mut Bytes` used to `push` (error points to
@@ -1344,7 +1344,7 @@ header cost of §2.4 independently.
 
 Files: `Clever/Core/Elab/Bytes.lean`, `Clever/Core/Drops.lean`, `Clever/Flow/Lower/Bytes.lean`,
 `Clever/Flow/Heap.lean` (helper generation, stack costs), `runtime/clever_heap.{c,h}`,
-`lib/std/{map,string,set}.clv`, `Clever/Backend/LeanModel/Bytes.lean`, `tests/cases/{heap,
+`lib/std/{map,string,set}.clvr`, `Clever/Backend/LeanModel/Bytes.lean`, `tests/cases/{heap,
 err_heap,mem_limit}_*`, `tests/heap/`, `tests/models/expects/bytes.py`.
 
 | Stage | Content |
@@ -1360,7 +1360,7 @@ skips): `Buf<T>` / `Bytes` with `Buf<T>()`, `Bytes()`, `withCapacity`, `zeros`, 
 `&mut Buf<T>` parameters, owned heap parameters and results, moves with use-after-move
 errors, exact drops, copy-on-write at view creation, the host ABI, the interpreter's
 use-after-free / double-free / leak errors, and `@limits(heap = ..)` with `out of memory`
-at the same allocation everywhere. `lib/crypto/blake2b.clv` (RFC 7693) is the end-to-end
+at the same allocation everywhere. `lib/crypto/blake2b.clvr` (RFC 7693) is the end-to-end
 test. Not yet built: `Buf` elements other than `Bool` and integers (records, arrays,
 nested heap values such as `Buf<Bytes>`); the `T?` results (`get`, `pop`, `copyRange` (built
 2026-11-12, `lang-data`: a new buffer, `None` out of range),
@@ -1378,7 +1378,7 @@ Added 2026-11-11 (stream `v3c-bytes`, on the macOS host): `for (x in b)` over a 
 `compareTo` (`I32` -1/0/1) on buffers and byte views, lexicographic over integer elements
 (`Bool` elements: `==`/`!=` only). All are desugared to surface code over the v1 slice
 operations, so interp, C, wasm-c and the Lean model get them unchanged
-(`tests/cases/heap_iter.clv`, `err_heap_forin_write`, `err_heap_compare_elem`). Since
+(`tests/cases/heap_iter.clvr`, `err_heap_forin_write`, `err_heap_compare_elem`). Since
 2026-11-17 (stream `std-vec-sort`) the desugaring for `U8` elements (`Bytes`, a `String`'s
 bytes, byte views) first compares big-endian 64-bit words (`loadBe64`; the unsigned order of
 a word is the bytewise order of its 8 bytes) for `min(len) / 8` words, then the remaining
@@ -1389,12 +1389,12 @@ the element loop.
 inside `${..}`), `String(b)` (traps `precondition failed` unless UTF-8), `b.isUtf8()`,
 `String.fromUtf8(b)` (a `String?`, §1.8), `s.len`, `s.utf8` (a share), `s.share()`, `==`, `!=`, `<`.. and `compareTo`
 (bytewise), and the formatters of §2.7 (integers, `Bool`, `String`, `Bytes` as hex, `Unit`)
-as functions of `Clever/Prelude/text.clv`. Elab types a string `Ty.str`; `Core/Strings.lean`
+as functions of `Clever/Prelude/text.clvr`. Elab types a string `Ty.str`; `Core/Strings.lean`
 erases it to `Bytes` after elaboration and keeps the declared signature in `Func.hostSig`
 for the host interface (a `String` argument or result is a JSON string for `clever run`
 and the Lean model's `run`, and its UTF-8 bytes on the C and wasm ABI). So the Lean model
 of a `String` is its `Array UInt8`, without the `isUtf8` field of §2.9 (not yet).
-`tests/cases/heap_string.clv` (RFC 3629 vectors: overlong, surrogates, truncated, above
+`tests/cases/heap_string.clvr` (RFC 3629 vectors: overlong, surrogates, truncated, above
 U+10FFFF); `for (c in s.codepoints())` gives the `U32` scalar values. `Show` formatting in
 templates: §3.11 (2026-11-11). Not built: `String` in heap places other than records
 (records: below).
@@ -1407,7 +1407,7 @@ templates: §3.11 (2026-11-11). Not built: `String` in heap places other than re
 O(n) insert and remove (replaced on 2026-11-13 by the B+tree of §17.1, same surface); the operations are Clever functions generated per key/value pair
 (`Core/MapGen.lean`) and appended like the prelude; Elab types a map `adt "std$Map" [K, V]`
 and erases it to `Bytes` with `String`, so moves, drops, `share()` and copy-on-write are
-those of `Bytes` (`tests/cases/heap_map.clv`, `err_heap_map_*`). Not built: other key and
+those of `Bytes` (`tests/cases/heap_map.clvr`, `err_heap_map_*`). Not built: other key and
 value types (heap values: they need heap elements), a `Map` at the host ABI, and the use
 of the `Clever.Map` model by the generated Lean model of a program (which still represents
 a map by its bytes; laws cannot take heap parameters).
@@ -1497,7 +1497,7 @@ capacity `⌈32 / esz⌉`. `Buf<P>` for a 24-byte record is an array of 24-byte 
 - **Generic code reads elements by sharing.** In an instance of a generic function or a
   copy of a generic template (`Func.instOf`, `Func.genericBody`), `val x = b[i]` with a heap
   `T` is a second reference (`clv$buf$share` of each handle), so the algorithms of
-  `lib/std/collections.clv`, written once over `T`, are correct for every `T`: a copy is a
+  `lib/std/collections.clvr`, written once over `T`, are correct for every `T`: a copy is a
   share, an overwrite a drop. Their cost is reference-count traffic, not copies.
 - **Drop.** The last reference to a `Buf` of heap elements drops every element and then
   frees the block: the generated function `clv$hrel$i` of the type (`Flow/HeapEnum.lean`, the
@@ -1544,19 +1544,19 @@ as `&mut V` (it is taken out of its slot, so it is unique, and put back); iterat
 order and binds each value as a second reference. Costs are §17.1's plus one indexed access;
 a slot is `sizeOf(V?)` bytes. Keys are still `U8`..`U64`, `Bool`, `Bytes` and `String`.
 
-**`Eq` and `Ord` of text** (`Clever/Prelude/ord_text.clv`): `String` and `Bytes` implement
+**`Eq` and `Ord` of text** (`Clever/Prelude/ord_text.clvr`): `String` and `Bytes` implement
 `Eq` and `Ord` (bytewise, codepoint order for `String`), so `Buf<String>` sorts, searches and
-deduplicates through `collections.clv`. The impls are appended to a program that names
+deduplicates through `collections.clvr`. The impls are appended to a program that names
 `String` or `Bytes` as a type argument; their six trait laws each are proven in the Lean model
 (`proof by lean: clever_text_laws`, 2026-11-22: the model's `==` of two byte sequences is
 equality of their bytes and `compareTo` their lexicographic order, proved once for the word
 loops of `Core.Elab.bufCompareSyntax` in `preludeText` of `Clever/Backend/LeanModel.lean`), and
 tested (on generated random strings, which are rarely equal, and on strings of up to 3 letters
 of "ab", which often are: `tiny_text_eq_ord` and `tiny_bytes_eq_ord` in
-`tests/cases/std_collections.clv`). `==` and
+`tests/cases/std_collections.clvr`). `==` and
 `<` on two buffers (§2.2) take elements with an `Eq` / `Ord` impl (records, enums, text).
 
-**`collections.clv` (§17.4) generalised** with minimal changes: the `less`, `keep` lambdas
+**`collections.clvr` (§17.4) generalised** with minimal changes: the `less`, `keep` lambdas
 take borrowed elements (`(&T, &T) -> Bool`, `(&T) -> Bool`; existing calls are unchanged),
 `lowerBound`, `upperBound`, `binarySearch`, `contains` and `indexOf` borrow their argument,
 `insertAt` no longer uses its argument twice, and `Deque`'s growth fills free slots with
@@ -1618,7 +1618,7 @@ pushed; `strSort`: then `sort()`; `mapInsert`: n insertions into n/4 groups of a
 Pushing and iterating records is within 1.1–1.3× of `Vec` at 10^6 (more at small sizes,
 where the growth policy's copies and the checked accesses dominate); making strings is twice
 as fast as `format!`. The sorts are 2.2–4× slower: the generic merge sort of
-`collections.clv` moves elements through checked buffer accesses and the `less` template,
+`collections.clvr` moves elements through checked buffer accesses and the `less` template,
 and a `Buf<String>`'s moves are shares and drops (reference-count traffic on each string's
 header). The wide map is 1.4–1.9× `BTreeMap<String, Vec<u64>>`: each `update` takes the
 value out of its slot and puts it back (three counts and a record rebuilt), and a key is
@@ -2030,7 +2030,7 @@ without an annotation is therefore an error; `val b: Buf<U8> = Buf()` and `Buf<U
 ### 3.6 Derive
 
 `@derive(...)` on `data`, `enum` and `value class` generates ordinary Clever impls, printed
-by `clever expand --derive F.clv`:
+by `clever expand --derive F.clvr`:
 
 | Derive | Generates | Laws |
 |---|---|---|
@@ -2044,8 +2044,8 @@ Derive is rejected (error at the attribute) on a type with an affine field (§2.
 build or duplicate capabilities), `Eq`/`Ord`/`Codec` on a type with a float field (§5.7),
 and `Codec<Scale>` on an enum with more than 256 variants (SCALE's tag is one byte).
 
-`trait Codec<F>` is declared in `lib/std/codec.clv`; formats are marker types
-(`data Le`, `data Scale` in `lib/std/codec/{le,scale}.clv`) with impls for the primitive
+`trait Codec<F>` is declared in `lib/std/codec.clvr`; formats are marker types
+(`data Le`, `data Scale` in `lib/std/codec/{le,scale}.clvr`) with impls for the primitive
 types (`Codec<Scale> for U32` fixed little-endian; `Compact<T>` value class with SCALE's
 compact integers; `Buf<T>` with a compact length prefix; `Option`, `Result`, enums with a
 one-byte tag). The laws, for every `x`, prefix `p` and suffix `s`:
@@ -2074,7 +2074,7 @@ suffixes and decoded from good, truncated, overlong and corrupted input against 
 model of `tests/models/expects/poly.py`, on every target.
 
 A derived impl's laws are proven by the generated script `exact Codec.seq_roundtrip ..`
-from the field impls' laws (lemmas in the model prelude of `lib/std/codec.clv`); the
+from the field impls' laws (lemmas in the model prelude of `lib/std/codec.clvr`); the
 status of a derived law is the weakest status among the field laws it uses, and the trust
 report says which. Derived decoders contain no trap site: every read goes through
 `T?`-returning getters and `?` (§1.2 rule on malformed input), which `tests/cases/derive_*`
@@ -2161,7 +2161,7 @@ that declares a name), `tests/cases/lean_*`, `tests/leanmodel/packages.sh`.
 
 ### 3.10 Required tests
 
-`tests/cases/poly_*.clv`: generic functions and data with one, two and three parameters;
+`tests/cases/poly_*.clvr`: generic functions and data with one, two and three parameters;
 inference from arguments, from the expected type, and explicit; bounds with defaults and
 overrides; supertraits; generic impls (`Ord for Option<T>`); associated constants; `by`
 delegation; every operator; templates with `&` and `&mut` captures, `it`, trailing lambdas,
@@ -2175,7 +2175,7 @@ integers at every boundary 2^6, 2^14, 2^30, 2^64-1, `Vec<u8>` lengths, `Option`,
 recorded in `tests/vectors/scale/` from the Rust `parity-scale-codec` crate, and
 every non-canonical compact rejected with `Err`; structural recursion over a recursive
 enum of depth 10^4; mutual recursion; `decreases` with lexicographic measures; a measure
-that does not decrease (trap). `err_poly_*.clv`: uninferable type argument, body using an
+that does not decrease (trap). `err_poly_*.clvr`: uninferable type argument, body using an
 operation not in its bounds, two impls for one head, orphan impl, blanket impl, operator on
 `U64`, storing a lambda, returning a lambda, non-local `return` in a lambda, a `once`
 lambda called twice or in a loop, a `once` parameter passed to a non-`once` parameter, a
@@ -2190,8 +2190,8 @@ in `tests/leanmodel/` for every `poly_*` case. Structural recursion over recursi
 
 Files: `Clever/Core/Elab/Poly.lean`, `Clever/Core/Mono.lean`, `Clever/Core/Traits.lean`
 (impl table, coherence), `Clever/Core/Derive.lean`, `Clever/Core/Recursion.lean`,
-`Clever/Backend/LeanModel/Poly.lean`, `lib/std/{prelude,ord,show,codec}.clv`,
-`lib/std/codec/{le,scale}.clv`, `tests/cases/{poly,err_poly,derive}_*`,
+`Clever/Backend/LeanModel/Poly.lean`, `lib/std/{prelude,ord,show,codec}.clvr`,
+`lib/std/codec/{le,scale}.clvr`, `tests/cases/{poly,err_poly,derive}_*`,
 `tests/vectors/scale/`, `tests/models/expects/poly.py`.
 
 | Stage | Content |
@@ -2253,7 +2253,7 @@ first differing element decides; elements are anything with the operator: intege
 records, enums, nested arrays), desugared by Elab to a loop over the two operands
 (`tests/cases/poly_eq_values`, `err_poly_array_order_bool`). `Show` (stream `core-gaps`,
 2026-11-11): `trait Show { fun show(&this, out: &mut Buf<U8>) }` with impls for integers and
-`Bool` in the compiler prelude `Clever/Prelude/show.clv` (appended when a program names or
+`Bool` in the compiler prelude `Clever/Prelude/show.clvr` (appended when a program names or
 derives `Show`); `@derive(Show)` on records, enums and generic types renders like §0.8 F7
 (`R(a, b)`, `E.V(a)`, `Some(x)`/`None`, `x"hex"`, JSON strings, `[a, b]`), each field of an
 integer, `Bool`, `String`, `Bytes`, array, `T?`, record, enum or type-parameter type (the
@@ -2265,8 +2265,8 @@ derive names a copy of the trait with `F` replaced, so coherence rule 1 and reso
 (trait, marker arguments, head); a marker is a type declared in the program; a method that
 two such traits give one type, `x.encode(..)` on a `U32` with `Codec<Scale>` and `Codec<Le>`,
 is an error that says to call it through a bounded generic function, and the laws of a marker
-trait name their methods by trait). The compiler prelude `Clever/Prelude/codec.clv` (appended
-when a program names or derives `Codec`, like `show.clv`; the spec's `lib/std/codec{,/scale}.clv`
+trait name their methods by trait). The compiler prelude `Clever/Prelude/codec.clvr` (appended
+when a program names or derives `Codec`, like `show.clvr`; the spec's `lib/std/codec{,/scale}.clvr`
 split waits for a std library) holds `Codec<F>` with its laws `roundtrip` and `canonical` (stated
 for every plain impl, through the default methods `roundtrips` and `canonicalOn`), `Decoded<T>`,
 `DecodeError { Eof, Invalid, NonCanonical, Overflow }`, the format `Scale` with impls for `Bool`,
@@ -2297,7 +2297,7 @@ an instance with a non-scalar element); `String` may not be a head, since the Le
 `String` is its bytes and would be a second instance for `Buf<U8>`. The laws of the derived
 impls are tested on generated heap values (below). `tests/cases/derive_codec_heap` (interp, C,
 wasm-c, JS, Lean model, against the SCALE model of `tests/models/expects/poly.py`), `tests/tools/cases/
-test_heap_codec.clv`, `err_derive_codec_heap`. **Recursive enums (2026-11-13, `lang-data`):**
+test_heap_codec.clvr`, `err_derive_codec_heap`. **Recursive enums (2026-11-13, `lang-data`):**
 `@derive(Codec<Scale>)` on a recursive enum (§1.7 D4), generic ones included, encodes a field of
 the enum itself in place and decodes through a generated `E$codecDec(b, off, fuel)` whose
 `decreases` measure is `fuel`: `decode` starts it at the bytes left plus one, and a field of the
@@ -2305,7 +2305,7 @@ enum is decoded with one less. Every value takes at least its tag byte, so the f
 out before the input does (the format is SCALE's, unchanged), the decoder terminates by
 construction, and the Lean model proves the instance equal to its generic by induction on the
 measure. `tests/cases/derive_codec_rec` (all targets; truncated input `Eof`, a bad tag
-`Invalid`, 150 levels deep), the `Tx` laws of `test_heap_codec.clv`. Not built: the `Map` codec (no impl; the
+`Invalid`, 150 levels deep), the `Tx` laws of `test_heap_codec.clvr`. Not built: the `Map` codec (no impl; the
 derive names the missing `Map<K, V>: Codec<Scale>`), the recorded vectors of
 `tests/vectors/scale/`, the generated proofs of the derived laws (they are tested), and
 `Codec` derive on a value class with `requires`. Laws of `Eq` and `Ord` (stream `core-gaps`,
@@ -2326,9 +2326,9 @@ and a cyclic order are found). The three `Eq` laws of the prelude impls for `Boo
 derived `Eq` on a non-generic record or enum whose fields are integers, `Bool` or such types
 (`Core.Derive.lawfulEq`; a recursive type is never one), and their three `Eq` laws are proven
 from it by the prelude tactic `clever_eq_laws` (`law reflexive proof by lean: clever_eq_laws`,
-written in `ord.clv` for the signed impls and added by `Core.Derive` to such derived impls);
+written in `ord.clvr` for the signed impls and added by `Core.Derive` to such derived impls);
 `clever prove` reports `Eq.lawful<T>` like any law (docs/guides/PROOF_STATUS.md; `proofs/eq_lawful.py`,
-`tests/cases/derive_eq_lawful.clv`). The three `Ord` laws of the prelude impls for `Bool`,
+`tests/cases/derive_eq_lawful.clvr`). The three `Ord` laws of the prelude impls for `Bool`,
 `U8`..`U128` and `I8`..`I128` are proven by the data kernel (`law consistent proof by simp`
 in the impl, stream `kernel`, 2026-11-15, §9.7: `Ordering` is an enum). The rest are tested,
 not proven: the `Ord` laws of derived and hand-written impls, the `Eq` laws of derived impls on generic or
@@ -2356,7 +2356,7 @@ result stays secret; a public result computed from a secret is `no leak by typin
 capture keeps the declared labels of the parameter or annotated binding it captures, through
 the template copy's capture parameters; a capture of an unannotated binding is public (write
 its type `Secret<..>` to capture a secret). A function parameter passed on must agree in its
-labels as in its types (`err_sec_fn_pass`). Tests: `tests/cases/sec_fn_types.clv` (a
+labels as in its types (`err_sec_fn_pass`). Tests: `tests/cases/sec_fn_types.clvr` (a
 constant-time comparison and a keyed sum folded through a template, every target),
 `err_sec_fn_{branch,leak,pass}`.
 
@@ -2432,7 +2432,7 @@ infers the set bottom-up over the call graph (SCCs together): `abort` if any tra
 remains in its Core or a callee has `abort`; `partial`/`suspend` from the declaration and
 callees. The declared form bounds the inferred one (`fun` excludes `partial`, `suspend`).
 Function types write `partial`/`suspend` explicitly; `abort` is always allowed in a
-function type. `clever check --effects F.clv` prints every function's set.
+function type. `clever check --effects F.clvr` prints every function's set.
 
 `@noabort` on a declaration is an obligation: after the v2 `checks` engine has run with the
 proof manifest, the function and everything it calls must have **no remaining trap site**
@@ -2524,7 +2524,7 @@ walker, Lower and the backends are right.
     answers the outside world will give (`data ClockModel(val readings: Buf<U64>, val
     next: U64)`); reading consumes one. Code that uses an oracle is deterministic given the
     oracle, so laws quantify over it.
-- **Standard capabilities** (`lib/std/cap.clv`): `Io` (root; the record above; a `gpu:
+- **Standard capabilities** (`lib/std/cap.clvr`): `Io` (root; the record above; a `gpu:
   Gpu` field is reserved), `Fs` (attenuations
   `under(path)`, `readOnly()`, consuming), `Out`, `In`, `Clock`, `Rng`, `Net` (with
   `split()`). Their externs are provided by
@@ -2554,7 +2554,7 @@ walker, Lower and the backends are right.
   - `Args.env(name): Bytes?` over the pure externs `ioEnvLen` / `ioEnvByte` (read only,
     fixed for a run like the arguments). `Io.env(..)` as a method is not possible: a
     function taking an `Io` other than `main` is refused (§4.5 rule 1), so the String form is
-    `io.args.envString(name)` (lib/std/io.clv).
+    `io.args.envString(name)` (lib/std/io.clvr).
   - `main(io: Io): U8`: the value is the process's exit status (interpreter, native, wasm);
     `main(io: Io)` without a result exits 0 as before.
 
@@ -2634,9 +2634,9 @@ against the runtime.
   symbol; the C ABI is v1's (scalars, `(ptr, len)` slices, records by pointer, tuples by
   `sret`) plus heap handles (§2.4). Link inputs are listed in the package manifest
   (`[link] objects`, `libs`, §8.2), never discovered.
-- **C/Rust calling Clever**: `clever header F.clv -o F.h` writes the C declarations of every
+- **C/Rust calling Clever**: `clever header F.clvr -o F.h` writes the C declarations of every
   export, the record and enum layouts as C structs with `_Static_assert`s on size and
-  offsets, and the heap runtime API. `clever rust F.clv -o f.rs` writes the same as Rust
+  offsets, and the heap runtime API. `clever rust F.clvr -o f.rs` writes the same as Rust
   `extern "C"` declarations and `#[repr(C)]` types with layout assertions. A Rust crate
   links the C that `clever c` emits (built by its own `build.rs`, outside Clever's
   hermetic build).
@@ -2656,7 +2656,7 @@ against the runtime.
   decodes the result into the Clever value (`Bytes?` with the §2.4 block layout) and
   frees the host buffer with `ext_allocator_free_version_1`; who allocates and frees each
   buffer is stated in the adapter's comment. The adapters for the Substrate storage,
-  transaction-layer and allocator imports live in `lib/std/substrate/host.clv` (Clever,
+  transaction-layer and allocator imports live in `lib/std/substrate/host.clvr` (Clever,
   so they are differentially tested in model mode against `MapStorage`) with the raw
   imports as their only trusted part; the trust report lists `substrate adapter: tested`
   and each raw import as trusted.
@@ -2687,14 +2687,14 @@ against the runtime.
 
 ### 4.11 Required tests
 
-`tests/cases/eff_*.clv`: effect inference across SCCs; templates with `partial` lambdas;
+`tests/cases/eff_*.clvr`: effect inference across SCCs; templates with `partial` lambdas;
 `while (true)` with `break` in a `partial fun`; a law over a function taking
 `&mut MapStorage`-modelled capability proven in the Lean model; a `cap class` with state
 and oracle models; `main` printing through `Out` (interp and C executables, output compared
 with the expect file); `--caps=host` builds of `tests/caps/storage_host.c` (a C hash-map
 storage) agreeing with model mode on 1,000 random operation sequences; `pure extern`
 with `models` in both modes; `clever header` and `clever rust` outputs compiled against a C
-and a Rust test driver (`tests/interop/`), with layout assertions. `err_eff_*.clv`: logic
+and a Rust test driver (`tests/interop/`), with layout assertions. `err_eff_*.clvr`: logic
 calling `partial`, constructing a capability, `Io` in a non-`main` function signature,
 effectful `extern` outside a `cap class`, missing model function, model signature mismatch,
 `share` of any capability (including `Out` and `Clock`), using `fs` after `fs.under(p)`,
@@ -2709,8 +2709,8 @@ emitting no axiom (checked by `proof_audit`); the Substrate adapter in model mod
 
 Files: `Clever/Core/Elab/Effects.lean`, `Clever/Core/Effects.lean` (inference, fragment
 rule), `Clever/Core/Caps.lean`, `Clever/Backend/LeanModel/Effects.lean`,
-`Clever/Cli/Interop.lean` (`header`, `rust`), `lib/std/cap.clv`, `runtime/clever_io.{c,h}`,
-`lib/std/substrate/host.clv`, `tests/cases/{eff,err_eff}_*`, `tests/caps/`,
+`Clever/Cli/Interop.lean` (`header`, `rust`), `lib/std/cap.clvr`, `runtime/clever_io.{c,h}`,
+`lib/std/substrate/host.clvr`, `tests/cases/{eff,err_eff}_*`, `tests/caps/`,
 `tests/interop/`, `tests/models/expects/effects.py`.
 
 | Stage | Content |
@@ -2745,7 +2745,7 @@ Landed (interp, C, wasm-c, Lean model; wasm-direct passes too):
   member, so the Lean model is state passing); contracts see a capability parameter as its
   model (§4.6); export capability parameters are passed as the model value and the final
   value comes back like any `&mut` argument. The end-to-end example
-  `tests/cases/eff_stf.clv` is a transfer STF over `&mut Storage` whose conservation law
+  `tests/cases/eff_stf.clvr` is a transfer STF over `&mut Storage` whose conservation law
   (`ensures total(s) == total(old(s))`) `clever prove` proves (`tests/effects/check.sh`).
 
 Landed by stream `v3c-effects` (2026-11-11):
@@ -2754,12 +2754,12 @@ Landed by stream `v3c-effects` (2026-11-11):
   extern` proves the clauses satisfiable; the model then has no axiom for them (§4.7 as
   amended in §15): the law `f.exists` is checked by `clever prove`, the clauses
   `extern.f.ensures_k` are theorems, and a law resting on them is plain `proven` exactly
-  when `f.exists` is (`tests/effects/extern_exists*.clv`).
+  when `f.exists` is (`tests/effects/extern_exists*.clvr`).
 - **E3 host mode.** `clever c|wasm|wasm-c --caps=host` (`Core/Caps.lean`, `runHost`):
   capability parameters and arguments are erased, a member call is a call of its host
   symbol, given by `@symbol("sym")` on the member (default `C_m`); an `ensures` that names
   a capability parameter is dropped, a `requires` that does is an error, laws are left out.
-  `tests/caps/run.sh`: `tests/cases/eff_storage.clv` (a storage over a 16-entry table
+  `tests/caps/run.sh`: `tests/cases/eff_storage.clvr` (a storage over a 16-entry table
   model) in model mode and in host mode against `tests/caps/storage_host.c` (a C hash map)
   and a JS map on wasm agree on 1,000 random operation sequences.
 - **§2.4 for long-running hosts** (the B2 items assigned to this stream): `--trap=return`,
@@ -2767,7 +2767,7 @@ Landed by stream `v3c-effects` (2026-11-11):
   allocator imports), `runtime/clever_heap_host.h`; `tests/heap/reset/run.sh`.
 
 - **E2 `main(io: Io)`.** The standard capabilities are the compiler's prelude
-  `Clever/Prelude/io.clv` (appended to a program that names any of its declarations):
+  `Clever/Prelude/io.clvr` (appended to a program that names any of its declarations):
   `Out` (`write`, `println`, `printU64`; model `OutLog(stream, bytes, lines)`), `In`
   (`readByte`; model `InPos(stream, pos)` over the opaque oracle `ioInput`), `Clock` and
   `Rng` (oracles `ioClock`, `ioRandom`) and `data Io(out, err, inp, clock, rng)`. They are
@@ -2779,11 +2779,11 @@ Landed by stream `v3c-effects` (2026-11-11):
   `--caps=host`). Hosts: the interpreter (`clever run F main [--clock T] [--seed S]`),
   `runtime/clever_io.c` (`clever c F --exe -o prog [--link host.c]`) and wasm imports
   (`tests/io/main.mjs`). `tests/io/run.sh` runs hello, the oracles and the end-to-end example
-  `tests/io/ledger.clv` (commands read through `io.inp` drive a `Storage` capability, results
+  `tests/io/ledger.clvr` (commands read through `io.inp` drive a `Storage` capability, results
   printed through `io.out`) on all of them and native `--caps=host`; the example's transfer
   law is proven in model mode.
 - **Post-states in laws (§4.6).** `f(args).result` and `f(args).after.q` in a law; a
-  capability parameter takes its model there (`tests/effects/post_state.clv`, proven).
+  capability parameter takes its model there (`tests/effects/post_state.clvr`, proven).
 - **E4.** `clever header` and `clever rust` (`Clever/Cli/Interop.lean`, also for
   `--caps=host` / `--trap=return`); `tests/interop/run.sh` builds a C and a Rust driver
   against them and the C of `clever c`.
@@ -2806,7 +2806,7 @@ Landed by stream `lang-effects` (2026-11-12):
   this, ..)` besides its `extern fun` members; only they may build the class
   (`Budget(used, limit)`, the model's fields) and read its fields. `fun capped(this, n): Budget`
   consumes its parent; `fun split(this): (Budget, Budget)` returns a tuple of capabilities,
-  bound by destructuring (`tests/cases/eff_moves.clv`). In model mode the instance of a
+  bound by destructuring (`tests/cases/eff_moves.clvr`). In model mode the instance of a
   generic record over capabilities is renamed to its models' (`Tuple$2<Quota, Quota>`).
   `--caps=host` builds refuse a non-world capability passed, bound or returned by value (an
   erased capability has no value to move; not built).
@@ -2815,7 +2815,7 @@ Landed by stream `lang-effects` (2026-11-12):
   as before (`io.out.println(..)`).
 - **`extern fun m(..) = "sym"`** names a member's host symbol (§4.1), like `@symbol("sym")`.
 - **`Io` is §4.4's record** `Io(out, err, inp, fs, clock, rng, net, args)` (prelude
-  `Clever/Prelude/io.clv`). `Fs` (model `FsAt(dir, ro, ops)`, an oracle of answers
+  `Clever/Prelude/io.clvr`). `Fs` (model `FsAt(dir, ro, ops)`, an oracle of answers
   `ioFsAnswer`/`ioFsByte`): `open(path, mode)` (0 read, 1 write, 2 append; a handle, 0 on
   failure), `read(h, buf: &mut Bytes)`, `write(h, src)`, `close`, `size`, `isDir`, `mkdir`,
   `remove` (a file or an empty directory), `entry(path, k, name)` (the `k`-th name of a
@@ -2847,14 +2847,14 @@ Landed by stream `lang-effects` (2026-11-12):
   without `CLEVER_NET` every network operation fails). The JS target does not run `main(io:
   Io)` programs (none of the standard capabilities is built for it). The Lean model of these
   programs checks (their members are the model functions; `main` is program fragment).
-  `tests/io/world.sh` runs a file-copy tool (`copy.clv`, a file or a directory's files), a
-  line-count tool (`wc.clv`, through `readOnly()` and `under`), a TCP echo server and client
-  (`echo_server.clv`, `echo_client.clv`, the client over `split()`) on the three hosts with
+  `tests/io/world.sh` runs a file-copy tool (`copy.clvr`, a file or a directory's files), a
+  line-count tool (`wc.clvr`, through `readOnly()` and `under`), a TCP echo server and client
+  (`echo_server.clvr`, `echo_client.clvr`, the client over `split()`) on the three hosts with
   the oracle (outputs, standard error and the files left compared with hand-written
   expectations), then the server and client natively over TCP on localhost.
 - Fixed on the way (§2.3): `break` out of the unmeasured `while` of a `partial fun` dropped
   the heap values declared before the loop (a double drop at the function's end;
-  `tests/cases/eff_partial_heap.clv`).
+  `tests/cases/eff_partial_heap.clvr`).
 
 - **Readiness: non-blocking sockets and a poller** (stream `kv`, 2026-11-13). A server
   that serves many connections from one thread needs to know which are ready. `Net` gains
@@ -2876,7 +2876,7 @@ Landed by stream `lang-effects` (2026-11-12):
   listener is readable while the oracle has peers left, a watched connection is readable
   (and writable, when asked) until it is closed, events come in handle order, and `wait`
   answers `fsFail` when no watched handle will ever be ready again (the network has ended,
-  so an event loop stops); `pair()` answers 0 there. `tests/io/poll_echo.clv` (an echo
+  so an event loop stops); `pair()` answers 0 there. `tests/io/poll_echo.clvr` (an echo
   server on one poller that reads in chunks of CHUNK bytes and keeps what the peer has not
   taken) runs in `world.sh` on the three hosts under the oracle, interleaving four peers in
   chunks of 4 bytes, and natively over TCP with `echo_client`.
@@ -2885,7 +2885,7 @@ Landed by stream `lang-effects` (2026-11-12):
   executor's lock failed to link with `clv_tasks_lock` undefined).
 - **`fs.withUnder(path) { sub -> .. }`** (§4.4): a template member of `Fs` that lends the view
   confined to `path` to the lambda as `&mut Fs` and returns the lambda's `U64`; the parent
-  view is usable afterwards and counts the loan's operations (`tests/io/du.clv` in
+  view is usable afterwards and counts the loan's operations (`tests/io/du.clvr` in
   `world.sh`). The result is `U64`, not a type parameter: a template's type argument is not
   inferred from its lambda's result (§3.3). Inside its cap class an attenuation reads the
   fields of a borrowed `this` in place (not a move).
@@ -2915,9 +2915,9 @@ an ordinary model.
   `127.0.0.1:(50000 + k)`, `listenOn` binds nothing, `recvTimeout` never times out (the
   oracle's peer has sent everything it will), `shutdown` makes later `send`s fail. A
   native run without `CLEVER_CLOCK` / `CLEVER_NET` is the real world and not replayable,
-  as before. `tests/io/sys.sh` (in `tests/io/run.sh`) runs `sysfs.clv` (every `Fs` member,
+  as before. `tests/io/sys.sh` (in `tests/io/run.sh`) runs `sysfs.clvr` (every `Fs` member,
   the readers and writers, the log over `Fs`, the clocks, the environment, standard input,
-  exit status 5) and `sysnet.clv` under the oracle on the interpreter (twice), native and
+  exit status 5) and `sysnet.clvr` under the oracle on the interpreter (twice), native and
   wasm with byte-identical output and files, then natively over TCP on 127.0.0.1 and `::1`
   (skipped when the host has no IPv6 loopback) on ephemeral ports. **JS** does not run
   `main(io: Io)` programs (unchanged, above), so none of this is on JS; the libraries of
@@ -3039,7 +3039,7 @@ and ordinary functions that pass the profile.
 
 `par reduce for (i, c ...) { body }` and `par(gpu) reduce for (...) { body }` are
 expressions of the body's type `M`, which must have an impl of `Monoid` (`empty`,
-`combine`; `lib/std/algebra.clv`). Laws are **not** needed for the construct to have a
+`combine`; `lib/std/algebra.clvr`). Laws are **not** needed for the construct to have a
 meaning or to run in parallel; they license further rewrites. Value classes make this
 cheap: `MaxU64(x)` is a `U64`.
 
@@ -3279,7 +3279,7 @@ floats in a `@consensus` module, `F64` in a kernel, a float `Map` key, derive
 
 Files: `Clever/Core/Kernel.lean` (profile at declarations; not to be confused with §9's
 `Clever/Kernel/`), `Clever/Flow/Reduce.lean`, additions to `Clever/Backend/Metal.lean`
-and `runtime/clever_metal.m` (owned by `gpu` once `metal` has landed), `lib/std/algebra.clv`,
+and `runtime/clever_metal.m` (owned by `gpu` once `metal` has landed), `lib/std/algebra.clvr`,
 `Clever/Core/Elab/Float.lean`, `tests/cases/{gpu,err_gpu,flt,err_flt}_*`,
 `tests/models/expects/gpu.py`.
 
@@ -3327,7 +3327,7 @@ compiled; `kernel fun` adds nothing it has to support), and on Metal on the host
   record and local-array captures, a constant table, chunk sizes 1, 3, 64, counts 33, 100
   and 1,000, one trapping thread by an index and by an overflow, a `kernel fun` called from
   CPU code, `I64` elements, `elements()` in a CPU `par for`), `gpu_poseidon2` (the
-  Poseidon2 permutations of `examples/poseidon2.clv`, now `kernel fun`s, batched one state
+  Poseidon2 permutations of `examples/poseidon2.clvr`, now `kernel fun`s, batched one state
   per thread) and `gpu_msm` (Pasta Fq Montgomery products and Vesta MSM bucket sums, one
   bucket per thread, over captured point tables and bucket lists; the Python model's
   Jacobian sums are checked against textbook affine addition); `err_gpu_kernel_{extern,rec,heap,alloc,partial}`,
@@ -3368,7 +3368,7 @@ Metal; no law licence):
 
 - `par reduce [(grain = G)] for (i, x in X.elements()) { body }` and the `par(gpu)` form
   are expressions; `trait Monoid { fun empty(): This; fun combine(a: This, b: This): This }`
-  is in `lib/std/algebra.clv` (a textual import until packages). `G` is a compile-time
+  is in `lib/std/algebra.clvr` (a textual import until packages). `G` is a compile-time
   power of two from 1 to 2^20, default 1024. One `elements()` source; the body's type `M`
   must have an `impl Monoid` and be an unsigned integer below `U128`, `Bool`, or a record
   of those (anything else is `not implemented yet`). `combine` must have no trap site
@@ -3450,7 +3450,7 @@ halfway, subnormal and overflowing ones; float slices and arrays; loop state; `f
 chains; comparisons as conditions), expected values from `tests/models/floatmodel.py` (exact
 rationals) through `tests/models/expects/floats.py`; `err_flt_{consensus,consensus_lit,
 derive_eq,derive_ord,key,rem,mixed,literal,toint,int_literal}`; the `interp-w32` run of
-`tests/js/run.sh` on `flt_*`; the JS typed API (`tests/js/api.clv`); `--consensus` in
+`tests/js/run.sh` on `flt_*`; the JS typed API (`tests/js/api.clvr`); `--consensus` in
 `tests/effects/check.sh`; `err_flt_impl_eq` (no hand-written `impl Eq`/`Ord` for a float;
 other traits, such as `Monoid`, may be implemented for `F32`/`F64`).
 
@@ -3541,7 +3541,7 @@ semantics, and CUDA computes it faster.
   launch) at exit. No function returns with a launch queued. The analysis follows the
   structured control flow (a block's end joins its branches; a loop head assumes a queued
   launch when its body launches).
-- **Warp reductions** (`Clever/Prelude/gpu.clv`). `warpSumF32 { l -> e }`, `warpMaxF32` and
+- **Warp reductions** (`Clever/Prelude/gpu.clvr`). `warpSumF32 { l -> e }`, `warpMaxF32` and
   `warpMaxU64` mean `e(0) .. e(31)` combined by the fixed tree of §5.4 with grain 1 (`+` on
   `F32`; for the maxima, the right operand when the left is smaller, else the left). They are
   `@hw` templates: each call's copy is an intrinsic whose body is that loop and tree, which
@@ -3554,7 +3554,7 @@ semantics, and CUDA computes it faster.
   the shuffles. Outside the lane functions all 32 lanes compute the same values, so lane 0
   alone writes the iteration's chunks, between `__syncwarp()`s that order the write after
   every lane's earlier reads and before their later ones.
-- **Warp updates** (`Clever/Prelude/gpu.clv`). `warpUpdateF32(c) { i, v -> e }` and
+- **Warp updates** (`Clever/Prelude/gpu.clvr`). `warpUpdateF32(c) { i, v -> e }` and
   `warpUpdateU32` set `c[i] = e(i, c[i])` for every `i < c.len`. The reference body runs, for
   each lane `l`, the worker that updates `c[l]`, `c[l + 32]`, ...; the function may assign
   nothing from outside it, and cannot see `c`'s memory (`c` is passed `&mut`, so §2.3 forbids
@@ -3562,13 +3562,13 @@ semantics, and CUDA computes it faster.
   the same `c`. On CUDA the kernel runs a warp per iteration and each lane runs its own
   worker, then a `__syncwarp()`; the worker writes the chunk itself (`Kernel.laneWriters`),
   not lane 0.
-- **GPU intrinsics** (`Clever/Prelude/gpu.clv`, `Clever/Prim/GpuHw.lean`): `f16ToF32` and
+- **GPU intrinsics** (`Clever/Prelude/gpu.clvr`, `Clever/Prim/GpuHw.lean`): `f16ToF32` and
   `f32ToF16` (IEEE binary16, rounded to nearest even, NaN to `0x7e00`; CUDA: one `cvt`),
   `bf16ToF32` and `f32ToBF16` (integer code everywhere), `dp4a(a, b, c)` (`c` plus the dot
   product of the four signed bytes of `a` and `b`, wrapping; CUDA: `__dp4a`). Like §8's
   intrinsics, "the instruction computes the body" is tested (`gpu_half`, `gpu_dp4a` on the
   device), not proven. `GpuKernel.checkProfile` accepts them; CPU intrinsics stay rejected.
-- **Math in kernels**: `F32.exp`, `F32.ln` and the new `F32.tanh` of `lib/std/math.clv`
+- **Math in kernels**: `F32.exp`, `F32.ln` and the new `F32.tanh` of `lib/std/math.clvr`
   compute in `F32` arithmetic only (§17.3), so kernels can call them and compute the CPU's
   bits on every GPU.
 - **`clever runtime DIR`** writes the C runtime embedded in the compiler (`clever_cuda.c`,
@@ -3597,7 +3597,7 @@ Owner: `trust`.
 
 ### 6.1 Per-build trust report
 
-`clever trust F.clv [--target c|wasm|metal|js] [--use-proofs M] [--json]` keeps SPEC-v1 §12
+`clever trust F.clvr [--target c|wasm|metal|js] [--use-proofs M] [--json]` keeps SPEC-v1 §12
 and adds, per build:
 
 ```
@@ -3681,7 +3681,7 @@ lemmas a build used and every rewrite that has none as `trusted (no lemma)`. Pro
   are in a separate *spec hash*, so editing a proof or a law does not change the code's
   identity. That is not enough for caching, because proofs decide which checks are
   dropped; §6.5 adds them to the cache key.
-- `clever hash F.clv` prints `name sha256:… spec sha256:…` per definition. SHA-256 is the
+- `clever hash F.clvr` prints `name sha256:… spec sha256:…` per definition. SHA-256 is the
   existing, tested `Clever/Proof/Sha256.lean` (moved, not rewritten, if a shared location
   is wanted).
 - Invariance tests: reformatting (`clever fmt`), renaming locals, reordering declarations
@@ -3705,7 +3705,7 @@ lemmas a build used and every rewrite that has none as `trusted (no lemma)`. Pro
 
 ### 6.6 Debug information and profiler attribution
 
-- `clever c -g` / `clever wasm -g` emit `#line N "file.clv"` before every statement's C,
+- `clever c -g` / `clever wasm -g` emit `#line N "file.clvr"` before every statement's C,
   so clang's DWARF maps machine code to Clever lines; wasm keeps a name section and DWARF.
 - `clever profile` (SPEC-v2 §7.1) attributes samples through DWARF lines to Clever
   functions and lines (`--by line`), including inlined code (`inlinedAt` chains of trap
@@ -3717,14 +3717,14 @@ As built (stream `diagnostics`, 2026-11-13; how to use it: `docs/guides/DEBUGGIN
 -g`, `clever wasm -g` (the C route) and `clever js -g`: `Lower` (`Ctx.debugLines`, carried
 in `Optimize.Options.debugLines`) wraps each statement's code in a Flow block labelled
 `line$N$k`, and the Flow optimizer is off, so every statement keeps its own code. The C
-printer puts `#line N "F.clv"` (the absolute path) before **every** C line of such a block
+printer puts `#line N "F.clvr"` (the absolute path) before **every** C line of such a block
 (`Backend.C.spreadLines`: a single `#line` would number the statement's later C lines
 `N+1, N+2, ..`), maps a function's declarations to its first statement (where a breakpoint on
 the function stops) and the code of no statement back to the C file. `--exe` compiles with
 `-g -O0`; wasm with `-g -O1` (at `-O0` deep recursion overflowed the wasm32 shadow stack in
 four cases of the suite), which keeps DWARF and a `name` section. The JS printer marks each
 statement block (`// clv:line N`) and `Driver.withSourceMap` appends an inline source map
-(v3) mapping each line of a statement's JS to its `.clv` line, and every other line to
+(v3) mapping each line of a statement's JS to its `.clvr` line, and every other line to
 nothing. Locals are the C names `v<N>_<name>`; functions `clv_f<k>_<name>` (exports keep
 theirs). Tests (`tests/debug/run.sh`, a `tests/run.sh` section): `#line` present; the `-g`
 executable prints what `clever run` prints; under lldb a line breakpoint, `next` through a
@@ -3746,14 +3746,14 @@ Stage T6. A Lean semantics of the wasm subset clang emits for Clever code (integ
 locals, structured control, linear memory, calls), and a validator that, per function,
 symbolically executes the wasm and the legalized Flow on the same inputs and proves the
 results and memory effects equal (`bv_decide` on loop-free regions, loops matched by
-structure). **Feasibility gate**: on `examples/poseidon2.clv` and three `lib/crypto`
+structure). **Feasibility gate**: on `examples/poseidon2.clvr` and three `lib/crypto`
 functions, at least half of the functions validate within 60 s each. If the gate fails,
 the attempt and its numbers are recorded in §15 and clang stays trusted; nothing else
 changes.
 
 ### 6.9 Required tests and stages
 
-Tests: golden trust reports (text and JSON) for `examples/goldilocks_contracts.clv`, a
+Tests: golden trust reports (text and JSON) for `examples/goldilocks_contracts.clvr`, a
 data/bytes/effects program (these goldens are produced by
 Clever, so they are **regression tests**, reviewed by hand when they change, not
 oracles); hash invariance (§6.4); cache byte-identity and incrementality (§6.5),
@@ -3797,7 +3797,7 @@ Built (2026-11-11), on every route the report covers (`c`, `wasm-c`, `wasm-direc
   CPU), `size`, `manifest`; then the per-function blocks of SPEC-v1 §12. `--no-env`
   leaves out the machine-dependent identities and the size (for goldens). Golden reports
   of every `lib/crypto` program on `c` and `wasm` (from `--trust-report`), of
-  `examples/goldilocks_contracts.clv` and `tests/cases/eff_stf.clv` with their manifests
+  `examples/goldilocks_contracts.clvr` and `tests/cases/eff_stf.clvr` with their manifests
   (text and JSON), and of a Mono, an extern-models and a `Result` program are in
   `tests/trust/golden/`; `tests/trust/check.sh` (in `tests/run.sh`) compares them, checks
   the compiler hash against `sha256sum` and the size row against an independent reader of
@@ -4217,7 +4217,7 @@ dispatcher 10^8 calls deep at `-O0`, the `#error`, `--trap=return`, the laws;
 
 ### 6.14 The gate: `clever gate` (stream `gate`)
 
-`clever gate F.clv [-o receipt.json] [--json] [--declassify FILE] [--write-declassify]
+`clever gate F.clvr [-o receipt.json] [--json] [--declassify FILE] [--write-declassify]
 [--allow CHECK,..] [--wasm-route c|direct] [--cache DIR] [--stamp]` runs the checks below on one
 build of `F` and writes a **trust receipt** (`Clever/Cli/Gate.lean`; docs/guides/GATE.md). The
 build is that of `clever c` / `clever wasm` with the proofs of this run (`--use-proofs`); the
@@ -4266,17 +4266,17 @@ Owner: `script`.
 - **Relaxed ownership**: where Clever would report "used after move" for a value of a
   non-affine heap type, a script inserts `share()` at the move instead and continues
   (Perceus dup). For affine types (capabilities, anything containing one, §2.3) it never
-  does: the move error is reported as in `.clv`, because a second reference would be a
+  does: the move error is reported as in `.clvr`, because a second reference would be a
   second model value of one host resource (§4.4). Borrow rules and everything else are
   unchanged.
 - **Literal defaults**: an unsuffixed integer literal with no expected type is `U64`
-  (an error in `.clv`).
+  (an error in `.clvr`).
 - `clever script F.clvs [args...]` runs it in the interpreter; compiled Flow is cached by
   content hash (§6.5); `--native` builds through C and caches the binary.
 - **Laws run as property tests**: `clever script --test F.clvs` runs `clever test`
   (SPEC-v1 §11.1) on every law, with generators from `@derive(Arbitrary)` or the builtin
   ones for scalars, arrays, `Bytes`, `String`, `Buf`, `Map`.
-- **Promotion**: `clever promote F.clvs -o F.clv` writes the typed program: inserted
+- **Promotion**: `clever promote F.clvs -o F.clvr` writes the typed program: inserted
   `share()`s become explicit, literals get suffixes, top-level statements become `main`.
   The result must check; promotion is script → typed → proven, one file at a time.
 - As built (S3, `Clever/Script/*.lean`): the top-level statements form `fun main(io: Io)`
@@ -4321,7 +4321,7 @@ immortal static data. The Lean model and every backend receive the computed valu
 literal, never a call to the comptime function (§4.2), so a `partial` comptime function
 never reaches the logic. Evaluation is by the reference interpreter, so the value is by
 definition the reference value. This replaces `tools/gen_poseidon2_consts.py`: the
-Poseidon2 round constants are computed by a `const` initializer in `examples/poseidon2.clv`
+Poseidon2 round constants are computed by a `const` initializer in `examples/poseidon2.clvr`
 (acceptance for this stage: the generator script is deleted and the C/wasm output is
 byte-identical).
 
@@ -4337,12 +4337,12 @@ comptime function gets no `#guard` in the Lean model (v2 §3.2 had one per `cons
 constant), since its initializer calls a function the model does not have. A heap value
 may be used inside the evaluation; a constant *of* heap type is still rejected (§2.12).
 `clever const F NAME` prints a constant's value. The Poseidon2 round constants are
-`comptime fun`s in `examples/poseidon2_rc.clv` (ChaCha20Rng seeded through PCG32 and
+`comptime fun`s in `examples/poseidon2_rc.clvr` (ChaCha20Rng seeded through PCG32 and
 Plonky3's rejection sampler, as the crate draws them), a file of the `examples` package
 that both Poseidon2 examples call; `tools/check_poseidon2_consts.py` compares them, the DIAG table and the Lean
 table of `Clever/Tests/LazyFieldConstants.lean` with `tests/vectors/poseidon2_constants.json`, and
-the generator is deleted. The C, wasm-c and Lean outputs of `examples/poseidon2.clv` and
-`examples/poseidon2_lazy.clv` are byte-identical to the generated version's.
+the generator is deleted. The C, wasm-c and Lean outputs of `examples/poseidon2.clvr` and
+`examples/poseidon2_lazy.clvr` are byte-identical to the generated version's.
 
 ### 7.4 Macros
 
@@ -4353,9 +4353,9 @@ generate field("Fp", FP_MODULUS)
 
 - A `macro fun` is a comptime function returning `String` (Clever source). `generate
   m(args)` at top level invokes it at compile time with zero capabilities.
-- The expansion is **materialised**: all expansions of `F.clv` are written, formatted by
-  `clever fmt`, to `F.gen.clv`, which is checked in. A build re-expands and fails if
-  `F.gen.clv` differs (`clever gen --update F.clv` rewrites it). So generated code is
+- The expansion is **materialised**: all expansions of `F.clvr` are written, formatted by
+  `clever fmt`, to `F.gen.clvr`, which is checked in. A build re-expands and fails if
+  `F.gen.clvr` differs (`clever gen --update F.clvr` rewrites it). So generated code is
   reviewed as text, diffs show in review, and the build stays hermetic.
 - The expansion is parsed and elaborated like any source (the kernel and the checker see
   it); a declaration it introduces must start with a name given in the arguments (no
@@ -4367,8 +4367,8 @@ generate field("Fp", FP_MODULUS)
   `generate m(args)` must be on a line of its own at top level of a single-file program
   (package builds do not run macros yet); the name rule takes the byte-string literal
   arguments as the allowed name prefixes. `Driver.loadSource` re-expands on every command
-  that reads the program and fails with "F.gen.clv is out of date ... run `clever gen
-  --update F.clv`"; `clever gen F.clv` prints the expansions.
+  that reads the program and fails with "F.gen.clvr is out of date ... run `clever gen
+  --update F.clvr`"; `clever gen F.clvr` prints the expansions.
 
 ### 7.5 `clever fmt`
 
@@ -4397,7 +4397,7 @@ generate field("Fp", FP_MODULUS)
   has not landed. Files that do not lex (one error test) are listed in
   `tests/fmt/unlexable.txt` and skipped.
 - The whole repository is formatted in one commit once `fmt` lands; afterwards
-  `tests/run.sh` runs `clever fmt --check` on every `.clv`.
+  `tests/run.sh` runs `clever fmt --check` on every `.clvr`.
 
 ### 7.6 `clever lsp`
 
@@ -4461,7 +4461,7 @@ installed.
 
 ### 7.7 Law-quality tools
 
-`clever laws F.clv` (mutation testing already exists as `clever spec-mutate`):
+`clever laws F.clvr` (mutation testing already exists as `clever spec-mutate`):
 
 - `--vacuity`: for a law of the form `H → C`, `!H || C`, or `A || B` where the
   disjuncts guard a precondition, searches for an input making the guard false (random,
@@ -4490,7 +4490,7 @@ installed.
   its LRAT refutation, which the Clever kernel checks, so "no counterexample", "the guard is
   true on every input" (`bv VACUOUS`, exit 4) and "the guard is never true" are proofs, not
   samples. `--bv-timeout N` bounds each solver call (10 s); a law outside the fragment says
-  why (`not decided (not in the kernel fragment: ..)`). Tests: `tests/laws/bv.clv` (a law false
+  why (`not decided (not in the kernel fragment: ..)`). Tests: `tests/laws/bv.clvr` (a law false
   at one 64-bit input behind a multiplication, a guard true at one input, a guard never true,
   a trapping claim, a signed law outside the fragment) and the goldens of `tests/laws/`.
 
@@ -4498,7 +4498,7 @@ installed.
 
 Tests: scripts with top-level code, implicit shares (and their promotion), `--test` on
 laws over heap types, the Poseidon2 constants by comptime (byte-identical output),
-`generate` with a stale `.gen.clv` (build fails), `fmt` idempotence and hash invariance on
+`generate` with a stale `.gen.clvr` (build fails), `fmt` idempotence and hash invariance on
 every file in the repository, LSP transcripts, `laws --vacuity/--cex/--explain` golden
 files. Files: `Clever/Script/*.lean`, `Clever/Comptime.lean`, `Clever/Macro.lean`,
 `Clever/Fmt/*.lean`, `Clever/Lsp/*.lean`, `Clever/Tools/Laws.lean`, `tests/{script,fmt,
@@ -4509,7 +4509,7 @@ lsp,laws}/`.
 | S1 | `clever fmt` (needs a trivia-keeping lexer; lands early to reduce later churn) |
 | S2 | comptime, delete `gen_poseidon2_consts.py` |
 | S3 | `.clvs`, relaxed ownership, `--test`, `promote` |
-| S4 | macros and `.gen.clv` |
+| S4 | macros and `.gen.clvr` |
 | S5 | `clever lsp` |
 | S6 | law-quality tools |
 
@@ -4544,9 +4544,9 @@ split them (`Diag.forDisplay`): sorted by position, only the first at each posit
 derived instance and its declaration may find the same fault), at most 25 shown and then
 `FILE: N more errors not shown`. `clever check` prints one `FILE:L:C: message` line per
 error; `clever lsp` publishes each with the range of the token it names (§7.6). Tests:
-`tests/cases/err_multi_{lex,parse,elab,cap}.clv`, whose `.err` lists every expected error
+`tests/cases/err_multi_{lex,parse,elab,cap}.clvr`, whose `.err` lists every expected error
 in order with `# errors: N`, the exact count (no cascade; `tools/difftest.py`), and the
-LSP transcripts (`tests/lsp/broken.clv` has two errors). Every existing `err_*` case still
+LSP transcripts (`tests/lsp/broken.clvr` has two errors). Every existing `err_*` case still
 reports the error it reported before (checked against the previous compiler's output when
 this landed: 485 cases, none lost; 3 now report a second, real error).
 
@@ -4557,7 +4557,7 @@ server sends both lines). The common errors that have one:
 | Error | Help |
 |---|---|
 | unknown name, function, type, method; record without the field; enum without the variant; call with a named argument that is not a parameter | `did you mean `x`?`: the closest name in scope (locals, constants, functions, records, enums, traits, built-in types, the built-in scalar methods and conversions, extension functions, the fields, the variants, the parameters): equal ignoring case, or within an edit distance (adjacent transpositions count one) of a third of the name's length; never for names of one or two characters |
-| unknown function or type that a library package declares (`lib/*/clever.toml`, next to the compiler's checkout or in the working directory) | `package `crypto` declares `sha256` (sha256.clv): `import crypto.sha256``, with the package in `[deps]` (`Driver.withImportHelp`, added by `clever check` and the other commands that report through `Main.reportError`) |
+| unknown function or type that a library package declares (`lib/*/clever.toml`, next to the compiler's checkout or in the working directory) | `package `crypto` declares `sha256` (sha256.clvr): `import crypto.sha256``, with the package in `[deps]` (`Driver.withImportHelp`, added by `clever check` and the other commands that report through `Main.reportError`) |
 | unknown function `switch`/`match`, `println`/`print`, `assert`, `sizeof`; unknown type `int`, `usize`, `bool`, `string`, `void`, .. | the Clever construct (`when`, the `io` capability, contracts, `U64`, `Bool`, `String`/`Bytes`, `Unit`) |
 | type mismatch between integer types | `.toT()` when every value fits, else `.checkedT()` / `.truncT()` |
 | type mismatch: `Bool` expected, an integer found | a comparison |
@@ -4566,7 +4566,7 @@ server sends both lines). The common errors that have one:
 | missing argument(s), too many arguments | the parameter list |
 | syntax: `fn`/`func`/`def`, `struct`/`class`/`interface`, `let x`, `-> T` after the parameters, `x++`, `e as T`, `c ? a : b`, `*p`, a `}` that closes nothing | `fun`, `data`/`enum`/`trait`, `val`/`var`, `: T`, `x += 1`, the conversions, `if (c) a else b`, the name itself, the braces |
 
-Tests: `tests/cases/err_help_{names,syntax,import}.clv` (every help line, with the exact
+Tests: `tests/cases/err_help_{names,syntax,import}.clvr` (every help line, with the exact
 error count).
 
 ### 7.9 Status (stream `script`, 2026-11-11)
@@ -4574,9 +4574,9 @@ error count).
 Built (each on interp, C, wasm-c and the Lean model where it produces code; wasm-direct
 passes what it supports): **S1** `clever fmt` and the formatted repository (§7.5, checked by
 `tests/fmt/run.sh` in `tests/run.sh`); **S2** comptime, with the Poseidon2 round constants
-computed by `examples/poseidon2_rc.clv` and `tools/gen_poseidon2_consts.py` deleted (§7.3);
+computed by `examples/poseidon2_rc.clvr` and `tools/gen_poseidon2_consts.py` deleted (§7.3);
 **S3** `.clvs` scripts, `clever script [--test | --native]` and `clever promote` (§7.1); **S4** macros
-with checked-in `F.gen.clv` (§7.4); **S5** `clever lsp` (§7.6); **S6** `clever laws
+with checked-in `F.gen.clvr` (§7.4); **S5** `clever lsp` (§7.6); **S6** `clever laws
 --explain/--vacuity/--cex` (§7.7). Each subsection's "As built" paragraph records the
 details and deviations.
 
@@ -4600,7 +4600,7 @@ Not built:
   section): true laws pass and false ones are found, with counterexamples, over each kind.
 - `String` results for macros (a macro returns `Bytes` until bytes B3), macros and scripts in
   package builds, and `private comptime fun` (the package pass reads `private` only before
-  `fun`/`const`/..; `examples/poseidon2_rc.clv` uses distinct public names instead).
+  `fun`/`const`/..; `examples/poseidon2_rc.clvr` uses distinct public names instead).
 - `fmt` joining lines and splitting `a; b` (it keeps the author's line breaks).
 
 ---
@@ -4611,7 +4611,7 @@ Owner: `packages`.
 
 ### 8.1 Files, packages, imports, opacity
 
-- A **package** is a directory with `clever.toml`; each `.clv` file starts with
+- A **package** is a directory with `clever.toml`; each `.clvr` file starts with
   `package a.b` (matching its directory). `import a.b.name`, `import a.b.{x, y}`,
   `import a.b.*` (a name visible from two wildcard imports is an error where used).
 - Visibility: declarations are public by default (Kotlin); `private` restricts to the
@@ -4642,7 +4642,7 @@ Owner: `packages`.
   unaffected (inlining still happens).
 - `lib/std` becomes package `std`, imported implicitly (`std.prelude.*`); until this stage
   lands, wave-1 streams use the prelude concatenation (as the `@hw` prelude works today).
-- **Existing textual imports.** The 10 uses of `import "file.clv"` on `main` are migrated
+- **Existing textual imports.** The 10 uses of `import "file.clvr"` on `main` are migrated
   to package imports in PK1's commit; afterwards the textual form is an error naming the
   package import to write. `clever expand F` (which inlines textual imports today) then
   prints the package-expanded program, and the desugared view is `clever expand --sugar`
@@ -4743,7 +4743,7 @@ sources, the `[build]` limits and budget of the manifest (parsed, not applied).
   (pure: names, visibility, what a program contains), `Clever/Pkg/Lock.lean` and
   `Clever/Cli/Pkg.lean` (`build`, `lock`, `fetch`, `update`).
 - **Which package a file is in.** A file starting with `package a.b` is in the package of
-  the `clever.toml` in its own directory, which must say `name = "a.b"`; every `.clv` file of
+  the `clever.toml` in its own directory, which must say `name = "a.b"`; every `.clvr` file of
   that directory is in it. A file without a header that has `import` lines is a single-file
   program whose imports name the dependencies of the nearest `clever.toml` above it (a
   *workspace manifest*: `[deps]` without `[package]`; `tests/clever.toml` is one). A file
@@ -4785,10 +4785,10 @@ sources, the `[build]` limits and budget of the manifest (parsed, not applied).
   repeated across their files are `private` (SHA-2's `compressHw` is public as
   `sha256CompressHw` / `sha512CompressHw`, `poseidon2_lazy`'s `permuteFast` is
   `permuteLazy`); `lib/std` is package `std`, whose public declarations keep their source
-  names in every program (they are the language's: `par reduce` looks up `Monoid`). The textual `import "file.clv"` is an error naming the package import to
+  names in every program (they are the language's: `par reduce` looks up `Monoid`). The textual `import "file.clvr"` is an error naming the package import to
   write; `clever expand F` prints the entry file followed by every other file of its build
   after a `// ---- clever ...` marker line.
-- **Store** (PK3). A package's content hash is SHA-256 over its `clever.toml`, `.clv` files
+- **Store** (PK3). A package's content hash is SHA-256 over its `clever.toml`, `.clvr` files
   and `[link]` C files, sorted by relative path, each `path NUL size NUL bytes`; a `hash` in
   `[deps]` is checked against it, and a dependency with only a `hash` is read from
   `$CLEVER_CACHE/store/sha256-<hex>` (else `~/.clever/store`). `clever fetch` fills it from a
@@ -5004,17 +5004,17 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   `proven` row and lists the Clever kernel under `trusted`. `clever kernel fragment | diff |
   eval | cnf | check` (`Clever/Cli/Kernel.lean`).
 - **Laws moved from Lean to the kernel** (old Lean proofs are in git history):
-  `examples/goldilocks_laws.clv` 8 of 10 (`canon_lt`, `canon_idem`, `mulHi_spec`,
+  `examples/goldilocks_laws.clvr` 8 of 10 (`canon_lt`, `canon_idem`, `mulHi_spec`,
   `add_spec`, `add_lt`, `sub_spec`, `sub_lt`, `mul_lt`; `reduce128_spec` and `mul_spec` keep
   Lean proofs: CaDiCaL does not refute the 128-bit reduction mod p in 10 minutes);
-  `lib/crypto/sha256.clv` and `sha512.clv` 7 of 8 each (`ch`, `maj`, Σ0, Σ1, σ0, σ1,
+  `lib/crypto/sha256.clvr` and `sha512.clvr` 7 of 8 each (`ch`, `maj`, Σ0, Σ1, σ0, σ1,
   `schedule`; `round.ensures.0` stays Lean, with the facts it used re-proved inside its
-  proof); `lib/crypto/mlkem768.clv` 5 of 7 (`fqCsub`, `fqBarrett`, `compress10/4/1`;
+  proof); `lib/crypto/mlkem768.clvr` 5 of 7 (`fqCsub`, `fqBarrett`, `compress10/4/1`;
   `fqShoup` and `fqMontRed` stay Lean). Newly proven (previously stated without proof):
-  the five laws of `examples/goldilocks.clv` (`add_comm`, `mul_comm`, `canon_lt`, `mul_one`,
-  `sub_add`) and the two of `examples/u128.clv`. docs/guides/PROOF_STATUS.md marks them **kernel**.
+  the five laws of `examples/goldilocks.clvr` (`add_comm`, `mul_comm`, `canon_lt`, `mul_one`,
+  `sub_add`) and the two of `examples/u128.clvr`. docs/guides/PROOF_STATUS.md marks them **kernel**.
 - **Tests**: `tests/kernel/run.sh` (in `tests/run.sh`): the metatheory's axioms; the kernel
-  laws of `goldilocks.clv` and `u128.clv`; six planted false laws (off by one, a checked `+`
+  laws of `goldilocks.clvr` and `u128.clvr`; six planted false laws (off by one, a checked `+`
   that overflows, division by zero, lost shift bits, a failing `requires`, wrapping
   monotonicity) refused next to one true law; certificates checked, not trusted (the
   solver's certificate accepted, the same one with the last step's hints cut and another
@@ -5051,7 +5051,7 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   Lean text contains; the front end rejects a cycle (`law cycle: a -> b -> a`, also through
   Lean proofs) and a script naming something that is not a law, and the Lean model emits
   every law after the laws its proof names (otherwise in source order). The proof manifest
-  records each kernel law's lemmas (`script; uses ...`). Tests: `tests/kernel/lemmas.clv`
+  records each kernel law's lemmas (`script; uses ...`). Tests: `tests/kernel/lemmas.clvr`
   (14 laws: rewrite, simp, use with a call as argument, cases + decide over 2^16 inputs,
   induction over U16, a closed `decide`, a kernel `ensures`, a Lean proof using two kernel
   laws, and three planted wrong proofs refused), `tests/kernel/rules.lean` (hand-built wrong
@@ -5069,7 +5069,7 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   (`clever prove` refuses proof text that adds a declaration). A Lean proof text
   may start with `set_option maxHeartbeats N in`, which the model moves in front of the theorem
   (inside a tactic block the option does not change a declaration's budget). With these,
-  `compress_spec` of `lib/crypto/sha256.clv` and `sha512.clv` is proven (the optimized
+  `compress_spec` of `lib/crypto/sha256.clvr` and `sha512.clvr` is proven (the optimized
   compression function, 16-word rolling window and renamed working variables, equals the FIPS
   180-4 one for every state and block; docs/guides/PROOF_STATUS.md), using the kernel law `schedule_spec` and
   the Lean `ensures` of `round`; `tests/crypto/sha2_proofs.py` plants three loop-structure
@@ -5088,7 +5088,7 @@ not compile code; every program still runs on all four, and wasm-direct as befor
   and derived instances' laws included: the tactics run only when the kernel rejects the kept
   object. Every run that writes a manifest, and `--verify` and the trust report's inputs with it,
   checks every law with the kernel; the verdicts `clever prove --incremental` keeps license
-  nothing (SPEC-v1 §11.4). Tested by `tests/kernel/run.sh` (both laws of `u128.clv` rechecked
+  nothing (SPEC-v1 §11.4). Tested by `tests/kernel/run.sh` (both laws of `u128.clvr` rechecked
   from the cache; a cached certificate replaced by the other law's is rejected and the solver
   runs again) and `tests/proof/cache.py` (proof objects exchanged; forged verdicts).
   `CLEVER_KERNEL_TIMES=1` prints, per law, the solver or cache and the kernel time.
@@ -5108,7 +5108,7 @@ definitions of `lib/crypto/` and `examples/` that are in the kernel fragment tak
 `defs_12800` in 0.283 s (about 45,000 definitions/s). **No ratio is claimed** (see Not built).
 **Compile time without proofs**: `clever c` over the 19 compilable programs of the corpus,
 this branch against the commit before the kernel (`f651092`), alternating, best of three:
-31.07 s against 31.23 s (0.995; worst file `blake2b.clv`, 2.485 s against 2.467 s, +0.7%,
+31.07 s against 31.23 s (0.995; worst file `blake2b.clvr`, 2.485 s against 2.467 s, +0.7%,
 within noise), with byte-identical C. The kernel is not on the compile path: `clever c` only
 checks that each `proof by` text is `lean:` or a known Clever tactic.
 
@@ -5191,11 +5191,11 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     arguments nested up to 4 deep; a borrowed enum goes through a by-value wrapper, which the
     host can pass; a function that cannot reach itself gets fuel 4,096 when 32 does not
     suffice, as continuations nest): 3,188 function translations, 62,405 calls, no mismatch
-    over `lib/`, `examples/`, `tests/cases/`, `apps/kv/` and `tests/kernel/data.clv` (20
+    over `lib/`, `examples/`, `tests/cases/`, `apps/kv/` and `tests/kernel/data.clvr` (20
     inputs each), and no function refused for its size (2026-11-15; before: 3,006
-    translations, signed arithmetic added 145, mostly `tests/cases/sgn_*.clv`, whose inputs
-    include `MIN`, `-1` and `MAX`; sharing 23, among them `examples/goldilocks.clv`'s `pow`,
-    `tests/cases/divrem.clv`'s digit loops and `lib/std/time.clv`'s calendar, whose law
+    translations, signed arithmetic added 145, mostly `tests/cases/sgn_*.clvr`, whose inputs
+    include `MIN`, `-1` and `MAX`; sharing 23, among them `examples/goldilocks.clvr`'s `pow`,
+    `tests/cases/divrem.clvr`'s digit loops and `lib/std/time.clvr`'s calendar, whose law
     `unix_roundtrip` now translates; 11 were refused as too large). The first run of this
     test found a wrong translation (a checked conversion `U8 → I8` did not trap), then
     refused, now translated with its range.
@@ -5227,13 +5227,13 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     argument contains a call. The facts of derived instances over enums without a proof text
     (`Eq.reflexive<E>`) are tried the same way and reported `proven (clever kernel)`, message
     `auto (data)`. Both are ordinary laws checked by the kernel; none is assumed.
-  - **Tests**: `tests/kernel/data.clv` (12 laws over a list, a tree and an enum without
+  - **Tests**: `tests/kernel/data.clvr` (12 laws over a list, a tree and an enum without
     recursion: append is associative, `app(a, Nil) == a` through the derived `==`, lengths
     and sums of appends, reverse with an accumulator by a generalized induction, a law used
     as a lemma, a mirror with two induction hypotheses, case analysis; and 5 planted false
     laws or wrong proofs, all refused), `tests/kernel/data_rules.lean` (42 hand-built proof
     objects: every wrong one refused), both in `tests/kernel/run.sh`. 2026-11-15:
-    `data.clv` has 28 laws proven and 18 refused (with the derived `Eq.reflexive<L>`): signed arithmetic (negation, truncating
+    `data.clvr` has 28 laws proven and 18 refused (with the derived `Eq.reflexive<L>`): signed arithmetic (negation, truncating
     division and remainder, the arithmetic shift, a checked conversion, signed `mulHi` against
     `mulWide`), Gauss's sum by induction over a `U8`, a count on its own `decreases` measure,
     two mutually inductive laws over a rose tree and its forest (2026-11-17: and one whose
@@ -5250,8 +5250,8 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     to evaluate; a test moved into an `if` whose condition is not a Boolean).
   - **Laws moved from tested to proven** (2026-11-15): the `Ord` laws of the prelude impls
     (`consistent`, `antisymmetric`, `leTransitive` for `Bool`, `U8`..`U128`, `I8`..`I128`:
-    33 laws, `proof by simp` in `Clever/Prelude/ord.clv`; `Ordering` is an enum), proven
-    in every program that includes the prelude. `lib/std/time.clv`'s `unix_roundtrip` now
+    33 laws, `proof by simp` in `Clever/Prelude/ord.clvr`; `Ordering` is an enum), proven
+    in every program that includes the prelude. `lib/std/time.clvr`'s `unix_roundtrip` now
     translates (signed arithmetic and sharing) but stays tested: `simp` does not prove it in
     5 minutes (64-bit division by the calendar's constants, bit-blasted; proven in Lean on
     2026-11-22, §17.6); `iso_roundtrip` reads `Bytes`. The other laws of `lib/std`, `apps/kv` and `examples` that are not proven
@@ -5285,7 +5285,7 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
   `native_decide`. The proof found two faults of the old translation, both fixed: the trap of
   an `if`'s condition was dropped when the branches merged (`if (x / 0 == 1) 5 else 5`
   translated to `5`: the kernel proved `pick(x) == 5` of a function that always traps;
-  `tests/kernel/false_laws.clv` plants it; found first by `--via lean`, below), and the
+  `tests/kernel/false_laws.clvr` plants it; found first by `--via lean`, below), and the
   locals the right operand of `&&`/`||` assigns were dropped. `clever trust` reports the
   kernel laws whose translation is proven under `proven` (`kernel translation`) and `CoreSem`
   under `trusted`; the data kernel's translation stays `trusted (tested)`.
@@ -5299,14 +5299,14 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
   verdict). `bv_decide` checks its certificate by evaluation, so the Lean side is
   `proven-native` where it is used: it is a test of the two translations, and the verdict of
   `clever prove` stays the kernel's. Over the repository's kernel laws (`examples/`, `lib/crypto/`,
-  `tests/cases/kernel_scripts.clv`, `tests/kernel/`): 131 laws, **103 both ways, 0 disagree**,
+  `tests/cases/kernel_scripts.clvr`, `tests/kernel/`): 131 laws, **103 both ways, 0 disagree**,
   28 without a Lean proof: of the word laws 49 of 52 (`goldilocks.mul_comm`: `bv_decide`
   times out on the 64-bit products; `goldilocks.mul_one` and `goldilocks_laws.mul_lt`: Lean's
-  kernel hits its recursion limit on the reduction), of `tests/kernel/data.clv` 54 of 79 (the
+  kernel hits its recursion limit on the reduction), of `tests/kernel/data.clvr` 54 of 79 (the
   derived `Eq`/`Ord` facts over words; the inductions over lists and trees are not proven by
   the generic text). Before the fix of the `if`-condition trap (above) the cross-check
   reported `DISAGREE` on a law of that shape: it is how the fault was found.
-  `tests/kernel/run.sh` cross-checks `examples/u128.clv`.
+  `tests/kernel/run.sh` cross-checks `examples/u128.clvr`.
 - **K1 for imperative and heap code** (stream `kernel-imperative`, 2026-11-15). The data
   kernel's translation (`Rec/FromCore.lean`, new sections "Sequences" and "The
   continuation-passing translation"; the kernel, its rules and `Sound.lean` are unchanged:
@@ -5363,9 +5363,9 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     word translation's proof found (`kernel-trust`, above) was in `Rec/FromCore.lean` too: an
     `if` whose branches give one term (or assign the same values) dropped the trap of its
     condition, so `(if (b[i] == 0) 5 else 5) == 5` was proven; the condition is now recorded
-    as an effect, and `tests/kernel/imperative.clv` plants it three ways (an expression, a
+    as an effect, and `tests/kernel/imperative.clvr` plants it three ways (an expression, a
     statement whose branches assign alike, a `return`), all refused.
-  - **Tests**: `tests/kernel/imperative.clv` (in `tests/kernel/run.sh`): 10 laws proven
+  - **Tests**: `tests/kernel/imperative.clvr` (in `tests/kernel/run.sh`): 10 laws proven
     (state passing with one and two `&mut` values, an early `return`, a `for` over a
     run-time bound, a `while` with a measure, `break`, `return` inside a loop, an index into
     an array, a load from `Bytes`, the length of a push by induction over `Bytes`) and 7
@@ -5428,7 +5428,7 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     is refused (`not in the kernel fragment: a loop invariant on a loop whose condition
     assigns a local (j)`): a pass would start from the locals before the condition ran, and
     the kernel would prove laws about a loop whose `j` never changes (review finding,
-    2026-11-16; `tests/cases/loop_inv_cond_assign.clv`, checked by `tests/kernel/run.sh`
+    2026-11-16; `tests/cases/loop_inv_cond_assign.clvr`, checked by `tests/kernel/run.sh`
     with `--use-proofs`). A bound or start that assigns is evaluated once, before the loop,
     and is not taken as the same term at every pass.
   - **An argument that writes the place.** The translation of a slice operation reads its
@@ -5439,7 +5439,7 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     fragment: an argument of a slice operation changes `b`, which its place reads`).
     Before this, `clever prove` accepted `truncAfter() == 0` for `b.truncate(pushTwo(b))`,
     which is 2 (review finding, 2026-11-17, stream `std-text`; the planted law
-    `trunc_arg_first` in `tests/kernel/false_laws.clv`). Write the argument to a `val`
+    `trunc_arg_first` in `tests/kernel/false_laws.clvr`). Write the argument to a `val`
     first.
   - **The goals.** Two laws per invariant, over one variable per local (`InvGen`):
     - **step** (`f.invariant.k.step`): hypotheses the invariant, the test (`i < hi`, or
@@ -5474,7 +5474,7 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     signature, checked by `checkLaw` before any law that uses them, so `checkLaws_sound`
     covers them; a law that uses an exit law is valid because the exit law is. What is
     trusted is what was: the translation of the loop (now factored), tested by `rec-diff`
-    (`tests/kernel/invariant.clv` is in its sweep). An invariant that is false, not kept, or
+    (`tests/kernel/invariant.clvr` is in its sweep). An invariant that is false, not kept, or
     not true at a `break` fails its step law or the start where it is used; it never makes a
     false law provable. `#print axioms`: `propext`, `Classical.choice`, `Quot.sound`
     (`tests/kernel/audit.lean`); `tests/kernel/data_rules.lean` has hand-built objects for the
@@ -5496,7 +5496,7 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     `decreases`). The solver's answers are kept per claim, a claim false at one of 24 fixed
     or pseudo-random assignments is not sent to it, and its timeout inside `simp` is 4 s.
 
-  - **Tests.** `tests/kernel/invariant.clv` (in `tests/kernel/run.sh`, about 20 s of CPU):
+  - **Tests.** `tests/kernel/invariant.clvr` (in `tests/kernel/run.sh`, about 20 s of CPU):
     15 laws proven, the 8 invariants and 7 laws over the loops (`sum` against a recursive
     `sumTo`, `isSorted` against `sortedFrom` with a `return` in the loop, `lowerBound`'s
     result splitting the buffer (a `while` with `decreases`), `contains` with a `return`,
@@ -5505,7 +5505,7 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     the law that uses it), not kept by a pass (an off-by-one `lowerBound`), false at a
     `break`, a `return` that does not prove the `ensures`, a wrong result (Adler-32's sums
     swapped), a wrong proof script. `tests/kernel/data_rules.lean`: the `measure` rule under
-    hypotheses. `tests/cases/kernel_invariants.clv`: invariants (a proof block, a `while`, a
+    hypotheses. `tests/cases/kernel_invariants.clvr`: invariants (a proof block, a `while`, a
     `break`, a `return`) on every target, same answers as without them. `rec-diff` over
     both: no mismatch (27 functions, 262 calls). `clever fmt` keeps the clause and its block
     (`tests/fmt/perturb.py` leaves a `proof` block alone).
@@ -5544,7 +5544,7 @@ checks that each `proof by` text is `lean:` or a known Clever tactic.
     (no `source_sha256`) yields only its Lean verdicts. Lean verdicts keep their key check
     alone. Not covered: a change of the compiler itself between `clever prove` and the
     build (the manifest records the Lean version, not Clever's), as for Lean verdicts.
-    Tests: `tests/kernel/facts.clv` (in `tests/kernel/run.sh`): a merge whose `a[i]` is in
+    Tests: `tests/kernel/facts.clvr` (in `tests/kernel/run.sh`): a merge whose `a[i]` is in
     bounds only through its invariant and a call whose `b[k]` is in bounds only through the
     callee's `ensures` lose their checks (4 bounds checks without the manifest, 2 with it); a
     refused invariant (`sumAhead`, whose read past the end must still trap), an invariant
@@ -5743,9 +5743,9 @@ unchanged. A recursive measure is checked exactly where the sequential call chec
 
 | Stage | Lowering |
 |---|---|
-| Core | `Coro.lean` (Core → Core, after Mono): every `suspend fun` becomes a frame type (a heap record of its live locals and a state number) and a `step(frame): Poll<T>` function, a state machine over its suspension points; `scope`/`spawn`/`await`/actors/channels become calls of `lib/std/task.clv` over frames |
+| Core | `Coro.lean` (Core → Core, after Mono): every `suspend fun` becomes a frame type (a heap record of its live locals and a state number) and a `step(frame): Poll<T>` function, a state machine over its suspension points; `scope`/`spawn`/`await`/actors/channels become calls of `lib/std/task.clvr` over frames |
 | Flow | ordinary functions, heap, a `Task` enum; no new instruction (no indirect calls: the scheduler dispatches on a defunctionalised task enum, §3.5 P6) |
-| interp | the seeded scheduler (written in Clever, `lib/std/sched.clv`, run by the interpreter) |
+| interp | the seeded scheduler (written in Clever, `lib/std/sched.clvr`, run by the interpreter) |
 | C | `runtime/clever_sched.c`: a work-stealing executor on the `par for` pool; `-DCLEVER_SIM` uses the seeded scheduler instead (as built: `clv_tasks_run` in `runtime/clever_rt.c`, a multi-core executor with one lock, §10.11) |
 | wasm-c | the seeded scheduler on one thread (wasm has no threads in v3) |
 | wasm-direct | skip (frozen) |
@@ -5753,7 +5753,7 @@ unchanged. A recursive measure is checked exactly where the sequential call chec
 
 ### 10.6 Deterministic simulation testing
 
-`clever sim F.clv --entry f --seeds 1000 [--faults net,clock]`: runs `f` under the seeded
+`clever sim F.clvr --entry f --seeds 1000 [--faults net,clock]`: runs `f` under the seeded
 scheduler for each seed (and with fault-injecting oracle models: dropped/reordered/delayed
 messages, clock jumps), evaluates every law and `assert` of the program on each run, and
 prints the first failing seed with a replayable command. A C build with `-DCLEVER_SIM`
@@ -5769,7 +5769,7 @@ interleaving bug that `clever sim` must find within 1,000 seeds), `err_conc_*` (
 outside scope, `&mut` captured by two tasks, a capability `&`-captured by two tasks,
 `share()` of a captured value in a task, borrow sent to an actor, suspend call from
 logic, `par(x)` with one component). The C executor runs the `conc_*` cases under TSan,
-including `ActorRef`s dropped concurrently from several workers. Files: `Clever/Core/Coro.lean`, `lib/std/{task,sched,actor,channel}.clv`,
+including `ActorRef`s dropped concurrently from several workers. Files: `Clever/Core/Coro.lean`, `lib/std/{task,sched,actor,channel}.clvr`,
 `runtime/clever_sched.c`, `Clever/Cli/Sim.lean`.
 
 | Stage | Content |
@@ -5823,7 +5823,7 @@ scheduler are heap allocations):
   instruction list, and read only after that in the list needs no slot: no suspension point
   and no resumed entry lies between the write and the reads. The ghost code of a suspend
   function (SPEC-v2 §1.3) is dropped: a resumed step skips the ghost blocks before its point,
-  and saving their locals would make ghost code observable. The scheduler is not `lib/std/sched.clv` but generated Flow
+  and saving their locals would make ghost code observable. The scheduler is not `lib/std/sched.clvr` but generated Flow
   (`Clever/Flow/Executor.lean`): a task table, `splitmix64` over the runnable tasks in id
   order, blocked tasks woken whenever any task makes progress, and the new trap
   `deadlock` when none is runnable (§0.3 rule 7). Since it is ordinary Flow, the
@@ -6219,7 +6219,7 @@ interp, C on the executor and under TSan, wasm, JS; `tests/sim/check.py` runs it
 TSan reports races on the `keepdrop` shape; with it, none.
 
 **Tests.** The `conc_*` cases run natively on the executor in the differential run, also
-under ThreadSanitizer; `tests/sim/run.sh` runs `tests/sim/workers.clv` (four tasks
+under ThreadSanitizer; `tests/sim/run.sh` runs `tests/sim/workers.clvr` (four tasks
 reporting to an actor, a three-stage channel pipeline) and the atomic bank on 1, 4 and 16
 threads with and without TSan and under `-DCLEVER_SIM`, 20 runs each, and the
 `bench/tasks` programs at `-O3` on 1, 4 and 18 threads; seed replays build with
@@ -6366,11 +6366,11 @@ history as a sequence of such calls.
 - Each member is ordinary Clever: its laws (e.g. `apps/kv`'s table against its `Map` model)
   hold per call. A program whose shared state is `Locked<_>` and `Atomic<_>` behaves as some
   interleaving of whole calls (linearizability is the semantics, not a theorem per program).
-- A striped structure (`apps/kv/stripes.clv`: 16 `Locked<Stripe>`, each `table.clv`'s
+- A striped structure (`apps/kv/stripes.clvr`: 16 `Locked<Stripe>`, each `table.clvr`'s
   `Table` with its laws against the `Map` model) holds disjoint keys, because a key's stripe
   is a function of the key (`shardOf`): every command of one key reaches one table, so the
   key space is the union of the stripes' maps. That argument is written here, not yet as a
-  law over the stripes' models (a `lib/std/striped.clv` with it is not built).
+  law over the stripes' models (a `lib/std/striped.clvr` with it is not built).
 - **Trusted** (the assumptions the executor's lock, §10.11, already rests on): the C lock of
   `clv$locked$lock`/`unlock` excludes and orders (acquire/release), and the C compiler's
   `__atomic` builtins are sequentially consistent. Tested by ThreadSanitizer and on the
@@ -6399,7 +6399,7 @@ optimizer never inlines the lock and atomic functions.
 model, and sums from three tasks) and `shared_locked` (members with scalar, borrowed, owned
 and out-parameter heap arguments and a heap result, on one task and from three; a buffer
 kept by the state and changed by the caller afterwards) on every host;
-`tests/sim/shared.clv` (fetch-add and compare-and-swap counters and a locked ledger from four
+`tests/sim/shared.clvr` (fetch-add and compare-and-swap counters and a locked ledger from four
 tasks) natively on 1, 4 and 16 threads, at -O3, under ThreadSanitizer and on the seeded
 scheduler, 20 runs each, against the interpreter; `apps/kv`'s TCP tests on the striped
 table. Errors: `err_shared_atomic_field`, `err_shared_atomic_type`,
@@ -6428,7 +6428,7 @@ updates `clever flow --target`, and `clever wgsl` fails as §5.8 says.
 
 ### 11.2 The JS printer
 
-`clever js F.clv -o f.mjs` prints the `w32`-legalized Flow as an ES module: locals as
+`clever js F.clvr -o f.mjs` prints the `w32`-legalized Flow as an ES module: locals as
 `let` numbers kept in `uint32` range (`>>> 0`), `Math.imul` for the low product, memory as
 one growable `ArrayBuffer` with a `DataView` (little-endian), structured control as
 labelled blocks/loops, traps as `throw new CleverTrap(reason)`, the heap runtime (§2.4)
@@ -6476,7 +6476,7 @@ unsafe fun bufPush(p: RawPtr, perm: Perm, v: U8): Perm      // perm: the right t
   function from (memory, token) to the model. The Lean model of unsafe code runs over an
   explicit memory `Mem := Nat → UInt8` with tokens as predicates over it.
 - **Target**: rewrite the heap runtime's `Buf<U8>` helpers (§2.4, today Flow generated by
-  Lower) as an unsafe Clever module `lib/std/unsafe/buf.clv`, prove push/get/len/drop refine
+  Lower) as an unsafe Clever module `lib/std/unsafe/buf.clvr`, prove push/get/len/drop refine
   `Array UInt8`, and have Lower call it; then the trust report's `heap runtime refines
   model` becomes proven for those operations.
 - Stages: U1 syntax, typing and erasure of `unsafe`/tokens; U2 the Lean memory model and
@@ -6529,7 +6529,7 @@ bitwise ops on 32-bit-limb pairs, and the agreement of the 32-bit limb operation
 instructions compute what the lemma's operations compute. `clever wgsl` fails with
 `WGSL is not built in v3 (SPEC-v3 §5.8)`.
 
-**J2 built.** `clever js F.clv -o f.mjs` (`Clever/Backend/Js.lean`, runtime
+**J2 built.** `clever js F.clvr -o f.mjs` (`Clever/Backend/Js.lean`, runtime
 `runtime/clever_rt.mjs` printed into the module). The module exports `CleverTrap` and
 `instantiate(imports)`, which returns `{ exports, memory, api }`: `exports` in the w32 ABI
 (one number per 32-bit limb, several results as an array; this is what
@@ -6549,7 +6549,7 @@ module every value is a JS `int32` (unboxed in V8); the sign-sensitive operation
 so every address is a non-negative `int32`, rotations by constants are inline, and a
 function returns its extra results in instance variables `R1`, `R2`, … (no array per
 call); no `bigint` is on a hot path. `node f.mjs FN ARGS...` runs the module as a script:
-it prints what `clever run F.clv FN ARGS...` prints (exit 3 after a trap), for the exports
+it prints what `clever run F.clvr FN ARGS...` prints (exit 3 after a trap), for the exports
 of the typed API. Speed (`bench/js/`, docs/perf/JS.md, host, node 24, one thread): JS
 is 1.6x to 45x the time of the same source on wasm-c; against @noble 2.4 it ties on
 SHA-256, wins on BLAKE2b (0.94x), SHA3-256 (0.59x) and Keccak-f (0.54x), and loses on
@@ -6595,22 +6595,22 @@ modeled.
   `load`, `store`, `addr`; nothing is checked at run time (an access outside a live block is
   undefined: the interpreter stops with an error, not a trap). Secrecy (§9): no secret
   address, offset or size, no secret stored into unsafe memory.
-- `Perm` (`Clever/Prelude/unsafe.clv`): a capability of the standard prelude, so it is affine
+- `Perm` (`Clever/Prelude/unsafe.clvr`): a capability of the standard prelude, so it is affine
   by the capability rules (moves checked, never copied, shared or constructed by safe code;
   unsafe code mints one with `Perm()`), with the attenuations `perm.split(at): (Perm, Perm)`
   and `a.join(b): Perm`. Its model has no field, so a token occupies no memory and no code
   reads it (erased in effect; Mono does not remove the zero-size parameters). It carries no
   range or fraction: `Perm<p, n, q>` and the checks that a token covers the bytes touched
   are the Lean model's (`Mem.lean`, U2), not the type checker's.
-- `lib/std/unsafe_buf.clv` (one directory: a package is the files of its directory, §8.1):
+- `lib/std/unsafe_buf.clvr` (one directory: a package is the files of its directory, §8.1):
   §2.4's `Buf<U8>` alloc, len, cap, get, share (splits the token), drop (consumes it),
   reserve and push as unsafe Clever, tested against the built-in `Bytes` on every target
-  (`tests/cases/unsafe_buf.clv`: lengths, capacities and contents after every push, a second
+  (`tests/cases/unsafe_buf.clvr`: lengths, capacities and contents after every push, a second
   reference kept across copy-on-write). The refinement statements are U3's theorems about
   the transcription in `Mem.lean` (`push_self`, `push_other`, `get_refines`, `len_refines`,
   `drop_abs`, the invariant lemmas); that the module follows the same rules is tested.
-- Tests: `tests/cases/unsafe_raw.clv` (bytes, a linked list through `load<RawPtr>`, split
-  and join, signed values) and `unsafe_buf.clv` on interp, C, wasm and JS; `err_unsafe_*`
+- Tests: `tests/cases/unsafe_raw.clvr` (bytes, a linked list through `load<RawPtr>`, split
+  and join, signed values) and `unsafe_buf.clvr` on interp, C, wasm and JS; `err_unsafe_*`
   (operations outside unsafe code, calling an `unsafe fun` from safe code, a token used after
   `free`, a second holder, minting outside unsafe code, `store` through `&Perm`, `RawPtr` at
   an export, a secret offset).
@@ -6627,7 +6627,7 @@ modeled.
 
 **Not built:** the Lean model of unsafe code (U2's memory model is not wired to the
 emitter: a program with unsafe code reports `skip: unsafe code` in the Lean column); Lower
-calling `lib/std/unsafe_buf.clv` instead of the Flow helpers of `Clever/Flow/Heap.lean` (the
+calling `lib/std/unsafe_buf.clvr` instead of the Flow helpers of `Clever/Flow/Heap.lean` (the
 switch is worth making when the emitted module's Lean model runs over `Mem`, so that U3's
 theorems are about the code Lower calls; until then it would change every heap program's
 code and trust report for no proof); the trust report's `heap runtime refines model` row and
@@ -6659,10 +6659,10 @@ of that code is merged and is plainer (SPEC-v2 §0.3 rule 4). Readability rewrit
 | Stream | Rewrite that must get plainer |
 |---|---|
 | data | trap-on-malformed helpers in `lib/crypto` decoders (Ed25519 point/scalar decoding) return `Result` |
-| poly | `lib/crypto/pasta.clv` field ops through `operator fun` and a `Field` trait; v2 `module` stays for constants |
+| poly | `lib/crypto/pasta.clvr` field ops through `operator fun` and a `Field` trait; v2 `module` stays for constants |
 | effects | `clever run` drivers that fake I/O through exports become `main(io)` programs |
 | script | `tools/gen_poseidon2_consts.py` deleted (comptime) |
-| gpu | `examples/par_hash.clv` GPU form uses `elements()` and captures instead of copying tables into chunks |
+| gpu | `examples/par_hash.clvr` GPU form uses `elements()` and captures instead of copying tables into chunks |
 
 Order (columns run in parallel; a row is roughly a week of one stream, an estimate):
 
@@ -6807,7 +6807,7 @@ in the commit.
   method (`compare(this, o)` is `this.compare(o)`, `empty()` is `This.empty()`).
 - 2026-11-11: §3.4, §3.6, §3.11 (stream `poly`, P5 part): `Ordering`, `Eq` and `Ord` (with
   impls for integers and `Bool`, which call the built-in operators) live in
-  `Clever/Prelude/ord.clv`, embedded in the compiler, not `lib/std/{prelude,ord}.clv`; a
+  `Clever/Prelude/ord.clvr`, embedded in the compiler, not `lib/std/{prelude,ord}.clvr`; a
   program gets it when it names `Eq`, `Ord` or `Ordering` or derives a trait and declares none
   of the three, so other programs are unchanged. `trait Ord: Eq` has only `compare`; `l < r`
   is `Ord.compare(l, r) == Ordering.Less` (and so on) for a type with an `Ord` impl, `l == r`
@@ -6857,8 +6857,8 @@ in the commit.
   required"; the heap ABI functions (`clv_bytes_new`, ...) keep their signatures and return 0
   after a trap. `--heap=host` is a wasm-c option only (on native C there is no Substrate
   allocator). Building in host mode drops the program's laws: they are about the model.
-  The standard capabilities are a compiler prelude (`Clever/Prelude/io.clv`) rather than
-  `lib/std/cap.clv`, because every program with a `main` needs them without a package
+  The standard capabilities are a compiler prelude (`Clever/Prelude/io.clvr`) rather than
+  `lib/std/cap.clvr`, because every program with a `main` needs them without a package
   dependency; they are *world* capabilities, whose members run the host on every target,
   model mode included (§4.9's "model mode always" for the interpreter's `Io`), while the Lean
   model uses their model functions. `main(io: Io)` borrows its `Io` (the parameter is
@@ -6867,7 +6867,7 @@ in the commit.
   `f(args).result` and `f(args).after.q` of a call written in a law.
 - 2026-11-11 (`concurrency`): §10.8 records what C1-C4 built. Changes to the contract: the
   coroutine transformation is a Flow pass (`Flow/Coro.lean`) and the scheduler generated
-  Flow (`Flow/Executor.lean`), not Core and `lib/std/*.clv`; a new trap `deadlock`;
+  Flow (`Flow/Executor.lean`), not Core and `lib/std/*.clvr`; a new trap `deadlock`;
   `ActorRef` is a task id with run-scoped lifetime instead of an atomically counted heap
   value; a tuple-valued `par(..)` has scalar components (destructuring takes any); a scope
   whose last statement is a `spawn` has value `Unit`.
@@ -6887,7 +6887,7 @@ in the commit.
   (34 laws, 5.66 s of kernel time; Bend's `defs_12800` 0.283 s in the same session; no ratio,
   the inputs are not comparable), compile time without proofs unchanged (0.995, identical C),
   and `fromCore` refusing `suspend` functions (found by `clever kernel diff` on
-  `tests/cases/conc_tasks.clv`, which landed with §10).
+  `tests/cases/conc_tasks.clvr`, which landed with §10).
 - 2026-11-11 (`bytes`, `v3c-bytes`): `String` is a builtin type erased to `Bytes` after Elab
   (`Core/Strings.lean`, `Func.hostSig`) rather than a library value class, until value
   classes over heap fields exist; its Lean model is `Array UInt8` (no `isUtf8` field yet);
@@ -6895,7 +6895,7 @@ in the commit.
   operand of `?:` / `!!`, because optional heap values are not dropped yet; `b.isUtf8()`
   added; `${..}` holds no string literal.
 - 2026-11-11 (`bytes`, `v3c-bytes`): `Map`/`Set` are generated Clever functions over a byte
-  buffer of sorted entries (`Core/MapGen.lean`), not `lib/std/map.clv` over
+  buffer of sorted entries (`Core/MapGen.lean`), not `lib/std/map.clvr` over
   `Buf<Pair<K, V>>` (no generic records, no heap or record `Buf` elements yet); scalar keys
   and values only; `Set.add`/`remove` return whether the set changed; the Lean model of a
   map is its bytes, so the `Clever.Map` model of §2.9 and its lemmas are not built.
@@ -6927,7 +6927,7 @@ in the commit.
   `m.update(k) { v -> .. }` on maps (§2.8) as a generated template per map type. `Bytes` and
   `String` map and set keys, with their own layout (§2.12), not a `Buf<Pair<K, V>>`.
   `Show` (§3.4, §3.6, §2.7): the trait and its integer and `Bool` impls are the compiler
-  prelude `Clever/Prelude/show.clv`, not `lib/std/show.clv`, and its method appends to a
+  prelude `Clever/Prelude/show.clvr`, not `lib/std/show.clvr`, and its method appends to a
   buffer (`show(&this, out: &mut Buf<U8>)`) rather than returning a `String`, so nested
   values render without intermediate strings; `Buf`, `Map`, `Set` and `Result` fields are
   not derived yet.
@@ -6964,7 +6964,7 @@ in the commit.
   128-bit shifts, rotations, signed ops and division.
 - 2026-11-12 (`core-gaps`): §3.4, §3.6, §3.11: traits with marker type parameters
   (`trait Codec<F>`, one trait per marker argument list), `Codec<F>` in the compiler prelude
-  `Clever/Prelude/codec.clv` (not `lib/std/`), SCALE for integers, `Bool` and `Compact<T>`, and
+  `Clever/Prelude/codec.clvr` (not `lib/std/`), SCALE for integers, `Bool` and `Compact<T>`, and
   `@derive(Codec<F>)` on records, enums, value classes and generic types; a derived enum's tag
   is one byte (its discriminant) in every format, since no format defines `encodeTag` yet.
 - 2026-11-12 (`core-gaps`): §3.11: the laws of `Eq` and `Ord` are stated in the traits, so
@@ -7058,10 +7058,10 @@ in the commit.
   project and not part of this repository; v3's acceptance is §13. The Poseidon2 reference the
   differential tests compare against is `bench/poseidon2/oracle` (qp-poseidon-core 3.1.0).
 
-- 2026-11-14: Poseidon2 (examples/poseidon2*.clv, the GPU case, the lazy-field Lean table) is
+- 2026-11-14: Poseidon2 (examples/poseidon2*.clvr, the GPU case, the lazy-field Lean table) is
   Plonky3's width-12 Goldilocks instance, `default_goldilocks_poseidon2_12` of p3-goldilocks
   0.8.0, instead of `qp-poseidon-core` 3.1.0's: the same round structure, Plonky3's round
-  constants (computed at compile time by examples/poseidon2_rc.clv from the Grain LFSR of the
+  constants (computed at compile time by examples/poseidon2_rc.clvr from the Grain LFSR of the
   Poseidon paper, as Plonky3's generator does) and internal diagonal. The tests compare with
   Plonky3's recorded outputs (tests/vectors/) and build no Rust; the one Rust crate left is the
   benchmark competitor, bench/poseidon2/rust. Poseidon2 timings before this date are of the
@@ -7070,9 +7070,9 @@ in the commit.
   `Option`, `Result`, arrays and heap values (exact drops, element sharing at copy-on-write,
   moves out by `pop`/`removeAt`/`swapRemove`, elements as places, generic code reading
   elements by sharing), `Map<K, V>` of any non-optional value (a wide map: a tree of slot
-  indices and a `Buf<V?>`), `Eq`/`Ord` of `String` and `Bytes` (`Clever/Prelude/ord_text.clv`),
+  indices and a `Buf<V?>`), `Eq`/`Ord` of `String` and `Bytes` (`Clever/Prelude/ord_text.clvr`),
   `==`/`<` on buffers through `Eq`/`Ord`, and the minimal generalisation of
-  `lib/std/collections.clv` (borrowed lambda and search parameters). `bench/vec`.
+  `lib/std/collections.clvr` (borrowed lambda and search parameters). `bench/vec`.
 
 ---
 - 2026-11-15 (`kernel-invariant`): §9.7 "Loop invariants": `for (..) invariant (e)` and
@@ -7118,7 +7118,7 @@ in the commit.
   (`utf8_roundtrip`, `utf8_encodes_table`, kernel). `clever prove` (`Proof/Prove.lean`): the
   data kernel's signature holds only the laws it can use (a Clever proof, named by a script,
   or a derived instance's), so a tested law no longer makes the translation run for hours
-  (`collections.clv`: over 600 s, now about 160 s); the expressions of `cases`/`use` are
+  (`collections.clvr`: over 600 s, now about 160 s); the expressions of `cases`/`use` are
   elaborated inside the entry file of a package build (they were appended after the combined
   source's entry marker and failed in every `lib/std` module).
   The branch's `lower_bound_spec` / `upper_bound_spec` proofs were of the old `lo`/`hi`
@@ -7184,7 +7184,7 @@ instance, sizes from `F.W`; model in `tests/models/expects/generics.py`),
 
 ### 16.2 `MontField(N, M)`: prime fields of any size
 
-`lib/crypto/montfield.clv`. Elements are N little-endian 64-bit limbs in Montgomery form,
+`lib/crypto/montfield.clvr`. Elements are N little-endian 64-bit limbs in Montgomery form,
 canonical between operations; every operation is constant time in the elements (square
 roots and `pow` branch on public exponents only). The field interface, which the curve
 and tower modules use: `W`, `BITS`, `BYTES`, `ZERO`, `ONE`, `add`, `sub`, `neg`, `dbl`,
@@ -7242,7 +7242,7 @@ curve over the field with a subgroup of prime order n has cofactor 1, by Hasse's
 - All constants (-m^-1 mod 2^64, R, R^2, R^3, the safegcd constants, the square-root
   exponents and roots of unity) are `const fun` results.
 
-Pasta's Fp and Fq (lib/crypto/pasta.clv) stay on the shape-specialised `PastaField`
+Pasta's Fp and Fq (lib/crypto/pasta.clvr) stay on the shape-specialised `PastaField`
 module: rebuilt as `MontField(4, ...)` instances they were 5% slower per multiply and
 square and 15% slower in the Vesta MSM (bench/scoreboard.py speed guard against main,
 2026-11-12, 9 rounds, load 5), because `PastaField` spells out the zero limb and the
@@ -7251,7 +7251,7 @@ Pasta's p.
 
 ### 16.3 Short Weierstrass curves
 
-`lib/crypto/weierstrass.clv`: `module ShortWeierstrass(F, S, A, B, GX, GY, BETA, LAMBDA,
+`lib/crypto/weierstrass.clvr`: `module ShortWeierstrass(F, S, A, B, GX, GY, BETA, LAMBDA,
 MB1, MB2, G1, G2)` over a field instance F with scalars in S. Projective coordinates and
 the complete addition formulas of Renes, Costello and Batina (EUROCRYPT 2016): Algorithm 7
 for a = 0, 4 for a = -3, 1 otherwise, and their complete doublings (Algorithms 9, 6, 3:
@@ -7302,14 +7302,14 @@ additions complete). secp256k1 has it;
 `tests/models/crypto/ecdsa_ref.py` checks the split's bound on its scalars and 20,000 random
 ones, and calls the curve at the split's extremes.
 
-`lib/crypto/ecdsa.clv`: secp256k1, P-256 and P-384; tests: every Wycheproof ECDSA P1363
+`lib/crypto/ecdsa.clvr`: secp256k1, P-256 and P-384; tests: every Wycheproof ECDSA P1363
 vector of the three curves whose signature has the right size and every ECDH ecpoint
 vector of P-256 and P-384 (`tests/models/crypto/ecdsa_ref.py`, 1,940 calls on the compiled
 targets, a sample on every target).
 
 ### 16.4 Extension fields and BLS12-381
 
-`lib/crypto/towers.clv`: `QuadExt(F, BETA, BK)` = F[u] / (u^2 - beta) and
+`lib/crypto/towers.clvr`: `QuadExt(F, BETA, BK)` = F[u] / (u^2 - beta) and
 `CubicExt(F, XI, XK)` = F[v] / (v^3 - xi) over any instance with the field interface, and
 they provide it themselves, so they stack. Squares: complex squaring in `QuadExt` (two
 products of F), Chung and Hasan's SQR2 in `CubicExt` (two products and three squares).
@@ -7332,7 +7332,7 @@ constants computed at compile time. `QuadExt.sqrt` is Adj and Rodriguez-Henrique
 (2012) Algorithm 9 for beta = -1 and p = 3 mod 4 (enough for Fp2 of BLS12-381;
 `ok = false` otherwise); `CubicExt.sqrt` always reports failure (no curve here needs it).
 
-`lib/crypto/bls12381.clv`: Fp and Fr as `MontField(6, ...)` and `MontField(4, ...)`,
+`lib/crypto/bls12381.clvr`: Fp and Fr as `MontField(6, ...)` and `MontField(4, ...)`,
 Fp2 = Fp[u] / (u^2 + 1), Fp6 = Fp2[v] / (v^3 - (1 + u)), Fp12 = Fp6[w] / (w^2 - v), G1
 and G2 (the M-type sextic twist over Fp2) as `ShortWeierstrass` instances over Fp and
 Fp2, and the optimal ate pairing: the Miller loop over |x| = 0xd201000000010000 with T
@@ -7373,20 +7373,20 @@ and JS size) instead of 64 KiB (`Clever/Backend/Wasm.lean` `defaultOptions`).
 
 ### 16.5 Twisted Edwards and Montgomery curves
 
-`lib/crypto/edwards.clv`: `TwistedEdwards(F, S, A, D, GX, GY)`, a x^2 + y^2 = 1 + d x^2 y^2
+`lib/crypto/edwards.clvr`: `TwistedEdwards(F, S, A, D, GX, GY)`, a x^2 + y^2 = 1 + d x^2 y^2
 in extended coordinates (X : Y : Z : T) with the unified addition of Hisil, Wong, Carter
 and Dawson (complete when a is a square and d is not, as for Ed448 and Ed25519), the same
 constant-time fixed-window scalar multiplication and two-scalar form as §16.3, and RFC 8032
 encodings (y little-endian, the sign of x in the top bit; decoding rejects y >= p and
-x = 0 with sign 1). `lib/crypto/ed448.clv`: Ed448 over `MontField(7, ...)` fields:
-RFC 8032 §5.2.7 verification with SHAKE256 (lib/crypto/keccak.clv) and contexts, cofactored
+x = 0 with sign 1). `lib/crypto/ed448.clvr`: Ed448 over `MontField(7, ...)` fields:
+RFC 8032 §5.2.7 verification with SHAKE256 (lib/crypto/keccak.clvr) and contexts, cofactored
 ([4][S]B = [4]R + [4][k]A); tested with the nine RFC 8032 §7.4 vectors and every Wycheproof
 Ed448 case whose key and signature have the right sizes, and [k]B against the model.
 Signing is not built (it needs SHAKE256 of the secret and nothing new from the kit).
 
-`lib/crypto/montcurve.clv`: `MontgomeryLadder(F, A24, BITS)`, the x-only ladder of RFC
+`lib/crypto/montcurve.clvr`: `MontgomeryLadder(F, A24, BITS)`, the x-only ladder of RFC
 7748 §5 with constant-time swaps, any field instance and scalar length, RFC 7748 u
-encodings (bits above the field masked, values >= p reduced). `lib/crypto/x448.clv`: X448
+encodings (bits above the field masked, values >= p reduced). `lib/crypto/x448.clvr`: X448
 and, as a second instance, X25519; tested with RFC 7748 §5.2 and §6.2 (including the
 1,000-step iteration) and every Wycheproof X448 and X25519 case of the right size.
 Ed448 has no wasm-direct run: it uses `Bytes`, which the frozen direct emitter does not
@@ -7522,7 +7522,7 @@ a common Z (one product per window), cached Z^2 and Z^3 (the scan of 20 words in
 
 What is left for P-256 against the assembly (the goal of 1.1 is not met by the scoreboard's
 times): the inversion (4.9k cycles against 3.2k; s2n-bignum's divsteps keep f, g and the
-matrix in one word; `lib/crypto/safegcd.clv` is shared with X25519 and Vesta), the
+matrix in one word; `lib/crypto/safegcd.clvr` is shared with X25519 and Vesta), the
 addition's 421 cycles against 405 at fewer instructions (2,059 against 2,130; the cause is
 not found), and the table scan (about 470 instructions a window against 228 with NEON, at
 about the same cycles). For the pairing: the towers still copy coefficients in and out of
@@ -7539,11 +7539,11 @@ Constant time and trust: `mulJac`, `addJ`, `dbl5JJ` and the field code they inli
 to arm64 with no conditional branch other than loop counters and the stack check (read
 from clang's assembly of the final sources; the ECDH exports keep the base's one branch
 on the result flag; `clever secrets` has nothing to check, §16.8 item 8). `clever trust`
-lists no new assumption. Checked trap sites: 327 to 336 in `ecdsa.clv`, the `x + 1` of
+lists no new assumption. Checked trap sites: 327 to 336 in `ecdsa.clvr`, the `x + 1` of
 `lookup` at the three lookups of `mulJac` on each curve (x is the six window bits, so it
 is below 64, but it comes from the scalar and the compiler does not see the bound; the
 base has the same site twice in `mulPlain`, and clang folds it: no branch in the
-generated code); 140 to 149 in `bls12381.clv`, the same six in the `mulJac` of G1 and G2,
+generated code); 140 to 149 in `bls12381.clvr`, the same six in the `mulJac` of G1 and G2,
 which is not called there, and three on the public coefficient index of `partW`, as
 `part` has. The trust goldens of `tests/trust/golden` for the programs over these modules
 are not regenerated in this stream (they need the merged compiler). Tests: the strict
@@ -7551,7 +7551,7 @@ differential run on interp, C, wasm and JS of `ecdsa`, `bls12381`, `montfield`, 
 `ed448`, `towers` and `weierstrass`; 75 new [k] G calls on the edges of the Jacobian
 windows (k = n - 2 j, k below 32, zero low digits, the top window's digit 2). The Lean
 model target and `tests/run.sh` were not run in this stream (left to the batch run).
-`x25519.clv` compiles to the same C as before.
+`x25519.clvr` compiles to the same C as before.
 
 **Secret Jacobian windows, compressed squarings** (`feat/v01-sweep`, 2026-11-22). Since the
 `Secret<..>` migration ECDH had run on the complete projective formulas over secret
@@ -7608,13 +7608,13 @@ it stays the twin of `wideSq`) and in `wideSecret` (5k more instructions); doubl
 with a shorter critical path (97.7k, 101.8k and 106.3k against 98.0k: the doubling is bound
 by instructions, not latency); the add-back conditional subtraction for every modulus
 (secp256k1 the same cycles, 36k fewer instructions; not kept in the generic path). Not
-built: blst's (-2 x P, 2 y P) line folding (`groth16.clv` relies on the line convention),
+built: blst's (-2 x P, 2 y P) line folding (`groth16.clvr` relies on the line convention),
 lazy Fp2 sums as Karatsuba operands (needs 8 m < R), a variable-time inversion (not
 constant time).
 
 What is left. For P-256 against s2n-bignum's `p256_montjscalarmul_alt` (4-bit windows and a
 3M + 5S doubling that folds several additions into one reduction, which the field interface
-cannot express for every instance): the inversion (1.8k cycles, about 2%; `safegcd.clv` is
+cannot express for every instance): the inversion (1.8k cycles, about 2%; `safegcd.clvr` is
 shared) and the addition (458 against 417). For secp256k1 the product of a secret element
 is a call per use (`mulSecretCall`), where P-256's is inlined. For the pairing, six Fp
 inversions at about 10.1k cycles (about 5%: montfield's safegcd against blst's assembly)
@@ -7622,7 +7622,7 @@ and the towers' Fp12 product (4.17k against 3.91k cycles) and squaring (2.95k ag
 2.81k). Constant time: `Bls12Fp2.isZero`'s `&&` compiled to a branch on secret data, so
 the decompression's zero test ORs the words; the pairing, `mulJacSecret`, `addJSecret`,
 `dblsJSecret` and `mulGlvSecret` branch only on loop counters, public constants and the
-stack check in the generated arm64 code, and `clever secrets lib/crypto/ecdsa.clv` lists
+stack check in the generated arm64 code, and `clever secrets lib/crypto/ecdsa.clvr` lists
 the same 12 declassify sites as before. Tests: the strict differential run on every
 target (4,238 ECDSA and ECDH calls on C), the trust goldens, the laws (`redc_p256_top_word`
 and `bls_x_bits` proven by bv). The z2 = 0 branch of the decompression is not reached by a
@@ -7648,8 +7648,8 @@ test; its identity was checked numerically on random points of the subgroup.
    `mulByGen`), `QuadExt` a `cgenPowHalfChar` and `CubicExt` a `sqrt` that always fails.
    A declared module signature with defaults would make the interface explicit.
 5. **Monomorphization has no sharing.** Each instance is a full copy: `clever c` of
-   `ecdsa.clv` (three curves, six fields) writes 134k lines of C in 2.8 s, and
-   `bls12381.clv` 90k; the reference interpreter's run of the BLS12-381 tests takes about
+   `ecdsa.clvr` (three curves, six fields) writes 134k lines of C in 2.8 s, and
+   `bls12381.clvr` 90k; the reference interpreter's run of the BLS12-381 tests takes about
    100 s. Instances that differ only in constants could share code.
 6. **Large values by value.** Fp12 values (576 bytes) and G2 points (3 x 96 bytes) are
    passed and returned by value through deep call chains; the direct wasm emitter's fixed
@@ -7792,7 +7792,7 @@ Not done: `MontField`, `QuadExt` and `CubicExt` still carry their by-value twins
 `cadd`, `cpow`, ...); deleting them in favour of the run-time operations is left to the
 curvespeed stream with the tower rewrite below.
 
-Not done: `lib/crypto/towers.clv` still flattens its elements into `Array<U64, W>`.
+Not done: `lib/crypto/towers.clvr` still flattens its elements into `Array<U64, W>`.
 Rewriting it over `F.E` (`MontField` gets `type E = Array<U64, N>`, `QuadExt` and `CubicExt`
 get `data E(val c0: F.E, ..)`, the `c0`/`c1`/`join`/`part` copies go) is left to the
 curvespeed stream, which owns the tower's speed and is changing those files.
@@ -7956,7 +7956,7 @@ with mimalloc; mimalloc won every cell; load 12.1 → 6.7), at 10^3 / 10^4 / 10^
 the system allocator only, they are 1.19–1.59× and 1.07–1.53×. The prefix word improved
 these; the padded scan does not apply to byte-string keys. The open gaps are in MAP.md.
 
-### 17.2 Strings: `lib/std/strings.clv`, `floattext.clv`, `bignum.clv`
+### 17.2 Strings: `lib/std/strings.clvr`, `floattext.clvr`, `bignum.clvr`
 
 Text over the built-in `String` (§2.2: valid UTF-8 bytes; offsets are byte offsets into
 `s.utf8`, a length in characters says so). Everything is ordinary Clever in package `std`,
@@ -7974,7 +7974,7 @@ against `tests/models/expects/stdlib.py`, an independent Python model: Python's 
 | pieces | `s.slice(from, to): String?` (null unless both are character boundaries, `from <= to <= len`), `trim`, `trimStart`, `trimEnd` (Unicode `White_Space`), `replace(from, to)` (all, left to right, not overlapping; an empty `from` changes nothing), `repeat(n)`, `toUpperAscii`, `toLowerAscii`, `padStart(width, fill)` / `padEnd` (width in characters) |
 | lists | `data StringList` (the strings' bytes one after another and their ends: `Buf` holds no heap elements yet, §2.12): `stringList()`, `size()`, `at(i)`, `add(&String)`, `join(sep)`; `s.split(sep)` (n occurrences give n + 1 pieces, empty ones included; an empty separator gives the characters), `s.lines()` (`\n`, a `\r` before it dropped, no empty line after a final `\n`) |
 
-Laws (in `strings.clv`, tested by `clever test` in the `tests/std` section and on chosen
+Laws (in `strings.clvr`, tested by `clever test` in the `tests/std` section and on chosen
 inputs by `std_strings.laws` on every target; **proven** by Clever's kernel (2026-11-17):
 `utf8_roundtrip`, for every `U32`, by a case per sequence length, and `utf8_encodes_table`:
 the bytes `utf8Encode` writes are those of `utf8TableSays`, RFC 3629's table written out
@@ -8070,7 +8070,7 @@ before -> after: F64 text 1.22 -> 0.52 (ryu), 1.59 -> 0.68 (zmij) on random bits
 mixed lengths; F64 parse 1.02 -> 0.90 (std), 1.11 -> 0.94 (fast-float2) on random bits, 1.03 ->
 0.91 (std), 1.15 -> 1.03 (fast-float2) on cents; U64 parse 0.97 -> 0.59 (std), 1.41 -> 0.86
 (atoi_simd) uniform, 1.04 -> 0.85 (std), 1.19 -> 0.96 (atoi_simd) mixed lengths. Executed
-checks per value (a `--count-checks` build of `bench/text/text.clv`): F64 text 73 / 61 -> 2,
+checks per value (a `--count-checks` build of `bench/text/text.clvr`): F64 text 73 / 61 -> 2,
 U64 text 35 / 21 -> 2, F64 parse 61 / 42 -> 16, U64 parse 43 / 23 -> 0. On the JS and wasm
 targets the same code is not slower (100,000 doubles as text under Node: JS 150 -> 42 ms on
 random bits and 84 -> 67 ms on cents, wasm 5.3 -> 3.0 and 4.6 -> 3.5 ms; the vector digits run
@@ -8106,7 +8106,7 @@ scale of the product, 4 g within 4 of the exact power, the half ulp in [1/20, 1/
 checked for every exponent field against exact integers by
 `tests/models/floattext_tables.py check`. No check was removed by assumption: the ones that
 went were decided by the compiler from masks, shifts and branch facts, or their code is
-gone (`clever checks bench/text/text.clv` lists the rest with their reasons).
+gone (`clever checks bench/text/text.clvr` lists the rest with their reasons).
 
 **Benchmark** (`bench/text/run.py`, [docs/perf/TEXT.md](../perf/TEXT.md)). Current, after
 the review fixes: host, 1 thread, 9 rounds alternating, **load 8.6**. Clever / competitor,
@@ -8242,7 +8242,7 @@ a scalar reference with the base library, which predates the public hex API.
 The combined 64 KiB ASCII case workload on Node ran 2.1× faster.
 The malformed UTF-8 row measures the fallback. The valid-input row measures the
 shortcut and gained 25.3×.
-**JSON numbers and `toFixed` (2026-11-18, `perf/json-2`).** `lib/std/json.clv` prints a
+**JSON numbers and `toFixed` (2026-11-18, `perf/json-2`).** `lib/std/json.clvr` prints a
 regular double with `ftFormat64At`: `ftFormat64Fast`'s digits and layout, line for line,
 written in place into the printer's output view (it `requires` 32 bytes of room, which
 `jsonNumAt` checks once per number; the three word stores of the plain layouts then carry
@@ -8282,7 +8282,7 @@ digits)` (internal to `std`; it appends to a `Buf<U8>`).
   `ftFixedRef`); laws `f64_format_at_ref`, `f64_fixed_ref`; `tests/cases/std_fixed`;
   `textcheck` sweeps `fmt64At`, `jsonNumText`, `fixedRef`.
 
-### 17.3 Math: `lib/std/math.clv`
+### 17.3 Math: `lib/std/math.clvr`
 
 Elementary functions as extension functions of `F64` and `F32`, in Clever over the IEEE
 operations of §5.7, so every target (interp, C, wasm-c, JS, the Lean model) computes the same
@@ -8294,7 +8294,7 @@ bits. Rejected under `@consensus` like every float.
 | `x.ln()` | fdlibm `e_log.c` | 1 | 0.717 |
 | `x.log2()`, `x.log10()` | `ln` times a double-double constant | 2 | 1.694, 1.545 |
 | `x.pow(y)` | fdlibm `e_pow.c` (`log2 x` in extra precision, `2^(y log2 x)`), C99 Annex F special cases | 1 | 0.817 |
-| `x.sin()`, `x.cos()`, `x.tan()` | fdlibm kernels on `|r| <= pi/4`; reduction by Cody–Waite with pi/2 in three parts below `2^20 pi/2`, above it Payne–Hanek: the exact product of the significand with 1280 bits of 2/pi (`bignum.clv`; the table is generated and checked by `tests/models/mathref.py`), so `sin(1e300)` is right | 1 | 0.725, 0.725, 0.802 |
+| `x.sin()`, `x.cos()`, `x.tan()` | fdlibm kernels on `|r| <= pi/4`; reduction by Cody–Waite with pi/2 in three parts below `2^20 pi/2`, above it Payne–Hanek: the exact product of the significand with 1280 bits of 2/pi (`bignum.clvr`; the table is generated and checked by `tests/models/mathref.py`), so `sin(1e300)` is right | 1 | 0.725, 0.725, 0.802 |
 | `x.atan()` | fdlibm `s_atan.c` | 1 | 0.773 |
 | `y.atan2(x)` | fdlibm `e_atan2.c`, Annex F signed zeros and infinities | 2 | 1.099 |
 | `floor`, `ceil`, `trunc`, `round` (half away from zero), `roundEven` | on the bits | exact | exact |
@@ -8319,11 +8319,11 @@ halving), rounded once by `tests/models/floatmodel.py`. Tests: `tests/cases/std_
 the special values of C99 Annex F, overflow and underflow boundaries, subnormals, huge
 trigonometric arguments, exact rounding cases) compares every target within each function's
 bound (`~ulp N` blocks) against those references; the `tests/std` section checks the 2/pi
-table and every function's bound on 300 random inputs each, and runs the laws of `math.clv`
+table and every function's bound on 300 random inputs each, and runs the laws of `math.clvr`
 (`floor_bounds`, `round_nearest`: integers at most a half away, `roundEven` to the even one;
 `sin_cos`: `sin² + cos² = 1` within 2^-50.0 and both in [-1, 1]; `atan2_quadrant`).
 
-### 17.4 Collections and algorithms: `lib/std/collections.clv`
+### 17.4 Collections and algorithms: `lib/std/collections.clvr`
 
 Extension functions of `Buf<T>` for any element type a `Buf` holds (integers, `Bool`, floats;
 heap elements wait for §2.12), and two containers. `Bytes` is `Buf<U8>`, so it has them too:
@@ -8338,7 +8338,7 @@ a method call on a `Bytes` receiver falls back to the `Buf<T>` extension of that
 | `Deque<T>` | `dequeOf<T>()`, `pushBack`, `pushFront`, `popBack`, `popFront` (`T?`), `get(i): T?`, `size()`: a ring buffer, amortised O(1) at both ends. The head and count are fields, written in place by `this = this.copy(head = .., n = ..)` (§2.13, "a record assigned a copy of itself"; until 2026-11-17 they lived in a two-word `Buf<U64>`), so an operation writes one slot and the counters and only growth (capacity `2n + 1`, out of line so that the pushes inline) builds a new buffer; an index wraps by one conditional subtraction |
 | `MinHeap<T>` | `minHeapOf<T>()`, `push(x)`, `pop(): T?` (the least first), `peek()`, `size()` (`T: Ord`): a binary heap, O(log n) |
 
-Laws (in `collections.clv`, over generated `Buf<U64>` values by `clever test` in the
+Laws (in `collections.clvr`, over generated `Buf<U64>` values by `clever test` in the
 `tests/std` section; **tested, not proven**): `sort` and `sortUnstable` give a sorted
 permutation (`isSorted` and equal multisets, counted with a `Map`); `sort_by_stable` (keys with
 their index below them come out strictly increasing); `sort_unstable_matches_sort` (on
@@ -8361,13 +8361,13 @@ through both sorts, and comparators that are no order on plain records.
 
 **Proven** (2026-11-17), for the `U64` instances only (`Buf$lowerBound<U64>`, `Buf$upperBound<U64>`; other element types keep the check): the loop invariants of `lowerBound` and `upperBound` (`invariant
 (data)`, start on every path and step, by the Clever kernel through `clever prove` on a program
-that imports `std`; `tests/kernel/std_bounds.clv`, checked by `tests/kernel/run.sh`). With
+that imports `std`; `tests/kernel/std_bounds.clvr`, checked by `tests/kernel/run.sh`). With
 `--use-proofs` the program's C has 2 bounds checks instead of 4 (the `this[mid]` of both
 searches), every target agrees with Python's `bisect`, and ASan + UBSan pass with each removed
 guard kept as a checked assumption. **Proven** too (2026-11-22, data kernel, U64): `lower_bound_spec`
 (`lowerBound(x) <= len`, for every buffer) and `binary_search_spec` by `simp [lower_bound_spec]`,
-which keeps `lowerBound` opaque and rewrites its call (`tests/kernel/std_search.clv`; stated in
-`collections.clv` too). The step's word-arithmetic question goes to CaDiCaL with
+which keeps `lowerBound` opaque and rewrites its call (`tests/kernel/std_search.clvr`; stated in
+`collections.clvr` too). The step's word-arithmetic question goes to CaDiCaL with
 `simp`'s 4 s limit: proven at load 8, refused at load 40+ (the test says SKIPPED above load 16
 rather than failing). That the sorts return a sorted permutation, stability, and the deque and
 heap laws are tested, not proven: the kernel's loop invariants have no list lemmas
@@ -8604,7 +8604,7 @@ the digest so a wrong order of equal keys shows; `wordsNarrow` sorts `U8`, `I32`
 through the networks at every length around 9, 13, 18 and 32; `wideUnstable` sorts 32-byte
 records through the block partition around 256 elements; `ptBad` and `std_collections`'
 `badOrders` give comparators that are no order to the networks and the block partition
-(a permutation comes back). The laws of `collections.clv` pass unchanged.
+(a permutation comes back). The laws of `collections.clvr` pass unchanged.
 
 **Benchmarks** (2026-11-18, stream `perf/sort-2`; `bench/vec`, the same host, programs and
 Rust builds as above). One compiler on both sides (this stream's): "before" is its build of
@@ -8710,7 +8710,7 @@ swaps among them).
   -> 1.09 / 0.94 / 0.97 of Rust at 10^4 / 10^5 / 10^6; the table above has every row.
 - 2026-11-18 (`perf/buf-moves`): plain tail copies and branch-free compaction (§17.4), and parallel radix sorting with co-ranked merges (§10.9).
 
-### 17.5 JSON: `@derive(Codec<Json>)` and `lib/std/json.clv`
+### 17.5 JSON: `@derive(Codec<Json>)` and `lib/std/json.clvr`
 
 Two halves: typed JSON through the `Codec` trait of §3.6, and a dynamic value for any JSON
 text.
@@ -8728,12 +8728,12 @@ text.
   A JSON number alone is not self-delimiting (`12` followed by `3` reads as `123`), which
   would break `roundtrip`, so integers get no `Codec<Json>` impl: the derive writes them
   out inline. The marker type `Json` and the helpers the derived code calls are the
-  embedded prelude `Clever/Prelude/json.clv` (added to a program that names `Json` or
+  embedded prelude `Clever/Prelude/json.clvr` (added to a program that names `Json` or
   derives `Codec<Json>`; `Driver.withJsonPrelude` also hands its tokens to the other
   preludes, so the codec prelude comes with it). Not built: enums (an error naming this
   section), `Result` fields, floats (rejected by every `Codec`, §5.7), and a lenient typed
   decoder (whitespace, any key order): read such text with `parseJson` below.
-- **`JsonValue`** (`lib/std/json.clv`): one value of a JSON document, of kind
+- **`JsonValue`** (`lib/std/json.clvr`): one value of a JSON document, of kind
   `JsonKind` (`Null`, `Bool`, `Num`, `Str`, `Arr`, `Obj`; members keep their order and
   repeated keys). `parseJson(s): Result<JsonValue, JsonError>` accepts RFC 8259 text:
   whitespace, `\u` escapes with surrogate pairs (a lone surrogate is `BadEscape`), numbers
@@ -8836,7 +8836,7 @@ text.
   (`jsonRunEnd`).
 - **Laws.** `json_normal_form`: the compact text of any JSON text parses to a value with the
   same compact text; `json_string_roundtrip`: every `String` survives `stringify` and
-  `parseJson` (both in `json.clv`, tested by `clever test` in `tests/std`); the derived
+  `parseJson` (both in `json.clvr`, tested by `clever test` in `tests/std`); the derived
   impls' `Codec<Json>.roundtrip` and `canonical` for the records of `tests/cases/std_json` (a
   record with a `String`, integers, `Bool`, a `Buf<U16>`, an optional nested record, `Bytes`,
   an array), tested by `clever test` in `tests/std`.
@@ -8905,7 +8905,7 @@ text.
   node walk above for Clever); stringify, encode and decode run the work 1 and 11 times
   per rep and one call is (best T(11) - best T(1)) / 10. `before` is main (17a76692: its
   compiler and its `lib/std`, the linked-list `JsonValue`) in the same rounds, built from
-  that commit's `bench/jsonstd/jsonstd.clv` (`--base-compiler`, `--base-std`,
+  that commit's `bench/jsonstd/jsonstd.clvr` (`--base-compiler`, `--base-std`,
   `--base-src`). Before timing, the script checks that each output parses to the input's
   value and that the typed encode equals serde_json's text byte for byte.
 
@@ -9087,7 +9087,7 @@ text.
   (`memory access out of bounds`) where interp, C and JS were fine, although §2.5 says the
   real stack is at least as deep as the abstract one; the parser stops at 128 levels.
 
-### 17.6 Time: `lib/std/time.clv`
+### 17.6 Time: `lib/std/time.clvr`
 
 - **`Duration`** (`nanos: U64`, `Eq`, `Ord`, `Show`): `durationOfNanos/Micros/Millis/Secs`,
   `durationBetween(t0, t1)` of two readings of the monotonic `Clock` (`io.clock.now()` is in
@@ -9113,7 +9113,7 @@ text.
   and beyond 2^31 seconds, leap days and centuries, weekdays, offsets, fractions, 13 malformed
   texts with their offsets, durations from 0 to 2^64 - 1 ns.
 
-### 17.11 Hashing and HashMap: `lib/std/hash.clv`, `lib/std/hashmap.clv`
+### 17.11 Hashing and HashMap: `lib/std/hash.clvr`, `lib/std/hashmap.clvr`
 
 Owner: `std-hash` (2026-11-15). A `Hash` trait with two hashers, and `HashMap<K, V>` /
 `HashSet<K>` in the SwissTable layout (Abseil's `flat_hash_map`, Rust's hashbrown). This
@@ -9122,7 +9122,7 @@ deterministic map; `HashMap` is the fast one, with deterministic iteration for a
 hasher and history. Everything is ordinary Clever in package `std`, so it runs on interp,
 interp-spec, C, wasm-c, JS and the Lean model (`tests/cases/std_hash`, `std_hashmap`).
 
-**Hashing (`hash.clv`).**
+**Hashing (`hash.clvr`).**
 
 | Item | Surface |
 |---|---|
@@ -9142,7 +9142,7 @@ the review the Rust loops had `std::hint::black_box` around every key and the Cl
 none, which made the earlier "wins" of 0.71-0.93x). `fold` is `foldHasherKeyed(seed, 0)`,
 whose sums equal foldhash `FixedState`'s on every row; `seeded` is `foldHasherOf(seed)` with
 the seed read at run time (the work of `hashMapWithSeed`), in a binary of its own
-(`bench/hash/seeded.clv`: a second caller of the byte path changes clang's inlining of the
+(`bench/hash/seeded.clvr`: a second caller of the byte path changes clang's inlining of the
 first, 1.15 → 1.9 ns at 4 bytes). The SipHash sums equal siphasher's on every row.
 
 | key | fold | foldhash fast | fold / foldhash | seeded | foldhash RandomState | seeded / RandomState | rapidhash | sip13 | siphasher 1-3 / std | sip13 / best | sip24 / siphasher 2-4 |
@@ -9162,14 +9162,14 @@ slower at 32-256 bytes; the key mask costs nothing measurable (seeded equals fol
 loses to the siphasher crate on every length (1.53x at 4 bytes, 1.08-1.09x from 256 bytes);
 against std's `DefaultHasher` (the same algorithm, Rust's default) it ties or wins up to 64
 bytes and loses 6-8% from 1 KiB. The HashMap's FoldHasher path with the mask kept in the
-header ties main's (`bench/hashmap/hashmap.clv` mode 0, insert / lookup / remove / byte keys
+header ties main's (`bench/hashmap/hashmap.clvr` mode 0, insert / lookup / remove / byte keys
 at 10^3, 10^5, 10^6, 6 alternating rounds, load 8.1-10.5: 0.975-1.021x, 1.05x at 10^3 lookups
 of 0.02 ms). The laws above are unchanged and still proven; the byte layout, sponge and key
 mask are tested (`tests/cases/std_hash`, 292 calls on every target against
 `tests/models/expects/hashing.py`, whose model is checked against foldhash and siphasher
 themselves), not proven.
 
-**HashMap and HashSet (`hashmap.clv`).** Keys are any type with `Hash` and `Eq`, values any
+**HashMap and HashSet (`hashmap.clvr`).** Keys are any type with `Hash` and `Eq`, values any
 type a `Buf` holds (§2.13: records, `String`, `Bytes`, buffers).
 
 | Item | Surface |
@@ -9216,24 +9216,24 @@ type a `Buf` holds (§2.13: records, `String`, `Bytes`, buffers).
 
 | Law | Where | Status |
 |---|---|---|
-| `hash_xs32_inv`, `hash_xs29_inv`, `hash_xs29_inv2`: the xorshift steps undo each other | hash.clv | proven (kernel, `bv`) |
-| `hash_mul_inv`, `hash_mul_inv2`: `*% M` and `*% M⁻¹` undo each other | hash.clv | proven (Lean: `UInt64.mul_assoc`, `M · M⁻¹ = 1`); CaDiCaL does not refute two 64-bit multipliers in 120 s |
-| `hash_fin_inv`, `hash_fin_inv2`: `hashUnfin ∘ hashFin = id = hashFin ∘ hashUnfin`, so the finalizer is a bijection of `U64` | hash.clv | proven (kernel script: `rewrite` with the five laws above) |
-| `sip_round_spec0..3`: the closed-form SipRound the code runs equals the paper's statement-by-statement round, word by word | hash.clv | proven (kernel, `bv`) |
+| `hash_xs32_inv`, `hash_xs29_inv`, `hash_xs29_inv2`: the xorshift steps undo each other | hash.clvr | proven (kernel, `bv`) |
+| `hash_mul_inv`, `hash_mul_inv2`: `*% M` and `*% M⁻¹` undo each other | hash.clvr | proven (Lean: `UInt64.mul_assoc`, `M · M⁻¹ = 1`); CaDiCaL does not refute two 64-bit multipliers in 120 s |
+| `hash_fin_inv`, `hash_fin_inv2`: `hashUnfin ∘ hashFin = id = hashFin ∘ hashUnfin`, so the finalizer is a bijection of `U64` | hash.clvr | proven (kernel script: `rewrite` with the five laws above) |
+| `sip_round_spec0..3`: the closed-form SipRound the code runs equals the paper's statement-by-statement round, word by word | hash.clvr | proven (kernel, `bv`) |
 | SipHash-2-4 and SipHash-1-3 equal the published vectors (64 messages each), streaming in pieces too | tests/cases/std_hash | tested on every target |
-| `match_byte_spec`, `match_empty_spec` (for words of valid control bytes), `match_empty_or_deleted_spec`, `match_full_spec`: each group match equals its bytewise specification | hashmap.clv | proven (kernel, `bv`) |
-| `hash_tag_full`, `hash_split`, `hash_group_range`, `hash_group_tag_free`: H2 is a full control byte, H2 and the low 57 bits give the hash back, H1 is in the table and independent of the tag bits for up to 2^57 groups | hashmap.clv | proven (kernel, `bv`) |
-| `set_ctrl_byte`: writing a control byte changes that byte only | hashmap.clv | proven (kernel, `bv`) |
-| `probe_covers_1..32`: the step function `probeNext` visits every group of a table of 1, 2, 4, .., 32 groups in that many steps, from each first group | hashmap.clv | proven (kernel, `decide`; larger tables unroll past the 100,000-node limit). **Corrected 2026-11-17:** until then `probe_covers_1`, `_2` and `_4` evaluated a table of 16 groups (a copy error the proof audit found), so nothing was proven about 1, 2 or 4 groups; each now evaluates its own size and is proven |
-| `probe_closed`: for every table of 2^k groups (k <= 57) the group after step s is (g0 + s(s+1)/2) mod 2^k, given the group before it in that form | hashmap.clv | proven (Lean: `toNat`, `Nat.mod_mul_right_div_self`, `omega`) |
-| `probe_distinct`: for every k <= 57, every start g0 and i != j < 2^k, (g0 + i(i+1)/2) mod 2^k differ, so 2^k probes visit all 2^k groups | hashmap.clv | proven (Lean: 2^(k+1) divides (i-j)(i+j+1), one factor is odd, `Nat.Coprime.dvd_of_dvd_mul_left`) |
-| `tri_distinct_pow2`: for every table of 2^k groups, k ≤ 16, the first 2^k triangular numbers are distinct modulo 2^k (so the probe sequence of every table up to 2^16 groups visits every group; `tri_distinct_16` was the case k = 16 alone) | hashmap.clv | proven (kernel, `bv`, 2026-11-17) |
-| `tri_distinct_pow2_18`: the same for every table of 2^k groups, k ≤ 18, with the products in 64 bits (the 10^6-key benchmark tables have 2^18 groups). Larger tables (up to the 2^57 groups `hash_group_range` allows) are covered by `probe_distinct` above, not by `bv`: k ≤ 20 gave no answer in 12 minutes. This is number theory about the probe step; that `findSlot`, `findOrFree`, `freeSlot` and the rebuild follow that step is tested, not proven | hashmap.clv | proven (kernel, `bv`, about 4 minutes, 2026-11-17) |
-| `ctrl_byte_read`: `ctrlByte(w, j)`, the control-byte read of the probe and insertion paths, is byte `j` of the word | hashmap.clv | proven (kernel, `bv`, 2026-11-17) |
-| no slot that is not full is read (the unwritten slots above) | hashmap.clv | tested (heap poison, §2.4), not proven |
-| `tri_distinct_16`: the triangular numbers i(i+1)/2 for i < 2^16 are distinct modulo 2^16 (the number theory behind coverage of 2^16 groups) | hashmap.clv | proven (kernel, `bv`); `probe_distinct` covers it |
-| `hm_model`: the table built by a sequence of sets and removes holds the items of the `Map` built by the same operations | tests/cases/std_hashmap.clv | tested (`clever test`, tests/std) |
-| `hm_get_after_set`, `hm_get_after_remove`, `hm_len_new_key`, `hm_iter_once` (iteration visits each key exactly once) | tests/cases/std_hashmap.clv | tested |
+| `match_byte_spec`, `match_empty_spec` (for words of valid control bytes), `match_empty_or_deleted_spec`, `match_full_spec`: each group match equals its bytewise specification | hashmap.clvr | proven (kernel, `bv`) |
+| `hash_tag_full`, `hash_split`, `hash_group_range`, `hash_group_tag_free`: H2 is a full control byte, H2 and the low 57 bits give the hash back, H1 is in the table and independent of the tag bits for up to 2^57 groups | hashmap.clvr | proven (kernel, `bv`) |
+| `set_ctrl_byte`: writing a control byte changes that byte only | hashmap.clvr | proven (kernel, `bv`) |
+| `probe_covers_1..32`: the step function `probeNext` visits every group of a table of 1, 2, 4, .., 32 groups in that many steps, from each first group | hashmap.clvr | proven (kernel, `decide`; larger tables unroll past the 100,000-node limit). **Corrected 2026-11-17:** until then `probe_covers_1`, `_2` and `_4` evaluated a table of 16 groups (a copy error the proof audit found), so nothing was proven about 1, 2 or 4 groups; each now evaluates its own size and is proven |
+| `probe_closed`: for every table of 2^k groups (k <= 57) the group after step s is (g0 + s(s+1)/2) mod 2^k, given the group before it in that form | hashmap.clvr | proven (Lean: `toNat`, `Nat.mod_mul_right_div_self`, `omega`) |
+| `probe_distinct`: for every k <= 57, every start g0 and i != j < 2^k, (g0 + i(i+1)/2) mod 2^k differ, so 2^k probes visit all 2^k groups | hashmap.clvr | proven (Lean: 2^(k+1) divides (i-j)(i+j+1), one factor is odd, `Nat.Coprime.dvd_of_dvd_mul_left`) |
+| `tri_distinct_pow2`: for every table of 2^k groups, k ≤ 16, the first 2^k triangular numbers are distinct modulo 2^k (so the probe sequence of every table up to 2^16 groups visits every group; `tri_distinct_16` was the case k = 16 alone) | hashmap.clvr | proven (kernel, `bv`, 2026-11-17) |
+| `tri_distinct_pow2_18`: the same for every table of 2^k groups, k ≤ 18, with the products in 64 bits (the 10^6-key benchmark tables have 2^18 groups). Larger tables (up to the 2^57 groups `hash_group_range` allows) are covered by `probe_distinct` above, not by `bv`: k ≤ 20 gave no answer in 12 minutes. This is number theory about the probe step; that `findSlot`, `findOrFree`, `freeSlot` and the rebuild follow that step is tested, not proven | hashmap.clvr | proven (kernel, `bv`, about 4 minutes, 2026-11-17) |
+| `ctrl_byte_read`: `ctrlByte(w, j)`, the control-byte read of the probe and insertion paths, is byte `j` of the word | hashmap.clvr | proven (kernel, `bv`, 2026-11-17) |
+| no slot that is not full is read (the unwritten slots above) | hashmap.clvr | tested (heap poison, §2.4), not proven |
+| `tri_distinct_16`: the triangular numbers i(i+1)/2 for i < 2^16 are distinct modulo 2^16 (the number theory behind coverage of 2^16 groups) | hashmap.clvr | proven (kernel, `bv`); `probe_distinct` covers it |
+| `hm_model`: the table built by a sequence of sets and removes holds the items of the `Map` built by the same operations | tests/cases/std_hashmap.clvr | tested (`clever test`, tests/std) |
+| `hm_get_after_set`, `hm_get_after_remove`, `hm_len_new_key`, `hm_iter_once` (iteration visits each key exactly once) | tests/cases/std_hashmap.clvr | tested |
 
 The probe sequence covers every table the map can build (2^k groups, k <= 57, since H1 has
 57 bits, `hash_group_range`): `findSlot`, `findOrFree` and `freeSlot` start at `g0 < 2^k` and
@@ -9248,8 +9248,8 @@ shape (`ctrl.len == 6 + groups`, `ents.len == 8 · groups`) is no invariant of t
 fields are public), and the kernel's `simp` does not yet see through the generic table code;
 the per-step pieces they need are separate functions already (`findSlot`, `findOrFree`, `freeSlot`,
 `putAt`, `eraseAt`, `probeNext`, the matches). The tested laws are stated in the test
-program, not in `hashmap.clv`: there their functions joined the data kernel's signature of
-`clever prove lib/std/hashmap.clv`, whose translation of them (`Kernel/Rec`, `Tm.size`) did
+program, not in `hashmap.clvr`: there their functions joined the data kernel's signature of
+`clever prove lib/std/hashmap.clvr`, whose translation of them (`Kernel/Rec`, `Tm.size`) did
 not finish in 80 minutes. `tests/std/run.sh` runs the tested laws and checks with
 `clever prove` that every law with a proof is proven.
 
@@ -9340,7 +9340,7 @@ facts*). Two things stand in the way, the first one of soundness:
   `(L.as#1, probe$12(L.as#1, ..)).1 is #0` (`L` the inner loop's call) when it `return`s:
   the payload of a loop's answer is not shown to evaluate, so the constructor test is not
   decided. With `ctz` in the slot index (`lowestSlot`) the same attempt ran out of memory (over
-  4 GB in 17 s); `m & 7` stood in for it in these attempts. `lib/std/hashmap.clv` is
+  4 GB in 17 s); `m & 7` stood in for it in these attempts. `lib/std/hashmap.clvr` is
   unchanged.
 
 **Benchmark after the container optimizations** (2026-11-16, stream `perf-containers`):
@@ -9551,7 +9551,7 @@ reserved insertion 1.22 / 1.07×, byte keys 1.30 / 1.59×). The table, what was 
 what is left are in `docs/perf/HASHMAP.md`.
 
 **Change log.**
-- 2026-11-15: §17.11 added (stream `std-hash`): `hash.clv`, `hashmap.clv`, the four
+- 2026-11-15: §17.11 added (stream `std-hash`): `hash.clvr`, `hashmap.clvr`, the four
   compiler changes above, `bench/hashmap`.
 - 2026-11-17 (stream `std-alloc-hashmap`): private fields (§8.1) and the layout above;
   unwritten entry slots; the rebuild, insertion and removal paths; `keyAt`/`valueAt`
@@ -9567,14 +9567,14 @@ what is left are in `docs/perf/HASHMAP.md`.
 - 2026-11-18 (stream `perf/hashmap-hot`): scalar counters, byte control stores, first-group probing and shared-table coverage.
 - 2026-11-22 (`feat/v01-sweep`): branch-free counters in `eraseAt`; the benchmark above.
 
-### 17.12 System I/O: `lib/std/io.clv`, `path.clv`, `log.clv`
+### 17.12 System I/O: `lib/std/io.clvr`, `path.clvr`, `log.clvr`
 
 Owner: `std-sys`. Motivation: a long-running server (a database, a network node) written
 entirely in Clever. The capabilities are §4.4 (amended 2026-11-15); these modules build on
 them and are pure Clever over trait parameters, so they run on every target over streams in
 memory.
 
-- **`io.clv`.** Traits `Read { readSome(h, buf) }` and `Write { writeSome(h, src) }` with
+- **`io.clvr`.** Traits `Read { readSome(h, buf) }` and `Write { writeSome(h, src) }` with
   impls for `Fs`, `Net`, `In` (read) and `Out` (write), and `MemStream` (bytes as a stream,
   at most `chunk` bytes per call, for short reads and writes). `BufReader` (`bufReader(h)`,
   `bufReaderWith(h, cap)`): `read`, `readUntil(byte)`, `readLine` (keeps the `\n`),
@@ -9585,12 +9585,12 @@ memory.
   `Args.envString`, `dateTimeOfNanos(ns)` and `Clock.wallDateTime()` (the wall clock as
   §17.6's `DateTime`). Loops are bounded (by the input, or a budget of 2^64 - 1 steps), so
   everything is in the logic fragment.
-- **`path.clv`.** `pathJoin`, `pathParent`, `pathFileName`, `pathExtension`, `pathStem`,
+- **`path.clvr`.** `pathJoin`, `pathParent`, `pathFileName`, `pathExtension`, `pathStem`,
   `pathComponents`, `pathIsAbsolute`, `pathNormalize` (drops empty and `.` components,
   resolves `..` lexically, never above the start: a leading `..` is dropped) and `pathToFs`
   (the normalized path as an `Fs` path, or null). Rust's `std::path` conventions where they
   agree.
-- **`log.clv`.** A crash-safe record log over a trait `Store` (impls: `Fs`, and `MemDisk`, a
+- **`log.clvr`.** A crash-safe record log over a trait `Store` (impls: `Fs`, and `MemDisk`, a
   file system in memory that loses every change after a budget of units: one per created
   or truncated file, per byte written, per rename). Records are framed `len (u32 LE),
   CRC-32 of the len's bytes and the payload (u32 LE), payload`; `commit` syncs, writes the
@@ -9640,7 +9640,7 @@ and exhaustive inputs of the cases below on every target.
 | `io_mem_overwrite_ref` | a memory write overwrites and extends like scalar byte writes | tested |
 | `log_crash_recovers` | after a crash after any number of units, recovery gives exactly the records committed before it, and the log takes a new commit | tested; every crash point of eight workloads in `std_log`; a mutant recovery that ignores the pointer is refuted |
 
-**Tests.** `tests/cases/std_path.clv`, `std_io_buf.clv`, `std_log.clv` on interp, C, wasm,
+**Tests.** `tests/cases/std_path.clvr`, `std_io_buf.clvr`, `std_log.clvr` on interp, C, wasm,
 JS and Lean, expectations from `tests/models/expects/sysio.py` (Python string code for
 paths; the records independent of chunking; a Python model of the disk, the cost rules and
 recovery with zlib's CRC-32 for the log: it agrees with Clever on the number of crash
@@ -9654,7 +9654,7 @@ for the capabilities on the three hosts.
 
 
 
-### 17.13 Base64: `lib/std/base64.clv`
+### 17.13 Base64: `lib/std/base64.clvr`
 
 RFC 4648 §4: the standard alphabet with `=` padding.
 
@@ -9673,10 +9673,10 @@ the shifts by 12 and 18 pushed out of 32 bits, so a bad byte at offset 0 or 1 of
 but the last decoded as 0 (`!AAAAAAA` gave six zero bytes): decoding was not strict.
 
 **Laws** (tested, not proven: `clever test`, and on chosen inputs on every target by
-`tests/cases/std_base64.clv`'s `laws`): `base64_roundtrip` (decode after encode gives the
+`tests/cases/std_base64.clvr`'s `laws`): `base64_roundtrip` (decode after encode gives the
 bytes back), `base64_canonical` (a text that decodes is the encoding of what it decodes
 to), `base64_ref` (the table encoder writes what a bit-group-at-a-time reference writes).
-**Tests**: `tests/cases/std_base64.clv` on interp, interp-spec, C, wasm, JS and Lean: RFC
+**Tests**: `tests/cases/std_base64.clvr` on interp, interp-spec, C, wasm, JS and Lean: RFC
 4648 §10's vectors, all 256 byte values, 119 decoding cases (bad lengths, padding inside,
 non-canonical last bits, bytes outside the alphabet, the URL alphabet, and `!`, 0x80, 0xff
 or `=` at every offset of every group but the last in texts of 2, 3 and 4 groups, 48 of
@@ -9771,7 +9771,7 @@ Choices this specification makes that the design documents left open, with the r
 | A16 | A reduction means a fixed pairwise tree over fixed-size grains, for any `Monoid` with a total `combine`; proven `CommMonoid` laws (with lawful `==`) license the sequential meaning, other bracketings and atomics (§5.4) | deterministic for every thread count with or without proofs; difftest exercises the parallel meaning; non-associative operations such as projective curve addition still work |
 | A17 | Floats owned by `gpu`; NaN canonicalised at `toBits`; Metal `F32` exact: the hardware operation with an integer test, else an exact integer routine (§5.7) | determinism across C, wasm, Metal; the test is cheaper than software floats for every op |
 | A18 | Definition identity hashes code (including `requires`) and spec separately, locals de Bruijn; the cache key adds resolved impls, used callee facts and proof statuses (§6.4, §6.5) | formatting is identity-neutral, and a cached unit is never stale |
-| A19 | Macros return source text, materialised in checked-in `.gen.clv` files (§7.4) | generated code is reviewed as text; builds stay hermetic; no AST API to stabilise |
+| A19 | Macros return source text, materialised in checked-in `.gen.clvr` files (§7.4) | generated code is reviewed as text; builds stay hermetic; no AST API to stabilise |
 | A20 | Maps are sorted arrays in v3.0 behind a stable API and model (§2.9) | simplest correct implementation in Clever; replaceable without changing semantics |
 | A21 | Cross-package bodies opaque to proofs, `transparent fun` to unfold (§8.1) | DESIGN §10 modules opaque by default |
 | A22 | Kernel interface parametric (`Calculus` class) with a K0 instance that is today's Lean route (§9.2) | lets Gate 1 work start before Gate 0 lands without guessing the calculus |
@@ -9865,7 +9865,7 @@ further consumer, Z). Each item: the outcome and where it is fixed, or why it is
 | B19 `null` branch order | fixed: elaborated after the other branches (§1.2) |
 | B tests: Clever-produced goldens | fixed: trust reports, LSP transcripts and `laws --explain` labelled regression goldens (§6.9, §7.6, §7.7) |
 | B tests: `mem_limit_*` model, user-monoid oracle | fixed: independent Python model of drops, growth and header (§2.11); Python fold/tree model in `tests/models/expects/gpu.py` (§5.9) |
-| Z BLAKE2b parameter block | accepted: `lib/crypto/blake2b.clv` is the full RFC 7693 function with key, salt, personalization and incremental update |
+| Z BLAKE2b parameter block | accepted: `lib/crypto/blake2b.clvr` is the full RFC 7693 function with key, salt, personalization and incremental update |
 | Z deterministic reduction for MSM | accepted with B3 (§5.4) |
 | Z O(log n) map | rejected for v3: the sorted-array `Map` stays (A20); recorded as a risk (Appendix B) because no v3 consumer needs 10^6-key maps |
 | Z CompactSize `Codec` format | rejected for v3: no consumer named in DESIGN.md, ROADMAP.md or §12; any package can add it as a `Codec` marker with its canonicality law without a spec change |

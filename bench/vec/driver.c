@@ -1,4 +1,4 @@
-/* bench/vec/run.sh: time one export of vec.clv. Usage: driver OP N REPS; prints
+/* bench/vec/run.sh: time one export of vec.clvr. Usage: driver OP N REPS; prints
  * `OP N result best_seconds best_cycles` (best of REPS runs each). */
 #include <inttypes.h>
 #include <stdio.h>

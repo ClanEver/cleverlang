@@ -29,7 +29,7 @@ Contents: [0 Scope and ground rules](#0-scope-and-ground-rules) ·
 
 ### 0.1 Why these seven
 
-From the stress test (docs/perf/X25519.md, lib/crypto/{pasta,vesta,x25519}.clv,
+From the stress test (docs/perf/X25519.md, lib/crypto/{pasta,vesta,x25519}.clvr,
 bench/crypto/pasta, and Appendix B):
 
 | Finding | Feature |
@@ -61,7 +61,7 @@ bench/crypto/pasta, and Appendix B):
   already holds the stage-2 Metal plan. Not changed here.
 - **Traits, type parameters, closures, recursion, heap allocation, signed vector lanes,
   run-time CPU dispatch.** None is needed by the findings in §0.1; each would make
-  `vesta.clv` harder to read, not easier.
+  `vesta.clvr` harder to read, not easier.
 - **Automatic check hoisting and loop versioning.** Moving a check out of a loop changes
   which iteration traps and can trap where the reference would have returned first; loop
   versioning avoids that by duplicating the loop. Both hide the precondition from the
@@ -224,7 +224,7 @@ operands some value of the atom satisfies the facts (`d = 0` for `urem` and `and
 `2^w − 1` for `or`, the true quotient for `udiv`, `lshr` and `mulhiU`, the true sum and
 carry for the carries). An audit found the old rule, which attached them to the atom
 always, letting the arm's `urem` prove `p ≤ 7` after the `if`
-(`tests/cases/chk_axioms.clv`).
+(`tests/cases/chk_axioms.clvr`).
 
 ### 1.4 Queries and paths
 
@@ -350,7 +350,7 @@ loads and stores of SPEC-v1 §3.1.
 ### 1.9 `clever checks`
 
 ```
-clever checks F.clv [--target c|wasm] [--fn NAME] [--counts COUNTS.json] [--json]
+clever checks F.clvr [--target c|wasm] [--fn NAME] [--counts COUNTS.json] [--json]
 ```
 
 prints every trap site that survives the optimized pipeline for the target, one line each,
@@ -358,9 +358,9 @@ sorted by estimated dynamic cost when counts are given and by static cost otherw
 (illustrative positions; the counts are Appendix B's):
 
 ```
-lib/crypto/vesta.clv:519:7  bounds    s.sub(pts +% 8 *% i, 16)   in msmWindow
+lib/crypto/vesta.clvr:519:7  bounds    s.sub(pts +% 8 *% i, 16)   in msmWindow
     cost 5/exec x 55,492 = 277,460   kept: memory (offset from load s[cnt + b] at :507)
-lib/crypto/vesta.clv:441:3  overflow  m + 3                      in finishLevel
+lib/crypto/vesta.clvr:441:3  overflow  m + 3                      in finishLevel
     cost 2/exec x 15 = 30            kept: missing (holds under: requires m <= 2^64 - 4)
 total: 297 sites, 4,668,802 executions, est. 10.1M Flow instructions
 ```
@@ -415,12 +415,12 @@ are opaque atoms (§0.3 rule 6).
   (`x := x + 2` twice on one path); a `requires` with a wrapping operation (no fact);
   a `Func.hw` callee (no fact from its body); a `urem` and an `addCarry` over a form exact
   only in an arm (their facts do not hold after it).
-- `tests/cases/chk_*.clv` with Python models, run on every target and with
+- `tests/cases/chk_*.clvr` with Python models, run on every target and with
   `--check-elisions`; `tests/cases/err_chk_*` is not needed (no syntax).
 - Fuzz: the generator of `tools/fuzz` gains `requires`, loops over slices and offset
   arithmetic; at most 300 programs or 2 minutes per run (repository rule).
-- `tests/perf/expect/checks.toml` (§7.5): static trap sites of `lib/crypto/vesta.clv`,
-  `x25519.clv`, `pasta.clv`, and the dynamic check count of the 2,048-term MSM at `c = 9`.
+- `tests/perf/expect/checks.toml` (§7.5): static trap sites of `lib/crypto/vesta.clvr`,
+  `x25519.clvr`, `pasta.clvr`, and the dynamic check count of the 2,048-term MSM at `c = 9`.
 
 ---
 
@@ -550,13 +550,13 @@ theorems also trust Lean's compiler.
 
 ### 2.6 Required tests
 
-`tests/cases/sgn_*.clv` with Python models (`tests/models/expects/signed.py`), every width: each
+`tests/cases/sgn_*.clvr` with Python models (`tests/models/expects/signed.py`), every width: each
 operator over the edge grid `{MIN, MIN+1, −2, −1, 0, 1, 2, MAX−1, MAX}²` plus 200 seeded
 pairs; `/` and `%` with all sign combinations, `MIN / −1` and `MIN % −1` (overflow), `x / 0`
 before `MIN / −1` ordering; shifts at `0, 1, w−1, w` (trap); every conversion pair at the
 edges; `mulWide`, `mulHi`, `uabs` at the edges; signed slices and records through exports.
-`err_sgn_*.clv`: mixed operands, signed shift amount, out-of-range literal, lossy `toT`,
-checked op on a secret. `lib/crypto/x25519.clv` and `vesta.clv` with safegcd on signed types
+`err_sgn_*.clvr`: mixed operands, signed shift amount, out-of-range literal, lossy `toT`,
+checked op on a secret. `lib/crypto/x25519.clvr` and `vesta.clvr` with safegcd on signed types
 (§10).
 
 ---
@@ -568,7 +568,7 @@ Owner: `generics`.
 ### 3.1 Surface
 
 ```kotlin
-// lib/crypto/pasta.clv (whole file, abridged)
+// lib/crypto/pasta.clvr (whole file, abridged)
 module PastaField(M: Array<U64, 4>) {
   const PINV: U64 = negInv64(M[0])                 // -m^-1 mod 2^64, computed at compile time
   const R2: Array<U64, 4> = pow2Mod(512, M)        // 2^512 mod m
@@ -653,9 +653,9 @@ evaluation of the same `const fun` is tested by the `#guard`.
 
 ### 3.5 Required tests
 
-`tests/cases/gen_*.clv`: two instances with different constants and array sizes; an
+`tests/cases/gen_*.clvr`: two instances with different constants and array sizes; an
 instance argument computed by a `const fun`; a module law proven in both instances; a
-`requires` mentioning a parameter; a module using another instance. `err_gen_*.clv`:
+`requires` mentioning a parameter; a module using another instance. `err_gen_*.clvr`:
 `export` in a module, an instance argument that is not constant, a `const fun` calling an
 `extern` or a `partial fun` (SPEC-v3 §16.9.3), a trapping compile-time evaluation, a budget overrun, a cyclic
 constant, a self-instantiating module, an unknown member `Fq.nope`. `tools/gen_pasta.py` is
@@ -796,14 +796,14 @@ with the `signed` stream.
 
 ### 4.7 Required tests
 
-`tests/cases/view_*.clv` with Python models: two `&mut` views of disjoint ranges (adjacent,
+`tests/cases/view_*.clvr` with Python models: two `&mut` views of disjoint ranges (adjacent,
 far apart, one empty, nested `sub` of `sub`); overlapping by one element (trap), identical
 ranges (trap), one inside the other (trap); `&` and `&mut` views of one root; the
 read-first rule (`st4(s, off, ld4(s, off2))` with `off == off2`, overlapping and disjoint);
 `copyFrom` within one buffer; record slices with `U8`, `U32`, `U64`, array and nested-record
 fields; `records<R>` over `Bytes` and over `Slice<U64>` at every offset 0..2k, `n = 0`,
 `n·k` overflowing `U64` (trap, no wrap); field writes visible to the caller; record slices
-through exports on every target. `err_view_*.clv`: whole root plus a view in one call;
+through exports on every target. `err_view_*.clvr`: whole root plus a view in one call;
 `&mut` nested call on the same root inside an argument; `records<R>` of a non-plain record or
 with an element size that does not divide `R.SIZE`; `Slice<R>` of a record with a `U128` or
 `Vec` field.
@@ -908,12 +908,12 @@ path never has a probe.
 
 ### 5.5 Required tests
 
-`tests/cases/loop_*.clv` with Python models: `break` at the first, a middle and the last
+`tests/cases/loop_*.clvr` with Python models: `break` at the first, a middle and the last
 iteration of `for`, chunk and `while` loops; `break` in a nested loop exits only the inner
 one; `break` inside an expanded literal loop; `while` that runs zero times; a measure that
 stays equal (trap at the second iteration), increases (trap), wraps; a measure whose
 evaluation traps; a trapping condition. A Flow test that `while (i < n) decreases (n - i)
-{ i = i + 1 }` has no trap site. `err_loop_*.clv`: `break` outside a loop, in a `par for`
+{ i = i + 1 }` has no trap site. `err_loop_*.clvr`: `break` outside a loop, in a `par for`
 body, in a `lanes for` body; `while` without `decreases`; a signed or `Bool` measure.
 
 As built: `tests/cases/loop_break` and `loop_while` (models in `tests/models/expects/loops.py`) and
@@ -1082,9 +1082,9 @@ past a load of the same address, two guards swapped, a load moved above its boun
 item moved across a `Func.hw` call or an `extern` call, a dropped and a duplicated item; it
 accepts the scheduler's output for every function in `tests/cases`, `examples` and
 `lib/crypto`. `tests/run.sh` runs everything with the scheduler (default) and
-`tests/run.sh --no-opt` without; both agree with the interpreter. `tests/cases/lanes_*.clv`
+`tests/run.sh --no-opt` without; both agree with the interpreter. `tests/cases/lanes_*.clvr`
 with Python models: 1, 2, 4 and 16 lanes; lanes that depend on each other; a trap in lane 2
-of 4 (same reason as sequential). `err_lanes_*.clv`: non-constant bounds, 17 lanes,
+of 4 (same reason as sequential). `err_lanes_*.clvr`: non-constant bounds, 17 lanes,
 `return`/`break` inside. The X25519 acceptance of §10.
 
 ---
@@ -1096,11 +1096,11 @@ Owner: `tools`.
 ### 7.1 `clever profile`
 
 ```
-clever profile F.clv --driver D.c [--samples N] [--hz 1000] [--json] [--opt-off P1,P2]
+clever profile F.clvr --driver D.c [--samples N] [--hz 1000] [--json] [--opt-off P1,P2]
                [--cc-flags "-O3 ..."] [-- driver args]
 ```
 
-Builds `clever c F.clv` and the driver with clang `-O3` plus `runtime/clever_prof.c`, runs
+Builds `clever c F.clvr` and the driver with clang `-O3` plus `runtime/clever_prof.c`, runs
 the program `N` times as fresh processes (default 5) and prints per run and median:
 
 - **always**: wall time, user and system CPU time and maximum RSS (`os.wait4` /
@@ -1138,7 +1138,7 @@ ASLR slide against the binary's `nm` table.
 
 `clever c|wasm --opt-off P1,P2,...` disables optimizer phases by name: `inline`, `fold`,
 `facts`, `linear`, `promote`, `shadow` (field shadows, SPEC-v3 §2.13), `expand`, `sched`. Turning a phase off can only keep checks
-that the phase would have removed; it never disables a check. `tools/ablate.py F.clv
+that the phase would have removed; it never disables a check. `tools/ablate.py F.clvr
 --driver D.c --phases linear,sched` builds the baseline and one build per phase off, runs
 them alternating in one session with `clever profile`, and prints each phase's effect as a
 paired median ratio with the load average.
@@ -1187,7 +1187,7 @@ its region for both a profile and a count. Only `clever c` has a counting build.
 ### 7.4 Assembly diff
 
 ```
-clever asm F.clv --fn NAME [--cc-flags ...] [--against OBJ_OR_LIB:SYMBOL] [--full]
+clever asm F.clvr --fn NAME [--cc-flags ...] [--against OBJ_OR_LIB:SYMBOL] [--full]
 ```
 
 Compiles with clang, disassembles with `llvm-objdump` (both systems), and prints for the
@@ -1208,7 +1208,7 @@ listing. Used to compare against AWS-LC, s2n-bignum or Zakura code paths.
 [[expect]]
 name   = "vesta msm 2048 c=9 check executions"
 kind   = "count"                          # static | count | instructions | time-ratio
-build  = "clever c --count-checks lib/crypto/vesta.clv"
+build  = "clever c --count-checks lib/crypto/vesta.clvr"
 driver = "tests/perf/drivers/vesta_msm.c"
 setup  = "python3 bench/crypto/pasta/msm_census.py --data-only --n 2048"
 args   = ["{setup}", "2048", "9"]         # {setup}: the last line the setup command prints
@@ -1290,7 +1290,7 @@ compiles to `not implemented yet: <construct>`.
 | `generics` | `Clever/Core/Instantiate.lean`, `tests/cases/{gen,err_gen}_*`, `tests/models/expects/generics.py` |
 | `views` | `tests/cases/{view,err_view}_*`, `tests/models/expects/views.py`, `Clever/Tests/ViewsProofs.lean` |
 | `loops` | `Clever/Tests/LoopsProofs.lean`, `tests/cases/{loop,err_loop}_*`, `tests/models/expects/loops.py` |
-| `sched` | `Clever/Flow/{Sched,SchedCheck,SchedProofs}.lean`, `Clever/Tests/Sched.lean`, `tests/cases/{lanes,err_lanes}_*`, `tests/sched/x25519_textbook.clv` |
+| `sched` | `Clever/Flow/{Sched,SchedCheck,SchedProofs}.lean`, `Clever/Tests/Sched.lean`, `tests/cases/{lanes,err_lanes}_*`, `tests/sched/x25519_textbook.clvr` |
 | `tools` | `Clever/Cli/Measure.lean` (`profile`, `asm`), `runtime/clever_prof.{c,h}`, `tools/{measure,ablate,perf_expect}.py`, `tests/perf/drivers/`, `tests/tools/profile.{sh,py}`, `tests/tools/cases/{prof_hot,counts_*}` |
 
 ### 9.2 Shared files
@@ -1337,12 +1337,12 @@ average and machine label; counts are deterministic and pinned in `tests/perf/ex
 
 | Feature | Rewrite | Measured and pinned |
 |---|---|---|
-| checks | `vesta.clv` with `requires` on `msmWindow`, `finishLevel` and the per-level helpers stating the scratch layout (`s.len >= scratchLen(n, c)`, `c <= 16`, `bases.len >= 8 * n`) | dynamic check executions of the 2,048-term MSM at `c = 9`: from 4,668,802 to at most 1,800,000 together with `loops` (Appendix B estimates 1.69M); `clever checks` lists the rest with their reasons (Appendix B expects nearly all to be `memory`). Static trap sites of `msmWindow` and `finishLevel` pinned |
+| checks | `vesta.clvr` with `requires` on `msmWindow`, `finishLevel` and the per-level helpers stating the scratch layout (`s.len >= scratchLen(n, c)`, `c <= 16`, `bases.len >= 8 * n`) | dynamic check executions of the 2,048-term MSM at `c = 9`: from 4,668,802 to at most 1,800,000 together with `loops` (Appendix B estimates 1.69M); `clever checks` lists the rest with their reasons (Appendix B expects nearly all to be `memory`). Static trap sites of `msmWindow` and `finishLevel` pinned |
 | loops | the MSM level loop breaks when no bucket has two points | level-loop iterations per window from 40 to the levels used plus one (Appendix B: 6.5 on average) |
-| views | `vesta.clv` scratch records through `records<Pending>` and `records<Point>`; `ld13`, `mkRec`, `recXs`, `recNum`, `recDen`, `ld8`, `st8`, `pt`, `lo4`, `hi4` deleted; `vesta_to_mont` as `st4(pts, 4 * i, Fq.toMont(ld4(pts, 4 * i)))` | the check count does not rise above the `checks` pin; the MSM time ties or beats the pre-v2 build in one session |
-| signed | safegcd in `x25519.clv` and `vesta.clv` on `I64`/`I128`, helpers `smulWide`, `sar62`, `sar62w`, `qSmulWide`, `qSar62`, `qSar62w` deleted | RFC 7748 and Wycheproof vectors on every target; X25519 time ties or beats the helper version; `clever asm` shows `smulh` in the update loop |
-| generics | `pasta.clv` as `module PastaField` with `Fp`, `Fq`; `vesta.clv` uses `Fq.`; `tools/gen_pasta.py` deleted | C of `Fp.mul` equal to today's `fpMul` modulo names, or the field benchmark ties in one session |
-| sched | `tests/sched/x25519_textbook.clv`: the ladder step in RFC 7748's textbook order | with the pass, the textbook order is within 5% of the hand-ordered `x25519.clv` (paired median, same session); the hand-ordered file does not get slower than 1.05x with the pass; both bit-identical to the RFC vectors. If either fails, the result is reported and the spec amended (a register-pressure limit or a per-function opt-out are the candidates), not tuned silently |
+| views | `vesta.clvr` scratch records through `records<Pending>` and `records<Point>`; `ld13`, `mkRec`, `recXs`, `recNum`, `recDen`, `ld8`, `st8`, `pt`, `lo4`, `hi4` deleted; `vesta_to_mont` as `st4(pts, 4 * i, Fq.toMont(ld4(pts, 4 * i)))` | the check count does not rise above the `checks` pin; the MSM time ties or beats the pre-v2 build in one session |
+| signed | safegcd in `x25519.clvr` and `vesta.clvr` on `I64`/`I128`, helpers `smulWide`, `sar62`, `sar62w`, `qSmulWide`, `qSar62`, `qSar62w` deleted | RFC 7748 and Wycheproof vectors on every target; X25519 time ties or beats the helper version; `clever asm` shows `smulh` in the update loop |
+| generics | `pasta.clvr` as `module PastaField` with `Fp`, `Fq`; `vesta.clvr` uses `Fq.`; `tools/gen_pasta.py` deleted | C of `Fp.mul` equal to today's `fpMul` modulo names, or the field benchmark ties in one session |
+| sched | `tests/sched/x25519_textbook.clvr`: the ladder step in RFC 7748's textbook order | with the pass, the textbook order is within 5% of the hand-ordered `x25519.clvr` (paired median, same session); the hand-ordered file does not get slower than 1.05x with the pass; both bit-identical to the RFC vectors. If either fails, the result is reported and the spec amended (a register-pressure limit or a per-function opt-out are the candidates), not tuned silently |
 | tools | the measurements of this table run through `clever profile`, `clever checks --counts` and `perf_expect.py` | `perf_expect.py` fails on a planted regression |
 
 What may be claimed afterwards follows SPEC-v1 §14.3. In particular, Appendix B's estimate
@@ -1371,7 +1371,7 @@ a dated line here, as in SPEC-v1 §17.
   records keep the one layout every backend already uses; §4.4 lists the limits of the
   first implementation (no `chunksExact`/`fill` on record slices, no `records` view of
   `Secret` memory, bases with integer elements) and §4.5 the harness ABI.
-- 2026-11-10 (`views`): the §10 `views` rewrite of `vesta.clv` landed: `Point` and
+- 2026-11-10 (`views`): the §10 `views` rewrite of `vesta.clvr` landed: `Point` and
   `Pending` records over the scratch buffer, the level loop as `pairLevel` taking five
   views of it, `fqToMont` (until `generics` gives `Fq.toMont`) in `vesta_to_mont`; twelve
   helpers deleted. Measured in the OrbStack Linux VM on the M5 Max (2,048 terms, `c = 9`):
@@ -1394,7 +1394,7 @@ a dated line here, as in SPEC-v1 §17.
   elisions` removal is `ite c [assume false]`. Not done: `tests/perf/expect/checks.toml` is
   not evaluated until `tools` lands `perf_expect.py`; the fuzzer does not yet generate
   `requires` or slices; the `Func.hw` unit test.
-- 2026-11-10 (`checks`): the §10 `checks` rewrite of `vesta.clv`: `requires` on
+- 2026-11-10 (`checks`): the §10 `checks` rewrite of `vesta.clvr`: `requires` on
   `msmWindow`, `vesta_msm` (`2 <= c && c <= 16 && scratchLen(n, c) <= s.len && 8 * n <=
   bases.len`), `finishLevel` (`m <= pend.len`), `pairLevel` and `vesta_to_mont`;
   `scratchLen` is the `inline fun` the contracts and the export share; `boothDigit` takes
@@ -1418,7 +1418,7 @@ a dated line here, as in SPEC-v1 §17.
   `namespace X ... end X` (same name resolution) and its `#guard` runs in the difftest `lean`
   target. Elab elaborates the functions an initializer reaches before lowering them, and a
   cycle through them is named (`C → f → C`). The §10 `generics` rewrite landed:
-  `pasta.clv` is `module PastaField` with `Fp`, `Fq` (406 → 314 lines), `vesta.clv` uses
+  `pasta.clvr` is `module PastaField` with `Fp`, `Fq` (406 → 314 lines), `vesta.clvr` uses
   `Fq.` and the module's `isZero`, `eq`, `neg`, `dbl`; `tools/gen_pasta.py` is deleted. The
   rounds read the modulus limbs through scalar constants `M0`, `M1`, `M3`, because `M[0]` of
   an aggregate constant is a load from its data segment; with them the C of every field
@@ -1433,11 +1433,11 @@ a dated line here, as in SPEC-v1 §17.
   (not `whileLoop`), and what `LoopsProofs.lean` proves is stated in §5.4 (the shape of
   Lean's `do` elaboration is tested, not proven); Flow copies the measure into a temp; the
   probe of §5.3 is described as built. The Lean-keyword fuzz regression named a value
-  `while`; it now names it `nomatch`. The §10 rewrite of `vesta.clv`: the level loop breaks
+  `while`; it now names it `nomatch`. The §10 rewrite of `vesta.clvr`: the level loop breaks
   when no bucket has two points, and its scan breaks at the first one that has. Measured
   in the OrbStack Linux VM on the M5 Max with bench/crypto/pasta/msm_census.py (2,048
   terms, `c = 9`, deterministic counts, load average 17–31 from other builds), one compiler
-  on the old and the new `vesta.clv`: level-loop iterations per window 40 → 6.4 (81 levels used
+  on the old and the new `vesta.clvr`: level-loop iterations per window 40 → 6.4 (81 levels used
   in 15 windows, plus one test each); check executions 1,149,577 → 999,918; instructions
   per MSM 97,106,839 → 96,414,284 (−0.7%: a tie; Appendix B estimated 1.3M instructions of
   empty level scans); static trap sites 121 → 121.
@@ -1449,9 +1449,9 @@ a dated line here, as in SPEC-v1 §17.
   (`desugarSigned`) instead of `shl`/`shr_s` sign extension and a dedicated `mulhiS`
   expansion; §2.1 states the amount type of a signed shift, the literal rule and the full
   `checkedT` / `truncT` families; §2.5 lists which identities `bv_decide` proves at which
-  widths (the `mulhiS` rewrite and magnitude division only at 8 bits). The `vesta.clv`
+  widths (the `mulhiS` rewrite and magnitude division only at 8 bits). The `vesta.clvr`
   half of the §10 `signed` row (its `qSmulWide`, `qSar62`, `qSar62w`) is not done yet;
-  `x25519.clv` is.
+  `x25519.clvr` is.
 - 2026-11-10 (`sched`): §6 implemented (`Clever/Flow/{Sched,SchedCheck,SchedProofs}.lean`,
   `Clever/Tests/Sched.lean`, `tests/cases/{lanes,err_lanes}_*`, `tests/sched/`), and
   `--opt-off sched` ahead of §7.2. Amended to what was built: a unit may branch to any
@@ -1474,7 +1474,7 @@ a dated line here, as in SPEC-v1 §17.
   without: within 5%, accepted); all four give the RFC 7748 1,000-iteration value, and the
   textbook file passes the RFC and Wycheproof vectors on every target. Ed25519 verification
   with and without the pass: 1.021 (tie; load average 36). Not done: the batch inversion
-  of `vesta.clv` is not rewritten with `lanes for` (its owner streams are editing it), and
+  of `vesta.clvr` is not rewritten with `lanes for` (its owner streams are editing it), and
   wasm-c stays unscheduled (§6.4: not measured).
 - 2026-11-10 (`tools`): §7 implemented: `--opt-off`, `--count-checks`, `clever profile`,
   `clever asm`, `tools/{measure,perf_expect,ablate}.py`, `runtime/clever_prof.{c,h}`,
@@ -1490,7 +1490,7 @@ a dated line here, as in SPEC-v1 §17.
   Linux VM on the M5 Max: there `perf_event_open` gives `ENOENT` for instructions and
   cycles, so `instructions` pins are skipped; `task-clock` works. Not done: `tests/run.sh`
   does not run the pins yet. When `tools` landed, two `checks.toml` pins failed: static trap
-  sites of `pasta.clv` 10 → 13 and of `vesta.clv` 118 → 121, the three `requires` guards of
+  sites of `pasta.clvr` 10 → 13 and of `vesta.clvr` 118 → 121, the three `requires` guards of
   `const fun pastaShape`, which `generics` (`d1c6d50`) emits as an ordinary function that
   nothing calls at run time (the check runs at compile time); every count pin is unchanged.
   The pins are not re-pinned to the worse values by `tools`: the owner of the change decides
@@ -1512,7 +1512,7 @@ a dated line here, as in SPEC-v1 §17.
   module, `clever run` may call any function), so `const fun pastaShape` and the stand-alone
   bodies of `inline fun`s no longer count: pasta 13 -> 0, x25519 5 -> 0, vesta finishLevel
   10 -> 9. The vesta total is re-pinned 118 -> 432 because the source grew (batched running
-  sums, the fixed-base MSM, the records rewrite): the same compiler gives 77 on the vesta.clv
+  sums, the fixed-base MSM, the records rewrite): the same compiler gives 77 on the vesta.clvr
   the 118 was pinned with, 276 / 451 / 432 after each of those commits; roundBuckets (37) and
   every count pin are unchanged. No `instructions` pin is added: `tests/run.sh` runs in the
   OrbStack VM, which has no counters, so such a pin would always be skipped there.
@@ -1521,7 +1521,7 @@ a dated line here, as in SPEC-v1 §17.
   `expand` no longer expands every literal loop of at most 16 iterations (128 per function):
   a cost model (`Flow/ExpandCost.lean`, docs/guides/OPTIMIZER.md) expands only what pays. The
   finding behind it: a ChaCha20-Poly1305 seal written blind from RFC 8439
-  (`lib/crypto/chacha20poly1305.clv`) compiled in 3.3 s to 45k lines of C by default and ran
+  (`lib/crypto/chacha20poly1305.clvr`) compiled in 3.3 s to 45k lines of C by default and ran
   at 2.0 GB/s, against 0.33 s, 7k lines and 3.1 GB/s with `--opt-off expand`: expanding its
   10-iteration round loops let LLVM sink the Poly1305 work interleaved with the rounds.
 
@@ -1611,7 +1611,7 @@ Measured 2026-11-10 in the OrbStack Linux VM on the M5 Max (aarch64, clang 23.1.
 `7061cdf`. Check-execution counts are deterministic and do not depend on the machine;
 nothing here is a time.
 
-Method (a stand-in for §7.3's counting build): `clever c lib/crypto/vesta.clv`, then a
+Method (a stand-in for §7.3's counting build): `clever c lib/crypto/vesta.clvr`, then a
 script inserted a counter increment before each of the 297 `if (..) { __builtin_trap(); }`
 guards of the emitted C; a driver ran `vesta_msm` once on 2,048 Vesta points (lifted from
 x = 1, 2, ... by `tests/models/crypto/vesta_ref.py`'s `lift`) and seeded scalars. The result was the

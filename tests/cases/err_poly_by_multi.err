@@ -1,1 +1,1 @@
-err_poly_by_multi.clv:4:35: `Named by a`: delegation needs a record with a single field (SPEC-v3 §3.4); `Two` has 2
+err_poly_by_multi.clvr:4:35: `Named by a`: delegation needs a record with a single field (SPEC-v3 §3.4); `Two` has 2

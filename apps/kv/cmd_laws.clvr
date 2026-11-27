@@ -1,0 +1,42 @@
+package kv
+
+// Laws of the commands' helpers (apps/kv/cmd.clvr): the glob matcher of KEYS and SCAN MATCH
+// and the integer parser of INCRBY, EXPIRE, LRANGE.
+
+// every byte of s escaped with `\`: a pattern that matches s alone
+fun escaped(s: &Bytes): Bytes {
+  var p = Bytes()
+  for (x in s) {
+    p.push(92u8)
+    p.push(x)
+  }
+  p
+}
+
+fun glob(p: &Bytes, s: &Bytes): Bool = globMatch(p, 0u64, p.len, s, 0u64, s.len)
+
+// `*` matches everything; `*` around a string matches what contains it
+law starAll(s: Bytes): glob(b"*", s)
+
+// an escaped string matches itself and nothing else
+law escapedExact(s: Bytes, t: Bytes): glob(escaped(s), t) == bytesEq(s, t)
+
+// `?` stands for exactly one byte
+law questionOne(s: Bytes): glob(b"?", s) == (s.len == 1u64)
+
+// a prefix, then `*`: the strings that start with it
+law prefixStar(a: Bytes, b: Bytes): {
+  var p = escaped(a)
+  p.push(42u8)
+  var s = a.share()
+  s.append(b)
+  glob(p, s)
+}
+
+// parseI64 reads back what writeI64 writes, for every I64
+law intRoundTrip(x: I64): {
+  var b = Bytes()
+  writeI64(b, x)
+  val y = parseI64(b, 0u64, b.len)
+  y != null && y == x
+}

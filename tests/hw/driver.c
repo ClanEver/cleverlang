@@ -1,4 +1,4 @@
-/* Driver for tests/hw/intrinsics.clv (tests/hw/run.sh): `driver NAME IN OUT` reads the
+/* Driver for tests/hw/intrinsics.clvr (tests/hw/run.sh): `driver NAME IN OUT` reads the
    records of file IN, applies the byte-buffer export hw_NAME to all of them and writes the
    results to file OUT. Exit 2 on a usage or I/O error. */
 #include <stdint.h>

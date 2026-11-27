@@ -1,4 +1,4 @@
-/* bench/hash/run.sh: time one export of hash.clv. Usage:
+/* bench/hash/run.sh: time one export of hash.clvr. Usage:
  *   driver bytes LEN COUNT REPS IMPL     (IMPL: fold, fold-seeded, sip13, sip24)
  *   driver u64 COUNT REPS IMPL
  * prints `IMPL sum best_seconds` (best of REPS), as bench/hash/rust does. The input is the
@@ -16,7 +16,7 @@ uint64_t foldU64(uint64_t count);
 uint64_t foldSeededBytes(const uint8_t *inp, uint64_t inp_len, uint64_t len, uint64_t count,
                          uint64_t seed);
 uint64_t foldSeededU64(uint64_t count, uint64_t seed);
-/* -DSEEDED: linked with seeded.clv (fold-seeded only); else with hash.clv */
+/* -DSEEDED: linked with seeded.clvr (fold-seeded only); else with hash.clvr */
 uint64_t sip13U64(uint64_t count);
 uint64_t sip24U64(uint64_t count);
 

@@ -63,8 +63,8 @@ from 1 KiB up it is 3-4% slower than Rust and OpenSSL in almost every round.
 
 ## What the code is
 
-`lib/crypto/sha256.clv` and `sha512.clv` have a third compression function, `compressHw`,
-built from the prelude intrinsics (`Clever/Prelude/hw.clv`): `sha256Rounds4` /
+`lib/crypto/sha256.clvr` and `sha512.clvr` have a third compression function, `compressHw`,
+built from the prelude intrinsics (`Clever/Prelude/hw.clvr`): `sha256Rounds4` /
 `sha256Sched4` and `sha512Rounds2` / `sha512Sched2`. One block compiles to straight-line
 code with exactly 16 `sha256h`, 16 `sha256h2`, 12 `sha256su0`, 12 `sha256su1`
 (SHA-256) and 40 `sha512h`, 40 `sha512h2`, 32 `sha512su0`, 32 `sha512su1` (SHA-512);

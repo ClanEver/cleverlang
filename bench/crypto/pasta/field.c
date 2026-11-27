@@ -1,4 +1,4 @@
-/* Pasta field arithmetic: lib/crypto/pasta.clv (Clever) against zakura-pasta-curves 4.0.0
+/* Pasta field arithmetic: lib/crypto/pasta.clvr (Clever) against zakura-pasta-curves 4.0.0
    with Zakura's aarch64 features (hand-written assembly multiply and square).
    First checks 1.6 million random and edge-case operations per field for equality, then
    times multiply latency, square latency and multiply throughput (four independent chains),

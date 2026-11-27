@@ -1,2 +1,2 @@
-# lib/crypto/bn254.clv has no exports, so the compiled targets have no call to run:
+# lib/crypto/bn254.clvr has no exports, so the compiled targets have no call to run:
 # every known-answer call is in tests/crypto/bn254.expect (tests/models/crypto/bn254_ref.py).

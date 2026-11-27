@@ -1,1 +1,1 @@
-lib/crypto/safegcd.clv only defines a module and has no exports. Its instances are tested in tests/cases/gen_safegcd (against Python's pow) and through x25519 and vesta.
+lib/crypto/safegcd.clvr only defines a module and has no exports. Its instances are tested in tests/cases/gen_safegcd (against Python's pow) and through x25519 and vesta.

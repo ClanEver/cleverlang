@@ -1,4 +1,4 @@
-/* SPEC-v3 §4.6: the host's storage for a `--caps=host` build of tests/io/ledger.clv: the
+/* SPEC-v3 §4.6: the host's storage for a `--caps=host` build of tests/io/ledger.clvr: the
  * members `Storage_get` / `Storage_set` (their default host symbols) over four balances kept
  * by the host. Written for the test; only the observable behaviour is meant to agree with
  * the model `Ledger`. */

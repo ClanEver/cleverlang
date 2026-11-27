@@ -23,6 +23,7 @@
   ],
   "main": "./out/extension.js",
   "activationEvents": [
+    "workspaceContains:**/*.clvr",
     "workspaceContains:**/*.clv",
     "workspaceContains:**/clever.toml"
   ],
@@ -35,6 +36,7 @@
           "clever"
         ],
         "extensions": [
+          ".clvr",
           ".clv"
         ],
         "configuration": "./language-configuration.json",

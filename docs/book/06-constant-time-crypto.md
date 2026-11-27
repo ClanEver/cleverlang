@@ -63,10 +63,10 @@ export fun leakyLookup(k: Secret<U8>): U8 = SBOX[(k & 3u8).toU32()]
 
 ### Auditing Secrets (`clever secrets`)
 
-Run `clever secrets F.clv` to print every function touching `Secret<..>`, every barrier and masked select inserted, and **every `declassify` site with exact file, line, and column**:
+Run `clever secrets F.clvr` to print every function touching `Secret<..>`, every barrier and masked select inserted, and **every `declassify` site with exact file, line, and column**:
 
 ```sh
-clever secrets lib/crypto/x25519.clv
+clever secrets lib/crypto/x25519.clvr
 ```
 
 Remember the explicit boundary documented in [SECURITY.md](../../SECURITY.md): `Secret<T>` checks the source semantics and emits compiler barriers; it does not formally verify clang's backend, microarchitectural speculation, or automatic memory zeroization.
@@ -75,7 +75,7 @@ Remember the explicit boundary documented in [SECURITY.md](../../SECURITY.md): `
 
 ## Parametric Modules & Compile-Time `const fun`
 
-Real-world cryptography needs one generic implementation specialized across many prime fields and curves with zero runtime overhead (e.g., `lib/crypto/montfield.clv` serves secp256k1, P-256, BLS12-381, BN254, Pasta, and Ed448 from a single parametric module).
+Real-world cryptography needs one generic implementation specialized across many prime fields and curves with zero runtime overhead (e.g., `lib/crypto/montfield.clvr` serves secp256k1, P-256, BLS12-381, BN254, Pasta, and Ed448 from a single parametric module).
 
 In Clever:
 - `module Name(N: U32, M: Array<U64, N>) { ... }` defines a compile-time-parameterized module.
@@ -112,7 +112,7 @@ export fun kyberMask(): U64 = KyberField.MASK
 Inspect any compile-time constant directly from the CLI:
 
 ```sh
-clever const ring.clv KyberField.MASK
+clever const ring.clvr KyberField.MASK
 ```
 
 ---
@@ -135,7 +135,7 @@ export fun xorBlock16(out: &mut Bytes, a: &Bytes, b: &Bytes)
 
 ### `@hw` Hardware Intrinsics (Compiler Prelude)
 
-Hardware instructions such as AES rounds on Arm and x86 (`aesEncRound`, `aesEncRound4`, `aesDecRound`, `aesSubWord`, ...), carry-less multiplication (`clmulLo`, `clmulHi`), Arm SHA-256 (`sha256Rounds4`, `sha256Sched4`), Arm SHA-512 (`sha512Rounds2`, `sha512Sched2`), and Arm Keccak (`keccakP1600`) live in [`Clever/Prelude/hw.clv`](../../Clever/Prelude/hw.clv) with `@hw("...")`:
+Hardware instructions such as AES rounds on Arm and x86 (`aesEncRound`, `aesEncRound4`, `aesDecRound`, `aesSubWord`, ...), carry-less multiplication (`clmulLo`, `clmulHi`), Arm SHA-256 (`sha256Rounds4`, `sha256Sched4`), Arm SHA-512 (`sha512Rounds2`, `sha512Sched2`), and Arm Keccak (`keccakP1600`) live in [`Clever/Prelude/hw.clvr`](../../Clever/Prelude/hw.clvr) with `@hw("...")`:
 
 - Every `@hw` function carries a **pure Clever reference body**.
 - The interpreter, Lean 4 model, Wasm, JS, and `-DCLEVER_NO_HW` C builds execute that exact reference body.
@@ -151,7 +151,7 @@ fun aesStep(block: Vec<U8, 16>, key: Secret<Vec<U8, 16>>): Secret<Vec<U8, 16>> =
 
 ### `@native(fastFn)` Alternatives (Standard Library)
 
-Similarly, `@native(alt)` (reserved for the compiler prelude and `lib/std/`) lets a portable scalar reference function (such as UTF-8 validation in `Clever/Prelude/text.clv`) dispatch to a vectorized SIMD implementation on optimized C builds while keeping the scalar reference for the interpreter, Lean model, Wasm, and JS. Every `@native` substitution used in a build is listed under `assumed native alternatives` in `clever trust`.
+Similarly, `@native(alt)` (reserved for the compiler prelude and `lib/std/`) lets a portable scalar reference function (such as UTF-8 validation in `Clever/Prelude/text.clvr`) dispatch to a vectorized SIMD implementation on optimized C builds while keeping the scalar reference for the interpreter, Lean model, Wasm, and JS. Every `@native` substitution used in a build is listed under `assumed native alternatives` in `clever trust`.
 
 ---
 

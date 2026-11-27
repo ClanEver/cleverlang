@@ -53,7 +53,7 @@ with the host. The OpenSSL wins at 64 B and 1 KiB (0.34x-0.89x) were the cost of
 one-shot `SHA256()` / `SHA512()`, which fetch the digest on every call. Details in
 SOTA.md and SHA2.md.
 
-The SPEC-v2 rewrite made vesta.clv, pasta.clv and x25519.clv shorter (1,117 -> 941, 314 ->
+The SPEC-v2 rewrite made vesta.clvr, pasta.clvr and x25519.clvr shorter (1,117 -> 941, 314 ->
 254 and 415 -> 275 lines, plus a shared 161-line safegcd module) without slowing them. The VM
 compiles `-mcpu=native` for the generic aarch64 target and has no cycle counter; for the
 Vesta MSM on the M5 itself see [docs/perf/VESTA-GAP.md](VESTA-GAP.md) (host numbers).
@@ -112,8 +112,8 @@ python3 bench/poseidon2/bench_perf.py --samples 25      # writes out/perf/result
 
 `bench/poseidon2/bench_perf.py` builds everything and measures it in one run:
 
-- Clever sources: `examples/poseidon2.clv` (canonical: every field element stays `< p`) and
-  `examples/poseidon2_lazy.clv` (noncanonical: any `U64` represents its residue, reduced at
+- Clever sources: `examples/poseidon2.clvr` (canonical: every field element stays `< p`) and
+  `examples/poseidon2_lazy.clvr` (noncanonical: any `U64` represents its residue, reduced at
   the exports; this is the representation the Rust crate uses).
 - Native: `clever c`, then Apple clang `-std=c11 -O3`. A second native build adds
   `-mllvm -inline-threshold=100` and is reported separately as a tuned build.
@@ -185,7 +185,7 @@ needed before quoting the medians to two digits.
 
 Both JSON files also contain rows named `lazy-wip`: the rewrite of the noncanonical kernel's
 linear layers (each lane summed exactly in `U128` and reduced once, round constants folded into
-the same sum) that is now `examples/poseidon2_lazy.clv` on `main`. In that busy-machine run it
+the same sum) that is now `examples/poseidon2_lazy.clvr` on `main`. In that busy-machine run it
 measured:
 
 | Target | Build | Median | vs Rust | Fastest vs Rust | Paired median | Faster in |
@@ -205,9 +205,9 @@ rerun, so there is no Rust ratio here.
 
 | Build | Median ns/perm | Fastest | vs canonical (paired median) | Faster in |
 |---|---:|---:|---:|---:|
-| `poseidon2.clv` (canonical) | 780.4 | 742.4 | 1.000x | |
-| previous `poseidon2_lazy.clv` | 699.1 | 688.4 | 0.906x | 15/15 |
-| `poseidon2_lazy.clv` with lazy linear layers | 608.3 | 595.9 | 0.786x | 15/15 |
+| `poseidon2.clvr` (canonical) | 780.4 | 742.4 | 1.000x | |
+| previous `poseidon2_lazy.clvr` | 699.1 | 688.4 | 0.906x | 15/15 |
+| `poseidon2_lazy.clvr` with lazy linear layers | 608.3 | 595.9 | 0.786x | 15/15 |
 
 The new kernel is 0.865x the previous lazy one (paired median, faster in 15/15).
 
@@ -255,8 +255,8 @@ Pitfalls recorded while building the LLVM route:
 
 ### The field representation
 
-`examples/poseidon2.clv` canonicalizes after every operation and branches on carries.
-`examples/poseidon2_lazy.clv` keeps noncanonical words, computes carries arithmetically, adds
+`examples/poseidon2.clvr` canonicalizes after every operation and branches on carries.
+`examples/poseidon2_lazy.clvr` keeps noncanonical words, computes carries arithmetically, adds
 round constants with a specialized addition that uses their proven bound `< p`, and
 canonicalizes at the exports. Rust's crate already uses this technique, so it closes a gap
 to Rust; it is not an advantage over Rust. It is worth about 10% natively in the run above

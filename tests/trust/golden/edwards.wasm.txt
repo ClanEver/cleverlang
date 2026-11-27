@@ -10,5 +10,5 @@ trusted    clang/LLVM               clang/LLVM with the wasm32 target (identity 
            wasm engine              the host engine runs the module as the wasm specification says
            CPU                      executes the instructions as documented
 
-function edwardsNibbleSecret  (lib/crypto/edwards.clv:18)
+function edwardsNibbleSecret  (lib/crypto/edwards.clvr:18)
   checks      remaining      shift 1

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Pasta field and Vesta MSM: Clever against zakura-pasta-curves 4.0.0 in one alternating run.
 
-Every Clever build compiles lib/crypto/vesta.clv and the exported field kernels in
-lib/crypto/pasta.clv with `clever c` and the native C target, then links Zakura's static
+Every Clever build compiles lib/crypto/vesta.clvr and the exported field kernels in
+lib/crypto/pasta.clvr with `clever c` and the native C target, then links Zakura's static
 library (bench/crypto/pasta/rust,
 features as Zakura deploys them on aarch64, assembly field multiply) into one.c. Rows:
 
   Clever             this checkout
   LABEL              --checkout LABEL=DIR: the same from another checkout (its compiler
                      DIR/.lake/build/bin/clever and its sources), e.g. the code before a change
-  LABEL              --src LABEL=FILE: another vesta.clv (pasta.clv beside it), this compiler
+  LABEL              --src LABEL=FILE: another vesta.clvr (pasta.clvr beside it), this compiler
   -PHASE             --ablate PHASE: this checkout with `clever c --opt-off PHASE`
   Zakura             the GLV multiexp halo2's best_multiexp takes first (generic bases)
   Zakura prepared    MSM only: Zakura's fixed-base path (try_prepare_zero_check once, outside
@@ -46,7 +46,7 @@ about a minute per 50M instructions). Zakura's MSM runs in a one-thread rayon po
 traced thread.
 
   python3 bench/crypto/pasta/bench.py [--samples 21] [--only field|msm] [--sizes 2048]
-      [--checkout pre-v2=../base] [--src lanes=/tmp/vesta.clv] [--ablate sched] [--json F]
+      [--checkout pre-v2=../base] [--src lanes=/tmp/vesta.clvr] [--ablate sched] [--json F]
       [--window pre-v2=7,9,12] [--icount 2048]
 """
 import argparse
@@ -60,7 +60,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 OUT = os.path.join(ROOT, "out", "bench-pasta")
-# n: (c, reps); c is the best window of the current lib/crypto/vesta.clv (bench/crypto/pasta/
+# n: (c, reps); c is the best window of the current lib/crypto/vesta.clvr (bench/crypto/pasta/
 # msm.c tries them all); rows of code with another best window take --window
 MSM = {256: (8, 20), 1024: (9, 10), 2048: (10, 8), 4096: (11, 4), 16384: (13, 2)}
 # fixed-base windows (docs/perf/VESTA-GAP.md): one thread, and T > 1 (every base part has all
@@ -123,12 +123,12 @@ def main(argv):
     rt = ["-DCLEVER_RT_FORCE_PTHREAD", os.path.join(ROOT, "runtime", "clever_rt.c")]
 
     # (label, compiler, source, extra clever flags)
-    builds = [("Clever", o.clever, os.path.join(ROOT, "lib", "crypto", "vesta.clv"), [])]
+    builds = [("Clever", o.clever, os.path.join(ROOT, "lib", "crypto", "vesta.clvr"), [])]
     for spec in o.checkout:
         label, _, tree = spec.partition("=")
         tree = os.path.abspath(tree)
         builds.append((label, os.path.join(tree, ".lake", "build", "bin", "clever"),
-                       os.path.join(tree, "lib", "crypto", "vesta.clv"), []))
+                       os.path.join(tree, "lib", "crypto", "vesta.clvr"), []))
     for spec in o.src:
         label, _, src = spec.partition("=")
         builds.append((label, o.clever, os.path.abspath(src), []))
@@ -146,7 +146,7 @@ def main(argv):
         with open(cfile, encoding="utf-8") as generated:
             exports_field = "void fp_mul_chain(" in generated.read()
         if not exports_field:
-            pasta = os.path.join(os.path.dirname(src), "pasta.clv")
+            pasta = os.path.join(os.path.dirname(src), "pasta.clvr")
             pasta_c = os.path.join(OUT, f"pasta-{slug}.c")
             pasta_obj = pasta_c[:-2] + ".o"
             sh([clever, "c", pasta, *flags, "-o", pasta_c])

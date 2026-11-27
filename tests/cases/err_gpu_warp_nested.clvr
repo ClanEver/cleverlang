@@ -1,0 +1,6 @@
+// Clever/Prelude/gpu.clvr: no warp reduction inside the lane function of another.
+export fun f(out: &mut Slice<F32>, a: &Slice<F32>) {
+  par(gpu) for (r, o in out.elements()) {
+    o = warpSumF32 { l -> warpMaxF32 { m -> a[l.toU64() * 32u64 + m.toU64()] } }
+  }
+}

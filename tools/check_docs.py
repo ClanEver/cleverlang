@@ -177,7 +177,7 @@ def run_snippet(clever: Path, snippet: Snippet, tmpdir: Path, idx: int, env: dic
     if snippet.mode == "no-check":
         return True, f"SKIP  {label}"
 
-    clv_file = tmpdir / f"doc_{idx:03d}.clv"
+    clv_file = tmpdir / f"doc_{idx:03d}.clvr"
     clv_file.write_text(snippet.code, encoding="utf-8")
 
     res = subprocess.run(

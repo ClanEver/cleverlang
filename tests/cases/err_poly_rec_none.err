@@ -1,1 +1,1 @@
-err_poly_rec_none.clv:2:61: `fact` calls itself; a recursive function needs a structural argument or `decreases (..)`
+err_poly_rec_none.clvr:2:61: `fact` calls itself; a recursive function needs a structural argument or `decreases (..)`

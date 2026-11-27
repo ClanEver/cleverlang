@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Packages (SPEC-v3 §8): the checks that are not differential runs. The workspace program
-# tests/packages/ws/app/main.clv runs in tools/difftest.py on every target.
+# tests/packages/ws/app/main.clvr runs in tools/difftest.py on every target.
 #
 #   1. ws_ref.py: main.expect is the model's;
-#   2. errors/*/main.clv: `clever check` fails with the text of expect.err;
+#   2. errors/*/main.clvr: `clever check` fails with the text of expect.err;
 #   3. the lock (§8.4): lockws/app is locked and built; then each lockws/variants/KIND
 #      replaces its dependency's source, and `clever build` must fail printing every line
 #      of KIND/expect (an empty expect: the change touches nothing app uses, and the build
 #      must pass), until `clever lock --accept`; a changed toolchain and a missing lock
 #      also block the build;
 #   4. update review (§8.6): `clever update dep --to dep2 --review` against
-#      lockws/review/dep.clv prints lockws/review/expect.out (the laws re-proven by
+#      lockws/review/dep.clvr prints lockws/review/expect.out (the laws re-proven by
 #      `clever prove`); `--accept` points the manifest at it and the build passes;
 #   5. store and fetch (§8.3): `clever fetch` copies the dependency into the store under
 #      its content hash, from a path and from a git commit, and a manifest that names it by
@@ -32,7 +32,7 @@ python3 tests/packages/ws_ref.py --check
 n=0
 for d in tests/packages/errors/*; do
   set +e
-  out=$("$C" check "$d/main.clv" 2>&1)
+  out=$("$C" check "$d/main.clvr" 2>&1)
   code=$?
   set -e
   want=$(cat "$d/expect.err")
@@ -55,7 +55,7 @@ n=0
 for v in "$L"/variants/*; do
   kind=$(basename "$v")
   cp "$T/app/clever.lock" "$T/lock.saved"
-  rm -rf "$T/dep"; cp -r "$L/dep" "$T/"; cp "$v/dep.clv" "$T/dep/dep.clv"
+  rm -rf "$T/dep"; cp -r "$L/dep" "$T/"; cp "$v/dep.clvr" "$T/dep/dep.clvr"
   set +e; build; code=$?; set -e
   if [[ ! -s $v/expect ]]; then
     [[ $code == 0 ]] || { echo "FAIL lock/$kind: an unused change blocks the build"; cat "$T/build.log"; fail=1; }
@@ -86,7 +86,7 @@ echo "lock: $n surface changes, a toolchain change and a missing lock"
 Cabs=$(cd "$(dirname "$C")" && pwd)/$(basename "$C")
 fresh
 "$C" lock --accept "$T/app" > /dev/null
-rm -rf "$T/dep2"; cp -r "$L/dep" "$T/dep2"; cp "$L/review/dep.clv" "$T/dep2/dep.clv"
+rm -rf "$T/dep2"; cp -r "$L/dep" "$T/dep2"; cp "$L/review/dep.clvr" "$T/dep2/dep.clvr"
 (cd "$T" && "$Cabs" update dep --to dep2 --dir app --review) > "$T/review.out" 2>&1 || true
 diff -u "$L/review/expect.out" "$T/review.out" || { echo "FAIL review: output differs"; fail=1; }
 (cd "$T" && "$Cabs" update dep --to dep2 --dir app --accept) > /dev/null
@@ -100,8 +100,8 @@ export CLEVER_CACHE="$T/cache"
 fresh
 "$C" fetch "$T/app" > "$T/fetch.log"
 h=$(sed -n 's/^fetched dep \(sha256:[0-9a-f]*\)$/\1/p' "$T/fetch.log")
-[[ -f "$T/cache/store/sha256-${h#sha256:}/dep.clv" ]] || { echo "FAIL fetch: dep is not in the store"; fail=1; }
-mkdir -p "$T/byhash"; cp "$L/app/main.clv" "$T/byhash/"
+[[ -f "$T/cache/store/sha256-${h#sha256:}/dep.clvr" ]] || { echo "FAIL fetch: dep is not in the store"; fail=1; }
+mkdir -p "$T/byhash"; cp "$L/app/main.clvr" "$T/byhash/"
 printf '[package]\nname = "app"\n[deps]\ndep = { hash = "%s" }\n' "$h" > "$T/byhash/clever.toml"
 "$C" lock --accept "$T/byhash" > /dev/null && "$C" build "$T/byhash" -o "$T/byhash/out" > /dev/null \
   || { echo "FAIL fetch: a dependency named by hash does not build from the store"; fail=1; }
@@ -112,7 +112,7 @@ if command -v git > /dev/null; then
   git -C "$T/gitdep" init -q && git -C "$T/gitdep" add -A \
     && git -C "$T/gitdep" -c user.name=t -c user.email=t@t commit -qm dep
   rev=$(git -C "$T/gitdep" rev-parse HEAD)
-  mkdir -p "$T/bygit"; cp "$L/app/main.clv" "$T/bygit/"
+  mkdir -p "$T/bygit"; cp "$L/app/main.clvr" "$T/bygit/"
   printf '[package]\nname = "app"\n[deps]\ndep = { git = "%s", rev = "%s", hash = "%s" }\n' "file://$T/gitdep" "$rev" "$h" > "$T/bygit/clever.toml"
   "$C" fetch "$T/bygit" > /dev/null && "$C" lock --accept "$T/bygit" > /dev/null \
     && "$C" build "$T/bygit" -o "$T/bygit/out" > /dev/null \

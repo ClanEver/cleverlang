@@ -20,17 +20,17 @@ mkdir -p "$OUT"
 K=apps/kv
 fail() { echo "kv: $*"; exit 1; }
 
-"$CLEVER" test $K/resp.clv --n 60 > "$OUT/resp.laws" || { cat "$OUT/resp.laws"; fail "RESP laws"; }
-"$CLEVER" test $K/table_laws.clv --n 50 > "$OUT/table.laws" || { cat "$OUT/table.laws"; fail "table laws"; }
-"$CLEVER" test $K/cmd_laws.clv --n 100 > "$OUT/cmd.laws" || { cat "$OUT/cmd.laws"; fail "command laws"; }
+"$CLEVER" test $K/resp.clvr --n 60 > "$OUT/resp.laws" || { cat "$OUT/resp.laws"; fail "RESP laws"; }
+"$CLEVER" test $K/table_laws.clvr --n 50 > "$OUT/table.laws" || { cat "$OUT/table.laws"; fail "table laws"; }
+"$CLEVER" test $K/cmd_laws.clvr --n 100 > "$OUT/cmd.laws" || { cat "$OUT/cmd.laws"; fail "command laws"; }
 # the parser's @noabort obligations (decimalAt, lineEnd, parseInline, parseCommand): the
-# build fails if any trap site is left (`clever prove apps/kv/resp.clv` names each)
-"$CLEVER" c $K/resp.clv --require-noabort -o "$OUT/resp.c" > "$OUT/resp.noabort" 2>&1 \
+# build fails if any trap site is left (`clever prove apps/kv/resp.clvr` names each)
+"$CLEVER" c $K/resp.clvr --require-noabort -o "$OUT/resp.c" > "$OUT/resp.noabort" 2>&1 \
   || { cat "$OUT/resp.noabort"; fail "the parser's @noabort obligations"; }
-grep -c '^@noabort' $K/resp.clv | grep -q '^4$' || fail "resp.clv should have four @noabort functions"
+grep -c '^@noabort' $K/resp.clvr | grep -q '^4$' || fail "resp.clvr should have four @noabort functions"
 
-"$CLEVER" c $K/main.clv --exe -o "$OUT/kv"
-"$CLEVER" wasm $K/main.clv -o "$OUT/kv.wasm"
+"$CLEVER" c $K/main.clvr --exe -o "$OUT/kv"
+"$CLEVER" wasm $K/main.clvr -o "$OUT/kv.wasm"
 n=0
 for chunk in 65536 5; do
   want=$K/tests/session; [ $chunk = 5 ] && want=$K/tests/session5
@@ -38,7 +38,7 @@ for chunk in 65536 5; do
     d=$OUT/$h.$chunk
     mkdir -p "$d"
     case $h in
-      interp) "$CLEVER" run $K/main.clv main --net $K/tests/session.net --clock 1000000000 -- --seed 1 --chunk $chunk \
+      interp) "$CLEVER" run $K/main.clvr main --net $K/tests/session.net --clock 1000000000 -- --seed 1 --chunk $chunk \
                 > "$d/out" 2> "$d/err" ;;
       native) CLEVER_NET=$K/tests/session.net CLEVER_CLOCK=1000000000 "$OUT/kv" --seed 1 --chunk $chunk > "$d/out" 2> "$d/err" ;;
       wasm) CLEVER_NET=$K/tests/session.net CLEVER_CLOCK=1000000000 "$NODE" tests/io/main.mjs "$OUT/kv.wasm" --seed 1 --chunk $chunk \

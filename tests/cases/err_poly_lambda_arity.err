@@ -1,1 +1,1 @@
-err_poly_lambda_arity.clv:3:41: this lambda takes 1 parameter(s), but a function (U64, U64) -> U64 takes 2
+err_poly_lambda_arity.clvr:3:41: this lambda takes 1 parameter(s), but a function (U64, U64) -> U64 takes 2

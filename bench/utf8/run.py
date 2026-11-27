@@ -45,7 +45,7 @@ def main():
     flags=["-O3","-mcpu=native"]
     if o.sanitize: flags=["-O1","-g","-fsanitize=address,undefined","-fno-omit-frame-pointer"]
     started=time.monotonic()
-    run([o.compiler,"c",HERE/"validate.clv","-o",o.out/"validate.c"])
+    run([o.compiler,"c",HERE/"validate.clvr","-o",o.out/"validate.c"])
     generation_seconds=time.monotonic()-started
     run(["clang",*flags,"-c",o.out/"validate.c","-o",o.out/"validate.o"])
     run(["clang++",*flags,"-std=c++17","-I"+str(o.simdutf/"include"),
@@ -60,7 +60,7 @@ def main():
     report={"simdutf_commit":rev,"simdutf_backend":run([exe,"info"]),
             "platform":platform.platform(),"machine":cpu_name(),
             "compiler":run(["clang","--version"]),"flags":flags,
-            "clever_binary_sha256":digest(o.compiler),"source_sha256":digest(HERE/"validate.clv"),
+            "clever_binary_sha256":digest(o.compiler),"source_sha256":digest(HERE/"validate.clvr"),
             "generated_c_sha256":digest(o.out/"validate.c"),"harness_sha256":digest(HERE/"bench.cpp"),
             "clever_generation_seconds":generation_seconds,"validation":validation,
             "rounds":o.rounds,"target_ms":o.target_ms,"lock":str(o.lock) if o.lock else None,

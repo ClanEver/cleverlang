@@ -1,1 +1,1 @@
-err_adt_vc_extern.clv:5:1: not implemented yet: a value class with `requires` in the result of an extern
+err_adt_vc_extern.clvr:5:1: not implemented yet: a value class with `requires` in the result of an extern

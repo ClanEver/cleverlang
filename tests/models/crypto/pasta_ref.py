@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expected values for lib/crypto/pasta.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+"""Expected values for lib/crypto/pasta.clvr (SPEC-v1 §1.2 rule 5: never from Clever).
 
 The model is Python integer arithmetic modulo the two Pasta primes. The exports take and
 return canonical integers as four little-endian 64-bit limbs; Montgomery form is internal.

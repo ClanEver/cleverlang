@@ -3,21 +3,21 @@
 # reordering declarations and adding comments change no hash; changing one literal (or a
 # `requires`) changes exactly the code hashes of that definition and of everything that
 # references it; editing an `ensures` changes only that function's spec hash.
-# The expected sets below are written by hand from the call graph of base.clv.
+# The expected sets below are written by hand from the call graph of base.clvr.
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")"
 CLEVER=${CLEVER:-../../../.lake/build/bin/clever}
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-"$CLEVER" hash base.clv > "$tmp/base"
-# the reformatted variant is kept as fmt.clv.txt: every .clv in the repository must be
+"$CLEVER" hash base.clvr > "$tmp/base"
+# the reformatted variant is kept as fmt.clvr.txt: every .clvr in the repository must be
 # formatted (tests/fmt/run.sh), and this one deliberately is not
-cp fmt.clv.txt "$tmp/fmt.clv"
+cp fmt.clvr.txt "$tmp/fmt.clvr"
 fail=0
 # changed <variant> <code|spec>: the names whose code (field 2) or spec (field 4) hash differs
 changed() {
   local f=$2
-  local src="$1.clv"; [[ -f $src ]] || src="$tmp/$1.clv"
+  local src="$1.clvr"; [[ -f $src ]] || src="$tmp/$1.clvr"
   "$CLEVER" hash "$src" > "$tmp/$1"
   # (options before the files: BSD join, on macOS, takes no options after them)
   join -a1 -a2 <(awk -v f="$f" '{print $1, $f}' "$tmp/base" | sort) \

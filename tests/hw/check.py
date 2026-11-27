@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hardware intrinsics: the instruction against its reference (SPEC-v1 §8.4).
 
-tests/hw/intrinsics.clv exports every intrinsic of the prelude behind a byte buffer. Its C
+tests/hw/intrinsics.clvr exports every intrinsic of the prelude behind a byte buffer. Its C
 is built twice:
 
   hw     clang -O2 for a CPU with the extensions (on arm64: -march=armv8.2-a+sha2+sha3+aes),
@@ -284,7 +284,7 @@ def build(cfile, label, flags, arm, only=None):
 def run_interp(name, recs, insize, outsize):
     inp = b"".join(recs)
     zero = "[" + ",".join("0" for _ in range(len(recs) * outsize)) + "]"
-    code, so, se = sh([CLEVER, "run", os.path.join(HERE, "intrinsics.clv"), "hw_" + name, zero,
+    code, so, se = sh([CLEVER, "run", os.path.join(HERE, "intrinsics.clvr"), "hw_" + name, zero,
                        "[" + ",".join(str(b) for b in inp) + "]"])
     m = re.search(r"out = \[([^\]]*)\]", so)
     if code != 0 or not m:
@@ -300,7 +300,7 @@ def main(argv):
     o = ap.parse_args(argv)
     os.makedirs(OUT, exist_ok=True)
     cfile = os.path.join(OUT, "intrinsics.c")
-    code, _, err = sh([CLEVER, "c", os.path.join(HERE, "intrinsics.clv"), "-o", cfile])
+    code, _, err = sh([CLEVER, "c", os.path.join(HERE, "intrinsics.clvr"), "-o", cfile])
     if code != 0:
         print(f"clever c failed: {err}")
         return 1

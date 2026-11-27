@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""bench/jsonstd: lib/std/json.clv and @derive(Codec<Json>) against serde_json and sonic-rs.
+"""bench/jsonstd: lib/std/json.clvr and @derive(Codec<Json>) against serde_json and sonic-rs.
 
-Builds jsonstd.clv (`clever c`, clang -O3 -mcpu=native) and bench/jsonstd/rust (cargo --release,
+Builds jsonstd.clvr (`clever c`, clang -O3 -mcpu=native) and bench/jsonstd/rust (cargo --release,
 -C target-cpu=native, fat LTO). Rows: parse and stringify of simdjson's twitter, canada and
 citm_catalog files (a JsonValue / serde_json::Value / sonic_rs::Value), parse of twitter and
 citm_catalog without their whitespace (`.min`, made by wsruns.py: what the whitespace costs
@@ -17,7 +17,7 @@ itself. Holds the host bench lock while timing.
 
 --rows: only the rows whose `op:arg` contains one of these (comma-separated) texts.
 
---data: simdjson-data's jsonexamples. --base-compiler / --base-std: also time jsonstd.clv built
+--data: simdjson-data's jsonexamples. --base-compiler / --base-std: also time jsonstd.clvr built
 by another compiler (its derive prelude) against another lib/std, as `base`.
 """
 import argparse, json, os, subprocess, sys, time
@@ -37,9 +37,9 @@ def sh(*a, **k):
 def build(compiler, std, out, name, src=None):
     d = out / name
     d.mkdir(parents=True, exist_ok=True)
-    (d / "jsonstd.clv").write_text(Path(src or HERE / "jsonstd.clv").read_text())
+    (d / "jsonstd.clvr").write_text(Path(src or HERE / "jsonstd.clvr").read_text())
     (d / "clever.toml").write_text(f'[deps]\nstd = {{ path = "{Path(std).resolve()}" }}\n')
-    sh(compiler, "c", d / "jsonstd.clv", "-o", d / "jsonstd.c")
+    sh(compiler, "c", d / "jsonstd.clvr", "-o", d / "jsonstd.c")
     sh("clang", "-O3", "-mcpu=native", "-w", d / "jsonstd.c", HERE / "driver.c", "-o", d / "bench")
     return d / "bench"
 
@@ -62,7 +62,7 @@ def main():
                    help="the bench source for the base build (a lib/std without parseJsonBytes "
                         "needs the version of commit 8e9c8ba, which parses a String; one from "
                         "before the node buffer, whose JsonValue is an enum, the version of "
-                        "commit 17a76692: `git show 17a76692:bench/jsonstd/jsonstd.clv`)")
+                        "commit 17a76692: `git show 17a76692:bench/jsonstd/jsonstd.clvr`)")
     o = p.parse_args()
     # (the benchmarks run in out/work: every path is made absolute first)
     o.out, o.data, o.std = o.out.resolve(), o.data.resolve(), o.std.resolve()

@@ -1,7 +1,7 @@
 # SPEC-v1 §3.4: the cursor behind `&mut` is loaded once before and stored once after the
 # loop that stores bytes behind another `&mut` (`ldr`/`str` are the 64-bit accesses, the
 # bytes are `ldrb`/`strb`). Without `restrict` the store is in the loop.
-source = "tests/layout/layout.clv"
+source = "tests/layout/layout.clvr"
 function = "copyXor"
 arch = "arm64"
 flags = ["-O3", "-fno-vectorize", "-fno-slp-vectorize", "-fno-unroll-loops"]

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Run the fuzz regressions (tests/fuzz/regressions/*.clv) on every target.
+"""Run the fuzz regressions (tests/fuzz/regressions/*.clvr) on every target.
 
     python3 tools/fuzz/regress.py [NAME ...]
 
-Each NAME.clv has a NAME.expect in the tests/cases format (`>>> fn args` + the expected
+Each NAME.clvr has a NAME.expect in the tests/cases format (`>>> fn args` + the expected
 `clever run` output). A regression passes when the program builds on every target, the
 interpreter, the Lean model and the interpreter on the optimized C / wasm Flow print the
 expected blocks, and C (-O0, -O2, sanitizers) and wasm (`clever wasm`), optimized and `--no-opt`, agree
@@ -45,11 +45,11 @@ def open_names():
 
 
 def main(argv):
-    names = argv or sorted(f[:-4] for f in os.listdir(DIR) if f.endswith(".clv"))
+    names = argv or sorted(f[:-4] for f in os.listdir(DIR) if f.endswith(".clvr"))
     opened = open_names()
     bad = 0
     for n in names:
-        src = os.path.join(DIR, n + ".clv")
+        src = os.path.join(DIR, n + ".clvr")
         exp = parse_expect(os.path.join(DIR, n + ".expect"))
         calls = [(fn, args) for fn, args, _ in exp]
         work = tempfile.mkdtemp(prefix="clvregress")

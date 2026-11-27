@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """What tests/layout/driver.c prints for a depth: `model.py N` (or `model.py N trap` for the
---trap=return driver), from a model of tests/layout/layout.clv that loops where it recurses."""
+--trap=return driver), from a model of tests/layout/layout.clvr that loops where it recurses."""
 import sys
 
 M = 2**64 - 1

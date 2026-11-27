@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential check: json.clv in Clever's reference interpreter against model.py.
+"""Differential check: json.clvr in Clever's reference interpreter against model.py.
 
 Small inputs only (the interpreter runs every vector operation lane by lane): for each,
 json_validate, json_minify and json_parse are called through `clever run --calls`, and the
@@ -54,7 +54,7 @@ def main():
     with tempfile.NamedTemporaryFile("w", suffix=".calls", delete=False) as f:
         f.write("\n".join(calls) + "\n")
         path = f.name
-    out = subprocess.check_output([str(o.compiler), "run", str(HERE / "json.clv"), "--calls", path],
+    out = subprocess.check_output([str(o.compiler), "run", str(HERE / "json.clvr"), "--calls", path],
                                   text=True)
     # per call a header `>>> CODE NOUT NERR ...`, then NOUT lines of stdout and NERR of stderr
     lines, results, i = out.splitlines(), [], 0

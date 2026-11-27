@@ -1,1 +1,1 @@
-err_poly_codec_arity.clv:2:1: trait `Codec` takes 1 marker type argument(s): write `Codec<F>`
+err_poly_codec_arity.clvr:2:1: trait `Codec` takes 1 marker type argument(s): write `Codec<F>`

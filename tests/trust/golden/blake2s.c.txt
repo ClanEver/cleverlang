@@ -11,121 +11,121 @@ assumed    laws                     2 not proven (not checked 2)
 trusted    C compiler               the host's C compiler (identity left out: --no-env)
            CPU                      executes the instructions as documented
 
-function b2sG  (lib/crypto/blake2s.clv:20)
+function b2sG  (lib/crypto/blake2s.clvr:20)
   checks      remaining      bounds 4
               removed        bounds (branch) 4
   schedule    reordered      1 regions (17 items), validated
-function b2sBlock  (lib/crypto/blake2s.clv:29)
+function b2sBlock  (lib/crypto/blake2s.clvr:29)
   checks      remaining      bounds 16
               removed        bounds (range) 64
   schedule    reordered      3 regions (231 items), validated
-function blake2sPersonal256  (lib/crypto/blake2s.clv:56)
+function blake2sPersonal256  (lib/crypto/blake2s.clvr:56)
   checks      remaining      precondition 1
               removed        bounds (range) 5, overflow (range) 1, bounds (linear (4 facts, certificate checked)) 2, overflow (linear (3 facts, certificate checked)) 1, bounds (linear (2 facts, certificate checked)) 1
   assumptions emitted        requires personal.len == 8u64
   schedule    reordered      3 regions (70 items), validated
-function b2sGMatchesSpec  (lib/crypto/blake2s.clv:91)
+function b2sGMatchesSpec  (lib/crypto/blake2s.clvr:91)
   checks      remaining      none
   schedule    reordered      1 regions (30 items), validated
-function hwSha256Maj  (lib/crypto/blake2s.clv:23)
+function hwSha256Maj  (lib/crypto/blake2s.clvr:23)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha256Round  (lib/crypto/blake2s.clv:31)
+function hwSha256Round  (lib/crypto/blake2s.clvr:31)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha256Rounds4  (lib/crypto/blake2s.clv:49)
+function sha256Rounds4  (lib/crypto/blake2s.clvr:49)
   checks      remaining      none
   schedule    reordered      8 regions (68 items), validated
-function sha256Sched4  (lib/crypto/blake2s.clv:72)
+function sha256Sched4  (lib/crypto/blake2s.clvr:72)
   checks      remaining      none
   schedule    reordered      1 regions (35 items), validated
-function hwSha512Maj  (lib/crypto/blake2s.clv:86)
+function hwSha512Maj  (lib/crypto/blake2s.clvr:86)
   checks      remaining      none
   schedule    reordered      1 regions (4 items), validated
-function hwSha512Round  (lib/crypto/blake2s.clv:93)
+function hwSha512Round  (lib/crypto/blake2s.clvr:93)
   checks      remaining      none
   schedule    reordered      2 regions (15 items), validated
-function sha512Rounds2  (lib/crypto/blake2s.clv:112)
+function sha512Rounds2  (lib/crypto/blake2s.clvr:112)
   checks      remaining      none
   schedule    reordered      4 regions (34 items), validated
-function sha512Sched2  (lib/crypto/blake2s.clv:135)
+function sha512Sched2  (lib/crypto/blake2s.clvr:135)
   checks      remaining      none
   schedule    reordered      1 regions (19 items), validated
-function hwKeccakF1600  (lib/crypto/blake2s.clv:169)
+function hwKeccakF1600  (lib/crypto/blake2s.clvr:169)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600  (lib/crypto/blake2s.clv:248)
+function keccakP1600  (lib/crypto/blake2s.clvr:248)
   checks      remaining      none
   schedule    reordered      2 regions (234 items), validated
-function keccakP1600x2  (lib/crypto/blake2s.clv:252)
+function keccakP1600x2  (lib/crypto/blake2s.clvr:252)
   checks      remaining      none
   schedule    reordered      4 regions (468 items), validated
-function hwAesSbox  (lib/crypto/blake2s.clv:304)
+function hwAesSbox  (lib/crypto/blake2s.clvr:304)
   checks      remaining      none
   schedule    reordered      1 regions (119 items), validated
-function hwAesInvAffine  (lib/crypto/blake2s.clv:427)
+function hwAesInvAffine  (lib/crypto/blake2s.clvr:427)
   checks      remaining      none
   schedule    reordered      1 regions (18 items), validated
-function hwAesInvSbox  (lib/crypto/blake2s.clv:441)
+function hwAesInvSbox  (lib/crypto/blake2s.clvr:441)
   checks      remaining      none
   schedule    reordered      3 regions (179 items), validated
-function hwAesSwap4  (lib/crypto/blake2s.clv:451)
+function hwAesSwap4  (lib/crypto/blake2s.clvr:451)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function hwAesSwap2  (lib/crypto/blake2s.clv:456)
+function hwAesSwap2  (lib/crypto/blake2s.clvr:456)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function hwAesSwap1  (lib/crypto/blake2s.clv:461)
+function hwAesSwap1  (lib/crypto/blake2s.clvr:461)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function hwAesJoin  (lib/crypto/blake2s.clv:469)
+function hwAesJoin  (lib/crypto/blake2s.clvr:469)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function hwAesSub  (lib/crypto/blake2s.clv:474)
+function hwAesSub  (lib/crypto/blake2s.clvr:474)
   checks      remaining      none
   schedule    reordered      6 regions (192 items), validated
-function hwAesInvSub  (lib/crypto/blake2s.clv:480)
+function hwAesInvSub  (lib/crypto/blake2s.clvr:480)
   checks      remaining      none
   schedule    reordered      8 regions (244 items), validated
-function hwAesPlanes4  (lib/crypto/blake2s.clv:490)
+function hwAesPlanes4  (lib/crypto/blake2s.clvr:490)
   checks      remaining      none
   schedule    reordered      13 regions (148 items), validated
-function hwAesSub4  (lib/crypto/blake2s.clv:509)
+function hwAesSub4  (lib/crypto/blake2s.clvr:509)
   checks      remaining      none
   schedule    reordered      27 regions (449 items), validated
-function hwAesXtime  (lib/crypto/blake2s.clv:531)
+function hwAesXtime  (lib/crypto/blake2s.clvr:531)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function hwAesMixColumns  (lib/crypto/blake2s.clv:537)
+function hwAesMixColumns  (lib/crypto/blake2s.clvr:537)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function hwAesInvMix  (lib/crypto/blake2s.clv:544)
+function hwAesInvMix  (lib/crypto/blake2s.clvr:544)
   checks      remaining      none
   schedule    reordered      3 regions (30 items), validated
-function hwAesMixKey  (lib/crypto/blake2s.clv:552)
+function hwAesMixKey  (lib/crypto/blake2s.clvr:552)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function aesEncRound  (lib/crypto/blake2s.clv:559)
+function aesEncRound  (lib/crypto/blake2s.clvr:559)
   checks      remaining      none
   schedule    reordered      7 regions (204 items), validated
-function aesEncLastRound  (lib/crypto/blake2s.clv:567)
+function aesEncLastRound  (lib/crypto/blake2s.clvr:567)
   checks      remaining      none
   schedule    reordered      6 regions (194 items), validated
-function aesDecRound  (lib/crypto/blake2s.clv:577)
+function aesDecRound  (lib/crypto/blake2s.clvr:577)
   checks      remaining      none
   schedule    reordered      11 regions (276 items), validated
-function aesDecLastRound  (lib/crypto/blake2s.clv:585)
+function aesDecLastRound  (lib/crypto/blake2s.clvr:585)
   checks      remaining      none
   schedule    reordered      8 regions (246 items), validated
-function aesInvMixColumns  (lib/crypto/blake2s.clv:593)
+function aesInvMixColumns  (lib/crypto/blake2s.clvr:593)
   checks      remaining      none
   schedule    reordered      3 regions (30 items), validated
-function aesSubWord  (lib/crypto/blake2s.clv:599)
+function aesSubWord  (lib/crypto/blake2s.clvr:599)
   checks      remaining      none
   schedule    reordered      6 regions (185 items), validated
-function aesEncRound4  (lib/crypto/blake2s.clv:606)
+function aesEncRound4  (lib/crypto/blake2s.clvr:606)
   checks      remaining      none
   schedule    reordered      32 regions (522 items), validated
-function aesEncLastRound4  (lib/crypto/blake2s.clv:620)
+function aesEncLastRound4  (lib/crypto/blake2s.clvr:620)
   checks      remaining      none
   schedule    reordered      28 regions (482 items), validated

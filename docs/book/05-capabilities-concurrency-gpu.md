@@ -45,7 +45,7 @@ fun main(io: Io) {
 Every world capability can be controlled from the CLI so runs are bit-for-bit reproducible across interpreter, C, and Wasm:
 
 ```sh
-clever run app.clv main --clock 1000 --seed 42 --root ./sandbox --net transcript.net --env MODE=test -- --port 6379
+clever run app.clvr main --clock 1000 --seed 42 --root ./sandbox --net transcript.net --env MODE=test -- --port 6379
 ```
 
 - `--clock T` sets the initial monotonic clock value
@@ -156,11 +156,11 @@ export suspend fun concurrencyTour(a: U64, b: U64): U64 {
 Test any `export suspend fun` across thousands of deterministic interleavings before running on real threads:
 
 ```sh
-clever sim prog.clv --entry concurrencyTour --seeds 1000 10 20
+clever sim prog.clvr --entry concurrencyTour --seeds 1000 10 20
 # 1000 seeds passed (1 distinct result)
 ```
 
-If a seed triggers a trap or unexpected output, `clever sim` prints the exact replay command (`clever run prog.clv concurrencyTour 10 20 --seed S`), and `clever c --seed S` replays the exact same schedule natively.
+If a seed triggers a trap or unexpected output, `clever sim` prints the exact replay command (`clever run prog.clvr concurrencyTour 10 20 --seed S`), and `clever c --seed S` replays the exact same schedule natively.
 
 ---
 
@@ -191,13 +191,13 @@ Compile and inspect Metal kernels on macOS:
 
 ```sh
 # Emit MSL source only (works on any OS for inspection)
-clever metal kernel.clv --msl -o kernel.metal
+clever metal kernel.clvr --msl -o kernel.metal
 
 # Emit host C with AOT-compiled .metallib embedded (macOS with Xcode Metal toolchain)
-clever metal kernel.clv -o kernel_host.c
+clever metal kernel.clvr -o kernel_host.c
 
 # Or compile MSL at first launch on macOS
-clever metal kernel.clv --msl-source -o kernel_host.c
+clever metal kernel.clvr --msl-source -o kernel_host.c
 clang -O3 kernel_host.c runtime/clever_metal.m -fobjc-arc -framework Metal -framework Foundation
 ```
 
@@ -229,7 +229,7 @@ export fun gemv(y: &mut Slice<F32>, a: &Slice<F32>, x: &Slice<F32>) {
 
 ```sh
 RT=$(clever runtime build/clever-runtime)   # this compiler's C runtime, and std in $RT/std
-clever cuda gemv.clv -o gemv.c
+clever cuda gemv.clvr -o gemv.c
 cc -O3 -I$RT gemv.c host.c $RT/clever_cuda.c -lcuda -lnvrtc -lm -lpthread
 ```
 

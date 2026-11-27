@@ -1,5 +1,5 @@
 """Expected outputs of tests/cases/std_heap_deque_model (SPEC-v3 §17.4: `MinHeap` and `Deque` of
-lib/std/collections.clv). Loaded by tools/gen_case_expects.py, which calls `register`.
+lib/std/collections.clvr). Loaded by tools/gen_case_expects.py, which calls `register`.
 
 Independent of the library: a heap is Python's `heapq` (or `sorted` where equal elements can
 be told apart, since a heap promises no order among them, and for the heapsort by the sifts), a deque is `collections.deque`,

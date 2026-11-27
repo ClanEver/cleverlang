@@ -63,7 +63,7 @@ def main():
         ap.error("n and samples must be positive")
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
-    source = ROOT / "examples/poseidon2.clv"
+    source = ROOT / "examples/poseidon2.clvr"
     compiler = ROOT / ".lake/build/bin/clever"
     oracle = ROOT / "bench/poseidon2/rust/target/release/oracle"
     sig = clvsig.signatures(source.read_text())[FN]

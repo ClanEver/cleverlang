@@ -1,0 +1,5 @@
+package e.textual
+
+import "../../ws/geom/shape.clvr"
+
+export fun f(x: U64): U64 = x

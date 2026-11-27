@@ -1,1 +1,1 @@
-err_conc_return_in_spawn.clv:3:11: `return` inside a `spawn { }` body: a task ends at the end of its body
+err_conc_return_in_spawn.clvr:3:11: `return` inside a `spawn { }` body: a task ends at the end of its body

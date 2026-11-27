@@ -1,5 +1,5 @@
 /* Clever standard capabilities, C host (SPEC-v3 §4.4, §4.9): the members of
- * Clever/Prelude/io.clv for a native executable (`clever c F.clv --exe -o F`, which appends
+ * Clever/Prelude/io.clvr for a native executable (`clever c F.clvr --exe -o F`, which appends
  * this file and an entry point to the program's C). Each function receives the address of
  * its capability's model value and keeps it up to date, as the interpreter's host functions
  * do (Clever/Flow/Interp.lean, `ioCall`): OutLog {stream, bytes, lines}, InPos {stream, pos},

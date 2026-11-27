@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stack checks of recursive functions (SPEC-v3 §2.5, §4.3).
 
-tests/stack/stack.clv recurses 10^8 deep (self and mutual recursion, large frames, a recursive
+tests/stack/stack.clvr recurses 10^8 deep (self and mutual recursion, large frames, a recursive
 export, inside a `par for`). The native program must die of the trap's signal, never of a stack
 fault, at every optimization level and under AddressSanitizer, on the main thread, on small
 threads and on a stack the thread does not know; `--trap=return` must report status 14 and keep
@@ -26,7 +26,7 @@ CC = os.environ.get("CC", "clang")
 NODE = os.environ.get("NODE", "node")
 OUT = os.path.join(ROOT, "out", "stack")
 HERE = os.path.join(ROOT, "tests", "stack")
-SRC = os.path.join(HERE, "stack.clv")
+SRC = os.path.join(HERE, "stack.clvr")
 DRIVER = os.path.join(HERE, "driver.c")
 RT = os.path.join(ROOT, "runtime", "clever_rt.c")
 TRAP = {-signal.SIGTRAP, -signal.SIGILL}
@@ -134,7 +134,7 @@ flat = flat[:flat.index("\n}\n")]
 if "clv_s" in flat or "CLV_S" in flat:
     fail("a function without recursion has stack check code")
 plain = os.path.join(OUT, "plain.c")
-need(run([CLEVER, "c", os.path.join(ROOT, "tests", "cases", "arith_checked.clv"), "-o", plain]), "clever c")
+need(run([CLEVER, "c", os.path.join(ROOT, "tests", "cases", "arith_checked.clvr"), "-o", plain]), "clever c")
 if "CLV_STACK" in open(plain).read():
     fail("a unit without recursion has the stack check prelude")
 
@@ -153,7 +153,7 @@ for flags in (["-O0"], ["-O2"]):
 
 # -- an executable: one unit with the capabilities' C host
 exe = os.path.join(OUT, "exe")
-need(run([CLEVER, "c", os.path.join(HERE, "exe.clv"), "--exe", "-o", exe]), "clever c --exe")
+need(run([CLEVER, "c", os.path.join(HERE, "exe.clvr"), "--exe", "-o", exe]), "clever c --exe")
 for args, want in (([], {7}), (["x"], TRAP)):
     p = run([exe, *args], timeout=120)
     if p.returncode not in want:
@@ -207,7 +207,7 @@ if shutil.which(NODE):
                 fail(f"{kind}: {fn}({DEEP}) gave {r.get('err') or r.get('deep')}")
 
 # -- freestanding C rejects recursion
-p = run([CLEVER, "c", os.path.join(HERE, "neg_freestanding.clv"), "--freestanding", "-o", os.path.join(OUT, "fs.c")])
+p = run([CLEVER, "c", os.path.join(HERE, "neg_freestanding.clvr"), "--freestanding", "-o", os.path.join(OUT, "fs.c")])
 if p.returncode == 0 or "recursion is forbidden" not in p.stderr or "recursive: down" not in p.stderr:
     fail(f"--freestanding accepted recursion (exit {p.returncode}): {p.stderr.strip()}")
 

@@ -1,5 +1,5 @@
-"""Expected outputs of the `script` cases of SPEC-v3 §7 (tests/cases/comptime_*.clv and
-macro_fields.clv).
+"""Expected outputs of the `script` cases of SPEC-v3 §7 (tests/cases/comptime_*.clvr and
+macro_fields.clvr).
 Loaded by tools/gen_case_expects.py, which calls `register`.
 
 The constants are computed here by plain Python (trial division, the Fibonacci

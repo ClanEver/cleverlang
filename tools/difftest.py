@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Differential test runner for Clever Zero (driven by tests/run.sh).
 
-For every tests/cases/NAME.clv, examples/NAME.clv, lib/crypto/NAME.clv (whose expectations
+For every tests/cases/NAME.clvr, examples/NAME.clvr, lib/crypto/NAME.clvr (whose expectations
 are tests/crypto/NAME.expect, plus tests/crypto/NAME.native.expect for calls that only the
-compiled targets run), tests/sched/NAME.clv (SPEC-v2 §6) and tests/fuzz/regressions/NAME.clv (except
+compiled targets run), tests/sched/NAME.clvr (SPEC-v2 §6) and tests/fuzz/regressions/NAME.clvr (except
 the open regressions listed in tests/fuzz/regressions/OPEN, whose bug is not fixed yet):
   * NAME.err present: `clever check` must fail and its stderr must contain the .err text;
     a .err of several lines (SPEC-v3 §7.10: one per error) needs each line, in that order,
     and a first line `# errors: N` exactly N errors (no cascade; the indented `help:` line
     of an error is part of it);
   * otherwise `clever check` must succeed, and every `>>> fn args` call in NAME.expect is run
-      - interp: `clever run NAME.clv fn args` must print exactly the expected block (the
+      - interp: `clever run NAME.clvr fn args` must print exactly the expected block (the
                 fast interpreter, SPEC-v3 §6.11);
       - interp-spec: the same with `--interp=check`: the reference interpreter's result,
                 after the fast one's has been compared with it in every part (outcome,
@@ -47,7 +47,7 @@ something else and fails.
 c and wasm are compiled with the Flow optimizer (the default); `--no-opt` passes
 `--no-opt` to `clever c` / `clever wasm` instead, so both pipelines can be checked against the same
 unoptimized interpreter. The interpreter and the Lean model are never optimized.
-examples/poseidon2.clv and the noncanonical variant examples/poseidon2_lazy.clv are also
+examples/poseidon2.clvr and the noncanonical variant examples/poseidon2_lazy.clvr are also
 checked against tests/vectors/poseidon2_perm_vectors.txt (the outputs of Plonky3's
 `default_goldilocks_poseidon2_12`, recorded once) for chained permutations, through the
 `perm_chain_*` functions each exports.
@@ -416,7 +416,7 @@ def _package_digest(d):
     with _PACKAGES_LOCK:
         if d not in _PACKAGES:
             h = hashlib.sha256()
-            _digest_files(h, set(_tree(os.path.relpath(d, ROOT), (".clv", ".toml"))))
+            _digest_files(h, set(_tree(os.path.relpath(d, ROOT), (".clvr", ".toml"))))
             _PACKAGES[d] = h.hexdigest()
         return _PACKAGES[d]
 
@@ -530,7 +530,7 @@ def static_keys(o):
     interp_src = [f for f in _tree("Clever", (".lean",))
                   if not tiers.any_match(os.path.relpath(f, ROOT), INTERP_NOT_INPUTS)]
     decls = hashlib.sha256()
-    for f in sorted(_tree("lib", (".clv",)) + _tree("Clever/Prelude", (".clv",))):
+    for f in sorted(_tree("lib", (".clvr",)) + _tree("Clever/Prelude", (".clvr",))):
         decls.update(os.path.relpath(f, ROOT).encode() + b"\0" + type_decls(open(f).read()).encode())
     out = {}
     for t, rels in STATIC_INPUTS.items():
@@ -583,7 +583,7 @@ def err_key(statics, src):
     h = hashlib.sha256(statics["err"].encode())
     h.update(program_digest(src).encode())
     if clvsig.HEADER_LINE.match(open(src).read()):
-        _digest_files(h, _tree("lib", (".clv", ".toml")))
+        _digest_files(h, _tree("lib", (".clvr", ".toml")))
     return h.hexdigest()
 
 
@@ -1036,7 +1036,7 @@ def open_regressions():
 
 def expect_stem(src):
     """Path without extension of a program's .expect / .err files: next to the source,
-    except for lib/crypto/NAME.clv, whose expectations live in tests/crypto/."""
+    except for lib/crypto/NAME.clvr, whose expectations live in tests/crypto/."""
     stem = os.path.splitext(src)[0]
     if os.path.dirname(src) == os.path.join(ROOT, "lib", "crypto"):
         return os.path.join(ROOT, "tests", "crypto", os.path.basename(stem))
@@ -1045,15 +1045,15 @@ def expect_stem(src):
 
 def collect(opts):
     """(programs to run, open fuzz regressions left out)."""
-    progs = sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.clv")))
-    progs += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clv")))
-    progs += sorted(glob.glob(os.path.join(ROOT, "lib", "crypto", "*.clv")))
-    progs += sorted(glob.glob(os.path.join(ROOT, "tests", "sched", "*.clv")))
+    progs = sorted(glob.glob(os.path.join(ROOT, "tests", "cases", "*.clvr")))
+    progs += sorted(glob.glob(os.path.join(ROOT, "examples", "*.clvr")))
+    progs += sorted(glob.glob(os.path.join(ROOT, "lib", "crypto", "*.clvr")))
+    progs += sorted(glob.glob(os.path.join(ROOT, "tests", "sched", "*.clvr")))
     # package programs (SPEC-v3 §8): an entry file with its .expect next to it
-    progs += sorted(p for p in glob.glob(os.path.join(ROOT, "tests", "packages", "**", "*.clv"), recursive=True)
+    progs += sorted(p for p in glob.glob(os.path.join(ROOT, "tests", "packages", "**", "*.clvr"), recursive=True)
                     if os.path.exists(p[:-4] + ".expect"))
     opened = open_regressions()
-    regs = sorted(glob.glob(os.path.join(REGRESSIONS, "*.clv")))
+    regs = sorted(glob.glob(os.path.join(REGRESSIONS, "*.clvr")))
     progs += [p for p in regs if os.path.basename(p)[:-4] not in opened]
     left = [os.path.basename(p)[:-4] for p in regs if os.path.basename(p)[:-4] in opened]
     if opts.filter:

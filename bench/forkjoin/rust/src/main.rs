@@ -1,7 +1,7 @@
-//! bench/forkjoin/run.sh: the programs of forkjoin.clv written the idiomatic rayon way.
+//! bench/forkjoin/run.sh: the programs of forkjoin.clvr written the idiomatic rayon way.
 //! Usage: forkjoin_rayon PROG SIZE CUT REPS (threads from RAYON_NUM_THREADS), PROG one of
 //!   fib N          rayon::join per call above CUT, sequential below
-//!   sort N         the same mergesort as forkjoin.clv (join above CUT elements)
+//!   sort N         the same mergesort as forkjoin.clvr (join above CUT elements)
 //!   sortstd N      rayon's own par_sort_unstable (the fastest rayon sort), CUT ignored
 //!   tree H         the same index tree as the C driver (DFS order, U32 links)
 //!   boxtree H      a recursive enum tree (Box), built recursively, joined above height CUT

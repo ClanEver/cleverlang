@@ -1,0 +1,585 @@
+package crypto
+
+// Short Weierstrass curves y^2 = x^3 + a x + b over a field F, with a prime-order group of
+// order n whose scalars live in the field S: `module ShortWeierstrass(F, S, A, B, GX, GY)`.
+// F is any instance with the field interface of `MontField` (lib/crypto/montfield.clvr),
+// so the same code serves secp256k1, P-256, P-384 and BLS12-381's G1 over a prime field,
+// and BLS12-381's G2 over the quadratic extension (lib/crypto/towers.clvr). A, B and the
+// generator (GX, GY) are given as plain integers (or plain pairs over Fp2) and converted at
+// compile time.
+//
+// Points are projective (X : Y : Z), x = X / Z, y = Y / Z, the identity (0 : 1 : 0). The
+// addition is the complete formula of Renes, Costello and Batina ("Complete addition
+// formulas for prime order elliptic curves", EUROCRYPT 2016): Algorithm 7 for a = 0,
+// Algorithm 4 for a = -3, Algorithm 1 otherwise. Complete means no exceptional cases (P = Q,
+// P = -Q, the identity), so doubling is addition and scalar multiplication is constant time
+// by construction: a fixed 4-bit window over every bit of the scalar, the table read by a
+// scan that touches every entry.
+
+module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array<U64, F.W>,
+  GX: Array<U64, F.W>, GY: Array<U64, F.W>, BETA: Array<U64, F.W>, LAMBDA: Array<U64, S.W>, MB1: Array<U64, S.W>, MB2: Array<U64, S.W>,
+  G1: Array<U64, S.W>, G2: Array<U64, S.W>) {
+  data Point(val x: Array<U64, F.W>, val y: Array<U64, F.W>, val z: Array<U64, F.W>)
+  // A point with a validity flag (decoding, conversion of the identity to affine).
+  data CheckedPoint(val ok: Bool, val p: Point)
+
+  const AM: Array<U64, F.W> = F.cmont(A)
+  const BM: Array<U64, F.W> = F.cmont(B)
+  const B3: Array<U64, F.W> = F.cadd(F.cadd(F.cmont(B), F.cmont(B)), F.cmont(B))   // 3 b
+  const A_ZERO: Bool = F.ceq(A, F.ZERO)
+  const A_MINUS3: Bool = F.ceq(F.cmont(A), F.cneg(F.cofU64(3)))
+  const G: Point = Point(F.cmont(GX), F.cmont(GY), F.ONE)
+  const IDENTITY: Point = Point(F.ZERO, F.ONE, F.ZERO)
+  const ENC: U32 = 1 + 2 * F.BYTES                 // SEC 1 uncompressed: 04 || x || y
+  const COMP: U32 = 1 + F.BYTES                    // SEC 1 compressed: 02/03 || x
+
+  // ---- group law ---------------------------------------------------------------------
+
+  inline fun add(p: Point, q: Point): Point =
+    if (A_ZERO) { addA0(p, q) } else if (A_MINUS3) { addAm3(p, q) } else { addAny(p, q) }
+  inline fun dbl(p: Point): Point =
+    if (A_ZERO) { dblA0(p) } else if (A_MINUS3) { dblAm3(p) } else { dblAny(p) }
+  inline fun neg(p: Point): Point = Point(p.x, F.neg(p.y), p.z)
+  inline fun isIdentity(p: Point): Bool = F.isZero(p.z)
+  // c ? p : q, without a branch
+  inline fun choose(c: Bool, p: Point, q: Point): Point =
+    Point(F.choose(c, p.x, q.x), F.choose(c, p.y, q.y), F.choose(c, p.z, q.z))
+  // p = q as points: X1 Z2 = X2 Z1 and Y1 Z2 = Y2 Z1
+  fun eq(p: Point, q: Point): Bool =
+    F.eq(F.mul(p.x, q.z), F.mul(q.x, p.z)) && F.eq(F.mul(p.y, q.z), F.mul(q.y, p.z))
+
+  // RCB Algorithm 7 (a = 0): 12 multiplications, 2 by 3b.
+  fun addA0(p: Point, q: Point): Point {
+    var t0 = F.mul(p.x, q.x)
+    var t1 = F.mul(p.y, q.y)
+    var t2 = F.mul(p.z, q.z)
+    var t3 = F.mul(F.add(p.x, p.y), F.add(q.x, q.y))
+    var t4 = F.add(t0, t1)
+    t3 = F.sub(t3, t4)
+    t4 = F.mul(F.add(p.y, p.z), F.add(q.y, q.z))
+    var x3 = F.add(t1, t2)
+    t4 = F.sub(t4, x3)
+    x3 = F.mul(F.add(p.x, p.z), F.add(q.x, q.z))
+    var y3 = F.add(t0, t2)
+    y3 = F.sub(x3, y3)
+    x3 = F.add(t0, t0)
+    t0 = F.add(x3, t0)
+    t2 = F.mul(B3, t2)
+    var z3 = F.add(t1, t2)
+    t1 = F.sub(t1, t2)
+    y3 = F.mul(B3, y3)
+    x3 = F.mul(t4, y3)
+    t2 = F.mul(t3, t1)
+    x3 = F.sub(t2, x3)
+    y3 = F.mul(y3, t0)
+    t1 = F.mul(t1, z3)
+    y3 = F.add(t1, y3)
+    t0 = F.mul(t0, t3)
+    z3 = F.mul(z3, t4)
+    z3 = F.add(z3, t0)
+    Point(x3, y3, z3)
+  }
+
+  // RCB Algorithm 4 (a = -3): 12 multiplications, 2 by b.
+  fun addAm3(p: Point, q: Point): Point {
+    var t0 = F.mul(p.x, q.x)
+    var t1 = F.mul(p.y, q.y)
+    var t2 = F.mul(p.z, q.z)
+    var t3 = F.mul(F.add(p.x, p.y), F.add(q.x, q.y))
+    var t4 = F.add(t0, t1)
+    t3 = F.sub(t3, t4)
+    t4 = F.mul(F.add(p.y, p.z), F.add(q.y, q.z))
+    var x3 = F.add(t1, t2)
+    t4 = F.sub(t4, x3)
+    x3 = F.mul(F.add(p.x, p.z), F.add(q.x, q.z))
+    var y3 = F.add(t0, t2)
+    y3 = F.sub(x3, y3)
+    var z3 = F.mul(BM, t2)
+    x3 = F.sub(y3, z3)
+    z3 = F.add(x3, x3)
+    x3 = F.add(x3, z3)
+    z3 = F.sub(t1, x3)
+    x3 = F.add(t1, x3)
+    y3 = F.mul(BM, y3)
+    t1 = F.add(t2, t2)
+    t2 = F.add(t1, t2)
+    y3 = F.sub(y3, t2)
+    y3 = F.sub(y3, t0)
+    t1 = F.add(y3, y3)
+    y3 = F.add(t1, y3)
+    t1 = F.add(t0, t0)
+    t0 = F.add(t1, t0)
+    t0 = F.sub(t0, t2)
+    t1 = F.mul(t4, y3)
+    t2 = F.mul(t0, y3)
+    y3 = F.mul(x3, z3)
+    y3 = F.add(y3, t2)
+    x3 = F.mul(t3, x3)
+    x3 = F.sub(x3, t1)
+    z3 = F.mul(t4, z3)
+    t1 = F.mul(t3, t0)
+    z3 = F.add(z3, t1)
+    Point(x3, y3, z3)
+  }
+
+  // RCB Algorithm 1 (any a): 12 multiplications, 3 by a, 2 by 3b.
+  fun addAny(p: Point, q: Point): Point {
+    var t0 = F.mul(p.x, q.x)
+    var t1 = F.mul(p.y, q.y)
+    var t2 = F.mul(p.z, q.z)
+    var t3 = F.mul(F.add(p.x, p.y), F.add(q.x, q.y))
+    var t4 = F.add(t0, t1)
+    t3 = F.sub(t3, t4)
+    t4 = F.mul(F.add(p.x, p.z), F.add(q.x, q.z))
+    var t5 = F.add(t0, t2)
+    t4 = F.sub(t4, t5)
+    t5 = F.mul(F.add(p.y, p.z), F.add(q.y, q.z))
+    var x3 = F.add(t1, t2)
+    t5 = F.sub(t5, x3)
+    var z3 = F.mul(AM, t4)
+    x3 = F.mul(B3, t2)
+    z3 = F.add(x3, z3)
+    x3 = F.sub(t1, z3)
+    z3 = F.add(t1, z3)
+    var y3 = F.mul(x3, z3)
+    t1 = F.add(t0, t0)
+    t1 = F.add(t1, t0)
+    t2 = F.mul(AM, t2)
+    t4 = F.mul(B3, t4)
+    t1 = F.add(t1, t2)
+    t2 = F.sub(t0, t2)
+    t2 = F.mul(AM, t2)
+    t4 = F.add(t4, t2)
+    t0 = F.mul(t1, t4)
+    y3 = F.add(y3, t0)
+    t0 = F.mul(t5, t4)
+    x3 = F.mul(t3, x3)
+    x3 = F.sub(x3, t0)
+    t0 = F.mul(t3, t1)
+    z3 = F.mul(t5, z3)
+    z3 = F.add(z3, t0)
+    Point(x3, y3, z3)
+  }
+
+  // Doubling (RCB Algorithms 9, 6 and 3): complete like the addition (the identity and
+  // every other point double correctly), with fewer products.
+
+  // RCB Algorithm 9 (a = 0): 6 multiplications, 2 squarings, 1 by 3b.
+  fun dblA0(p: Point): Point {
+    var t0 = F.sq(p.y)
+    var z3 = F.add(t0, t0)
+    z3 = F.add(z3, z3)
+    z3 = F.add(z3, z3)
+    var t1 = F.mul(p.y, p.z)
+    var t2 = F.sq(p.z)
+    t2 = F.mul(B3, t2)
+    var x3 = F.mul(t2, z3)
+    var y3 = F.add(t0, t2)
+    z3 = F.mul(t1, z3)
+    t1 = F.add(t2, t2)
+    t2 = F.add(t1, t2)
+    t0 = F.sub(t0, t2)
+    y3 = F.mul(t0, y3)
+    y3 = F.add(x3, y3)
+    t1 = F.mul(p.x, p.y)
+    x3 = F.mul(t0, t1)
+    x3 = F.add(x3, x3)
+    Point(x3, y3, z3)
+  }
+
+  // RCB Algorithm 6 (a = -3): 8 multiplications, 3 squarings, 2 by b.
+  fun dblAm3(p: Point): Point {
+    var t0 = F.sq(p.x)
+    var t1 = F.sq(p.y)
+    var t2 = F.sq(p.z)
+    var t3 = F.mul(p.x, p.y)
+    t3 = F.add(t3, t3)
+    var z3 = F.mul(p.x, p.z)
+    z3 = F.add(z3, z3)
+    var y3 = F.mul(BM, t2)
+    y3 = F.sub(y3, z3)
+    var x3 = F.add(y3, y3)
+    y3 = F.add(x3, y3)
+    x3 = F.sub(t1, y3)
+    y3 = F.add(t1, y3)
+    y3 = F.mul(x3, y3)
+    x3 = F.mul(x3, t3)
+    t3 = F.add(t2, t2)
+    t2 = F.add(t2, t3)
+    z3 = F.mul(BM, z3)
+    z3 = F.sub(z3, t2)
+    z3 = F.sub(z3, t0)
+    t3 = F.add(z3, z3)
+    z3 = F.add(z3, t3)
+    t3 = F.add(t0, t0)
+    t0 = F.add(t3, t0)
+    t0 = F.sub(t0, t2)
+    t0 = F.mul(t0, z3)
+    y3 = F.add(y3, t0)
+    t0 = F.mul(p.y, p.z)
+    t0 = F.add(t0, t0)
+    z3 = F.mul(t0, z3)
+    x3 = F.sub(x3, z3)
+    z3 = F.mul(t0, t1)
+    z3 = F.add(z3, z3)
+    z3 = F.add(z3, z3)
+    Point(x3, y3, z3)
+  }
+
+  // RCB Algorithm 3 (any a): 8 multiplications, 3 squarings, 3 by a, 2 by 3b.
+  fun dblAny(p: Point): Point {
+    var t0 = F.sq(p.x)
+    var t1 = F.sq(p.y)
+    var t2 = F.sq(p.z)
+    var t3 = F.mul(p.x, p.y)
+    t3 = F.add(t3, t3)
+    var z3 = F.mul(p.x, p.z)
+    z3 = F.add(z3, z3)
+    var x3 = F.mul(AM, z3)
+    var y3 = F.mul(B3, t2)
+    y3 = F.add(x3, y3)
+    x3 = F.sub(t1, y3)
+    y3 = F.add(t1, y3)
+    y3 = F.mul(x3, y3)
+    x3 = F.mul(t3, x3)
+    z3 = F.mul(B3, z3)
+    t2 = F.mul(AM, t2)
+    t3 = F.sub(t0, t2)
+    t3 = F.mul(AM, t3)
+    t3 = F.add(t3, z3)
+    z3 = F.add(t0, t0)
+    t0 = F.add(z3, t0)
+    t0 = F.add(t0, t2)
+    t0 = F.mul(t0, t3)
+    y3 = F.add(y3, t0)
+    t2 = F.mul(p.y, p.z)
+    t2 = F.add(t2, t2)
+    t0 = F.mul(t2, t3)
+    x3 = F.sub(x3, t0)
+    z3 = F.mul(t2, t1)
+    z3 = F.add(z3, z3)
+    z3 = F.add(z3, z3)
+    Point(x3, y3, z3)
+  }
+
+  // ---- affine coordinates --------------------------------------------------------------
+
+  // y^2 = x^3 + a x + b
+  fun onCurve(x: Array<U64, F.W>, y: Array<U64, F.W>): Bool {
+    val rhs = F.add(F.mul(F.add(F.sq(x), AM), x), BM)
+    F.eq(F.sq(y), rhs)
+  }
+  fun fromAffine(x: Array<U64, F.W>, y: Array<U64, F.W>): Point = Point(x, y, F.ONE)
+  // (x, y, 1), and ok = false for the identity
+  fun toAffine(p: Point): CheckedPoint {
+    val zi = F.inv(p.z)
+    CheckedPoint(!isIdentity(p), Point(F.mul(p.x, zi), F.mul(p.y, zi), F.ONE))
+  }
+
+  // ---- scalar multiplication -------------------------------------------------------------
+
+  // [1] p, [2] p, ..., [16] p (t[j - 1] = [j] p): even multiples by doubling.
+  fun table(p: Point): Array<Point, 16> {
+    var t: Array<Point, 16> = [p; 16]
+    for (j in 2u32 until 17) {
+      if (j % 2 == 0u32) { t[j - 1] = dbl(t[j / 2 - 1]) } else { t[j - 1] = add(t[j - 2], p) }
+    }
+    t
+  }
+
+  // Signed windows (Booth recoding, w = 5): k = sum d_i 32^i with d_i in [-16, 16], where
+  // d_i = b(5i - 1) + b(5i) + 2 b(5i + 1) + 4 b(5i + 2) + 8 b(5i + 3) - 16 b(5i + 4) for the
+  // bits b of k (b(-1) = 0). NW windows cover every bit of an S.W-limb scalar with the top
+  // bit of the last window zero.
+  const NW: U32 = 64 * S.W / 5 + 1
+  // bit b of k (0 past the top); b is public
+  inline fun bitAt(k: &Array<U64, S.W>, b: U32): U64 =
+    if (b >= 64 * S.W) { 0u64 } else { (k[b / 64] >> (b % 64).toU64()) & 1 }
+  // the six bits b(5i - 1) .. b(5i + 4) of window i
+  inline fun window(k: &Array<U64, S.W>, i: U32): U64 {
+    var x = 0u64
+    for (j in 0u32 until 6) {
+      if (5 * i + j >= 1u32) { x = x | (bitAt(k, 5 * i + j - 1) << j.toU64()) }
+    }
+    x
+  }
+  // [d] p for the digit of the window bits x, from the table of p, constant time: every
+  // entry is read, the sign applied by a conditional negation.
+  inline fun lookup(t: &Array<Point, 16>, x: U64): Point {
+    val neg = (x >> 5) == 1u64
+    val h = (x + 1) >> 1
+    val mag = select(neg, 32u64 -% h, h)
+    var r = IDENTITY
+    for (i in 0u32 until 16) { r = choose((i + 1).toU64() == mag, t[i], r) }
+    Point(r.x, F.choose(neg, F.neg(r.y), r.y), r.z)
+  }
+  // [32] p: for a = 0 and a = -3 the five doublings run in Jacobian coordinates
+  // (x = X / Z^2, y = Y / Z^3; dbl-2009-l, 2M + 5S, and dbl-2001-b, 3M + 5S, of the
+  // Explicit-Formulas Database), entered by (X Z, Y Z^2, Z) and left by (X Z, Y, Z^3).
+  // Doubling never meets an exceptional case (no point of a prime-order group has
+  // y = 0); the identity becomes (0, 0, 0) there, so it is mapped back explicitly. The
+  // table additions stay the complete projective formulas.
+  inline fun dbl5(p: Point): Point = if (A_ZERO || A_MINUS3) { dbl5J(p) } else {
+    dbl(dbl(dbl(dbl(dbl(p)))))
+  }
+  fun dbl5J(p: Point): Point {
+    var x = F.mul(p.x, p.z)
+    var y = F.mul(p.y, F.sq(p.z))
+    var z = p.z
+    for (i in 0u32 until 5) {
+      if (A_ZERO) {
+        val a = F.sq(x)
+        val b = F.sq(y)
+        val c = F.sq(b)
+        val d = F.dbl(F.sub(F.sub(F.sq(F.add(x, b)), a), c))
+        val e = F.add(F.dbl(a), a)
+        val f = F.sq(e)
+        val x3 = F.sub(f, F.dbl(d))
+        val c8 = F.dbl(F.dbl(F.dbl(c)))
+        z = F.dbl(F.mul(y, z))
+        y = F.sub(F.mul(e, F.sub(d, x3)), c8)
+        x = x3
+      } else {
+        val delta = F.sq(z)
+        val gamma = F.sq(y)
+        val beta = F.mul(x, gamma)
+        val t = F.mul(F.sub(x, delta), F.add(x, delta))
+        val alpha = F.add(F.dbl(t), t)
+        val b4 = F.dbl(F.dbl(beta))
+        val x3 = F.sub(F.sq(alpha), F.dbl(b4))
+        z = F.sub(F.sub(F.sq(F.add(y, z)), gamma), delta)
+        val g8 = F.dbl(F.dbl(F.dbl(F.sq(gamma))))
+        y = F.sub(F.mul(alpha, F.sub(b4, x3)), g8)
+        x = x3
+      }
+    }
+    val r = Point(F.mul(x, z), y, F.mul(F.sq(z), z))
+    choose(F.isZero(z), IDENTITY, r)
+  }
+
+  // [k] p for a plain integer k (S.W little-endian limbs, any value), constant time in k
+  // and p: by the endomorphism where the curve has one, else `mulPlain`.
+  fun mul(p: Point, k: Array<U64, S.W>): Point =
+    if (HAS_GLV) { mulGlv(p, k) } else { mulPlain(p, k) }
+
+  // [k] p: signed 5-bit windows from the top, five doublings and one table addition per
+  // window.
+  fun mulPlain(p: Point, k: Array<U64, S.W>): Point {
+    val t = table(p)
+    var r = lookup(t, window(k, NW - 1))
+    for (w in 1u32 until NW) {
+      r = add(dbl5(r), lookup(t, window(k, NW - 1 - w)))
+    }
+    r
+  }
+
+  // [k1] p + [k2] q (Shamir's trick: one chain of doublings for both), constant time.
+  fun mul2(p: Point, k1: Array<U64, S.W>, q: Point, k2: Array<U64, S.W>): Point {
+    val tp = table(p)
+    val tq = table(q)
+    var r = add(lookup(tp, window(k1, NW - 1)), lookup(tq, window(k2, NW - 1)))
+    for (w in 1u32 until NW) {
+      val i = NW - 1 - w
+      r = add(add(dbl5(r), lookup(tp, window(k1, i))), lookup(tq, window(k2, i)))
+    }
+    r
+  }
+
+  // ---- the GLV endomorphism (Gallant, Lambert, Vanstone, CRYPTO 2001) ------------------
+  //
+  // For a curve with a = 0 and p = 1 mod 3 (secp256k1), (x, y) -> (beta x, y) is [lambda]
+  // on the group, beta a cube root of unity in F and lambda one in S. BETA is beta (all
+  // zero: no endomorphism, the plain windows), LAMBDA, MB1 = -b1, MB2 = -b2, G1 and G2
+  // (libsecp256k1's `secp256k1_scalar_split_lambda`): k = k1 + k2 lambda mod n with
+  // c1 = round(k g1 / 2^(64 (S.W + 2))), c2 = round(k g2 / 2^(64 (S.W + 2))),
+  // k2 = c1 (-b1) + c2 (-b2), k1 = k - k2 lambda, and |k1|, |k2| < 2^(32 S.W) (below 2^128
+  // for secp256k1, proven there and checked in tests/crypto/ecdsa_ref.py). Both halves
+  // share one chain of 32 S.W doublings: half the doublings of `mulPlain`.
+
+  const HAS_GLV: Bool = !F.ceq(BETA, F.ZERO)
+  const BETAM: Array<U64, F.W> = F.cmont(BETA)
+  const NH: U32 = 32 * S.W / 5 + 1                    // windows of a half
+  const SW2: U32 = 2 * S.W
+
+  // round(k g / 2^(64 (S.W + 2))) for plain k and g (S.W limbs each), constant time.
+  fun mulShiftRound(k: &Array<U64, S.W>, g: &Array<U64, S.W>): Array<U64, S.W> {
+    var t: Array<U64, SW2> = [0; SW2]
+    for (i in 0u32 until S.W) {
+      var c = 0u64
+      for (j in 0u32 until S.W) {
+        val lo = k[j] *% g[i]
+        val hi = mulHi(k[j], g[i])
+        val (s1, c1) = addCarry(t[i + j], lo, false)
+        val (s2, c2) = addCarry(s1, c, false)
+        t[i + j] = s2
+        c = hi +% select(c1, 1u64, 0u64) +% select(c2, 1u64, 0u64)
+      }
+      t[i + S.W] = c
+    }
+    var r: Array<U64, S.W> = [0; S.W]
+    var cy = (t[S.W + 1] >> 63) == 1u64             // the rounding bit
+    for (i in 0u32 until S.W - 2) {
+      val (v, co) = addCarry(t[S.W + 2 + i], 0, cy)
+      r[i] = v
+      cy = co
+    }
+    r
+  }
+
+  // x > (n - 1) / 2 for a plain x < n
+  inline fun high(x: &Array<U64, S.W>): Bool {
+    var b = false
+    for (i in 0u32 until S.W) {
+      val (_, bo) = subBorrow(S.HALF[i], x[i], b)
+      b = bo
+    }
+    b
+  }
+
+  // [k] p by the endomorphism, constant time in k and p.
+  fun mulGlv(p: Point, k0: Array<U64, S.W>): Point {
+    // k mod n (k < 2^(64 S.W) < 2 n), then the split; plain residues throughout (a
+    // Montgomery product of a Montgomery-form and a plain factor is the plain product)
+    var d: Array<U64, S.W> = [0; S.W]
+    var bo = false
+    for (i in 0u32 until S.W) {
+      val (v, o) = subBorrow(k0[i], S.M[i], bo)
+      d[i] = v
+      bo = o
+    }
+    val k = S.choose(bo, k0, d)
+    val c1 = mulShiftRound(k, G1)
+    val c2 = mulShiftRound(k, G2)
+    val r2 = S.add(S.mul(S.toMont(c1), MB1), S.mul(S.toMont(c2), MB2))
+    val r1 = S.sub(k, S.mul(S.toMont(r2), LAMBDA))
+    val n1 = high(r1)
+    val n2 = high(r2)
+    val k1 = S.choose(n1, S.neg(r1), r1)
+    val k2 = S.choose(n2, S.neg(r2), r2)
+    // tables of p and of lambda p = (beta X : Y : Z), the halves' signs folded in
+    val t1 = table(Point(p.x, F.choose(n1, F.neg(p.y), p.y), p.z))
+    var t2 = t1
+    for (j in 0u32 until 16) {
+      t2[j] = Point(F.mul(t1[j].x, BETAM), F.choose(n1 != n2, F.neg(t1[j].y), t1[j].y), t1[j].z)
+    }
+    var r = add(lookup(t1, window(k1, NH - 1)), lookup(t2, window(k2, NH - 1)))
+    for (w in 1u32 until NH) {
+      val i = NH - 1 - w
+      r = add(add(dbl5(r), lookup(t1, window(k1, i))), lookup(t2, window(k2, i)))
+    }
+    r
+  }
+
+  // ---- SEC 1 encodings (§2.3.3, §2.3.4) -------------------------------------------------
+
+  // 04 || x || y of an affine point (the identity has no encoding: ok = false)
+  fun encode(out: &mut Array<U8, ENC>, p: Point): Bool {
+    val a = toAffine(p)
+    val xb = F.toBytes(a.p.x)
+    val yb = F.toBytes(a.p.y)
+    out[0] = 4
+    for (i in 0u32 until F.BYTES) {
+      out[1 + i] = xb[i]
+      out[1 + F.BYTES + i] = yb[i]
+    }
+    a.ok
+  }
+
+  // A point from its first `len` bytes: 04 || x || y (len = ENC) or 02/03 || x (len = COMP,
+  // y recovered by a square root, 03 for an odd y). Fails unless the coordinates are
+  // canonical and the point is on the curve. Not constant time in the encoding (public).
+  fun decode(b: &Array<U8, ENC>, len: U32): CheckedPoint {
+    var xb: Array<U8, F.BYTES> = [0; F.BYTES]
+    var yb: Array<U8, F.BYTES> = [0; F.BYTES]
+    for (i in 0u32 until F.BYTES) {
+      xb[i] = b[1 + i]
+      yb[i] = b[1 + F.BYTES + i]
+    }
+    val x = F.fromBytes(xb)
+    if (len == ENC && b[0] == 4u8) {
+      val y = F.fromBytes(yb)
+      val ok = x.ok && y.ok && onCurve(x.v, y.v)
+      return CheckedPoint(ok, fromAffine(x.v, y.v))
+    }
+    if (len == COMP && (b[0] == 2u8 || b[0] == 3u8)) {
+      val rhs = F.add(F.mul(F.add(F.sq(x.v), AM), x.v), BM)
+      val r = F.sqrt(rhs)
+      val odd = b[0] == 3u8
+      val y = F.choose(F.sgn0(r.v) == odd, r.v, F.neg(r.v))
+      return CheckedPoint(x.ok && r.ok, fromAffine(x.v, y))
+    }
+    CheckedPoint(false, IDENTITY)
+  }
+
+  // ---- ECDSA verification (SEC 1 §4.1.4), ECDH (SEC 1 §3.3.1) --------------------------
+
+  // The plain integer x (F.W limbs) reduced mod n, when x < 2 n (true for every curve here:
+  // x < p < 2 n), as S.W limbs.
+  fun reduceToScalar(x: Array<U64, F.W>): Array<U64, S.W> {
+    var y: Array<U64, S.W> = [0; S.W]
+    var hi = 0u64                                  // the limbs of x above S.W
+    for (i in 0u32 until F.W) {
+      if (i < S.W) { y[i] = x[i] } else { hi = hi | x[i] }
+    }
+    var d: Array<U64, S.W> = [0; S.W]
+    var bo = false
+    for (i in 0u32 until S.W) {
+      val (v, o) = subBorrow(y[i], S.M[i], bo)
+      d[i] = v
+      bo = o
+    }
+    S.choose(bo && hi == 0u64, y, d)               // x < n: keep x
+  }
+
+  // Verify the signature (r, s) (big-endian, S.BYTES each) of the hash e (big-endian,
+  // S.BYTES bytes: the leftmost bits of the hash, SEC 1 §4.1.4 step 5) under the public key
+  // given by its SEC 1 encoding (its first `len` bytes). Variable time: every input is
+  // public.
+  fun ecdsaVerify(pub: &Array<U8, ENC>, len: U32, e: &Array<U8, S.BYTES>,
+    r: &Array<U8, S.BYTES>, s: &Array<U8, S.BYTES>): Bool {
+    val q = decode(pub, len)
+    val rr = S.fromBytes(r)
+    val ss = S.fromBytes(s)
+    if (!q.ok || !rr.ok || !ss.ok || S.isZero(rr.v) || S.isZero(ss.v)) { return false }
+    // e as an integer, reduced mod n (e < 2^bits(n) < 2 n)
+    var ei: Array<U64, S.W> = [0; S.W]
+    for (i in 0u32 until S.BYTES) {
+      val k = S.BYTES - 1 - i
+      ei[k / 8] = ei[k / 8] | (e[i].toU64() << (8 * (k % 8)).toU64())
+    }
+    var d: Array<U64, S.W> = [0; S.W]
+    var bo = false
+    for (i in 0u32 until S.W) {
+      val (v, o) = subBorrow(ei[i], S.M[i], bo)
+      d[i] = v
+      bo = o
+    }
+    val em = S.toMont(S.choose(bo, ei, d))
+    val w = S.inv(ss.v)
+    val u1 = S.fromMont(S.mul(em, w))
+    val u2 = S.fromMont(S.mul(rr.v, w))
+    val rp = mul2(G, u1, q.p, u2)
+    val a = toAffine(rp)
+    if (!a.ok) { return false }
+    S.eq(reduceToScalar(F.fromMont(a.p.x)), S.fromMont(rr.v))
+  }
+
+  // The ECDH shared secret: the x coordinate (big-endian) of [d] Q for the private key d
+  // (big-endian, S.BYTES) and the peer's public key Q (its SEC 1 encoding, first `len`
+  // bytes). False, and `out` all zero, if Q is not a valid point or the product is the
+  // identity.
+  fun ecdh(out: &mut Array<U8, F.BYTES>, d: &Array<U8, S.BYTES>, pub: &Array<U8, ENC>,
+    len: U32): Bool {
+    val q = decode(pub, len)
+    var k: Array<U64, S.W> = [0; S.W]
+    for (i in 0u32 until S.BYTES) {
+      val j = S.BYTES - 1 - i
+      k[j / 8] = k[j / 8] | (d[i].toU64() << (8 * (j % 8)).toU64())
+    }
+    val a = toAffine(mul(q.p, k))
+    val ok = q.ok && a.ok
+    val x = F.toBytes(a.p.x)
+    for (i in 0u32 until F.BYTES) { out[i] = select(ok, x[i], 0u8) }
+    ok
+  }
+}

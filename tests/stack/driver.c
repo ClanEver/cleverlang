@@ -1,4 +1,4 @@
-/* driver MODE FN N: call export FN of stack.clv with N and print the result.
+/* driver MODE FN N: call export FN of stack.clvr with N and print the result.
    MODE main: on the main thread; a number: on a thread with a stack of that many bytes;
    foreign: on a stack the thread does not know (ucontext), 1 MiB (exit 3
    where the C library has none).

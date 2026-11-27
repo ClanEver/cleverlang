@@ -88,7 +88,7 @@
         <div class="container hero-optical-stage">
           <div class="engine-pill">
             <span class="engine-dot" id="engine-dot"></span>
-            <span id="gpu-badge">Compiled from .clv · clever wgsl + clever js</span>
+            <span id="gpu-badge">Compiled from .clvr · clever wgsl + clever js</span>
           </div>
 
           <div class="hero-prism-overlay">
@@ -102,7 +102,7 @@
           <div class="hero-actions">
             <a href="#act-proof" class="btn btn-primary">Enter the Compiler X-Ray</a>
             <button type="button" class="btn btn-secondary" id="hero-shader-toggle" aria-expanded="false" aria-controls="hero-shader-drawer">
-              Inspect Live Shader (glass_field.clv)
+              Inspect Live Shader (glass_field.clvr)
             </button>
             <a href="#act-velocity" class="btn btn-secondary">53.1&times; Proof Race</a>
           </div>
@@ -111,9 +111,9 @@
           <div class="hero-shader-drawer" id="hero-shader-drawer">
             <div class="code-frame-bar">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <button type="button" class="frame-toggle-btn btn-trust active" role="tab" aria-selected="true" data-hero-shader="clv">glass_field.clv (0 unsafe)</button>
+                <button type="button" class="frame-toggle-btn btn-trust active" role="tab" aria-selected="true" data-hero-shader="clv">glass_field.clvr (0 unsafe)</button>
                 <button type="button" class="frame-toggle-btn" role="tab" aria-selected="false" data-hero-shader="wgsl">glass_field.wgsl (clever wgsl)</button>
-                <button type="button" class="frame-toggle-btn" role="tab" aria-selected="false" data-hero-shader="engine">site_engine.clv (clever js)</button>
+                <button type="button" class="frame-toggle-btn" role="tab" aria-selected="false" data-hero-shader="engine">site_engine.clvr (clever js)</button>
               </div>
               <div class="ior-control" style="color:#A1A1AA;">
                 <label for="ior-slider">Live Prism IOR:</label>
@@ -122,9 +122,9 @@
               </div>
             </div>
             <div class="pane-head pane-head-dark">
-              <span class="mono" style="font-size:12px;color:#A1A1AA;" id="hero-shader-file">website/clever/glass_field.clv</span>
+              <span class="mono" style="font-size:12px;color:#A1A1AA;" id="hero-shader-file">website/clever/glass_field.clvr</span>
               <div style="display:flex;gap:8px;">
-                <a href="clever/glass_field.clv" class="copy-btn copy-btn-dark" target="_blank" rel="noopener">Raw .clv</a>
+                <a href="clever/glass_field.clvr" class="copy-btn copy-btn-dark" target="_blank" rel="noopener">Raw .clvr</a>
                 <a href="generated/glass_field.wgsl" class="copy-btn copy-btn-dark" target="_blank" rel="noopener">Raw .wgsl</a>
                 <a href="generated/site_engine.mjs" class="copy-btn copy-btn-dark" target="_blank" rel="noopener">Raw .mjs</a>
                 <button type="button" class="copy-btn copy-btn-dark" id="hero-shader-copy">Copy</button>
@@ -215,7 +215,7 @@
           <div class="optical-card race-card" id="race-card">
             <div class="race-head">
               <div>
-                <span class="badge badge-emerald" style="margin-bottom:6px;">LIVE WALL-CLOCK RACE · lib/std/hash.clv</span>
+                <span class="badge badge-emerald" style="margin-bottom:6px;">LIVE WALL-CLOCK RACE · lib/std/hash.clvr</span>
                 <h3 style="font-size:1.3rem;">Clever <code>proof by ring</code> vs Lean 4 Kernel Startup &amp; Check</h3>
               </div>
               <button type="button" class="btn btn-primary btn-sm" id="race-replay-btn">Replay 53.1&times; Race</button>
@@ -372,7 +372,7 @@
               </div>
               <div class="xray-pane">
                 <div class="pane-head pane-head-dark">
-                  <span class="mono" style="font-size:12px;color:#FF6B2B;" id="prism-tgt-cmd">$ clever c goldilocks.clv -o goldilocks.c</span>
+                  <span class="mono" style="font-size:12px;color:#FF6B2B;" id="prism-tgt-cmd">$ clever c goldilocks.clvr -o goldilocks.c</span>
                 </div>
                 <pre class="code-pre" style="flex:1;"><code id="prism-tgt-code"></code></pre>
               </div>
@@ -418,9 +418,9 @@
             </div>
             <pre class="code-pre"><code id="cli-install-block">git clone https://github.com/betterclever/cleverlang.git &amp;&amp; cd cleverlang
 lake build
-.lake/build/bin/clever prove examples/goldilocks_laws.clv -o goldilocks.proofs.json
-.lake/build/bin/clever trust examples/goldilocks_laws.clv --use-proofs goldilocks.proofs.json
-.lake/build/bin/clever wgsl tests/wgsl/glass_field.clv -o glass_field.wgsl</code></pre>
+.lake/build/bin/clever prove examples/goldilocks_laws.clvr -o goldilocks.proofs.json
+.lake/build/bin/clever trust examples/goldilocks_laws.clvr --use-proofs goldilocks.proofs.json
+.lake/build/bin/clever wgsl tests/wgsl/glass_field.clvr -o glass_field.wgsl</code></pre>
           </div>
 
           <div class="book-grid" aria-label="The 8-Chapter v0.1 Book">
@@ -475,9 +475,9 @@ lake build
           <div class="footer-col">
             <h4>Clever Engine &amp; Audit</h4>
             <ul>
-              <li><a href="clever/site_engine.clv" target="_blank" rel="noopener">clever/site_engine.clv</a></li>
+              <li><a href="clever/site_engine.clvr" target="_blank" rel="noopener">clever/site_engine.clvr</a></li>
               <li><a href="generated/site_engine.mjs" target="_blank" rel="noopener">generated/site_engine.mjs</a></li>
-              <li><a href="clever/glass_field.clv" target="_blank" rel="noopener">clever/glass_field.clv</a></li>
+              <li><a href="clever/glass_field.clvr" target="_blank" rel="noopener">clever/glass_field.clvr</a></li>
               <li><a href="generated/glass_field.wgsl" target="_blank" rel="noopener">generated/glass_field.wgsl</a></li>
             </ul>
           </div>

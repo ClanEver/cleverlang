@@ -1,5 +1,5 @@
 /* SPEC-v3 §4.6, §4.11: a host's key-value storage for `--caps=host` builds of
- * tests/cases/eff_storage.clv: an open-addressing hash map of 64 slots that holds at most
+ * tests/cases/eff_storage.clvr: an open-addressing hash map of 64 slots that holds at most
  * 16 keys (a new key is refused when it is full, as the program's model `Table` refuses it).
  * It implements the members' host symbols `storage_get`, `storage_set` and `storage_remove`;
  * `storage_host_reset` empties it and `storage_host_dump` lists its entries. Written for the

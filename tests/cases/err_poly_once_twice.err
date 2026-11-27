@@ -1,1 +1,1 @@
-err_poly_once_twice.clv:2:21: the `once` function parameter `f` may be used 2 times on one path of `twice`; a `once` function is called or passed on at most once (SPEC-v3 §3.5)
+err_poly_once_twice.clvr:2:21: the `once` function parameter `f` may be used 2 times on one path of `twice`; a `once` function is called or passed on at most once (SPEC-v3 §3.5)

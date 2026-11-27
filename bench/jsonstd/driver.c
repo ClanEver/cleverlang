@@ -1,4 +1,4 @@
-/* bench/jsonstd: time one export of jsonstd.clv, with the command line of
+/* bench/jsonstd: time one export of jsonstd.clvr, with the command line of
  * bench/jsonstd/rust (parse FILE REPS | stringify FILE REPS | encode N REPS | decode FILE REPS).
  * Prints `clever result best_seconds` (see below for what one rep is). stringify and encode write their
  * text to FILE.out.clever and people-N.clever. */

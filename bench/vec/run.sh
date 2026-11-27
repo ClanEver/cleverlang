@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Container and collections benchmark (SPEC-v3 §2.13, §17.4): bench/vec/vec.clv compiled by
+# Container and collections benchmark (SPEC-v3 §2.13, §17.4): bench/vec/vec.clvr compiled by
 # `clever c` + clang -O3 -mcpu=native against the same work on Rust's Vec, slice::sort
 # (driftsort), sort_unstable (ipnsort), binary search, VecDeque, BinaryHeap and BTreeMap, and
 # for sortByKey the radix crates radsort 0.1.1 and voracious_radix_sort 1.2.1 (RADIX=radsort|
@@ -25,7 +25,7 @@ OPS=${OPS:-recPush recIter recSort recSortU recSortKey strPush strSort strSortU 
 NS=${NS:-10000 100000 1000000}
 OUT=out/vecbench
 mkdir -p "$OUT"
-.lake/build/bin/clever c bench/vec/vec.clv -o "$OUT/vec.c"
+.lake/build/bin/clever c bench/vec/vec.clvr -o "$OUT/vec.c"
 $CC -std=c11 $CFLAGS -w "$OUT/vec.c" bench/vec/driver.c -o "$OUT/vec"
 (cd bench/vec/rust && cargo build --release --offline -q &&
   cargo build --release --offline -q --features mi --target-dir target/mi)

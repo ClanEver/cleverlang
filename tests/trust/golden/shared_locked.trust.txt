@@ -13,42 +13,42 @@ trusted    C compiler               the host's C compiler (identity left out: --
            libc                     calloc, free, mmap and mprotect
            CPU                      executes the instructions as documented
 
-function Book$add  (tests/cases/shared_locked.clv:5)
+function Book$add  (tests/cases/shared_locked.clvr:5)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (10 items), validated
-function Book$note  (tests/cases/shared_locked.clv:9)
+function Book$note  (tests/cases/shared_locked.clvr:9)
   checks      remaining      none
   schedule    reordered      1 regions (8 items), validated
-function Book$keep  (tests/cases/shared_locked.clv:10)
+function Book$keep  (tests/cases/shared_locked.clvr:10)
   checks      remaining      none
   schedule    reordered      1 regions (9 items), validated
-function Book$copyLog  (tests/cases/shared_locked.clv:12)
+function Book$copyLog  (tests/cases/shared_locked.clvr:12)
   checks      remaining      none
   schedule    reordered      1 regions (11 items), validated
-function Book$summary  (tests/cases/shared_locked.clv:13)
+function Book$summary  (tests/cases/shared_locked.clvr:13)
   checks      remaining      overflow 4
   schedule    reordered      1 regions (18 items), validated
-function use  (tests/cases/shared_locked.clv:16)
+function use  (tests/cases/shared_locked.clvr:16)
   checks      remaining      overflow 6
   schedule    reordered      6 regions (97 items), validated
-function one  (tests/cases/shared_locked.clv:38)
+function one  (tests/cases/shared_locked.clvr:38)
   checks      remaining      overflow 6
   schedule    reordered      1 regions (27 items), validated
-function clv$locked$Book$add  (tests/cases/shared_locked.clv:0)
+function clv$locked$Book$add  (tests/cases/shared_locked.clvr:0)
   checks      remaining      overflow 2
   schedule    reordered      1 regions (11 items), validated
-function clv$locked$Book$note  (tests/cases/shared_locked.clv:0)
+function clv$locked$Book$note  (tests/cases/shared_locked.clvr:0)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function clv$locked$Book$keep  (tests/cases/shared_locked.clv:0)
+function clv$locked$Book$keep  (tests/cases/shared_locked.clvr:0)
   checks      remaining      none
   schedule    reordered      1 regions (13 items), validated
-function clv$locked$Book$lastOne  (tests/cases/shared_locked.clv:0)
+function clv$locked$Book$lastOne  (tests/cases/shared_locked.clvr:0)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function clv$locked$Book$copyLog  (tests/cases/shared_locked.clv:0)
+function clv$locked$Book$copyLog  (tests/cases/shared_locked.clvr:0)
   checks      remaining      none
   schedule    reordered      1 regions (10 items), validated
-function clv$locked$Book$summary  (tests/cases/shared_locked.clv:0)
+function clv$locked$Book$summary  (tests/cases/shared_locked.clvr:0)
   checks      remaining      overflow 4
   schedule    reordered      1 regions (12 items), validated

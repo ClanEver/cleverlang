@@ -8,7 +8,7 @@
 # compile time, and the stand-alone bodies of `inline fun`s (pasta's `row`, x25519's
 # `feRow`). Re-pinned 2026-11-10 (assurance) with that change:
 # - vesta 118 -> 432: the source grew, the compiler did not regress. The same compiler on
-#   vesta.clv as of each step: 41e0b06 (when 118 was pinned) 77; 49b6be2 (batched running
+#   vesta.clvr as of each step: 41e0b06 (when 118 was pinned) 77; 49b6be2 (batched running
 #   sums) 276; 8274e07 (fixed-base MSM, + vesta_msm_fixed*, vesta_prepare, placeFixed, ...)
 #   451; 0b9773c (records, safegcd) 432. The per-function pins below and in vesta.toml
 #   (roundBuckets 37, finishLevel 9) and every count pin are unchanged or lower.
@@ -28,21 +28,21 @@
 [[expect]]
 name  = "vesta static trap sites"
 kind  = "static"
-build = "clever c lib/crypto/vesta.clv"
+build = "clever c lib/crypto/vesta.clvr"
 value = 890
 tolerance = 0
 
 [[expect]]
 name  = "x25519 static trap sites"
 kind  = "static"
-build = "clever c lib/crypto/x25519.clv"
+build = "clever c lib/crypto/x25519.clvr"
 value = 0
 tolerance = 0
 
 [[expect]]
 name  = "pasta static trap sites"
 kind  = "static"
-build = "clever c lib/crypto/pasta.clv"
+build = "clever c lib/crypto/pasta.clvr"
 value = 0
 tolerance = 0
 
@@ -54,7 +54,7 @@ tolerance = 0
 [[expect]]
 name  = "vesta msm 2048 c=9 check executions"
 kind  = "count"
-build = "clever c --count-checks lib/crypto/vesta.clv"
+build = "clever c --count-checks lib/crypto/vesta.clvr"
 driver = "tests/perf/drivers/vesta_msm.c"
 setup = "python3 bench/crypto/pasta/msm_census.py --data-only --n 2048"
 args  = ["{setup}", "2048", "9"]
@@ -63,19 +63,19 @@ value = 923094
 tolerance = 0
 
 # SPEC-v3 §1.2: a value class's invariant is a fact about its field inside a function taking
-# one (tests/cases/adt_vc_facts.clv): the bounds check of `table[pct.v]`, the overflow checks
+# one (tests/cases/adt_vc_facts.clvr): the bounds check of `table[pct.v]`, the overflow checks
 # of `100 - pct.v` and the shift and overflow checks of `bucketsIn` go, while the overflow
 # check of `pct.v + x` stays: 14 sites without the facts, 9 with them (2026-11-13). The helpers
 # are inlined into the exports, so the pin is of the whole program.
 [[expect]]
 name  = "value-class facts: adt_vc_facts static trap sites"
 kind  = "static"
-build = "clever c tests/cases/adt_vc_facts.clv"
+build = "clever c tests/cases/adt_vc_facts.clvr"
 value = 9
 tolerance = 0
 
 # SPEC-v1 §6.4: a loop that does not change a `Buf` variable's length sees one length
-# (Lower.stableBufs, 2026-11-15): in tests/cases/loop_buf_len.clv the bounds checks of
+# (Lower.stableBufs, 2026-11-15): in tests/cases/loop_buf_len.clvr the bounds checks of
 # `sumFrom` (`for (i in lo until b.len)`), `bump` (read and write of `b[i]`), `rotate` (the
 # two of `b.swap(i - 1, i)`), `sumWhile` (`while (i < b.len)`, and its measure's overflow
 # check) and `sumRange` (`requires hi <= b.len`, `for (i in lo until hi)`) go; the check of
@@ -83,6 +83,6 @@ tolerance = 0
 [[expect]]
 name  = "loop length facts: loop_buf_len static trap sites"
 kind  = "static"
-build = "clever c tests/cases/loop_buf_len.clv"
+build = "clever c tests/cases/loop_buf_len.clvr"
 value = 12
 tolerance = 0

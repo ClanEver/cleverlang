@@ -8,7 +8,7 @@ Each file holds `[[expect]]` entries:
 
   name      = "vesta msm 2048 c=9 check executions"
   kind      = "count"               # static | count | instructions | time-ratio
-  build     = "clever c --count-checks lib/crypto/vesta.clv"   # always a `clever c` line
+  build     = "clever c --count-checks lib/crypto/vesta.clvr"   # always a `clever c` line
   driver    = "tests/perf/drivers/vesta_msm.c"   # count, instructions, time-ratio
   setup     = "python3 bench/crypto/pasta/msm_census.py --data-only --n 2048"
               # optional: its last line of output replaces {setup} in args and stdout
@@ -79,9 +79,9 @@ def parse_build(build, opt_off):
     if w[:2] != ["clever", "c"]:
         raise measure.Fail(f"build must be a `clever c ...` line: {build!r}")
     rest = w[2:]
-    srcs = [x for x in rest if x.endswith(".clv")]
+    srcs = [x for x in rest if x.endswith(".clvr")]
     if len(srcs) != 1:
-        raise measure.Fail(f"build names no single .clv source: {build!r}")
+        raise measure.Fail(f"build names no single .clvr source: {build!r}")
     flags = [x for x in rest if x != srcs[0]]
     if opt_off:
         flags += ["--opt-off", opt_off]

@@ -1,0 +1,120 @@
+// SPEC-v3 §4.13 (2026-11-15), §17.12: the system half of the standard library over the
+// three hosts. Random access, `truncate`, `sync`, `rename`, `syncDir`, `mtime` and append
+// mode on a real file; lib/std/io.clvr's BufWriter and BufReader over `Fs` and over standard
+// input; lib/std/log.clvr's record log over `Fs` (three records committed, one not, then
+// recovered); the wall clock as a calendar time; an environment variable; the exit status.
+// tests/io/sys.sh runs it with CLEVER_CLOCK / --clock, SYSIO_NAME and an input, and compares
+// standard output, the files left and the status with tests/io/sys/fs.*.
+import std.*
+
+fun say(out: &mut Out, what: &Bytes, v: U64) {
+  out.write(what)
+  out.write(b" ")
+  out.printU64(v)
+}
+
+partial fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  if (args.len() == 1u64 && args.bytes(0u64) == b"links") {
+    val linked = fs.fileSize(b"linked")
+    if (!(linked is FileSize.Found) || linked.bytes != 7u64 ||
+        !(fs.fileSize(b"dangling") is FileSize.Failed) ||
+        !(fs.fileSize(b"cyclic") is FileSize.Failed) ||
+        fs.size(b"linked") != 7u64 || fs.size(b"dangling") != fsFail) { return 6u8 }
+    return 0u8
+  }
+  // random access in a file opened to read and write
+  val h = fs.open(b"data.bin", 3)
+  val empty = fs.fileSize(b"data.bin")
+  if (!(empty is FileSize.Found) || empty.bytes != 0u64) { return 6u8 }
+  say(out, b"writeAt", fs.writeAt(h, 4, b"WXYZ"))
+  say(out, b"writeAt", fs.writeAt(h, 0, b"ab"))
+  var buf = Bytes.zeros(8)
+  say(out, b"readAt", fs.readAt(h, 1, buf))
+  out.println(buf.sub(5, 2))
+  say(out, b"truncate", fs.truncate(h, 6))
+  say(out, b"seek", fs.seek(h, 2))
+  say(out, b"write", fs.write(h, b"cd"))
+  say(out, b"sync", fs.sync(h))
+  fs.close(h)
+  say(out, b"rename", fs.rename(b"data.bin", b"moved.bin"))
+  say(out, b"gone", fs.size(b"data.bin"))
+  say(out, b"syncDir", fs.syncDir(b"."))
+  say(out, b"mtime known", if (fs.mtime(b"moved.bin") != fsFail) { 1u64 } else { 0u64 })
+  say(out, b"mtime missing", fs.mtime(b"nope"))
+  val a = fs.open(b"moved.bin", 2)
+  fs.write(a, b"!")
+  fs.close(a)
+  say(out, b"size", fs.size(b"moved.bin"))
+  val moved = fs.fileSize(b"moved.bin")
+  if (!(moved is FileSize.Found) || moved.bytes != 7u64 ||
+      !(fs.fileSize(b"data.bin") is FileSize.Missing) ||
+      !(fs.fileSize(b"absent/child") is FileSize.Missing) ||
+      !(fs.fileSize(b"moved.bin/child") is FileSize.Failed) ||
+      !(fs.fileSize(b"../invalid") is FileSize.Failed)) { return 6u8 }
+  if (fs.mkdir(b"directory") != 0u64 ||
+      !(fs.fileSize(b"directory") is FileSize.Failed) ||
+      fs.remove(b"directory") != 0u64) { return 6u8 }
+  say(out, b"readAt on append", fs.readAt(a, 0, buf))
+  // buffered lines through a file
+  val w = fs.open(b"lines.txt", 1)
+  var bw = bufWriterWith(w, 16)
+  for (i in 0u64 until 5u64) {
+    val text = "line number $i\n"
+    bw.write(fs, text.utf8)
+  }
+  say(out, b"flush", bw.flush(fs))
+  fs.close(w)
+  val r = fs.open(b"lines.txt", 0)
+  var br = bufReaderWith(r, 7)
+  var n = 0u64
+  var line = Bytes()
+  while (br.readLine(fs, line) > 0) {
+    n = n + 1
+  }
+  fs.close(r)
+  say(out, b"lines", n)
+  out.write(line)
+  // the record log: three committed, one not
+  val lo = logOpen(fs, b"journal")
+  if (lo == null) { return 1u8 }
+  var log: Log = lo
+  log.append(fs, b"first")
+  log.append(fs, b"second")
+  log.commit(fs)
+  log.append(fs, b"third")
+  log.commit(fs)
+  log.append(fs, b"never committed")
+  log.close(fs)
+  val lo2 = logOpen(fs, b"journal")
+  if (lo2 == null) { return 2u8 }
+  val log2: Log = lo2
+  var off = 0u64
+  var k = 0u64
+  while (k < 10) {
+    var item = Bytes()
+    val next = log2.recordAt(fs, off, item)
+    if (next == fsFail) { break }
+    out.write(b"record ")
+    out.println(item)
+    off = next
+    k = k + 1
+  }
+  say(out, b"log size", fs.size(b"journal.log"))
+  // the wall clock and the monotonic one share the count of readings
+  out.printU64(clock.now())
+  val t1 = dateTimeOfNanos(clock.wallNow()).toIso()
+  out.println(t1.utf8)
+  val t2 = clock.wallDateTime().toIso()
+  out.println(t2.utf8)
+  // the environment
+  val name = args.envString("SYSIO_NAME")
+  if (name != null) { out.println(name.utf8) } else { out.println(b"no name") }
+  if (args.env(b"SYSIO_UNSET") == null) { out.println(b"unset is null") }
+  // standard input as a stream, through a reader
+  var ir = bufReaderWith(0, 5)
+  var all = Bytes()
+  say(out, b"stdin bytes", ir.readAll(inp, all))
+  out.write(all)
+  5u8
+}

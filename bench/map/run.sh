@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Map benchmark (SPEC-v3 §17.1.1): bench/map/map.clv compiled by `clever c` (the B+tree)
+# Map benchmark (SPEC-v3 §17.1.1): bench/map/map.clvr compiled by `clever c` (the B+tree)
 # against the same work on Rust's BTreeMap (bench/map/rust) in its fastest configuration:
 # `--release` with fat LTO, one codegen unit, `-C target-cpu=native`, built twice, with the
 # system allocator and with mimalloc; the ratio is against the faster of the two. Optionally,
@@ -17,10 +17,10 @@ OLD=${2:-}
 CC=${CC:-clang}
 OUT=out/mapbench
 mkdir -p "$OUT"
-.lake/build/bin/clever c bench/map/map.clv -o "$OUT/map.c"
+.lake/build/bin/clever c bench/map/map.clvr -o "$OUT/map.c"
 $CC -std=c11 -O3 -w "$OUT/map.c" bench/map/driver.c -o "$OUT/tree"
 if [[ -n $OLD ]]; then
-  "$OLD" c bench/map/map.clv -o "$OUT/map_old.c"
+  "$OLD" c bench/map/map.clvr -o "$OUT/map_old.c"
   $CC -std=c11 -O3 -w "$OUT/map_old.c" bench/map/driver.c -o "$OUT/old"
 fi
 (cd bench/map/rust && cargo build --release --offline -q &&

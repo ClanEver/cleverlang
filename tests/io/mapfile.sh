@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# SPEC-v3 §4.13: Fs.withMappedFile. mapfile.clv over one generated tree on every host (native,
+# SPEC-v3 §4.13: Fs.withMappedFile. mapfile.clvr over one generated tree on every host (native,
 # native under ASan + UBSan and -DCLEVER_SIM, interpreter twice, wasm): the digests are computed
 # here in Python, the rest follows from the program. Natively 70000 mappings one after the
 # other (Linux allows 65530 at a time). mapfile_rt.c calls the runtime directly: descriptors
 # and mappings on every error path, stale ids, threads (ASan + UBSan, TSan, -DCLEVER_SIM).
-# mapscan.clv: the mapped bytes equal what readAt gives. The trust report names the host
+# mapscan.clvr: the mapped bytes equal what readAt gives. The trust report names the host
 # assumption only for a program that maps on the C target. `--quick` (tests/io/run.sh, the
 # fast tier) leaves out the second runs and sanitizer builds marked `full` below.
 set -euo pipefail
@@ -77,8 +77,8 @@ print("small.txt", digest(rd("small.txt")))
 # the mid file's length, 1 for the missing file, 2 for the directory
 print("reopened", len(mid) + 3)
 PY
-"$CLEVER" c tests/io/mapfile.clv --exe -o "$OUT/mapfile"
-"$CLEVER" wasm tests/io/mapfile.clv -o "$OUT/mapfile.wasm"
+"$CLEVER" c tests/io/mapfile.clvr --exe -o "$OUT/mapfile"
+"$CLEVER" wasm tests/io/mapfile.clvr -o "$OUT/mapfile.wasm"
 grep -q 'extern uint8_t \* clever_fs_map_view' "$OUT/mapfile.c" || fail "the native program does not map"
 RT=(); [ -f runtime/clever_rt.c ] && RT=(runtime/clever_rt.c)
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
@@ -95,7 +95,7 @@ for h in $hosts; do
     native-asan) CLEVER_ROOT=$d "$OUT/mapfile_asan" 500 > "$OUT/$h.out" ;;
     sim) CLEVER_ROOT=$d "$OUT/mapfile_sim" 500 > "$OUT/$h.out" ;;
     sim-asan) CLEVER_ROOT=$d "$OUT/mapfile_sim_asan" $reps > "$OUT/$h.out" ;;
-    interp|interp2) "$CLEVER" run tests/io/mapfile.clv main --root "$d" -- $reps < /dev/null > "$OUT/$h.out" ;;
+    interp|interp2) "$CLEVER" run tests/io/mapfile.clvr main --root "$d" -- $reps < /dev/null > "$OUT/$h.out" ;;
     wasm) CLEVER_ROOT=$d "$NODE" tests/io/main.mjs "$OUT/mapfile.wasm" $reps < /dev/null > "$OUT/$h.out" ;;
   esac
   cmp -s "$OUT/out.want" "$OUT/$h.out" || { diff "$OUT/out.want" "$OUT/$h.out" | head -20; fail "mapfile ($h): output differs"; }
@@ -116,15 +116,15 @@ if [ $full = 1 ]; then
   rt tsan -O1 -g -fsanitize=thread
   rt sim -O1 -g $SAN -DCLEVER_SIM
 fi
-"$CLEVER" c tests/io/mapscan.clv --exe -o "$OUT/mapscan"
+"$CLEVER" c tests/io/mapscan.clvr --exe -o "$OUT/mapscan"
 for f in big.bin exact.bin mid.bin empty.bin; do
   a=$(CLEVER_ROOT=$OUT/want "$OUT/mapscan" map $f 2 2> /dev/null)
   b=$(CLEVER_ROOT=$OUT/want "$OUT/mapscan" read $f 2 2> /dev/null)
   [ "$a" = "$b" ] || fail "mapscan $f: $a mapped, $b read"
 done
-"$CLEVER" trust tests/io/mapscan.clv --no-env > "$OUT/trust.c"
-"$CLEVER" trust tests/io/mapscan.clv --no-env --target wasm > "$OUT/trust.wasm"
-"$CLEVER" trust tests/io/wc.clv --no-env > "$OUT/trust.none"
+"$CLEVER" trust tests/io/mapscan.clvr --no-env > "$OUT/trust.c"
+"$CLEVER" trust tests/io/mapscan.clvr --no-env --target wasm > "$OUT/trust.wasm"
+"$CLEVER" trust tests/io/wc.clvr --no-env > "$OUT/trust.none"
 grep -q 'mapped files .*no other process writes it' "$OUT/trust.c" || fail "the trust report does not name the mapping"
 ! grep -q 'mapped files' "$OUT/trust.wasm" "$OUT/trust.none" || fail "a trust report names a mapping where there is none"
 echo "io map: $n runs agree ($hosts; the runtime under sanitizers); 70000 mappings released"

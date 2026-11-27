@@ -1,4 +1,4 @@
-/* tests/par/run.sh: the nested fork-join programs of tests/cases/conc_nested.clv at sizes
+/* tests/par/run.sh: the nested fork-join programs of tests/cases/conc_nested.clvr at sizes
  * where the work-stealing runtime forks deeply (recursion, a `par for` in a `par for`,
  * parallel `let`s in components, zipped chunks). Prints one line per call: a result or an
  * FNV-1a-64 of the output buffer. Every build and thread count must print the same lines

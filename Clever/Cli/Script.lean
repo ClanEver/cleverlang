@@ -26,10 +26,10 @@ namespace Clever.Cli.Script
 
 def usage : List String :=
   ["clever fmt [--check | --stdout] F...", "clever lsp", "clever const F NAME",
-   "clever gen [--update] F.clv",
+   "clever gen [--update] F.clvr",
    "clever laws F (--explain | --vacuity | --cex) [-n N] [--seed S]",
    "clever script [--test | --native | --interp=spec] F.clvs [--root DIR] [--net FILE] [-- ARGS]",
-   "clever promote F.clvs [-o F.clv]"]
+   "clever promote F.clvs [-o F.clvr]"]
 
 /-- `clever gen [--update] F.clv` (SPEC-v3 §7.4): print the expansions of the `generate`
 lines of F.clv, or write them to F.gen.clv. -/

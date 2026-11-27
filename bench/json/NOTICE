@@ -1,7 +1,7 @@
-bench/json/json.clv adapts material from two projects.
+bench/json/json.clvr adapts material from two projects.
 
 1. The UTF-8 classification tables and lookup algorithm (utf8Check16, utf8Unfinished,
-   utf8Block) are bench/utf8/validate.clv's, adapted from simdutf,
+   utf8Block) are bench/utf8/validate.clvr's, adapted from simdutf,
    src/generic/utf8_validation/utf8_lookup4_algorithm.h, commit
    63e59983e8f7c3eda3e90d0d9b8125f203496cc4 (see bench/utf8/NOTICE for its MIT license).
    Algorithm: John Keiser and Daniel Lemire, "Validating UTF-8 In Less Than One

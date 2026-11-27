@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prints the POW5 table of json.clv: 5^q for q = -342 .. 308 as 128-bit words, the top bit
+"""Prints the POW5 table of json.clvr: 5^q for q = -342 .. 308 as 128-bit words, the top bit
 set, truncated for q >= 0 and rounded up from 2^b / 5^-q for q < 0 (the table of fast_float's
 Eisel-Lemire implementation, recomputed here). check.py tests the result, not this script."""
 vals=[]

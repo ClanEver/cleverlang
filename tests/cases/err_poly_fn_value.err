@@ -1,1 +1,1 @@
-err_poly_fn_value.clv:4:11: `f` is a function parameter: a function-typed value is second class, it can be called or passed on to a template, not stored, returned or used as a value (SPEC-v3 §3.5)
+err_poly_fn_value.clvr:4:11: `f` is a function parameter: a function-typed value is second class, it can be called or passed on to a template, not stored, returned or used as a value (SPEC-v3 §3.5)

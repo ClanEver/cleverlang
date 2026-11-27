@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Expected values for lib/crypto/x448.clv (SPEC-v1 §1.2 rule 5: never from Clever).
+"""Expected values for lib/crypto/x448.clvr (SPEC-v1 §1.2 rule 5: never from Clever).
 
-lib/crypto/x448.clv instantiates the curve kit's generic Montgomery ladder
-(lib/crypto/montcurve.clv) for X448 and, as a second instance, X25519.
+lib/crypto/x448.clvr instantiates the curve kit's generic Montgomery ladder
+(lib/crypto/montcurve.clvr) for X448 and, as a second instance, X25519.
 
 Sources:
   * RFC 7748 §5.2: the two X448 function vectors and the X448 iteration after 1 and 1000

@@ -192,7 +192,9 @@ structure PFile where
 
 def stem (path : String) : String :=
   let base := (path.splitOn "/").getLastD path
-  if base.endsWith ".clv" then (base.dropEnd 4).toString else base
+  if base.endsWith ".clvr" then (base.dropEnd 5).toString
+  else if base.endsWith ".clv" then (base.dropEnd 4).toString
+  else base
 
 /-- Is this a declaration with a name of its own in the namespace (not an extension function
 or operator `R$m`, not an `impl` or `@limits`)? -/

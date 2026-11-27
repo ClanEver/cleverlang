@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""bench/json: json.clv against a pinned simdjson release on ARM macOS.
+"""bench/json: json.clvr against a pinned simdjson release on ARM macOS.
 
-Builds json.clv (clever c, clang -O3 -mcpu=native) and simdjson's single-header
+Builds json.clvr (clever c, clang -O3 -mcpu=native) and simdjson's single-header
 amalgamation with the same flags, runs check.py (correctness first: it must pass before
 anything is timed), then times validate, minify and parse on simdjson's standard files and
 on two small documents. Each sample is a fresh process (`bench time`), the two
@@ -91,7 +91,7 @@ def main():
                  "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer"]
     single = o.simdjson / "singleheader"
     started = time.monotonic()
-    run([o.compiler, "c", HERE / "json.clv", "-o", o.out / "json.c"])
+    run([o.compiler, "c", HERE / "json.clvr", "-o", o.out / "json.c"])
     generation_seconds = time.monotonic() - started
     tag = "-san" if o.sanitize else ""
     run(["clang", *flags, "-c", o.out / "json.c", "-o", o.out / f"json{tag}.o"])
@@ -114,7 +114,7 @@ def main():
     report = {"simdjson_commit": rev, "simdjson_backend": run([exe, "info"]),
               "platform": platform.platform(), "machine": cpu_name(),
               "compiler": run(["clang", "--version"]), "flags": flags,
-              "clever_binary_sha256": digest(o.compiler), "source_sha256": digest(HERE / "json.clv"),
+              "clever_binary_sha256": digest(o.compiler), "source_sha256": digest(HERE / "json.clvr"),
               "generated_c_sha256": digest(o.out / "json.c"), "harness_sha256": digest(HERE / "bench.cpp"),
               "clever_generation_seconds": generation_seconds, "validation": validation,
               "rounds": o.rounds, "target_ms": o.target_ms, "lock": str(o.lock) if o.lock else None,

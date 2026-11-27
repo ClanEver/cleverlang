@@ -37,7 +37,7 @@ Notation: p = 2^64 - 2^32 + 1 (`P`). "canonical" means `< p`. Laws whose claim i
 `a >= P || b >= P || …` require the claim (including "does not trap") only for canonical
 a, b, because `||` short-circuits in Clever and in the model.
 
-## `examples/goldilocks_laws.clv` (field code copied verbatim from `examples/goldilocks.clv`)
+## `examples/goldilocks_laws.clvr` (field code copied verbatim from `examples/goldilocks.clvr`)
 
 | law | status | statement | method |
 |---|---|---|---|
@@ -77,7 +77,7 @@ Notes on what is and is not claimed:
   through all targets), not proven.
 * `exp7` and `pow` have no laws yet.
 
-## `examples/poseidon2_lazy.clv` (noncanonical Goldilocks Poseidon2; laws in the source)
+## `examples/poseidon2_lazy.clvr` (noncanonical Goldilocks Poseidon2; laws in the source)
 
 The kernel keeps any U64 as a representative of its residue mod p and canonicalizes only at the
 exports. These laws are stated next to the code that ships (no copy) and proved against the
@@ -135,9 +135,9 @@ loop steps to two completed loops with shifted indices.
 
 | theorem | status | statement | method |
 |---|---|---|---|
-| `Poseidon2.permute_equiv` | proven | for every canonical state `s` (all lanes < p), `Canonical.permute s` (`examples/poseidon2.clv`) and `Lazy.permuteLazy s` both succeed through all 4 + 22 + 4 rounds, the canonical result is canonical, and every lane of the lazy result is congruent mod p to the canonical lane (so `canon` of it, what `perm_chain_out_fast` returns, is the canonical lane) | `loopSimulation` with `stepE` (initial rounds 0..2 against lazy 1..3, terminal likewise) and `stepI` (internal 0..20 against lazy 1..21), the phase boundaries applied directly; axioms `propext`, `Classical.choice`, `Quot.sound` |
+| `Poseidon2.permute_equiv` | proven | for every canonical state `s` (all lanes < p), `Canonical.permute s` (`examples/poseidon2.clvr`) and `Lazy.permuteLazy s` both succeed through all 4 + 22 + 4 rounds, the canonical result is canonical, and every lane of the lazy result is congruent mod p to the canonical lane (so `canon` of it, what `perm_chain_out_fast` returns, is the canonical lane) | `loopSimulation` with `stepE` (initial rounds 0..2 against lazy 1..3, terminal likewise) and `stepI` (internal 0..20 against lazy 1..21), the phase boundaries applied directly; axioms `propext`, `Classical.choice`, `Quot.sound` |
 | `Poseidon2.stepE`, `Poseidon2.stepI` | proven | the step theorems: if the canonical state is normalized and the lazy state projects to it plus the current round's constants, both round bodies succeed, the new canonical state is normalized and the new lazy state projects to it plus the next round's constants | `stepE_core` / `stepI_core`: the canonical round (exact) and the lazy lane laws below |
-| `c_add`, `c_reduce128`, `c_mul`, `c_exp7` | proven | the canonical field code of `examples/poseidon2.clv` is `x mod p` and does not trap (on canonical inputs for `add`; `reduce128` is the proof of `reduce128_spec` in `examples/goldilocks_laws.clv`, the same FIELD code) | carry cases, `omega` |
+| `c_add`, `c_reduce128`, `c_mul`, `c_exp7` | proven | the canonical field code of `examples/poseidon2.clvr` is `x mod p` and does not trap (on canonical inputs for `add`; `reduce128` is the proof of `reduce128_spec` in `examples/goldilocks_laws.clvr`, the same FIELD code) | carry cases, `omega` |
 | `c_extLinear`, `c_intLinear`, `c_extRound`, `c_intRound` | proven | the canonical layers are M_E = circ(2 M4, M4, M4) and M_I = diag(DIAG) + 1 mod p, lane by lane, and the rounds add the constants and apply x^7 | `mat4` per block, the lane loops by induction (`c_lane_loop`, `c_fold_add`), a linear identity per lane (`omega`) |
 | `lz_ext`, `lz_int`, `lz_exp7`, `lz_arc`, `lz_row` | proven | the lazy layers in numbers: lane k of `extLinearAdd s a` ≡ (M_E s)_k + a_k, of `intRound s y rc` ≡ (M_I t)_k (+ rc on lane 0) with t = (y, s1..s11), `exp7Raw x` ≡ x^7, `addRoundConstant a b` ≡ a + b (b < p), `row t r` is row r | from the lazy laws above (`extLinearAdd_spec`, `intRound_spec`, `exp7Raw_spec`, `addRoundConstant_spec`, `row_spec`); `meCoef` evaluated by `decide` |
 
@@ -154,7 +154,7 @@ need, so `permute_equiv` is checked by `proofs/check_poseidon2_loops.sh` (Lean's
 axiom audit), not by `clever prove`. Not proven: that the C, wasm and JS backends compute
 the models (tested: the canonical and lazy code are checked against the recorded vectors).
 
-## `lib/crypto/sha256.clv` and `lib/crypto/sha512.clv` (SHA-2, laws in the source)
+## `lib/crypto/sha256.clvr` and `lib/crypto/sha512.clvr` (SHA-2, laws in the source)
 
 Each file has the compression function twice: `specCompress`, written from FIPS 180-4 as
 printed (64- or 80-word schedule, working variables that shift, `specCh` / `specMaj` /
@@ -163,7 +163,7 @@ the one that ships (16-word rolling schedule, renamed variables, cheaper `ch` / 
 `rotr`), plus `compressHw`, the one the exports use since the hardware intrinsics landed
 (SPEC-v1 §8: the same compression function built from `sha256Rounds4` / `sha256Sched4` or
 `sha512Rounds2` / `sha512Sched2`, which are the Arm SHA2 / SHA512 instructions on a C target
-that has them and their reference bodies in `Clever/Prelude/hw.clv` everywhere else; the
+that has them and their reference bodies in `Clever/Prelude/hw.clvr` everywhere else; the
 scalar `compress` stays as the portable reference, exported as `sha256_portable` /
 `sha512_portable`). The laws tie each optimized piece to its specification-style
 definition for all inputs. The same ten laws exist in both files (32-bit words in one,
@@ -224,7 +224,7 @@ What is and is not claimed:
   intervals only to fresh immutable bindings).
 * **The hardware path is proven only through the intrinsics' reference bodies**
   (`compressHw_spec` is about the model, in which `sha256Rounds4` .. `sha512Sched2` are the
-  bodies in `Clever/Prelude/hw.clv`). That the Arm instruction computes the reference body is
+  bodies in `Clever/Prelude/hw.clvr`). That the Arm instruction computes the reference body is
   **assumed** and listed by `clever trust` (SPEC-v1 §8.4); it is tested: the NIST vectors run
   through `sha256` / `sha512` (the hardware path) next to `*_portable` and `*_spec` on every
   backend, and on arm64 C once with the instructions and once with `-DCLEVER_NO_HW`
@@ -241,7 +241,7 @@ What is and is not claimed:
 * Compiler and backend correctness, as everywhere in this file, is tested, not proven, except
   for the parts *Compiler proofs* below lists.
 
-## `lib/crypto/mlkem768.clv` (ML-KEM-768 field arithmetic and compression, laws in the source)
+## `lib/crypto/mlkem768.clvr` (ML-KEM-768 field arithmetic and compression, laws in the source)
 
 The reductions and the compression functions of ML-KEM-768 (q = 3329) are stated for every
 input in their range. Five are proven by the Clever kernel (`bv`); `fqShoup_spec` and
@@ -273,7 +273,7 @@ ciphertext/encapsulation-key/rejection-bit boundaries).
 
 ## `Eq.lawful` and the `Eq` laws (SPEC-v3 §3.4; every program with `Eq` impls)
 
-The `Eq` trait (`Clever/Prelude/ord.clv`) states `reflexive`, `symmetric` and `transitive` for
+The `Eq` trait (`Clever/Prelude/ord.clvr`) states `reflexive`, `symmetric` and `transitive` for
 every impl. Which impls prove them:
 
 | impls | `Eq.lawful<T>` | `reflexive`, `symmetric`, `transitive` | method |
@@ -282,7 +282,7 @@ every impl. Which impls prove them:
 | `I8` .. `I128` | proven | proven | `clever_eq_laws` (`law .. proof by lean:` in the impl) |
 | derived (`@derive(Eq)`) on a non-generic record or enum whose fields are integers, `Bool` or such types | proven | proven | the impl's laws get `proof by lean: clever_eq_laws` from `Core.Derive` |
 | derived on a generic, recursive or other type; written by hand | not stated | tested (`clever test`) | |
-| `String`, `Bytes` (`Clever/Prelude/ord_text.clv`) | not stated | **proven** (2026-11-22, `proof by lean: clever_text_laws` in the impls; `clever prove` reports all six of each `proven`, axioms `propext`, `Classical.choice`, `Quot.sound`, for example in `clever prove lib/std/hash.clv`: 94 of 94). Also tested (`tests/std/run.sh`, 60 generated inputs each, and every law on strings of up to 3 letters of "ab", equal about 1 pair in 9: `tiny_text_eq_ord`, `tiny_bytes_eq_ord` in `tests/cases/std_collections.clv`) | Lean, against the model: the model's `==` of the bytes (the word loop of `Core.Elab.bufCompareSyntax`: little-endian words, then the overlapping last word, or a byte loop below 8 bytes) is `.ok (decide (clvText a = clvText b))` and its `compareTo` (big-endian words, then bytes, then the lengths) the lexicographic order `clvLex` of the bytes (`clvTextEq_spec`, `clvTextCmp_spec` in `preludeText` of `Clever/Backend/LeanModel.lean`); `clvText a` is the first `size mod 2^64` bytes, as the model's lengths are `UInt64.ofNat size`. `clever_text_laws` rewrites the impls' `eq` and `compare` with these facts (each impl's body is, by `rfl`, the definition the fact is about, so a change in the lowering makes the proof fail) and closes each law with a fact about lists (`clvLex_eq_iff`, `clvLex_swap`, `clvLex_trans`). Not claimed: that the C, wasm and JS lowerings of `==` and `compareTo` match the model (tested) |
+| `String`, `Bytes` (`Clever/Prelude/ord_text.clvr`) | not stated | **proven** (2026-11-22, `proof by lean: clever_text_laws` in the impls; `clever prove` reports all six of each `proven`, axioms `propext`, `Classical.choice`, `Quot.sound`, for example in `clever prove lib/std/hash.clvr`: 94 of 94). Also tested (`tests/std/run.sh`, 60 generated inputs each, and every law on strings of up to 3 letters of "ab", equal about 1 pair in 9: `tiny_text_eq_ord`, `tiny_bytes_eq_ord` in `tests/cases/std_collections.clvr`) | Lean, against the model: the model's `==` of the bytes (the word loop of `Core.Elab.bufCompareSyntax`: little-endian words, then the overlapping last word, or a byte loop below 8 bytes) is `.ok (decide (clvText a = clvText b))` and its `compareTo` (big-endian words, then bytes, then the lengths) the lexicographic order `clvLex` of the bytes (`clvTextEq_spec`, `clvTextCmp_spec` in `preludeText` of `Clever/Backend/LeanModel.lean`); `clvText a` is the first `size mod 2^64` bytes, as the model's lengths are `UInt64.ofNat size`. `clever_text_laws` rewrites the impls' `eq` and `compare` with these facts (each impl's body is, by `rfl`, the definition the fact is about, so a change in the lowering makes the proof fail) and closes each law with a fact about lists (`clvLex_eq_iff`, `clvLex_swap`, `clvLex_trans`). Not claimed: that the C, wasm and JS lowerings of `==` and `compareTo` match the model (tested) |
 
 `Eq.lawful<T>` is stated by the Lean model, not in Clever: `∀ a b, Eq.eq<T>(a, b) = .ok (decide (a = b))`,
 i.e. `eq` does not trap and is equality (Lean's `LawfulBEq`). The model proves it by splitting
@@ -290,26 +290,26 @@ i.e. `eq` does not trap and is equality (Lean's `LawfulBEq`). The model proves i
 `clever_eq_laws` (a tactic of the model prelude) proves the three laws from it. `clever prove`
 reports both as `proven` (Lean, axiom audit: propext and Quot.sound only).
 `python3 proofs/eq_lawful.py` (run by `proofs/check.sh` and by `tests/run.sh`) checks the
-statuses on `tests/cases/derive_eq_lawful.clv` (records, an enum with a record payload, a
+statuses on `tests/cases/derive_eq_lawful.clvr` (records, an enum with a record payload, a
 record nesting both, an empty record, the signed impls) and plants three one-token bugs in a
 hand-written impl that claims the same proofs (an equality that ignores a field, a `!=`, an
 `||`): each makes a law fail. Not claimed: that `Core.Derive` writes the `eq` it documents
 (the proofs are about the `eq` it wrote, whatever it is), and the `Ord` laws of derived and
 hand-written impls (tested).
 
-The `Ord` laws (`consistent`, `antisymmetric`, `leTransitive`, `Clever/Prelude/ord.clv`) of the
+The `Ord` laws (`consistent`, `antisymmetric`, `leTransitive`, `Clever/Prelude/ord.clvr`) of the
 prelude impls for `Bool`, `U8` .. `U128` and `I8` .. `I128` are **kernel** (`law .. proof by
 simp` in the impl, the data kernel: `compare` returns the enum `Ordering`; 33 laws, tested
 only before 2026-11-15). `clever prove` reports them `proven (clever kernel)` in every program
-that includes the prelude (`tests/kernel/data.clv` is one). The `Ord` laws of `String` and
+that includes the prelude (`tests/kernel/data.clvr` is one). The `Ord` laws of `String` and
 `Bytes` (`compare` over the built-in `compareTo`) are **proven** in the Lean model since
 2026-11-22 (`clever_text_laws`, the row above): every program that names `String` or `Bytes` as
 a type argument includes them, and `clever prove` lists the six laws of each as `proven` (12 in
-all, for example in `clever prove lib/std/hash.clv`; until 2026-11-22 they were `unproven`); they
+all, for example in `clever prove lib/std/hash.clvr`; until 2026-11-22 they were `unproven`); they
 and the three `Eq` laws are also tested by `tests/std/run.sh` since 2026-11-17 (until then the
 prelude's comment called them tested, but no test named them).
 
-## Imperative and heap code (`tests/kernel/imperative.clv`, data kernel, SPEC-v3 §9.7)
+## Imperative and heap code (`tests/kernel/imperative.clvr`, data kernel, SPEC-v3 §9.7)
 
 `&mut` parameters by state passing, early `return`, loops, arrays and `Bytes` as lists, in
 the data kernel (`proof by` scripts, `clever prove` reports `proven (clever kernel)`):
@@ -328,18 +328,18 @@ Planted and refused in the same file: `bumpForgot`, `clampLt`, `whileWrong`, `fi
 `idxAll` (index 4 of four traps), `loadPast` (a load past the end traps), `pushSame`, and `ifCondTraps`, `ifCondTrapsStmt`, `ifCondTrapsRet` (an `if` whose branches agree still traps in its condition: a fault of the translation, fixed).
 
 **Tested, not proven** (they translate: every `apps/kv` law and the heap laws of `lib/std`
-except the float ones): `apps/kv/cmd_laws.clv` (`starAll`, `escapedExact`, `questionOne`,
-`prefixStar`, `intRoundTrip`), `apps/kv/table_laws.clv` (`tableIsModel`, `getAfterSet`,
-`delRemoves`), `apps/kv/resp.clv` (7 laws), and the tested laws of `lib/std` (the section
+except the float ones): `apps/kv/cmd_laws.clvr` (`starAll`, `escapedExact`, `questionOne`,
+`prefixStar`, `intRoundTrip`), `apps/kv/table_laws.clvr` (`tableIsModel`, `getAfterSet`,
+`delRemoves`), `apps/kv/resp.clvr` (7 laws), and the tested laws of `lib/std` (the section
 `lib/std` below has each one). Each runs a loop over a run-time bound; loop `invariant`s exist
 since 2026-11-15 (SPEC-v3 §9.7) and prove `lib/std`'s searches, but none has been written for
 these loops yet; `starAll` and `questionOne` also overflow `globMatch`'s checked guard
-`(pl + 2) * (sl + 2)` at lengths near `2^64`, which a list type allows. `lib/std/json.clv`'s
+`(pl + 2) * (sl + 2)` at lengths near `2^64`, which a list type allows. `lib/std/json.clvr`'s
 laws read `F64`.
 
 ## `lib/std` (the standard library, SPEC-v3 §17; laws in the source)
 
-Every law of every module, with the verdict `clever prove lib/std/<module>.clv` gives on this
+Every law of every module, with the verdict `clever prove lib/std/<module>.clvr` gives on this
 tree (2026-11-17), and the important properties that have no law yet. Status words:
 **kernel** = `proven (clever kernel)`; proven = Lean, against the model of this exact source;
 tested = `clever test` on generated inputs (`tests/std/run.sh`, 60 per law) and, for most,
@@ -353,20 +353,20 @@ Summary (laws in the module; the prelude's `Eq`/`Ord` laws and loop invariants n
 
 | module | laws | kernel | Lean | tested | before 2026-11-17 |
 |---|---|---|---|---|---|
-| `hash.clv` | 11 | 9 | 2 | 0 | the same |
-| `hashmap.clv` | 18 (+5 in `tests/cases/std_hashmap.clv`) | 16 | 2 | 5 | 16 kernel, of which 3 checked the wrong table |
-| `collections.clv` | 17 | 2 | 0 | 15 | 4 tested |
-| `strings.clv` | 43 | 14 | 0 | 29 | 2 kernel, 9 tested |
-| `base64.clv` | 5 | 2 | 0 | 3 | 3 tested |
-| `time.clv` | 2 | 0 | 1 | 1 | 2 tested |
-| `json.clv` | 2 (+4 derived `Codec<Json>` laws in `tests/cases/std_json.clv`) | 0 | 0 | 6 | the same |
-| `math.clv` | 4 | 0 | 0 | 4 | the same |
-| `path.clv` | 8 | 0 | 0 | 8 | the same |
-| `io.clv` | 5 | 0 | 0 | 5 | the same |
-| `log.clv` | 1 | 0 | 0 | 1 | the same |
-| `floattext.clv`, `bignum.clv`, `algebra.clv`, `unsafe_buf.clv` | 0 | | | | |
+| `hash.clvr` | 11 | 9 | 2 | 0 | the same |
+| `hashmap.clvr` | 18 (+5 in `tests/cases/std_hashmap.clvr`) | 16 | 2 | 5 | 16 kernel, of which 3 checked the wrong table |
+| `collections.clvr` | 17 | 2 | 0 | 15 | 4 tested |
+| `strings.clvr` | 43 | 14 | 0 | 29 | 2 kernel, 9 tested |
+| `base64.clvr` | 5 | 2 | 0 | 3 | 3 tested |
+| `time.clvr` | 2 | 0 | 1 | 1 | 2 tested |
+| `json.clvr` | 2 (+4 derived `Codec<Json>` laws in `tests/cases/std_json.clvr`) | 0 | 0 | 6 | the same |
+| `math.clvr` | 4 | 0 | 0 | 4 | the same |
+| `path.clvr` | 8 | 0 | 0 | 8 | the same |
+| `io.clvr` | 5 | 0 | 0 | 5 | the same |
+| `log.clvr` | 1 | 0 | 0 | 1 | the same |
+| `floattext.clvr`, `bignum.clvr`, `algebra.clvr`, `unsafe_buf.clvr` | 0 | | | | |
 
-### `hash.clv`
+### `hash.clvr`
 
 | law | status | statement | method |
 |---|---|---|---|
@@ -382,7 +382,7 @@ holds by construction, a derived impl hashes the fields `Eq` compares), which `H
 correctness needs; SipHash's pseudorandomness (a cryptographic assumption, not a theorem);
 `FoldHasher`'s distribution.
 
-### `hashmap.clv`
+### `hashmap.clvr`
 
 | law | status | statement | method |
 |---|---|---|---|
@@ -393,7 +393,7 @@ correctness needs; SipHash's pseudorandomness (a cryptographic assumption, not a
 | `probe_closed` | proven | every k ≤ 57, g0, s ≥ 1: `probeNext` from (g0 + T(s-1)) mod 2^k at step s gives (g0 + T(s)) mod 2^k, T(s) = s(s+1)/2 | Lean: words to `Nat`, `Nat.mod_mul_right_div_self`, `omega` |
 | `probe_distinct` | proven | every k ≤ 57, g0 and i ≠ j < 2^k: (g0 + T(i)) mod 2^k ≠ (g0 + T(j)) mod 2^k | Lean: 2^(k+1) divides (i-j)(i+j+1), one factor is odd and below 2^(k+1) (`Nat.Coprime.dvd_of_dvd_mul_left`) |
 | `tri_distinct_16` | **kernel** | T(i) mod 2^16 distinct for i < 2^16 | `bv` (300 s budget); implied by `probe_distinct` |
-| `hm_model`, `hm_get_after_set`, `hm_get_after_remove`, `hm_len_new_key`, `hm_iter_once` | tested | the table built by sets and removes holds the `Map` built by the same operations; get after set/remove; len; iteration visits each key once (in `tests/cases/std_hashmap.clv`) | `clever test` |
+| `hm_model`, `hm_get_after_set`, `hm_get_after_remove`, `hm_len_new_key`, `hm_iter_once` | tested | the table built by sets and removes holds the `Map` built by the same operations; get after set/remove; len; iteration visits each key once (in `tests/cases/std_hashmap.clvr`) | `clever test` |
 
 **Fixed 2026-11-17.** `probe_covers_1`, `_2` and `_4` evaluated `probeCovers(g0, 16)`, a table
 of 16 groups, so tables of 1, 2 and 4 groups were not checked although SPEC-v3 §17.11 said
@@ -410,7 +410,7 @@ and a mutant T(s) = s(s+2)/2 breaks both.
 **Unstated:** that a probe ends (an EMPTY slot exists: the 7/8 load bound) and that `grow`
 keeps every entry (both tested by `hm_model` across resizes).
 
-### `collections.clv`
+### `collections.clvr`
 
 | law | status | statement | method |
 |---|---|---|---|
@@ -426,15 +426,15 @@ made. That the bounds split a sorted buffer around x (the usual definition of th
 tested (`bounds_split`), not proven: the branch's boundary laws were of the old `lo`/`hi` loop and
 were not carried over (SPEC-v3, 2026-11-17), and there is no `upper_bound_spec` beyond the loop
 invariant `Buf$upperBound<U64>.invariant.0` (**kernel**). Where the two search laws are checked:
-`clever prove lib/std/collections.clv` does not reach the kernel on this branch, because the
+`clever prove lib/std/collections.clvr` does not reach the kernel on this branch, because the
 module's Lean model does not check (the `.mono` proofs of the sorting networks `net13` and `net9`,
 added with the unstable sort's networks, time out even at 10x the heartbeats; a compiler bug, not
-a law), so `tests/kernel/std_search.clv` states the same two laws about std's own
+a law), so `tests/kernel/std_search.clvr` states the same two laws about std's own
 `Buf$lowerBound<U64>` / `Buf$binarySearch<U64>` (a program that imports `std` and instantiates
 only the searches) and `tests/kernel/run.sh` requires both `proven (clever kernel)`,
 `binary_search_spec` using `lower_bound_spec` (about 50 s). The
 `invariant` annotations leave the emitted C byte-identical (checked with `clever c` on a
-program calling all three searches). `clever prove lib/std/collections.clv` took about 160 s
+program calling all three searches). `clever prove lib/std/collections.clvr` took about 160 s
 on 2026-11-17 (before that it did not finish in 600 s, because the data kernel translated the
 tested sort laws too; fixed in `Proof/Prove.lean`: the kernel's signature holds only the laws
 it can use); since the sorting networks it stops at the model check above.
@@ -442,7 +442,7 @@ it can use); since the sorting networks it stops at the model check above.
 no law); the `Deque` (tested against Python's `deque`); `isSorted`, `contains`, `indexOf`,
 `reverse`, `retain`.
 
-### `strings.clv`
+### `strings.clvr`
 
 | law | status | statement | method |
 |---|---|---|---|
@@ -463,7 +463,7 @@ every scalar value, and (`utf8_decode_canonical`) whatever the decoder accepts i
 `utf8ErrorAt` and the built-in validation of `String` (§2.2) accept exactly the concatenations
 of encodings, and `fromUtf8Lossy`'s maximal subparts (tested against Python's codec).
 
-### `time.clv`
+### `time.clvr`
 
 | law | status | statement | method |
 |---|---|---|---|
@@ -474,13 +474,13 @@ of encodings, and `fromUtf8Lossy`'s maximal subparts (tested against Python's co
 
 | module | laws | status | why not proven |
 |---|---|---|---|
-| `json.clv` | `json_normal_form`, `json_string_roundtrip`; derived `Codec<Json>.roundtrip`, `.canonical` for two records | tested | numbers are `F64`; the parser is recursive over text |
-| `math.clv` | `floor_bounds`, `round_nearest`, `sin_cos`, `atan2_quadrant` | tested | floats are outside the kernel fragment; the error bounds are measured (`tests/models/mathref.py`), not proven |
-| `path.clv` | 8 laws (`normalize` idempotent and clean, join/parent/name, stem/extension, components) | tested | loops over bytes without invariants |
-| `io.clv` | 5 laws (`io_lines_concat`, `io_exact_rest`, `io_writer_concat`, `io_write_all`, `io_lines_seeded`: buffered reading and writing in any chunking give the bytes back) | tested | over in-memory streams; loops without invariants |
-| `log.clv` | `log_crash_recovers` (a crash at every point recovers a prefix of the records) | tested at every crash point | |
-| `floattext.clv`, `bignum.clv` | none (tested through `strings.clv`'s float laws and `tests/cases/std_strings`) | | |
-| `unsafe_buf.clv` | none: the unsafe `Buf<U8>` module of SPEC-v3 §11.4, trusted, listed by `clever trust` | | |
+| `json.clvr` | `json_normal_form`, `json_string_roundtrip`; derived `Codec<Json>.roundtrip`, `.canonical` for two records | tested | numbers are `F64`; the parser is recursive over text |
+| `math.clvr` | `floor_bounds`, `round_nearest`, `sin_cos`, `atan2_quadrant` | tested | floats are outside the kernel fragment; the error bounds are measured (`tests/models/mathref.py`), not proven |
+| `path.clvr` | 8 laws (`normalize` idempotent and clean, join/parent/name, stem/extension, components) | tested | loops over bytes without invariants |
+| `io.clvr` | 5 laws (`io_lines_concat`, `io_exact_rest`, `io_writer_concat`, `io_write_all`, `io_lines_seeded`: buffered reading and writing in any chunking give the bytes back) | tested | over in-memory streams; loops without invariants |
+| `log.clvr` | `log_crash_recovers` (a crash at every point recovers a prefix of the records) | tested at every crash point | |
+| `floattext.clvr`, `bignum.clvr` | none (tested through `strings.clvr`'s float laws and `tests/cases/std_strings`) | | |
+| `unsafe_buf.clvr` | none: the unsafe `Buf<U8>` module of SPEC-v3 §11.4, trusted, listed by `clever trust` | | |
 
 ### Shared state (SPEC-v3 §10.12)
 
@@ -490,9 +490,9 @@ build the trust report lists what this rests on as the row `assumed  shared stat
 2026-11-17): `clv$locked$lock`/`unlock` exclude and order (acquire/release), and the C
 compiler's `__atomic` builtins are sequentially consistent; both are tested (ThreadSanitizer,
 `tests/sim/run.sh`), not proven. `tests/trust/check.sh` pins the row for
-`tests/cases/shared_locked.clv` and `shared_atomic.clv`.
+`tests/cases/shared_locked.clvr` and `shared_atomic.clvr`.
 
-## `lib/crypto/chacha20poly1305.clv` (laws in the source)
+## `lib/crypto/chacha20poly1305.clvr` (laws in the source)
 
 | law | status | statement | method |
 |---|---|---|---|
@@ -507,67 +507,67 @@ AEAD vectors (§2.8.2 and Appendix A.5, `tests/crypto/chacha20poly1305.expect`).
 
 ### Constant-time `Secret<..>` typing (`clever secrets`)
 
-Twenty-three of twenty-five `lib/crypto/` modules define compiler-checked `Secret<..>` constant-time paths and pass `clever secrets` (zero secret-dependent branches, memory addresses, or traps); the remaining two (`lib/crypto/groth16.clv` and `lib/crypto/vesta-sqrt.clv`) are public-only verification and hash-table square-root routines (and also pass `clever secrets` cleanly):
+Twenty-three of twenty-five `lib/crypto/` modules define compiler-checked `Secret<..>` constant-time paths and pass `clever secrets` (zero secret-dependent branches, memory addresses, or traps); the remaining two (`lib/crypto/groth16.clvr` and `lib/crypto/vesta-sqrt.clvr`) are public-only verification and hash-table square-root routines (and also pass `clever secrets` cleanly):
 
-* `lib/crypto/safegcd.clv` (`signed62Secret`, `gcdStepsSecret`, `gcdUpdateFgSecret`, `Safegcd.updateDeSecret`, `normalizeSecret`, `invSecret`; 0 `declassify`)
-* `lib/crypto/x25519.clv` (all field arithmetic `feFold`..`feDbl`, `x25519`, `x25519_iter`; 1 explicit `declassify` at the public-key output of `x25519_base`)
-* `lib/crypto/chacha20poly1305.clv` (ChaCha20 vector/scalar rounds, Poly1305 key/MAC, `chacha20poly1305_seal`/`open`; explicit `declassify` only at ciphertext/tag outputs and the 1-bit authentication verdict)
-* `lib/crypto/aes.clv` (AES-128: `aes128_expand`, `aes128_expand_dec`, `aes128_encrypt`, `aes128_decrypt` over secret keys and blocks, on the AES intrinsics; explicit `declassify` only of the output of `aes128_ctr32`)
-* `lib/crypto/blake2b.clv` (`mix`, `compress`, `hashWords*`, `blake2b512`, `blake2bPersonal512*`, `blake2b400Prefix128`/`Suffix16`; explicit `declassify` only at public `Bytes` digest boundaries)
-* `lib/crypto/blake2s.clv` (`b2sGWords`, `b2sG`, `b2sBlock`, `blake2sPersonal256`; 0 `declassify`)
-* `lib/crypto/sha256.clv` & `lib/crypto/sha512.clv` (portable + spec compression functions and `*_portable`/`*_spec` exports; 0 `declassify`)
-* `lib/crypto/mlkem768.clv` (field reductions, NTT/InvNTT, CBD noise, compression, PKE/KEM keygen/encaps/decaps with every SHA3-512 and SHAKE256 call on a seed, message or coins over secrets; explicit `declassify` only of the encapsulation key, the ciphertext and the `mlkem768CheckDk` verdict)
-* `lib/crypto/montfield.clv` (`MontField.*Secret` constant-time prime-field arithmetic, conversions, serialization, and safegcd inversion across all 11 prime shapes `N = 4..9`; 0 `declassify`)
-* `lib/crypto/towers.clv` (`towerSelectWordSecret`, `QuadExt.*Secret`, `CubicExt.*Secret` constant-time extension-tower field arithmetic and inversion; 0 `declassify`)
-* `lib/crypto/montcurve.clv` (`montLadderBitSecret`, `montMaskByteSecret`, `MontgomeryLadder.{decodeU,encodeU,ladder,scalarMul}`; 0 `declassify`)
-* `lib/crypto/x448.clv` (`x448Clamp`, `x25519Clamp`, `x448`, `x448_iter`, `x25519_generic`; 0 `declassify`)
-* `lib/crypto/edwards.clv` (`edwardsNibbleSecret`, `edwardsPackSignSecret`, `TwistedEdwards.{SecretPoint,addSecret,dblSecret,negSecret,chooseSecret,tableSecret,lookupSecret,mulSecret,encodeSecret}`; 0 `declassify`)
-* `lib/crypto/ed448.clv` (`ed448_mulb` constant-time `[k] B` via `Ed448.mulSecret`/`encodeSecret`, separated from public `ed448_verify`; 1 explicit `declassify` at public-key output)
-* `lib/crypto/weierstrass.clv` (`boothSignMagSecret`, `ShortWeierstrass.{SecretPoint,addSecret,dblSecret,negSecret,chooseSecret,toAffineSecret,tableSecret,windowSecret,lookupSecret,mulSecret,encodePublicFromSecret,ecdh}`, separated from public `ecdsaVerify`; explicit `declassify` only at public-key output and the 1-bit ECDH validity flag)
-* `lib/crypto/ecdsa.clv` (`k256_ecdh`, `p256_ecdh`, `p384_ecdh` secret-key ECDH and `k256_mulg`, `p256_mulg`, `p384_mulg` secret-scalar basepoint muls, separated from public `*_verify`; explicit `declassify` only at public-key output and 1-bit ECDH validity flag)
-* `lib/crypto/bls12381.clv` (`scalarBESecret`, `bls_g1_mul`, `bls_g2_mul` secret-scalar G1/G2 muls over `Bls12Fp`/`Bls12Fp2`, separated from public `bls_pair`/`bls_g2_decode`; explicit `declassify` only at public point outputs)
-* `lib/crypto/bn254.clv` (`bn254G1MulSecret`, `bn254G2MulSecret` constant-time secret-scalar G1/G2 muls over `BnG1`/`BnG2`, separated from public pairing/decoding; inherited `BnG1`/`BnG2` `encodePublicFromSecret`/`ecdh` declassifies only at public outputs)
-* `lib/crypto/keccak.clv` (`keccakAbsorbSecret`, `keccakSqueezeSecret`, `sha3_256Secret`, `sha3_512Secret`, `shake128Secret`, `shake256Secret`, `shake256StartSecret`, `shake256BlockSecret`, `shake256Block2Secret` on the intrinsics `keccakP1600` / `keccakP1600x2`, and the permutation written out, `keccakF1600Secret` with `keccakChiSecret`; 0 `declassify`)
-* `lib/crypto/ed25519.clv` (`fe*Secret` 5x51-bit field ops, `sc*Secret` / `scReduceSecret` branchless scalar mod-L reduction, `P3Secret` / `edAddCompleteSecret` / `edMulSecret`, separated from variable-time public `ed25519_verify*`; 0 `declassify`)
-* `lib/crypto/pasta.clv` (`PastaField.*Secret` constant-time Montgomery field ops for `Fp` and `Fq`, separated from public `sqPublicChain`; 0 `declassify`)
-* `lib/crypto/vesta.clv` (`fqInvSecret`, `select4Secret`, `roundMulShiftSecret`, `decomposeSecret`, `vestaAddCompleteSecret`, `vestaScalarMulSecret`, separated from variable-time public MSMs; 0 `declassify`)
+* `lib/crypto/safegcd.clvr` (`signed62Secret`, `gcdStepsSecret`, `gcdUpdateFgSecret`, `Safegcd.updateDeSecret`, `normalizeSecret`, `invSecret`; 0 `declassify`)
+* `lib/crypto/x25519.clvr` (all field arithmetic `feFold`..`feDbl`, `x25519`, `x25519_iter`; 1 explicit `declassify` at the public-key output of `x25519_base`)
+* `lib/crypto/chacha20poly1305.clvr` (ChaCha20 vector/scalar rounds, Poly1305 key/MAC, `chacha20poly1305_seal`/`open`; explicit `declassify` only at ciphertext/tag outputs and the 1-bit authentication verdict)
+* `lib/crypto/aes.clvr` (AES-128: `aes128_expand`, `aes128_expand_dec`, `aes128_encrypt`, `aes128_decrypt` over secret keys and blocks, on the AES intrinsics; explicit `declassify` only of the output of `aes128_ctr32`)
+* `lib/crypto/blake2b.clvr` (`mix`, `compress`, `hashWords*`, `blake2b512`, `blake2bPersonal512*`, `blake2b400Prefix128`/`Suffix16`; explicit `declassify` only at public `Bytes` digest boundaries)
+* `lib/crypto/blake2s.clvr` (`b2sGWords`, `b2sG`, `b2sBlock`, `blake2sPersonal256`; 0 `declassify`)
+* `lib/crypto/sha256.clvr` & `lib/crypto/sha512.clvr` (portable + spec compression functions and `*_portable`/`*_spec` exports; 0 `declassify`)
+* `lib/crypto/mlkem768.clvr` (field reductions, NTT/InvNTT, CBD noise, compression, PKE/KEM keygen/encaps/decaps with every SHA3-512 and SHAKE256 call on a seed, message or coins over secrets; explicit `declassify` only of the encapsulation key, the ciphertext and the `mlkem768CheckDk` verdict)
+* `lib/crypto/montfield.clvr` (`MontField.*Secret` constant-time prime-field arithmetic, conversions, serialization, and safegcd inversion across all 11 prime shapes `N = 4..9`; 0 `declassify`)
+* `lib/crypto/towers.clvr` (`towerSelectWordSecret`, `QuadExt.*Secret`, `CubicExt.*Secret` constant-time extension-tower field arithmetic and inversion; 0 `declassify`)
+* `lib/crypto/montcurve.clvr` (`montLadderBitSecret`, `montMaskByteSecret`, `MontgomeryLadder.{decodeU,encodeU,ladder,scalarMul}`; 0 `declassify`)
+* `lib/crypto/x448.clvr` (`x448Clamp`, `x25519Clamp`, `x448`, `x448_iter`, `x25519_generic`; 0 `declassify`)
+* `lib/crypto/edwards.clvr` (`edwardsNibbleSecret`, `edwardsPackSignSecret`, `TwistedEdwards.{SecretPoint,addSecret,dblSecret,negSecret,chooseSecret,tableSecret,lookupSecret,mulSecret,encodeSecret}`; 0 `declassify`)
+* `lib/crypto/ed448.clvr` (`ed448_mulb` constant-time `[k] B` via `Ed448.mulSecret`/`encodeSecret`, separated from public `ed448_verify`; 1 explicit `declassify` at public-key output)
+* `lib/crypto/weierstrass.clvr` (`boothSignMagSecret`, `ShortWeierstrass.{SecretPoint,addSecret,dblSecret,negSecret,chooseSecret,toAffineSecret,tableSecret,windowSecret,lookupSecret,mulSecret,encodePublicFromSecret,ecdh}`, separated from public `ecdsaVerify`; explicit `declassify` only at public-key output and the 1-bit ECDH validity flag)
+* `lib/crypto/ecdsa.clvr` (`k256_ecdh`, `p256_ecdh`, `p384_ecdh` secret-key ECDH and `k256_mulg`, `p256_mulg`, `p384_mulg` secret-scalar basepoint muls, separated from public `*_verify`; explicit `declassify` only at public-key output and 1-bit ECDH validity flag)
+* `lib/crypto/bls12381.clvr` (`scalarBESecret`, `bls_g1_mul`, `bls_g2_mul` secret-scalar G1/G2 muls over `Bls12Fp`/`Bls12Fp2`, separated from public `bls_pair`/`bls_g2_decode`; explicit `declassify` only at public point outputs)
+* `lib/crypto/bn254.clvr` (`bn254G1MulSecret`, `bn254G2MulSecret` constant-time secret-scalar G1/G2 muls over `BnG1`/`BnG2`, separated from public pairing/decoding; inherited `BnG1`/`BnG2` `encodePublicFromSecret`/`ecdh` declassifies only at public outputs)
+* `lib/crypto/keccak.clvr` (`keccakAbsorbSecret`, `keccakSqueezeSecret`, `sha3_256Secret`, `sha3_512Secret`, `shake128Secret`, `shake256Secret`, `shake256StartSecret`, `shake256BlockSecret`, `shake256Block2Secret` on the intrinsics `keccakP1600` / `keccakP1600x2`, and the permutation written out, `keccakF1600Secret` with `keccakChiSecret`; 0 `declassify`)
+* `lib/crypto/ed25519.clvr` (`fe*Secret` 5x51-bit field ops, `sc*Secret` / `scReduceSecret` branchless scalar mod-L reduction, `P3Secret` / `edAddCompleteSecret` / `edMulSecret`, separated from variable-time public `ed25519_verify*`; 0 `declassify`)
+* `lib/crypto/pasta.clvr` (`PastaField.*Secret` constant-time Montgomery field ops for `Fp` and `Fq`, separated from public `sqPublicChain`; 0 `declassify`)
+* `lib/crypto/vesta.clvr` (`fqInvSecret`, `select4Secret`, `roundMulShiftSecret`, `decomposeSecret`, `vestaAddCompleteSecret`, `vestaScalarMulSecret`, separated from variable-time public MSMs; 0 `declassify`)
 
-### Newly proven `lib/crypto` and `lib/std/base64.clv` kernel laws
+### Newly proven `lib/crypto` and `lib/std/base64.clvr` kernel laws
 
 | file | law | status | statement | method |
 |---|---|---|---|---|
-| `lib/crypto/safegcd.clv` | `signed62_bounds` | **kernel** | `signed62(a)` limbs 0..3 are in `[0, 2^62)` and limb 4 is in `[0, 2^8)` | `simp; bv` |
-| `lib/crypto/safegcd.clv` | `signed62_repack` | **kernel** | `normalize`'s 62->64 bit repacking recovers `a` from `signed62(a)` | `simp; bv` |
-| `lib/crypto/safegcd.clv` | `signed62_secret_equiv` | **kernel** | `signed62Secret` matches `signed62` limb for limb | `simp; bv` |
-| `lib/crypto/safegcd.clv` | `divstep_mask_neg` | **kernel** | `(x ^ (m >> 63)) -% (m >> 63)` equals branchless conditional negation for all `I64` | `bv` |
-| `lib/crypto/x25519.clv` | `feSelect_spec` | **kernel** | constant-time `feSelect` selects `x` iff `c`, else `y`, across all 4 limbs | `simp; bv` |
-| `lib/crypto/x25519.clv` | `feFold_bound` | **kernel** | for `c < 2^58`, `feFold` output is strictly `< 2^255 + 2^64` | `simp; bv` |
-| `lib/crypto/x25519.clv` | `feCanon_fold_range` | **kernel** | `feCanon` pass 1 folds bit 255 (`2^255 ≡ 19`) into `< 2^255 + 19` | `bv` |
-| `lib/crypto/x25519.clv` | `feCanon_step_lt_p` | **kernel** | `feCanon` pass 2 produces a canonical residue `< 2^255 - 19` | `bv` |
-| `lib/crypto/blake2s.clv` | `blake2s_final_block_span` | **kernel** | final-block offset never underflows and leaves `1..64` bytes for non-empty inputs | `bv` |
-| `lib/crypto/blake2s.clv` | `blake2s_g_spec` | **kernel** | `b2sGWords` matches RFC 7693 §3.1 quarter-round G (shift-pair rotations) | `simp; bv` |
-| `lib/crypto/keccak.clv` | `keccak_pad_domain_sep` | **kernel** | `pad10*1` final byte `ds \| 0x80` sets bit 7 and preserves all bits of `ds` | `bv` |
-| `lib/crypto/keccak.clv` | `keccak_fips202_rates` | **kernel** | all FIPS 202 rates (168, 136, 72) fit the 168-byte scratch block and divide evenly into `< 25` 64-bit lanes | `bv` |
-| `lib/crypto/keccak.clv` | `keccak_chi_spec` | **kernel** | `keccakChiSecret(a, b, c)` equals `a ^ ((b ^ ~0) & c)` and preserves `a` when `c == 0` | `simp; bv` |
-| `lib/crypto/montfield.clv` | `condsub_mask_spec` | **kernel** | `MontField.condSub` branchless mask selects `r` iff `b && !carry`, else `d` | `cases; simp` |
-| `lib/crypto/montfield.clv` | `sub_borrow_mask_spec` | **kernel** | `MontField.sub`/`subW` branchless borrow mask adds `m` iff borrowed | `cases; simp` |
-| `lib/crypto/towers.clv` | `tower_select_word_secret_spec` | **kernel** | `towerSelectWordSecret(c, a, b)` equals `select(c, a, b)` | `simp; bv` |
-| `lib/crypto/montcurve.clv` | `mont_mask_byte_bound` | **kernel** | `montMaskByteSecret(b, keep)` keeps only the low `keep` bits (`0 < keep < 8`) and stays `< 2^keep` | `simp; bv` |
-| `lib/crypto/montcurve.clv` | `mont_ladder_bit_spec` | **kernel** | `montLadderBitSecret(b, bit)` equals `(b & (1 << bit)) != 0` for `bit < 8` | `simp; bv` |
-| `lib/crypto/x448.clv` | `x448_clamp_bits` | **kernel** | RFC 7748 §5 X448 scalar clamping clears bits 0..1 and sets bit 447 | `bv` |
-| `lib/crypto/x448.clv` | `x25519_clamp_bits` | **kernel** | RFC 7748 §5 X25519 scalar clamping clears bits 0..2 & 255 and sets bit 254 | `bv` |
-| `lib/crypto/edwards.clv` | `edwards_nibble_bound` | **kernel** | `edwardsNibbleSecret(w, shift)` returns a 4-bit digit `< 16` for every `shift < 64` | `simp; bv` |
-| `lib/crypto/edwards.clv` | `edwards_pack_sign_spec` | **kernel** | `edwardsPackSignSecret` preserves the low 7 bits of the top byte and sets bit 7 from `xLsb & 1` | `simp; bv` |
-| `lib/crypto/ed448.clv` | `ed448_scalar_byte_index_bounds` | **kernel** | 56-byte scalar unpacking into 7 x 64-bit limbs keeps limb index `< 7` and shift `< 64` | `bv` |
-| `lib/crypto/weierstrass.clv` | `booth_sign_mag_spec` | **kernel** | `boothSignMagSecret(x)` produces magnitude `<= 16` matching signed 5-bit Booth recoding for all `x < 64` | `simp; bv` |
-| `lib/crypto/ecdsa.clv` | `ecdsa_scalar_unpack_bounds` | **kernel** | big-endian 32-byte and 48-byte scalar unpacking keeps limb indices and shifts in bounds | `bv` |
-| `lib/crypto/bls12381.clv` | `bls_x_param_shape` | **kernel** | `BLS_X` is even with bit 63 set, `BLS_X >> 1` has bit 62 set, and Miller-loop indices stay `< 62` | `bv` |
-| `lib/crypto/pasta.clv` | `pasta_pinv_exact` | **kernel** | compile-time Newton constants satisfy `m0 *% (-PINV) == 1 (mod 2^64)` for both `Fp` and `Fq` | `bv` |
-| `lib/crypto/pasta.clv` | `pasta_sub_borrow_mask` | **kernel** | `PastaField.sub`/`subSecret` branchless borrow mask adds `m` iff subtraction borrowed | `cases; simp` |
-| `lib/crypto/ed25519.clv` | `feWeak_bounds` | **kernel** | `feWeak` brings any 5x64-bit limbs below `2^51 + 19·2^13` (limb 0) and `2^51 + 2^13` (limbs 1..4) | `simp; bv` |
-| `lib/crypto/ed25519.clv` | `feSubLazy_bounds` | **kernel** | `feSubLazy(a, b)` never underflows and stays `< 2^54` for `a < 2^53` and tight `b` | `simp; bv` |
-| `lib/std/base64.clv` | `base64_group_pack_roundtrip` | **kernel** | 3-byte <-> 4x6-bit vector and scalar Base64 bit-packing agree and invert each other | `bv` |
-| `lib/std/base64.clv` | `base64_bad_marker` | **kernel** | shifted-OR error flag `>= 0x1000000` detects any `0xffffffff` sentinel iff present | `bv` |
+| `lib/crypto/safegcd.clvr` | `signed62_bounds` | **kernel** | `signed62(a)` limbs 0..3 are in `[0, 2^62)` and limb 4 is in `[0, 2^8)` | `simp; bv` |
+| `lib/crypto/safegcd.clvr` | `signed62_repack` | **kernel** | `normalize`'s 62->64 bit repacking recovers `a` from `signed62(a)` | `simp; bv` |
+| `lib/crypto/safegcd.clvr` | `signed62_secret_equiv` | **kernel** | `signed62Secret` matches `signed62` limb for limb | `simp; bv` |
+| `lib/crypto/safegcd.clvr` | `divstep_mask_neg` | **kernel** | `(x ^ (m >> 63)) -% (m >> 63)` equals branchless conditional negation for all `I64` | `bv` |
+| `lib/crypto/x25519.clvr` | `feSelect_spec` | **kernel** | constant-time `feSelect` selects `x` iff `c`, else `y`, across all 4 limbs | `simp; bv` |
+| `lib/crypto/x25519.clvr` | `feFold_bound` | **kernel** | for `c < 2^58`, `feFold` output is strictly `< 2^255 + 2^64` | `simp; bv` |
+| `lib/crypto/x25519.clvr` | `feCanon_fold_range` | **kernel** | `feCanon` pass 1 folds bit 255 (`2^255 ≡ 19`) into `< 2^255 + 19` | `bv` |
+| `lib/crypto/x25519.clvr` | `feCanon_step_lt_p` | **kernel** | `feCanon` pass 2 produces a canonical residue `< 2^255 - 19` | `bv` |
+| `lib/crypto/blake2s.clvr` | `blake2s_final_block_span` | **kernel** | final-block offset never underflows and leaves `1..64` bytes for non-empty inputs | `bv` |
+| `lib/crypto/blake2s.clvr` | `blake2s_g_spec` | **kernel** | `b2sGWords` matches RFC 7693 §3.1 quarter-round G (shift-pair rotations) | `simp; bv` |
+| `lib/crypto/keccak.clvr` | `keccak_pad_domain_sep` | **kernel** | `pad10*1` final byte `ds \| 0x80` sets bit 7 and preserves all bits of `ds` | `bv` |
+| `lib/crypto/keccak.clvr` | `keccak_fips202_rates` | **kernel** | all FIPS 202 rates (168, 136, 72) fit the 168-byte scratch block and divide evenly into `< 25` 64-bit lanes | `bv` |
+| `lib/crypto/keccak.clvr` | `keccak_chi_spec` | **kernel** | `keccakChiSecret(a, b, c)` equals `a ^ ((b ^ ~0) & c)` and preserves `a` when `c == 0` | `simp; bv` |
+| `lib/crypto/montfield.clvr` | `condsub_mask_spec` | **kernel** | `MontField.condSub` branchless mask selects `r` iff `b && !carry`, else `d` | `cases; simp` |
+| `lib/crypto/montfield.clvr` | `sub_borrow_mask_spec` | **kernel** | `MontField.sub`/`subW` branchless borrow mask adds `m` iff borrowed | `cases; simp` |
+| `lib/crypto/towers.clvr` | `tower_select_word_secret_spec` | **kernel** | `towerSelectWordSecret(c, a, b)` equals `select(c, a, b)` | `simp; bv` |
+| `lib/crypto/montcurve.clvr` | `mont_mask_byte_bound` | **kernel** | `montMaskByteSecret(b, keep)` keeps only the low `keep` bits (`0 < keep < 8`) and stays `< 2^keep` | `simp; bv` |
+| `lib/crypto/montcurve.clvr` | `mont_ladder_bit_spec` | **kernel** | `montLadderBitSecret(b, bit)` equals `(b & (1 << bit)) != 0` for `bit < 8` | `simp; bv` |
+| `lib/crypto/x448.clvr` | `x448_clamp_bits` | **kernel** | RFC 7748 §5 X448 scalar clamping clears bits 0..1 and sets bit 447 | `bv` |
+| `lib/crypto/x448.clvr` | `x25519_clamp_bits` | **kernel** | RFC 7748 §5 X25519 scalar clamping clears bits 0..2 & 255 and sets bit 254 | `bv` |
+| `lib/crypto/edwards.clvr` | `edwards_nibble_bound` | **kernel** | `edwardsNibbleSecret(w, shift)` returns a 4-bit digit `< 16` for every `shift < 64` | `simp; bv` |
+| `lib/crypto/edwards.clvr` | `edwards_pack_sign_spec` | **kernel** | `edwardsPackSignSecret` preserves the low 7 bits of the top byte and sets bit 7 from `xLsb & 1` | `simp; bv` |
+| `lib/crypto/ed448.clvr` | `ed448_scalar_byte_index_bounds` | **kernel** | 56-byte scalar unpacking into 7 x 64-bit limbs keeps limb index `< 7` and shift `< 64` | `bv` |
+| `lib/crypto/weierstrass.clvr` | `booth_sign_mag_spec` | **kernel** | `boothSignMagSecret(x)` produces magnitude `<= 16` matching signed 5-bit Booth recoding for all `x < 64` | `simp; bv` |
+| `lib/crypto/ecdsa.clvr` | `ecdsa_scalar_unpack_bounds` | **kernel** | big-endian 32-byte and 48-byte scalar unpacking keeps limb indices and shifts in bounds | `bv` |
+| `lib/crypto/bls12381.clvr` | `bls_x_param_shape` | **kernel** | `BLS_X` is even with bit 63 set, `BLS_X >> 1` has bit 62 set, and Miller-loop indices stay `< 62` | `bv` |
+| `lib/crypto/pasta.clvr` | `pasta_pinv_exact` | **kernel** | compile-time Newton constants satisfy `m0 *% (-PINV) == 1 (mod 2^64)` for both `Fp` and `Fq` | `bv` |
+| `lib/crypto/pasta.clvr` | `pasta_sub_borrow_mask` | **kernel** | `PastaField.sub`/`subSecret` branchless borrow mask adds `m` iff subtraction borrowed | `cases; simp` |
+| `lib/crypto/ed25519.clvr` | `feWeak_bounds` | **kernel** | `feWeak` brings any 5x64-bit limbs below `2^51 + 19·2^13` (limb 0) and `2^51 + 2^13` (limbs 1..4) | `simp; bv` |
+| `lib/crypto/ed25519.clvr` | `feSubLazy_bounds` | **kernel** | `feSubLazy(a, b)` never underflows and stays `< 2^54` for `a < 2^53` and tight `b` | `simp; bv` |
+| `lib/std/base64.clvr` | `base64_group_pack_roundtrip` | **kernel** | 3-byte <-> 4x6-bit vector and scalar Base64 bit-packing agree and invert each other | `bv` |
+| `lib/std/base64.clvr` | `base64_bad_marker` | **kernel** | shifted-OR error flag `>= 0x1000000` detects any `0xffffffff` sentinel iff present | `bv` |
 
 ### Verified native kernel certificate checkers (`Clever/Kernel/Linear.lean`, `Clever/Kernel/Ring.lean`)
 
@@ -676,17 +676,17 @@ and `Scalarize`); memory, primitives, vectors and `par`, which `CallSem` does no
 
 | law | file | status | why |
 |---|---|---|---|
-| `add_comm` | `examples/goldilocks.clv` | **kernel** | `bv` |
-| `mul_comm` | `examples/goldilocks.clv` | **kernel** | `bv` (the kernel orders the operands of `*%` first, so `a * b` and `b * a` are one circuit) |
-| `canon_lt` | `examples/goldilocks.clv` | **kernel** | `bv` |
-| `mul_one` | `examples/goldilocks.clv` | **kernel** | `bv` |
-| `sub_add` | `examples/goldilocks.clv` | **kernel** | `bv` (about 30 s of SAT solving) |
-| `add_sub` | `examples/u128.clv` | **kernel** | `bv` |
-| `make_split` | `examples/u128.clv` | **kernel** | `bv` |
-| `double_is_add` | `tests/cases/laws.clv` | proven | `simp` |
-| `xor_self` | `tests/cases/laws.clv` | proven | `simp` |
-| `and_comm` | `tests/cases/laws.clv` | proven | `bv_decide` |
-| `wrap_add_comm` | `tests/cases/laws.clv` | **sorry** | deliberately unproved (tests the `sorry` path) |
+| `add_comm` | `examples/goldilocks.clvr` | **kernel** | `bv` |
+| `mul_comm` | `examples/goldilocks.clvr` | **kernel** | `bv` (the kernel orders the operands of `*%` first, so `a * b` and `b * a` are one circuit) |
+| `canon_lt` | `examples/goldilocks.clvr` | **kernel** | `bv` |
+| `mul_one` | `examples/goldilocks.clvr` | **kernel** | `bv` |
+| `sub_add` | `examples/goldilocks.clvr` | **kernel** | `bv` (about 30 s of SAT solving) |
+| `add_sub` | `examples/u128.clvr` | **kernel** | `bv` |
+| `make_split` | `examples/u128.clvr` | **kernel** | `bv` |
+| `double_is_add` | `tests/cases/laws.clvr` | proven | `simp` |
+| `xor_self` | `tests/cases/laws.clvr` | proven | `simp` |
+| `and_comm` | `tests/cases/laws.clvr` | proven | `bv_decide` |
+| `wrap_add_comm` | `tests/cases/laws.clvr` | **sorry** | deliberately unproved (tests the `sorry` path) |
 
 The Lean-model backend's own unit models (`tests/leanmodel/*.lean`) keep their status in
 `tests/leanmodel/<Name>.PROOF_STATUS.md`.

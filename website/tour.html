@@ -83,7 +83,7 @@
             </p>
             <div class="dark-code-card">
               <div class="code-frame-bar">
-                <span>records.clv</span>
+                <span>records.clvr</span>
                 <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c1">Copy</button>
               </div>
               <pre class="code-pre" data-highlight="clever"><code id="tour-c1">package demo
@@ -109,7 +109,7 @@ export fun sum4(xs: &amp;Array&lt;U64, 4&gt;): U64 {
             </p>
             <div class="dark-code-card">
               <div class="code-frame-bar">
-                <span>examples/goldilocks_laws.clv</span>
+                <span>examples/goldilocks_laws.clvr</span>
                 <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c2">Copy</button>
               </div>
               <pre class="code-pre" data-highlight="clever"><code id="tour-c2">const P: U64 = 0xFFFF_FFFF_0000_0001
@@ -134,7 +134,7 @@ val hi = mulHi(a0, b0)</code></pre>
             </p>
             <div class="dark-code-card">
               <div class="code-frame-bar">
-                <span>apps/kv/resp.clv</span>
+                <span>apps/kv/resp.clvr</span>
                 <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c3">Copy</button>
               </div>
               <pre class="code-pre" data-highlight="clever"><code id="tour-c3">fun writeBulk(out: &amp;mut Buf&lt;U8&gt;, s: &amp;Bytes) {
@@ -154,7 +154,7 @@ val hi = mulHi(a0, b0)</code></pre>
             </p>
             <div class="dark-code-card">
               <div class="code-frame-bar">
-                <span>apps/kv/resp.clv</span>
+                <span>apps/kv/resp.clvr</span>
                 <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c4">Copy</button>
               </div>
               <pre class="code-pre" data-highlight="clever"><code id="tour-c4">@derive(Eq)
@@ -185,7 +185,7 @@ fun encode(x: &amp;Resp, out: &amp;mut Buf&lt;U8&gt;) {
             </p>
             <div class="dark-code-card">
               <div class="code-frame-bar">
-                <span>apps/kv/main.clv</span>
+                <span>apps/kv/main.clvr</span>
                 <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c5">Copy</button>
               </div>
               <pre class="code-pre" data-highlight="clever"><code id="tour-c5">@limits(heap = 65536 MiB)
@@ -206,7 +206,7 @@ suspend fun main(io: Io) {
             </p>
             <div class="dark-code-card">
               <div class="code-frame-bar">
-                <span>secrecy.clv</span>
+                <span>secrecy.clvr</span>
                 <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c6">Copy</button>
               </div>
               <pre class="code-pre" data-highlight="clever"><code id="tour-c6">// REJECTED: checked '+' traps on overflow; while condition branches on secret
@@ -228,7 +228,7 @@ inline fun feSelect(c: Secret&lt;Bool&gt;, x: Array&lt;U64, 4&gt;, y: Array&lt;U
             </p>
             <div class="dark-code-card">
               <div class="code-frame-bar">
-                <span>examples/par_hash.clv</span>
+                <span>examples/par_hash.clvr</span>
                 <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c7">Copy</button>
               </div>
               <pre class="code-pre" data-highlight="clever"><code id="tour-c7">export fun hashLeaves(out: &amp;mut Bytes, leaves: &amp;Bytes) {
@@ -251,7 +251,7 @@ export fun two(a: U64, b: U64): U64 {
             </p>
             <div class="dark-code-card">
               <div class="code-frame-bar">
-                <span>tests/wgsl/glass_field.clv (0 unsafe)</span>
+                <span>tests/wgsl/glass_field.clvr (0 unsafe)</span>
                 <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c8">Copy</button>
               </div>
               <pre class="code-pre" data-highlight="clever"><code id="tour-c8">kernel fun glassCausticFast(u: FastF32, v: FastF32): FastF32 {
@@ -265,11 +265,11 @@ export fun two(a: U64, b: U64): U64 {
           <section class="tour-section" id="laws">
             <h2><span class="tour-num">09</span> Inline <code>law</code> Proofs &amp; <code>@noabort</code></h2>
             <p>
-              Discharge laws directly beside production code via Clever's bit-blasting kernel (<code>proof by bv</code>), native algebraic ring kernel (<code>proof by ring</code> — <code>50.7 ms</code> on <code>lib/std/hash.clv</code>, <code>53.1&times;</code> faster than Lean), data-kernel scripts (<code>induction</code>/<code>simp</code>), or inline Lean 4 tactics (<code>proof by lean:</code>).
+              Discharge laws directly beside production code via Clever's bit-blasting kernel (<code>proof by bv</code>), native algebraic ring kernel (<code>proof by ring</code> — <code>50.7 ms</code> on <code>lib/std/hash.clvr</code>, <code>53.1&times;</code> faster than Lean), data-kernel scripts (<code>induction</code>/<code>simp</code>), or inline Lean 4 tactics (<code>proof by lean:</code>).
             </p>
             <div class="dark-code-card">
               <div class="code-frame-bar">
-                <span>laws.clv</span>
+                <span>laws.clvr</span>
                 <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c9">Copy</button>
               </div>
               <pre class="code-pre" data-highlight="clever"><code id="tour-c9">// Word kernel (LRAT certificate verified in Lean)
@@ -296,11 +296,11 @@ law pushLen(b: Bytes, x: U8): { var c = b; c.push(x); c.len == b.len + 1 }
                 <span>CLI Workflow</span>
                 <button type="button" class="copy-btn copy-btn-dark" data-copy="#tour-c10">Copy</button>
               </div>
-              <pre class="code-pre"><code id="tour-c10">clever prove examples/goldilocks_laws.clv -o goldilocks.proofs.json
-clever trust examples/goldilocks_laws.clv --use-proofs goldilocks.proofs.json
-clever c examples/goldilocks.clv -o goldilocks.c
-clever wasm examples/goldilocks.clv -o goldilocks.wasm
-clever wgsl tests/wgsl/glass_field.clv -o glass_field.wgsl</code></pre>
+              <pre class="code-pre"><code id="tour-c10">clever prove examples/goldilocks_laws.clvr -o goldilocks.proofs.json
+clever trust examples/goldilocks_laws.clvr --use-proofs goldilocks.proofs.json
+clever c examples/goldilocks.clvr -o goldilocks.c
+clever wasm examples/goldilocks.clvr -o goldilocks.wasm
+clever wgsl tests/wgsl/glass_field.clvr -o glass_field.wgsl</code></pre>
             </div>
             <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:6px;">
               <a href="verification.html" class="btn btn-primary">Inspect Verification Architecture &rarr;</a>

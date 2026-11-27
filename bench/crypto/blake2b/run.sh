@@ -1,7 +1,7 @@
 #!/bin/sh
 # BLAKE2b benchmark on the macOS host (SPEC-v3 §2: the end-to-end test of growable Bytes).
 #   bench/crypto/blake2b/run.sh [ROUNDS]
-# Expects the generated C in out/bench_blake2b/blake2b.c (`clever c lib/crypto/blake2b.clv`,
+# Expects the generated C in out/bench_blake2b/blake2b.c (`clever c lib/crypto/blake2b.clvr`,
 # produced in the VM). Builds the Rust baselines with CARGO_TARGET_DIR inside the worktree,
 # links one driver, runs it single-threaded.
 set -eu

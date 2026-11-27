@@ -1,1 +1,1 @@
-err_derive_ord_no_eq.clv:2:1: `impl Ord for P` needs `impl Eq for P`: `Eq` is a supertrait of `Ord`
+err_derive_ord_no_eq.clvr:2:1: `impl Ord for P` needs `impl Eq for P`: `Eq` is a supertrait of `Ord`

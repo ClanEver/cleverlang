@@ -1,1 +1,1 @@
-err_adt_discriminant_range.clv:2:21: discriminant 256 of `P.B` does not fit in U8 (max 255)
+err_adt_discriminant_range.clvr:2:21: discriminant 256 of `P.B` does not fit in U8 (max 255)

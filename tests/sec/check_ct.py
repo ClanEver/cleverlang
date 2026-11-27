@@ -29,9 +29,9 @@ CC = os.environ.get("CC", "clang")
 COND = ("b.", "cbz", "cbnz", "tbz", "tbnz")
 LEVELS = ["-O1", "-O2", "-O3", "-Os"]
 
-BASIC = "tests/cases/sec_basic.clv"
-AGG = "tests/cases/sec_agg.clv"
-HW = "tests/cases/sec_hw.clv"
+BASIC = "tests/cases/sec_basic.clvr"
+AGG = "tests/cases/sec_agg.clvr"
+HW = "tests/cases/sec_hw.clvr"
 # (source, function, max conditional branches natively, barriers or None, max wasm branches)
 CHECKS = [
     # every input is secret: straight-line code

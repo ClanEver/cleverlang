@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "file": "tests/cases/eff_stf.clv",
+  "file": "tests/cases/eff_stf.clvr",
   "target": "wasm-c",
   "rows": [
     {

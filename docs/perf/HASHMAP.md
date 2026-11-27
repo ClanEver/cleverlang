@@ -599,7 +599,7 @@ Rust (`0.31–0.41×`) and even speeds up 4–5% on fresh `10k`/`100k` runs, and
 
 Apple M5 Max, Apple clang 21.0.0 at `-O3`, Rust 1.98.1 (fat LTO, one codegen unit), one
 `tools/heavy.sh` session holding the host lock, load 5.11 at the start and 5.27 at the end.
-Before = f2cd19cb's `lib/std`, after = the branch (d8c0671e's `hashmap.clv`), both through
+Before = f2cd19cb's `lib/std`, after = the branch (d8c0671e's `hashmap.clvr`), both through
 the same compiler. A fresh process per sample (best of 5 inside it), 11 rounds in an order
 reversed every round, hashbrown 0.16 with FxHash and with foldhash in every round; medians,
 the median of the per-round paired ratios, and the rounds won. Checksums agreed. "best hb"

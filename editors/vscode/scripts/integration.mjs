@@ -4,7 +4,7 @@
 //
 // Starts VS Code with a fresh user-data and extensions directory (nothing is installed into
 // your VS Code), loads this extension from the source tree, runs test/integration/index.js
-// against tests/lsp/features.clv of the repository and prints its checks. It opens a window
+// against tests/lsp/features.clvr of the repository and prints its checks. It opens a window
 // while it runs, so it is not part of `npm test` or tests/run.sh.
 
 import { spawnSync } from "node:child_process";

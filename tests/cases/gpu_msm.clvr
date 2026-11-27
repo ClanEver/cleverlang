@@ -1,0 +1,85 @@
+// Pasta field products and the bucket sums of a Vesta MSM (lib/crypto/vesta.clvr) on the
+// GPU, SPEC-v3 §5.2, §5.3: the GPU code is written as `kernel fun`s over the library's
+// field and curve arithmetic, launched with read-only captures of the point table, the
+// bucket lists and the multiplier. The same kernel funs run on the CPU, sequentially and in
+// a `par for`. Expected values: tests/models/expects/gpu.py (Montgomery products on integers;
+// Jacobian sums by the library's formulas, each checked there against textbook affine
+// addition).
+
+import crypto.*
+
+// o = a b / R mod q (Montgomery product of canonical elements)
+kernel fun fqMul4(o: &mut Array<U64, 4>, a: &Array<U64, 4>, b: &Array<U64, 4>) {
+  o = Fq.mul(ld(a), ld(b))
+}
+
+// x = x y^n / R^n: `n` dependent products (the benchmark's compute-bound kernel)
+kernel fun fqMulChain4(x: &mut Array<U64, 4>, y: &Array<U64, 4>, n: U32) {
+  var a = ld(x)
+  val b = ld(y)
+  for (r in 0u32 until n) { a = Fq.mul(a, b) }
+  x = a
+}
+
+// Bucket k of the bucket method: the Jacobian sum of the affine points (Montgomery x, y,
+// eight words each) pts[idx[j]] for off[k] <= j < off[k + 1].
+kernel fun bucketSum(acc: &mut Array<U64, 12>, k: U64, pts: &Slice<U64>, idx: &Slice<U64>,
+  off: &Slice<U64>) {
+  var p = J_ID
+  for (j in off[k] until off[k + 1]) {
+    val e = 8 * idx[j]
+    p = jAddAffine(p, [pts[e], pts[e + 1], pts[e + 2], pts[e + 3]],
+      [pts[e + 4], pts[e + 5], pts[e + 6], pts[e + 7]])
+  }
+  acc = p
+}
+
+export fun fqMulBatch(out: &mut Slice<U64>, a: &Slice<U64>, b: &Slice<U64>) {
+  par(gpu) for (i, o in out.chunksExact(4), x in a.chunksExact(4), y in b.chunksExact(4)) {
+    fqMul4(o, x, y)
+  }
+}
+
+export fun fqMulBatchCpu(out: &mut Slice<U64>, a: &Slice<U64>, b: &Slice<U64>) {
+  par for (i, o in out.chunksExact(4), x in a.chunksExact(4), y in b.chunksExact(4)) {
+    fqMul4(o, x, y)
+  }
+}
+
+export fun fqMulChainBatch(xs: &mut Slice<U64>, y: &Array<U64, 4>, n: U32) {
+  par(gpu) for (i, x in xs.chunksExact(4)) { fqMulChain4(x, y, n) }
+}
+
+export fun fqMulChainBatchCpu(xs: &mut Slice<U64>, y: &Array<U64, 4>, n: U32) {
+  par for (i, x in xs.chunksExact(4)) { fqMulChain4(x, y, n) }
+}
+
+// one GPU thread per bucket
+export fun bucketSums(out: &mut Slice<U64>, pts: &Slice<U64>, idx: &Slice<U64>, off: &Slice<U64>) {
+  par(gpu) for (k, acc in out.chunksExact(12)) { bucketSum(acc, k, pts, idx, off) }
+}
+
+export fun bucketSumsCpu(
+  out: &mut Slice<U64>,
+  pts: &Slice<U64>,
+  idx: &Slice<U64>,
+  off: &Slice<U64>
+) {
+  par for (k, acc in out.chunksExact(12)) { bucketSum(acc, k, pts, idx, off) }
+}
+
+export fun bucketSumsSeq(
+  out: &mut Slice<U64>,
+  pts: &Slice<U64>,
+  idx: &Slice<U64>,
+  off: &Slice<U64>
+) {
+  for (k, acc in out.chunksExact(12)) { bucketSum(acc, k, pts, idx, off) }
+}
+
+// the kernel fun called from CPU code: the sum of one bucket, on its own
+export fun bucketOne(pts: &Slice<U64>, idx: &Slice<U64>, off: &Slice<U64>, k: U64): Array<U64, 12> {
+  var acc = J_ID
+  bucketSum(acc, k, pts, idx, off)
+  acc
+}

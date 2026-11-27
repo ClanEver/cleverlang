@@ -25,10 +25,10 @@ OUT = ROOT / "out" / "iobench"
 def build(clever, name, std):
     folder = OUT / name
     folder.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(HERE / "io.clv", folder / "io.clv")
+    shutil.copyfile(HERE / "io.clvr", folder / "io.clvr")
     (folder / "clever.toml").write_text(f'[deps]\nstd = {{ path = "{std.resolve()}" }}\n')
     compiler = dict(os.environ, CC=str(OUT / "cc"))
-    subprocess.run([clever, "c", folder / "io.clv", "--exe", "-o", folder / "driver"],
+    subprocess.run([clever, "c", folder / "io.clvr", "--exe", "-o", folder / "driver"],
                    check=True, env=compiler)
     return folder / "driver"
 

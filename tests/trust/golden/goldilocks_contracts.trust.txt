@@ -14,34 +14,34 @@ trusted    Lean kernel              checks every proof listed as proven
            CPU                      executes the instructions as documented
 manifest   proofs                   OUT/goldilocks_contracts.proofs.json (not re-verified: `clever prove --verify OUT/goldilocks_contracts.proofs.json`)
 
-function add  (examples/goldilocks_contracts.clv:13)
+function add  (examples/goldilocks_contracts.clvr:13)
   laws        add.ensures.0  proven  (result < P)
   checks      remaining      precondition 2
   assumptions emitted        requires a < P; requires b < P
   schedule    reordered      1 regions (5 items), validated
-function sub  (examples/goldilocks_contracts.clv:37)
+function sub  (examples/goldilocks_contracts.clvr:37)
   laws        sub.ensures.0  proven  (result < P)
   checks      remaining      precondition 2
   assumptions emitted        requires a < P; requires b < P
   schedule    reordered      1 regions (5 items), validated
-function canon  (examples/goldilocks_contracts.clv:61)
+function canon  (examples/goldilocks_contracts.clvr:61)
   laws        canon.ensures.0  proven  (result < P)
   checks      remaining      none
-function addSub  (examples/goldilocks_contracts.clv:75)
+function addSub  (examples/goldilocks_contracts.clvr:75)
   checks      remaining      precondition 3
   preconds    discharged     by requires a < P 1, by requires b < P 1, by ensures add.ensures.0 [sha256:1de9187b2aec00079d01476dd65ca46a91bac99b747489fad1942811fb96905c] 1, by requires c < P 1
   assumptions emitted        requires a < P; requires b < P; requires c < P; ensures add.ensures.0 [sha256:1de9187b2aec00079d01476dd65ca46a91bac99b747489fad1942811fb96905c]; ensures sub.ensures.0 [sha256:e8a4a7d4fbeda1110e6d0e1be1190776dca6a7be3ab790d782e8f93f125e04b5]
   schedule    reordered      1 regions (7 items), validated
-function sum4  (examples/goldilocks_contracts.clv:80)
+function sum4  (examples/goldilocks_contracts.clvr:80)
   checks      remaining      precondition 4
   preconds    discharged     by requires a < P 1, by requires b < P 1, by requires c < P 1, by requires d < P 1, by ensures add.ensures.0 [sha256:1de9187b2aec00079d01476dd65ca46a91bac99b747489fad1942811fb96905c] 2
   assumptions emitted        requires a < P; requires b < P; requires c < P; requires d < P; ensures add.ensures.0 [sha256:1de9187b2aec00079d01476dd65ca46a91bac99b747489fad1942811fb96905c]
   schedule    reordered      1 regions (9 items), validated
-function addAny  (examples/goldilocks_contracts.clv:85)
+function addAny  (examples/goldilocks_contracts.clvr:85)
   checks      remaining      none
   preconds    discharged     by ensures canon.ensures.0 [sha256:b1606eb935370c19c433915959becddffebf74aa7438516a9f1511717a3582d6] 2
   assumptions emitted        ensures canon.ensures.0 [sha256:b1606eb935370c19c433915959becddffebf74aa7438516a9f1511717a3582d6]; ensures add.ensures.0 [sha256:1de9187b2aec00079d01476dd65ca46a91bac99b747489fad1942811fb96905c]
-function sumFirst  (examples/goldilocks_contracts.clv:89)
+function sumFirst  (examples/goldilocks_contracts.clvr:89)
   checks      remaining      precondition 2
               removed        bounds (loop, requires n <= xs.len) 1
   preconds    discharged     by ensures canon.ensures.0 [sha256:b1606eb935370c19c433915959becddffebf74aa7438516a9f1511717a3582d6] 1

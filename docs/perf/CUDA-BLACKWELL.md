@@ -26,7 +26,7 @@ All runs used CUDA 13.0 (`V13.0.88`) and NVIDIA Driver `580.82.07`.
 
 *\*Note on hardware specs:* Blackwell hardware specifications marked `*` are NVIDIA's published datasheet values; live A100 and L4 silicon rooflines were measured directly via `hw_probe`. In Phase 3 (`feat/cuda-sota-parity`), Clever CUDA and the real 3rd-party SOTA baselines (`supranational/sppark` and NVIDIA `cuda-samples`) were measured **live in the same sessions** on both **RTX PRO 6000 Blackwell (`sm_120`)** and **NVIDIA L4 (`sm_89`)**, with `ptxas -v` register/spill and `cuobjdump --dump-sass` counts verified across `sm_80`, `sm_89`, and `sm_120`.
 
-> **Verification:** All **14/14** GPU differential test suites (`tests/cases/gpu_*.clv`, including the new `tests/cases/gpu_tile.clv` covering `gpuLoadTile` shared-memory tiling, non-multiple-of-blockDim tail launches, deadlock-free trap reporting before `__syncthreads()`, and `FastF32.rsqrt()` — **826/826 GPU calls, 0 failures**) passed live on the RTX PRO 6000 Blackwell under `CLEVER_TV=strict` (`opt`, `no device`, `--no-opt`, `--cu nvcc`), plus 100% pass across `interp`, `interp-spec`, `c`, `wasm`, `js`, `lean`, `metal`, and `wgsl`.
+> **Verification:** All **14/14** GPU differential test suites (`tests/cases/gpu_*.clvr`, including the new `tests/cases/gpu_tile.clvr` covering `gpuLoadTile` shared-memory tiling, non-multiple-of-blockDim tail launches, deadlock-free trap reporting before `__syncthreads()`, and `FastF32.rsqrt()` — **826/826 GPU calls, 0 failures**) passed live on the RTX PRO 6000 Blackwell under `CLEVER_TV=strict` (`opt`, `no device`, `--no-opt`, `--cu nvcc`), plus 100% pass across `interp`, `interp-spec`, `c`, `wasm`, `js`, `lean`, `metal`, and `wgsl`.
 
 ---
 
@@ -34,7 +34,7 @@ All runs used CUDA 13.0 (`V13.0.88`) and NVIDIA Driver `580.82.07`.
 
 Phase 3 closed all three remaining SOTA gaps identified in Phase 2 (`de67a227`) without a single line of `unsafe`:
 
-1. **Win 1 — Poseidon2 Goldilocks-12 (`bench/cuda/p2gl64.clv` + `Backend.Cuda` Goldilocks-64 PTX & `#pragma unroll 1`):**
+1. **Win 1 — Poseidon2 Goldilocks-12 (`bench/cuda/p2gl64.clvr` + `Backend.Cuda` Goldilocks-64 PTX & `#pragma unroll 1`):**
    - Keeps all 12 lanes in 64-bit `U64` (`< 2^64` folded `mat4`/`extLinear`/`intLinear`, zero `U128[12]` MDS intermediates), fuses Goldilocks 64-bit `addCarry`/`subBorrow` folds and 128→64 `mul64`/`mulAdd64` reductions into `IMAD.WIDE.U32` PTX, and emits `#pragma unroll 1` on large rolled loops (`≥ 350` Flow insts) so `ptxas` never creates L1 I-cache bombs (`104,248 → 4,576` SASS insns on `sm_120`).
    - **Result:** Cuts register pressure from **80/255 regs (112 B spill)** down to **54 regs (0 spills)** across `sm_80`/`sm_89`/`sm_120`, jumping **2.06×** on L4 (`180.2 → 371.8 Mperm/s`) to **`111.7%` of `supranational/sppark` `gl64_t (partial)` (`332.9 Mperm/s`)** and **`144.5%` of `sppark` canonical (`257.4 Mperm/s`)** with bit-exact digest `2957ff9798d57db8`!
 2. **Win 2 — N-body (`FastF32.rsqrt()` + Checked GPU Shared Tile Memory `gpuLoadTile`):**
@@ -42,7 +42,7 @@ Phase 3 closed all three remaining SOTA gaps identified in Phase 2 (`de67a227`) 
    - Added `gpuLoadTile(dst, src, off)` desugaring to standard, bounds-checked, `@rolled` Core IR (zero new `Core.Expr`/`Flow.Inst` constructors, bit-exact on CPU/Interp/Metal/WGSL), which `Backend.Cuda` statically proves safe and promotes to `__shared__` memory + coalesced cooperative loads + `__syncthreads()` (with deadlock-free `__syncthreads_or(*clv_tf != 0u)` trap propagation and exact-size tail block launches in `runtime/clever_cuda.c`).
    - **Result:** **0 bounds checks** inside the inner tile loop, **3.52×** speedup on Blackwell (`9,274 → 32,624 GFLOPS` = **`107.5%` of NVIDIA `cuda-samples`**) and **2.32×** speedup on L4 (`4,550 → 10,560 GFLOPS` = **`120.7%` of NVIDIA `cuda-samples`**)!
 3. **Win 3 — 256-bit Pasta `Fq` MontMul (Even/Odd Aligned `IMAD.WIDE.U32(.X)` PTX Row Fusion + CIOS `PastaField.mul`):**
-   - Upgraded `lib/crypto/pasta.clv` from 8-limb SOS to 4-limb CIOS and added `Backend.Cuda` `tryMulRow`/`emitMulRow` fusing each 4-limb 64-bit `mul` + `mulhiU` + `addCarry` row into a single 32-bit PTX block with **even/odd 64-bit aligned accumulators (`e[]`/`o[]`)** so `ptxas` emits **100 `IMAD.WIDE.U32(.X)`** instructions per multiplication with constant `0`/`1` folding and zero odd-pair breaks.
+   - Upgraded `lib/crypto/pasta.clvr` from 8-limb SOS to 4-limb CIOS and added `Backend.Cuda` `tryMulRow`/`emitMulRow` fusing each 4-limb 64-bit `mul` + `mulhiU` + `addCarry` row into a single 32-bit PTX block with **even/odd 64-bit aligned accumulators (`e[]`/`o[]`)** so `ptxas` emits **100 `IMAD.WIDE.U32(.X)`** instructions per multiplication with constant `0`/`1` folding and zero odd-pair breaks.
    - **Result:** Drops SASS from **440/448 → 312–328 insns**, drops registers from **40/46 → 32 (`sm_80`, 100% occ) / 34 (`sm_89`, 100% occ) / 36 (`sm_120`)** with **0 spills**, jumping to **`110.84 Bmul/s` on Blackwell (`111.1%` of `sppark` `mont_t<255>`, `192.9%` of idiomatic CUDA C++)** and **`28.42 Bmul/s` on L4 (`103.5%` of `sppark`, `98.4%` of L4's measured raw silicon multiply ceiling!!)** with bit-exact digest `354f99dd905b6879`! Also accelerates Vesta MSM bucket sums by **+18.0%** on Blackwell (`1,845 → 2,178 Madd/s`, **33.2×** 48-core EPYC)!
 
 | Workload | Before (`de67a227`) | **After (`feat/cuda-sota-parity`)** | **Real 3rd-Party SOTA (Same Session)** | **Clever vs SOTA** | Checksum / Digest |
@@ -91,8 +91,8 @@ Workload: `1,048,576` elements × `256` dependent Montgomery multiplications = *
 1. **Even/Odd Aligned `IMAD.WIDE.U32(.X)` Row Fusion (`Clever/Backend/Cuda.lean` `tryMulRow`/`emitMulRow`):**
    - NVIDIA GPUs execute 32×32+64→64 multiply-accumulate in a single hardware `IMAD.WIDE.U32(.X)` instruction **only** when the 64-bit accumulator pair is 64-bit aligned (`(e[2j], e[2j+1])`) and matches the destination pair.
    - `emitMulRow` detects two consecutive 64-bit `addCarry` chains over a shared multiplier (`mul` + `mulhiU`, including power-of-2 `shl`/`lshr` for Pasta `Q3 = 2^62`), separates products into even-aligned `e[0..2K+1]` and odd-aligned `o[0..2K-1]` register arrays, skips zero limbs (`Q2 = 0`, `Q3_lo = 0`), folds unit limbs (`Q0_lo = 1`) into `add.cc.u32`, and merges `e[1..2K] += o[0..2K-1]` in a single carry pass.
-   - Across `gpu_msm.clv`, this fuses all **176** multi-limb rows (`fqMul4`, `fqMulChain4`, `jAddAffine`, `jDbl`), emitting **100 `IMAD.WIDE.U32(.X)`** instructions per 256-bit `fqMul` and cutting total SASS from **448 → 312–328**.
-2. **Lower Register Pressure (`32–36` vs `40` regs) + CIOS (`lib/crypto/pasta.clv`):**
+   - Across `gpu_msm.clvr`, this fuses all **176** multi-limb rows (`fqMul4`, `fqMulChain4`, `jAddAffine`, `jDbl`), emitting **100 `IMAD.WIDE.U32(.X)`** instructions per 256-bit `fqMul` and cutting total SASS from **448 → 312–328**.
+2. **Lower Register Pressure (`32–36` vs `40` regs) + CIOS (`lib/crypto/pasta.clvr`):**
    - Switching `PastaField.mul` from 8-limb SOS to 4-limb CIOS cuts live accumulator state by 6–8 registers, hitting **32 regs on `sm_80` (100% occupancy)**, **34 regs on `sm_89` (100% occupancy)**, and **36 regs on `sm_120`** (vs `sppark`'s 40 regs on `sm_89`/`sm_120`), allowing `ptxas` to schedule 4× loop unrolling with zero spills!
 
 ---
@@ -125,16 +125,16 @@ Workload: `262,144` states × `64` sequential permutations = **16,777,216** Plon
 
 | Implementation | Field Arithmetic & Reduction | L4 (`sm_89`) | Blackwell (`sm_120`) | Regs (`sm_80`/`sm_89`/`sm_120`) | Spills | SASS Insns (`sm_89`/`sm_120`) |
 |---|---|---:|---:|---:|---:|---:|
-| **Clever CUDA `p2gl64` (`bench/cuda/p2gl64.clv`)** | 64-bit `< 2^64` folded `U64[12]`, fused `IMAD.WIDE.U32` `mul64`/`mulAdd64` + 32-bit PTX carry folds, `#pragma unroll 1` | **`45.122 ms` (`371.8 Mperm/s`)** | *(see note in §3)* | **54 / 54 / 54** | **0 B** | **4,616 / 4,576** |
+| **Clever CUDA `p2gl64` (`bench/cuda/p2gl64.clvr`)** | 64-bit `< 2^64` folded `U64[12]`, fused `IMAD.WIDE.U32` `mul64`/`mulAdd64` + 32-bit PTX carry folds, `#pragma unroll 1` | **`45.122 ms` (`371.8 Mperm/s`)** | *(see note in §3)* | **54 / 54 / 54** | **0 B** | **4,616 / 4,576** |
 | **`sppark` `gl64_t` (`GL64_PARTIALLY_REDUCED`)** | Hand-tuned PTX `gl64_t.cuh`, 64-bit `mat4` | `50.401 ms` (`332.9 Mperm/s`) | `11.608 ms` (`1,445.4 Mperm/s`) | 42 / 42 / 64 | **0 B** | — |
 | **`sppark` `gl64_t` (canonical)** | Hand-tuned PTX `gl64_t.cuh`, 64-bit `mat4` | `65.182 ms` (`257.4 Mperm/s`) | `13.087 ms` (`1,282.0 Mperm/s`) | 44 / 44 / 56 | **0 B** | — |
-| **Clever CUDA `permuteLazy`** (`p2lazy.clv`) | Lazy `U64` + `u128[12]` MDS | `92.342 ms` (`181.7 Mperm/s`) | **`14.122 ms` (`1,188.1 Mperm/s`)** | 80 / 80 / 76 | **0 B** | — / 11,920 |
+| **Clever CUDA `permuteLazy`** (`p2lazy.clvr`) | Lazy `U64` + `u128[12]` MDS | `92.342 ms` (`181.7 Mperm/s`) | **`14.122 ms` (`1,188.1 Mperm/s`)** | 80 / 80 / 76 | **0 B** | — / 11,920 |
 | Idiomatic Hand CUDA (`ref_poseidon2.cu`) | Canonical `uint64_t` + `u128[12]` MDS | `86.134 ms` (`194.8 Mperm/s`) | `14.184 ms` (`1,182.8 Mperm/s`) | 72 / 72 / — | **0 B** | — |
 | **Clever CUDA `permuteFast` (canonical)** | Canonical `U64` + `u128[12]` MDS | `348.007 ms` (`48.2 Mperm/s`) | `15.515 ms` (`1,081.4 Mperm/s`) | 255 / 255 / 70 | 112 B (`sm_80`/`sm_89`) / 0 B (`sm_120`) | — / 15,080 |
 
 ### Why Clever `p2gl64` Beats `supranational/sppark` `gl64_t` on L4 (`111.7%` Partial, `144.5%` Canon)
-1. **Zero `u128[12]` Register Bloat:** Keeping all 12 lanes in `U64` (`bench/cuda/p2gl64.clv`) drops registers from **80/255 (112 B spill)** down to **54 regs (0 spills)** across all three architectures (`sm_80`, `sm_89`, `sm_120`), matching `sppark` on `sm_120` (54 vs 56–64 regs!).
-2. **Bit-Exact Fused `mul64` / `mulAdd64` (`tryGl64MulReduce`):** `p2gl64.clv` writes `reduce128_64` in branchless `sppark` order (`lo + hiLo * EPS - hiHi + adj`), which `Backend.Cuda` matches bit-exactly and emits as 4 `IMAD.WIDE.U32` multiply instructions + 1 `IMAD.WIDE.U32` Goldilocks fold + 3 `IADD3` borrow/carry updates (`0` remaining `__umul64hi` calls!).
+1. **Zero `u128[12]` Register Bloat:** Keeping all 12 lanes in `U64` (`bench/cuda/p2gl64.clvr`) drops registers from **80/255 (112 B spill)** down to **54 regs (0 spills)** across all three architectures (`sm_80`, `sm_89`, `sm_120`), matching `sppark` on `sm_120` (54 vs 56–64 regs!).
+2. **Bit-Exact Fused `mul64` / `mulAdd64` (`tryGl64MulReduce`):** `p2gl64.clvr` writes `reduce128_64` in branchless `sppark` order (`lo + hiLo * EPS - hiHi + adj`), which `Backend.Cuda` matches bit-exactly and emits as 4 `IMAD.WIDE.U32` multiply instructions + 1 `IMAD.WIDE.U32` Goldilocks fold + 3 `IADD3` borrow/carry updates (`0` remaining `__umul64hi` calls!).
 3. **Fused `mulAdd64` in `intLinear64`:** Unlike `sppark`'s `s[i] * DIAG[i] + sum` (which reduces after multiply and again after add), Clever's `mulAdd64` seeds the 128-bit multiply accumulator with `sum` directly before a single Goldilocks reduction — saving **264 field additions per permutation**!
 4. **Loop-Size-Aware `#pragma unroll 1`:** Prevents `ptxas` from auto-unrolling the 4/22/4 cryptographic round loops on `sm_120`, avoiding L1 I-cache thrashing (`104,248 → 4,576` SASS insns).
 

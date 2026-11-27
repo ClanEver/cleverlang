@@ -1,4 +1,4 @@
-// SPEC-v3 §2.4: the steps of driver.c against a wasm build of reset.clv with `--trap=return`
+// SPEC-v3 §2.4: the steps of driver.c against a wasm build of reset.clvr with `--trap=return`
 // (`node driver.mjs reset.wasm builtin`) or with `--trap=return --heap=host`
 // (`node driver.mjs reset.wasm host`: this file provides `ext_allocator_malloc_version_1`
 // and `ext_allocator_free_version_1`, a first-fit allocator over pages it grows, and checks

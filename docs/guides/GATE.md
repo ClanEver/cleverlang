@@ -6,7 +6,7 @@ runs every check once and writes a receipt; `clever mutate` shows what the laws 
 ## `clever gate`
 
 ```sh
-clever gate F.clv -o receipt.json
+clever gate F.clvr -o receipt.json
 ```
 
 It makes one build of `F` with the laws it proves in this run, the build of
@@ -36,7 +36,7 @@ checks without a clang that has the wasm32 target, is `not-run`, which is not a 
 **Relaxing a check.** A program that allocates, or one that calls the host, can say so:
 
 ```sh
-clever gate F.clv --allow c-heap,wasm-imports
+clever gate F.clvr --allow c-heap,wasm-imports
 ```
 
 The check still runs and its findings are still listed; the verdict is `pass-relaxed`, and the
@@ -68,15 +68,15 @@ what no check is about. It holds no time and no path of the machine: the same so
 compiler and tools give the same bytes. `--stamp` adds the time, the path and the directory.
 `tests/tools/receipt_schema.py` checks a receipt against the schema.
 
-The C hash is the hash of the file `clever c F.clv --use-proofs M` writes when `M` is the
-manifest of `clever prove F.clv`. Without `--use-proofs` the compiler keeps checks the proofs
+The C hash is the hash of the file `clever c F.clvr --use-proofs M` writes when `M` is the
+manifest of `clever prove F.clvr`. Without `--use-proofs` the compiler keeps checks the proofs
 remove, so a build without them can have traps this receipt does not know of.
 
 ## `clever mutate`
 
 ```sh
-clever mutate F.clv                     # every function of F a proven law reaches
-clever mutate F.clv --fn reduce --json
+clever mutate F.clvr                     # every function of F a proven law reaches
+clever mutate F.clvr --fn reduce --json
 ```
 
 It changes one thing in one function at a time (a comparison, an operator, a literal, a mask,
@@ -84,7 +84,7 @@ one side of a guard, a deleted assignment; SPEC-v1 §11.2 has the list), and ask
 laws still prove. A mutant that survives is a place the laws do not pin down:
 
 ```text
-F.clv:4:28: `x >= 251u8` -> `x > 251u8`  [SURVIVED, in canon]
+F.clvr:4:28: `x >= 251u8` -> `x > 251u8`  [SURVIVED, in canon]
     differs on: x = 251 (original: 0; mutant: 251)
 ```
 

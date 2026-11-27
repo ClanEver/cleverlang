@@ -214,7 +214,7 @@ def suiteTests : IO Unit := do
   let mut files : Array System.FilePath := #[]
   for dir in ["tests/cases", "examples", "lib/crypto", "tests/sched"] do
     for e in ← System.FilePath.readDir dir do
-      if e.path.extension == some "clv" then files := files.push e.path
+      if e.path.extension == some "clvr" || e.path.extension == some "clv" then files := files.push e.path
   let mut nf := 0
   let mut nr := 0
   for p in files.qsort (·.toString < ·.toString) do

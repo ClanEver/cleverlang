@@ -1,9 +1,9 @@
 // bench/hash (SPEC-v3 §17.11): the hashers Clever's FoldHasher and SipHasher compete with, on
-// the same work as bench/hash/hash.clv: `bytes LEN COUNT` hashes COUNT windows of LEN bytes
+// the same work as bench/hash/hash.clvr: `bytes LEN COUNT` hashes COUNT windows of LEN bytes
 // of a 4 KiB + LEN buffer (window i at (i * 61) & 4095) as a `[u8]` key (the length prefix,
 // then the bytes, as `Hash for [u8]` writes them); `u64 COUNT` hashes the keys i * golden.
 // Every hash is summed (independent hashes: the throughput a hash table sees). The keys are
-// not hidden behind `black_box` (hash.clv has no such barrier either: both compilers see the
+// not hidden behind `black_box` (hash.clvr has no such barrier either: both compilers see the
 // same loop; the sums keep the work). Prints
 // `name sum best_seconds` per hasher (best of REPS).
 use std::hash::BuildHasher;
@@ -12,7 +12,7 @@ use std::time::Instant;
 const GOLDEN: u64 = 0x9E3779B97F4A7C15;
 
 fn input(len: usize) -> Vec<u8> {
-    // splitmix64 bytes, as hash.clv's `input`
+    // splitmix64 bytes, as hash.clvr's `input`
     let mut s: u64 = 1;
     let mut v = Vec::with_capacity(4096 + len);
     while v.len() < 4096 + len {

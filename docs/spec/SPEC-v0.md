@@ -9,7 +9,7 @@ Toolchain: Lean 4.34.0 via `~/.elan/bin` (`export PATH=$HOME/.elan/bin:$PATH`), 
 (core Lean only: `omega`, `bv_decide`, `simp`, `decide`, `grind`). Node 24 runs wasm for tests.
 clang (Apple or Homebrew `/opt/homebrew/opt/llvm/bin/clang`) builds emitted C.
 
-## v0 language (`.clv`)
+## v0 language (`.clvr`)
 
 Top level:
 ```
@@ -25,7 +25,7 @@ law name(x: U64, y: U64): <bool expr>      // a claim; tested by `clever test`
                                            // indented block (`clever prove`, SPEC-v1 §11.4)
 package app                                // first line of a package file; `import crypto.sha256` (SPEC-v3 §8.1)
 ```
-The textual `import "dir/file.clv"` of v0 was replaced by packages: a directory with a
+The textual `import "dir/file.clvr"` of v0 was replaced by packages: a directory with a
 `clever.toml` is a package, `package NAME` starts each of its files, and `import pkg.file`
 names another file (SPEC-v3 §8.1). `clever expand F` prints the combined source.
 Types: `Bool`, `U8`, `U16`, `U32`, `U64`, `U128`, `Unit`, `Array<T, N>` (fixed size N, value
@@ -66,7 +66,7 @@ Comments `//` and `/* */`. Kotlin-style: no semicolons needed (newline ends a st
 ## Pipeline (module ownership — each file has ONE owner component)
 
 ```
-.clv ──Lexer/Parser──▶ AST ──Elab/Check──▶ Core (typed) ──Lower──▶ Flow IR ──Optimize──▶ Flow ──Legalize(target)──▶ Flow
+.clvr ──Lexer/Parser──▶ AST ──Elab/Check──▶ Core (typed) ──Lower──▶ Flow IR ──Optimize──▶ Flow ──Legalize(target)──▶ Flow
                                     │                                   │
                                     └──LeanModel──▶ .lean (defs + law theorems)   ├─▶ C printer
                                                                                     ├─▶ Wasm binary emitter
@@ -101,13 +101,13 @@ Comments `//` and `/* */`. Kotlin-style: no semicolons needed (newline ends a st
 interpreter (UInt64/BitVec arithmetic; checked ops as `Option`/`Except` or a trap model).
 
 ## First programs (bit-exact targets)
-- `examples/goldilocks.clv`: p = 2^64 - 2^32 + 1; add, sub, mul (via mulHi + reduce), canonical.
-- `examples/poseidon2.clv`: Poseidon2 width 12 over Goldilocks, bit-exact against
+- `examples/goldilocks.clvr`: p = 2^64 - 2^32 + 1; add, sub, mul (via mulHi + reduce), canonical.
+- `examples/poseidon2.clvr`: Poseidon2 width 12 over Goldilocks, bit-exact against
   Plonky3's `default_goldilocks_poseidon2_12` (p3-goldilocks 0.8.0; until 2026-11-14 the instance
   of `qp-poseidon-core 3.1.0`). Reference: `tests/models/poseidon2_ref.py`, constants
   `tests/vectors/poseidon2_constants.json`, Plonky3's outputs `tests/vectors/poseidon2_perm_vectors.txt`
   (chained permutations from state [0..11]; `perm N` = 12 u64).
-- `examples/u128.clv`: 128-bit arithmetic exercising legalization.
+- `examples/u128.clvr`: 128-bit arithmetic exercising legalization.
 
 ## Rules for agents
 - Only edit files you own (listed in your task). Shared type files (`AST.lean`, `Core.lean`,

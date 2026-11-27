@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPEC-v3 §2.4, §2.11: hosts that keep serving after a trap. reset.clv is built with
+# SPEC-v3 §2.4, §2.11: hosts that keep serving after a trap. reset.clvr is built with
 # `--trap=return` for C (driver.c, also under ASan and UBSan) and wasm (driver.mjs), and
 # with `--trap=return --heap=host` for wasm (driver.mjs provides the Substrate allocator
 # imports and checks that `clv_reset` returns every block). Every run must print
@@ -21,7 +21,7 @@ CC=${CC:-clang}
 NODE=${NODE:-node}
 OUT=out/heap-reset
 mkdir -p "$OUT"
-src=tests/heap/reset/reset.clv
+src=tests/heap/reset/reset.clvr
 want=tests/heap/reset/reset.expect
 check() {  # check <what> <command...>
   local what=$1; shift

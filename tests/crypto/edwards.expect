@@ -1,1 +1,1 @@
-lib/crypto/edwards.clv only defines a module and has no exports. Its instance is tested through ed448.clv (Ed448).
+lib/crypto/edwards.clvr only defines a module and has no exports. Its instance is tested through ed448.clvr (Ed448).

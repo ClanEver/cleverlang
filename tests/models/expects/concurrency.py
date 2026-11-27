@@ -1,4 +1,4 @@
-"""Expected outputs of the `concurrency` cases of SPEC-v3 §10 (tests/cases/conc_*.clv).
+"""Expected outputs of the `concurrency` cases of SPEC-v3 §10 (tests/cases/conc_*.clvr).
 Loaded by tools/gen_case_expects.py, which calls `register`.
 
 Each model follows the Clever source operation by operation, in Clever's evaluation order,

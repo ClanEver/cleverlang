@@ -51,7 +51,7 @@ def main():
         flags = ["-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
     exe = o.out / "bench"
     if not o.no_build:
-        run([ROOT / ".lake/build/bin/clever", "c", HERE / "encode.clv", "-o", o.out / "encode.c"])
+        run([ROOT / ".lake/build/bin/clever", "c", HERE / "encode.clvr", "-o", o.out / "encode.c"])
         run(["clang", *flags, "-c", o.out / "encode.c", "-o", o.out / "encode.o"])
         run(["clang++", *flags, "-std=c++17", "-I"+str(o.simdutf / "include"),
              "-I"+str(o.simdutf / "src"), "-c", o.simdutf / "src/simdutf.cpp", "-o", o.out / "simdutf.o"])
@@ -65,7 +65,7 @@ def main():
               "compiler": run(["clang", "--version"]), "flags": flags,
               "clever_commit": run(["git", "-C", ROOT, "rev-parse", "HEAD"]),
               "platform": platform.platform(), "machine": cpu_name(),
-              "source_sha256": hashlib.sha256((HERE / "encode.clv").read_bytes()).hexdigest(),
+              "source_sha256": hashlib.sha256((HERE / "encode.clvr").read_bytes()).hexdigest(),
               "generated_c_sha256": hashlib.sha256((o.out / "encode.c").read_bytes()).hexdigest(),
               "clever_binary_sha256": hashlib.sha256((ROOT / ".lake/build/bin/clever").read_bytes()).hexdigest(),
               "lock": str(o.lock) if o.lock else None,

@@ -1,1 +1,1 @@
-err_derive_cap.clv:7:20: capability `Disk` cannot be a field of a record (SPEC-v3 §4.4)
+err_derive_cap.clvr:7:20: capability `Disk` cannot be a field of a record (SPEC-v3 §4.4)

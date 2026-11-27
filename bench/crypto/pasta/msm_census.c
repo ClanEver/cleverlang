@@ -1,4 +1,4 @@
-/* One Vesta MSM (lib/crypto/vesta.clv) for deterministic measurements: check executions
+/* One Vesta MSM (lib/crypto/vesta.clvr) for deterministic measurements: check executions
    (with the counting instrumentation of msm_census.py) and instruction counts (icount.c).
    Usage: msm_census DATA n c [skip]
    DATA: 8n canonical base limbs (x, y) then 4n scalar limbs, little-endian u64.

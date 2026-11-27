@@ -28,8 +28,8 @@ namespace Clever.Cli.Interop
 open Clever.Core
 
 def usage : List String :=
-  ["clever header F.clv [-o F.h] [--caps=host] [--trap=return]",
-   "clever rust F.clv [-o f.rs] [--caps=host] [--trap=return]"]
+  ["clever header F.clvr [-o F.h] [--caps=host] [--trap=return]",
+   "clever rust F.clvr [-o f.rs] [--caps=host] [--trap=return]"]
 
 /-- Which language a declaration is printed in. -/
 inductive Lang where

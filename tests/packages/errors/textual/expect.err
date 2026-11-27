@@ -1,1 +1,1 @@
-textual `import "../../ws/geom/shape.clv"` was replaced by package imports (SPEC-v3 §8.1): write `import geom.*`
+textual `import "../../ws/geom/shape.clvr"` was replaced by package imports (SPEC-v3 §8.1): write `import geom.*`

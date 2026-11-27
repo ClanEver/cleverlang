@@ -52,10 +52,17 @@ namespace Clever.Driver
 open Clever.Core (Value Ty Width RecordEnv)
 open Clever.Flow (Target)
 
+/-- Strip a `.clvr` (canonical) or `.clv` (legacy) suffix from a path. -/
+def stripSourceExt (file : String) : String :=
+  if file.endsWith ".clvr" then (file.dropEnd 5).toString
+  else if file.endsWith ".clv" then (file.dropEnd 4).toString
+  else file
+
 /-- One message: `file:line:col: msg` when positioned, `file: msg` otherwise. -/
 def formatOne (file : String) (e : String) : String :=
   -- an error inside another file of a package build already names it (`Pkg.relocate`)
-  if ((e.splitOn " ").headD "").splitOn ".clv:" |>.length |> (· > 1) then e else
+  let head := (e.splitOn " ").headD ""
+  if (head.splitOn ".clvr:").length > 1 || (head.splitOn ".clv:").length > 1 then e else
   match e.toList.head? with
   | some c => if c.isDigit then s!"{file}:{e}" else s!"{file}: {e}"
   | none => s!"{file}: error"
@@ -134,7 +141,7 @@ def withImportHelp (e : String) : IO String := do
   let mut files : List (String × System.FilePath × List String) := []
   for (pn, dir) in pkgs do
     for f in ← (try dir.readDir catch _ => pure #[]) do
-      if f.path.extension == some "clv" then
+      if f.path.extension == some "clvr" || f.path.extension == some "clv" then
         let lines := (← IO.FS.readFile f.path).splitOn "\n"
         files := files ++ [(pn, f.path, lines)]
   let ms := ms.map fun m =>
@@ -154,9 +161,11 @@ def withImportHelp (e : String) : IO String := do
 one program (`Pkg.Resolve`). The textual `import "file.clv"` of SPEC-v1 is an error that
 names the package import to write. -/
 
-/-- `F.gen.clv` for `F.clv`: the materialised `generate` expansions (SPEC-v3 §7.4). -/
+/-- `F.gen.clvr` for `F.clvr` (or `F.gen.clv` for legacy `F.clv`): the materialised `generate` expansions (SPEC-v3 §7.4). -/
 def genFileOf (file : String) : String :=
-  (if file.endsWith ".clv" then (file.dropEnd 4).toString else file) ++ ".gen.clv"
+  if file.endsWith ".clvr" then (file.dropEnd 5).toString ++ ".gen.clvr"
+  else if file.endsWith ".clv" then (file.dropEnd 4).toString ++ ".gen.clv"
+  else file ++ ".gen.clvr"
 
 /-- `--consensus` (SPEC-v3 §5.7): the build is consensus code, as if the program (the root
 package's entry file) declared `@consensus`. Set by `main` before any command runs. -/
@@ -204,24 +213,24 @@ program equal to a prelude declaration's name. A program that declares a name it
 its own declaration, unless a prelude function it uses needs that name (an error).
 `@hw` is accepted only in the prelude. -/
 
-/-- The text of `Clever/Prelude/hw.clv`. (`include_str` is not a tracked input: edit this
-comment with the file, rev 7.) -/
-def hwPrelude : String := include_str "Prelude/hw.clv"
+/-- The text of `Clever/Prelude/hw.clvr`. (`include_str` is not a tracked input: edit this
+comment with the file, rev 8.) -/
+def hwPrelude : String := include_str "Prelude/hw.clvr"
 
-/-- The text of `Clever/Prelude/gpu.clv`: the GPU intrinsics (warp reductions, half
+/-- The text of `Clever/Prelude/gpu.clvr`: the GPU intrinsics (warp reductions, half
 precision; `Prim/GpuHw.lean`), part of the same prelude. (`include_str` is not a tracked
-input: edit this comment with the file, rev 6.) -/
-def gpuPrelude : String := include_str "Prelude/gpu.clv"
+input: edit this comment with the file, rev 7.) -/
+def gpuPrelude : String := include_str "Prelude/gpu.clvr"
 
 /-- Identifiers of a token stream. -/
 def identsOf (toks : Array Syntax.Token) : List String :=
   toks.toList.filterMap fun t => match t.tok with | .ident n => some n | _ => none
 
-/-- The text of `Clever/Prelude/text.clv`: the string formatters and UTF-8 checks (SPEC-v3
+/-- The text of `Clever/Prelude/text.clvr`: the string formatters and UTF-8 checks (SPEC-v3
 §2.2, §2.7). It is part of the same prelude; a program that has a string template or names
 `String` uses the functions its desugaring calls. (`include_str` is not a tracked input: edit
-this comment with the file, rev 12.) -/
-def textPrelude : String := include_str "Prelude/text.clv"
+this comment with the file, rev 13.) -/
+def textPrelude : String := include_str "Prelude/text.clvr"
 
 /-- The prelude functions a program uses without naming them: the template formatters
 when it has a template, the UTF-8 checks when it names `String` or `Codec`. -/
@@ -250,9 +259,9 @@ def withPrelude (prog : Syntax.Program) (src : String)
   let hwToks ← Syntax.Lexer.tokenize hwPrelude
   let gpuToks ← Syntax.Lexer.tokenize gpuPrelude
   let textToks ← Syntax.Lexer.tokenize textPrelude
-  let hwPre ← (Syntax.Parser.parseTokens hwToks).mapError (s!"Clever/Prelude/hw.clv:" ++ ·)
-  let gpuPre ← (Syntax.Parser.parseTokens gpuToks).mapError (s!"Clever/Prelude/gpu.clv:" ++ ·)
-  let textPre ← (Syntax.Parser.parseTokens textToks).mapError (s!"Clever/Prelude/text.clv:" ++ ·)
+  let hwPre ← (Syntax.Parser.parseTokens hwToks).mapError (s!"Clever/Prelude/hw.clvr:" ++ ·)
+  let gpuPre ← (Syntax.Parser.parseTokens gpuToks).mapError (s!"Clever/Prelude/gpu.clvr:" ++ ·)
+  let textPre ← (Syntax.Parser.parseTokens textToks).mapError (s!"Clever/Prelude/text.clvr:" ++ ·)
   -- the identifiers of each prelude declaration: its tokens up to the next declaration
   let declIdents (toks : Array Syntax.Token) (pre : Syntax.Program) : List (Syntax.Decl × List String) :=
     let starts := pre.decls.map (·.pos)
@@ -282,7 +291,7 @@ def withPrelude (prog : Syntax.Program) (src : String)
     for m in ids.eraseDups do
       if m != n && decls.any (·.1.name == m) && !taken.contains m then
         if own.contains m then
-          throw s!"`{m}` is declared by the intrinsic prelude (Clever/Prelude/hw.clv) and used by `{n}`; rename the program's `{m}`"
+          throw s!"`{m}` is declared by the intrinsic prelude (Clever/Prelude/hw.clvr) and used by `{n}`; rename the program's `{m}`"
         want := want ++ [m]
   -- the helpers of each `Map<K, V>` / `Set<K>` the program names (SPEC-v3 §2.2)
   let mut maps : List Syntax.Decl := []
@@ -298,17 +307,17 @@ def withPrelude (prog : Syntax.Program) (src : String)
   if taken.isEmpty && maps.isEmpty then return prog
   return ⟨prog.decls ++ (decls.filter fun (d, _) => taken.contains d.name).map (·.1) ++ maps⟩
 
-/-- The text of `Clever/Prelude/ord.clv`: `Ordering`, `Eq`, `Ord` (with their laws) and their impls for
+/-- The text of `Clever/Prelude/ord.clvr`: `Ordering`, `Eq`, `Ord` (with their laws) and their impls for
 integers and `Bool` (SPEC-v3 §3.4, §3.6); the `Eq` laws of `Bool` and the unsigned impls carry
-Clever proofs (§9.3). (`include_str` is not a tracked input: edit this comment with the file.) -/
-def ordPrelude : String := include_str "Prelude/ord.clv"
+Clever proofs (§9.3). (`include_str` is not a tracked input: edit this comment with the file, rev 2.) -/
+def ordPrelude : String := include_str "Prelude/ord.clvr"
 
-/-- The text of `Clever/Prelude/ord_text.clv`: `Eq` and `Ord` of `String` and `Bytes` (SPEC-v3
+/-- The text of `Clever/Prelude/ord_text.clvr`: `Eq` and `Ord` of `String` and `Bytes` (SPEC-v3
 §2.13), their laws proven by `clever_text_laws`. (`include_str` is not a tracked input: edit
-this comment with the file.) -/
-def ordTextPrelude : String := include_str "Prelude/ord_text.clv"
+this comment with the file, rev 2.) -/
+def ordTextPrelude : String := include_str "Prelude/ord_text.clvr"
 
-/-- `prog` with `Clever/Prelude/ord.clv` appended when it names `Eq`, `Ord` or `Ordering` or
+/-- `prog` with `Clever/Prelude/ord.clvr` appended when it names `Eq`, `Ord` or `Ordering` or
 derives a trait, and declares none of the three itself; a program that does neither is
 unchanged. -/
 def withOrdPrelude (prog : Syntax.Program) (src : String)
@@ -323,7 +332,7 @@ def withOrdPrelude (prog : Syntax.Program) (src : String)
     | some t => pure t
     | none => Syntax.Lexer.tokenize src
   unless derives || (identsOf userToks).any names.contains do return prog
-  let pre ← (Syntax.Parser.parseProgram ordPrelude).mapError (s!"Clever/Prelude/ord.clv:" ++ ·)
+  let pre ← (Syntax.Parser.parseProgram ordPrelude).mapError (s!"Clever/Prelude/ord.clvr:" ++ ·)
   -- `Eq`/`Ord` of `String` and `Bytes` for a program that names one as a type argument
   -- (SPEC-v3 §2.13: `Buf<String>` sorts); others are unchanged
   let textArg := (List.range userToks.size).any fun i =>
@@ -331,15 +340,15 @@ def withOrdPrelude (prog : Syntax.Program) (src : String)
       ((userToks[i + 1]?.map (·.tok)) == some (.ident "String") ||
        (userToks[i + 1]?.map (·.tok)) == some (.ident "Bytes"))
   let text ← if textArg then
-      (Syntax.Parser.parseProgram ordTextPrelude).mapError (s!"Clever/Prelude/ord_text.clv:" ++ ·)
+      (Syntax.Parser.parseProgram ordTextPrelude).mapError (s!"Clever/Prelude/ord_text.clvr:" ++ ·)
     else pure ⟨[]⟩
   return ⟨prog.decls ++ pre.decls ++ text.decls⟩
 
-/-- The text of `Clever/Prelude/show.clv`: `Show` and its impls for integers and `Bool`
-(SPEC-v3 §3.4, §3.6). -/
-def showPrelude : String := include_str "Prelude/show.clv"
+/-- The text of `Clever/Prelude/show.clvr`: `Show` and its impls for integers and `Bool`
+(SPEC-v3 §3.4, §3.6). (rev 2) -/
+def showPrelude : String := include_str "Prelude/show.clvr"
 
-/-- `prog` with `Clever/Prelude/show.clv` appended when it names `Show` (a derive does) and
+/-- `prog` with `Clever/Prelude/show.clvr` appended when it names `Show` (a derive does) and
 does not declare it; other programs are unchanged. -/
 def withShowPrelude (prog : Syntax.Program) (src : String)
     (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
@@ -352,15 +361,15 @@ def withShowPrelude (prog : Syntax.Program) (src : String)
     | some t => pure t
     | none => Syntax.Lexer.tokenize src
   unless derives || (identsOf userToks).contains "Show" do return prog
-  let pre ← (Syntax.Parser.parseProgram showPrelude).mapError (s!"Clever/Prelude/show.clv:" ++ ·)
+  let pre ← (Syntax.Parser.parseProgram showPrelude).mapError (s!"Clever/Prelude/show.clvr:" ++ ·)
   return ⟨prog.decls ++ pre.decls⟩
 
-/-- The text of `Clever/Prelude/codec.clv`: `Codec<F>`, the format `Scale` and its impls,
+/-- The text of `Clever/Prelude/codec.clvr`: `Codec<F>`, the format `Scale` and its impls,
 `Compact`, `Decoded` and `DecodeError` (SPEC-v3 §3.6), and the impls for heap values.
-Lake does not track `include_str`: change this comment when the prelude changes (rev 7). -/
-def codecPrelude : String := include_str "Prelude/codec.clv"
+Lake does not track `include_str`: change this comment when the prelude changes (rev 8). -/
+def codecPrelude : String := include_str "Prelude/codec.clvr"
 
-/-- `prog` with `Clever/Prelude/codec.clv` appended when it names one of its declarations (a
+/-- `prog` with `Clever/Prelude/codec.clvr` appended when it names one of its declarations (a
 `@derive(Codec<..>)` names `Codec`) and declares none of them; other programs are unchanged. -/
 def withCodecPrelude (prog : Syntax.Program) (src : String)
     (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
@@ -375,12 +384,12 @@ def withCodecPrelude (prog : Syntax.Program) (src : String)
     | some t => pure t
     | none => Syntax.Lexer.tokenize src
   unless derives || (identsOf userToks).any names.contains do return prog
-  let pre ← (Syntax.Parser.parseProgram codecPrelude).mapError (s!"Clever/Prelude/codec.clv:" ++ ·)
+  let pre ← (Syntax.Parser.parseProgram codecPrelude).mapError (s!"Clever/Prelude/codec.clvr:" ++ ·)
   return ⟨prog.decls ++ pre.decls⟩
 
-/-- The text of `Clever/Prelude/json.clv`: `Json` and the helpers of `@derive(Codec<Json>)`
-(SPEC-v3 §17.5). (`include_str` is not a tracked input: edit this comment with the file, rev 6.) -/
-def jsonPrelude : String := include_str "Prelude/json.clv"
+/-- The text of `Clever/Prelude/json.clvr`: `Json` and the helpers of `@derive(Codec<Json>)`
+(SPEC-v3 §17.5). (`include_str` is not a tracked input: edit this comment with the file, rev 7.) -/
+def jsonPrelude : String := include_str "Prelude/json.clvr"
 
 /-- `prog` with the json prelude appended when it names `Json` or derives `Codec<Json>` (and
 declares none of its names), and the tokens with the prelude's, so that the text, codec and
@@ -394,12 +403,12 @@ def withJsonPrelude (prog : Syntax.Program) (toks : Array Syntax.Token) :
   unless derives || (identsOf toks).contains "Json" do return (prog, toks)
   if prog.decls.any (·.name == "Json") then return (prog, toks)
   let pt ← Syntax.Lexer.tokenize jsonPrelude
-  let pre ← (Syntax.Parser.parseTokens pt).mapError (s!"Clever/Prelude/json.clv:" ++ ·)
+  let pre ← (Syntax.Parser.parseTokens pt).mapError (s!"Clever/Prelude/json.clvr:" ++ ·)
   return (⟨prog.decls ++ pre.decls⟩, toks ++ pt)
 
-/-- The text of `Clever/Prelude/io.clv`: the standard capabilities and `Io` (SPEC-v3 §4.4).
-Lake does not track `include_str`: change this file when the prelude changes (rev 20). -/
-def ioPrelude : String := include_str "Prelude/io.clv"
+/-- The text of `Clever/Prelude/io.clvr`: the standard capabilities and `Io` (SPEC-v3 §4.4).
+Lake does not track `include_str`: change this file when the prelude changes (rev 21). -/
+def ioPrelude : String := include_str "Prelude/io.clvr"
 
 /-- `prog` with every declaration of the io prelude appended when it names any of them
 (they refer to each other through extension functions, so they come together). A program
@@ -407,7 +416,7 @@ that declares one of those names itself keeps its own declarations and gets none
 def withIoPrelude (prog : Syntax.Program) (src : String)
     (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
   let toks ← Syntax.Lexer.tokenize ioPrelude
-  let pre ← (Syntax.Parser.parseTokens toks).mapError (s!"Clever/Prelude/io.clv:" ++ ·)
+  let pre ← (Syntax.Parser.parseTokens toks).mapError (s!"Clever/Prelude/io.clvr:" ++ ·)
   let names := pre.decls.map (·.name)
   let own := prog.decls.map (·.name)
   if own.any names.contains then return prog
@@ -418,28 +427,28 @@ def withIoPrelude (prog : Syntax.Program) (src : String)
   if !used then return prog
   return ⟨prog.decls ++ pre.decls⟩
 
-/-- The text of `Clever/Prelude/unsafe.clv`: permission tokens (SPEC-v3 §11.4). -/
-def unsafePrelude : String := include_str "Prelude/unsafe.clv"
+/-- The text of `Clever/Prelude/unsafe.clvr`: permission tokens (SPEC-v3 §11.4). (rev 2) -/
+def unsafePrelude : String := include_str "Prelude/unsafe.clvr"
 
 /-- `prog` with the declarations of the unsafe prelude when it names `Perm`, `RawPtr` or
 `unsafe` (and declares none of the prelude's names itself). -/
 def withUnsafePrelude (prog : Syntax.Program) (toks : Array Syntax.Token) :
     Except String Syntax.Program := do
-  let pre ← (Syntax.Parser.parseProgram unsafePrelude).mapError (s!"Clever/Prelude/unsafe.clv:" ++ ·)
+  let pre ← (Syntax.Parser.parseProgram unsafePrelude).mapError (s!"Clever/Prelude/unsafe.clvr:" ++ ·)
   let names := pre.decls.map (·.name)
   if prog.decls.any (names.contains ·.name) then return prog
   unless (identsOf toks).any (["Perm", "RawPtr", "unsafe"].contains ·) do return prog
   return ⟨prog.decls ++ pre.decls⟩
 
-/-- The text of `Clever/Prelude/mmio.clv`: hardware MMIO capability and barriers.
-Lake does not track `include_str`: change this file when the prelude changes (rev 4). -/
-def mmioPrelude : String := include_str "Prelude/mmio.clv"
+/-- The text of `Clever/Prelude/mmio.clvr`: hardware MMIO capability and barriers.
+Lake does not track `include_str`: change this file when the prelude changes (rev 5). -/
+def mmioPrelude : String := include_str "Prelude/mmio.clvr"
 
 /-- `prog` with the declarations of the MMIO prelude when it names `Mmio` or `MmioRegion`
 (and declares none of the prelude's names itself). -/
 def withMmioPrelude (prog : Syntax.Program) (toks : Array Syntax.Token) :
     Except String Syntax.Program := do
-  let pre ← (Syntax.Parser.parseProgram mmioPrelude).mapError (s!"Clever/Prelude/mmio.clv:" ++ ·)
+  let pre ← (Syntax.Parser.parseProgram mmioPrelude).mapError (s!"Clever/Prelude/mmio.clvr:" ++ ·)
   let names := pre.decls.map (·.name)
   if prog.decls.any (names.contains ·.name) then return prog
   unless (identsOf toks).any (["Mmio", "MmioRegion"].contains ·) do return prog
@@ -452,13 +461,13 @@ def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
   for d in prog.decls do
     if let .func f := d then
       if f.hw.isSome then
-        throw (f.pos.errorAt "`@hw` is reserved for the compiler's intrinsic prelude (Clever/Prelude/hw.clv)")
+        throw (f.pos.errorAt "`@hw` is reserved for the compiler's intrinsic prelude (Clever/Prelude/hw.clvr)")
       if let some (np, _) := f.native then
         unless Pkg.isCombined src do
           throw (np.errorAt Pkg.nativeReserved)
     if let .data dd := d then
       if dd.capWorld then
-        throw (dd.pos.errorAt "`@world` is reserved for the standard capabilities (Clever/Prelude/io.clv)")
+        throw (dd.pos.errorAt "`@world` is reserved for the standard capabilities (Clever/Prelude/io.clvr)")
   -- the source is lexed once for the preludes
   let toks ← Syntax.Lexer.tokenize src
   let (prog, toks) ← withJsonPrelude prog toks
