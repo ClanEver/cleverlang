@@ -124,7 +124,9 @@ inductive SolverResult where
   | timeout
   | error (msg : String)
 
-/-- Run the solver with a time limit (seconds). -/
+/-- Run the solver with a time limit (seconds). Passes `-t <timeout>` directly to cadical
+so even if the parent process is killed (`SIGKILL`), the solver self-terminates cleanly and
+cannot run indefinitely writing LRAT files to disk. -/
 def solve (claim : Tm .bool) (timeout : Nat) : IO SolverResult := do
   let dir ← IO.FS.createTempDir
   let cnf := dir / "goal.cnf"
@@ -133,27 +135,28 @@ def solve (claim : Tm .bool) (timeout : Nat) : IO SolverResult := do
   let child ← IO.Process.spawn {
     cmd := ← cadical,
     args := #[cnf.toString, lrat.toString, "--lrat", "--binary=false", "--quiet", "--shrink=0",
-      "--unsat"],
+      "--unsat", "-t", toString (max 1 timeout)],
     stdin := .null, stdout := .piped, stderr := .piped }
-  let start ← IO.monoMsNow
-  let mut code : Option UInt32 := none
-  while code.isNone do
-    match ← child.tryWait with
-    | some c => code := some c
-    | none =>
-      if (← IO.monoMsNow) - start > timeout * 1000 then
-        child.kill
-        let _ ← child.wait
-        IO.FS.removeDirAll dir
-        return .timeout
-      IO.sleep 5
-  let out ← child.stdout.readToEnd
-  let res ←
-    if out.startsWith "s UNSATISFIABLE" then pure (SolverResult.cert (← IO.FS.readFile lrat))
-    else if out.startsWith "s SATISFIABLE" then pure .sat
-    else pure (.error s!"the SAT solver failed (exit {code.getD 0}): {(← child.stderr.readToEnd).take 300}")
-  IO.FS.removeDirAll dir
-  return res
+  try
+    let start ← IO.monoMsNow
+    let mut code : Option UInt32 := none
+    while code.isNone do
+      match ← child.tryWait with
+      | some c => code := some c
+      | none =>
+        if (← IO.monoMsNow) - start > timeout * 1000 then
+          child.kill
+          let _ ← child.wait
+          return .timeout
+        IO.sleep 5
+    let out ← child.stdout.readToEnd
+    if out.startsWith "s UNSATISFIABLE" then return SolverResult.cert (← IO.FS.readFile lrat)
+    else if out.startsWith "s SATISFIABLE" then return .sat
+    else return .error s!"the SAT solver failed (exit {code.getD 0}): {(← child.stderr.readToEnd).take 300}"
+  finally
+    try child.kill catch _ => pure ()
+    try let _ ← child.wait catch _ => pure ()
+    try IO.FS.removeDirAll dir catch _ => pure ()
 
 /-- Turn Lean's panic messages off or on (`lean_set_panic_messages`, lean.h). -/
 @[extern c inline "(lean_set_panic_messages(#1), lean_io_result_mk_ok(lean_box(0)))"]
@@ -308,22 +311,26 @@ def searchCex (claim : Tm .bool) (widths : List Nat) (timeout : Nat) : IO Search
   (← IO.getStdout).flush
   let solver ← cadical
   let child ← IO.Process.spawn {
-    cmd := solver, args := #[cnf.toString, "--quiet"],
+    cmd := solver, args := #[cnf.toString, "--quiet", "-t", toString (max 1 timeout)],
     stdin := .null, stdout := .piped, stderr := .piped }
-  let start ← IO.monoMsNow
-  let mut code : Option UInt32 := none
-  while code.isNone do
-    match ← child.tryWait with
-    | some c => code := some c
-    | none =>
-      if (← IO.monoMsNow) - start > timeout * 1000 then
-        child.kill
-        let _ ← child.wait
-        IO.FS.removeDirAll dir
-        return .timeout
-      IO.sleep 5
-  let out ← child.stdout.readToEnd
-  IO.FS.removeDirAll dir
+  let out ← try
+    let start ← IO.monoMsNow
+    let mut code : Option UInt32 := none
+    while code.isNone do
+      match ← child.tryWait with
+      | some c => code := some c
+      | none =>
+        if (← IO.monoMsNow) - start > timeout * 1000 then
+          child.kill
+          let _ ← child.wait
+          return .timeout
+        IO.sleep 5
+    pure (some (code.getD 0, ← child.stdout.readToEnd))
+  finally
+    try child.kill catch _ => pure ()
+    try let _ ← child.wait catch _ => pure ()
+    try IO.FS.removeDirAll dir catch _ => pure ()
+  let some (exitCode, out) := out | return .timeout
   if out.startsWith "s UNSATISFIABLE" then
     -- the kernel-checked route gives the certificate
     match ← solve claim timeout with
@@ -332,7 +339,7 @@ def searchCex (claim : Tm .bool) (widths : List Nat) (timeout : Nat) : IO Search
     | .timeout => return .timeout
     | .error m => return .error m
   unless out.startsWith "s SATISFIABLE" do
-    return .error s!"the SAT solver `{solver}` failed (exit {code.getD 0}; set CLEVER_CADICAL or put Lean's bin on PATH)"
+    return .error s!"the SAT solver `{solver}` failed (exit {exitCode}; set CLEVER_CADICAL or put Lean's bin on PATH)"
   -- the witness: literals of the `v` lines
   let lits := (out.splitOn "\n").filter (·.startsWith "v ") |>.flatMap fun l =>
     ((l.drop 2).toString.splitOn " ").filterMap String.toInt?

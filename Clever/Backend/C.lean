@@ -657,7 +657,9 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     set { st with nStack := st.nStack + 1,
                   stackDecl := st.stackDecl.push s!"  _Alignas({al}) uint8_t {buf}[{max size 1}];" }
     if size > 0 then
-      let fn := if fc.freestanding then "clv_memset" else "__builtin_memset"
+      let fn := if fc.freestanding then
+          (if size ≤ 128 then "clv_memset_fixed" else "clv_memset")
+        else "__builtin_memset"
       emit s!"{ind}{fn}({buf}, 0, {size});"
     emit s!"{ind}{d} = {buf};"
   | .dataAddr dst seg => do
@@ -697,12 +699,16 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
   | .memcpy dst src size => do
     let d ← addrExpr fc dst
     let s ← addrExpr fc src
-    let fn := if fc.freestanding then "clv_memmove" else "__builtin_memmove"
+    let fn := if fc.freestanding then
+        (if size ≤ 128 then "clv_memmove_fixed" else "clv_memmove")
+      else "__builtin_memmove"
     if size > 0 then emit s!"{ind}{fn}({d}, {s}, {size});"
   | .memset dst byte size => do
     unless byte < 256 do fail s!"C backend: function {fc.fname}: memset byte {byte} > 255"
     let d ← addrExpr fc dst
-    let fn := if fc.freestanding then "clv_memset" else "__builtin_memset"
+    let fn := if fc.freestanding then
+        (if size ≤ 128 then "clv_memset_fixed" else "clv_memset")
+      else "__builtin_memset"
     if size > 0 then emit s!"{ind}{fn}({d}, {byte}, {size});"
   | .prim dsts p args => do
     let sig := p.flowSig
@@ -724,13 +730,13 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     | .error e => fail e
   | .vload dst lane n a => do
     let d ← expectDst fc dst (.vec lane n) "vload"
-    let fn := if fc.freestanding then "clv_memcpy" else "__builtin_memcpy"
+    let fn := if fc.freestanding then "clv_memcpy_fixed" else "__builtin_memcpy"
     emit s!"{ind}{fn}(&{d}, {← addrExpr fc a}, {n * lane.bytes});"
   | .vstore lane n a v => do
     let t ← opndTy fc v
     unless t == .vec lane n do
       fail s!"C backend: function {fc.fname}: vstore of {t}, expected {VTy.vec lane n}"
-    let fn := if fc.freestanding then "clv_memcpy" else "__builtin_memcpy"
+    let fn := if fc.freestanding then "clv_memcpy_fixed" else "__builtin_memcpy"
     emit s!"{ind}{fn}({← addrExpr fc a}, &{← plain fc v}, {n * lane.bytes});"
   | .assume c origin => do
     emit s!"{ind}CLV_ASSUME({← cond fc c}); /* {commentSafe origin} */"
@@ -750,11 +756,19 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
   | .copyBytes dst src n => do
     let d ← addrExpr fc dst
     let s ← addrExpr fc src
-    let fn := if fc.freestanding then "clv_memcpy" else "__builtin_memcpy"
+    let fn := if fc.freestanding then
+        match n with
+        | .imm _ k => if k ≤ 64 then "clv_memcpy_fixed" else "clv_memcpy"
+        | _ => "clv_memcpy"
+      else "__builtin_memcpy"
     emit s!"{ind}\{ size_t clv_n = (size_t){← plain fc n}; if (clv_n > 0) {fn}({d}, {s}, clv_n); }"
   | .fillBytes dst byte n => do
     let d ← addrExpr fc dst
-    let fn := if fc.freestanding then "clv_memset" else "__builtin_memset"
+    let fn := if fc.freestanding then
+        match n with
+        | .imm _ k => if k ≤ 128 then "clv_memset_fixed" else "clv_memset"
+        | _ => "clv_memset"
+      else "__builtin_memset"
     emit s!"{ind}\{ size_t clv_n = (size_t){← plain fc n}; if (clv_n > 0) {fn}({d}, (uint8_t){← plain fc byte}, clv_n); }"
   | .halloc dst size al => do
     if fc.freestanding then
@@ -1145,19 +1159,72 @@ def freestandingPrelude : List String := [
   "",
   "__extension__ typedef unsigned __int128 clv_u128;",
   "__extension__ typedef __int128 clv_i128;",
+  "typedef struct __attribute__((packed, may_alias)) { uint16_t v; } clv_u16_u;",
+  "typedef struct __attribute__((packed, may_alias)) { uint32_t v; } clv_u32_u;",
+  "typedef struct __attribute__((packed, may_alias)) { uint64_t v; } clv_u64_u;",
+  "typedef struct __attribute__((packed, may_alias)) { clv_u128 v; } clv_u128_u;",
   "",
+  "static inline __attribute__((always_inline, unused)) CLV_NO_BUILTIN void clv_memcpy_fixed(void *d, const void *s, size_t n) {",
+  "  uint8_t *p = (uint8_t *)d; const uint8_t *q = (const uint8_t *)s;",
+  "  while (n >= 16u) { ((clv_u128_u *)p)->v = ((const clv_u128_u *)q)->v; p += 16; q += 16; n -= 16; }",
+  "  if (n >= 8u) { ((clv_u64_u *)p)->v = ((const clv_u64_u *)q)->v; p += 8; q += 8; n -= 8; }",
+  "  if (n >= 4u) { ((clv_u32_u *)p)->v = ((const clv_u32_u *)q)->v; p += 4; q += 4; n -= 4; }",
+  "  if (n >= 2u) { ((clv_u16_u *)p)->v = ((const clv_u16_u *)q)->v; p += 2; q += 2; n -= 2; }",
+  "  if (n) *p = *q;",
+  "}",
   "static inline __attribute__((unused)) CLV_NO_BUILTIN void clv_memcpy(void *d, const void *s, size_t n) {",
   "  uint8_t *p = (uint8_t *)d; const uint8_t *q = (const uint8_t *)s;",
-  "  for (size_t i = 0; i < n; i++) p[i] = q[i];",
+  "  while (n >= 16u) { ((clv_u128_u *)p)->v = ((const clv_u128_u *)q)->v; p += 16; q += 16; n -= 16; }",
+  "  if (n >= 8u) { ((clv_u64_u *)p)->v = ((const clv_u64_u *)q)->v; p += 8; q += 8; n -= 8; }",
+  "  if (n >= 4u) { ((clv_u32_u *)p)->v = ((const clv_u32_u *)q)->v; p += 4; q += 4; n -= 4; }",
+  "  if (n >= 2u) { ((clv_u16_u *)p)->v = ((const clv_u16_u *)q)->v; p += 2; q += 2; n -= 2; }",
+  "  if (n) *p = *q;",
+  "}",
+  "static inline __attribute__((always_inline, unused)) CLV_NO_BUILTIN void clv_memmove_fixed(void *d, const void *s, size_t n) {",
+  "  uint8_t *p = (uint8_t *)d; const uint8_t *q = (const uint8_t *)s;",
+  "  if ((__UINTPTR_TYPE__)p <= (__UINTPTR_TYPE__)q) {",
+  "    while (n >= 16u) { ((clv_u128_u *)p)->v = ((const clv_u128_u *)q)->v; p += 16; q += 16; n -= 16; }",
+  "    if (n >= 8u) { ((clv_u64_u *)p)->v = ((const clv_u64_u *)q)->v; p += 8; q += 8; n -= 8; }",
+  "    if (n >= 4u) { ((clv_u32_u *)p)->v = ((const clv_u32_u *)q)->v; p += 4; q += 4; n -= 4; }",
+  "    if (n >= 2u) { ((clv_u16_u *)p)->v = ((const clv_u16_u *)q)->v; p += 2; q += 2; n -= 2; }",
+  "    if (n) *p = *q;",
+  "  } else {",
+  "    while (n >= 16u) { n -= 16; ((clv_u128_u *)(p + n))->v = ((const clv_u128_u *)(q + n))->v; }",
+  "    if (n >= 8u) { n -= 8; ((clv_u64_u *)(p + n))->v = ((const clv_u64_u *)(q + n))->v; }",
+  "    if (n >= 4u) { n -= 4; ((clv_u32_u *)(p + n))->v = ((const clv_u32_u *)(q + n))->v; }",
+  "    if (n >= 2u) { n -= 2; ((clv_u16_u *)(p + n))->v = ((const clv_u16_u *)(q + n))->v; }",
+  "    if (n) p[0] = q[0];",
+  "  }",
   "}",
   "static inline __attribute__((unused)) CLV_NO_BUILTIN void clv_memmove(void *d, const void *s, size_t n) {",
   "  uint8_t *p = (uint8_t *)d; const uint8_t *q = (const uint8_t *)s;",
-  "  if ((__UINTPTR_TYPE__)p <= (__UINTPTR_TYPE__)q) { for (size_t i = 0; i < n; i++) p[i] = q[i]; }",
-  "  else { while (n--) p[n] = q[n]; }",
+  "  if ((__UINTPTR_TYPE__)p <= (__UINTPTR_TYPE__)q) {",
+  "    while (n >= 16u) { ((clv_u128_u *)p)->v = ((const clv_u128_u *)q)->v; p += 16; q += 16; n -= 16; }",
+  "    while (n >= 8u) { ((clv_u64_u *)p)->v = ((const clv_u64_u *)q)->v; p += 8; q += 8; n -= 8; }",
+  "    while (n--) *p++ = *q++;",
+  "  } else {",
+  "    while (n >= 16u) { n -= 16; ((clv_u128_u *)(p + n))->v = ((const clv_u128_u *)(q + n))->v; }",
+  "    while (n >= 8u) { n -= 8; ((clv_u64_u *)(p + n))->v = ((const clv_u64_u *)(q + n))->v; }",
+  "    while (n--) p[n] = q[n];",
+  "  }",
+  "}",
+  "static inline __attribute__((always_inline, unused)) CLV_NO_BUILTIN void clv_memset_fixed(void *d, uint8_t v, size_t n) {",
+  "  uint8_t *p = (uint8_t *)d;",
+  "  uint64_t w = (uint64_t)v * UINT64_C(0x0101010101010101);",
+  "  clv_u128 w16 = ((clv_u128)w << 64) | (clv_u128)w;",
+  "  while (n >= 16u) { ((clv_u128_u *)p)->v = w16; p += 16; n -= 16; }",
+  "  if (n >= 8u) { ((clv_u64_u *)p)->v = w; p += 8; n -= 8; }",
+  "  if (n >= 4u) { ((clv_u32_u *)p)->v = (uint32_t)w; p += 4; n -= 4; }",
+  "  if (n >= 2u) { ((clv_u16_u *)p)->v = (uint16_t)w; p += 2; n -= 2; }",
+  "  if (n) *p = v;",
   "}",
   "static inline __attribute__((unused)) CLV_NO_BUILTIN void clv_memset(void *d, uint8_t v, size_t n) {",
   "  uint8_t *p = (uint8_t *)d;",
-  "  for (size_t i = 0; i < n; i++) p[i] = v;",
+  "  uint64_t w = (uint64_t)v * UINT64_C(0x0101010101010101);",
+  "  clv_u128 w16 = ((clv_u128)w << 64) | (clv_u128)w;",
+  "  while (n >= 16u) { ((clv_u128_u *)p)->v = w16; p += 16; n -= 16; }",
+  "  while (n >= 8u) { ((clv_u64_u *)p)->v = w; p += 8; n -= 8; }",
+  "  while (n--) *p++ = v;",
   "}",
   "static inline __attribute__((unused)) CLV_NO_BUILTIN int clv_memcmp(const void *a, const void *b, size_t n) {",
   "  const uint8_t *p = (const uint8_t *)a; const uint8_t *q = (const uint8_t *)b;",
@@ -1165,18 +1232,18 @@ def freestandingPrelude : List String := [
   "  return 0;",
   "}",
   "",
-  "static inline __attribute__((unused)) bool clv_ld1(const uint8_t *p) { return *p != 0; }",
-  "static inline __attribute__((unused)) uint8_t clv_ld8(const uint8_t *p) { return *p; }",
-  "static inline __attribute__((unused)) uint16_t clv_ld16(const uint8_t *p) { uint16_t v; clv_memcpy(&v, p, 2); return v; }",
-  "static inline __attribute__((unused)) uint32_t clv_ld32(const uint8_t *p) { uint32_t v; clv_memcpy(&v, p, 4); return v; }",
-  "static inline __attribute__((unused)) uint64_t clv_ld64(const uint8_t *p) { uint64_t v; clv_memcpy(&v, p, 8); return v; }",
-  "static inline __attribute__((unused)) clv_u128 clv_ld128(const uint8_t *p) { clv_u128 v; clv_memcpy(&v, p, 16); return v; }",
-  "static inline __attribute__((unused)) void clv_st1(uint8_t *p, bool v) { *p = (uint8_t)v; }",
-  "static inline __attribute__((unused)) void clv_st8(uint8_t *p, uint8_t v) { *p = v; }",
-  "static inline __attribute__((unused)) void clv_st16(uint8_t *p, uint16_t v) { clv_memcpy(p, &v, 2); }",
-  "static inline __attribute__((unused)) void clv_st32(uint8_t *p, uint32_t v) { clv_memcpy(p, &v, 4); }",
-  "static inline __attribute__((unused)) void clv_st64(uint8_t *p, uint64_t v) { clv_memcpy(p, &v, 8); }",
-  "static inline __attribute__((unused)) void clv_st128(uint8_t *p, clv_u128 v) { clv_memcpy(p, &v, 16); }",
+  "static inline __attribute__((always_inline, unused)) bool clv_ld1(const uint8_t *p) { return *p != 0; }",
+  "static inline __attribute__((always_inline, unused)) uint8_t clv_ld8(const uint8_t *p) { return *p; }",
+  "static inline __attribute__((always_inline, unused)) uint16_t clv_ld16(const uint8_t *p) { return ((const clv_u16_u *)p)->v; }",
+  "static inline __attribute__((always_inline, unused)) uint32_t clv_ld32(const uint8_t *p) { return ((const clv_u32_u *)p)->v; }",
+  "static inline __attribute__((always_inline, unused)) uint64_t clv_ld64(const uint8_t *p) { return ((const clv_u64_u *)p)->v; }",
+  "static inline __attribute__((always_inline, unused)) clv_u128 clv_ld128(const uint8_t *p) { return ((const clv_u128_u *)p)->v; }",
+  "static inline __attribute__((always_inline, unused)) void clv_st1(uint8_t *p, bool v) { *p = (uint8_t)v; }",
+  "static inline __attribute__((always_inline, unused)) void clv_st8(uint8_t *p, uint8_t v) { *p = v; }",
+  "static inline __attribute__((always_inline, unused)) void clv_st16(uint8_t *p, uint16_t v) { ((clv_u16_u *)p)->v = v; }",
+  "static inline __attribute__((always_inline, unused)) void clv_st32(uint8_t *p, uint32_t v) { ((clv_u32_u *)p)->v = v; }",
+  "static inline __attribute__((always_inline, unused)) void clv_st64(uint8_t *p, uint64_t v) { ((clv_u64_u *)p)->v = v; }",
+  "static inline __attribute__((always_inline, unused)) void clv_st128(uint8_t *p, clv_u128 v) { ((clv_u128_u *)p)->v = v; }",
   ""]
 
 def isMmioSymbol (s : String) : Bool := s.startsWith "clever_mmio_"

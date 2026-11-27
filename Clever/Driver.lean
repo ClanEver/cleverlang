@@ -874,12 +874,13 @@ loops (`Flow.TailRec`, as LLVM's tail-recursion elimination on the other route).
 def toFlowWasmDirect (core : Core.Program) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
     (flow : String := "hybrid") (simd : Bool := true) : Except String Flow.Module := do
-  -- keep the vectors as `v128` when every one of them maps to `simd128` (true without
-  -- vectors: then only the float primitives are kept, and the emitter names them)
+  -- keep vectors as `v128` per-function when eligible (`Backend.WasmDirect.keepVecFns`):
+  -- an unsupported vector op in one function never scalarizes eligible functions in the module
   let legal (m : Flow.Module) : Except String Flow.Module :=
-    Flow.Legalize.legalizeWasmDirect m
-      (!Backend.WasmDirect.hasVec m ||
-        (simd && Backend.WasmDirect.vecOk m && Backend.WasmDirect.vecWorthIt m)) optimize
+    if !Backend.WasmDirect.hasVec m then
+      Flow.Legalize.legalizeWasmDirect m true optimize
+    else
+      Flow.Legalize.legalizeWasmDirectSelective m (Backend.WasmDirect.keepVecFns m simd) optimize
   -- what Legalize rejects for the reference route, the direct emitter does not compile
   let direct (e : String) : String :=
     e.replace "is not supported by the reference wasm emitter" "is not supported by the direct wasm emitter"

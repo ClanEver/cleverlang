@@ -609,4 +609,18 @@ def run (m : Module) : Except String Module := do
     tables := ts
   pure { m with funcs := funcs.toList, datas := m.datas ++ tables.toList }
 
+/-- Selectively scalarize only functions where `keep f.name == false`. Callers must ensure no
+kept function shares a vector-typed call ABI with a scalarized function. -/
+def runSelective (m : Module) (keep : String → Bool) : Except String Module := do
+  let mut funcs : Array Func := #[]
+  let mut tables : Array DataSeg := #[]
+  for f in m.funcs do
+    if keep f.name then
+      funcs := funcs.push f
+    else
+      let (g, ts) ← func tables f
+      funcs := funcs.push g
+      tables := ts
+  pure { m with funcs := funcs.toList, datas := m.datas ++ tables.toList }
+
 end Clever.Flow.Scalarize

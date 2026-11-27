@@ -393,18 +393,41 @@ def vecOkL : List Inst → Bool
   | i :: is => vecOkI i && vecOkL is
 end
 
+/-- Can a single function keep its vectors as `v128`? -/
+def vecOkFunc (f : Flow.Func) : Bool :=
+  f.locals.all (fun l => match l.ty with
+    | .vec lane n => (shapeOf? lane n).isSome
+    | _ => true) &&
+  vecOkL f.body
+
 /-- Can the module keep its vectors as `v128`? Every vector type is 128 bits wide and every
 vector primitive has a `simd128` counterpart. Otherwise the Driver scalarizes it. -/
 def vecOk (m : Flow.Module) : Bool :=
-  m.funcs.all fun f =>
-    f.locals.all (fun l => match l.ty with
-      | .vec lane n => (shapeOf? lane n).isSome
-      | _ => true) &&
-    vecOkL f.body
+  m.funcs.all vecOkFunc
+
+/-- Does a function have any vector locals? -/
+def hasVecFunc (f : Flow.Func) : Bool :=
+  f.locals.any fun l => l.ty matches .vec ..
 
 /-- Does the module have vectors at all? -/
 def hasVec (m : Flow.Module) : Bool :=
-  m.funcs.any fun f => f.locals.any fun l => l.ty matches .vec ..
+  m.funcs.any hasVecFunc
+
+/-- Does a function pass or return vectors across its call ABI? -/
+def hasVecSig (f : Flow.Func) : Bool :=
+  f.paramTys.any (· matches .vec ..) || f.results.any (· matches .vec ..)
+
+mutual
+def callsAnyI (names : Std.HashSet String) : Inst → Bool
+  | .call _ _ callee _ => names.contains callee
+  | .block _ b | .loop _ b => callsAnyL names b
+  | .ite _ t e => callsAnyL names t || callsAnyL names e
+  | _ => false
+
+def callsAnyL (names : Std.HashSet String) : List Inst → Bool
+  | [] => false
+  | i :: is => callsAnyI names i || callsAnyL names is
+end
 
 mutual
 /-- Vector primitives that move lanes (`lane`, `withLane`, building a vector from scalars)
@@ -431,5 +454,28 @@ operations. -/
 def vecWorthIt (m : Flow.Module) : Bool :=
   let (moves, ops) := m.funcs.foldl (fun (a, b) f => let (c, d) := vecMixL f.body; (a + c, b + d)) (0, 0)
   2 * moves ≤ ops
+
+/-- Per-function `simd128` eligibility for `m`: functions with scalar call signatures that do
+not call a vector-signature function are decided independently (`vecOkFunc && 2 * moves ≤ ops`),
+so one function using an unsupported vector primitive never scalarizes the rest of the module.
+Functions coupled through a vector-signature call ABI share one group decision. -/
+def keepVecFns (m : Flow.Module) (simd : Bool) : Std.HashSet String :=
+  if !simd then {} else
+  let vecSig : Std.HashSet String :=
+    m.funcs.foldl (fun s f => if hasVecSig f then s.insert f.name else s) {}
+  let isCoupled (f : Flow.Func) : Bool :=
+    hasVecSig f || callsAnyL vecSig f.body
+  let coupled := m.funcs.filter isCoupled
+  let coupledOk : Bool :=
+    coupled.all vecOkFunc &&
+    let (cm, co) := coupled.foldl (fun (a, b) f => let (c, d) := vecMixL f.body; (a + c, b + d)) (0, 0)
+    2 * cm ≤ co
+  m.funcs.foldl (fun s f =>
+    if !hasVecFunc f then s
+    else if isCoupled f then
+      if coupledOk then s.insert f.name else s
+    else
+      let (moves, ops) := vecMixL f.body
+      if vecOkFunc f && 2 * moves ≤ ops then s.insert f.name else s) {}
 
 end Clever.Backend.WasmDirect

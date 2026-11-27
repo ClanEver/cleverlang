@@ -1371,6 +1371,17 @@ def legalizeWasmDirect (m : Module) (keepVec : Bool) (shortMulhi : Bool := true)
   validate (some .wasm) m' (allowVec := keepVec)
   pure m'
 
+/-- Per-function selective version of `legalizeWasmDirect`: functions in `keepFns` retain `v128`
+SIMD instructions, while other functions with vectors are scalarized first. -/
+def legalizeWasmDirectSelective (m : Module) (keepFns : Std.HashSet String)
+    (shortMulhi : Bool := true) : Except String Module := do
+  let anyKept := !keepFns.isEmpty
+  let m ← if anyKept then Scalarize.runSelective m keepFns.contains else Scalarize.run m
+  let keepVec := anyKept || !m.funcs.any (fun f => f.locals.any (·.ty matches .vec ..))
+  let m' ← legalizeWith { wasmCfg with keepMulhi := true, keepVec, shortMulhi } m
+  validate (some .wasm) m' (allowVec := keepVec)
+  pure m'
+
 /-- Legalize for CUDA: split `U128` into `(lo, hi) : bv 64`, keep 64-bit address indices,
 keep `mulhiU`/`mulhiS` at 32/64 bits, and keep native 32/64-bit `ScalarPrim`s (`addCarry`,
 `subBorrow`, `clz`, `ctz`, `byteSwap`, `select`) for hardware PTX emission. -/

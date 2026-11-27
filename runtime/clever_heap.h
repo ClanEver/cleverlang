@@ -242,11 +242,15 @@ static __attribute__((unused)) uint8_t *clv_hrealloc(uint8_t *p, uint64_t size) 
 #define CLV_HEAP_TCACHE 1
 #define CLV_TCACHE_CLASSES 16u
 #define CLV_TCACHE_MAX 32u
+#define CLV_HEAP_CREDIT_BATCH UINT64_C(16384)
+#define CLV_HEAP_CREDIT_MAX   UINT64_C(32768)
 static _Thread_local uint8_t *clv_tcache_head[CLV_TCACHE_CLASSES];
 static _Thread_local uint8_t clv_tcache_cnt[CLV_TCACHE_CLASSES];
+static _Thread_local uint64_t clv_heap_credit;
 
 static __attribute__((noinline, unused)) void clv_tcache_flush(void) {
-  uint64_t refund = 0;
+  uint64_t refund = clv_heap_credit;
+  clv_heap_credit = 0;
   for (unsigned c = 0; c < CLV_TCACHE_CLASSES; c++) {
     uint8_t *p = clv_tcache_head[c];
     clv_tcache_head[c] = 0;
@@ -326,6 +330,34 @@ static __attribute__((noinline)) uint8_t *clv_slab_refill(unsigned c) {
  * counted), else counter += cost - refund. The caller checked cost <= CLV_HEAP_LIMIT. */
 static inline __attribute__((unused)) void clv_heap_charge_cost(uint64_t cost, uint64_t refund) {
 #ifdef CLV_HEAP_ATOMIC
+#ifdef CLV_HEAP_TCACHE
+  /* Fast thread-local byte-credit reserve when heap limit is >= 1 MiB: avoids hammering
+   * global clv_heap_used CAS on every allocation while keeping total live memory strictly
+   * bounded by CLV_HEAP_LIMIT (credit is already charged against clv_heap_used). */
+  if ((uint64_t)CLV_HEAP_LIMIT >= (UINT64_C(1) << 20)) {
+    if (cost <= clv_heap_credit) {
+      clv_heap_credit -= cost;
+      clv_heap_credit += refund;
+      if (clv_heap_credit > CLV_HEAP_CREDIT_MAX) {
+        uint64_t ret = clv_heap_credit - CLV_HEAP_CREDIT_BATCH;
+        clv_heap_credit = CLV_HEAP_CREDIT_BATCH;
+        __atomic_fetch_sub(&clv_heap_used, ret, __ATOMIC_RELAXED);
+      }
+      return;
+    }
+    if (cost <= CLV_HEAP_CREDIT_BATCH) {
+      uint64_t topup = CLV_HEAP_CREDIT_BATCH;
+      uint64_t old = __atomic_load_n(&clv_heap_used, __ATOMIC_RELAXED);
+      while (topup <= (uint64_t)CLV_HEAP_LIMIT - old) {
+        if (__atomic_compare_exchange_n(&clv_heap_used, &old, old + topup, 1,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+          clv_heap_credit += topup - cost + refund;
+          return;
+        }
+      }
+    }
+  }
+#endif
   int flushed = 0;
   uint64_t old = __atomic_load_n(&clv_heap_used, __ATOMIC_RELAXED);
   do {
@@ -472,7 +504,21 @@ static __attribute__((unused)) void clv_hfree(uint8_t *p) {
   }
 #endif
 #ifdef CLV_HEAP_ATOMIC
-  __atomic_fetch_sub(&clv_heap_used, clv_heap_cost(size), __ATOMIC_RELAXED);
+  uint64_t fcost = clv_heap_cost(size);
+#ifdef CLV_HEAP_TCACHE
+  if ((uint64_t)CLV_HEAP_LIMIT >= (UINT64_C(1) << 20) && fcost <= CLV_HEAP_CREDIT_BATCH) {
+    clv_heap_credit += fcost;
+    if (clv_heap_credit > CLV_HEAP_CREDIT_MAX) {
+      uint64_t ret = clv_heap_credit - CLV_HEAP_CREDIT_BATCH;
+      clv_heap_credit = CLV_HEAP_CREDIT_BATCH;
+      __atomic_fetch_sub(&clv_heap_used, ret, __ATOMIC_RELAXED);
+    }
+  } else {
+    __atomic_fetch_sub(&clv_heap_used, fcost, __ATOMIC_RELAXED);
+  }
+#else
+  __atomic_fetch_sub(&clv_heap_used, fcost, __ATOMIC_RELAXED);
+#endif
 #else
   clv_heap_used -= clv_heap_cost(size);
 #endif
