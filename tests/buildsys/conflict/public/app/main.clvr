@@ -1,0 +1,9 @@
+package app
+
+import pa.makeA
+import pb.{makeB, normB}
+
+fun main(io: Io) {
+  io.out.printU64(normB(makeA()))
+  io.out.printU64(normB(makeB()))
+}

@@ -1,0 +1,5 @@
+package pa
+
+import shape.*
+
+fun makeA(): Point = Point(1u64, 2u64)

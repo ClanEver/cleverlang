@@ -1,0 +1,4 @@
+[package]
+name = "left"
+[deps]
+codec = { path = "../codec1" }

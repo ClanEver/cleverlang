@@ -1,0 +1,15 @@
+import node.*
+
+// [[test]] roundtrip: unframe(frame(x)) == x
+fun main(io: Io): U8 {
+  var i = 0u64
+  while (i < 1000u64) decreases (1000u64 - i) {
+    if (roundtrip(i) != i) {
+      io.out.println(b"FAIL roundtrip")
+      return 1u8
+    }
+    i = i + 1u64
+  }
+  io.out.println(b"ok roundtrip")
+  return 0u8
+}

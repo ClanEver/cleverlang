@@ -1,0 +1,5 @@
+[package]
+name = "app"
+[deps]
+jsonish = { path = "../jsonish", caps = [] }
+pure = { path = "../pure", caps = [] }

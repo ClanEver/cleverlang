@@ -1,0 +1,9 @@
+package app
+
+import a.fromA
+import b.fromB
+
+fun main(io: Io) {
+  io.out.printU64(fromA(10u64))
+  io.out.printU64(fromB(10u64))
+}

@@ -70,6 +70,17 @@ structure Opts where
   /-- `--verify` (SPEC-v1 §11.4): with `--use-proofs M`, prove everything again without the
   cache and fail unless `M` says exactly that, before the build uses it. -/
   verify : Bool := false
+  /-- `--split-units` (with `clever c F --exe`): the incremental build of `Pkg.Build`: split C
+  units compiled in parallel, the Flow and object caches. -/
+  splitUnits : Bool := false
+  /-- `--cache` (with `--exe`): the incremental build's caches with one C unit. -/
+  cache : Bool := false
+  /-- `--no-cache`: the incremental build reads and writes no cache. -/
+  noCache : Bool := false
+  /-- `--jobs N`: parallel C compilations (default: the CPU count). -/
+  jobs : Nat := 0
+  /-- `--dev`, `--release`, `--asan`: the build profile of the incremental build. -/
+  profile : Option String := none
 
 /-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` options from
 positional arguments. -/
@@ -98,6 +109,13 @@ where
     | "--clock" :: s :: rest, pos, o =>
       go rest pos { o with clock := (Driver.parseNat? s).getD o.clock }
     | "--exe" :: rest, pos, o => go rest pos { o with exe := true }
+    | "--split-units" :: rest, pos, o => go rest pos { o with splitUnits := true }
+    | "--cache" :: rest, pos, o => go rest pos { o with cache := true }
+    | "--no-cache" :: rest, pos, o => go rest pos { o with noCache := true }
+    | "--jobs" :: n :: rest, pos, o => go rest pos { o with jobs := (Driver.parseNat? n).getD o.jobs }
+    | "--dev" :: rest, pos, o => go rest pos { o with profile := some "dev" }
+    | "--release" :: rest, pos, o => go rest pos { o with profile := some "release" }
+    | "--asan" :: rest, pos, o => go rest pos { o with profile := some "asan" }
     | "--root" :: d :: rest, pos, o => go rest pos { o with root := some d }
     | "--net" :: f :: rest, pos, o => go rest pos { o with net := some f }
     | "--env" :: kv :: rest, pos, o =>

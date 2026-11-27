@@ -1,0 +1,9 @@
+package app
+
+import left.leftVal
+import right.rightVal
+
+fun main(io: Io) {
+  io.out.printU64(leftVal(10u64))
+  io.out.printU64(rightVal(10u64))
+}

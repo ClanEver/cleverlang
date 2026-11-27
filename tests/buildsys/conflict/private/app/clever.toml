@@ -1,0 +1,5 @@
+[package]
+name = "app"
+[deps]
+left = { path = "../left" }
+right = { path = "../right" }

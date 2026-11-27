@@ -83,13 +83,31 @@ structure Seg where
   start : Nat
   text : String
   isEntry : Bool := false
+  /-- The package's content hash, when the loader recorded it (`hash=`; packages in a
+  dependency conflict). -/
+  hash : String := ""
   deriving Repr, Inhabited
+
+/-- The package an isolated version `name__<hash8>` is a version of (`Load.collect`). -/
+def pkgBase (pkg : String) : String :=
+  match pkg.splitOn "__" with
+  | [b, h] => if h.length == 8 && h.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) then b else pkg
+  | _ => pkg
+
+/-- The package an import of `q` names in a file whose `deps=` list is `deps`: `q` itself, or
+the isolated version the list maps it to (`q=q__<hash8>`); `none` when `q` is not a dependency. -/
+def depTarget (deps : List String) (q : String) : Option String :=
+  deps.findSome? fun e =>
+    if e == q then some q
+    else match e.splitOn "=" with
+      | [a, b] => if a == q then some b else none
+      | _ => none
 
 def markerPrefix : String := "// ---- clever "
 
 /-- The marker line for a file. -/
-def fileMarker (pkg : String) (deps : List String) (path : String) : String :=
-  s!"{markerPrefix}file pkg={pkg} deps={if deps.isEmpty then "-" else ",".intercalate deps} path={path} ----"
+def fileMarker (pkg : String) (deps : List String) (path : String) (hash : Option String := none) : String :=
+  s!"{markerPrefix}file pkg={pkg} deps={if deps.isEmpty then "-" else ",".intercalate deps}{(hash.map (" hash=" ++ ·)).getD ""} path={path} ----"
 
 def entryMarker (pkg : String) (deps : List String) (mode path : String) : String :=
   s!"{markerPrefix}entry pkg={if pkg.isEmpty then "-" else pkg} deps={if deps.isEmpty then "-" else ",".intercalate deps} mode={mode} path={path} ----"
@@ -129,7 +147,7 @@ def segments (src : String) : List Seg × String := Id.run do
       | none => entryText := some (text, start)
       | some h =>
         segs := segs.push { path := field h "path", pkg := field h "pkg", deps := listField h "deps",
-                            start, text }
+                            start, text, hash := field h "hash" }
       if l.startsWith (markerPrefix ++ "entry ") then
         let (t, s) := entryText.getD ("", 1)
         let pkg := field l "pkg"
@@ -215,29 +233,38 @@ structure Tables where
   explicit : Array (List (String × Nat))
   /-- Per file: packages imported with `.*`. -/
   wild : Array (List String)
+  /-- Name ↦ the indices in `decls` of the declarations of that name, ascending. Empty:
+  `named` scans `decls`. -/
+  byName : Std.HashMap String (Array Nat) := {}
   deriving Inhabited
+
+/-- The declarations named `n`, in `decls` order. -/
+def Tables.named (t : Tables) (n : String) : Array GDecl :=
+  if t.byName.isEmpty then t.decls.filter (·.name == n)
+  else (t.byName.getD n #[]).filterMap (t.decls[·]?)
 
 /-- Names written in a file that resolve to a declaration (see the module doc). -/
 def Tables.lookup (t : Tables) (fi : Nat) (p : Pos) (n : String) : Except String (Option GDecl) := do
   let f := t.files[fi]!
   let pkg := f.seg.pkg
+  let cands := t.named n
   -- the file itself
-  if let some d := t.decls.find? (fun d => d.file == fi && d.name == n) then return some d
+  if let some d := cands.find? (fun d => d.file == fi && d.name == n) then return some d
   -- the rest of the package
-  let same := t.decls.filter fun d => d.pkg == pkg && d.file != fi && d.name == n
+  let same := cands.filter fun d => d.pkg == pkg && d.file != fi && d.name == n
   if let some d := same.find? (·.vis != .priv) then return some d
   -- explicit imports
   if let some (_, i) := (t.explicit[fi]!).find? (·.1 == n) then return some t.decls[i]!
   -- wildcard imports
   let ws := t.wild[fi]!
-  let hits := t.decls.filter fun d => ws.contains d.pkg && d.vis == .pub && d.name == n
+  let hits := cands.filter fun d => ws.contains d.pkg && d.vis == .pub && d.name == n
   if hits.size > 1 then
     throw (p.errorAt s!"`{n}` is visible from two wildcard imports ({", ".intercalate (hits.toList.map (·.pkg))}); import it by name (`import {hits[0]!.pkg}.{n}`)")
   if let some d := hits[0]? then return some d
   -- helpful errors for a name that exists but is not visible here
   if let some d := same[0]? then
     throw (p.errorAt s!"`{n}` is private to {t.files[d.file]!.seg.path}")
-  let hidden := t.decls.filter fun d => ws.contains d.pkg && d.vis != .pub && d.name == n
+  let hidden := cands.filter fun d => ws.contains d.pkg && d.vis != .pub && d.name == n
   if let some d := hidden[0]? then
     throw (p.errorAt s!"`{n}` is {d.vis.word} to {if d.vis == .priv then t.files[d.file]!.seg.path else "package `" ++ d.pkg ++ "`"}")
   return none
@@ -461,7 +488,7 @@ def parseFiles (segs : List Seg) : Except String (Array PFile) := do
     match hdr.pkg, s.pkg with
     | some (p, n), pk =>
       if pk == "" then throw (p.errorAt s!"`package {n}` needs a clever.toml with `name = \"{n}\"` in this file's directory")
-      if n != pk then throw (p.errorAt s!"this file is in package `{pk}` (its directory's clever.toml), not `{n}`")
+      if n != pkgBase pk then throw (p.errorAt s!"this file is in package `{pk}` (its directory's clever.toml), not `{n}`")
     | none, pk =>
       if pk != "" then throw ((Pos.mk s.start 1).errorAt s!"every file of package `{pk}` starts with `package {pk}`")
     -- every modifier belongs to a declaration
@@ -522,10 +549,12 @@ def tables (opts : Options) (files : Array PFile) : Except String Tables := do
     let mut ex : List (String × Nat) := []
     let mut wl : List String := []
     for im in f.hdr.imports do
-      let q := ".".intercalate im.path
-      if q == f.seg.pkg then
-        throw (im.pos.errorAt s!"`{q}` is this file's own package: its declarations need no import")
-      unless f.seg.deps.contains q do
+      let q0 := ".".intercalate im.path
+      if q0 == f.seg.pkg || q0 == pkgBase f.seg.pkg then
+        throw (im.pos.errorAt s!"`{q0}` is this file's own package: its declarations need no import")
+      -- an isolated version of the dependency (`Load.collect`) is imported by its own name
+      let q := (depTarget f.seg.deps q0).getD q0
+      unless (depTarget f.seg.deps q0).isSome do
         let longer := pkgs.filter fun k => k.startsWith (q ++ ".")
         let hint := if pkgs.contains q then s!"; add it to [deps] in the clever.toml of package `{f.seg.pkg}`"
           else if longer.isEmpty then "" else s!" (did you mean `import {longer[0]!}.*`?)"
@@ -547,7 +576,9 @@ def tables (opts : Options) (files : Array PFile) : Except String Tables := do
             | none => throw (p.errorAt s!"package `{q}` has no declaration `{n}`")
     explicit := explicit.push ex
     wild := wild.push wl
-  return { files, decls, explicit, wild }
+  let byName : Std.HashMap String (Array Nat) := decls.zipIdx.foldl
+    (fun h (d, i) => h.insert d.name ((h.getD d.name #[]).push i)) {}
+  return { files, decls, explicit, wild, byName }
 
 /-- One declaration of file `f` renamed, with the gnames it references. -/
 def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d : Decl) :
@@ -572,7 +603,7 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
         else if (f.seg.pkg == rootPkg && !opts.wholePackage) || f.seg.pkg == "std" then .support
         else .foreign }
   let gn (n : String) : String :=
-    match t.decls.find? (fun g => g.file == f.idx && g.name == n) with
+    match (t.named n).find? (fun g => g.file == f.idx && g.name == n) with
     | some g => g.gname
     | none => n
   let act : R Decl := match d with
@@ -679,12 +710,77 @@ private def headName : TypeExpr → Option String
   | .app _ n _ => some n
   | _ => none
 
+/-- Two versions of one package in a build (an isolated `name__<hash8>`, `Load.collect`) may
+coexist only while neither meets the other: no package that requested a version may expose
+that version's types in its public API (a public function's parameter or result, a public
+type's field). Otherwise the build fails, naming both content hashes, who requested each, the
+exposed type and the `[override]` that unifies them. -/
+def checkIsolation (files : Array PFile) (rootPkg : String) : Except String Unit := do
+  -- every package name that has an isolated version
+  let isolated := (files.toList.map (·.seg.pkg)).eraseDups.filter fun p => pkgBase p != p
+  for iso in isolated do
+    let base := pkgBase iso
+    let versions := (files.toList.map (·.seg.pkg)).eraseDups.filter fun p => p == base || pkgBase p == base
+    -- requesters of each version: packages whose `deps=` resolves `base` to it
+    let reqs (v : String) : List String :=
+      (files.toList.filter fun f => depTarget f.seg.deps base == some v).map (·.seg.pkg) |>.eraseDups
+    let typesOf (v : String) : List String :=
+      (files.toList.filter (·.seg.pkg == v)).flatMap fun f => f.decls.filterMap fun d =>
+        match d with
+        | .data dd => if (f.mods.any fun (p, m) => p == dd.pos && (m == .priv || m == .internal)) then none else some dd.name
+        | _ => none
+    let mut exposed : Option (String × String × String) := none
+    for v in versions do
+      let tys := typesOf v
+      if tys.isEmpty then continue
+      for r in reqs v do
+        if r == rootPkg && r != "" then continue
+        for f in files.toList.filter (·.seg.pkg == r) do
+          for d in f.decls do
+            let isPriv := f.mods.any fun (p, m) => p == d.pos && (m == .priv || m == .internal)
+            if isPriv then continue
+            let (dn, sig) := match d with
+              | .func fd => (fd.name, reprStr fd.params ++ reprStr fd.ret)
+              | .data dd => (dd.name, reprStr dd.fields)
+              | _ => ("", "")
+            if dn.isEmpty then continue
+            if let some t := tys.find? (fun t => (sig.splitOn s!"\"{t}\"").length > 1) then
+              if exposed.isNone then exposed := some (r, dn, t)
+    if let some (r, dn, t) := exposed then
+      let line (v : String) : String :=
+        let h := ((files.toList.find? (·.seg.pkg == v)).map (·.seg.hash)).getD ""
+        let dir := ((files.toList.find? (·.seg.pkg == v)).map fun f =>
+          ((f.seg.path.splitOn "/").dropLast |> "/".intercalate)).getD ""
+        let rs := reqs v
+        s!"  {if h.isEmpty then "(hash)" else h} at {if dir.isEmpty then "." else dir}, required by {if rs.isEmpty then "-" else ", ".intercalate (rs.map fun x => "`" ++ (if x.isEmpty then "the program" else x) ++ "`")}"
+      -- the override's path, relative to the root package's directory when both are
+      -- written the same way (both relative to the working directory, or both absolute)
+      let rootDir := ((files[0]?.map fun f => (f.seg.path.splitOn "/").dropLast).getD [])
+      let relTo (target : String) : String := Id.run do
+        let ts := target.splitOn "/"
+        if rootDir.isEmpty then return target
+        if (rootDir.headD "" == "") != (ts.headD "" == "") then return target
+        let mut i := 0
+        while i < rootDir.length && i < ts.length && rootDir[i]! == ts[i]! do i := i + 1
+        let parts := List.replicate (rootDir.length - i) ".." ++ ts.drop i
+        return if parts.isEmpty then "." else "/".intercalate parts
+      let first := versions.headD base
+      let fh := ((files.toList.find? (·.seg.pkg == first)).map (·.seg.hash)).getD ""
+      let fdir := ((files.toList.find? (·.seg.pkg == first)).map fun f =>
+          ((f.seg.path.splitOn "/").dropLast |> "/".intercalate)).getD "."
+      let key := if base.contains '.' then "\"" ++ base ++ "\"" else base
+      throw (s!"dependency conflict: package `{base}` is required at {versions.length} different content hashes:\n" ++
+        "\n".intercalate (versions.map line) ++ "\n" ++
+        s!"`{r}` exposes `{base}`'s type `{t}` in its public API (`{dn}`), so the versions cannot be isolated.\n" ++
+        s!"Unify them with an override in the root clever.toml (paths relative to it):\n[override]\n{key} = {"{"} path = \"{relTo fdir}\", hash = \"{fh}\" }")
+
 /-- Resolve a combined source into one program (see the module doc). -/
 def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
   let (segs, mode) := segments src
   let opts := if mode == "package" then { opts with wholePackage := true } else opts
   let files ← parseFiles segs
   let rootPkg := files[0]!.seg.pkg
+  checkIsolation files rootPkg
   let t ← tables opts files
   -- rename every declaration, remembering what it references
   let mut all : Array (Decl × List String × PFile) := #[]

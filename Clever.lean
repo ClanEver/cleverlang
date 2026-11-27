@@ -17,6 +17,7 @@ import Clever.Pkg.Manifest
 import Clever.Pkg.Resolve
 import Clever.Pkg.Load
 import Clever.Pkg.Lock
+import Clever.Pkg.Build
 import Clever.Core.Types
 import Clever.Core.Core
 import Clever.Core.Elab
@@ -53,6 +54,9 @@ import Clever.Flow.ValidateMemSem
 import Clever.Flow.ValidateSound
 import Clever.Prim.BoundsProofs
 import Clever.Flow.Optimize
+import Clever.Flow.Serial
+import Clever.Flow.Cache
+import Clever.Hash.Fast
 import Clever.Flow.TailRec
 import Clever.Flow.CopySplit
 import Clever.Flow.DataFold

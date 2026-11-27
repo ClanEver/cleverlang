@@ -1,0 +1,464 @@
+import Clever.Driver
+import Clever.Flow.Cache
+import Clever.Hash.Fast
+import Clever.Cli.Runtime
+
+/-!
+# Clever.Pkg.Build — the incremental, content-addressed native build
+
+Owner: `packages`. `clever build` (executables, tests, `--target exe`) and `clever c F --exe
+--split-units` build through here. Three caches, all content-addressed, under
+`$CLEVER_BUILD_CACHE`, else `$CLEVER_CACHE/build`, else `~/.clever/build` (`~/.clever/store`
+stays the store of fetched packages):
+
+1. **Whole build** (`out/<key>/`): the key covers the compiler binary, the C compiler, the
+   profile and its flags, the target, every source file of the build (the combined source),
+   the lock, the options, the proofs used and the extra C files linked. A hit copies the
+   artifact to the output and stops: no front end, no optimizer, no C compiler.
+2. **Flow functions** (`flow/`): per function, the optimized Flow of
+   `Optimize.optimizeFunc`, keyed by the function, everything it may inline or ask about,
+   the options and the compiler (`Clever/Flow/Cache.lean`).
+3. **Objects** (`obj/`): per split C unit (`Backend.C.emitCSplitWith`), the object file,
+   keyed by the unit's text, the shared header, the C compiler's identity and the flags.
+   Missing objects are compiled in parallel, `--jobs N` at a time (default: the CPU count).
+
+Every entry is written to a temporary name and renamed into place, so an interrupted build
+leaves no partial entry. `--no-cache` reads and writes none of them.
+
+Profiles are built in and declarative (no build scripts): `dev` (`-O1`), `release` (`-O3`,
+ThinLTO with clang, the translation validator strict, `@noabort` obligations required when
+`require-noabort` is set), `asan` (`-O1 -g` with AddressSanitizer and
+UndefinedBehaviorSanitizer, any finding fatal), `freestanding` (`-ffreestanding -nostdlib
+-fno-builtin`, a relocatable object checked for zero undefined symbols). `[profile.NAME]` in
+`clever.toml` may set `opt-level`, `lto`, `debug`, `tv` and `require-noabort`, nothing else.
+-/
+
+namespace Clever.Pkg.Build
+
+open System (FilePath)
+
+/-! ## Profiles -/
+
+structure Profile where
+  name : String := "dev"
+  opt : String := "-O1"
+  /-- More C compiler flags, from the fixed set of the built-in profiles. -/
+  cflags : List String := []
+  ldflags : List String := []
+  lto : Bool := false
+  debug : Bool := false
+  /-- The translation validator's mode, when the profile sets one (`strict` in release). -/
+  tv : Option String := none
+  noabort : Bool := false
+  freestanding : Bool := false
+  deriving Repr, Inhabited
+
+def asanProfile : Profile :=
+  { name := "asan", opt := "-O1", debug := true,
+    cflags := ["-fno-omit-frame-pointer", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
+    ldflags := ["-fsanitize=address,undefined"] }
+
+def freestandingProfile : Profile :=
+  { name := "freestanding", opt := "-O2", freestanding := true,
+    cflags := ["-ffreestanding", "-fno-builtin"] }
+
+def builtinProfile : String → Option Profile
+  | "dev" => some { name := "dev", opt := "-O1" }
+  | "release" => some { name := "release", opt := "-O3", lto := true, tv := some "strict" }
+  | "asan" => some asanProfile
+  | "freestanding" => some freestandingProfile
+  | _ => none
+
+/-- A profile with the overrides of `[profile.NAME]` (`Manifest.profiles`). -/
+def withOverrides (p : Profile) (kvs : List (String × String)) : Except String Profile := do
+  let mut p := p
+  for (k, v) in kvs do
+    match k with
+    | "opt-level" =>
+      unless ["0", "1", "2", "3", "s", "z"].contains v do
+        throw s!"[profile.{p.name}] opt-level must be 0, 1, 2, 3, s or z"
+      p := { p with opt := "-O" ++ v }
+    | "lto" => p := { p with lto := v == "true" }
+    | "debug" => p := { p with debug := v == "true" }
+    | "tv" =>
+      unless ["off", "on", "strict", "log"].contains v do
+        throw s!"[profile.{p.name}] tv must be off, on, strict or log"
+      p := { p with tv := some v }
+    | "require-noabort" => p := { p with noabort := v == "true" }
+    | _ => throw s!"[profile.{p.name}] unknown key `{k}` (opt-level, lto, debug, tv, require-noabort)"
+  return p
+
+def Profile.compileFlags (p : Profile) (lto : Bool) : List String :=
+  ["-std=c11", "-w", p.opt] ++ (if p.debug then ["-g"] else []) ++ p.cflags ++
+    (if lto then ["-flto=thin"] else [])
+
+/-! ## Cache locations and toolchain identity -/
+
+def cacheRoot : IO FilePath := do
+  if let some c ← IO.getEnv "CLEVER_BUILD_CACHE" then
+    if !c.isEmpty then return (c : FilePath)
+  if let some c ← IO.getEnv "CLEVER_CACHE" then return (c : FilePath) / "build"
+  let home := (← IO.getEnv "HOME").getD "."
+  return (home : FilePath) / ".clever" / "build"
+
+/-- `dir/<first two digits>/<key><ext>`. -/
+def entryPath (dir : FilePath) (key ext : String) : FilePath :=
+  dir / (key.take 2).toString / (key ++ ext)
+
+def tmpSuffix : IO String := do
+  return s!".tmp{← IO.Process.getPID}-{← IO.monoNanosNow}"
+
+/-- Write `bytes` to `p` through a temporary file and a rename. -/
+def writeAtomic (p : FilePath) (bytes : ByteArray) : IO Unit := do
+  if let some d := p.parent then IO.FS.createDirAll d
+  let tmp : FilePath := p.toString ++ (← tmpSuffix)
+  IO.FS.writeBinFile tmp bytes
+  IO.FS.rename tmp p
+
+def fileStamp (p : FilePath) : IO String := do
+  let md ← p.metadata
+  return s!"{p}|{md.byteSize}|{md.modified.sec}|{md.modified.nsec}"
+
+/-- The content hash of the running compiler, remembered per (path, size, mtime). -/
+def compilerId (root : FilePath) : IO String := do
+  let app ← IO.appPath
+  let stamp ← fileStamp app
+  let f := root / "tc" / ("clever-" ++ Hash.Fast.hexStr stamp)
+  if ← f.pathExists then
+    let s := (← IO.FS.readFile f).trimAscii.toString
+    if s.length == 32 then return s
+  let h := Hash.Fast.hexBytes (← IO.FS.readBinFile app)
+  try writeAtomic f h.toUTF8 catch _ => pure ()
+  return h
+
+/-- `CLEVER_CC`, else `CC`, else `cc`. -/
+def ccCmd : IO String := do
+  if let some c ← IO.getEnv "CLEVER_CC" then if !c.isEmpty then return c
+  if let some c ← IO.getEnv "CC" then if !c.isEmpty then return c
+  return "cc"
+
+def which (cmd : String) : IO (Option FilePath) := do
+  if cmd.contains '/' then return some cmd
+  for d in ((← IO.getEnv "PATH").getD "").splitOn ":" do
+    if d.isEmpty then continue
+    let p : FilePath := (d : FilePath) / cmd
+    if ← p.pathExists then return some p
+  return none
+
+/-- The C compiler's identity: its path, size, mtime and `--version`, remembered per stamp. -/
+def ccId (root : FilePath) (cc : String) : IO String := do
+  let some bin ← which cc | throw (IO.userError s!"C compiler `{cc}` not found on PATH")
+  let stamp ← fileStamp bin
+  let f := root / "tc" / ("cc-" ++ Hash.Fast.hexStr (cc ++ "|" ++ stamp))
+  if ← f.pathExists then return (← IO.FS.readFile f)
+  let v ← IO.Process.output { cmd := cc, args := #["--version"] }
+  let id := Hash.Fast.hexStr (stamp ++ "\n" ++ v.stdout)
+  try writeAtomic f id.toUTF8 catch _ => pure ()
+  return id
+
+/-- Is `cc` clang (ThinLTO, `-fsanitize`)? -/
+def ccIsClang (cc : String) : IO Bool := do
+  try
+    let v ← IO.Process.output { cmd := cc, args := #["--version"] }
+    return (v.stdout.splitOn "clang").length > 1
+  catch _ => return false
+
+def cpuCount : IO Nat := do
+  for (cmd, args) in [("sysctl", #["-n", "hw.ncpu"]), ("nproc", #[])] do
+    try
+      let r ← IO.Process.output { cmd, args }
+      if r.exitCode == 0 then
+        if let some n := r.stdout.trimAscii.toString.toNat? then
+          if n > 0 then return n
+    catch _ => pure ()
+  return 4
+
+/-! ## The parallel pool -/
+
+/-- Run `work` on every item, at most `jobs` at a time; results in item order. -/
+def pool {α β : Type} [Inhabited β] (jobs : Nat) (items : Array α) (work : α → IO β) : IO (Array β) := do
+  if items.isEmpty then return #[]
+  let next ← IO.mkRef 0
+  let results ← IO.mkRef (Array.replicate items.size (default : β))
+  let worker : IO Unit := do
+    for _ in [0:items.size] do
+      let i ← next.modifyGet fun n => (n, n + 1)
+      if i ≥ items.size then break
+      if let some it := items[i]? then
+        let r ← work it
+        results.modify (·.set! i r)
+  let n := max 1 (min jobs items.size)
+  let ts ← (List.range n).mapM fun _ => IO.asTask worker .dedicated
+  let mut err : Option IO.Error := none
+  for t in ts do
+    match ← IO.wait t with
+    | .ok _ => pure ()
+    | .error e => if err.isNone then err := some e
+  if let some e := err then throw e
+  results.get
+
+/-! ## Requests and results -/
+
+inductive Kind where
+  /-- An executable of `main(io: Io)`. -/
+  | exe
+  /-- A relocatable object of the program's exports (`--freestanding`). -/
+  | object
+  deriving BEq, Repr, Inhabited
+
+structure Request where
+  /-- The artifact's name (for messages). -/
+  name : String
+  src : String
+  out : FilePath
+  kind : Kind := .exe
+  profile : Profile := {}
+  jobs : Nat := 0
+  useCache : Bool := true
+  split : Bool := true
+  maxFnsPerUnit : Nat := 32
+  optimize : Bool := true
+  proven : List (String × Nat × String) := []
+  opts : Flow.Optimize.Options := {}
+  host : Backend.C.HostOpts := {}
+  /-- More C sources or objects to link (`--link`, `[link] objects`). -/
+  links : List FilePath := []
+  /-- Extra text that must be part of the whole-build key (the lock, the manifest...). -/
+  extraKey : String := ""
+  quiet : Bool := false
+
+structure Result where
+  out : FilePath
+  wholeHit : Bool := false
+  units : Nat := 0
+  unitsCached : Nat := 0
+  unitsCompiled : Nat := 0
+  flow : Flow.Cache.Stats := {}
+  ms : Nat := 0
+  /-- `true` when split units were not possible and one unit was built. -/
+  singleTU : Bool := false
+  deriving Inhabited
+
+def Result.summary (r : Result) (name profile : String) (shown : String) : String :=
+  let secs := s!"{r.ms / 1000}.{(r.ms % 1000) / 100}{(r.ms % 100) / 10}s"
+  if r.wholeHit then s!"built {name} ({profile}, up to date) in {secs} -> {shown}"
+  else
+    let u := if r.singleTU then s!"1 unit (single TU)" else
+      s!"{r.units} units: {r.unitsCached} cached, {r.unitsCompiled} compiled"
+    let fl := if r.flow.funcs == 0 then "" else s!", Flow cache {r.flow.hits}/{r.flow.funcs} hits"
+    s!"built {name} ({profile}, {u}{fl}) in {secs} -> {shown}"
+
+def ioUnitText (shared : Bool) (entry : List String) (mainProto : Option String) (tasks : Bool) : String :=
+  let pre := if shared then ["#include \"shared.h\""] else
+    (if tasks then ["#define CLV_TASKS_RUNTIME 1"] else [])
+  "\n".intercalate (["/* Clever split-unit build: the standard capabilities' C host and main */"] ++ pre ++
+    (mainProto.map ([·])).getD [] ++ ["", "/* runtime/clever_io.c */", Driver.ioRuntimeC] ++ entry) ++ "\n"
+
+def rtFile (n : String) : String := ((Cli.Runtime.files.lookup n).getD "")
+
+/-- Compile `unit` (text) to an object in the cache (or `objDir` when not caching). -/
+def compileUnit (cc : String) (flags : List String) (work : FilePath) (stem text : String)
+    (obj : FilePath) : IO (Except String Unit) := do
+  let cfile := work / (stem ++ ".c")
+  IO.FS.writeFile cfile text
+  if let some d := obj.parent then IO.FS.createDirAll d
+  let tmp : FilePath := obj.toString ++ (← tmpSuffix)
+  let r ← IO.Process.output { cmd := cc, args := (flags ++ ["-c", cfile.toString, "-o", tmp.toString]).toArray }
+  if r.exitCode != 0 then
+    try IO.FS.removeFile tmp catch _ => pure ()
+    return .error s!"{cc} failed on {cfile} (exit {r.exitCode}):\n{r.stderr}"
+  IO.FS.rename tmp obj
+  return .ok ()
+
+def copyFile (src dst : FilePath) (exec : Bool) : IO Unit := do
+  if let some d := dst.parent then IO.FS.createDirAll d
+  let tmp : FilePath := dst.toString ++ (← tmpSuffix)
+  IO.FS.writeBinFile tmp (← IO.FS.readBinFile src)
+  if exec then
+    IO.setAccessRights tmp { user := { read := true, write := true, execution := true },
+                             group := { read := true, execution := true },
+                             other := { read := true, execution := true } }
+  IO.FS.rename tmp dst
+
+/-- The flow cache: entries for `keys` that exist. -/
+def readFlowHits (dir : FilePath) (keys : Array String) : IO (Std.HashMap String ByteArray) := do
+  let mut h : Std.HashMap String ByteArray := {}
+  for k in keys do
+    let p := entryPath dir k ""
+    try
+      let b ← IO.FS.readBinFile p
+      h := h.insert k b
+    catch _ => pure ()
+  return h
+
+def elapsedMs (t0 : Nat) : IO Nat := do return ((← IO.monoNanosNow) - t0) / 1000000
+
+/-- `CLEVER_BUILD_TIMING=1`: print each phase's time on standard error. -/
+def phase {α} (on : Bool) (name : String) (act : IO α) : IO α := do
+  if !on then return ← act
+  let t ← IO.monoNanosNow
+  let r ← act
+  IO.eprintln s!"  [time] {name}: {((← IO.monoNanosNow) - t) / 1000000} ms"
+  return r
+
+/-- Build one program. Errors are `IO.userError` with the message to print. -/
+def build (rq : Request) : IO Result := do
+  let t0 ← IO.monoNanosNow
+  let timing := (← IO.getEnv "CLEVER_BUILD_TIMING") == some "1"
+  let root ← cacheRoot
+  let cc ← ccCmd
+  let clang ← ccIsClang cc
+  let lto := rq.profile.lto && clang && rq.kind == .exe
+  let jobs ← if rq.jobs == 0 then cpuCount else pure rq.jobs
+  let cid ← compilerId root
+  let ccid ← ccId root cc
+  let flags := rq.profile.compileFlags lto
+  let host := { rq.host with freestanding := rq.host.freestanding || rq.profile.freestanding }
+  let opts := match rq.profile.tv with
+    | some tv => { rq.opts with validate := tv != "off", tvStrict := tv == "strict", tvLog := tv == "log" }
+    | none => rq.opts
+  let noabort := rq.profile.noabort
+  -- 1. the whole build
+  let mut linkKey := ""
+  for l in rq.links do
+    linkKey := linkKey ++ l.toString ++ " " ++ Hash.Fast.hexBytes (← IO.FS.readBinFile l) ++ "\n"
+  let wholeKey := Hash.Fast.hexStr ("clever-build v1\n" ++ cid ++ "\n" ++ ccid ++ "\n" ++
+    reprStr rq.profile ++ s!"\nlto={lto} kind={reprStr rq.kind} split={rq.split}/{rq.maxFnsPerUnit} opt={rq.optimize}\n" ++
+    Flow.Cache.optionsText opts ++ s!"\ncaps={host.caps} fs={host.freestanding}\n" ++ reprStr rq.proven ++ "\n" ++
+    linkKey ++ rq.extraKey ++ "\n" ++ Hash.Fast.hexStr rq.src)
+  let artifactName := (rq.out.fileName.getD "out")
+  let wholeEntry := root / "out" / (wholeKey.take 2).toString / wholeKey / artifactName
+  if rq.useCache && (← wholeEntry.pathExists) then
+    copyFile wholeEntry rq.out (rq.kind == .exe)
+    return { out := rq.out, wholeHit := true, ms := ← elapsedMs t0 }
+  -- 2. front end, Lower, the optimizer through the Flow cache, the rest of the pipeline
+  let fail {α} (e : String) : IO α := throw (IO.userError e)
+  let core ← phase timing "front end" do
+    if timing then
+      -- the front end's parts, timed (the same steps as `Driver.frontend`)
+      let r ← phase timing "  parse+resolve" (IO.lazyPure fun _ => Driver.parseResolved rq.src)
+      match r with
+      | .error e => fail (Pkg.relocate rq.src e)
+      | .ok (ast, r?) =>
+        let c ← phase timing "  elab" (IO.lazyPure fun _ => Core.Elab.elabProgramWith ast false none)
+        let _ := c
+        match ← phase timing "  checks" (IO.lazyPure fun _ => Driver.checkAst ast host.caps) with
+        | .error e => fail (Pkg.relocate rq.src e)
+        | .ok core =>
+          match ← phase timing "  seal" (IO.lazyPure fun _ => Driver.sealPackages rq.src core r?) with
+          | .ok c => pure c
+          | .error e => fail (Pkg.relocate rq.src e)
+    else
+    match ← IO.lazyPure (fun _ => Driver.frontend rq.src host.caps) with
+    | .ok c => pure c
+    | .error e => fail e
+  if rq.kind == .exe then
+    match Driver.exeMainCheck core with
+    | .ok _ => pure ()
+    | .error e => fail e
+  let lw ← phase timing "lower" do
+    match ← IO.lazyPure (fun _ => Driver.lowerStage core .c rq.optimize rq.proven opts) with
+    | .ok l => pure l
+    | .error e => fail e
+  let flowDir := root / "flow"
+  let (m, fst) ← if lw.enabled then do
+      let prep ← phase timing "flow keys" (IO.lazyPure fun _ => Flow.Cache.prepare lw.module lw.wasmLike lw.opts cid)
+      let hits ← phase timing "flow cache read" do
+        if rq.useCache then readFlowHits flowDir prep.keys else pure {}
+      let r ← phase timing "optimize" (IO.lazyPure fun _ => Flow.Cache.optimizeCached prep hits)
+      match r with
+      | .error e => fail e
+      | .ok (m, _, _, st, store) =>
+        if rq.useCache then
+          for (k, b) in store do
+            try writeAtomic (entryPath flowDir k "") b catch _ => pure ()
+        pure (m, st)
+    else pure (lw.module, {})
+  let m ← phase timing "sched+legalize" do
+    match ← IO.lazyPure (fun _ => Driver.finishStage lw m rq.optimize) with
+    | .ok (m, _) => pure m
+    | .error e => fail e
+  if noabort then
+    match Driver.checkNoAbortBuild core m with
+    | .ok _ => pure ()
+    | .error e => fail e
+  if host.freestanding then
+    match Driver.checkFreestandingBuild core m with
+    | .ok _ => pure ()
+    | .error e => fail e
+  let entry ← if rq.kind == .exe then
+      match Driver.exeEntryLines core with
+      | .ok l => pure l
+      | .error e => fail e
+    else pure []
+  -- 3. the C units
+  let split ← phase timing "emit C" (IO.lazyPure fun _ =>
+    if rq.split then Backend.C.emitCSplitWith .native m host rq.maxFnsPerUnit else .error "single")
+  let (units, shared, needsRt, singleTU) ← match split with
+    | .ok s =>
+      let mainProto := (s.exportProtos.lookup "clever_main")
+      let io := if rq.kind == .exe then [("io_main", ioUnitText true entry mainProto s.tasksPar)] else []
+      pure (s.units ++ [("data", s.dataC)] ++ io, s.sharedH, s.needsRt, false)
+    | .error _ =>
+      match Backend.C.emitCWith .native m false host with
+      | .error e => fail e
+      | .ok c =>
+        let text := if rq.kind == .exe then
+            c ++ "\n/* runtime/clever_io.c */\n" ++ Driver.ioRuntimeC ++ "\n".intercalate entry
+          else c
+        let rt := (text.splitOn "clv_par_for(").length > 1 || (text.splitOn "clv_tasks_run(").length > 1
+        pure ([("program", text)], "", rt, true)
+  let units := units ++ (if needsRt then [("clever_rt", rtFile "clever_rt.c")] else [])
+  let objDir := root / "obj"
+  let sharedKey := Hash.Fast.hexStr shared
+  let rtHeader := rtFile "clever_rt.h"
+  let keyOf (stem text : String) : String :=
+    Hash.Fast.hexStr ("clever-obj v1\n" ++ ccid ++ "\n" ++ " ".intercalate flags ++ "\n" ++ sharedKey ++ "\n" ++
+      (if stem == "clever_rt" then Hash.Fast.hexStr rtHeader else "") ++ "\n" ++ Hash.Fast.hexStr text)
+  let work := root / "work" / (Hash.Fast.hexStr (← IO.FS.realPath (rq.out.parent.getD ".")).toString ++ "/" ++ artifactName)
+  IO.FS.createDirAll work
+  IO.FS.writeFile (work / "shared.h") shared
+  if needsRt then IO.FS.writeFile (work / "clever_rt.h") rtHeader
+  let tmpObjDir := work / "obj"
+  let objs : Array FilePath := units.toArray.map fun (stem, text) =>
+    if rq.useCache then entryPath objDir (keyOf stem text) ".o" else tmpObjDir / (stem ++ ".o")
+  let mut todo : Array (String × String × FilePath) := #[]
+  let mut cached := 0
+  for ((stem, text), o) in units.toArray.zip objs do
+    if rq.useCache && (← o.pathExists) then cached := cached + 1
+    else todo := todo.push (stem, text, o)
+  -- `CLEVER_BUILD_DUMP=DIR`: every unit's C, for comparing builds (tests/buildsys/run.sh)
+  if let some d ← IO.getEnv "CLEVER_BUILD_DUMP" then
+    if !d.isEmpty then
+      IO.FS.createDirAll d
+      IO.FS.writeFile ((d : FilePath) / "shared.h") shared
+      for (stem, text) in units do IO.FS.writeFile ((d : FilePath) / (stem ++ ".c")) text
+  let rs ← phase timing s!"cc ({todo.size} units)" <| pool jobs todo fun (stem, text, o) => compileUnit cc flags work stem text o
+  for r in rs do
+    if let .error e := r then fail e
+  -- 4. link
+  if let some d := rq.out.parent then IO.FS.createDirAll d
+  let tmpOut : FilePath := rq.out.toString ++ (← tmpSuffix)
+  let objPaths : List String := objs.toList.map fun (p : FilePath) => p.toString
+  let linkPaths : List String := rq.links.map fun (p : FilePath) => p.toString
+  let linkArgs : List String := match rq.kind with
+    | .exe => flags ++ objPaths ++ linkPaths ++ rq.profile.ldflags ++ ["-o", tmpOut.toString, "-lpthread"]
+    | .object => ["-r", "-nostdlib"] ++ objPaths ++ ["-o", tmpOut.toString]
+  let lr ← phase timing "link" <| IO.Process.output { cmd := cc, args := linkArgs.toArray }
+  if lr.exitCode != 0 then
+    try IO.FS.removeFile tmpOut catch _ => pure ()
+    fail s!"linking {rq.name}: {cc} failed (exit {lr.exitCode}):\n{lr.stderr}"
+  if rq.kind == .object then
+    -- freestanding: every symbol is defined in the object itself
+    let nm ← IO.Process.output { cmd := "nm", args := #["-u", tmpOut.toString] }
+    let undef := (nm.stdout.splitOn "\n").filter (!·.trimAscii.isEmpty)
+    unless undef.isEmpty do
+      try IO.FS.removeFile tmpOut catch _ => pure ()
+      fail s!"--freestanding: the object of {rq.name} has undefined symbols: {", ".intercalate (undef.map (·.trimAscii.toString))}"
+  IO.FS.rename tmpOut rq.out
+  if rq.useCache then
+    try copyFile rq.out wholeEntry (rq.kind == .exe) catch _ => pure ()
+  return { out := rq.out, units := units.length, unitsCached := cached, unitsCompiled := todo.size,
+           flow := fst, ms := ← elapsedMs t0, singleTU }
+
+end Clever.Pkg.Build

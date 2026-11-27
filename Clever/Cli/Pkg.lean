@@ -3,13 +3,23 @@ import Clever.Pkg.Load
 import Clever.Pkg.Lock
 import Clever.Proof.Prove
 import Clever.Cli.Core
+import Clever.Pkg.Build
 
 /-!
 # Clever.Cli.Pkg — `clever build`, `lock`, `fetch`, `update` (SPEC-v3 §8.3–§8.6)
 
 Owner: `packages`.
 
-    clever build [DIR] [-o OUT] [--target c|wasm-c]
+    clever build [DIR] [-o OUT] [--target c|exe|wasm|wasm-c] [--dev|--release|--asan|--freestanding]
+                 [--jobs N] [--package NAME] [--all] [--no-lock] [--no-cache] [--single-tu] [--tests]
+        a workspace (`[workspace] members`): every member, or the one `--package` names.
+        A package with `[[bin]]` targets, a profile flag or `--target exe`: each executable,
+        built by `Pkg.Build` (split C units compiled in parallel, `--jobs N` at a time; the
+        whole-build, Flow and object caches, `--no-cache` to bypass them; `--single-tu` for
+        one C unit), into OUT/<bin>; the lock is checked first (`--no-lock` skips the lock
+        but never the `caps` budgets). `--tests` (or `clever test-pkg`) builds every
+        `[[test]]` and runs them in parallel, printing PASS/FAIL. `--target wasm` links the
+        package's wasm32 C with clang. Otherwise, as before:
         build the package in DIR (default `.`): every file is a root and every file's
         `export`s are exports. Fails when the trust surface of the dependencies differs from
         DIR/clever.lock (§8.4), printing each difference. Writes OUT/<name>.c (or .wasm.c)
@@ -41,7 +51,8 @@ open System (FilePath)
 open Clever.Pkg
 
 def usage : List String :=
-  ["clever build [DIR] [-o OUT] [--target c|wasm-c]",
+  ["clever build [DIR] [-o OUT] [--target c|exe|wasm|wasm-c] [--dev|--release|--asan|--freestanding] [--jobs N] [--package NAME] [--all] [--no-lock] [--no-cache] [--single-tu] [--tests]",
+   "clever test-pkg [DIR] [--dev|--release|--asan] [--jobs N] [--package NAME]   (= clever build --tests)",
    "clever lock [DIR] [--accept]",
    "clever fetch [DIR]",
    "clever update DEP --to PATH [--dir DIR] [--review] [--accept]"]
@@ -79,6 +90,54 @@ def surfaceOf (src : String) : Except String (Resolved × Core.Program) := do
   let core ← (Driver.checkAst ast).mapError (Pkg.relocate src)
   return (r, core)
 
+/-- The capability budgets (`caps = [..]` in `[deps]`) of every manifest of the build, checked
+against what each dependency uses (`Lock.capUses`). A capability can only be used by a
+function that is passed it, so a package uses class `C` exactly when one of its own functions
+takes `C` (or `Io`); `extern` and `unsafe` are checked over the dependency's whole closure (an
+extern can do anything), except the standard library. -/
+def checkBudgets (pkgs : List PkgInfo) (r : Resolved) (core : Core.Program) : IO Unit := do
+  let uses := capUses r core
+  let byName (n : String) : Option PkgInfo := pkgs.find? (·.name == n)
+  let target (p : PkgInfo) (d : String) : String :=
+    match p.depEntries.findSome? (fun e =>
+        if e == d then some d else match e.splitOn "=" with
+          | [a, b] => if a == d then some b else none
+          | _ => none) with
+    | some t => t
+    | none => d
+  let closure (start : String) : List String := Id.run do
+    let mut seen : List String := []
+    let mut todo := [start]
+    for _ in [0:pkgs.length + 1] do
+      match todo with
+      | [] => break
+      | n :: rest =>
+        todo := rest
+        if seen.contains n then continue
+        seen := seen ++ [n]
+        if let some p := byName n then
+          todo := todo ++ p.manifest.deps.map (target p ·.name)
+    return seen
+  let mut errs : List String := []
+  for p in pkgs do
+    for d in p.manifest.deps do
+      let some budget := d.caps | continue
+      let k := target p d.name
+      let shown := if pkgBase k == k then k else s!"{d.name} ({k})"
+      for (pk, c, fn) in uses do
+        let governed := if c == "extern" || c == "unsafe" then
+            (closure k).contains pk && pk != "std"
+          else pk == k
+        if governed && !budget.contains c then
+          let what := if c == "extern" then s!"declares `extern fun {fn}`"
+            else if c == "unsafe" then s!"uses unsafe code (`{fn}`)"
+            else s!"uses capability `{c}` (`{fn}` takes it)"
+          let via := if pk == k then "" else s!" through its dependency `{pk}`"
+          errs := errs ++ [s!"capability budget: dependency `{shown}` of {if p.manifest.name.isSome then "package `" ++ p.name ++ "`" else "the workspace"} is declared with caps = [{", ".intercalate (budget.map (s!"\"{·}\""))}] in {← display (p.dir / manifestFile)}, but it {what}{via}; add \"{c}\" to its caps if that is intended"]
+  let errs' := errs.eraseDups
+  unless errs'.isEmpty do
+    throw (IO.userError ("\n".intercalate errs'))
+
 /-- The lock a package in `dir` would have now. -/
 def computeLock (dir : FilePath) (override : List (String × FilePath) := []) :
     IO (LockFile × Manifest × List PkgInfo × String) := do
@@ -86,6 +145,7 @@ def computeLock (dir : FilePath) (override : List (String × FilePath) := []) :
   match surfaceOf src with
   | .error e => throw (IO.userError (Driver.formatError (← display dir) e))
   | .ok (r, core) =>
+    checkBudgets pkgs r core
     return ({ toolchain := ← toolchain pkgs, deps := surface r core }, m, pkgs, src)
 
 def lockPath (dir : FilePath) : FilePath := dir / "clever.lock"
@@ -160,6 +220,188 @@ def cmdBuild (dir : FilePath) (out : Option String) (target : String) : IO UInt3
     let more := if objs.isEmpty then "" else s!" and {objs.length} object(s)"
     IO.println s!"built {m.name.getD ""}: {← display f}{more}"
     return 0
+
+
+/-! ## `clever build` of executables, tests and workspaces -/
+
+/-- The options of `clever build` beyond the legacy `-o` and `--target`. -/
+structure BuildOpts where
+  out : Option String := none
+  target : Option String := none
+  profile : Option String := none
+  jobs : Nat := 0
+  package : Option String := none
+  all : Bool := false
+  noLock : Bool := false
+  noCache : Bool := false
+  singleTU : Bool := false
+  tests : Bool := false
+
+/-- Is this the legacy `clever build` (one C file of the package, SPEC-v3 §8.3)? -/
+def BuildOpts.legacy (o : BuildOpts) (m : Manifest) : Bool :=
+  o.target == some "c" || o.target == some "wasm-c" ||
+    (o.target.isNone && o.profile.isNone && m.bins.isEmpty && !o.tests)
+
+/-- The lock check of an executable build, remembered: the lock and budgets are a function
+of the package sources, the manifests, the lock file, the compiler and (with `[link]`
+objects) the C compiler, so the check is skipped when all of those are as they were when it
+last passed. -/
+def checkLockCached (dir : FilePath) (noCache requireLock : Bool) : IO Unit := do
+  let root ← Build.cacheRoot
+  let (src, _, pkgs) ← loadPackage dir
+  -- without the lock, only the capability budgets are checked, and only when some are declared
+  if !requireLock && !pkgs.any (·.manifest.deps.any (·.caps.isSome)) then return
+  let mut man := ""
+  for p in pkgs do
+    man := man ++ p.name ++ " " ++ (← IO.FS.readFile (p.dir / manifestFile)) ++ "\n"
+    for o in p.manifest.objects do
+      man := man ++ o ++ " " ++ Hash.Fast.hexBytes (← IO.FS.readBinFile (p.dir / o)) ++ "\n"
+  let lockText ← if ← (lockPath dir).pathExists then IO.FS.readFile (lockPath dir) else pure ""
+  let cc ← if pkgs.any (!·.manifest.objects.isEmpty) then Build.ccId root (← ccCmd) else pure ""
+  let key := Hash.Fast.hexStr (s!"clever-lock-ok v1 lock={requireLock}\n" ++ (← Build.compilerId root) ++ "\n" ++ cc ++ "\n" ++
+    Hash.Fast.hexStr src ++ "\n" ++ Hash.Fast.hexStr man ++ "\n" ++ Hash.Fast.hexStr lockText)
+  let marker := Build.entryPath (root / "lockok") key ""
+  if !noCache && (← marker.pathExists) then return
+  -- `computeLock` checks the capability budgets
+  let (new, _, _, _) ← computeLock dir
+  if requireLock then
+    let some old ← readLock dir
+      | throw (IO.userError s!"no {← display (lockPath dir)}: review the surface with `clever lock` and record it with `clever lock --accept` (or build with --no-lock)")
+    let d := diff old new
+    unless d.isEmpty do
+      throw (IO.userError ("\n".intercalate d ++ s!"\nclever build: the trust surface differs from {← display (lockPath dir)}; review it and run `clever lock --accept`"))
+  unless noCache do
+    try Build.writeAtomic marker "ok".toUTF8 catch _ => pure ()
+
+/-- The profile of a build: built in, with the manifest's `[profile.NAME]` overrides. -/
+def profileFor (m : Manifest) (name : String) : IO Build.Profile := do
+  let some p := Build.builtinProfile name
+    | throw (IO.userError s!"unknown profile `{name}` (dev, release, asan, freestanding)")
+  match Build.withOverrides p ((m.profiles.lookup name).getD []) with
+  | .ok p => return p
+  | .error e => throw (IO.userError e)
+
+/-- Build the executables (or, with `tests`, the tests) of the package in `dir`; with
+`tests`, run them in parallel and report each. -/
+def buildTargets (dir : FilePath) (m : Manifest) (o : BuildOpts) : IO UInt32 := do
+  let name := m.name.getD "pkg"
+  checkLockCached dir o.noCache (!o.noLock)
+  let profName := o.profile.getD "dev"
+  let prof ← profileFor m profName
+  let hasClvr ← (dir / "main.clvr").pathExists
+  let hasClv ← (dir / "main.clv").pathExists
+  let defaultBin : List Target :=
+    if hasClvr then [{ name := name.replace "." "_", entry := "main.clvr" }]
+    else if hasClv then [{ name := name.replace "." "_", entry := "main.clv" }]
+    else []
+  let targets := if o.tests then m.tests else if m.bins.isEmpty then defaultBin else m.bins
+  if targets.isEmpty then
+    if o.tests then
+      IO.println s!"package `{name}`: no [[test]] targets"
+      return 0
+    throw (IO.userError s!"package `{name}` has no [[bin]] targets and no main.clvr")
+  let outDir : FilePath := (o.out.map (· : String → FilePath)).getD (dir / "build")
+  IO.FS.createDirAll outDir
+  let outReal ← IO.FS.realPath outDir
+  let objects ← compileObjects outDir (← (do let (_, _, ps) ← loadPackage dir; pure ps))
+  let mut built : List (String × FilePath) := []
+  for t in targets do
+    let entry := dir / t.entry
+    unless ← entry.pathExists do
+      throw (IO.userError s!"{← display (dir / manifestFile)}: the entry `{t.entry}` of `{t.name}` does not exist")
+    let src ← Pkg.loadSource entry.toString
+    let tv := (← IO.getEnv "CLEVER_TV")
+    let prof := if tv.isSome then { prof with tv := none } else prof
+    let tvMode := tv.getD "on"
+    let opts : Flow.Optimize.Options := { validate := tvMode != "off", tvStrict := tvMode == "strict", tvLog := tvMode == "log" }
+    let isObj := prof.freestanding
+    let out := outReal / (if isObj then t.name ++ ".o" else t.name)
+    let rq : Build.Request := {
+      name := t.name, src := src, out := out, kind := if isObj then .object else .exe,
+      profile := prof, jobs := o.jobs, useCache := !o.noCache, split := !o.singleTU,
+      opts := opts, host := { freestanding := isObj }, links := if isObj then [] else objects,
+      extraKey := s!"clever build {name} {t.name} {t.entry}" }
+    let r ← try Build.build rq catch e =>
+      throw (IO.userError (Driver.formatError (← display entry) (Pkg.relocate src (toString e))))
+    IO.println (r.summary t.name prof.name (← display out))
+    built := built ++ [(t.name, out)]
+  unless o.tests do return 0
+  -- run every test, in parallel
+  let jobs ← if o.jobs == 0 then Build.cpuCount else pure o.jobs
+  let rs ← Build.pool jobs built.toArray fun (n, exe) => do
+    let t0 ← IO.monoNanosNow
+    let r ← IO.Process.output { cmd := exe.toString, cwd := some dir }
+    pure (n, r.exitCode, r.stdout ++ r.stderr, ((← IO.monoNanosNow) - t0) / 1000000)
+  let mut failed := 0
+  for (n, code, outp, ms) in rs do
+    if code == 0 then IO.println s!"PASS {n} ({ms} ms)"
+    else
+      failed := failed + 1
+      IO.println s!"FAIL {n} (exit {code}, {ms} ms)"
+      for l in (outp.splitOn "\n").reverse.take 20 |>.reverse do
+        unless l.isEmpty do IO.println s!"  | {l}"
+  IO.println s!"tests: {rs.size - failed} passed, {failed} failed"
+  return (if failed == 0 then 0 else 1)
+
+/-- `--target wasm`: the package's wasm32 C (`clever build --target wasm-c`) linked by clang. -/
+def buildWasm (dir : FilePath) (out : Option String) : IO UInt32 := do
+  let (src, m, _) ← loadPackage dir
+  let name := (m.name.getD "pkg").replace "." "_"
+  let outDir : FilePath := (out.map (· : String → FilePath)).getD (dir / "build")
+  IO.FS.createDirAll outDir
+  match Driver.compileWasmC src with
+  | .error e => IO.eprintln (Driver.formatError (← display dir) (Pkg.relocate src e)); return 1
+  | .ok csrc =>
+    let cc := ((← IO.getEnv "CLEVER_CC").filter (· != "")).getD "clang"
+    let cfile := outDir / (name ++ ".wasm.c")
+    IO.FS.writeFile cfile csrc
+    let wasm := outDir / (name ++ ".wasm")
+    let args := Driver.wasmCFlags ++ Driver.wasmCExtraFlags csrc ++ Driver.wasmCOptFlags ++
+      ["-x", "c", cfile.toString, "-o", wasm.toString]
+    let r ← IO.Process.output { cmd := cc, args := args.toArray }
+    if r.exitCode != 0 then
+      IO.eprintln s!"clever build --target wasm: {cc} failed (exit {r.exitCode}):\n{r.stderr}"
+      return 2
+    IO.println s!"built {m.name.getD ""}: {← display wasm}"
+    return 0
+
+/-- The member directories of a workspace manifest selected by `--package` (all of them by
+default, and with `--all`). -/
+def selectMembers (dir : FilePath) (m : Manifest) (pkg : Option String) : IO (List (String × FilePath)) := do
+  let mut out : List (String × FilePath) := []
+  for mem in m.members do
+    let d := dir / mem
+    let mm ← readManifest d
+    let n := mm.name.getD ((d.fileName).getD mem)
+    out := out ++ [(n, d)]
+  match pkg with
+  | none => return out
+  | some p =>
+    let sel := out.filter fun (n, d) => n == p || d.fileName == some p
+    if sel.isEmpty then
+      throw (IO.userError s!"--package {p}: no member of the workspace in {← display dir} is named `{p}` (members: {", ".intercalate (out.map (·.1))})")
+    return sel
+
+/-- `clever build` (see `usage`). -/
+partial def cmdBuildWith (dir : FilePath) (o : BuildOpts) : IO UInt32 := withErrors do
+  let m ← readManifest dir
+  if m.workspace && !m.members.isEmpty then
+    let mut code : UInt32 := 0
+    let mems ← selectMembers dir m o.package
+    for (n, d) in mems do
+      let out := o.out.map fun x => ((x : FilePath) / (n.replace "." "_")).toString
+      let c ← cmdBuildWith d { o with out, package := none }
+      if c != 0 then code := c
+    if m.name.isSome && o.package.isNone then
+      -- the workspace root is also a package
+      let c ← if o.legacy m then cmdBuild dir o.out (o.target.getD "c") else buildTargets dir m o
+      if c != 0 then code := c
+    return code
+  if o.target == some "wasm" then return ← buildWasm dir o.out
+  if o.target.isSome && !["c", "wasm-c", "exe"].contains (o.target.getD "") then
+    throw (IO.userError s!"clever build: unknown target {o.target.getD ""} (c, exe, wasm, wasm-c)")
+  if o.legacy m then return ← cmdBuild dir o.out (o.target.getD "c")
+  buildTargets dir m o
 
 /-- Copy a package's manifest and sources into the store. -/
 def storePackage (src : FilePath) (h : String) : IO FilePath := do
@@ -278,26 +520,61 @@ def cmdUpdate (dir : FilePath) (dep : String) (to : FilePath) (review accept : B
     IO.println "lock unchanged (--accept records it)"
   return (if ok then 0 else 4)
 
+/-- Parse the arguments of `clever build` / `clever test-pkg`. -/
+def buildArgs (rest : List String) (tests : Bool) : Option (IO UInt32) :=
+  let flag (f : String) (xs : List String) := (xs.contains f, xs.filter (· != f))
+  let (out, rest) := Cli.Core.takeOpt "-o" rest
+  let (t, rest) := Cli.Core.takeOpt "--target" rest
+  let (jobs, rest) := Cli.Core.takeOpt "--jobs" rest
+  let (pkg, rest) := Cli.Core.takeOpt "--package" rest
+  let (dev, rest) := flag "--dev" rest
+  let (rel, rest) := flag "--release" rest
+  let (asan, rest) := flag "--asan" rest
+  let (fs, rest) := flag "--freestanding" rest
+  let (all, rest) := flag "--all" rest
+  let (noLock, rest) := flag "--no-lock" rest
+  let (noCache, rest) := flag "--no-cache" rest
+  let (single, rest) := flag "--single-tu" rest
+  let (tst, rest) := flag "--tests" rest
+  let profs := (if dev then ["dev"] else []) ++ (if rel then ["release"] else []) ++
+    (if asan then ["asan"] else []) ++ (if fs then ["freestanding"] else [])
+  if profs.length > 1 then some (do IO.eprintln "clever build: give one of --dev, --release, --asan, --freestanding"; return 2) else
+  let o : BuildOpts := { out, target := t, profile := profs.head?, jobs := (jobs.bind (·.toNat?)).getD 0,
+                         package := pkg, all, noLock, noCache, singleTU := single, tests := tests || tst }
+  match rest with
+  | [] => some (cmdBuildWith "." o)
+  | [d] => some (cmdBuildWith d o)
+  | _ => none
+
+/-- Run `act` on the package in `dir`, or on each selected member of the workspace there. -/
+partial def forMembers (dir : FilePath) (pkg : Option String) (act : FilePath → IO UInt32) : IO UInt32 := withErrors do
+  let m ← readManifest dir
+  if m.workspace && !m.members.isEmpty then
+    let mut code : UInt32 := 0
+    for (n, d) in ← selectMembers dir m pkg do
+      IO.println s!"== {n}"
+      let c ← act d
+      if c != 0 then code := c
+    return code
+  act dir
+
 def dispatch (argv : List String) : Option (IO UInt32) :=
   let flag (f : String) (xs : List String) := (xs.contains f, xs.filter (· != f))
   match argv with
-  | "build" :: rest =>
-    let (out, rest) := Cli.Core.takeOpt "-o" rest
-    let (t, rest) := Cli.Core.takeOpt "--target" rest
-    match rest with
-    | [] => some (cmdBuild "." out (t.getD "c"))
-    | [d] => some (cmdBuild d out (t.getD "c"))
-    | _ => none
+  | "build" :: rest => buildArgs rest false
+  | "test-pkg" :: rest => buildArgs rest true
   | "lock" :: rest =>
     let (acc, rest) := flag "--accept" rest
+    let (pkg, rest) := Cli.Core.takeOpt "--package" rest
     match rest with
-    | [] => some (cmdLock "." acc)
-    | [d] => some (cmdLock d acc)
+    | [] => some (forMembers "." pkg (cmdLock · acc))
+    | [d] => some (forMembers d pkg (cmdLock · acc))
     | _ => none
   | "fetch" :: rest =>
+    let (pkg, rest) := Cli.Core.takeOpt "--package" rest
     match rest with
-    | [] => some (cmdFetch ".")
-    | [d] => some (cmdFetch d)
+    | [] => some (forMembers "." pkg cmdFetch)
+    | [d] => some (forMembers d pkg cmdFetch)
     | _ => none
   | "update" :: rest =>
     let (to, rest) := Cli.Core.takeOpt "--to" rest

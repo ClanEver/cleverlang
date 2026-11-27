@@ -377,6 +377,39 @@ def cmdExe (file : String) (out : Option String) (optimize : Bool) (manifest : O
         return 2
       return 0
 
+/-- `clever c F --exe --split-units` / `--cache` / `--dev|--release|--asan`: the executable built
+by `Pkg.Build` (split C units compiled in parallel, the whole-build, Flow and object caches).
+Without a profile flag the C compiler flags are those of `cmdExe` (`-O2`). -/
+def cmdExeIncremental (file : String) (out : Option String) (optimize : Bool) (manifest : Option String)
+    (opts : Flow.Optimize.Options) (host : Backend.C.HostOpts) (links : List String)
+    (noabort verify split noCache : Bool) (jobs : Nat) (profile : Option String)
+    (_tv : String) (tvGiven : Bool) : IO UInt32 :=
+  withSource file fun src => do
+    let some p := out | IO.eprintln "clever c --exe: -o prog is required"; return 2
+    let proven ← match ← provenOf file src manifest verify with
+      | .ok p => pure p
+      | .error e => IO.eprintln e; return 1
+    let base : Pkg.Build.Profile := { name := "exe", opt := "-O2" }
+    let prof ← match profile with
+      | none => pure base
+      | some n => match Pkg.Build.builtinProfile n with
+        | some pr => pure pr
+        | none => IO.eprintln s!"clever c: unknown profile {n}"; return 2
+    -- an explicit `--tv=` or `$CLEVER_TV` wins over the profile's validator mode
+    let prof := if tvGiven then { prof with tv := none } else prof
+    let prof := { prof with noabort := prof.noabort || noabort }
+    let rq : Pkg.Build.Request := {
+      name := file, src := src, out := p, profile := prof, jobs := jobs,
+      useCache := !noCache, split := split, optimize := optimize, proven := proven, opts := opts,
+      host := { host with debugFile := none }, links := links.map System.FilePath.mk,
+      extraKey := s!"clever c --exe {file}" }
+    try
+      let r ← Pkg.Build.build rq
+      IO.eprintln (r.summary file prof.name p)
+      return 0
+    catch e =>
+      reportError file (toString e)
+
 def cmdLean (file : String) (out calls : Option String) : IO UInt32 := do
   let name := leanModuleName out
   match calls with
@@ -456,7 +489,10 @@ def mainCompiler (argv : List String) : IO UInt32 := do
   | "run" :: file :: fnName :: args =>
     cmdRun file fnName args target optimize useProofs opts engine o.stats
   | ["c", file] =>
-    if o.exe then cmdExe file out optimize useProofs opts host o.links o.requireNoabort o.verify
+    if o.exe && (o.splitUnits || o.cache || o.profile.isSome) && !o.debug then
+      cmdExeIncremental file out optimize useProofs opts host o.links o.requireNoabort o.verify
+        o.splitUnits o.noCache o.jobs o.profile (← o.tvMode) (o.tv.isSome || (← IO.getEnv "CLEVER_TV").isSome)
+    else if o.exe then cmdExe file out optimize useProofs opts host o.links o.requireNoabort o.verify
     else withSource file fun src => do
       match ← provenOf file src useProofs o.verify with
       | .error e => IO.eprintln e; return 1

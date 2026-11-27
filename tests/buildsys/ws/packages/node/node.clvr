@@ -1,0 +1,22 @@
+package node
+
+import wire.*
+import crypto.mix
+
+// Package `node`: a checksum over framed values.
+fun checksum(n: U64): U64 {
+  var acc = 0u64
+  var i = 0u64
+  while (i < n) decreases (n - i) {
+    acc = mix(acc, frame(i))
+    i = i + 1u64
+  }
+  return acc
+}
+
+fun roundtrip(x: U64): U64 = unframe(frame(x))
+
+// a private helper: tests/buildsys/run.sh edits its constant to check incremental rebuilds
+private fun salt(): U64 = 7u64
+
+fun salted(n: U64): U64 = checksum(n) ^ salt()

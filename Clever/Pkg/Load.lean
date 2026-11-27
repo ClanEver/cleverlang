@@ -43,6 +43,11 @@ structure PkgInfo where
   manifest : Manifest
   /-- The `.clv` files directly in `dir`, sorted. -/
   files : List FilePath
+  /-- The package's `deps=` list in the combined source: each dependency's name, or
+  `name=isolated` when that dependency resolved to an isolated version (`collect`). -/
+  depEntries : List String := []
+  /-- The content hash, when it was computed (a package involved in a conflict). -/
+  hash : Option String := none
   deriving Inhabited
 
 def manifestFile : String := "clever.toml"
@@ -127,30 +132,113 @@ def depDir (fromDir : FilePath) (d : Dep) : IO FilePath := do
       throw (IO.userError s!"dependency `{d.name}` in {← display dir} has content hash {got}, but the manifest pins {h}")
   try IO.FS.realPath dir catch _ => pure dir
 
+/-- Does a package declare an `extern` (a link symbol, which keeps its name in every
+version, so two versions of the package cannot coexist)? -/
+def declaresExtern (files : List FilePath) : IO Bool := do
+  for f in files do
+    let t ← IO.FS.readFile f
+    if (t.splitOn "extern fun").length > 1 || (t.splitOn "extern \"").length > 1 then return true
+  return false
+
+/-- The name of an isolated second version of package `n` with content hash `h`. -/
+def isolatedName (n h : String) : String := s!"{n}__{((h.drop 7).take 8).toString}"
+
+/-- The `[override]` snippet that unifies package `n` on the version in `dir` (hash `h`). -/
+def overrideHint (root : FilePath) (n : String) (dir : FilePath) (h : String) : IO String := do
+  let rootReal ← try IO.FS.realPath root catch _ => pure root
+  let rel := (← display dir)
+  let key := if n.contains '.' then "\"" ++ n ++ "\"" else n
+  let _ := rootReal
+  return s!"[override]\n{key} = {"{"} path = \"{rel}\", hash = \"{h}\" }"
+
 /-- Every package reachable through `[deps]` from a manifest (in `dir`), the manifest's own
-package (if it has one) first. -/
+package (if it has one) first.
+
+Conflicts (two references to one package name that find different directories) are
+resolved deterministically, in three layers:
+
+1. **content-hash identity**: when both directories have the same content hash, they are
+   one package (the first found is used);
+2. **`[override]`** in the root manifest: every reference to the package, transitively, uses
+   the overriding one (its `hash`, if given, is checked) — and `clever lock` then records the
+   surface of what every caller uses of it;
+3. **isolation**: a later, different version gets the name `name__<hash8>`, its own symbols,
+   and the requesting packages see it under the name they import (`deps=name=name__<hash8>`
+   in the combined source). `Pkg.resolve` refuses the build when a requesting package exposes
+   the version's types in its public API (the two versions would meet), naming both hashes,
+   the requesters and the `[override]` that unifies them. Package `std` and packages that
+   declare an `extern` are never isolated: their conflict is an error at once. -/
 partial def collect (dir : FilePath) (m : Manifest)
     (override : List (String × FilePath) := []) : IO (List PkgInfo) := do
   let mut out : Array PkgInfo := #[]
   if let some n := m.name then
     out := out.push { name := n, dir, manifest := m, files := ← clvFiles dir }
-  let mut queue : List (FilePath × Dep) := m.deps.map (dir, ·)
+  -- the root's `[override]`s, resolved against the root
+  let mut ovs : List (String × FilePath) := override
+  for o in m.overrides do
+    unless ovs.any (·.1 == o.name) do
+      ovs := ovs ++ [(o.name, ← depDir dir o)]
+  -- (requester index in `out`, or none for a root without a package; from directory; dep)
+  let mut queue : List (Option Nat × FilePath × Dep) := m.deps.map ((if m.name.isSome then some 0 else none), dir, ·)
+  -- requester index ↦ its resolved dependency entries
+  let mut entries : Std.HashMap Nat (List String) := {}
+  let mut rootEntries : List String := []
+  -- requester names per package index (for messages)
   while !queue.isEmpty do
-    let (from_, d) := queue.head!
+    let (req, from_, d) := queue.head!
     queue := queue.tail
-    let ddir ← match override.find? (·.1 == d.name) with
+    let ddir ← match ovs.find? (·.1 == d.name) with
       | some (_, p) => pure p
       | none => depDir from_ d
-    if let some o := out.find? (·.name == d.name) then
-      if o.dir != ddir then
-        throw (IO.userError s!"package `{d.name}` is found in two places: {← display o.dir} and {← display ddir}")
-      continue
-    let dm ← readManifest ddir
-    unless dm.name == some d.name do
-      throw (IO.userError s!"dependency `{d.name}`: {← display (ddir / manifestFile)} declares package `{dm.name.getD "(none)"}`")
-    out := out.push { name := d.name, dir := ddir, manifest := dm, files := ← clvFiles ddir }
-    queue := queue ++ dm.deps.map (ddir, ·)
-  return out.toList
+    let ddir ← try IO.FS.realPath ddir catch _ => pure ddir
+    -- the versions of `d.name` found so far
+    let versions := (out.toList.zipIdx).filter fun (p, _) =>
+      p.name == d.name || p.name.startsWith (d.name ++ "__")
+    let mut chosen : Option Nat := (versions.find? (·.1.dir == ddir)).map (·.2)
+    if chosen.isNone && !versions.isEmpty then
+      -- layer 1: the same content at another path is the same package
+      let h ← contentHash ddir
+      for (p, i) in versions do
+        let ph ← match p.hash with
+          | some x => pure x
+          | none => contentHash p.dir
+        out := out.set! i { p with hash := some ph }
+        if ph == h && chosen.isNone then chosen := some i
+      if chosen.isNone then
+        -- layer 3: an isolated version (layer 2, `[override]`, was applied above)
+        let (p0, _) := versions.head!
+        let files ← clvFiles ddir
+        if d.name == "std" || (← declaresExtern files) || (← declaresExtern p0.files) then
+          let why := if d.name == "std" then "the standard library has one version per build"
+            else "it declares an `extern` (a link symbol shared by every version)"
+          throw (IO.userError (s!"dependency conflict: package `{d.name}` is required at two different content hashes and cannot be isolated ({why}):\n" ++
+            s!"  {p0.hash.getD ""} at {← display p0.dir}\n  {h} at {← display ddir}\n" ++
+            s!"unify them in the root clever.toml:\n{← overrideHint dir d.name p0.dir (p0.hash.getD "")}"))
+        let dm ← readManifest ddir
+        unless dm.name == some d.name do
+          throw (IO.userError s!"dependency `{d.name}`: {← display (ddir / manifestFile)} declares package `{dm.name.getD "(none)"}`")
+        let iso := isolatedName d.name h
+        out := out.push { name := iso, dir := ddir, manifest := dm, files, hash := some h }
+        let k := out.size - 1
+        chosen := some k
+        queue := queue ++ dm.deps.map (some k, ddir, ·)
+    let idx ← match chosen with
+      | some i => pure i
+      | none =>
+        let dm ← readManifest ddir
+        unless dm.name == some d.name do
+          throw (IO.userError s!"dependency `{d.name}`: {← display (ddir / manifestFile)} declares package `{dm.name.getD "(none)"}`")
+        out := out.push { name := d.name, dir := ddir, manifest := dm, files := ← clvFiles ddir }
+        let k := out.size - 1
+        queue := queue ++ dm.deps.map (some k, ddir, ·)
+        pure k
+    let target := out[idx]!.name
+    let entry := if target == d.name then d.name else s!"{d.name}={target}"
+    match req with
+    | some r => entries := entries.insert r ((entries.getD r []) ++ [entry])
+    | none => rootEntries := rootEntries ++ [entry]
+  let _ := rootEntries
+  return (out.toList.zipIdx).map fun (p, i) => { p with depEntries := entries.getD i [] }
 
 /-- A textual `import "path"` line (SPEC-v1), if `line` is one. -/
 def textualImport (line : String) : Option String :=
@@ -196,8 +284,9 @@ def combine (entry : FilePath) (rootPkg : String) (rootDeps : List String) (mode
       if real == entryReal then continue
       let text ← IO.FS.readFile f
       refuseTextual f text
-      out := out ++ "\n" ++ fileMarker p.name (p.manifest.deps.map (·.name)) (← display f) ++ "\n" ++ text
-  out := out ++ "\n" ++ entryMarker rootPkg rootDeps mode (← display entry) ++ "\n"
+      -- real paths (when not below the working directory), so paths in one build compare
+      out := out ++ "\n" ++ fileMarker p.name p.depEntries (← display real) p.hash ++ "\n" ++ text
+  out := out ++ "\n" ++ entryMarker rootPkg rootDeps mode (← display entryReal) ++ "\n"
   return out
 
 /-- Read the program rooted at `file`: the file itself when it uses no package, else the

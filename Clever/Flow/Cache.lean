@@ -1,0 +1,331 @@
+import Clever.Flow.Optimize
+import Clever.Flow.CallGraph
+import Clever.Flow.Serial
+import Clever.Hash.Fast
+
+/-!
+# Clever.Flow.Cache — the per-function cache of the Flow optimizer
+
+Owner: `packages` (build system). On large programs most of `clever c` is
+`Optimize.optimizeFunc` (inlining, folding, the linear fact engine, promotion, the
+translation validator). `optimizeFunc` is a function of
+
+* the function itself;
+* the module's functions it may inline or ask about: everything it reaches through `call` /
+  `par` (its *cone*), whole;
+* the module-wide parameter analyses (`Optimize.paramSets`, `Validate.paramUse`) of those;
+* the trap sites the cone references (inlining clones them), the imports and limits;
+* the options and the compiler itself;
+* and the length of the module's site table when it runs (new sites are appended there).
+
+So a function's **key** is a hash of all of those except the last: the function and its
+cone are hashed as a Merkle DAG over the strongly connected components of the call graph
+(each component's hash covers its members' encodings and the hashes of the components it
+calls), every function's encoding numbers the sites *it* references locally
+(`Serial.encodeFunc`), and the compiler binary's hash and the options prefix every key. An
+edit to one function changes the keys of that function and of the functions that reach it,
+and nothing else; a function added elsewhere (which renumbers the module's sites) changes no
+key.
+
+An **entry** stores the optimized function with its trap sites split into two kinds: sites
+of the input function (by local index) and sites the optimizer appended (by index from the
+table's length when it ran). Each appended site is stored as a *derivation*: inlining copies
+a site and appends the callee to its inlining chain (`Optimize.cloneSites`), so each is "site
+S of function G (or appended site j) with callee C appended". Replaying an entry rebuilds the
+appended sites from the current module's sites, so positions and texts (which are not in the
+key) are always the current ones, and the result is exactly what `optimizeFunc` returns.
+
+Before an entry is written it is decoded again against the same state and compared with the
+function and sites `optimizeFunc` produced; an entry that does not reproduce them exactly is
+not written. A function whose optimization logged an internal error is never cached.
+
+What a hit skips: the elision log and the linear engine's log of that function (used by the
+warnings and the trust report, which the cached build paths do not print).
+-/
+
+namespace Clever.Flow.Cache
+
+open Clever.Flow
+open Clever.Flow.Serial
+
+/-- Statistics of one cached optimization. -/
+structure Stats where
+  funcs  : Nat := 0
+  hits   : Nat := 0
+  misses : Nat := 0
+  stored : Nat := 0
+  deriving Repr, Inhabited
+
+/-- The trap sites `f` references, ascending: local index `i` is the `i`-th. -/
+def localSites (f : Func) : Array Nat :=
+  ((siteIds f.body).toArray.qsort (· < ·))
+
+/-- Absolute site ↦ local index. -/
+def localIndex (tbl : Array Nat) : Std.HashMap Nat Nat :=
+  tbl.zipIdx.foldl (fun h (k, i) => h.insert k i) {}
+
+/-- Tarjan: the strongly connected components of the call graph, callees before callers. -/
+structure TSt where
+  next    : Nat := 0
+  num     : Std.HashMap String Nat := {}
+  low     : Std.HashMap String Nat := {}
+  stack   : List String := []
+  onStack : Std.HashSet String := {}
+  comps   : Array (List String) := #[]
+
+partial def visit (succ : Std.HashMap String (List String)) (v : String) : StateM TSt Unit := do
+  let n := (← get).next
+  modify fun s => { s with next := n + 1, num := s.num.insert v n, low := s.low.insert v n,
+                           stack := v :: s.stack, onStack := s.onStack.insert v }
+  for w in succ.getD v [] do
+    unless succ.contains w do continue
+    match (← get).num.get? w with
+    | none =>
+      visit succ w
+      modify fun s => { s with low := s.low.insert v (min (s.low.getD v n) (s.low.getD w n)) }
+    | some k =>
+      if (← get).onStack.contains w then
+        modify fun s => { s with low := s.low.insert v (min (s.low.getD v n) k) }
+  if (← get).low.getD v n == n then
+    let s ← get
+    let comp := s.stack.takeWhile (· != v)
+    set { s with stack := s.stack.drop (comp.length + 1),
+                 onStack := (v :: comp).foldl (·.erase ·) s.onStack,
+                 comps := s.comps.push (v :: comp) }
+
+def sccs (m : Module) : Array (List String) :=
+  let succ : Std.HashMap String (List String) :=
+    m.funcs.foldl (fun h f => h.insert f.name (CallGraph.callees f).eraseDups) {}
+  let go : StateM TSt Unit := m.funcs.forM fun f => do
+    unless (← get).num.contains f.name do visit succ f.name
+  (go.run {}).2.comps
+
+/-- Everything an optimized function is keyed by, computed once per module. -/
+structure Prep where
+  m      : Module
+  wasm   : Bool
+  opts   : Optimize.Options
+  kept   : Optimize.ParamSets
+  vkept  : Validate.ParamUse
+  /-- Key of each function, in `m.funcs` order. -/
+  keys   : Array String
+  prims  : Std.HashMap String Prim
+
+def optionsText (o : Optimize.Options) : String :=
+  s!"ce={o.checkElisions} lin={o.linear} sched={o.sched} off={o.off} seed={o.seed} cap={o.inlineCap} keep={o.inlineKeep} dbg={o.debugLines} tv={o.validate}/{o.tvStrict}/{o.tvLog}"
+
+/-- The bytes of one function for its key: its encoding with locally numbered sites, the
+reason and inlining chain of each of those sites, and its parameter analyses. -/
+def selfBytes (p : Optimize.ParamSets) (v : Validate.ParamUse) (sites : Array Site) (f : Func) :
+    ByteArray := Id.run do
+  let tbl := localSites f
+  let ix := localIndex tbl
+  let mut b := encodeFunc (fun k => ix.getD k 0) f
+  for k in tbl do
+    let s := sites[k]?.getD {}
+    b := b.push (trapIdx s.reason).toUInt8
+    b := pushList b s.inlinedAt pushStr
+  b := pushNat b (p.kept.getD f.name 0)
+  b := pushNat b (p.written.getD f.name 0)
+  b := pushNat b (v.kept.getD f.name 0)
+  b := pushNat b (v.written.getD f.name 0)
+  return b
+
+/-- Keys for every function of `m` (the module `optimizeFull` optimizes, after
+`inlineScalars` for wasm). `compiler` identifies the compiler binary. -/
+def prepare (m0 : Module) (wasm : Bool) (opts : Optimize.Options) (compiler : String) : Prep := Id.run do
+  let m := if wasm then Optimize.inlineScalars m0 else m0
+  let kept : Optimize.ParamSets := if opts.on "shadow" then Optimize.paramSets m else {}
+  let vkept : Validate.ParamUse := if opts.validate then Validate.paramUse m else {}
+  let selfH : Std.HashMap String String := m.funcs.foldl (fun h f =>
+    h.insert f.name (Hash.Fast.hexBytes (selfBytes kept vkept m.sites f))) {}
+  let calls : Std.HashMap String (List String) :=
+    m.funcs.foldl (fun h f => h.insert f.name (CallGraph.callees f).eraseDups) {}
+  -- components come callees first, so each one's callees are hashed already
+  let mut compOf : Std.HashMap String Nat := {}
+  let mut compH : Array String := #[]
+  for (c, i) in (sccs m).zipIdx do
+    for n in c do compOf := compOf.insert n i
+    let members := (c.toArray.qsort (· < ·)).toList
+    let mut ext : Array String := #[]
+    for n in c do
+      for g in calls.getD n [] do
+        if let some j := compOf.get? g then
+          if j != i then ext := ext.push compH[j]!
+    let extL := (ext.qsort (· < ·)).toList.eraseDups
+    let text := "\n".intercalate (members.map fun n => n ++ " " ++ selfH.getD n "") ++ "\n--\n" ++
+      "\n".intercalate extL
+    compH := compH.push (Hash.Fast.hexStr text)
+  let global := Hash.Fast.hexStr (s!"clever-flow-cache v1\n{compiler}\nwasm={wasm}\n{optionsText opts}\n" ++
+    s!"limits={m.limits.heap},{m.limits.stack}\n" ++ reprStr m.imports)
+  let keys := m.funcs.toArray.map fun f =>
+    Hash.Fast.hexStr (global ++ " " ++ f.name ++ " " ++ (compH[(compOf.getD f.name 0)]?.getD ""))
+  return { m, wasm, opts, kept, vkept, keys, prims := primTable m.funcs }
+
+/-! ## Entries -/
+
+/-- Where an appended site comes from. -/
+inductive Src where
+  | own (k : Nat)
+  | cone (fn : String) (k : Nat)
+  | new (j : Nat)
+
+def pushSrc (b : ByteArray) : Src → ByteArray
+  | .own k => pushNat (b.push 0) k
+  | .cone fn k => pushNat (pushStr (b.push 1) fn) k
+  | .new j => pushNat (b.push 2) j
+
+/-- The functions `f` reaches through calls (not `f` unless it is recursive). -/
+def cone (byName : Std.HashMap String Func) (f : Func) : List Func := Id.run do
+  let mut seen : Std.HashSet String := {}
+  let mut todo : List String := (CallGraph.callees f).eraseDups
+  let mut out : Array Func := #[]
+  while !todo.isEmpty do
+    let n := todo.head!
+    todo := todo.tail
+    if seen.contains n then continue
+    seen := seen.insert n
+    if let some g := byName.get? n then
+      out := out.push g
+      todo := (CallGraph.callees g).eraseDups ++ todo
+  return out.toList
+
+/-- Rebuild appended sites from their derivations and decode the function. -/
+def replay (p : Prep) (byName : Std.HashMap String Func) (sites : Array Site) (f : Func)
+    (bytes : ByteArray) : Except String (Func × Array Site) := do
+  let own := localSites f
+  let d : D (Func × Array Site) := do
+    let magic ← str bytes
+    unless magic == "CFC1" do throw "bad magic"
+    let nOwn ← nat bytes
+    unless nOwn == own.size do throw "own sites differ"
+    let nNew ← nat bytes
+    let mut fresh : Array Site := #[]
+    for _ in [0:nNew] do
+      let tag ← byte bytes
+      let src : Site ← match tag with
+        | 0 =>
+          let k ← nat bytes
+          let some a := own[k]? | throw "bad own site"
+          pure (sites[a]?.getD {})
+        | 1 =>
+          let fn ← str bytes
+          let k ← nat bytes
+          let some g := byName.get? fn | throw "cone function missing"
+          let some a := (localSites g)[k]? | throw "bad cone site"
+          pure (sites[a]?.getD {})
+        | 2 =>
+          let j ← nat bytes
+          let some s := fresh[j]? | throw "bad new site"
+          pure s
+        | _ => throw "bad site source"
+      let callee ← str bytes
+      fresh := fresh.push { src with inlinedAt := src.inlinedAt ++ [callee] }
+    let base := sites.size
+    let site (k : Nat) : Option Nat :=
+      if k % 2 == 0 then own[k / 2]? else
+        let j := k / 2
+        if j < nNew then some (base + j) else none
+    let g ← func bytes site p.prims
+    return (g, fresh)
+  match d.run 0 with
+  | .ok r _ => .ok r
+  | .error e _ => .error e
+
+/-- The entry of `f` optimized to `g`, with `fresh` the sites appended (from `sites.size`),
+or `none` when some appended site has no derivation. -/
+def entryOf (byName : Std.HashMap String Func) (sites : Array Site) (f g : Func)
+    (fresh : Array Site) : Option ByteArray := Id.run do
+  let own := localSites f
+  let ownIx := localIndex own
+  let base := sites.size
+  -- sources by the text of the site they would become with the callee dropped
+  let mut srcs : Std.HashMap String Src := {}
+  for (a, k) in own.zipIdx do
+    let t := reprStr (sites[a]?.getD {})
+    unless srcs.contains t do srcs := srcs.insert t (.own k)
+  for h in cone byName f do
+    for (a, k) in (localSites h).zipIdx do
+      let t := reprStr (sites[a]?.getD {})
+      unless srcs.contains t do srcs := srcs.insert t (.cone h.name k)
+  let mut b := pushStr .empty "CFC1"
+  b := pushNat b own.size
+  b := pushNat b fresh.size
+  for (s, j) in fresh.zipIdx do
+    let some callee := s.inlinedAt.getLast? | return none
+    let t := reprStr { s with inlinedAt := s.inlinedAt.dropLast }
+    let some src := srcs.get? t | return none
+    b := pushSrc b src
+    b := pushStr b callee
+    let t' := reprStr s
+    unless srcs.contains t' do srcs := srcs.insert t' (.new j)
+  -- the function, its sites as 2k (own) or 2j+1 (appended)
+  let mut bad := false
+  let site (k : Nat) : Nat :=
+    if k ≥ base then 2 * (k - base) + 1 else
+      match ownIx.get? k with
+      | some i => 2 * i
+      | none => 0
+  -- every site the result references must be its own or appended
+  for i in allInsts g.body do
+    if let .trap _ k := i then
+      if k < base && !ownIx.contains k then bad := true
+      if k ≥ base + fresh.size then bad := true
+  if bad then return none
+  return some (encodeFuncInto site primText b g)
+
+/-- `Optimize.optimizeFull` with the cache: `hits` holds the entries found for the keys of
+`p`. Returns the module, the elisions and linear log of the functions it optimized, the
+statistics and the entries to store (key, bytes). -/
+def optimizeCached (p : Prep) (hits : Std.HashMap String ByteArray) :
+    Except String (Module × List Elision × Optimize.LinearLog × Stats × Array (String × ByteArray)) := do
+  let m := p.m
+  let byName : Std.HashMap String Func := m.funcs.foldl (fun h f => h.insert f.name f) {}
+  let mut sites := m.sites
+  let mut out : Array Func := #[]
+  let mut els : Array Elision := #[]
+  let mut lg : Optimize.LinearLog := {}
+  let mut st : Stats := { funcs := m.funcs.length }
+  let mut store : Array (String × ByteArray) := #[]
+  for (f, i) in m.funcs.zipIdx do
+    let key := p.keys[i]!
+    let replayed : Option (Func × Array Site) := match hits.get? key with
+      | some bytes => match replay p byName sites f bytes with
+        | .ok r => some r
+        | .error _ => none
+      | none => none
+    match replayed with
+    | some (g, fresh) =>
+      out := out.push g
+      sites := sites ++ fresh
+      st := { st with hits := st.hits + 1 }
+    | none =>
+      let base := sites
+      let (((g, e), l), sites') := Optimize.optimizeFunc m p.wasm p.opts sites f p.kept p.vkept
+      out := out.push g
+      els := els ++ e.toArray
+      lg := { kept := lg.kept ++ l.kept, errors := lg.errors ++ l.errors,
+              always := lg.always ++ l.always, tv := lg.tv ++ l.tv }
+      sites := sites'
+      st := { st with misses := st.misses + 1 }
+      if l.errors.isEmpty then
+        let fresh := sites'.extract base.size sites'.size
+        if let some bytes := entryOf byName base f g fresh then
+          -- the entry must reproduce exactly this result
+          match replay p byName base f bytes with
+          | .ok (g', fresh') =>
+            if g' == g && fresh' == fresh then
+              store := store.push (key, bytes)
+              st := { st with stored := st.stored + 1 }
+          | .error _ => pure ()
+  let m := { m with funcs := out.toList, sites }
+  unless lg.errors.isEmpty do
+    throw s!"internal error: {lg.errors.headD ""}"
+  if p.opts.tvStrict then
+    if let some v := lg.tv.find? (fun v => !v.ok || !v.inlining) then
+      let why := if !v.ok then v.why else s!"inlining: {v.inlWhy}"
+      throw s!"translation validation: {v.func}: {why}"
+  Legalize.validate none m
+  return (m, els.toList, lg, st, store)
+
+end Clever.Flow.Cache

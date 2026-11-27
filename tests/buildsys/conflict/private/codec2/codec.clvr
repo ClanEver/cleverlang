@@ -1,0 +1,4 @@
+package codec
+
+// version 2: a different content hash
+fun code(x: U64): U64 = x +% 2u64

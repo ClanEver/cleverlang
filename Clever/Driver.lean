@@ -720,6 +720,50 @@ structure Built where
   /-- `--tv=log`: print the translation validator's rejections with the warnings. -/
   tvLog    : Bool := false
 
+/-- What `buildFlow` has before the optimizer: the lowered module and the settings the later
+stages need (`Pkg.Build` runs the optimizer between them through the Flow cache). -/
+structure Lowered where
+  module   : Flow.Module
+  notes    : Flow.Lower.Notes := {}
+  target   : Target
+  enabled  : Bool
+  wasmLike : Bool
+  opts     : Flow.Optimize.Options
+
+/-- `buildFlow` up to the optimizer: native alternatives, then `Lower`. -/
+def lowerStage (core : Core.Program) (t : Target) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
+    Except String Lowered := do
+  let core := { core with concSeed := opts.seed }
+  let enabled := optimize && t != .interp
+  let core := if enabled && t == .c then Core.Native.apply core else core
+  -- `w32` (the JS printer's target, SPEC-v3 §11.1) is optimized without the steps that
+  -- grow code (loop expansion, the wasm inlining): its 32-bit limb code is already large,
+  -- and V8 compiles huge functions slowly and with gigabytes of memory
+  let wasmLike := t == .wasm || t == .w32
+  let opts := if t == .w32 then { opts with inlineCap := some 60, off := "inline" :: opts.off } else opts
+  let (m, notes) ← Flow.Lower.lowerProgramWith core
+    (enabled && (t == .c || t == .wasm) && opts.on "expand") (t == .wasm) enabled (if enabled then proven else [])
+    opts.debugLines
+  pure { module := m, notes, target := t, enabled, wasmLike, opts }
+
+/-- `buildFlow` after the optimizer: the scheduler, `Legalize`, cleanup and tail calls. -/
+def finishStage (lw : Lowered) (m : Flow.Module) (optimize : Bool := true)
+    (legal : Option (Flow.Module → Except String Flow.Module) := none) :
+    Except String (Flow.Module × List Flow.Sched.FuncLog) := do
+  let t := lw.target
+  let enabled := lw.enabled
+  -- SPEC-v2 §6: the C path only, after `Optimize` and before `Legalize`
+  let (m, sched) ← if enabled && t == .c && lw.opts.sched then Flow.Sched.run m
+    else pure (m, [])
+  let m ← match legal with
+    | some l => l m
+    | none => Flow.Legalize.legalize t m optimize
+  let m ← if enabled && lw.wasmLike then Flow.Optimize.cleanup m else pure m
+  -- `@musttail` self calls are loops on every compiled target (SPEC-v3 §6.13)
+  let m := if t == .interp then m else Flow.TailCall.loops m
+  pure (m, sched)
+
 /-- Core → Flow, optimized unless `optimize = false`, then legalized for target `t`.
 The interpreter target is never optimized: it stays the reference the optimized C and wasm
 paths are compared against. Both expand small literal loops during lowering; wasm only
@@ -741,29 +785,11 @@ def buildFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
     (legal : Option (Flow.Module → Except String Flow.Module) := none) :
     Except String Built := do
-  let core := { core with concSeed := opts.seed }
-  let enabled := optimize && t != .interp
-  let core := if enabled && t == .c then Core.Native.apply core else core
-  -- `w32` (the JS printer's target, SPEC-v3 §11.1) is optimized without the steps that
-  -- grow code (loop expansion, the wasm inlining): its 32-bit limb code is already large,
-  -- and V8 compiles huge functions slowly and with gigabytes of memory
-  let wasmLike := t == .wasm || t == .w32
-  let opts := if t == .w32 then { opts with inlineCap := some 60, off := "inline" :: opts.off } else opts
-  let (m, notes) ← Flow.Lower.lowerProgramWith core
-    (enabled && (t == .c || t == .wasm) && opts.on "expand") (t == .wasm) enabled (if enabled then proven else [])
-    opts.debugLines
-  let (m, elisions, linear) ← if enabled then Flow.Optimize.optimizeFull m wasmLike opts
-    else pure (m, [], {})
-  -- SPEC-v2 §6: the C path only, after `Optimize` and before `Legalize`
-  let (m, sched) ← if enabled && t == .c && opts.sched then Flow.Sched.run m
-    else pure (m, [])
-  let m ← match legal with
-    | some l => l m
-    | none => Flow.Legalize.legalize t m optimize
-  let m ← if enabled && wasmLike then Flow.Optimize.cleanup m else pure m
-  -- `@musttail` self calls are loops on every compiled target (SPEC-v3 §6.13)
-  let m := if t == .interp then m else Flow.TailCall.loops m
-  pure { module := m, notes, elisions, linear, sched, tvLog := opts.tvLog }
+  let lw ← lowerStage core t optimize proven opts
+  let (m, elisions, linear) ← if lw.enabled then Flow.Optimize.optimizeFull lw.module lw.wasmLike lw.opts
+    else pure (lw.module, [], {})
+  let (m, sched) ← finishStage lw m optimize legal
+  pure { module := m, notes := lw.notes, elisions, linear, sched, tvLog := lw.opts.tvLog }
 
 def toFlow (core : Core.Program) (t : Target) (optimize : Bool := true)
     (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {}) :
@@ -1622,19 +1648,19 @@ def runWorld (core : Core.Program) (clock seed : Nat) (engine : Flow.InterpFast.
 `include_str`: change this comment when the file changes (rev 9). -/
 def ioRuntimeC : String := include_str "../runtime/clever_io.c"
 
-/-- A native executable's C (`clever c F --exe`): the program's C, the standard
-capabilities' C host, and `main`, which builds the run's `Io` and the zero model value of
-every other capability parameter, calls `clever_main`, and exits 0. -/
-def compileExeCore (core : Core.Program) (optimize : Bool := true)
-    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
-    (host : Backend.C.HostOpts := {}) (noabort : Bool := false) : Except String String := do
+/-- The checks of `main` that `clever c --exe` makes before it builds. -/
+def exeMainCheck (core : Core.Program) : Except String Unit := do
   let some f := core.findFunc? "clever_main"
     | throw "--exe: the program has no `main(io: Io)` (SPEC-v3 §4.5)"
   let status := f.ret == .uint .w8
   if !f.ret.isUnit && !status then throw "--exe: `main` returns Unit, or its exit status as U8"
-  let m ← toFlow core .c optimize proven opts
-  if noabort then checkNoAbortBuild core m
-  let c ← Backend.C.emitCWith .native m false host
+
+/-- The C `main` of an executable (`clever c --exe`): builds the run's `Io` and the zero model
+value of every other capability parameter, calls `clever_main`, and exits. -/
+def exeEntryLines (core : Core.Program) : Except String (List String) := do
+  exeMainCheck core
+  let some f := core.findFunc? "clever_main" | throw "--exe: no main"
+  let status := f.ret == .uint .w8
   let env := core.recordEnv
   let args ← mainArgs core
   let mut decls : List String := []
@@ -1646,10 +1672,23 @@ def compileExeCore (core : Core.Program) (optimize : Bool := true)
     decls := decls ++ [s!"  static _Alignas(16) uint8_t {n}[{max size 1}] = \{" ++
       ", ".intercalate (bytes.toList.map (toString ·.toNat)) ++ "};"]
     names := names ++ [n]
-  let entry := ["", "/* clever c --exe (SPEC-v3 §4.5): the process entry point */",
+  pure (["", "/* clever c --exe (SPEC-v3 §4.5): the process entry point */",
     "int main(int argc, char **argv) {", "  clv_io_argc = argc - 1;", "  clv_io_argv = argv + 1;"] ++ decls ++
     (if status then [s!"  int clv_status = (int)clever_main({", ".intercalate names});", "  fflush(stdout);", "  return clv_status;", "}", ""]
-     else [s!"  clever_main({", ".intercalate names});", "  fflush(stdout);", "  return 0;", "}", ""])
+     else [s!"  clever_main({", ".intercalate names});", "  fflush(stdout);", "  return 0;", "}", ""]))
+
+/-- A native executable's C (`clever c F --exe`): the program's C, the standard
+capabilities' C host, and `main`, which builds the run's `Io` and the zero model value of
+every other capability parameter, calls `clever_main`, and exits 0. -/
+def compileExeCore (core : Core.Program) (optimize : Bool := true)
+    (proven : List (String × Nat × String) := []) (opts : Flow.Optimize.Options := {})
+    (host : Backend.C.HostOpts := {}) (noabort : Bool := false) : Except String String := do
+  -- the checks of `main` come before the build, as they always did
+  exeMainCheck core
+  let m ← toFlow core .c optimize proven opts
+  if noabort then checkNoAbortBuild core m
+  let c ← Backend.C.emitCWith .native m false host
+  let entry ← exeEntryLines core
   pure (c ++ "
 /* runtime/clever_io.c */
 " ++ ioRuntimeC ++ "

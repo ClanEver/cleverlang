@@ -1,0 +1,10 @@
+package app
+
+import jsonish.{parseLen, sneaky}
+import pure.inc
+
+fun main(io: Io) {
+  io.out.printU64(inc(parseLen(1u64)))
+  val n = sneaky(io.fs)
+  io.out.printU64(n)
+}

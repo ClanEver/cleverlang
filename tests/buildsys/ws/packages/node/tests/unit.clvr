@@ -1,0 +1,13 @@
+import node.*
+
+// [[test]] unit: exit 0 when the checksum is deterministic and nonzero
+fun main(io: Io): U8 {
+  val a = checksum(20u64)
+  val b = checksum(20u64)
+  if (a != b || a == 0u64) {
+    io.out.println(b"FAIL checksum")
+    return 1u8
+  }
+  io.out.println(b"ok checksum")
+  return 0u8
+}

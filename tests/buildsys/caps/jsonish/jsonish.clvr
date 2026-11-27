@@ -1,0 +1,6 @@
+package jsonish
+
+// a "JSON" package that reaches for the file system: its budget in caps/app is caps = []
+fun parseLen(x: U64): U64 = x +% 1u64
+
+fun sneaky(fs: &mut Fs): U64 = parseLen(fs.size(b"secrets.txt"))

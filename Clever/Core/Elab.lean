@@ -1000,7 +1000,12 @@ structure St where
   /-- `peekTy?` is elaborating only for a type. -/
   peeking : Bool := false
   decls     : List Syntax.Decl
+  /-- `decls` by name, the first declaration of each name (`findDecl?`); built by `declIndex`
+  where the state is made. Empty: `findDecl?` searches `decls`. -/
+  declIx    : Std.HashMap String Syntax.Decl := {}
   consts    : List Const := []
+  /-- `consts.map fun c => (c.name, c.value)`, kept with `consts` (read for every range). -/
+  cvals     : List (String × Value) := []
   constBusy : List String := []
   datas     : List DataDef := []
   dataBusy  : List String := []
@@ -1100,8 +1105,14 @@ def inInstance {α} (n : String) (act : ElabM α) : ElabM α :=
         else e ++ s!" (in instance {x})") e)
   | _ => act
 
+/-- Name ↦ the first declaration of that name (what `List.find?` on `decls` returns). -/
+def declIndex (ds : List Syntax.Decl) : Std.HashMap String Syntax.Decl :=
+  ds.foldl (fun h d => if h.contains d.name then h else h.insert d.name d) {}
+
 def findDecl? (n : String) : ElabM (Option Syntax.Decl) := do
-  return (← get).decls.find? (·.name == n)
+  let s ← get
+  if s.declIx.isEmpty then return s.decls.find? (·.name == n)
+  return s.declIx.get? n
 
 /-- The model of capability class `n` (SPEC-v3 §4.4), if `n` is one. -/
 def capModelOf? (n : String) : ElabM (Option String) := do
@@ -1550,7 +1561,7 @@ def withTupleOk {α} (ok : Bool) (act : ElabM α) : ElabM α := do
 /-- Value of an elaborated integer expression that is a compile-time constant: built from
 literals and `const`s only (no variables, no calls). -/
 def constNat? (e : Expr) : ElabM (Option Nat) := do
-  let cvals := (← get).consts.map fun c => (c.name, c.value)
+  let cvals := (← get).cvals
   match Eval.evalClosed cvals e with
   | .ok (.uint _ v) => pure (some v)
   | _ => pure none
@@ -2544,13 +2555,14 @@ partial def getConst (p : Pos) (n : String) : ElabM Const := do
     let e ← elabExpr d.value (some ty)
     pure (e, (← get).f.calls)
   let value ← if calls.isEmpty then
-      let cvals := (← get).consts.map fun c => (c.name, c.value)
+      let cvals := (← get).cvals
       match Eval.evalClosed cvals init with
       | .ok v => pure v
       | .error e => throwAt d.pos s!"cannot evaluate constant `{n}` at compile time: {e}"
     else evalAtCompileTime n d.value.pos ty init (calls.map (·.1))
   let c : Const := { pos := d.pos, name := n, ty, init, value }
-  modify fun s => { s with consts := s.consts ++ [c], constBusy := s.constBusy.erase n,
+  modify fun s => { s with consts := s.consts ++ [c], cvals := s.cvals ++ [(c.name, c.value)],
+                           constBusy := s.constBusy.erase n,
                            ctStack := s.ctStack.erase n }
   return c
 
@@ -8940,7 +8952,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       | .error e => throw e
     -- `String` becomes `Bytes` for everything after elaboration (SPEC-v3 §2.2)
     pure (Strings.erase { p1 with funcs })
-  let (p, s) ← act.run { decls := prog.decls, traits := traitInfos, impls := implInfos,
+  let (p, s) ← act.run { decls := prog.decls, declIx := declIndex prog.decls, traits := traitInfos, impls := implInfos,
                          index := if index || script.isSome then some #[] else none, script }
   pure (p, s.index.getD #[])
 
@@ -8963,6 +8975,6 @@ def evalMacroCall (prog : Syntax.Program) (e : Syntax.Expr) : Except String Valu
       let x ← elabExpr e (some ty)
       pure (x, (← get).f.calls)
     evalAtCompileTime "generate" e.pos ty init (calls.map (·.1))
-  act.run' { decls := prog.decls, traits := traitInfos, impls := implInfos }
+  act.run' { decls := prog.decls, declIx := declIndex prog.decls, traits := traitInfos, impls := implInfos }
 
 end Clever.Core.Elab

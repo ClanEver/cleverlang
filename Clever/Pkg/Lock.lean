@@ -396,4 +396,30 @@ def diff (old new : LockFile) : List String := Id.run do
         out := out ++ [s!"{k}: {describe j} removed"]
   return out
 
+/-- What each dependency package of a build *uses* of the capability system (SPEC-v3 §4.4,
+§8.4), for the `caps = [..]` budgets of `[deps]`: `(package, class, function)` for every
+function of the package that takes a capability (a parameter whose type is a capability's
+model, or `Io`, which holds every world capability), `extern` for every extern it declares
+and `unsafe` for every raw-pointer operation or `unsafe` block. Capabilities cannot be made,
+only passed down from `main`, so taking one is the only way to use it. -/
+def capUses (r : Resolved) (p : Program) : List (String × String × String) := Id.run do
+  let dep (n : String) : Option String :=
+    match pkgOf r p n with
+    | some k => if k == r.rootPkg || k == "" then none else some k
+    | none => none
+  let mut out : List (String × String × String) := []
+  for f in p.funcs ++ p.generics do
+    let some k := dep f.name | continue
+    let tys := reprStr (f.params.map (·.ty)) ++ reprStr f.ret
+    for (c, m) in p.caps do
+      if (tys.splitOn s!"\"{m}\"").length > 1 || (tys.splitOn s!"\"{c}\"").length > 1 then
+        out := out ++ [(k, c, f.name)]
+    if (tys.splitOn "\"Io\"").length > 1 then
+      for c in p.worldCaps do out := out ++ [(k, c, f.name)]
+    if f.isExtern then out := out ++ [(k, "extern", f.name)]
+  for (k, items) in surface r p do
+    for i in items do
+      if i.kind == "unsafe" then out := out ++ [(k, "unsafe", i.name)]
+  return out.eraseDups
+
 end Clever.Pkg

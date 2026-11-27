@@ -1,0 +1,7 @@
+package pb
+
+import shape.*
+
+fun makeB(): Point = Point(3u64, 4u64)
+
+fun normB(p: Point): U64 = norm(p)

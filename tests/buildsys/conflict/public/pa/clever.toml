@@ -1,0 +1,4 @@
+[package]
+name = "pa"
+[deps]
+shape = { path = "../shape1" }

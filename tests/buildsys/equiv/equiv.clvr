@@ -1,0 +1,46 @@
+// tests/buildsys/run.sh: one executable whose split-unit builds (--dev, --release, --asan)
+// must print exactly what its single-unit build prints: heap cells (a recursive enum),
+// recursion with stack checks, a `par for`, data segments and arithmetic.
+
+@derive(Eq, Ord, Show)
+enum List<T> { Nil, Cons(val head: T, val tail: List<T>) }
+
+fun range(n: U64): List<U64> {
+  var l: List<U64> = List.Nil
+  for (i in 0u64 until n) { l = List.Cons(n - 1u64 - i, l) }
+  l
+}
+
+fun sum(xs: &List<U64>): U64 = when (xs) {
+  List.Nil -> 0u64
+  is List.Cons -> xs.head + sum(xs.tail)
+}
+
+fun deep(n: U64, x: U64): U64 decreases (n) {
+  if (n == 0u64) { return x }
+  val a = deep(n - 1u64, x +% n)
+  a *% a +% n
+}
+
+const TABLE: Array<U64, 8> = [3u64, 1u64, 4u64, 1u64, 5u64, 9u64, 2u64, 6u64]
+
+fun lookup(i: U64): U64 = TABLE[i % 8u64]
+
+fun parSquares(): U64 {
+  var parts: Array<U64, 4> = [0u64, 0u64, 0u64, 0u64]
+  par for (i, p in parts.chunksExact(1)) {
+    p[0] = (i +% 1u64) *% (i +% 1u64)
+  }
+  parts[0] +% parts[1] +% parts[2] +% parts[3]
+}
+
+fun main(io: Io): U8 {
+  val xs = range(100u64)
+  io.out.printU64(sum(xs))
+  io.out.printU64(deep(200u64, 1u64))
+  var t = 0u64
+  for (i in 0u64 until 64u64) { t = t *% 31u64 +% lookup(i) }
+  io.out.printU64(t)
+  io.out.printU64(parSquares())
+  3u8
+}

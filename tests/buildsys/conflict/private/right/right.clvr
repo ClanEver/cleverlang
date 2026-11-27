@@ -1,0 +1,5 @@
+package right
+
+import codec.code
+
+fun rightVal(x: U64): U64 = code(x)

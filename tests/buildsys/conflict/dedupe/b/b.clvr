@@ -1,0 +1,5 @@
+package b
+
+import util.twice
+
+fun fromB(x: U64): U64 = twice(x) +% 2u64

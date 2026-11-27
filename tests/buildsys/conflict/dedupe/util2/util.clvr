@@ -1,0 +1,3 @@
+package util
+
+fun twice(x: U64): U64 = x +% x

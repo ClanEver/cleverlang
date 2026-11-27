@@ -1,0 +1,13 @@
+package crypto
+
+// Package `crypto` of the build-system workspace: a small mixing function.
+fun mix(a: U64, b: U64): U64 {
+  var h = a ^ 0x9E3779B97F4A7C15u64
+  var i = 0u64
+  while (i < 4u64) decreases (4u64 - i) {
+    h = (h ^ b) *% 0xBF58476D1CE4E5B9u64
+    h = h ^ (h >> 31)
+    i = i + 1u64
+  }
+  return h
+}

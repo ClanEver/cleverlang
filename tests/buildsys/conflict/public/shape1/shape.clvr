@@ -1,0 +1,5 @@
+package shape
+
+data Point(val x: U64, val y: U64)
+
+fun norm(p: Point): U64 = p.x +% p.y

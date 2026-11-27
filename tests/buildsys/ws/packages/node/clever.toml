@@ -1,0 +1,21 @@
+[package]
+name = "node"
+
+[deps]
+wire = { path = "../wire" }
+crypto = { path = "../crypto" }
+
+[[bin]]
+name = "node"
+entry = "main.clvr"
+
+[[test]]
+name = "unit"
+entry = "tests/unit.clvr"
+
+[[test]]
+name = "roundtrip"
+entry = "tests/roundtrip.clvr"
+
+[profile.release]
+opt-level = 2

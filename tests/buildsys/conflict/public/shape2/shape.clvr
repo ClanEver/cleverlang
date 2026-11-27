@@ -1,0 +1,6 @@
+package shape
+
+data Point(val x: U64, val y: U64)
+
+// version 2: weighted
+fun norm(p: Point): U64 = p.x +% (2u64 *% p.y)

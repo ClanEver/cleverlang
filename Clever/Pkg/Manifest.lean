@@ -28,6 +28,34 @@ consensus = true
 
 A manifest without `[package]` is a **workspace manifest**: it only lists `[deps]`, for files
 that have no `package` header (single-file programs that import packages).
+
+The build system (`Clever/Pkg/Build.lean`, `clever build`) adds, all declarative (no build
+scripts, nothing runs at build time but the compiler and the C compiler):
+
+```toml
+[workspace]                       # `clever build/lock/fetch` act on every member
+members = ["packages/wire", "packages/node"]
+
+[deps]
+json = { path = "../json", caps = [] }        # capability budget: may use no capability,
+http = { path = "../http", caps = ["Net"] }   # extern or unsafe code beyond the list
+
+[override]                        # root manifest only: every reference to `crypto`, at any
+crypto = { path = "../crypto-v2", hash = "sha256:…" }   # depth, uses this one
+
+[[bin]]                           # executables (`main(io: Io)`); without any, main.clvr
+name = "node"
+entry = "main.clvr"
+
+[[test]]                          # `clever test-pkg` / `clever build --tests`
+name = "unit"
+entry = "tests/unit.clvr"
+
+[profile.release]                 # only: opt-level, lto, debug, tv, require-noabort
+opt-level = 2
+```
+
+`[[name]]` is the only TOML table-array form read; each one adds a table.
 -/
 
 namespace Clever.Pkg
@@ -49,6 +77,15 @@ structure Dep where
   git  : Option String := none
   rev  : Option String := none
   url  : Option String := none
+  /-- `caps = ["Net", ...]`: the capability budget of the dependency (and of everything it
+  depends on): the capability classes, and `extern` / `unsafe`, it may use. `none`: no budget. -/
+  caps : Option (List String) := none
+  deriving Repr, BEq, Inhabited
+
+/-- A `[[bin]]` or `[[test]]` target: an executable whose entry file has `main(io: Io)`. -/
+structure Target where
+  name  : String
+  entry : String
   deriving Repr, BEq, Inhabited
 
 structure Manifest where
@@ -60,6 +97,16 @@ structure Manifest where
   stack : Option String := none
   codeBudget : Option String := none
   consensus : Bool := false
+  /-- `[workspace] members = [..]`: directories of member packages (relative). -/
+  members : List String := []
+  /-- The manifest has a `[workspace]` section. -/
+  workspace : Bool := false
+  bins : List Target := []
+  tests : List Target := []
+  /-- `[profile.NAME]` overrides, as `key ↦ value` text (`Pkg.Build.withOverrides`). -/
+  profiles : List (String × List (String × String)) := []
+  /-- `[override]`: every reference to the package, transitively, uses this one. -/
+  overrides : List Dep := []
   deriving Repr, Inhabited
 
 private def isBare (c : Char) : Bool := c.isAlphanum || c == '_' || c == '-'
@@ -153,6 +200,14 @@ def parseToml (text : String) : Except String (List (String × List (String × T
     let l := (uncomment raw).trimAscii.toString
     if l.isEmpty then continue
     let fail {α} (m : String) : Except String α := .error s!"line {ln}: {m}"
+    if l.startsWith "[[" then
+      unless l.endsWith "]]" do fail "expected `]]` to close the table array header"
+      let name := ((l.drop 2).dropEnd 2).trimAscii.toString
+      if name.isEmpty || !(name.all fun c => isBare c || c == '.') then
+        fail s!"bad table array name `{name}`"
+      -- each `[[name]]` is one more table of the array `name`
+      secs := secs.push ("[[" ++ name ++ "]]", [])
+      continue
     if l.startsWith "[" then
       unless l.endsWith "]" do fail "expected `]` to close the section header"
       let name := ((l.drop 1).dropEnd 1).trimAscii.toString
@@ -175,6 +230,39 @@ private def strOf (where_ k : String) : TVal → Except String String
   | .str s => .ok s
   | _ => .error s!"`{k}` in {where_} must be a string"
 
+/-- One `name = { path = .., hash = .., caps = [..] }` of `[deps]` or `[override]`. -/
+def parseDep (file k : String) (v : TVal) (isOverride : Bool) : Except String Dep := do
+  let err {α} (m : String) : Except String α := .error s!"{file}: {m}"
+  let what := if isOverride then "override" else "dependency"
+  let .table fs := v | err s!"{what} `{k}` must be an inline table `{"{"} path = \"..\", hash = \"sha256:..\" }`"
+  let mut d : Dep := { name := k }
+  for (f, x) in fs do
+    if f == "caps" then
+      if isOverride then err s!"override `{k}`: `caps` belongs to the dependency in [deps]"
+      let .arr xs := x | err s!"dependency `{k}`: `caps` must be an array of capability names"
+      let cs ← xs.mapM fun c => (strOf s!"dependency `{k}`" f c).mapError (s!"{file}: " ++ ·)
+      for c in cs do
+        unless !c.isEmpty && c.all (fun ch => ch.isAlphanum || ch == '_') do
+          err s!"dependency `{k}`: `{c}` is not a capability name"
+      d := { d with caps := some cs }
+      continue
+    let s ← (strOf s!"{what} `{k}`" f x).mapError (s!"{file}: " ++ ·)
+    match f with
+    | "path" => d := { d with path := some s }
+    | "hash" =>
+      unless s.startsWith "sha256:" && s.length == 71 do
+        err s!"{what} `{k}`: `hash` must be `sha256:` and 64 hex digits"
+      d := { d with hash := some s }
+    | "git" => d := { d with git := some s }
+    | "rev" => d := { d with rev := some s }
+    | "url" => d := { d with url := some s }
+    | _ => err s!"{what} `{k}`: unknown key `{f}` (path, hash, git, rev, url{if isOverride then "" else ", caps"})"
+  if d.path.isNone && d.hash.isNone then
+    err s!"{what} `{k}` needs a `path` or a `hash`"
+  if (d.git.isSome || d.url.isSome) && d.hash.isNone then
+    err s!"{what} `{k}`: a git or url source must be pinned by `hash`"
+  return d
+
 /-- Parse and check a manifest. `file` is only used in messages. -/
 def parseManifest (file text : String) : Except String Manifest := do
   let secs ← (parseToml text).mapError (s!"{file}: " ++ ·)
@@ -196,25 +284,47 @@ def parseManifest (file text : String) : Except String Manifest := do
       if m.name.isNone then err "[package] needs `name`"
     | "deps" =>
       for (k, v) in kvs do
-        let .table fs := v | err s!"dependency `{k}` must be an inline table `{"{"} path = \"..\", hash = \"sha256:..\" }`"
-        let mut d : Dep := { name := k }
-        for (f, x) in fs do
-          let s ← (strOf s!"dependency `{k}`" f x).mapError (s!"{file}: " ++ ·)
-          match f with
-          | "path" => d := { d with path := some s }
-          | "hash" =>
-            unless s.startsWith "sha256:" && s.length == 71 do
-              err s!"dependency `{k}`: `hash` must be `sha256:` and 64 hex digits"
-            d := { d with hash := some s }
-          | "git" => d := { d with git := some s }
-          | "rev" => d := { d with rev := some s }
-          | "url" => d := { d with url := some s }
-          | _ => err s!"dependency `{k}`: unknown key `{f}` (path, hash, git, rev, url)"
-        if d.path.isNone && d.hash.isNone then
-          err s!"dependency `{k}` needs a `path` or a `hash`"
-        if (d.git.isSome || d.url.isSome) && d.hash.isNone then
-          err s!"dependency `{k}`: a git or url source must be pinned by `hash`"
+        let d ← parseDep file k v false
         m := { m with deps := m.deps ++ [d] }
+    | "override" =>
+      for (k, v) in kvs do
+        let d ← parseDep file k v true
+        if m.overrides.any (·.name == k) then err s!"`{k}` is overridden twice"
+        m := { m with overrides := m.overrides ++ [d] }
+    | "workspace" =>
+      for (k, v) in kvs do
+        match k, v with
+        | "members", .arr xs =>
+          let ms ← xs.mapM fun x => (strOf "[workspace]" k x).mapError (s!"{file}: " ++ ·)
+          for x in ms do
+            if x.startsWith "/" then err s!"[workspace] member `{x}` must be a relative path"
+          m := { m with members := ms }
+        | _, _ => err s!"unknown key `{k}` in [workspace] (only `members = [\"..\"]`)"
+      m := { m with workspace := true }
+    | "[[bin]]" | "[[test]]" =>
+      let mut name : Option String := none
+      let mut entry : Option String := none
+      for (k, v) in kvs do
+        let x ← (strOf sn k v).mapError (s!"{file}: " ++ ·)
+        match k with
+        | "name" =>
+          unless !x.isEmpty && x.all (fun c => c.isAlphanum || c == '_' || c == '-') do
+            err s!"{sn} name `{x}` must be letters, digits, `_` and `-`"
+          name := some x
+        | "entry" =>
+          if x.startsWith "/" || (x.splitOn "/").contains ".." then
+            err s!"{sn} entry `{x}` must be a path inside the package"
+          entry := some x
+        | _ => err s!"unknown key `{k}` in {sn} (name, entry)"
+      let some n := name | err s!"{sn} needs `name`"
+      let some e := entry | err s!"{sn} `{n}` needs `entry`"
+      let t : Target := { name := n, entry := e }
+      if sn == "[[bin]]" then
+        if m.bins.any (·.name == n) then err s!"two [[bin]] targets are named `{n}`"
+        m := { m with bins := m.bins ++ [t] }
+      else
+        if m.tests.any (·.name == n) then err s!"two [[test]] targets are named `{n}`"
+        m := { m with tests := m.tests ++ [t] }
     | "link" =>
       for (k, v) in kvs do
         match k, v with
@@ -240,7 +350,24 @@ def parseManifest (file text : String) : Except String Manifest := do
             | _ => err s!"unknown budget `{f}` (code)"
         | "consensus", .bool b => m := { m with consensus := b }
         | _, _ => err s!"unknown or ill-typed key `{k}` in [build] (limits, budget, consensus)"
-    | s => err s!"unknown section `[{s}]` (package, deps, link, build)"
+    | s =>
+      if s.startsWith "profile." then
+        let pn := (s.drop 8).toString
+        unless ["dev", "release", "asan", "freestanding"].contains pn do
+          err s!"unknown profile `[{s}]` (profile.dev, profile.release, profile.asan, profile.freestanding)"
+        let mut kv : List (String × String) := []
+        for (k, v) in kvs do
+          let t ← match k, v with
+            | "opt-level", .int n => pure (toString n)
+            | "opt-level", .str x => pure x
+            | "lto", .bool b => pure (toString b)
+            | "debug", .bool b => pure (toString b)
+            | "require-noabort", .bool b => pure (toString b)
+            | "tv", .str x => pure x
+            | _, _ => err s!"unknown or ill-typed key `{k}` in [{s}] (opt-level, lto, debug, tv, require-noabort)"
+          kv := kv ++ [(k, t)]
+        m := { m with profiles := m.profiles ++ [(pn, kv)] }
+      else err s!"unknown section `[{s}]` (package, deps, link, build, workspace, override, profile.*, [[bin]], [[test]])"
   -- a dependency is named by its package name; each once
   let names := m.deps.map (·.name)
   if names.eraseDups.length != names.length then err "a dependency is listed twice"

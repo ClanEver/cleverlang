@@ -1,0 +1,7 @@
+package node
+
+fun main(io: Io) {
+  io.out.printU64(checksum(10u64))
+  io.out.printU64(salted(3u64))
+  io.out.printU64(roundtrip(12345u64))
+}

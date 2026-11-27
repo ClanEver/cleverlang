@@ -1,0 +1,5 @@
+package left
+
+import codec.code
+
+fun leftVal(x: U64): U64 = code(x)

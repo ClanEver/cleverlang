@@ -1,0 +1,6 @@
+package wire
+
+// Package `wire` of the build-system workspace: a framing step.
+fun frame(x: U64): U64 = (x *% 3u64) +% 1u64
+
+fun unframe(x: U64): U64 = (x -% 1u64) / 3u64

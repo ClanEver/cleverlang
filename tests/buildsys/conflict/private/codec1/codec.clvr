@@ -1,0 +1,4 @@
+package codec
+
+// version 1
+fun code(x: U64): U64 = x +% 1u64
