@@ -2,6 +2,7 @@ import Clever.Flow.Optimize
 import Clever.Flow.CallGraph
 import Clever.Flow.Serial
 import Clever.Hash.Fast
+import Clever.Par
 
 /-!
 # Clever.Flow.Cache — the per-function cache of the Flow optimizer
@@ -137,8 +138,10 @@ def prepare (m0 : Module) (wasm : Bool) (opts : Optimize.Options) (compiler : St
   let m := if wasm then Optimize.inlineScalars m0 else m0
   let kept : Optimize.ParamSets := if opts.on "shadow" then Optimize.paramSets m else {}
   let vkept : Validate.ParamUse := if opts.validate then Validate.paramUse m else {}
-  let selfH : Std.HashMap String String := m.funcs.foldl (fun h f =>
-    h.insert f.name (Hash.Fast.hexBytes (selfBytes kept vkept m.sites f))) {}
+  -- each function's own hash, in parallel tasks
+  let fs := m.funcs.toArray
+  let hs := Par.parMap (fun f => Hash.Fast.hexBytes (selfBytes kept vkept m.sites f)) fs
+  let selfH : Std.HashMap String String := (fs.zip hs).foldl (fun h (f, x) => h.insert f.name x) {}
   let calls : Std.HashMap String (List String) :=
     m.funcs.foldl (fun h f => h.insert f.name (CallGraph.callees f).eraseDups) {}
   -- components come callees first, so each one's callees are hashed already
@@ -192,7 +195,7 @@ def cone (byName : Std.HashMap String Func) (f : Func) : List Func := Id.run do
 
 /-- Rebuild appended sites from their derivations and decode the function. -/
 def replay (p : Prep) (byName : Std.HashMap String Func) (sites : Array Site) (f : Func)
-    (bytes : ByteArray) : Except String (Func × Array Site) := do
+    (bytes : ByteArray) (base? : Option Nat := none) : Except String (Func × Array Site) := do
   let own := localSites f
   let d : D (Func × Array Site) := do
     let magic ← str bytes
@@ -221,7 +224,9 @@ def replay (p : Prep) (byName : Std.HashMap String Func) (sites : Array Site) (f
         | _ => throw "bad site source"
       let callee ← str bytes
       fresh := fresh.push { src with inlinedAt := src.inlinedAt ++ [callee] }
-    let base := sites.size
+    -- `base?`: the table's length when the function is placed (`replayAll`), when `sites` is
+    -- only the original table (own and cone sites are in it)
+    let base := base?.getD sites.size
     let site (k : Nat) : Option Nat :=
       if k % 2 == 0 then own[k / 2]? else
         let j := k / 2
@@ -231,6 +236,17 @@ def replay (p : Prep) (byName : Std.HashMap String Func) (sites : Array Site) (f
   match d.run 0 with
   | .ok r _ => .ok r
   | .error e _ => .error e
+
+/-- The number of sites an entry appends (its header), without decoding the function. -/
+def entryFresh (bytes : ByteArray) : Option Nat :=
+  let d : D Nat := do
+    let magic ← str bytes
+    unless magic == "CFC1" do throw "bad magic"
+    let _ ← nat bytes
+    nat bytes
+  match d.run 0 with
+  | .ok n _ => some n
+  | .error _ _ => none
 
 /-- The entry of `f` optimized to `g`, with `fresh` the sites appended (from `sites.size`),
 or `none` when some appended site has no derivation. -/
@@ -315,66 +331,118 @@ def optimizeCached (p : Prep) (hits : Std.HashMap String ByteArray) (parallel : 
     m.funcs.toArray.zipIdx.map fun (f, i) =>
       if hits.contains (p.keys[i]?.getD "") then none
       else some (Task.spawn fun _ => optimizeMiss p byName f)
+  -- the usual case: every function has an entry (a hit, or a parallel miss whose entry
+  -- reproduces it). The table's length where each function is placed follows from the
+  -- entries' headers, so all of them are replayed at once, each with its own base (`replay`
+  -- reads the table only at own and cone sites, which are in the original table); this is
+  -- the loop below, step for step, whenever every replay succeeds
+  let fast : Option (Array Func × Array Site × Array Elision × Optimize.LinearLog × Stats ×
+      Array (String × ByteArray)) := Id.run do
+    if !parallel then return none
+    let fs := m.funcs.toArray
+    let orig := m.sites
+    let mut srcs : Array (ByteArray × Option Miss) := Array.mkEmpty fs.size
+    for (f, i) in fs.zipIdx do
+      if (localSites f).any (· ≥ orig.size) then return none
+      let key := p.keys[i]!
+      match hits.get? key with
+      | some b => srcs := srcs.push (b, none)
+      | none =>
+        let some t := (tasks[i]?).bind id | return none
+        let miss := t.get
+        let some b := miss.entry | return none
+        srcs := srcs.push (b, some miss)
+    let mut bases : Array Nat := Array.mkEmpty fs.size
+    let mut n := orig.size
+    for (b, _) in srcs do
+      let some k := entryFresh b | return none
+      bases := bases.push n
+      n := n + k
+    let rs := Par.parMap (fun ((f, (b, _)), base) => replay p byName orig f b (some base))
+      ((fs.zip srcs).zip bases)
+    let mut out : Array Func := Array.mkEmpty fs.size
+    let mut fresh : Array Site := #[]
+    let mut els : Array Elision := #[]
+    let mut lg : Optimize.LinearLog := {}
+    let mut st : Stats := { funcs := m.funcs.length }
+    let mut store : Array (String × ByteArray) := #[]
+    for ((r, (b, miss?)), i) in (rs.zip srcs).zipIdx do
+      let .ok (g, fr) := r | return none
+      out := out.push g
+      fresh := fresh ++ fr
+      match miss? with
+      | none => st := { st with hits := st.hits + 1 }
+      | some miss =>
+        let ((_, e), l) := miss.res
+        els := els ++ e.toArray
+        lg := { kept := lg.kept ++ l.kept, errors := lg.errors ++ l.errors,
+                always := lg.always ++ l.always, tv := lg.tv ++ l.tv }
+        store := store.push (p.keys[i]!, b)
+        st := { st with misses := st.misses + 1, stored := st.stored + 1 }
+    return some (out, orig ++ fresh, els, lg, st, store)
   let mut sites := m.sites
   let mut out : Array Func := #[]
   let mut els : Array Elision := #[]
   let mut lg : Optimize.LinearLog := {}
   let mut st : Stats := { funcs := m.funcs.length }
   let mut store : Array (String × ByteArray) := #[]
-  for (f, i) in m.funcs.zipIdx do
-    let key := p.keys[i]!
-    let replayed : Option (Func × Array Site) := match hits.get? key with
-      | some bytes => match replay p byName sites f bytes with
-        | .ok r => some r
-        | .error _ => none
-      | none => none
-    match replayed with
-    | some (g, fresh) =>
-      out := out.push g
-      sites := sites ++ fresh
-      st := { st with hits := st.hits + 1 }
-    | none =>
-      st := { st with misses := st.misses + 1 }
-      -- the parallel result, placed by its entry
-      let placed : Option (Func × Array Site × Miss × ByteArray) :=
-        match (tasks[i]?).bind id with
-        | some t =>
-          let miss := t.get
-          match miss.entry with
-          | some bytes => match replay p byName sites f bytes with
-            | .ok (g, fresh) => some (g, fresh, miss, bytes)
-            | .error _ => none
-          | none => none
+  if let some (o, si, e, l, s', sto) := fast then
+    out := o; sites := si; els := e; lg := l; st := s'; store := sto
+  else
+    for (f, i) in m.funcs.zipIdx do
+      let key := p.keys[i]!
+      let replayed : Option (Func × Array Site) := match hits.get? key with
+        | some bytes => match replay p byName sites f bytes with
+          | .ok r => some r
+          | .error _ => none
         | none => none
-      match placed with
-      | some (g, fresh, miss, bytes) =>
-        let ((_, e), l) := miss.res
+      match replayed with
+      | some (g, fresh) =>
         out := out.push g
         sites := sites ++ fresh
-        els := els ++ e.toArray
-        lg := { kept := lg.kept ++ l.kept, errors := lg.errors ++ l.errors,
-                always := lg.always ++ l.always, tv := lg.tv ++ l.tv }
-        store := store.push (key, bytes)
-        st := { st with stored := st.stored + 1 }
+        st := { st with hits := st.hits + 1 }
       | none =>
-        -- in order, exactly as `optimizeFull`
-        let base := sites
-        let (((g, e), l), sites') := Optimize.optimizeFunc m p.wasm p.opts sites f p.kept p.vkept
-        out := out.push g
-        els := els ++ e.toArray
-        lg := { kept := lg.kept ++ l.kept, errors := lg.errors ++ l.errors,
-                always := lg.always ++ l.always, tv := lg.tv ++ l.tv }
-        sites := sites'
-        if l.errors.isEmpty then
-          let fresh := sites'.extract base.size sites'.size
-          if let some bytes := entryOf byName base f g fresh then
-            -- the entry must reproduce exactly this result
-            match replay p byName base f bytes with
-            | .ok (g', fresh') =>
-              if g' == g && fresh' == fresh then
-                store := store.push (key, bytes)
-                st := { st with stored := st.stored + 1 }
-            | .error _ => pure ()
+        st := { st with misses := st.misses + 1 }
+        -- the parallel result, placed by its entry
+        let placed : Option (Func × Array Site × Miss × ByteArray) :=
+          match (tasks[i]?).bind id with
+          | some t =>
+            let miss := t.get
+            match miss.entry with
+            | some bytes => match replay p byName sites f bytes with
+              | .ok (g, fresh) => some (g, fresh, miss, bytes)
+              | .error _ => none
+            | none => none
+          | none => none
+        match placed with
+        | some (g, fresh, miss, bytes) =>
+          let ((_, e), l) := miss.res
+          out := out.push g
+          sites := sites ++ fresh
+          els := els ++ e.toArray
+          lg := { kept := lg.kept ++ l.kept, errors := lg.errors ++ l.errors,
+                  always := lg.always ++ l.always, tv := lg.tv ++ l.tv }
+          store := store.push (key, bytes)
+          st := { st with stored := st.stored + 1 }
+        | none =>
+          -- in order, exactly as `optimizeFull`
+          let base := sites
+          let (((g, e), l), sites') := Optimize.optimizeFunc m p.wasm p.opts sites f p.kept p.vkept
+          out := out.push g
+          els := els ++ e.toArray
+          lg := { kept := lg.kept ++ l.kept, errors := lg.errors ++ l.errors,
+                  always := lg.always ++ l.always, tv := lg.tv ++ l.tv }
+          sites := sites'
+          if l.errors.isEmpty then
+            let fresh := sites'.extract base.size sites'.size
+            if let some bytes := entryOf byName base f g fresh then
+              -- the entry must reproduce exactly this result
+              match replay p byName base f bytes with
+              | .ok (g', fresh') =>
+                if g' == g && fresh' == fresh then
+                  store := store.push (key, bytes)
+                  st := { st with stored := st.stored + 1 }
+              | .error _ => pure ()
   let m := { m with funcs := out.toList, sites }
   unless lg.errors.isEmpty do
     throw s!"internal error: {lg.errors.headD ""}"
