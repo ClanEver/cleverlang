@@ -588,8 +588,8 @@ def variantFieldOffsets (env : RecordEnv) (d : DataDef) (v : VariantDef) : List 
 def fieldOffsets (env : RecordEnv) (d : DataDef) : List Nat :=
   let (_, offs) := d.fields.foldl (fun (off, acc) f =>
     let o := alignUp off (Ty.alignOf env f.ty)
-    (o + Ty.sizeOf env f.ty, acc ++ [o])) (0, [])
-  offs
+    (o + Ty.sizeOf env f.ty, o :: acc)) (0, [])
+  offs.reverse
 
 /-- Byte offset of field number `idx` of record `d` (0 if out of range). -/
 def fieldOffset (env : RecordEnv) (d : DataDef) (idx : Nat) : Nat :=

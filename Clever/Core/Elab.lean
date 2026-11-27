@@ -1069,14 +1069,17 @@ structure St where
   opSfx     : Std.HashSet String := {}
   sfxIx     : Bool := false
   consts    : List Const := []
-  /-- `consts` by name (`getConst`), kept with `consts`. -/
+  /-- `consts` by name (`getConst`), kept with `consts` (which only `getConst` extends);
+  read when the state was made by `initSt` (`sfxIx`). -/
   constIx   : Std.HashMap String Const := {}
   /-- `consts.map fun c => (c.name, c.value)`, kept with `consts` (read for every range). -/
   cvals     : List (String × Value) := []
   constBusy : List String := []
   datas     : List DataDef := []
   dataBusy  : List String := []
-  sigs      : List (String × FunSig) := []
+  /-- Function signatures by name, the last one recorded for a name (a map: it was only
+  ever read with `lookup` and extended in front). -/
+  sigs      : Std.HashMap String FunSig := {}
   funcs     : List Func := []
   funBusy   : List String := []
   callGraph : List (String × List (String × Pos)) := []
@@ -2628,7 +2631,7 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
     rounds := rounds + 1
     match (Mono.run p0 >>= Mono.runData).map Mono.resolvePlain with
     | .ok p1 =>
-      prog := { p1 with consts := s.consts }
+      prog := { p1 with consts := s.consts.reverse }
       if !more then break
     | .error e =>
       if !more || rounds > 100 then throwAt pos s!"compile-time evaluation of `{c}` failed: {e}"
@@ -2652,7 +2655,7 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
 
 partial def getConst (p : Pos) (n : String) : ElabM Const := do
   let s ← get
-  if let some c := (if s.constIx.size == s.consts.length then s.constIx.get? n
+  if let some c := (if s.sfxIx then s.constIx.get? n
       else s.consts.find? (·.name == n)) then return c
   if s.constBusy.contains n then
     let cyc := (s.ctStack.reverse.dropWhile (· != n)) ++ [n]
@@ -2671,7 +2674,9 @@ partial def getConst (p : Pos) (n : String) : ElabM Const := do
       | .error e => throwAt d.pos s!"cannot evaluate constant `{n}` at compile time: {e}"
     else evalAtCompileTime n d.value.pos ty init (calls.map (·.1))
   let c : Const := { pos := d.pos, name := n, ty, init, value }
-  modify fun s => { s with consts := s.consts ++ [c], cvals := s.cvals ++ [(c.name, c.value)],
+  -- (`consts` and `cvals` are kept newest first: a name is in them at most once and they
+  -- are read by name; the program of a compile-time evaluation gets them in order)
+  modify fun s => { s with consts := c :: s.consts, cvals := (c.name, c.value) :: s.cvals,
                            constIx := if s.constIx.contains c.name then s.constIx else s.constIx.insert c.name c,
                            constBusy := s.constBusy.erase n,
                            ctStack := s.ctStack.erase n }
@@ -2722,14 +2727,14 @@ partial def resolveParams (ps : List Syntax.Param) (host : Bool := false) (law :
   pure out
 
 partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
-  if let some sg := (← get).sigs.lookup d.name then return sg
+  if let some sg := (← get).sigs.get? d.name then return sg
   withTvars (d.tparams.map (·.2)) (bounds := d.bounds) do
   match d.ret, d.body with
   | none, .expr _ =>
     if (← get).funBusy.contains d.name then
       throwAt p s!"cannot infer the return type of `{d.name}`: it is recursive; declare it (`fun {d.name}(...): T`)"
     elabFunc d
-    match (← get).sigs.lookup d.name with
+    match (← get).sigs.get? d.name with
     | some sg => return sg
     | none => throwAt p s!"internal error: no signature for `{d.name}`"
   | _, _ =>
@@ -2739,7 +2744,7 @@ partial def getSig (p : Pos) (d : Syntax.FunDecl) : ElabM FunSig := do
       | some t => resolveTyAt (.result host) t
       | none => pure (.unit, .pub)
     let sg : FunSig := { params, ret, tparams := d.tparams.map (·.2), retLabels }
-    modify fun s => { s with sigs := (d.name, sg) :: s.sigs }
+    modify fun s => { s with sigs := s.sigs.insert d.name sg }
     return sg
 
 /-- Run `act` with the type parameters `vs` in scope (SPEC-v3 §3.2), restoring the outer
@@ -2869,9 +2874,9 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
         throwAt d.pos "not implemented yet: a value class with `requires` in the result of an extern (its invariant is checked on return, SPEC-v3 §1.2)"
   let tparams := tvs
   if let some r := retAnn then
-    if ((← get).sigs.lookup d.name).isNone then
+    if ((← get).sigs.get? d.name).isNone then
       let rl := (retAnnL.map (·.2)).getD .pub
-      modify fun s => { s with sigs := (d.name, { params, ret := r, tparams, retLabels := rl }) :: s.sigs }
+      modify fun s => { s with sigs := s.sigs.insert d.name { params, ret := r, tparams, retLabels := rl } }
   match d.body with
   | .none => if !d.isExtern && !d.traitReq then throwAt d.pos s!"function `{d.name}` needs a body"
   | _ => if d.isExtern then throwAt d.pos s!"extern function `{d.name}` cannot have a body"
@@ -2996,7 +3001,7 @@ partial def elabFunc (d : Syntax.FunDecl) : ElabM Unit := do
     modify fun s => { s with funBusy := s.funBusy.erase d.name }
     return
   modify fun s => { s with
-    sigs := (d.name, { params, ret, tparams, retLabels := fn.retLabels }) :: s.sigs.filter (·.1 != d.name)
+    sigs := s.sigs.insert d.name { params, ret, tparams, retLabels := fn.retLabels }
     funcs := s.funcs ++ [fn]
     callGraph := (d.name, (ccalls ++ calls).reverse) :: s.callGraph
     funBusy := s.funBusy.erase d.name
@@ -4901,7 +4906,7 @@ partial def elabLambda (lp : Pos) (ps? : Option (List (Pos × String))) (body : 
   let lf : Func := { pos := lp, name, params, ret := want.ret, body := some e', tparams := tvs,
                      isInline := isMmioLam, bounds := (← get).tbounds, retLabels := want.retLabels }
   modify fun s => { s with funcs := s.funcs ++ [lf], genFuncs := s.genFuncs ++ [name],
-                           sigs := (name, { params, ret := want.ret, tparams := tvs }) :: s.sigs }
+                           sigs := s.sigs.insert name { params, ret := want.ret, tparams := tvs } }
   let target ← if tvs.isEmpty then pure name else do
     let inst := Mono.instName name (tvs.map .tvar)
     modify fun s => { s with instances := if s.instances.any (·.1 == inst) then s.instances
@@ -8909,10 +8914,11 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     -- SPEC-v3 §7.10: an error in one declaration does not stop the others; all the errors
     -- of the declarations are reported together, before the whole-program steps below
     let mut errs : List String := []
-    let mut seen : List (String × Pos) := []
+    -- the first position of each name (a map: `lookup` of a list extended at the end)
+    let mut seen : Std.HashMap String Pos := {}
     for d in prog.decls do
       try
-        if let some q := seen.lookup d.name then
+        if let some q := seen.get? d.name then
           if d.name.contains '$' then
             throwAt d.pos s!"duplicate extension function `{displayFn d.name}` (first declared at {q})"
           throwAt d.pos s!"duplicate declaration `{d.name}` (first declared at {q})"
@@ -8924,7 +8930,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
         if d.name == "copy" || (convTarget? d.name).isSome then
           throwAt d.pos s!"`{d.name}` is a built-in method name and cannot be redeclared"
       catch e => errs := errs ++ Diag.real e
-      unless (seen.lookup d.name).isSome do seen := seen ++ [(d.name, d.pos)]
+      unless seen.contains d.name do seen := seen.insert d.name d.pos
     for d in prog.decls do
       try
         if let .data dd := d then let _ ← getData dd.pos dd.name
@@ -8932,7 +8938,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       catch e => errs := errs ++ Diag.real e
     let posTable := seen
     if errs.isEmpty then
-      checkRecordCycles (← get).datas fun n => (posTable.lookup n).getD {}
+      checkRecordCycles (← get).datas fun n => (posTable.get? n).getD {}
     for d in prog.decls do
       if let .const c := d then
         try let _ ← getConst c.pos c.name
@@ -8972,14 +8978,14 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       let params : List Param := { pos := {}, name := "f", ty := ft, mode := .ref } :: argParams
       let fn : Func := { name, params, ret := r, body := some body }
       modify fun s => { s with funcs := s.funcs ++ [fn], genFuncs := s.genFuncs ++ [name],
-                               sigs := (name, { params, ret := r }) :: s.sigs }
+                               sigs := s.sigs.insert name { params, ret := r } }
     -- SPEC-v3 §3.4: an impl method has its trait method's signature with `This` = the head
     for i in implInfos do
       let headTy ← withTvars i.tparams (resolveTy i.headTy)
       let some ti := traitInfos.find? (·.name == i.trait) | continue
       for (m, _) in ti.methods do
         let some im := (← get).funcs.find? (·.name == Traits.implName i.trait m i.headName) | continue
-        let some tm := (← get).sigs.lookup s!"{i.trait}.{m}" | continue
+        let some tm := (← get).sigs.get? s!"{i.trait}.{m}" | continue
         -- a borrowed `Bytes` is a byte view (`resolveTyAt`), so `&this` of `impl .. for Bytes`
         let want := tm.params.map fun q =>
           let t := q.ty.subst [("This", headTy)]
@@ -9045,7 +9051,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     let p0 : Program := {
       heapLimit, codeBudget, loopHints
       consts := prog.decls.flatMap fun d => match d with
-        | .const c => (if s.constIx.size == s.consts.length then s.constIx.get? c.name
+        | .const c => (if s.sfxIx then s.constIx.get? c.name
             else s.consts.find? (·.name == c.name)).toList | _ => []
       datas := (let dataIx : Std.HashMap String DataDef :=
           s.datas.foldl (fun h d => if h.contains d.name then h else h.insert d.name d) {}
