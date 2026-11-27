@@ -641,8 +641,12 @@ Comptime functions (§7.3) are removed at the end. -/
 def checkAstStaged {m : Type → Type} [Monad m]
     (stage : {α : Type} → String → (Unit → Except String α) → m α)
     (ast : Syntax.Program) (index : Bool) (script : Option Script.Info := none)
-    (hostCaps : Bool := false) (seqPar : Bool := false) :
+    (hostCaps : Bool := false) (seqPar : Bool := false)
+    (check : Option (String → (Unit → Except String Unit) → m Unit) := none) :
     m (Core.Program × Array Core.Index.Entry) := do
+  -- the checks after `ParOutline` change nothing: `check` may run them later (`Pkg.Build`
+  -- runs them beside Lower and the optimizer, and joins them in this order)
+  let check : String → (Unit → Except String Unit) → m Unit := check.getD fun n act => stage n act
   let (core, ix) ← stage "elab" fun _ => Core.Elab.elabProgramWith ast index script
   stage "kernel" fun _ => Core.Kernel.check core
   -- SPEC-v3 §6.13: a branch hint outside compiled code says nothing
@@ -661,10 +665,10 @@ def checkAstStaged {m : Type → Type} [Monad m]
   let core ← stage "secrecy" fun _ => Core.Secrecy.check core
   let beforeOutline := core
   let core ← stage "par-outline" fun _ => Core.ParOutline.run core
-  stage "ownership" fun _ => Core.Ownership.checkProgram core
-  stage "moves" fun _ => Core.Moves.checkProgram core
-  stage "layout-attrs" fun _ => checkLayoutAttrs core
-  stage "gpu+kernel" fun _ => do
+  check "ownership" fun _ => Core.Ownership.checkProgram core
+  check "moves" fun _ => Core.Moves.checkProgram core
+  check "layout-attrs" fun _ => checkLayoutAttrs core
+  check "gpu+kernel" fun _ => do
     if Flow.GpuKernel.programHasGpu core then
       let (_, ks) ← buildMetal core
       for (k, _) in ks do Flow.GpuWarp.check k
@@ -673,7 +677,7 @@ def checkAstStaged {m : Type → Type} [Monad m]
       let (m, _) ← Flow.Lower.lowerProgramWith core false false false []
       for f in core.funcs do
         if f.isKernel then Backend.Metal.checkKernelFun m f
-  stage "proofs+lemma-graph" fun _ => do
+  check "proofs+lemma-graph" fun _ => do
     -- SPEC-v3 §9.3: a `proof by` text is a Clever proof unless it starts with `lean:`
     for l in core.laws do
       if let .error e := Kernel.route l.proof then throw (l.proofPos.errorAt e)

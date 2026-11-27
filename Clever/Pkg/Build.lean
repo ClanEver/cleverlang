@@ -335,31 +335,45 @@ def build (rq : Request) : IO Result := do
     return { out := rq.out, wholeHit := true, ms := ← elapsedMs t0 }
   -- 2. front end, Lower, the optimizer through the Flow cache, the rest of the pipeline
   let fail {α} (e : String) : IO α := throw (IO.userError e)
-  let core ← phase timing "front end" do
-    if timing then
-      -- the front end's parts, timed: the same steps as `Driver.frontend`
-      let stage {α : Type} (name : String) (act : Unit → Except String α) : ExceptT String IO α := do
-        let io : IO (Except String α) := phase timing ("  " ++ name) (IO.lazyPure act)
-        ExceptT.mk io
-      let r ← (do
-          let (ast, r?) ← stage "parse+resolve" fun _ => Driver.parseResolved rq.src
-          let (core, _) ← Driver.checkAstStaged stage ast false none host.caps
-          stage "seal" fun _ => Driver.sealPackages rq.src core r?).run
-      match r with
-      | .ok c => pure c
-      | .error e => fail (Pkg.relocate rq.src e)
-    else
-    match ← IO.lazyPure (fun _ => Driver.frontend rq.src host.caps) with
+  -- the front end: the steps of `Driver.frontend`. The checks after `ParOutline` change
+  -- nothing (`Driver.checkAstStaged`): they run in tasks beside Lower and the optimizer and
+  -- are joined after the scheduler, in their order, with the seal and the `main` check. An
+  -- error found meanwhile waits for them, so the error reported is the one the steps one
+  -- after the other would report first. (Only the Lean model reads `sealed`.)
+  let deferred ← IO.mkRef (#[] : Array (String × Task (Except String Unit)))
+  let stage {α : Type} (name : String) (act : Unit → Except String α) : ExceptT String IO α := do
+    let io : IO (Except String α) := phase timing ("  " ++ name) (IO.lazyPure act)
+    ExceptT.mk io
+  let check (name : String) (act : Unit → Except String Unit) : ExceptT String IO Unit := do
+    let t := Task.spawn fun _ => act ()
+    deferred.modify (·.push (name, t))
+  let front ← phase timing "front end" (do
+      let (ast, r?) ← stage "parse+resolve" fun _ => Driver.parseResolved rq.src
+      let (core, _) ← Driver.checkAstStaged stage ast false none host.caps (check := some check)
+      pure (core, r?)).run
+  let (core0, r?) ← match front with
     | .ok c => pure c
-    | .error e => fail e
-  if rq.kind == .exe then
-    match Driver.exeMainCheck core with
-    | .ok _ => pure ()
-    | .error e => fail e
+    | .error e => fail (Pkg.relocate rq.src e)
+  let sealT := Task.spawn fun _ => Driver.sealPackages rq.src core0 r?
+  let joinFront : IO Core.Program := do
+    for (name, t) in ← deferred.get do
+      match ← phase timing ("  " ++ name) (IO.wait t) with
+      | .ok _ => pure ()
+      | .error e => fail (Pkg.relocate rq.src e)
+    match ← phase timing "  seal" (IO.wait sealT) with
+    | .ok c =>
+      if rq.kind == .exe then
+        match Driver.exeMainCheck c with
+        | .ok _ => pure ()
+        | .error e => fail e
+      pure c
+    | .error e => fail (Pkg.relocate rq.src e)
+  -- an error of a later step: the front end's own come first
+  let failLate {α} (e : String) : IO α := do discard joinFront; fail e
   let lw ← phase timing "lower" do
-    match ← IO.lazyPure (fun _ => Driver.lowerStage core .c rq.optimize rq.proven opts) with
+    match ← IO.lazyPure (fun _ => Driver.lowerStage core0 .c rq.optimize rq.proven opts) with
     | .ok l => pure l
-    | .error e => fail e
+    | .error e => failLate e
   let flowDir := root / "flow"
   let (m, fst) ← if lw.enabled then do
       let prep ← phase timing "flow keys" (IO.lazyPure fun _ => Flow.Cache.prepare lw.module lw.wasmLike lw.opts cid)
@@ -369,7 +383,7 @@ def build (rq : Request) : IO Result := do
       let par := (← IO.getEnv "CLEVER_FLOW_SEQUENTIAL") != some "1"
       let r ← phase timing "optimize" (IO.lazyPure fun _ => Flow.Cache.optimizeCached prep hits par)
       match r with
-      | .error e => fail e
+      | .error e => failLate e
       | .ok (m, _, _, st, store) =>
         if rq.useCache then
           for (k, b) in store do
@@ -379,7 +393,8 @@ def build (rq : Request) : IO Result := do
   let m ← phase timing "sched+legalize" do
     match ← IO.lazyPure (fun _ => Driver.finishStage lw m rq.optimize) with
     | .ok (m, _) => pure m
-    | .error e => fail e
+    | .error e => failLate e
+  let core ← phase timing "front-end checks (joined)" joinFront
   if noabort then
     match Driver.checkNoAbortBuild core m with
     | .ok _ => pure ()
