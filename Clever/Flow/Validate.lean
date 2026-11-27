@@ -1,3 +1,4 @@
+import Clever.Par
 import Clever.Flow.ValidateRules
 import Std.Data.TreeMap
 import Std.Data.HashMap
@@ -1675,48 +1676,55 @@ def closeUnderCalls (own : Std.HashMap String Nat) (calls : Array (String × Str
         grew := true
   return set
 
+/-- One function's part of `paramUse`: the positions its own instructions keep and write
+through, and for each direct call the positions that reach each argument. -/
+def paramUseOf (f : Func) : Nat × Nat × Array (String × String × List Nat) := Id.run do
+  if bodyReplaced f then
+    return (2 ^ f.params.length - 1, 2 ^ f.params.length - 1, #[])
+  let insts := everyInst f.body #[]
+  -- which parameters each local may point into
+  let mut from_ : Std.HashMap LocalId Nat := {}
+  let mut k := 0
+  for p in f.params do
+    from_ := from_.insert p (from_.getD p 0 ||| 2 ^ k)
+    k := k + 1
+  let mut grew := true
+  while grew do
+    grew := false
+    for i in insts do
+      for (d, a) in (ptrFlow i).copies do
+        let .local x := a | continue
+        let have_ := from_.getD d 0
+        let all := have_ ||| from_.getD x 0
+        if all != have_ then
+          from_ := from_.insert d all
+          grew := true
+  let srcOf (o : Operand) : Nat := match o with
+    | .local x => from_.getD x 0
+    | _ => 0
+  let mut kp := 0
+  let mut wr := 0
+  let mut calls : Array (String × String × List Nat) := #[]
+  for i in insts do
+    let fl := ptrFlow i
+    for o in fl.leaks do kp := kp ||| srcOf o
+    for o in fl.writes do wr := wr ||| srcOf o
+    if let some (g, vs) := fl.call then
+      calls := calls.push (f.name, g, vs.map srcOf)
+  return (kp, wr ||| kp, calls)
+
 def paramUse (m : Module) : ParamUse := Id.run do
-  -- per function: the positions its own instructions keep and write through, and for each
-  -- direct call the positions that reach each argument
+  -- every function on its own (`paramUseOf`, in parallel tasks), then the results in
+  -- module order
+  let fs := m.funcs.toArray
+  let per := Par.parMap paramUseOf fs
   let mut keeps : Std.HashMap String Nat := {}
   let mut writes : Std.HashMap String Nat := {}
   let mut calls : Array (String × String × List Nat) := #[]
-  for f in m.funcs do
-    if bodyReplaced f then
-      keeps := keeps.insert f.name (2 ^ f.params.length - 1)
-      writes := writes.insert f.name (2 ^ f.params.length - 1)
-      continue
-    let insts := everyInst f.body #[]
-    -- which parameters each local may point into
-    let mut from_ : Std.HashMap LocalId Nat := {}
-    let mut k := 0
-    for p in f.params do
-      from_ := from_.insert p (from_.getD p 0 ||| 2 ^ k)
-      k := k + 1
-    let mut grew := true
-    while grew do
-      grew := false
-      for i in insts do
-        for (d, a) in (ptrFlow i).copies do
-          let .local x := a | continue
-          let have_ := from_.getD d 0
-          let all := have_ ||| from_.getD x 0
-          if all != have_ then
-            from_ := from_.insert d all
-            grew := true
-    let srcOf (o : Operand) : Nat := match o with
-      | .local x => from_.getD x 0
-      | _ => 0
-    let mut kp := 0
-    let mut wr := 0
-    for i in insts do
-      let fl := ptrFlow i
-      for o in fl.leaks do kp := kp ||| srcOf o
-      for o in fl.writes do wr := wr ||| srcOf o
-      if let some (g, vs) := fl.call then
-        calls := calls.push (f.name, g, vs.map srcOf)
+  for (f, (kp, wr, cs)) in fs.zip per do
     keeps := keeps.insert f.name kp
-    writes := writes.insert f.name (wr ||| kp)
+    writes := writes.insert f.name wr
+    calls := calls ++ cs
   return { kept := closeUnderCalls keeps calls, written := closeUnderCalls writes calls }
 
 /-- The parameters each function of `m` may keep a pointer to (bit `k`). -/

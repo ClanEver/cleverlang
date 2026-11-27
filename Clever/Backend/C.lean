@@ -2386,25 +2386,40 @@ def emitCSplitWith (dialect : Dialect) (m : Flow.Module) (host : HostOpts := {})
   -- assign functions to units
   let byName : Std.HashMap String Func := m.funcs.foldl (fun h f => h.insert f.name f) {}
   let placed := m.funcs.filter (!inlineCopy ·)
-  let groups := (placed.map (splitGroup ·.name)).eraseDups
+  -- each placed function's group and whether it is giant, computed once (in parallel)
+  let info : Array (Func × String × Bool) := Par.parMap (fun f =>
+      (f, splitGroup f.name, (flatInsts f.body).length > giantInsts)) placed.toArray
+  -- `eraseDups` (first occurrences, in order) through a set
+  let dedup (xs : Array String) : Array String :=
+    (xs.foldl (fun (seen, out) x => if seen.contains x then (seen, out) else (seen.insert x, out.push x))
+      ((∅ : Std.HashSet String), (#[] : Array String))).2
+  let groups := dedup (info.map (·.2.1))
   let mut unitOf : Std.HashMap String String := {}
   -- a very large function gets a unit of its own (named by its name's hash): it compiles in
   -- parallel with the rest, and an edit beside it does not recompile it
-  let giant (f : Func) : Bool := (flatInsts f.body).length > giantInsts
-  for f in placed do
-    if giant f then unitOf := unitOf.insert f.name s!"{splitGroup f.name}_x{Hash.Fast.short8 f.name}"
+  for (f, g, giant) in info do
+    if giant then unitOf := unitOf.insert f.name s!"{g}_x{Hash.Fast.short8 f.name}"
+  -- the other functions of each group, in order
+  let mut byGroup : Std.HashMap String (Array Func) := {}
+  for (f, g, giant) in info do
+    if !giant then byGroup := byGroup.insert g ((byGroup.getD g #[]).push f)
   for g in groups do
-    let fs := placed.filter fun f => splitGroup f.name == g && !giant f
+    let fs := byGroup.getD g #[]
     let mut b := 1
-    while fs.length > b * (max maxFnsPerUnit 1) do b := b * 2
+    while fs.size > b * (max maxFnsPerUnit 1) do b := b * 2
     for f in fs do
       let k := if b == 1 then 0 else ((Hash.Fast.lanes f.name.toUTF8).1.toNat % b)
       unitOf := unitOf.insert f.name (if b == 1 then g else s!"{g}_{k}")
-  let unitNames := ((placed.map fun f => unitOf.getD f.name "main").eraseDups.toArray.qsort (· < ·)).toList
+  let unitNames := ((dedup (placed.toArray.map fun f => unitOf.getD f.name "main")).qsort (· < ·)).toList
+  -- the functions of each unit, in order (each unit filtered every placed function before)
+  let mut byUnit : Std.HashMap String (Array Func) := {}
+  for f in placed do
+    let u := unitOf.getD f.name ""
+    byUnit := byUnit.insert u ((byUnit.getD u #[]).push f)
   -- each unit on its own (in parallel tasks; the units stay in name order, and the first
   -- error in that order is the error)
   let mkUnit (u : String) : Except String (String × String) := do
-    let defs := ((placed.filter fun f => unitOf.getD f.name "" == u).toArray.qsort (fun a b => a.name < b.name)).toList
+    let defs := ((byUnit.getD u #[]).qsort (fun a b => a.name < b.name)).toList
     -- the inline copies this unit needs, transitively
     let mut copies : Std.HashSet String := {}
     let mut todo : List String := defs.flatMap (callees ·.body)
