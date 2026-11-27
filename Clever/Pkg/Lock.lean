@@ -101,11 +101,12 @@ anything else (an extern, a prelude function, the root package's own names) is l
 package. A method or a law of an impl (`Tr.m<H>`) belongs to the package of the impl, which
 neither its trait nor its head tells (`impl a::Tr for Mine` is the root package's, `impl Eq
 for a::T` written in `a` is `a`'s): the impl's position does. -/
-def pkgOf (r : Resolved) (p : Program) (n : String) : Option String :=
+def pkgOfWith (owner : String → Option String) (r : Resolved) (p : Program) (n : String) :
+    Option String :=
   let plain (n : String) : Option String :=
     match ((n.splitOn "<").headD n).splitOn "::" with
     | q :: _ :: _ => some (q.replace "/" ".")
-    | _ => (r.owner.find? (·.1 == n)).map (·.2)
+    | _ => owner n
   -- an impl without a package's name in it is the root package's or the prelude's
   if (n.splitOn "::").length ≤ 1 || !n.contains '<' then plain n else
   let n := (n.splitOn Core.ParOutline.parMark).headD n
@@ -120,6 +121,14 @@ def pkgOf (r : Resolved) (p : Program) (n : String) : Option String :=
     match fs.find? (·.name == n) <|> fs.head? with
     | some f => pkgOfLine r f.pos.line <|> plain n
     | none => plain n
+
+/-- `owner` as a map: the first entry of each name (what `owner.find?` finds). -/
+def ownerIndex (r : Resolved) : Std.HashMap String String :=
+  r.owner.foldl (fun h (n, k) => if h.contains n then h else h.insert n k) {}
+
+/-- `pkgOfWith` with `owner` looked up by `find?`. -/
+def pkgOf (r : Resolved) (p : Program) (n : String) : Option String :=
+  pkgOfWith (fun n => (r.owner.find? (·.1 == n)).map (·.2)) r p n
 
 /-- One line, flattened (a statement spanning lines becomes one). -/
 def oneLine (s : String) : String :=

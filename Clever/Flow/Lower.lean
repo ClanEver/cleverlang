@@ -3725,7 +3725,11 @@ def heapTables (p : Core.Program) : HeapEnum.Tables :=
             | .let _ _ t _ _ => t :: acc
             | _ => acc) (x.ty :: acc)
         | _ => x.ty :: acc) [] e
-  let (heap, cells) := HeapEnum.collectTypes env (tys.eraseDups)
+  -- `tys.eraseDups` (first occurrences, in order), through a hash set
+  let tys := (tys.foldl (fun (seen, acc) t =>
+      if seen.contains t then (seen, acc) else (seen.insert t, t :: acc))
+    ((∅ : Std.HashSet Core.Ty), ([] : List Core.Ty))).2.reverse
+  let (heap, cells) := HeapEnum.collectTypes env tys
   { env, heap, cells }
 
 /-- The contents of every `Bytes` literal, each once, in order of first occurrence. -/

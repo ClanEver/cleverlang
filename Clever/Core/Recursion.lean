@@ -145,7 +145,14 @@ partial def sccs (names : List String) (succ : String → List String) : List (L
     let mut onStack : Std.HashSet String := {}
     let mut stack : List String := []
     let mut next := 0
-    let mut out : List (List String) := []
+    let mut out : Array (List String) := #[]
+    -- `names.contains` and, per name, the indices of its occurrences in `names` (a component
+    -- is reported as `names.filter comp.contains`: those occurrences, in order)
+    let namesArr := names.toArray
+    let mut occ : Std.HashMap String (Array Nat) := {}
+    for i in [0:namesArr.size] do
+      let n := namesArr[i]!
+      occ := occ.insert n ((occ.getD n #[]).push i)
     -- iterative DFS: frames of (node, remaining successors)
     for root in names do
       if index.contains root then continue
@@ -159,7 +166,7 @@ partial def sccs (names : List String) (succ : String → List String) : List (L
           match ws with
           | w :: ws' =>
             frames := (v, ws') :: rest
-            if !names.contains w then continue
+            if !occ.contains w then continue
             if !index.contains w then
               index := index.insert w next; low := low.insert w next; next := next + 1
               stack := w :: stack; onStack := onStack.insert w
@@ -174,8 +181,9 @@ partial def sccs (names : List String) (succ : String → List String) : List (L
               let comp := stack.takeWhile (· != v) ++ [v]
               stack := (stack.dropWhile (· != v)).drop 1
               for c in comp do onStack := onStack.erase c
-              out := out ++ [names.filter comp.contains]
-    return out
+              let idx := (comp.eraseDups.foldl (fun a c => a ++ occ.getD c #[]) #[]).qsort (· < ·)
+              out := out.push (idx.toList.map (namesArr[·]!))
+    return out.toList
 
 /-- A shortest path `[src, .., dst]` along `succ` that stays inside `within` (breadth
 first); `[src, dst]` when there is none (never for two members of one component). -/

@@ -1,3 +1,4 @@
+import Std.Data.HashMap
 import Clever.Core.Core
 
 /-!
@@ -109,77 +110,92 @@ def localOf (f : Func) : Local :=
 /-- The inferred effect set of every function, by name: the least fixpoint of the rules
 above (iterating to a fixpoint handles strongly connected components together). -/
 def infer (p : Program) : List (String × Eff) := Id.run do
-  let locals := p.funcs.map fun f => (f.name, f, localOf f)
-  let mut cur : List (String × Eff) := locals.map fun (n, f, l) =>
+  let locals := (p.funcs.map fun f => (f.name, f, localOf f)).toArray
+  -- the same rounds as a list of `(name, effect)` read with `lookup` (the first entry of a
+  -- name), each computed from the previous round only; kept as an array and a map of first
+  -- entries
+  let firstIx (xs : Array (String × Eff)) : Std.HashMap String Eff :=
+    xs.foldl (fun h (n, e) => if h.contains n then h else h.insert n e) {}
+  let mut cur : Array (String × Eff) := locals.map fun (n, f, l) =>
     (n, { «partial» := f.isPartial, suspend := f.isSuspend, abort := l.traps })
   let mut changed := true
   let mut fuel := p.funcs.length + 1
   while changed && fuel > 0 do
     changed := false
     fuel := fuel - 1
-    let mut next : List (String × Eff) := []
+    let ix := firstIx cur
+    let mut next : Array (String × Eff) := Array.mkEmpty locals.size
     for (n, _, l) in locals do
-      let base := (cur.lookup n).getD {}
-      let e := l.calls.foldl (fun (e : Eff) (c, _) => match cur.lookup c with
+      let base := (ix.get? n).getD {}
+      let e := l.calls.foldl (fun (e : Eff) (c, _) => match ix.get? c with
         | some ce => e.join ce
         | none => e) base
       if e != base then changed := true
-      next := next ++ [(n, e)]
+      next := next.push (n, e)
     cur := next
-  return cur
+  return cur.toList
 
 /-- `msg` at `p` in the usual `line:col: message` form. -/
 private def errAt (p : Pos) (msg : String) : String := p.errorAt msg
 
 /-- The fragment rule over a logic context (`what` names it in the message). -/
-private def checkLogicCalls (eff : List (String × Eff)) (what : String) (calls : List (String × Pos)) :
+private def checkLogicCalls (eff : String → Option Eff) (what : String) (calls : List (String × Pos)) :
     Except String Unit := do
   for (c, p) in calls do
-    if ((eff.lookup c).map (·.partial)).getD false then
+    if ((eff c).map (·.partial)).getD false then
       throw (errAt p s!"{what} is logic and cannot call partial fun {c}")
-    if ((eff.lookup c).map (·.suspend)).getD false then
+    if ((eff c).map (·.suspend)).getD false then
       throw (errAt p s!"{what} is logic and cannot call suspend fun {c} (only a suspend fun can, SPEC-v3 §10.2)")
 
 /-- A `partial fun` is in the program fragment but cannot suspend (SPEC-v3 §10.2). -/
-private def checkPartialCalls (eff : List (String × Eff)) (f : String) (calls : List (String × Pos)) :
+private def checkPartialCalls (eff : String → Option Eff) (f : String) (calls : List (String × Pos)) :
     Except String Unit := do
   for (c, p) in calls do
-    if ((eff.lookup c).map (·.suspend)).getD false then
+    if ((eff c).map (·.suspend)).getD false then
       throw (errAt p s!"partial fun {f} cannot call suspend fun {c}: only a suspend fun can (SPEC-v3 §10.2)")
 
 /-- Which functions use `Atomic` or `Locked` shared state, directly or transitively. -/
 def inferShared (p : Program) : List (String × Bool) := Id.run do
-  let locals := p.funcs.map fun f => (f.name, localOf f)
-  let mut cur : List (String × Bool) := locals.map fun (n, l) =>
+  let locals := (p.funcs.map fun f => (f.name, localOf f)).toArray
+  -- rounds as in `infer`: an array and a map of first entries
+  let firstIx (xs : Array (String × Bool)) : Std.HashMap String Bool :=
+    xs.foldl (fun h (n, b) => if h.contains n then h else h.insert n b) {}
+  let mut cur : Array (String × Bool) := locals.map fun (n, l) =>
     (n, l.shared || n.startsWith "clv$locked$")
   let mut changed := true
   let mut fuel := p.funcs.length + 1
   while changed && fuel > 0 do
     changed := false
     fuel := fuel - 1
-    let mut next : List (String × Bool) := []
+    let ix := firstIx cur
+    let mut next : Array (String × Bool) := Array.mkEmpty locals.size
     for (n, l) in locals do
-      let base := (cur.lookup n).getD false
-      let sh := l.calls.foldl (fun b (c, _) => b || (cur.lookup c).getD false) base
+      let base := (ix.get? n).getD false
+      let sh := l.calls.foldl (fun b (c, _) => b || (ix.get? c).getD false) base
       if sh != base then changed := true
-      next := next ++ [(n, sh)]
+      next := next.push (n, sh)
     cur := next
-  return cur
+  return cur.toList
 
 /-- Contracts, laws, loop invariants and constants may not use `Atomic` or `Locked` shared
 state, directly or through callees (SPEC-v3 §10.12). -/
-private def checkNoShared (shared : List (String × Bool)) (what : String) (p : Pos) (l : Local) :
+private def checkNoShared (shared : String → Option Bool) (what : String) (p : Pos) (l : Local) :
     Except String Unit := do
   if l.shared then
     throw (errAt p s!"{what} cannot use `Atomic` or `Locked` shared state (SPEC-v3 §10.12)")
   for (c, cp) in l.calls do
-    if (shared.lookup c).getD false then
+    if (shared c).getD false then
       throw (errAt cp s!"{what} cannot call `{c}`, which uses `Atomic` or `Locked` shared state (SPEC-v3 §10.12)")
 
 /-- Infer every function's effects, store them in `Func.eff`, and check the fragment rule. -/
 def run (p : Program) : Except String Program := do
-  let eff := infer p
-  let shared := inferShared p
+  -- `lookup` (the first entry of a name) through maps
+  let effIx : Std.HashMap String Eff :=
+    (infer p).foldl (fun h (n, e) => if h.contains n then h else h.insert n e) {}
+  let sharedIx : Std.HashMap String Bool :=
+    (inferShared p).foldl (fun h (n, b) => if h.contains n then h else h.insert n b) {}
+  let eff := effIx.get?
+  let shared := sharedIx.get?
   for f in p.funcs do
     -- the body of a logic function
     unless f.isPartial || f.isSuspend do
@@ -208,7 +224,7 @@ def run (p : Program) : Except String Program := do
     let l := (f.body.map (sumE {})).getD {}
     checkLogicCalls eff s!"the initializer of const {n}" l.calls
     checkNoShared shared s!"the initializer of const {n}" f.pos l
-  pure { p with funcs := p.funcs.map fun f => { f with eff := (eff.lookup f.name).getD f.eff } }
+  pure { p with funcs := p.funcs.map fun f => { f with eff := (eff f.name).getD f.eff } }
 
 /-- `clever check --effects`: one line per function, `name: {partial, abort}`. -/
 def render (p : Program) : String :=

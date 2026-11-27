@@ -723,10 +723,12 @@ def sealPackages (src : String) (core : Core.Program) (r? : Option Pkg.Resolved 
     Core.ParOutline.isParName f.name &&
       (core.funcs.find? (·.name == (f.name.splitOn Core.ParOutline.parMark).headD "")).any
         (·.instOf.isSome)
+  let owner := Pkg.ownerIndex r
+  let transparent : Std.HashSet String := r.transparent.foldl (·.insert ·) {}
   let sealed := core.funcs.filterMap fun f =>
     if f.isExtern || f.body.isNone || !f.tparams.isEmpty || f.instOf.isSome || instBody f ||
-        !f.recGroup.isEmpty || r.transparent.contains f.name then none
-    else match Pkg.pkgOf r core f.name with
+        !f.recGroup.isEmpty || transparent.contains f.name then none
+    else match Pkg.pkgOfWith owner.get? r core f.name with
       | some k => if k != r.rootPkg then some f.name else none
       | none => none
   return { core with sealed }
