@@ -1,3 +1,4 @@
+import Std.Data.HashMap
 import Clever.Syntax.Token
 
 /-!
@@ -527,10 +528,31 @@ def matchesAt (src : Array Char) (i : Nat) (op : String) : Bool :=
 fresh list at every operator character). -/
 def opTable : Array (Array Char × Tok) := operators.toArray.map fun (op, t) => (op.toList.toArray, t)
 
-/-- The longest operator at `i`: its length and token. -/
+/-- `opTable` by first character, each bucket in table order (`opAt?`). -/
+def opByFirst : Std.HashMap Char (Array (Array Char × Tok)) :=
+  opTable.foldl (fun m (cs, t) => match cs[0]? with
+    | some c => m.insert c ((m.getD c #[]).push (cs, t))
+    | none => m) {}
+
+/-- Does `opTable` have an empty operator (it would match anywhere; `opAt?`)? -/
+def opTableHasEmpty : Bool := opTable.any (·.1.isEmpty)
+
+/-- `src[i:]` starts with `cs` (from `cs[k]` on; `k ≤ cs.size`). -/
+def matchFrom (src cs : Array Char) (i k : Nat) : Bool :=
+  if h : k < cs.size then src[i + k]? == some cs[k] && matchFrom src cs i (k + 1) else true
+termination_by cs.size - k
+
+/-- The longest operator at `i`: its length and token. The first entry of `opTable` that
+matches; only the entries starting with `src[i]` are tried (a nonempty operator that starts
+with another character does not match). -/
 def opAt? (src : Array Char) (i : Nat) : Option (Nat × Tok) :=
-  opTable.findSome? fun (cs, t) =>
+  let slow : Unit → Option (Nat × Tok) := fun _ => opTable.findSome? fun (cs, t) =>
     if (List.range cs.size).all (fun k => src[i + k]? == cs[k]?) then some (cs.size, t) else none
+  if opTableHasEmpty then slow () else
+  match src[i]? with
+  | none => none
+  | some c => (opByFirst.getD c #[]).findSome? fun (cs, t) =>
+      if matchFrom src cs i 1 then some (cs.size, t) else none
 
 /-- Skip the body of a (nestable) block comment; `s` is just past an opening `/*`. -/
 partial def skipBlockBody (p : Pos) (s : LState) (depth : Nat) (nl : Bool) :

@@ -472,7 +472,8 @@ def withMmioPrelude (prog : Syntax.Program) (toks : Array Syntax.Token) :
 /-- A resolved package build (`Pkg.resolve`) as a surface AST with the prelude
 declarations it uses, checked for `@hw` outside the prelude and for `@native` outside the
 prelude and package `std` (`Pkg.resolve` checked the packages of a combined source). -/
-def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Program := do
+def finishParse (prog : Syntax.Program) (src : String)
+    (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
   for d in prog.decls do
     if let .func f := d then
       if f.hw.isSome then
@@ -483,8 +484,11 @@ def finishParse (prog : Syntax.Program) (src : String) : Except String Syntax.Pr
     if let .data dd := d then
       if dd.capWorld then
         throw (dd.pos.errorAt "`@world` is reserved for the standard capabilities (Clever/Prelude/io.clvr)")
-  -- the source is lexed once for the preludes
-  let toks ← Syntax.Lexer.tokenize src
+  -- the source is lexed once for the preludes (a combined source was, file by file, by
+  -- `Pkg.resolve`: `toks?`)
+  let toks ← match toks? with
+    | some t => pure t
+    | none => Syntax.Lexer.tokenize src
   let (prog, toks) ← withJsonPrelude prog toks
   withOrdPrelude (← withShowPrelude (← withCodecPrelude
     (← withMmioPrelude (← withIoPrelude (← withUnsafePrelude (← withPrelude prog src toks) toks) src toks) toks) src toks) src toks) src toks
@@ -494,8 +498,10 @@ needs it; resolving lexes and parses every file again). -/
 def parseResolved (src : String) : Except String (Syntax.Program × Option Pkg.Resolved) := do
   if Pkg.isCombined src then
     let r ← Pkg.resolve src
-    pure (← finishParse r.prog src, some r)
-  else pure (← finishParse (← Syntax.Parser.parseProgram src) src, none)
+    pure (← finishParse r.prog src r.toks, some r)
+  else
+    let toks ← Syntax.Lexer.tokenize src
+    pure (← finishParse (← Syntax.Parser.parseTokens toks) src toks, none)
 
 /-- Source → surface AST, with the prelude declarations the program uses. A combined
 package source (SPEC-v3 §8.1) is resolved by `Pkg.resolve` first. -/

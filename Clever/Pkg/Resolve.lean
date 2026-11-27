@@ -236,6 +236,9 @@ structure Tables where
   /-- Name ↦ the indices in `decls` of the declarations of that name, ascending. Empty:
   `named` scans `decls`. -/
   byName : Std.HashMap String (Array Nat) := {}
+  /-- The source names declared by the root package (`files[0]`'s), any visibility; built
+  once by `tables` (`renameDecl` reads it for every declaration). -/
+  rootNames : Std.HashSet String := {}
   deriving Inhabited
 
 /-- The declarations named `n`, in `decls` order. -/
@@ -464,6 +467,9 @@ structure Resolved where
   rootPkg : String
   /-- Source text of each kept law (gname → statement), for the lock and update review. -/
   lawText : List (String × String) := []
+  /-- The tokens of every file (`parseFilesToks`): what lexing the combined source gives, up
+  to newlines between files. -/
+  toks : Array Token := #[]
   deriving Inhabited
 
 private def lexFile (s : Seg) : Except String (Array Token) := do
@@ -476,27 +482,45 @@ private def lexFile (s : Seg) : Except String (Array Token) := do
     | _ => e
   return toks.map (Parse.Packages.shiftTok (s.start - 1))
 
-/-- Parse every file: header, modifiers, declarations. -/
-def parseFiles (segs : List Seg) : Except String (Array PFile) := do
+/-- Parse one file: header, modifiers, declarations, checked against the package the loader
+put it in; also its tokens (moved to the combined source's lines). -/
+def parseFile (s : Seg) (i : Nat) : Except String (PFile × Array Token) := do
+  let toks ← lexFile s
+  let (hdr, rest) ← Parse.Packages.splitHeader toks
+  let (rest, mods) ← Parse.Packages.stripModifiers rest
+  let prog ← Parser.parseTokens rest
+  -- the header matches the package the loader put the file in
+  match hdr.pkg, s.pkg with
+  | some (p, n), pk =>
+    if pk == "" then throw (p.errorAt s!"`package {n}` needs a clever.toml with `name = \"{n}\"` in this file's directory")
+    if n != pkgBase pk then throw (p.errorAt s!"this file is in package `{pk}` (its directory's clever.toml), not `{n}`")
+  | none, pk =>
+    if pk != "" then throw ((Pos.mk s.start 1).errorAt s!"every file of package `{pk}` starts with `package {pk}`")
+  -- every modifier belongs to a declaration
+  for (p, m) in mods do
+    unless prog.decls.any (·.pos == p) do
+      throw (p.errorAt s!"`{m.toString}` applies to a top-level declaration")
+  return ({ seg := s, idx := i, hdr, decls := prog.decls, mods }, toks)
+
+/-- Parse every file (`parseFile`), each in its own task; the first error in file order is
+the error, as if they were parsed one after the other. Also the tokens of every file, in file
+order without their `eof`s, and one `eof` at the end: the tokens of the combined source
+(`Driver.finishParse` reads its identifiers instead of lexing the combined text again). -/
+def parseFilesToks (segs : List Seg) : Except String (Array PFile × Array Token) := do
+  let tasks := segs.zipIdx.map fun (s, i) => Task.spawn fun _ => parseFile s i
   let mut out : Array PFile := #[]
-  for (s, i) in segs.zipIdx do
-    let toks ← lexFile s
-    let (hdr, rest) ← Parse.Packages.splitHeader toks
-    let (rest, mods) ← Parse.Packages.stripModifiers rest
-    let prog ← Parser.parseTokens rest
-    -- the header matches the package the loader put the file in
-    match hdr.pkg, s.pkg with
-    | some (p, n), pk =>
-      if pk == "" then throw (p.errorAt s!"`package {n}` needs a clever.toml with `name = \"{n}\"` in this file's directory")
-      if n != pkgBase pk then throw (p.errorAt s!"this file is in package `{pk}` (its directory's clever.toml), not `{n}`")
-    | none, pk =>
-      if pk != "" then throw ((Pos.mk s.start 1).errorAt s!"every file of package `{pk}` starts with `package {pk}`")
-    -- every modifier belongs to a declaration
-    for (p, m) in mods do
-      unless prog.decls.any (·.pos == p) do
-        throw (p.errorAt s!"`{m.toString}` applies to a top-level declaration")
-    out := out.push { seg := s, idx := i, hdr, decls := prog.decls, mods }
-  return out
+  let mut all : Array Token := #[]
+  let mut last : Pos := ⟨1, 1⟩
+  for t in tasks do
+    let (f, toks) ← t.get
+    out := out.push f
+    for tk in toks do
+      if tk.tok == .eof then last := tk.pos else all := all.push tk
+  return (out, all.push { tok := .eof, pos := last, stop := last })
+
+/-- Parse every file: header, modifiers, declarations. -/
+def parseFiles (segs : List Seg) : Except String (Array PFile) :=
+  (·.1) <$> parseFilesToks segs
 
 def modsOf (f : PFile) (d : Decl) : List Modifier :=
   f.mods.filterMap fun (p, m) => if p == d.pos then some m else none
@@ -578,7 +602,9 @@ def tables (opts : Options) (files : Array PFile) : Except String Tables := do
     wild := wild.push wl
   let byName : Std.HashMap String (Array Nat) := decls.zipIdx.foldl
     (fun h (d, i) => h.insert d.name ((h.getD d.name #[]).push i)) {}
-  return { files, decls, explicit, wild, byName }
+  let rootNames : Std.HashSet String := decls.foldl (fun acc g =>
+    if g.pkg == rootPkg then acc.insert g.name else acc) {}
+  return { files, decls, explicit, wild, byName, rootNames }
 
 /-- One declaration of file `f` renamed, with the gnames it references. -/
 def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d : Decl) :
@@ -590,8 +616,9 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
   -- text that names one of them would no longer check; an `ensures` proof that names none
   -- (`bv`, `linear`, ..) is kept, so `clever prove` of the entry proves it for this program
   -- and the build's `--use-proofs` can assume it at call sites (SPEC-v3 §8.9)
-  let pkgNames : Std.HashSet String := t.decls.foldl (fun acc g =>
-    if g.pkg == rootPkg then acc.insert g.name else acc) {}
+  let pkgNames : Std.HashSet String :=
+    if !t.rootNames.isEmpty && t.files[0]?.any (·.seg.pkg == rootPkg) then t.rootNames
+    else t.decls.foldl (fun acc g => if g.pkg == rootPkg then acc.insert g.name else acc) {}
   let keepEnsures (proof : String) : Bool :=
     !f.seg.isEntry && !opts.wholePackage && f.seg.pkg == rootPkg &&
       (proof.split (fun (c : Char) => !(c.isAlphanum || c == '_'))).all
@@ -778,7 +805,7 @@ def checkIsolation (files : Array PFile) (rootPkg : String) : Except String Unit
 def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
   let (segs, mode) := segments src
   let opts := if mode == "package" then { opts with wholePackage := true } else opts
-  let files ← parseFiles segs
+  let (files, toks) ← parseFilesToks segs
   let rootPkg := files[0]!.seg.pkg
   checkIsolation files rootPkg
   let t ← tables opts files
@@ -868,6 +895,6 @@ def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
       let txt := ((txt.splitOn " proof by").headD txt).trimAscii.toString
       some (l.name, txt)
     | _ => none
-  return { prog := ⟨out⟩, owner, transparent, segs, rootPkg, lawText }
+  return { prog := ⟨out⟩, owner, transparent, segs, rootPkg, lawText, toks }
 
 end Clever.Pkg
