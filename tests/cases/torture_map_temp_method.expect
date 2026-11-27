@@ -1,0 +1,30 @@
+>>> lenOfCall 0
+0
+>>> lenOfCall 5
+5
+>>> lenOfCall 15
+7
+>>> getOfCall 5
+6
+>>> getOfCall 1
+999
+>>> getOfCall 9
+999
+>>> lenOfId 3
+4
+>>> lenOfId 0
+1
+>>> setOps 3
+1203
+>>> setOps 18446744073709551614
+1203
+>>> lenOfIf true 3
+3
+>>> lenOfIf false 3
+4
+>>> lenOfIf false 7
+0
+>>> stringKeys 4
+6
+>>> loopNoLeak 2000
+14000

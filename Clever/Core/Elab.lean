@@ -6931,6 +6931,16 @@ partial def bindMapView (n : String) (l : Local) : ElabM Unit := do
 /-- The methods of a map or set variable; `none`: not one. -/
 partial def elabMapMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM (Option Expr) := do
+  -- a map or set that is not in a variable (`mk().len`, `mk().get(k)`): held in a
+  -- temporary for the call, then dropped (as the length of a heap temporary, SPEC-v3 §2.2)
+  if !(recv matches .ident ..) && !(← isPlaceSyntax recv) then
+    if let some t ← peekTy? recv then
+      if (MapGen.info? t).isSome then
+        if ["set", "remove", "add", "clear", "update"].contains m then
+          throwAt p s!"cannot change a temporary {t} with `{m}`: bind it to a `var` first"
+        return some (← elabExpr (.block p [.valDecl p "map$tmp" none recv,
+          .expr p (.methodCall p (.ident p "map$tmp") m args)]) exp)
+    return none
   let .ident rp x := recv | return none
   let some l ← lookupLocal? x | return none
   let some (pre, _) := MapGen.info? l.ty | return none

@@ -1,0 +1,53 @@
+// Regression (clever-torture bug 1, tools/torture): `.len` or a method of a `Map` / `Set`
+// that is not in a variable (a call result, an `if` expression, a generic `id(m)`) stopped
+// Elab with "internal error: Map<U64, U64> is not an enum" (`.len`) or "unknown method
+// `get`" (methods). The receiver is now held in a temporary for the call and dropped after it
+// (as the length of a `Buf` temporary, SPEC-v3 §2.2).
+
+@limits(heap = 64 KiB)
+
+fun <T> id(x: T): T = x
+
+fun mkMap(k: U64): Map<U64, U64> {
+  var m = Map<U64, U64>()
+  for (i in 0u64 until k % 8u64) { m.set(i * 10u64, i + k) }
+  m
+}
+
+fun mkSet(k: U64): Set<U64> {
+  var s = Set<U64>()
+  s.add(k)
+  s.add(k +% 5u64)
+  s
+}
+
+fun mkNames(k: U64): Map<String, U64> {
+  var m = Map<String, U64>()
+  m.set("a$k", k)
+  m.set("b", 1u64)
+  m
+}
+
+export fun lenOfCall(k: U64): U64 = mkMap(k).len
+
+export fun getOfCall(k: U64): U64 = mkMap(k).get(10u64) ?: 999u64
+
+export fun lenOfId(k: U64): U64 {
+  var m = mkMap(k)
+  m.set(100u64, 1u64)
+  id(m).len
+}
+
+export fun setOps(k: U64): U64 =
+  mkSet(k).len * 100u64 + (mkSet(k).first() ?: 7u64) + (if (mkSet(k).contains(k +% 5u64)) 1000u64 else 0u64)
+
+export fun lenOfIf(c: Bool, k: U64): U64 = (if (c) mkMap(k) else mkMap(k + 1u64)).len
+
+export fun stringKeys(k: U64): U64 = (mkNames(k).get("a$k") ?: 50u64) + mkNames(k).len
+
+// 2000 temporaries of 7 entries each under a 64 KiB heap: every one is dropped after its read
+export fun loopNoLeak(n: U64): U64 {
+  var t = 0u64
+  for (i in 0u64 until n) { t = t + mkMap(7u64).len }
+  t
+}
