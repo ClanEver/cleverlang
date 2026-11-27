@@ -334,19 +334,17 @@ def build (rq : Request) : IO Result := do
   let fail {α} (e : String) : IO α := throw (IO.userError e)
   let core ← phase timing "front end" do
     if timing then
-      -- the front end's parts, timed (the same steps as `Driver.frontend`)
-      let r ← phase timing "  parse+resolve" (IO.lazyPure fun _ => Driver.parseResolved rq.src)
+      -- the front end's parts, timed: the same steps as `Driver.frontend`
+      let stage {α : Type} (name : String) (act : Unit → Except String α) : ExceptT String IO α := do
+        let io : IO (Except String α) := phase timing ("  " ++ name) (IO.lazyPure act)
+        ExceptT.mk io
+      let r ← (do
+          let (ast, r?) ← stage "parse+resolve" fun _ => Driver.parseResolved rq.src
+          let (core, _) ← Driver.checkAstStaged stage ast false none host.caps
+          stage "seal" fun _ => Driver.sealPackages rq.src core r?).run
       match r with
+      | .ok c => pure c
       | .error e => fail (Pkg.relocate rq.src e)
-      | .ok (ast, r?) =>
-        let c ← phase timing "  elab" (IO.lazyPure fun _ => Core.Elab.elabProgramWith ast false none)
-        let _ := c
-        match ← phase timing "  checks" (IO.lazyPure fun _ => Driver.checkAst ast host.caps) with
-        | .error e => fail (Pkg.relocate rq.src e)
-        | .ok core =>
-          match ← phase timing "  seal" (IO.lazyPure fun _ => Driver.sealPackages rq.src core r?) with
-          | .ok c => pure c
-          | .error e => fail (Pkg.relocate rq.src e)
     else
     match ← IO.lazyPure (fun _ => Driver.frontend rq.src host.caps) with
     | .ok c => pure c

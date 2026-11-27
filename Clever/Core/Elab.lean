@@ -375,6 +375,65 @@ def rangeOf (vr : List (String × Range)) (cv : List (String × Value)) (e : Exp
     if r.lo ≤ r.hi && r.hi ≤ w.maxVal then r else .full w
 termination_by structural e
 
+/-- `rangeOf` with the constants given as a lookup function instead of a list. The compiled
+`rangeE` uses it (`rangeE_eq_fast`), so that a range query does not first build the list of
+every constant of the program; `rangeOf_eq_rangeOfL` proves the two agree. -/
+def rangeOfL (vr : List (String × Range)) (cv : String → Option Value) (e : Expr) :
+    Range :=
+  match e.ty.width? with
+  | none => ⟨0, 0⟩
+  | some w =>
+    let r : Range := match e with
+      | .lit _ n => .exact n
+      | .const _ n => match cv n with
+        | some (.uint _ v) => .exact v
+        | _ => .full w
+      | .var _ n .own => (vr.lookup n).getD (.full w)
+      | .cast _ .zext a => if a.ty.isUInt then rangeOfL vr cv a else .full w
+      | .cast _ .trunc a =>
+        let r := if a.ty.isUInt then rangeOfL vr cv a else .full w
+        if r.hi ≤ w.maxVal then r else .full w
+      | .cast _ .boolToUInt a => match a with
+        | .boolLit _ b => .exact (if b then 1 else 0)
+        | _ => ⟨0, 1⟩
+      | .unary _ .bnot a =>
+        let r := rangeOfL vr cv a
+        ⟨w.maxVal - r.hi, w.maxVal - r.lo⟩
+      | .binary _ _ op a b => binRange w (rangeOfL vr cv a) (rangeOfL vr cv b) op
+      | .ite _ _ a b => (rangeOfL vr cv a).union (rangeOfL vr cv b)
+      | .block _ _ res => rangeOfL vr cv res
+      | _ => .full w
+    if r.lo ≤ r.hi && r.hi ≤ w.maxVal then r else .full w
+termination_by structural e
+
+theorem rangeOf_eq_rangeOfL (vr : List (String × Range)) (cv : List (String × Value)) (e : Expr) :
+    rangeOf vr cv e = rangeOfL vr (cv.lookup ·) e := by
+  rw [rangeOf, rangeOfL]
+  cases hw : e.ty.width? with
+  | none => rfl
+  | some w =>
+    cases e with
+    | cast t k a =>
+      have ih := rangeOf_eq_rangeOfL vr cv a
+      cases k <;> simp only [ih] <;> rfl
+    | unary t o a =>
+      have ih := rangeOf_eq_rangeOfL vr cv a
+      cases o <;> simp only [ih] <;> rfl
+    | binary t p o a b =>
+      have iha := rangeOf_eq_rangeOfL vr cv a
+      have ihb := rangeOf_eq_rangeOfL vr cv b
+      simp only [iha, ihb]
+    | ite t c a b =>
+      have iha := rangeOf_eq_rangeOfL vr cv a
+      have ihb := rangeOf_eq_rangeOfL vr cv b
+      simp only [iha, ihb]
+    | block t ss r =>
+      have ih := rangeOf_eq_rangeOfL vr cv r
+      simp only [ih]
+    | var t n m => cases m <;> rfl
+    | _ => rfl
+termination_by structural e
+
 /-! ## Core evaluator -/
 
 namespace Eval
@@ -1400,6 +1459,30 @@ def setRange (n : String) (r : Range) : ElabM Unit :=
 def rangeE (e : Expr) : ElabM Range := do
   let s ← get
   pure (rangeOf s.f.ranges (s.consts.map fun c => (c.name, c.value)) e)
+
+/-- `rangeE` as compiled (`@[csimp] rangeE_eq_fast`): the constants are looked up where a
+range reads one, instead of mapping all of them on every query (which took a quarter of a
+large build's time). `rangeE` stays the definition the proofs (`RangeProofs.needCheck_eq`)
+are stated against. -/
+def rangeEFast (e : Expr) : ElabM Range := do
+  let s ← get
+  pure (rangeOfL s.f.ranges (fun n => (s.consts.find? (·.name == n)).map (·.value)) e)
+
+theorem lookup_map_consts (cs : List Const) (n : String) :
+    (cs.map fun c => (c.name, c.value)).lookup n = (cs.find? (·.name == n)).map (·.value) := by
+  induction cs with
+  | nil => rfl
+  | cons c cs ih =>
+    simp only [List.map_cons, List.lookup_cons, List.find?_cons]
+    by_cases h : c.name = n
+    · simp [h]
+    · have h' : (n == c.name) = false := by simp; exact fun e => h e.symm
+      have h'' : (c.name == n) = false := by simp [h]
+      simp [h', h'', ih]
+
+@[csimp] theorem rangeE_eq_fast : @rangeE = @rangeEFast := by
+  funext e
+  simp only [rangeE, rangeEFast, rangeOf_eq_rangeOfL, lookup_map_consts]
 
 def setRangeOf (n : String) (e : Expr) : ElabM Unit := do
   if e.ty.isUInt then setRange n (← rangeE e)

@@ -628,55 +628,68 @@ def checkLayoutAttrs (core : Core.Program) : Except String Unit := do
     let p := ((f.body.map Core.Recursion.callsOf).getD []).find? (·.1 == callee) |>.map (·.2)
     throw ((p.getD f.pos).errorAt s!"`@musttail fun {f.name}`: the call of `{callee}` is not a tail call: {b.why}")
 
-/-- The checks of `frontend` after parsing: surface AST → checked Core. `index` turns on the
-position index (SPEC-v3 §7.6) and `script` script mode (§7.1). Comptime functions (§7.3)
-are removed at the end. -/
-def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.Info := none)
+/-- The checks of `frontend` after parsing, as named stages in any monad: `stage name act`
+runs one step (`CLEVER_BUILD_TIMING=1` times each, `Pkg.Build`); `checkAstWith` is this in
+`Except`. `index` turns on the position index (SPEC-v3 §7.6) and `script` script mode (§7.1).
+Comptime functions (§7.3) are removed at the end. -/
+def checkAstStaged {m : Type → Type} [Monad m]
+    (stage : {α : Type} → String → (Unit → Except String α) → m α)
+    (ast : Syntax.Program) (index : Bool) (script : Option Script.Info := none)
     (hostCaps : Bool := false) (seqPar : Bool := false) :
-    Except String (Core.Program × Array Core.Index.Entry) := do
-  let (core, ix) ← Core.Elab.elabProgramWith ast index script
-  Core.Kernel.check core
+    m (Core.Program × Array Core.Index.Entry) := do
+  let (core, ix) ← stage "elab" fun _ => Core.Elab.elabProgramWith ast index script
+  stage "kernel" fun _ => Core.Kernel.check core
   -- SPEC-v3 §6.13: a branch hint outside compiled code says nothing
   let core := Core.Hints.eraseClaims core
-  let core ← Core.Caps.run core hostCaps
-  let core ← Core.Effects.run core
-  -- SPEC-v1 §8.5: each `@native(g) fun f` is a well-formed pair
-  Core.Native.check core
-  -- SPEC-v3 §5.4: a reduction's `combine` is total, so a parallel run traps exactly when
-  -- the reference does
-  for (p, c) in core.reduces do
-    if let some f := core.funcs.find? (·.name == c) then
-      if f.eff.abort then
-        throw (p.errorAt s!"par reduce: `{c}` can trap; the `combine` of a reduction must have no trap site (SPEC-v3 §5.4)")
-  let core ← Core.Secrecy.check core
+  let core ← stage "caps" fun _ => Core.Caps.run core hostCaps
+  let core ← stage "effects" fun _ => Core.Effects.run core
+  stage "native+reduce" fun _ => do
+    -- SPEC-v1 §8.5: each `@native(g) fun f` is a well-formed pair
+    Core.Native.check core
+    -- SPEC-v3 §5.4: a reduction's `combine` is total, so a parallel run traps exactly when
+    -- the reference does
+    for (p, c) in core.reduces do
+      if let some f := core.funcs.find? (·.name == c) then
+        if f.eff.abort then
+          throw (p.errorAt s!"par reduce: `{c}` can trap; the `combine` of a reduction must have no trap site (SPEC-v3 §5.4)")
+  let core ← stage "secrecy" fun _ => Core.Secrecy.check core
   let beforeOutline := core
-  let core ← Core.ParOutline.run core
-  Core.Ownership.checkProgram core
-  Core.Moves.checkProgram core
-  checkLayoutAttrs core
-  if Flow.GpuKernel.programHasGpu core then
-    let (_, ks) ← buildMetal core
-    for (k, _) in ks do Flow.GpuWarp.check k
-  -- SPEC-v3 §5.2: a `kernel fun` satisfies the profile at its declaration
-  if core.funcs.any (·.isKernel) then
-    let (m, _) ← Flow.Lower.lowerProgramWith core false false false []
+  let core ← stage "par-outline" fun _ => Core.ParOutline.run core
+  stage "ownership" fun _ => Core.Ownership.checkProgram core
+  stage "moves" fun _ => Core.Moves.checkProgram core
+  stage "layout-attrs" fun _ => checkLayoutAttrs core
+  stage "gpu+kernel" fun _ => do
+    if Flow.GpuKernel.programHasGpu core then
+      let (_, ks) ← buildMetal core
+      for (k, _) in ks do Flow.GpuWarp.check k
+    -- SPEC-v3 §5.2: a `kernel fun` satisfies the profile at its declaration
+    if core.funcs.any (·.isKernel) then
+      let (m, _) ← Flow.Lower.lowerProgramWith core false false false []
+      for f in core.funcs do
+        if f.isKernel then Backend.Metal.checkKernelFun m f
+  stage "proofs+lemma-graph" fun _ => do
+    -- SPEC-v3 §9.3: a `proof by` text is a Clever proof unless it starts with `lean:`
+    for l in core.laws do
+      if let .error e := Kernel.route l.proof then throw (l.proofPos.errorAt e)
     for f in core.funcs do
-      if f.isKernel then Backend.Metal.checkKernelFun m f
-  -- SPEC-v3 §9.3: a `proof by` text is a Clever proof unless it starts with `lean:`
-  for l in core.laws do
-    if let .error e := Kernel.route l.proof then throw (l.proofPos.errorAt e)
-  for f in core.funcs do
-    for e in f.ensures do
-      if let .error m := Kernel.route e.proof then throw (e.proofPos.errorAt m)
-  -- SPEC-v3 §9.3: laws used as lemmas name laws of the program, with no cycle
-  checkLemmaGraph core
+      for e in f.ensures do
+        if let .error m := Kernel.route e.proof then throw (e.proofPos.errorAt m)
+    -- SPEC-v3 §9.3: laws used as lemmas name laws of the program, with no cycle
+    checkLemmaGraph core
   -- `seqPar` (the Lean model): every check above ran on the outlined program; the model is
   -- built from the sequential reading of the parallel `let`s instead (§10.4)
   let core ← if seqPar then
-      Core.ParOutline.run (Core.ParOutline.sequential beforeOutline) >>= Core.ParOutline.runGenerics
+      stage "seq-par" fun _ =>
+        Core.ParOutline.run (Core.ParOutline.sequential beforeOutline) >>= Core.ParOutline.runGenerics
     else pure core
   -- comptime functions (SPEC-v3 §7.3) have been checked and run; nothing after this sees them
   pure ({ core with funcs := core.funcs.filter (!·.comptime) }, ix)
+
+/-- The checks of `frontend` after parsing: surface AST → checked Core (`checkAstStaged`). -/
+def checkAstWith (ast : Syntax.Program) (index : Bool) (script : Option Script.Info := none)
+    (hostCaps : Bool := false) (seqPar : Bool := false) :
+    Except String (Core.Program × Array Core.Index.Entry) :=
+  checkAstStaged (m := Except String) (fun _ act => act ()) ast index script hostCaps seqPar
 
 /-- The checks of `frontend` after parsing: surface AST → checked Core. -/
 def checkAst (ast : Syntax.Program) (hostCaps : Bool := false) : Except String Core.Program :=
