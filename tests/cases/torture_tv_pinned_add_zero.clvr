@@ -1,0 +1,21 @@
+// Regression (clever-torture bug 5, tools/torture, seed 285): inside `for (i in a until 1)`
+// the loop test pins `i` to 0, so the optimizer passes the constant 0 to `g`; the translation
+// validator rewrote `0 + i` to the symbol `i` and rejected the call under `--tv=strict`
+// ("arguments of g differ"). The strict check itself is in Clever/Tests/Validate.lean; this
+// case checks the values on every target.
+
+fun g(n: U64): U64 = n *% 3u64 +% 5u64
+
+export fun pinned(a: U64): U64 {
+  var h = 1u64
+  for (i in a until 1u64) { h = g(0u64 +% i) }
+  h
+}
+
+export fun pinnedSum(a: U64, b: U64): U64 {
+  var h = 0u64
+  for (i in a until 1u64) {
+    for (j in b until 2u64) { h = h +% g(i +% 0u64) +% g(j) }
+  }
+  h
+}

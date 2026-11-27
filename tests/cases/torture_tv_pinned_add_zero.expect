@@ -1,0 +1,12 @@
+>>> pinned 0
+5
+>>> pinned 1
+1
+>>> pinned 18446744073709551615
+1
+>>> pinnedSum 0 0
+23
+>>> pinnedSum 0 1
+13
+>>> pinnedSum 1 0
+0

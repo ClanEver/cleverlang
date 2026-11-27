@@ -332,7 +332,7 @@ def run_program(src_path, calls, d, targets, timeout=120):
         return cpath
 
     opt_c = None
-    if "csan" in targets or "copt" in targets:
+    if "csan" in targets or "copt" in targets or "cstrict" in targets:
         opt_c = os.path.join(d, "opt.c")
         code, so, se = sh([CLEVER, "c", src_path, "--tv=strict", "-o", opt_c], timeout=timeout * 3)
         if code != 0:
@@ -646,7 +646,8 @@ def main():
             return 1
         pick = full[0] if a.which is None else full[a.which]
         # shrink on the failing target only (plus ref)
-        tg = sorted({"ref", pick[1]} if pick[1] in ALL_TARGETS else {"ref", "csan", "copt"})
+        # a `--tv=strict` failure needs only the C emission (`cstrict`: no clang builds)
+        tg = sorted({"ref", pick[1]} if pick[1] in ALL_TARGETS else {"ref", "cstrict"})
         want = [pick]
         print(f"shrinking for {want} on {tg}")
         shrink(p, calls, tg, want, a.budget)

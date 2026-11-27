@@ -1,0 +1,37 @@
+// OPEN (clever-torture seed 338): a translation-validation false rejection, not a miscompile.
+//   clever c tools/torture/known/tv_loop_dead_arm_write.clvr --tv=strict
+//   -> "the sides differ: ite on (eq.64 (and.64 (add.64 (and.64 ..) 1) 1) 0) in [0, 1] against call chain"
+// `v3 = 0` sits in an arm that never runs (`1 == 0`), so `v3` stays 1 through the loop and the
+// optimizer decides `((v3 & 255) + 1) & 1 == 0`. The validator binds every local the loop body
+// writes (syntactically) to a head symbol, so on the first walk the input's `ite` is undecided
+// and the walk throws before the "unchanged at every back edge: walk again with the entry
+// value" narrowing can run. Fix: on a failed first walk, retry with the locals assumed
+// invariant and check them at every back edge (induction); loopRound / loopBoth are in the
+// proven fragment (loopRound_cfip, loopBoth_cfip), so the proofs must follow. With the
+// default --tv=on the function falls back to its unoptimized form; the --tv=off build of the
+// full seed agreed with the interpreter on 135 calls.
+
+
+fun mkBytes(n: U64, s: U64): Bytes {
+  var b = Bytes()
+  b
+}
+fun <T> id(x: T): T = x
+
+
+export fun e0(a0: U128, a1: I64): U64 {
+  var h = 14695981039346656037u64
+  var v3: U64 = 1u64
+  var fuel4 = 1u32
+  while (id(mkBytes(9223372036854775808u64, 1u64)).len == 3u64) decreases (fuel4) {
+    if ((1u32.toU64() == 0u64)) {
+        v3 = 0u64
+    }
+    if (((((v3 & 255u64) + 1u64) & 1u64) == 0u64)) {
+    }
+  }
+  h
+}
+
+
+
