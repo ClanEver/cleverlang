@@ -28,16 +28,16 @@ namespace Clever.Core.Actors
 open Clever.Syntax
 
 def desugar (p : Program) : Except String Program := do
-  let mut out : List Decl := []
+  let mut out : Array Decl := #[]
   for d in p.decls do
     match d with
     | .data dd =>
-      if !dd.isActor then out := out ++ [d]; continue
+      if !dd.isActor then out := out.push d; continue
       for f in dd.fields do
         unless f.mutable do
           throw (f.pos.errorAt s!"the state of `actor class {dd.name}` is `var` fields; write `var {f.name}: ..`")
       let state := dd.fields.map fun f => { f with mutable := false }
-      out := out ++ [.data { dd with fields := state, actorMembers := [] }]
+      out := out.push (.data { dd with fields := state, actorMembers := [] })
       for m in dd.actorMembers do
         if m.isExport || m.isExtern || m.isSuspend || m.isPartial || m.isInline || !m.tparams.isEmpty then
           throw (m.pos.errorAt s!"member `{m.name}` of `actor class {dd.name}` is a plain `fun` (no `export`, `extern`, `suspend`, `partial`, `inline` or type parameters)")
@@ -46,8 +46,8 @@ def desugar (p : Program) : Except String Program := do
             throw (q.pos.errorAt s!"parameter `{q.name}` of `{dd.name}.{m.name}` hides the actor's state field `{q.name}`")
         let fs : List Param := dd.fields.map fun f =>
           { pos := f.pos, name := f.name, mode := .refMut, ty := f.ty }
-        out := out ++ [.func { m with name := dd.name ++ "$" ++ m.name, params := fs ++ m.params }]
-    | _ => out := out ++ [d]
-  pure { decls := out }
+        out := out.push (.func { m with name := dd.name ++ "$" ++ m.name, params := fs ++ m.params })
+    | _ => out := out.push d
+  pure { decls := out.toList }
 
 end Clever.Core.Actors

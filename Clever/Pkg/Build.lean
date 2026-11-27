@@ -281,16 +281,19 @@ def copyFile (src dst : FilePath) (exec : Bool) : IO Unit := do
                              other := { read := true, execution := true } }
   IO.FS.rename tmp dst
 
-/-- The flow cache: entries for `keys` that exist. -/
-def readFlowHits (dir : FilePath) (keys : Array String) : IO (Std.HashMap String ByteArray) := do
-  let mut h : Std.HashMap String ByteArray := {}
-  for k in keys do
-    let p := entryPath dir k ""
-    try
-      let b ← IO.FS.readBinFile p
-      h := h.insert k b
-    catch _ => pure ()
-  return h
+/-- The flow cache: entries for `keys` that exist, read by `jobs` threads at once (each
+read is an open, a read and a close: thousands of them one after the other took longer than
+the rest of a warm build's back end). -/
+def readFlowHits (dir : FilePath) (keys : Array String) (jobs : Nat := 8) :
+    IO (Std.HashMap String ByteArray) := do
+  let chunks := Par.chunks (max 64 ((keys.size + jobs - 1) / max jobs 1)) keys
+  let rs ← pool jobs chunks fun ks => do
+    let mut out : Array (String × ByteArray) := #[]
+    for k in ks do
+      try out := out.push (k, ← IO.FS.readBinFile (entryPath dir k ""))
+      catch _ => pure ()
+    return out
+  return rs.foldl (fun h r => r.foldl (fun h (k, b) => h.insert k b) h) {}
 
 def elapsedMs (t0 : Nat) : IO Nat := do return ((← IO.monoNanosNow) - t0) / 1000000
 
@@ -361,7 +364,7 @@ def build (rq : Request) : IO Result := do
   let (m, fst) ← if lw.enabled then do
       let prep ← phase timing "flow keys" (IO.lazyPure fun _ => Flow.Cache.prepare lw.module lw.wasmLike lw.opts cid)
       let hits ← phase timing "flow cache read" do
-        if rq.useCache then readFlowHits flowDir prep.keys else pure {}
+        if rq.useCache then readFlowHits flowDir prep.keys (← cpuCount) else pure {}
       -- `CLEVER_FLOW_SEQUENTIAL=1`: optimize the misses one after the other (to compare)
       let par := (← IO.getEnv "CLEVER_FLOW_SEQUENTIAL") != some "1"
       let r ← phase timing "optimize" (IO.lazyPure fun _ => Flow.Cache.optimizeCached prep hits par)

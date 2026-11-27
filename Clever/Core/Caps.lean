@@ -34,12 +34,12 @@ def desugar (p : Syntax.Program) : Except String Syntax.Program := do
   let datas := p.decls.filterMap fun d => match d with
     | .data dd => some dd
     | _ => none
-  let mut out : List Syntax.Decl := []
+  let mut out : Array Syntax.Decl := #[]
   for d in p.decls do
     match d with
     | .data dd =>
       match dd.capModel with
-      | none => out := out ++ [d]
+      | none => out := out.push d
       | some (mp, m) =>
         let some md := datas.find? (·.name == m)
           | throw (mp.errorAt s!"cap class {dd.name}: its model `{m}` is not a `data` type of this program")
@@ -47,9 +47,9 @@ def desugar (p : Syntax.Program) : Except String Syntax.Program := do
           throw (mp.errorAt s!"cap class {dd.name}: its model `{m}` is a capability; a model is plain data")
         let members := dd.capMembers.map fun f =>
           Syntax.Decl.func { f with name := dd.name ++ "$" ++ f.name }
-        out := out ++ [.data { dd with fields := md.fields, capMembers := [] }] ++ members
-    | _ => out := out ++ [d]
-  pure { decls := out }
+        out := out.push (.data { dd with fields := md.fields, capMembers := [] }) ++ members.toArray
+    | _ => out := out.push d
+  pure { decls := out.toList }
 
 /-! ## Core: substitution of the model -/
 
@@ -291,7 +291,7 @@ def runHost (p : Program) (caps : List (String × String)) : Except String Progr
     | .ref q | .refMut q => (capIn affCaps q.ty).isNone
     | .val e | .refTemp e => (capIn affCaps e.ty).isNone
   let args : List CallArg → List CallArg := (·.filter keep)
-  let mut funcs : List Func := []
+  let mut funcs : Array Func := #[]
   for f in p.funcs do
     -- an erased capability has no value to move: by-value capabilities (attenuations) are
     -- model-mode only for now (SPEC-v3 §4.13)
@@ -309,11 +309,11 @@ def runHost (p : Program) (caps : List (String × String)) : Except String Progr
     let ensures := f'.ensures
     let params := f'.params.filter fun q => (capIn affCaps q.ty).isNone
     match isMember f with
-    | some _ => funcs := funcs ++ [{ f' with name := callee f.name, params, ensures, isPure := false }]
-    | none => funcs := funcs ++ [{ f' with params, ensures }]
+    | some _ => funcs := funcs.push { f' with name := callee f.name, params, ensures, isPure := false }
+    | none => funcs := funcs.push { f' with params, ensures }
   pure { p with
     datas := p.datas.filter fun d => (affCaps.lookup d.name).isNone
-    funcs, laws := [] }
+    funcs := funcs.toList, laws := [] }
 
 /-! ## World capabilities (SPEC-v3 §4.4: `Io` and its fields)
 
