@@ -531,7 +531,16 @@ export fun rolled(n: U32): U64 {
   ("a requires that calls (no ghost code for it)", "
 fun small(x: U64): Bool = x < 100
 fun half(x: U64): U64 requires small(x) && x != 7 = x / 2
-export fun viaCall(x: U64): U64 = if (x < 100 && x != 7) { half(x) } else { 0 }")]
+export fun viaCall(x: U64): U64 = if (x < 100 && x != 7) { half(x) } else { 0 }"),
+  -- clever-torture seed 285: inside the loop `i < 1` pins `i` to 0; the optimizer passes
+  -- `0` to `g` and the validator's `0 + i` must fold to the same constant (`addZeroKeeps`)
+  ("a path that pins a value read through `0 + x` (clever-torture seed 285)", "
+fun g(n: U64): U64 = n *% 3u64
+export fun pinned(a: U64): U64 {
+  var h = 1u64
+  for (i in a until 1u64) { h = g(0u64 +% i) }
+  h
+}")]
 
 def main : IO Unit := do
   for c in cases do runCase c

@@ -646,8 +646,8 @@ theorem binAdd_spec {E : Env} {cfg : Cfg} {rec : Side → BinOp → W → Nat �
   rw [hs1] at h
   split at h
   · next hc =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hc
-    obtain ⟨hib0, hhi⟩ := hc
+    simp only [addZeroKeeps, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hc
+    obtain ⟨hib0, hhi, -⟩ := hc
     obtain ⟨-, hb0⟩ := hib 0 hib0
     ok_step h as ra' st2 h2
     obtain ⟨hs2, hra'⟩ := rangeOf_spec hinv hp ha h2

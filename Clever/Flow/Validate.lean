@@ -359,11 +359,16 @@ def binMul (s : Side) (op : BinOp) (w : W) (a b : Nat) : M (Nat × Rng) := do
         Rng.hull (← rangeOf s b) (Rng.exact 0))
   binNode s op w a b
 
+/-- `a + 0` is `a` itself when `a`'s interval `r` here fits the width, unless the path pins `a`
+to one value: then the sum is that constant (`binNode` folds it), as the optimizer writes it
+(`for (i in x until 1) { f(0 + i) }` is `f(0)`). -/
+def addZeroKeeps (r : Rng) (w : W) : Bool := decide (r.hi ≤ w.mask) && r.lo != r.hi
+
 /-- The rewrites of `a + b` (`ib`: `b`'s constant): `a + 0`, and constants re-associated to
 the right, recursing with `rec`; otherwise the node. -/
 def binAdd (rec : Side → BinOp → W → Nat → Nat → M (Nat × Rng)) (s : Side) (w : W) (a b : Nat)
     (ib : Option Nat) : M (Nat × Rng) := do
-  if ib == some 0 && (← rangeOf s a).hi ≤ w.mask then return (a, ← rangeOf s a)
+  if ib == some 0 && addZeroKeeps (← rangeOf s a) w then return (a, ← rangeOf s a)
   if let some c₂ := ib then
     if let .bin .add w' x c₁ ← node a then
       if w' == w then
