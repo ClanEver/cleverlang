@@ -1,5 +1,6 @@
 import Std.Data.HashMap
 import Std.Data.HashSet
+import Clever.Par
 import Clever.Core.Core
 import Clever.Core.ParOutline
 import Clever.Core.Walk
@@ -3795,26 +3796,32 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
     let sh (g : Func) : Func := { g with body := mapSites (base + ·) g.body }
     (fs.push (sh r.1, r.2.1) ++ (r.2.2.1.map fun t => (sh t, ({} : Notes))).toArray,
      sites ++ r.2.2.2)
-  let mut imps : Array Import := #[]
-  for f in p.funcs do
+  -- each function is lowered on its own (`lowerFunc` numbers its sites locally), in
+  -- parallel tasks; the results are added in program order (`add` renumbers the sites), and
+  -- the first error in that order is the error, as when lowered one after the other
+  let lowerOne (f : Core.Func) :
+      Except String (Option Import × List (Func × Notes × List Func × Array Site)) := do
     if f.isExtern then
-      imps := imps.push (lowerImport f)
       -- an extern with `requires` (or an inline MMIO op) is called through a wrapper
-      unless f.requires.isEmpty && !isMmioExtern f do
-        (fs, sites) := add fs sites (← lowerFunc ctx f (callTarget f) (.wrapper f.name .extern) false)
-    else match f.body with
-      | some b =>
-        if f.requires.isEmpty && !hostChecked env f then
-          (fs, sites) := add fs sites (← lowerFunc ctx f f.name (.body b) f.isExport)
-        else
-          -- v1 §6.3: `f` checks the clauses and calls `f$impl`, the body; `f` keeps the
-          -- export name
-          let impl := Core.implName f.name
-          if (p.findFunc? impl).isSome then
-            throw s!"Lower: function name `{impl}` is reserved for the body of `{f.name}`"
-          (fs, sites) := add fs sites (← lowerFunc ctx f f.name (.wrapper impl .direct) f.isExport)
-          (fs, sites) := add fs sites (← lowerFunc ctx f impl (.body b) false)
-      | none => throw s!"Lower: function `{f.name}` has no body"
+      if f.requires.isEmpty && !isMmioExtern f then return (some (lowerImport f), [])
+      return (some (lowerImport f), [← lowerFunc ctx f (callTarget f) (.wrapper f.name .extern) false])
+    match f.body with
+    | some b =>
+      if f.requires.isEmpty && !hostChecked env f then
+        return (none, [← lowerFunc ctx f f.name (.body b) f.isExport])
+      else
+        -- v1 §6.3: `f` checks the clauses and calls `f$impl`, the body; `f` keeps the
+        -- export name
+        let impl := Core.implName f.name
+        if (p.findFunc? impl).isSome then
+          throw s!"Lower: function name `{impl}` is reserved for the body of `{f.name}`"
+        let w ← lowerFunc ctx f f.name (.wrapper impl .direct) f.isExport
+        return (none, [w, ← lowerFunc ctx f impl (.body b) false])
+    | none => throw s!"Lower: function `{f.name}` has no body"
+  let mut imps : Array Import := #[]
+  for (im?, rs) in ← Par.parMapE lowerOne p.funcs.toArray (minChunk := 2) do
+    if let some im := im? then imps := imps.push im
+    for r in rs do (fs, sites) := add fs sites r
   let datas := p.consts.filterMap fun c =>
     if c.ty.isAggregate then some (constSeg env c) else none
   -- heap values (SPEC-v3 §2.4): the shared empty block, the literals, the helpers and, when

@@ -1,3 +1,4 @@
+import Clever.Par
 import Clever.Core.Walk
 import Clever.Prim.Hw
 import Std.Data.HashMap
@@ -723,7 +724,9 @@ barriers inserted, and what was done per function. A program without any `Secret
 without `declassify` comes back unchanged. -/
 def checkWithReport (p : Program) : Except String (Program × List FuncReport) := do
   checkConstantTime p
-  let rs ← p.funcs.mapM (checkFunc p)
+  -- every function on its own, in parallel tasks (the first error in program order is the
+  -- error, as with `mapM`)
+  let rs := (← Par.parMapE (checkFunc p) p.funcs.toArray).toList
   let laws ← p.laws.mapM (checkLaw p)
   pure ({ p with funcs := rs.map (·.1), laws }, rs.map (·.2))
 

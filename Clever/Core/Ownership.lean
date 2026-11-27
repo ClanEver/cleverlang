@@ -1,3 +1,4 @@
+import Clever.Par
 import Clever.Core.Core
 
 /-!
@@ -386,7 +387,9 @@ end
 Returns `.ok ()` or the first violation as `"line:col: message"`. -/
 def checkProgram (p : Program) : Except String Unit := do
   let ctx (w : String) : Ctx := { funcs := p.funcs, where_ := w }
-  for f in p.funcs do
+  -- every function on its own, in parallel tasks (the first error in program order is the
+  -- error, as one after the other)
+  let checkFunc (f : Func) : Except String Unit := do
     let mut seen : List String := []
     for q in f.params do
       if seen.contains q.name then .error (f.pos.errorAt s!"duplicate parameter `{q.name}` of `{f.name}`")
@@ -405,6 +408,7 @@ def checkProgram (p : Program) : Except String Unit := do
       (f.params.filter (·.mode == .refMut)).map fun q => (s!"old.{q.name}", Binder.param .ref)
     for e in f.ensures do
       ((chkE e.pos e.claim).run (ctx s!"`ensures` of `{f.name}`")).run' (extra ++ init)
+  discard <| Par.parMapE checkFunc p.funcs.toArray
   for l in p.laws do
     for q in l.params do
       if q.mode != .own then

@@ -1,3 +1,4 @@
+import Clever.Par
 import Clever.Core.Core
 import Clever.Core.Ownership
 import Clever.Core.ParOutline
@@ -483,7 +484,9 @@ def checkProgram (prog : Program) : Except String Unit := do
         let direct := if body.any (heapWorkS (RecordEnv.isHeapTy prog.datas)) then
           some ((body.findSome? (heapWhatS prog.datas)).getD "a heap value") else none
         if let some what := parBad callees direct then parErr q what
-  for f in prog.funcs do
+  -- every function on its own, in parallel tasks (the first error in program order is the
+  -- error, as one after the other)
+  let checkFunc (f : Func) : Except String Unit := do
     if let some b := f.body then
       let hasHeapArg := match f.instOf with
         | some (_, args) => args.any (RecordEnv.isHeapTy prog.datas)
@@ -491,6 +494,7 @@ def checkProgram (prog : Program) : Except String Unit := do
       let ctx : Ctx := { where_ := s!"function `{f.name}`", env := (RecordEnv.isHeapTy prog.datas),
                          inst := hasHeapArg || f.genericBody, datas := prog.datas }
       ((expr f.pos b).run ctx).run' {}
+  discard <| Par.parMapE checkFunc prog.funcs.toArray
   -- a heap value cannot be moved by a contract clause (Elab rejects it; checked again here)
   for f in prog.funcs do
     for r in f.requires do
