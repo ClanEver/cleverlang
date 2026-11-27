@@ -2573,7 +2573,8 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
     (roots : List String) : ElabM Value := do
   -- the functions reached from the initializer, elaborated; a call back into a function
   -- being elaborated (or a recursion) is a cycle
-  let mut seen : List String := []
+  -- (`seen` is a set: it was a list read only with `contains`)
+  let mut seen : Std.HashSet String := {}
   let mut usesComptime := false
   let mut todo : List (String × List String) := roots.eraseDups.map (·, [c])
   while !todo.isEmpty do
@@ -2581,7 +2582,7 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
     todo := todo.tail
     -- recursion is allowed (SPEC-v3 §7.3): each function is elaborated once
     if seen.contains f then continue
-    seen := f :: seen
+    seen := seen.insert f
     if (← get).funBusy.contains f then
       throwAt pos s!"cyclic constant: `{c}` calls `{f}`, which uses `{c}` ({" → ".intercalate ((f :: path).reverse ++ [c])})"
     let some (.func d) ← findDecl? f | throwAt pos s!"unknown function `{f}`"
@@ -2618,7 +2619,7 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
       let some (.func d) ← findDecl? g | continue
       if let some why := Comptime.notCallable d then
         throwAt pos s!"compile-time evaluation of `{c}` reaches `{g}`: {why}"
-      seen := g :: seen
+      seen := seen.insert g
       elabFunc d
       more := true
       for (h, _) in ((← get).callGraph.lookup g).getD [] do
