@@ -1,0 +1,42 @@
+>>> andNull false true
+false
+>>> andNull false false
+false
+>>> andNull true false
+true
+>>> andNull true true
+false
+>>> orNonNull true true
+true
+>>> orNonNull true false
+true
+>>> orNonNull false true
+true
+>>> orNonNull false false
+false
+>>> iteScalar false true
+3
+>>> iteScalar true false
+1
+>>> iteScalar true true
+2
+>>> iteTuple false true
+20
+>>> iteTuple true false
+11
+>>> iteTuple true true
+10
+>>> iteAgg false true
+9
+>>> iteAgg true false
+107
+>>> iteAgg true true
+7
+>>> whenArm true true
+5
+>>> whenArm false false
+10
+>>> whenArm false true
+20
+>>> whileCondNoLeak 5000
+5000

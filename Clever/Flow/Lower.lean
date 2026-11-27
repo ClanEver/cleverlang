@@ -1868,7 +1868,7 @@ partial def scalar (e : Core.Expr) : M (Option Operand) := do
   | .ite _ (.boolLit _ b) th el => scalar (if b then th else el)
   | .ite t c th el =>
     let cv ← need (← scalar c)
-    iteScheme t cv (scalar th) (scalar el)
+    iteScheme t cv (withHeapScope (scalar th)) (withHeapScope (scalar el))
   | .block _ ss r => cowBlock ss r scalar
   | .unreachable t =>
     trapNow .unreachable
@@ -1948,8 +1948,8 @@ partial def casesArms (d : Core.DataDef) (tw : W) (tag : LocalId) (arms : List C
           | none => pure (some cv)
           | some c0 => some <$> bin .or .w1 c0 cv "is"
       let cond ← need c
-      let (_, tb) ← collect (body arm.body)
-      let (_, eb) ← collect (casesArms d tw tag rest dflt body)
+      let (_, tb) ← collect (withHeapScope (body arm.body))
+      let (_, eb) ← collect (withHeapScope (casesArms d tw tag rest dflt body))
       emit (.ite cond tb eb)
 
 /-- Apply a primitive: one fresh temp per result. -/
@@ -1975,8 +1975,8 @@ partial def multi (e : Core.Expr) : M (List Operand) := do
       let arm (x : Core.Expr) : M Unit := do
         let vs ← multi x
         for (s, v) in slots.zip vs do emit (.mov s v)
-      let (_, tb) ← collect (arm th)
-      let (_, eb) ← collect (arm el)
+      let (_, tb) ← collect (withHeapScope (arm th))
+      let (_, eb) ← collect (withHeapScope (arm el))
       emit (.ite cv tb eb)
       pure (slots.map Operand.local)
     | .block _ ss r => cowBlock ss r multi
@@ -2526,7 +2526,7 @@ partial def binary (op : Core.BinOp) (l r : Core.Expr) : M (Option Operand) := d
   match op with
   | .and | .or =>
     let lv ← need (← scalar l)
-    some <$> shortCircuit op lv (do need (← scalar r))
+    some <$> shortCircuit op lv (withHeapScope (do need (← scalar r)))
   | _ =>
     let lv ← need (← scalar l)
     let lv ← if pureE r then pure lv else stabilize lv
@@ -2719,8 +2719,8 @@ partial def aggInto (e : Core.Expr) (dst : Addr) (isFresh : Bool) : M Unit := do
   | .ite _ (.boolLit _ b) th el => aggInto (if b then th else el) dst isFresh
   | .ite _ c th el =>
     let cv ← need (← scalar c)
-    let (_, tb) ← collect (aggInto th dst isFresh)
-    let (_, eb) ← collect (aggInto el dst isFresh)
+    let (_, tb) ← collect (withHeapScope (aggInto th dst isFresh))
+    let (_, eb) ← collect (withHeapScope (aggInto el dst isFresh))
     emit (.ite cv tb eb)
   | .block _ ss r => cowBlock ss r (aggInto · dst isFresh)
   | .unreachable _ => trapNow .unreachable
@@ -3318,7 +3318,7 @@ partial def stmtLower (s : Core.Stmt) : M Unit := do
     let exit ← newLabel "while_end"
     let lp ← newLabel "while"
     let (_, b) ← collect do
-      let cv ← need (← scalar c)
+      let cv ← withHeapScope (need (← scalar c))
       let nc ← fresh (.bv .w1) "stop"
       emit (.not nc .w1 cv)
       emit (.brIf (.local nc) exit)
@@ -3338,12 +3338,12 @@ partial def stmtLower (s : Core.Stmt) : M Unit := do
     let exit ← newLabel "while_end"
     let lp ← newLabel "while"
     let (_, b) ← collect do
-      let cv ← need (← scalar c)
+      let cv ← withHeapScope (need (← scalar c))
       let nc ← fresh (.bv .w1) "stop"
       emit (.not nc .w1 cv)
       emit (.brIf (.local nc) exit)
       let curT ← fresh (.bv mw) "cur"
-      emit (.mov curT (← need (← scalar m)))
+      emit (.mov curT (← withHeapScope (need (← scalar m))))
       let cur : Operand := .local curT
       let (_, chk) ← collect do
         let bad ← bin .uge mw cur (.local prev) "bad"

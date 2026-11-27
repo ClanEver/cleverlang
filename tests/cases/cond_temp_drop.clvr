@@ -1,0 +1,60 @@
+// Regression test: heap-bearing temporaries created inside conditional branches (`&&`, `||`,
+// `if`/`else`, `when`, and `while` conditions) must be dropped inside the branch that created
+// them — never unconditionally after the branch (which used to dereference a NULL slot pointer
+// when the branch was skipped) and never leaked across `while` iterations.
+
+@limits(heap = 64 KiB)
+
+data Pair(val ok: Bool, val tag: U64)
+
+enum Choice {
+  Skip,
+  Check
+}
+
+fun makeOpt(flag: Bool): Bytes? {
+  if (flag) {
+    var b = Bytes()
+    for (i in 0u64 until 64u64) { b.push((i & 255u64).truncU8()) }
+    b
+  } else {
+    null
+  }
+}
+
+export fun andNull(a: Bool, flag: Bool): Bool =
+  a && makeOpt(flag) == null
+
+export fun orNonNull(a: Bool, flag: Bool): Bool =
+  a || makeOpt(flag) != null
+
+export fun iteScalar(c: Bool, flag: Bool): U64 =
+  if (c) (if (makeOpt(flag) == null) 1u64 else 2u64) else 3u64
+
+export fun iteTuple(c: Bool, flag: Bool): U64 {
+  val (ok, n) = if (c) (makeOpt(flag) == null, 10u64) else (false, 20u64)
+  if (ok) n + 1u64 else n
+}
+
+export fun iteAgg(c: Bool, flag: Bool): U64 {
+  val p = if (c) Pair(makeOpt(flag) == null, 7u64) else Pair(false, 9u64)
+  if (p.ok) p.tag + 100u64 else p.tag
+}
+
+export fun whenArm(skip: Bool, flag: Bool): U64 {
+  val ch = if (skip) Choice.Skip else Choice.Check
+  when (ch) {
+    Choice.Skip -> 5u64
+    Choice.Check -> if (makeOpt(flag) == null) 10u64 else 20u64
+  }
+}
+
+// 5000 iterations * 64 B = 320 KiB > 64 KiB heap limit: proves each `while` condition
+// temporary is dropped every iteration rather than leaked until function exit.
+export fun whileCondNoLeak(iters: U64): U64 {
+  var i = 0u64
+  while (i < iters && makeOpt(true) != null) decreases (iters - i) {
+    i = i + 1u64
+  }
+  i
+}
