@@ -3,12 +3,15 @@
 # build (§7.3) of one 2,048-term MSM at c = 9 (tests/perf/drivers/vesta_msm.c, region =
 # the MSM alone). The total check executions are pinned in checks.toml.
 
+# Re-pinned 2026-11-27: f12fa503 compound fact splitting hits roundBuckets linear budget
+# on 4 extra checks (37 -> 41 static, 363 -> 402 dynamic) while cutting total MSM checks
+# from 923,094 -> 860,996 (checks.toml).
 [[expect]]
 name  = "vesta roundBuckets static trap sites"     # §10 checks row
 kind  = "static"
 build = "clever c lib/crypto/vesta.clvr"
 fn    = "roundBuckets"
-value = 37
+value = 41
 tolerance = 0
 
 [[expect]]
@@ -59,7 +62,7 @@ driver = "tests/perf/drivers/vesta_msm.c"
 setup  = "python3 bench/crypto/pasta/msm_census.py --data-only --n 2048"
 args   = ["{setup}", "2048", "9"]
 stdout = "{setup}.expect"
-value  = 363
+value  = 402
 tolerance = 0
 
 # Hardware counters: skipped in the OrbStack VM (no PMU). Not pinned until measured on a

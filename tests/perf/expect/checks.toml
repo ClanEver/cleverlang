@@ -25,11 +25,16 @@
 # pairLevelChords and the complete-formula retry). The per-function pins and every count pin
 # are unchanged.
 
+# Re-pinned 2026-11-27: after f12fa503 (compound &&/||/! fact splitting & stronger ensures
+# propagation), total vesta static trap sites moved 890 -> 935 (roundBuckets 37 -> 41 on
+# linear-solver query/path budget), while dynamic MSM check executions improved 923,094 ->
+# 860,996 (-62,098) and loop_buf_len improved 12 -> 5.
+
 [[expect]]
 name  = "vesta static trap sites"
 kind  = "static"
 build = "clever c lib/crypto/vesta.clvr"
-value = 890
+value = 935
 tolerance = 0
 
 [[expect]]
@@ -59,7 +64,7 @@ driver = "tests/perf/drivers/vesta_msm.c"
 setup = "python3 bench/crypto/pasta/msm_census.py --data-only --n 2048"
 args  = ["{setup}", "2048", "9"]
 stdout = "{setup}.expect"
-value = 923094
+value = 860996
 tolerance = 0
 
 # SPEC-v3 §1.2: a value class's invariant is a fact about its field inside a function taking
@@ -84,5 +89,5 @@ tolerance = 0
 name  = "loop length facts: loop_buf_len static trap sites"
 kind  = "static"
 build = "clever c tests/cases/loop_buf_len.clvr"
-value = 12
+value = 5
 tolerance = 0
