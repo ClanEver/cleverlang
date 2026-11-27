@@ -293,9 +293,12 @@ private partial def defsOf (acc : Std.HashMap LocalId Inst) : List Inst → Std.
       | _ => acc
     defsOf acc rest
 
-/-- The environment of `f` in module `m`. -/
-def envOf (m : Module) (f : Func) : Env := Id.run do
-  let hwFuncs := m.funcs.foldl (fun s g => if g.hw.isSome then s.insert g.name else s) {}
+/-- The `@hw` functions of `m` (`envOf`). -/
+def hwFuncsOf (m : Module) : Std.HashSet String :=
+  m.funcs.foldl (fun s g => if g.hw.isSome then s.insert g.name else s) {}
+
+/-- `envOf m f`, given `hwFuncsOf m` (computed once per module by `Sched.run`). -/
+def envOfWith (hwFuncs : Std.HashSet String) (f : Func) : Env := Id.run do
   let base : Env := { hwFuncs }
   let writes := countWrites base {} f.body
   let mut stable : Std.HashSet LocalId := {}
@@ -320,6 +323,9 @@ def envOf (m : Module) (f : Func) : Env := Id.run do
           if let some r := roots.get? s then roots := roots.insert d r
         | _ => pure ()
   pure { roots, stable, hwFuncs }
+
+/-- The environment of `f` in module `m`. -/
+def envOf (m : Module) (f : Func) : Env := envOfWith (hwFuncsOf m) f
 
 /-! ## The validator (§6.2) -/
 
@@ -561,5 +567,12 @@ end
 /-- Validate a scheduled function against the original. -/
 def checkFunc (m : Module) (before after : Func) : Except String Unit :=
   checkList (envOf m before) before.name before.body after.body
+
+/-- `checkFunc m` with `hwFuncsOf m` computed once (`checkFuncWith_eq`). -/
+def checkFuncWith (hwFuncs : Std.HashSet String) (before after : Func) : Except String Unit :=
+  checkList (envOfWith hwFuncs before) before.name before.body after.body
+
+theorem checkFuncWith_eq (m : Module) (before after : Func) :
+    checkFuncWith (hwFuncsOf m) before after = checkFunc m before after := rfl
 
 end Clever.Flow.Sched

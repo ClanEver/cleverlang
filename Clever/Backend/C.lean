@@ -7,6 +7,7 @@ import Clever.Flow.TailCall
 import Clever.Prim.Hw
 import Clever.Prim.GpuHw
 import Clever.Hash.Fast
+import Clever.Par
 
 /-!
 # Clever.Backend.C — Flow (legalized for `.c`) → C source
@@ -2400,8 +2401,9 @@ def emitCSplitWith (dialect : Dialect) (m : Flow.Module) (host : HostOpts := {})
       let k := if b == 1 then 0 else ((Hash.Fast.lanes f.name.toUTF8).1.toNat % b)
       unitOf := unitOf.insert f.name (if b == 1 then g else s!"{g}_{k}")
   let unitNames := ((placed.map fun f => unitOf.getD f.name "main").eraseDups.toArray.qsort (· < ·)).toList
-  let mut units : List (String × String) := []
-  for u in unitNames do
+  -- each unit on its own (in parallel tasks; the units stay in name order, and the first
+  -- error in that order is the error)
+  let mkUnit (u : String) : Except String (String × String) := do
     let defs := ((placed.filter fun f => unitOf.getD f.name "" == u).toArray.qsort (fun a b => a.name < b.name)).toList
     -- the inline copies this unit needs, transitively
     let mut copies : Std.HashSet String := {}
@@ -2473,7 +2475,8 @@ def emitCSplitWith (dialect : Dialect) (m : Flow.Module) (host : HostOpts := {})
       (if dataDecls.isEmpty then [] else dataDecls ++ [""]) ++
       (if protos.isEmpty then [] else protos ++ [""]) ++
       parTramps ++ bodies
-    units := units ++ [(u, "\n".intercalate lines ++ "\n")]
+    return (u, "\n".intercalate lines ++ "\n")
+  let units := (← Par.parMapE mkUnit unitNames.toArray (minChunk := 1)).toList
   let rtUnit := ("rt", "\n".intercalate rtLines ++ "\n")
   let needsRt := !freestanding && (allInsts0.any (· matches .par ..) || tasksPar)
   return { sharedH, dataC, units := units ++ [rtUnit], exportSigs, exportProtos, needsRt, tasksPar }

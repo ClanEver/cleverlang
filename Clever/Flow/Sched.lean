@@ -1,3 +1,4 @@
+import Clever.Par
 import Clever.Flow.SchedCheck
 
 /-!
@@ -341,16 +342,24 @@ def schedFunc (m : Module) (f : Func) : Func × FuncLog :=
   let ((body, _), log) := (schedList (envOf m f) f.body).run { func := f.name }
   ({ f with body }, log)
 
+/-- `schedFunc m` with `hwFuncsOf m` computed once. -/
+def schedFuncWith (hwFuncs : Std.HashSet String) (f : Func) : Func × FuncLog :=
+  let ((body, _), log) := (schedList (envOfWith hwFuncs f) f.body).run { func := f.name }
+  ({ f with body }, log)
+
+/-- Schedule one function and validate the result (`checkFunc`, through `checkFuncWith_eq`). -/
+def schedCheckedWith (hwFuncs : Std.HashSet String) (f : Func) : Except String (Func × FuncLog) := do
+  let (g, log) := schedFuncWith hwFuncs f
+  if log.regions > 0 then checkFuncWith hwFuncs f g
+  return (g, log)
+
 /-- Schedule every function of `m` and validate each against its input (§6.2); a rejection
 is an internal compiler error. -/
 def run (m : Module) : Except String (Module × List FuncLog) := do
-  let mut fs : Array Func := #[]
-  let mut logs : Array FuncLog := #[]
-  for f in m.funcs do
-    let (g, log) := schedFunc m f
-    if log.regions > 0 then checkFunc m f g
-    fs := fs.push g
-    logs := logs.push log
-  return ({ m with funcs := fs.toList }, logs.toList)
+  -- every function on its own (in parallel tasks); the first rejection in module order is
+  -- the error, as when they are scheduled one after the other
+  let hw := hwFuncsOf m
+  let rs ← Par.parMapE (schedCheckedWith hw) m.funcs.toArray
+  return ({ m with funcs := (rs.map (·.1)).toList }, (rs.map (·.2)).toList)
 
 end Clever.Flow.Sched

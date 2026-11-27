@@ -1062,6 +1062,12 @@ structure St where
   /-- `decls` by name, the first declaration of each name (`findDecl?`); built by `declIndex`
   where the state is made. Empty: `findDecl?` searches `decls`. -/
   declIx    : Std.HashMap String Syntax.Decl := {}
+  /-- Every `m` with a declaration named `X$m` (`decls`), and those of operator functions;
+  built by `suffixIndex` with `declIx` (`elabExtMethod?`, `elabOperator?`). Read only when
+  `sfxIx` is set; otherwise those scan `decls`. -/
+  extSfx    : Std.HashSet String := {}
+  opSfx     : Std.HashSet String := {}
+  sfxIx     : Bool := false
   consts    : List Const := []
   /-- `consts.map fun c => (c.name, c.value)`, kept with `consts` (read for every range). -/
   cvals     : List (String × Value) := []
@@ -1167,6 +1173,21 @@ def inInstance {α} (n : String) (act : ElabM α) : ElabM α :=
 /-- Name ↦ the first declaration of that name (what `List.find?` on `decls` returns). -/
 def declIndex (ds : List Syntax.Decl) : Std.HashMap String Syntax.Decl :=
   ds.foldl (fun h d => if h.contains d.name then h else h.insert d.name d) {}
+
+/-- The suffixes `m` of the declarations named `X$m` (for every `$` of the name): `n.endsWith
+("$" ++ m)` for some declaration `n` exactly when `m` is in the set. Also those of operator
+functions. -/
+def suffixIndex (ds : List Syntax.Decl) : Std.HashSet String × Std.HashSet String :=
+  ds.foldl (fun (ext, ops) d =>
+    let parts := (d.name.splitOn "$").tail
+    let sfx : List String := (List.range parts.length).map fun k => "$".intercalate (parts.drop k)
+    let isOp := match d with | .func f => f.isOperator | _ => false
+    (sfx.foldl (·.insert ·) ext, if isOp then sfx.foldl (·.insert ·) ops else ops)) ({}, {})
+
+/-- The initial elaboration state of `ds`, its indexes built. -/
+def initSt (ds : List Syntax.Decl) : St :=
+  let (extSfx, opSfx) := suffixIndex ds
+  { decls := ds, declIx := declIndex ds, extSfx, opSfx, sfxIx := true }
 
 def findDecl? (n : String) : ElabM (Option Syntax.Decl) := do
   let s ← get
@@ -5165,9 +5186,10 @@ partial def elabOperator? (p : Pos) (on : String) (args : List Syntax.Expr) (exp
     ElabM (Option Expr) := do
   let some a := args.head? | return none
   if needsContext a then return none
-  unless (← get).decls.any fun d => match d with
-      | .func f => f.isOperator && f.name.endsWith ("$" ++ on)
-      | _ => false do return none
+  unless (let s := (← get); if s.sfxIx then s.opSfx.contains on
+      else s.decls.any fun d => match d with
+        | .func f => f.isOperator && f.name.endsWith ("$" ++ on)
+        | _ => false) do return none
   let saved ← get
   let t? ← peekTy? a
   set saved
@@ -7370,7 +7392,8 @@ capability whose member `m` exists (SPEC-v3 §4.4): the call `R$m(recv, args)`. 
 partial def elabExtMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM (Option Expr) := do
   -- only when some extension function or member is called `m` (so builtin methods cost nothing)
-  unless (← get).decls.any (·.name.endsWith ("$" ++ m)) do return none
+  unless (let s := (← get); if s.sfxIx then s.extSfx.contains m
+      else s.decls.any (·.name.endsWith ("$" ++ m))) do return none
   -- the receiver's type, without keeping this elaboration
   let st ← get
   let rt ← peekTy? recv
@@ -9035,8 +9058,9 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       | .error e => throw e
     -- `String` becomes `Bytes` for everything after elaboration (SPEC-v3 §2.2)
     pure (Strings.erase { p1 with funcs })
-  let (p, s) ← act.run { decls := prog.decls, declIx := declIndex prog.decls, traits := traitInfos, impls := implInfos,
-                         index := if index || script.isSome then some #[] else none, script }
+  let (p, s) ← act.run { initSt prog.decls with
+    traits := traitInfos, impls := implInfos,
+    index := if index || script.isSome then some #[] else none, script := script }
   pure (p, s.index.getD #[])
 
 def elabProgram (prog : Syntax.Program) : Except String Program :=
@@ -9058,6 +9082,6 @@ def evalMacroCall (prog : Syntax.Program) (e : Syntax.Expr) : Except String Valu
       let x ← elabExpr e (some ty)
       pure (x, (← get).f.calls)
     evalAtCompileTime "generate" e.pos ty init (calls.map (·.1))
-  act.run' { decls := prog.decls, declIx := declIndex prog.decls, traits := traitInfos, impls := implInfos }
+  act.run' { initSt prog.decls with traits := traitInfos, impls := implInfos }
 
 end Clever.Core.Elab

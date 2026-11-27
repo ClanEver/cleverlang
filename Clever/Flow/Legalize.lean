@@ -1,3 +1,4 @@
+import Clever.Par
 import Std.Data.HashMap
 import Clever.Flow.IR
 import Clever.Flow.LegalizeLimb
@@ -313,7 +314,9 @@ wasm/w32 restrictions. Does not check dominance of temps. -/
 def validate (t : Option Target) (m : Module) (allowVec : Bool := false)
     (allowIdx64 : Bool := false) : Except String Unit := do
   let exact := t == none || t == some .c
-  for f in m.funcs do validateFunc m t exact f allowVec allowIdx64
+  -- every function on its own, in parallel tasks; the first failure in module order is the
+  -- error, as one after the other
+  discard <| Par.parMapE (fun f => validateFunc m t exact f allowVec allowIdx64) m.funcs.toArray
   if let some t := t then
     for i in m.imports do
       for ty in i.params ++ i.results do
