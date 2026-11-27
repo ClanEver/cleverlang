@@ -210,10 +210,15 @@ generic functions among themselves). Errors are `"line:col: message"`. -/
 def check (funcs : List Func) (norm : String → String := id) (env : RecordEnv := []) :
     Except String (List Func) := do
   let names := funcs.map (·.name)
-  let find (n : String) : Option Func := funcs.find? (·.name == n)
+  -- `find?` (the first function of a name) and each one's callees, through maps built once
+  let ix : Std.HashMap String Func :=
+    funcs.foldl (fun h f => if h.contains f.name then h else h.insert f.name f) {}
+  let find (n : String) : Option Func := ix.get? n
   let bodyCalls (f : Func) : List (String × Pos) :=
     ((f.body.map callsOf).getD []).map fun (c, p) => (norm c, p)
-  let succ (n : String) : List String := ((find n).map fun f => (bodyCalls f).map (·.1)).getD []
+  let succIx : Std.HashMap String (List String) :=
+    ix.fold (fun h n f => h.insert n ((bodyCalls f).map (·.1))) {}
+  let succ (n : String) : List String := succIx.getD n []
   let comps := sccs names succ
   let mut groups : List (String × List String) := []
   for comp in comps do

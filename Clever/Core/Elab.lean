@@ -2322,7 +2322,7 @@ partial def lockedStateOk (t : Ty) : ElabM Bool := do
   | .record n =>
     if n.startsWith "Atomic$" || n.startsWith "Locked$" || n.startsWith "ActorRef$" ||
        n.startsWith "Task$" || n.startsWith "Channel$" then return false
-    let some d := (← get).datas.find? (·.name == n) | return false
+    let some d := RecordEnv.find? (← get).datas n | return false
     if d.isEnum then return false
     d.fields.allM (lockedStateOk ·.ty)
   | _ => pure false
@@ -2456,7 +2456,7 @@ partial def heapRecE (t : Ty) : ElabM Bool := do
     | _ =>
       -- the built-in records of SPEC-v3 §10.12 (`Atomic<T>`, `Locked<A>`)
       if n.startsWith "Atomic$" || n.startsWith "Locked$" then
-        match (← get).datas.find? (·.name == n) with
+        match RecordEnv.find? (← get).datas n with
         | some dd => dd.fields.anyM fun f => heapTyE f.ty
         | none => pure false
       else pure false
@@ -2684,7 +2684,7 @@ partial def getConst (p : Pos) (n : String) : ElabM Const := do
 
 partial def getData (p : Pos) (n : String) : ElabM DataDef := do
   let s ← get
-  if let some d := s.datas.find? (·.name == n) then return d
+  if let some d := RecordEnv.find? s.datas n then return d
   if s.dataBusy.contains n then throwAt p s!"record `{n}` is defined in terms of itself"
   let some (.data d) ← findDecl? n | throwAt p s!"unknown record `{n}`"
   modify fun s => { s with dataBusy := n :: s.dataBusy }
@@ -3920,7 +3920,7 @@ partial def taskLoanOk (t : Ty) : ElabM Bool := do
   | .record n =>
     if n.startsWith "Atomic$" || n.startsWith "Locked$" || n.startsWith "ActorRef$" ||
        n.startsWith "Task$" || n.startsWith "Channel$" then return false
-    let some d := (← get).datas.find? (·.name == n) | return false
+    let some d := RecordEnv.find? (← get).datas n | return false
     if d.isEnum then return false
     d.fields.allM (taskLoanOk ·.ty)
   | t => pure (taskInlineElement t || t.isUnit)
@@ -5261,9 +5261,10 @@ partial def elabCmpTrait? (p : Pos) (op : Syntax.BinOp) (l r : Syntax.Expr) :
 partial def elabSetOperator? (p : Pos) (lv : Syntax.LValue) (v : Syntax.Expr) :
     ElabM (Option Expr) := do
   let .index _ base idx := lv | return none
-  unless (← get).decls.any fun d => match d with
-      | .func f => f.isOperator && f.name.endsWith "$set"
-      | _ => false do return none
+  unless (let s := (← get); if s.sfxIx then s.opSfx.contains "set"
+      else s.decls.any fun d => match d with
+        | .func f => f.isOperator && f.name.endsWith "$set"
+        | _ => false) do return none
   let be := lvalueExpr base
   let saved ← get
   let t? ← peekTy? be
@@ -7630,7 +7631,7 @@ partial def enumDefOf (p : Pos) (t : Ty) : ElabM DataDef := do
 /-- Resolve an `enum` declaration (SPEC-v3 §1.2), once. -/
 partial def getEnum (p : Pos) (n : String) : ElabM DataDef := do
   let s ← get
-  if let some d := s.datas.find? (·.name == n) then return d
+  if let some d := RecordEnv.find? s.datas n then return d
   -- an enum being declared, named by one of its own fields (directly or through the fields
   -- of the types those name): a recursive enum (SPEC-v3 §1.7 D4), whose field is boxed
   if s.dataBusy.contains n then
@@ -8829,7 +8830,7 @@ partial def visitRecord (datas : List DataDef) (posOf : String → Pos) (path : 
   if path.contains n then
     let cyc := (path.reverse.dropWhile (· != n)) ++ [n]
     throwAt (posOf n) s!"record `{n}` contains itself ({" → ".intercalate cyc}); records must have finite size"
-  let some d := datas.find? (·.name == n) | pure ()
+  let some d := RecordEnv.find? datas n | pure ()
   -- a boxed field (SPEC-v3 §1.7 D4) is a pointer to a cell: it does not hold its type inline
   for f in d.fields ++ d.variants.flatMap (·.fields.filter (!·.boxed)) do
     for r in tyRecords f.ty do visitRecord datas posOf (n :: path) r

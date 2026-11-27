@@ -93,7 +93,10 @@ def check (p : Program) : Except String Unit := do
     let callee : String → String := fun n => (ps.lookup n).getD n
     let p' : Program := { p with funcs := p.funcs.map (Caps.substFunc id callee id id) }
     let names := p'.funcs.map (·.name)
-    let succ (n : String) : List String := ((p'.findFunc? n).map callees).getD []
+    -- (`findFunc?`, the first function of a name, and its callees through a map)
+    let succIx : Std.HashMap String (List String) := p'.funcs.foldl (fun h f =>
+      if h.contains f.name then h else h.insert f.name (callees f)) {}
+    let succ (n : String) : List String := succIx.getD n []
     for comp in Recursion.sccs names succ do
       let isCycle := match comp with
         | [x] => (succ x).contains x

@@ -937,7 +937,7 @@ def recordEnv (p : Program) : RecordEnv := p.datas
 
 def findFunc? (p : Program) (n : String) : Option Func := p.funcs.find? (·.name == n)
 def findConst? (p : Program) (n : String) : Option Const := p.consts.find? (·.name == n)
-def findData? (p : Program) (n : String) : Option DataDef := p.datas.find? (·.name == n)
+def findData? (p : Program) (n : String) : Option DataDef := RecordEnv.find? p.datas n
 def findLaw? (p : Program) (n : String) : Option Law := p.laws.find? (·.name == n)
 
 def exports (p : Program) : List Func := p.funcs.filter (·.isExport)

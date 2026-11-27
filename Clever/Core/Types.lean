@@ -1,4 +1,5 @@
 import Clever.Prim.SoftFloat
+import Std.Data.HashMap
 
 /-!
 # Clever.Core.Types — semantic types of Clever v0
@@ -450,8 +451,85 @@ end DataDef
 not (directly or indirectly) recursive, so layout computations terminate. -/
 abbrev RecordEnv := List DataDef
 
+/-- A first-match index of one record environment: what `RecordEnv.find?` runs on. `env`
+is kept so that the list cannot be freed while it is cached: the same address is then the
+same (immutable) list. -/
+structure RecordEnv.FindIx where
+  env : List DataDef
+  ix  : Std.HashMap String DataDef
+  /-- Sizes (`0`) and alignments (`1`) of record and enum types in `env` (`layoutMemo`). -/
+  memo : Std.HashMap (UInt8 × Ty) Nat := {}
+
+/-- One cached index per thread slot (by thread id): the passes that run in parallel tasks
+look up records constantly, and one shared reference would be contended. -/
+initialize RecordEnv.findIxRefs : Array (IO.Ref (Option RecordEnv.FindIx)) ←
+  (List.range 64).toArray.mapM fun _ => IO.mkRef none
+
+/-- The first definition of each name. -/
+def RecordEnv.firstIx (env : List DataDef) : Std.HashMap String DataDef :=
+  env.foldl (fun h d => if h.contains d.name then h else h.insert d.name d) {}
+
+/-- Fewer than `k` elements? -/
+def RecordEnv.shorter : List DataDef → Nat → Bool
+  | [], _ => true
+  | _ :: _, 0 => false
+  | _ :: xs, k + 1 => RecordEnv.shorter xs k
+
+/-- `RecordEnv.find?` as compiled: the first definition of the name, from an index of the
+environment built once and kept for the last environment looked in (a program's passes look
+in the same list thousands of times; a linear search over every record made the layout and
+heap queries of large programs quadratic). Equal to `List.find?`: the index keeps the first
+definition of each name. -/
+unsafe def RecordEnv.findImpl (env : RecordEnv) (name : String) : Option DataDef :=
+  if RecordEnv.shorter env 16 then List.find? (·.name == name) env else
+  unsafeBaseIO do
+    let tid ← IO.getTID
+    let some ref := RecordEnv.findIxRefs[(tid % 64).toNat]? | return List.find? (·.name == name) env
+    let cached ← ref.get
+    let ix ← match cached with
+      | some c => if ptrAddrUnsafe c.env == ptrAddrUnsafe env then pure c.ix else build ref
+      | none => build ref
+    pure (ix.get? name)
+where
+  build (ref : IO.Ref (Option RecordEnv.FindIx)) : BaseIO (Std.HashMap String DataDef) := do
+    let ix := RecordEnv.firstIx env
+    ref.set (some { env, ix })
+    pure ix
+
+@[implemented_by RecordEnv.findImpl]
 def RecordEnv.find? (env : RecordEnv) (name : String) : Option DataDef :=
   List.find? (·.name == name) env
+
+/-- `layoutMemo` as compiled: the value of `compute` for `(env, kind, t)` is kept in the
+calling thread's slot while that slot holds `env` (the same list: `FindIx.env` keeps it
+alive). `compute` is a function of `(env, kind, t)` only (`Ty.sizeOf`, `Ty.alignOf`). -/
+unsafe def RecordEnv.layoutMemoImpl (env : RecordEnv) (kind : UInt8) (t : Ty)
+    (compute : Unit → Nat) : Nat :=
+  if RecordEnv.shorter env 16 then compute () else
+  unsafeBaseIO do
+    let tid ← IO.getTID
+    let some ref := RecordEnv.findIxRefs[(tid % 64).toNat]? | return compute ()
+    if let some c ← ref.get then
+      if ptrAddrUnsafe c.env == ptrAddrUnsafe env then
+        if let some v := c.memo.get? (kind, t) then return v
+    let v := compute ()
+    -- the slot again: `compute` may have filled it (or another environment taken it)
+    match ← ref.get with
+    | some c =>
+      if ptrAddrUnsafe c.env == ptrAddrUnsafe env then
+        ref.set (some { c with memo := c.memo.insert (kind, t) v })
+      else
+        ref.set (some { env, ix := RecordEnv.firstIx env, memo := ({} : Std.HashMap _ _).insert (kind, t) v })
+    | none =>
+      ref.set (some { env, ix := RecordEnv.firstIx env, memo := ({} : Std.HashMap _ _).insert (kind, t) v })
+    return v
+
+/-- `compute ()`: the layout queries of a record or enum type go through it, so that the
+compiled code computes each type's size and alignment once per environment
+(`layoutMemoImpl`). -/
+@[implemented_by RecordEnv.layoutMemoImpl]
+def RecordEnv.layoutMemo (_env : RecordEnv) (_kind : UInt8) (_t : Ty) (compute : Unit → Nat) : Nat :=
+  compute ()
 
 /-- A generic type's definition at the type arguments `args` (SPEC-v3 §3.2): its field types
 with the type parameters substituted. -/
@@ -516,7 +594,7 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
   | .slice _ | .tuple _ | .tvar _ => 0
   -- a heap handle is an address in an 8-byte slot on every target (SPEC-v3 §2.4)
   | .buf _ | .str | .rawPtr => 8
-  | .record r =>
+  | t@(.record r) => RecordEnv.layoutMemo env 0 t fun _ =>
     match env.find? r with
     | none => 0
     | some d =>
@@ -524,7 +602,7 @@ partial def Ty.sizeOf (env : RecordEnv) : Ty → Nat
         let fa := Ty.alignOf env f.ty
         (alignUp off fa + Ty.sizeOf env f.ty, max al fa)) (0, max d.align 1)
       alignUp end_ al
-  | t@(.adt ..) =>
+  | t@(.adt ..) => RecordEnv.layoutMemo env 0 t fun _ =>
     match env.enumDef? t with
     | none => 0
     | some d =>
@@ -551,11 +629,11 @@ partial def Ty.alignOf (env : RecordEnv) : Ty → Nat
   | .vec l _ => l.bytes
   | .slice _ | .tuple _ | .tvar _ => 1
   | .buf _ | .str | .rawPtr => 8
-  | .record r =>
+  | t@(.record r) => RecordEnv.layoutMemo env 1 t fun _ =>
     match env.find? r with
     | none => 1
     | some d => d.fields.foldl (fun al f => max al (Ty.alignOf env f.ty)) (max d.align 1)
-  | t@(.adt ..) =>
+  | t@(.adt ..) => RecordEnv.layoutMemo env 1 t fun _ =>
     match env.enumDef? t with
     | none => 1
     | some d => d.variants.foldl (fun al v => v.fields.foldl (fun al f =>

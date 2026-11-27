@@ -450,15 +450,19 @@ partial def heapFuncs (prog : Program) : List String := Id.run do
     f.name.startsWith "clv$locked$" ||
     f.params.any (fun q => env q.ty && q.mode == .own) || env f.ret ||
       f.codeExprs.any (heapWorkE env)
-  let mut out := direct.map (·.name)
+  -- the same rounds, membership through a set and each function's callees computed once
+  let mut out : Array String := (direct.map (·.name)).toArray
+  let mut inOut : Std.HashSet String := out.foldl (·.insert ·) {}
+  let calls := prog.funcs.map fun f => (f.name, f.codeExprs.map (·.callees))
   let mut changed := true
   while changed do
     changed := false
-    for f in prog.funcs do
-      if !out.contains f.name && f.codeExprs.any (·.callees.any out.contains) then
-        out := out ++ [f.name]
+    for (n, cs) in calls do
+      if !inOut.contains n && cs.any (·.any inOut.contains) then
+        out := out.push n
+        inOut := inOut.insert n
         changed := true
-  out
+  out.toList
 
 /-- Check every function body (SPEC-v3 §2.3). -/
 def checkProgram (prog : Program) : Except String Unit := do
