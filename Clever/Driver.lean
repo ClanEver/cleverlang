@@ -241,6 +241,18 @@ def gpuPrelude : String := include_str "Prelude/gpu.clvr"
 def identsOf (toks : Array Syntax.Token) : List String :=
   toks.toList.filterMap fun t => match t.tok with | .ident n => some n | _ => none
 
+/-- The identifiers of a token stream, as a set (`finishParse` builds it once). -/
+def identSet (toks : Array Syntax.Token) : Std.HashSet String :=
+  toks.foldl (fun s t => match t.tok with | .ident n => s.insert n | _ => s) {}
+
+/-- Does the token stream name one of `names`? (`(identsOf toks).any names.contains`, through
+`ids?`, the stream's `identSet`, when given.) -/
+def mentions (ids? : Option (Std.HashSet String)) (toks : Array Syntax.Token)
+    (names : List String) : Bool :=
+  match ids? with
+  | some ids => names.any ids.contains
+  | none => (identsOf toks).any names.contains
+
 /-- The text of `Clever/Prelude/text.clvr`: the string formatters and UTF-8 checks (SPEC-v3
 §2.2, §2.7). It is part of the same prelude; a program that has a string template or names
 `String` uses the functions its desugaring calls. (`include_str` is not a tracked input: edit
@@ -336,7 +348,8 @@ def ordTextPrelude : String := include_str "Prelude/ord_text.clvr"
 derives a trait, and declares none of the three itself; a program that does neither is
 unchanged. -/
 def withOrdPrelude (prog : Syntax.Program) (src : String)
-    (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
+    (toks? : Option (Array Syntax.Token) := none) (ids? : Option (Std.HashSet String) := none) :
+    Except String Syntax.Program := do
   let names := ["Eq", "Ord", "Ordering"]
   if prog.decls.any fun d => names.contains d.name then return prog
   let derives := prog.decls.any fun d => match d with
@@ -346,7 +359,7 @@ def withOrdPrelude (prog : Syntax.Program) (src : String)
   let userToks ← match toks? with
     | some t => pure t
     | none => Syntax.Lexer.tokenize src
-  unless derives || (identsOf userToks).any names.contains do return prog
+  unless derives || mentions ids? userToks names do return prog
   let pre ← (Syntax.Parser.parseProgram ordPrelude).mapError (s!"Clever/Prelude/ord.clvr:" ++ ·)
   -- `Eq`/`Ord` of `String` and `Bytes` for a program that names one as a type argument
   -- (SPEC-v3 §2.13: `Buf<String>` sorts); others are unchanged
@@ -366,7 +379,8 @@ def showPrelude : String := include_str "Prelude/show.clvr"
 /-- `prog` with `Clever/Prelude/show.clvr` appended when it names `Show` (a derive does) and
 does not declare it; other programs are unchanged. -/
 def withShowPrelude (prog : Syntax.Program) (src : String)
-    (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
+    (toks? : Option (Array Syntax.Token) := none) (ids? : Option (Std.HashSet String) := none) :
+    Except String Syntax.Program := do
   if prog.decls.any (·.name == "Show") then return prog
   let derives := prog.decls.any fun d => match d with
     | .data dd => dd.derives.any (·.2 == "Show")
@@ -375,7 +389,7 @@ def withShowPrelude (prog : Syntax.Program) (src : String)
   let userToks ← match toks? with
     | some t => pure t
     | none => Syntax.Lexer.tokenize src
-  unless derives || (identsOf userToks).contains "Show" do return prog
+  unless derives || mentions ids? userToks ["Show"] do return prog
   let pre ← (Syntax.Parser.parseProgram showPrelude).mapError (s!"Clever/Prelude/show.clvr:" ++ ·)
   return ⟨prog.decls ++ pre.decls⟩
 
@@ -387,7 +401,8 @@ def codecPrelude : String := include_str "Prelude/codec.clvr"
 /-- `prog` with `Clever/Prelude/codec.clvr` appended when it names one of its declarations (a
 `@derive(Codec<..>)` names `Codec`) and declares none of them; other programs are unchanged. -/
 def withCodecPrelude (prog : Syntax.Program) (src : String)
-    (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
+    (toks? : Option (Array Syntax.Token) := none) (ids? : Option (Std.HashSet String) := none) :
+    Except String Syntax.Program := do
   let names := ["Codec", "Scale", "Compact", "Decoded", "DecodeError", "CompactInt",
     "scaleEncode", "scaleDecode", "scaleCompactPut", "scaleCompactGet", "codecIsPrefix"]
   if prog.decls.any fun d => names.contains d.name then return prog
@@ -398,7 +413,7 @@ def withCodecPrelude (prog : Syntax.Program) (src : String)
   let userToks ← match toks? with
     | some t => pure t
     | none => Syntax.Lexer.tokenize src
-  unless derives || (identsOf userToks).any names.contains do return prog
+  unless derives || mentions ids? userToks names do return prog
   let pre ← (Syntax.Parser.parseProgram codecPrelude).mapError (s!"Clever/Prelude/codec.clvr:" ++ ·)
   return ⟨prog.decls ++ pre.decls⟩
 
@@ -429,7 +444,8 @@ def ioPrelude : String := include_str "Prelude/io.clvr"
 (they refer to each other through extension functions, so they come together). A program
 that declares one of those names itself keeps its own declarations and gets none. -/
 def withIoPrelude (prog : Syntax.Program) (src : String)
-    (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
+    (toks? : Option (Array Syntax.Token) := none) (ids? : Option (Std.HashSet String) := none) :
+    Except String Syntax.Program := do
   let toks ← Syntax.Lexer.tokenize ioPrelude
   let pre ← (Syntax.Parser.parseTokens toks).mapError (s!"Clever/Prelude/io.clvr:" ++ ·)
   let names := pre.decls.map (·.name)
@@ -438,7 +454,7 @@ def withIoPrelude (prog : Syntax.Program) (src : String)
   let userToks ← match toks? with
     | some t => pure t
     | none => Syntax.Lexer.tokenize src
-  let used := (identsOf userToks).any names.contains
+  let used := mentions ids? userToks names
   if !used then return prog
   return ⟨prog.decls ++ pre.decls⟩
 
@@ -447,12 +463,12 @@ def unsafePrelude : String := include_str "Prelude/unsafe.clvr"
 
 /-- `prog` with the declarations of the unsafe prelude when it names `Perm`, `RawPtr` or
 `unsafe` (and declares none of the prelude's names itself). -/
-def withUnsafePrelude (prog : Syntax.Program) (toks : Array Syntax.Token) :
-    Except String Syntax.Program := do
+def withUnsafePrelude (prog : Syntax.Program) (toks : Array Syntax.Token)
+    (ids? : Option (Std.HashSet String) := none) : Except String Syntax.Program := do
   let pre ← (Syntax.Parser.parseProgram unsafePrelude).mapError (s!"Clever/Prelude/unsafe.clvr:" ++ ·)
   let names := pre.decls.map (·.name)
   if prog.decls.any (names.contains ·.name) then return prog
-  unless (identsOf toks).any (["Perm", "RawPtr", "unsafe"].contains ·) do return prog
+  unless mentions ids? toks ["Perm", "RawPtr", "unsafe"] do return prog
   return ⟨prog.decls ++ pre.decls⟩
 
 /-- The text of `Clever/Prelude/mmio.clvr`: hardware MMIO capability and barriers.
@@ -461,12 +477,12 @@ def mmioPrelude : String := include_str "Prelude/mmio.clvr"
 
 /-- `prog` with the declarations of the MMIO prelude when it names `Mmio` or `MmioRegion`
 (and declares none of the prelude's names itself). -/
-def withMmioPrelude (prog : Syntax.Program) (toks : Array Syntax.Token) :
-    Except String Syntax.Program := do
+def withMmioPrelude (prog : Syntax.Program) (toks : Array Syntax.Token)
+    (ids? : Option (Std.HashSet String) := none) : Except String Syntax.Program := do
   let pre ← (Syntax.Parser.parseProgram mmioPrelude).mapError (s!"Clever/Prelude/mmio.clvr:" ++ ·)
   let names := pre.decls.map (·.name)
   if prog.decls.any (names.contains ·.name) then return prog
-  unless (identsOf toks).any (["Mmio", "MmioRegion"].contains ·) do return prog
+  unless mentions ids? toks ["Mmio", "MmioRegion"] do return prog
   return ⟨prog.decls ++ pre.decls⟩
 
 /-- A resolved package build (`Pkg.resolve`) as a surface AST with the prelude
@@ -490,8 +506,11 @@ def finishParse (prog : Syntax.Program) (src : String)
     | some t => pure t
     | none => Syntax.Lexer.tokenize src
   let (prog, toks) ← withJsonPrelude prog toks
+  -- the identifiers once, as a set, for the preludes' membership tests
+  let ids := some (identSet toks)
   withOrdPrelude (← withShowPrelude (← withCodecPrelude
-    (← withMmioPrelude (← withIoPrelude (← withUnsafePrelude (← withPrelude prog src toks) toks) src toks) toks) src toks) src toks) src toks
+    (← withMmioPrelude (← withIoPrelude (← withUnsafePrelude (← withPrelude prog src toks) toks ids)
+      src toks ids) toks ids) src toks ids) src toks ids) src toks ids
 
 /-- `parse`, also returning the package resolution of a combined source (`sealPackages`
 needs it; resolving lexes and parses every file again). -/
