@@ -149,6 +149,66 @@ grep -q 'up to date' "$T/i.log" || bad "inc: a no-op rebuild was not up to date"
 [[ $ms -lt 150 ]] || bad "inc: a no-op rebuild took $ms ms"
 ok "cache: cached = --no-cache C, one edit -> 1 unit ($cached/$N cached, Flow $hits/$M), no-op ${ms} ms"
 
+# ---- 6. invalidation across packages: after each edit the cached build writes exactly the
+#      C of a --no-cache build, and the binary prints the new results
+mkdir -p "$T/s6/lib6" "$T/s6/app6"
+printf '[package]\nname = "lib6"\n' > "$T/s6/lib6/clever.toml"
+printf '[package]\nname = "app6"\n\n[deps]\nlib6 = { path = "../lib6" }\n\n[[bin]]\nname = "app6"\nentry = "main.clvr"\n' \
+  > "$T/s6/app6/clever.toml"
+cat > "$T/s6/lib6/lib.clvr" <<'EOF'
+package lib6
+
+fun scale(x: U64): U64 = x *% 3u64
+
+fun <T> pick(a: T, b: T, first: Bool): T = if (first) { a } else { b }
+
+fun safeDiv(x: U64, y: U64): U64 = if (y == 0u64) { 0u64 } else { x / y }
+EOF
+cat > "$T/s6/app6/main.clvr" <<'EOF'
+package app6
+
+import lib6.*
+
+fun main(io: Io) {
+  io.out.printU64(scale(7u64))
+  io.out.printU64(pick(11u64, 22u64, false))
+  io.out.printU64(safeDiv(100u64, 7u64))
+}
+EOF
+app6="$T/s6/app6"
+# check6 NAME WANT: cached build = --no-cache build (C units), and the binary prints WANT
+check6() {
+  local name=$1 want=$2
+  rm -rf "$T/c6" "$T/n6"
+  CLEVER_BUILD_DUMP="$T/c6" "$C" build "$app6" --no-lock > "$T/s6.log" 2>&1 || { bad "$name: cached build"; cat "$T/s6.log"; return; }
+  local got
+  got=$("$app6/build/app6" | tr '\n' ' ')
+  CLEVER_BUILD_DUMP="$T/n6" "$C" build "$app6" --no-lock --no-cache > "$T/s6n.log" 2>&1 || { bad "$name: --no-cache build"; cat "$T/s6n.log"; return; }
+  diff -r "$T/c6" "$T/n6" > /dev/null || bad "$name: cached and --no-cache C differ"
+  [[ "$got" == "$want" ]] || bad "$name: printed '$got', want '$want'"
+}
+check6 "invalidation: cold" "21 22 14 "
+# a second --no-cache build writes the same C (no output depends on task scheduling)
+CLEVER_BUILD_DUMP="$T/n6b" "$C" build "$app6" --no-lock --no-cache > /dev/null 2>&1
+diff -r "$T/n6" "$T/n6b" > /dev/null || bad "invalidation: two --no-cache builds wrote different C"
+# a signature change in a dependency (and its call site)
+sed -i.bak 's/fun scale(x: U64): U64 = x \*% 3u64/fun scale(x: U64, k: U64): U64 = x *% k/' "$T/s6/lib6/lib.clvr"
+sed -i.bak 's/scale(7u64)/scale(7u64, 5u64)/' "$app6/main.clvr"
+check6 "invalidation: dependency signature" "35 22 14 "
+# an inferred effect change: safeDiv can now trap (division by zero), its callers with it
+sed -i.bak 's/fun safeDiv(x: U64, y: U64): U64 = if (y == 0u64) { 0u64 } else { x \/ y }/fun safeDiv(x: U64, y: U64): U64 = x \/ y/' "$T/s6/lib6/lib.clvr"
+check6 "invalidation: inferred effect" "35 22 14 "
+# a generic of a dependency, instantiated in the root package, edited
+sed -i.bak 's/= if (first) { a } else { b }/= if (first) { b } else { a }/' "$T/s6/lib6/lib.clvr"
+check6 "invalidation: generic across packages" "35 11 14 "
+# lines shifted above every function of the root package
+{ head -1 "$app6/main.clvr"; printf '\n// three\n// more\n// lines\n'; tail -n +2 "$app6/main.clvr"; } > "$T/m6.tmp"
+mv "$T/m6.tmp" "$app6/main.clvr"
+check6 "invalidation: line shift" "35 11 14 "
+grep -q 'scale(x: U64, k: U64)' "$T/s6/lib6/lib.clvr" && grep -q '= x / y' "$T/s6/lib6/lib.clvr" \
+  || bad "invalidation: the edits were not applied"
+ok "invalidation: signature, effect, generic, line shift: cached = --no-cache C; repeated --no-cache builds identical"
+
 # ---- freestanding: a relocatable object with no undefined symbol
 mkdir -p "$T/fs"
 cat > "$T/fs/clever.toml" <<'EOF'
