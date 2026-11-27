@@ -93,7 +93,9 @@ def Item.render (i : Item) : String :=
 
 /-- The package whose file holds line `ln` of the combined source. -/
 def pkgOfLine (r : Resolved) (ln : Nat) : Option String :=
-  (r.segs.find? fun s => s.start ≤ ln && ln < s.start + (s.text.splitOn "\n").length).map (·.pkg)
+  -- (a file of `k` newlines has `k + 1` lines: `(text.splitOn "\n").length`, counted)
+  (r.segs.find? fun s => s.start ≤ ln &&
+    ln < s.start + s.text.foldl (fun n c => if c == '\n' then n + 1 else n) 1).map (·.pkg)
 
 /-- The package a definition of the program belongs to. A gname `a/b::x` is in package `a.b`;
 anything else (an extern, a prelude function, the root package's own names) is looked up in

@@ -2,6 +2,7 @@ import Std.Data.HashMap
 import Std.Data.HashSet
 import Clever.Syntax.Parser
 import Clever.Syntax.Parse.Packages
+import Clever.Par
 
 /-!
 # Clever.Pkg.Resolve — packages, imports, visibility (SPEC-v3 §8.1, stage PK1)
@@ -810,7 +811,9 @@ def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
   checkIsolation files rootPkg
   let t ← tables opts files
   -- rename every declaration, remembering what it references
-  let mut all : Array (Decl × List String × PFile) := #[]
+  -- the declarations to rename, then each renamed on its own in parallel tasks (in order;
+  -- the first error in that order is the error)
+  let mut todo : Array (Decl × PFile) := #[]
   for f in files do
     for d in f.decls do
       let root := isRoot opts rootPkg f
@@ -821,8 +824,10 @@ def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
         | _ => pure ()
       if root && opts.wholePackage then
         if let .law _ := d then continue
-      let (d', refs) ← renameDecl t opts rootPkg f d
-      all := all.push (d', refs, f)
+      todo := todo.push (d, f)
+  let renamed ← Par.parMapE (fun (d, f) => renameDecl t opts rootPkg f d) todo (minChunk := 8)
+  let all : Array (Decl × List String × PFile) :=
+    (renamed.zip todo).map fun ((d', refs), (_, f)) => (d', refs, f)
   -- reachability from the root files (a worklist over names)
   let globals : Std.HashSet String := t.decls.foldl (fun s g => s.insert g.gname) {}
   let mut byName : Std.HashMap String (List Nat) := {}

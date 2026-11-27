@@ -3822,8 +3822,9 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
   for (im?, rs) in ← Par.parMapE lowerOne p.funcs.toArray (minChunk := 2) do
     if let some im := im? then imps := imps.push im
     for r in rs do (fs, sites) := add fs sites r
-  let datas := p.consts.filterMap fun c =>
-    if c.ty.isAggregate then some (constSeg env c) else none
+  -- (each constant's bytes on its own, in parallel tasks)
+  let datas := (Par.parMap (fun c => constSeg env c)
+    (p.consts.filter (·.ty.isAggregate)).toArray (minChunk := 1)).toList
   -- heap values (SPEC-v3 §2.4): the shared empty block, the literals, the helpers and, when
   -- an export passes or returns one, the host ABI
   let mut datas := datas

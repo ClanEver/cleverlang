@@ -20,8 +20,9 @@ def chunks {α} (n : Nat) (xs : Array α) : Array (Array α) := Id.run do
     i := i + n
   return out
 
-/-- Chunk size for `size` items: about 64 tasks, at least `minChunk` items each. -/
-def chunkSize (size minChunk : Nat) : Nat := max minChunk ((size + 63) / 64)
+/-- Chunk size for `size` items: about 256 tasks (small chunks keep one large item from
+holding up a whole chunk), at least `minChunk` items each. -/
+def chunkSize (size minChunk : Nat) : Nat := max minChunk ((size + 255) / 256)
 
 /-- `xs.mapM f` (in `Except`), the chunks evaluated in parallel tasks; see the module doc. -/
 def parMapE {ε α β} (f : α → Except ε β) (xs : Array α) (minChunk : Nat := 4) :
