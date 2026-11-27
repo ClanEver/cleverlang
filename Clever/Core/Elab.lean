@@ -1069,6 +1069,8 @@ structure St where
   opSfx     : Std.HashSet String := {}
   sfxIx     : Bool := false
   consts    : List Const := []
+  /-- `consts` by name (`getConst`), kept with `consts`. -/
+  constIx   : Std.HashMap String Const := {}
   /-- `consts.map fun c => (c.name, c.value)`, kept with `consts` (read for every range). -/
   cvals     : List (String × Value) := []
   constBusy : List String := []
@@ -1377,12 +1379,15 @@ def scalarMethodNames : List String :=
 
 /-- A help line for `unknown method m`: a built-in method or an extension function
 (`R.m`) spelled alike. -/
-def methodHelp (m : String) : ElabM (Option String) := do
-  let exts := ((← get).decls.map (·.name)).filterMap fun n =>
+def methodHelpOf (decls : List Syntax.Decl) (m : String) : Option String :=
+  let exts := (decls.map (·.name)).filterMap fun n =>
     match n.splitOn "$" with
     | [_, m'] => some m'
     | _ => none
-  return Diag.didYouMean? m (scalarMethodNames ++ exts ++ ["len", "copy"])
+  Diag.didYouMean? m (scalarMethodNames ++ exts ++ ["len", "copy"])
+
+def methodHelp (m : String) : ElabM (Option String) := do
+  return methodHelpOf (← get).decls m
 
 /-- A help line for reading field `n` of a value that has no fields: the method it may mean. -/
 def fieldOnValueHelp? (n : String) (t : Ty) : Option String :=
@@ -2647,7 +2652,8 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
 
 partial def getConst (p : Pos) (n : String) : ElabM Const := do
   let s ← get
-  if let some c := s.consts.find? (·.name == n) then return c
+  if let some c := (if s.constIx.size == s.consts.length then s.constIx.get? n
+      else s.consts.find? (·.name == n)) then return c
   if s.constBusy.contains n then
     let cyc := (s.ctStack.reverse.dropWhile (· != n)) ++ [n]
     throwAt p s!"constant `{n}` is defined in terms of itself ({" → ".intercalate cyc})"
@@ -2666,6 +2672,7 @@ partial def getConst (p : Pos) (n : String) : ElabM Const := do
     else evalAtCompileTime n d.value.pos ty init (calls.map (·.1))
   let c : Const := { pos := d.pos, name := n, ty, init, value }
   modify fun s => { s with consts := s.consts ++ [c], cvals := s.cvals ++ [(c.name, c.value)],
+                           constIx := if s.constIx.contains c.name then s.constIx else s.constIx.insert c.name c,
                            constBusy := s.constBusy.erase n,
                            ctStack := s.ctStack.erase n }
   return c
@@ -6256,7 +6263,7 @@ partial def elabIntrinsic (p : Pos) (op : Intrinsic) (args : List Syntax.Arg) (e
 elaborated (`inr`). Arguments the primitive declares constant are folded into it. -/
 partial def elabPrimMixed (p : Pos) (name : String) (form : Prim.Form)
     (args : List (Sum Syntax.Expr Expr)) (exp : Option Ty) (what : String := "")
-    (unknown : String := "") : ElabM Expr := do
+    (unknown : String := "") (unknownLazy : Option (Unit → String) := none) : ElabM Expr := do
   let what := if what.isEmpty then s!"`{name}`" else what
   -- `shuffle2(a, b, [1, 2, 3, 0])`: the indices are separate constant arguments (§7.1)
   if name == "shuffle" || name == "shuffle2" then
@@ -6288,6 +6295,8 @@ partial def elabPrimMixed (p : Pos) (name : String) (form : Prim.Form)
       return .binary .u64 p .bxor (.binary .u64 p .bxor a b) c
   match Prim.typeOf name form infos with
   | none =>
+    -- `unknownLazy`: the message is built only here, when it is the error
+    if let some u := unknownLazy then throwAt p (u ())
     unless unknown.isEmpty do throwAt p unknown
     let tys := ", ".intercalate (infos.map fun i => (i.ty.map toString).getD "an integer literal")
     throwAt p s!"{what} is not defined for these operands ({tys})"
@@ -7594,9 +7603,11 @@ partial def elabBuiltinMethod (p : Pos) (recv : Syntax.Expr) (m : String)
     let hint := if ["rotl", "rotr", "mulWide", "mulHi", "addCarry", "subBorrow", "select",
         "clz", "ctz", "byteSwap"].contains m then
         s!" (`{m}` is a function: write `{m}(x, ...)`)" else ""
-    let help ← if hint.isEmpty then methodHelp m else pure none
+    -- the help line (a "did you mean" over every method name) only when it is the error
+    let decls := (← get).decls
     elabPrimMixed p m .method (.inl recv :: args.map (.inl ·.value)) exp s!"method `{m}`"
-      (Diag.withHelp? s!"unknown method `{m}`{hint}" help)
+      (unknownLazy := some fun _ =>
+        Diag.withHelp? s!"unknown method `{m}`{hint}" (if hint.isEmpty then methodHelpOf decls m else none))
 
 -- ### Sum types (SPEC-v3 §1, owner `data`)
 
@@ -8987,18 +8998,26 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     -- Generic functions first, among themselves (an instance call `g<T>` is a call of
     -- `g`); then, after Mono, the monomorphic program with every instance.
     let st ← get
+    -- (`find?` and `any` over names through maps and sets: the first function of a name)
+    let funcIx : Std.HashMap String Func :=
+      st.funcs.foldl (fun h f => if h.contains f.name then h else h.insert f.name f) {}
+    let namesOf (fs : List Func) : Std.HashSet String := fs.foldl (·.insert ·.name) {}
     let ordered := prog.decls.filterMap fun d => match d with
-      | .func f => st.funcs.find? (·.name == f.name)
+      | .func f => funcIx.get? f.name
       | _ => none
     -- task bodies lifted from `spawn { }` and the scheduler operations (SPEC-v3 §10.2)
+    let have0 := namesOf ordered
     let ordered := ordered ++ st.funcs.filter fun f =>
-      f.isSuspend && !ordered.any (·.name == f.name)
+      f.isSuspend && !have0.contains f.name
     -- the member externs of locked classes (SPEC-v3 §10.12)
+    let have1 := namesOf ordered
     let ordered := ordered ++ st.funcs.filter fun f =>
-      f.isExtern && f.name.startsWith "clv$locked$" && !ordered.any (·.name == f.name)
+      f.isExtern && f.name.startsWith "clv$locked$" && !have1.contains f.name
     -- lambdas and template copies (SPEC-v3 §3.5), in the order they were made
+    let have2 := namesOf ordered
+    let gen : Std.HashSet String := st.genFuncs.foldl (·.insert ·) {}
     let ordered := ordered ++ st.funcs.filter fun f =>
-      st.genFuncs.contains f.name && !ordered.any (·.name == f.name)
+      gen.contains f.name && !have2.contains f.name
     let norm (c : String) : String := ((st.instances.find? (·.1 == c)).map (·.2.1)).getD c
     let generics ← match Recursion.check (ordered.filter (!·.tparams.isEmpty)) norm st.datas with
       | .ok fs => pure fs
@@ -9026,10 +9045,13 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
     let p0 : Program := {
       heapLimit, codeBudget, loopHints
       consts := prog.decls.flatMap fun d => match d with
-        | .const c => (s.consts.find? (·.name == c.name)).toList | _ => []
-      datas := (prog.decls.flatMap fun d => match d with
-        | .data dd => (s.datas.find? (·.name == dd.name)).toList
-        | .enum ed => (s.datas.find? (·.name == ed.name)).toList
+        | .const c => (if s.constIx.size == s.consts.length then s.constIx.get? c.name
+            else s.consts.find? (·.name == c.name)).toList | _ => []
+      datas := (let dataIx : Std.HashMap String DataDef :=
+          s.datas.foldl (fun h d => if h.contains d.name then h else h.insert d.name d) {}
+        prog.decls.flatMap fun d => match d with
+        | .data dd => (dataIx.get? dd.name).toList
+        | .enum ed => (dataIx.get? ed.name).toList
         | _ => []) ++ s.datas.filter (fun d =>
           d.name.startsWith "Task$" || d.name.startsWith "ActorRef$" || d.name.startsWith "Channel$"
           || d.name.startsWith "Tuple$" || d.name.startsWith "Fn<" || d.name.startsWith "Atomic$" || d.name.startsWith "Locked$")
