@@ -35,7 +35,14 @@ COND = ("b.", "cbz", "cbnz", "tbz", "tbnz")
 
 
 def function_body(asm, name):
-    """Mnemonics (and full lines) of function `name` in clang's arm64 assembly."""
+    """Mnemonics (and full lines) of function `name` in clang's arm64 assembly. An export
+    that handles secret data is a wrapper that calls its body `clv_s_NAME` and then erases the
+    stack (SPEC-v1 §9.7): the expectations are about the body."""
+    body = function_body1(asm, "clv_s_" + name)
+    return body if body else function_body1(asm, name)
+
+
+def function_body1(asm, name):
     lines, on = [], False
     for line in asm.splitlines():
         if line.startswith(f"_{name}:") or line.startswith(f"{name}:"):

@@ -2027,16 +2027,19 @@ def zeroizePrelude (wasm freestanding : Bool) : List String :=
    "  __asm__ __volatile__(\"\" : : \"r\"(p) : \"memory\");",
    "}",
    "/* `n` bytes below the caller's stack pointer, where the frames of the call that just",
-   "   returned were (every frame, spilled register and buffer of the secret computation). */",
-   "static __attribute__((noinline, unused)) void clv_stack_scrub(size_t n) {"] ++
+   "   returned were (every frame, spilled register and buffer of the secret computation):",
+   "   frames of 4 KiB, one below the other (the call is not a tail call, so each frame stays",
+   "   while the next is made), each zeroed on the way back. No alloca, no heap. */",
+   "static __attribute__((noinline, unused)) void clv_stack_scrub(size_t n) {",
+   "  uint8_t buf[4096];"] ++
   (if wasm then [
    "  /* wasm32 (`--stack-first`): the stack is the bottom of linear memory, so the room left",
    "     is the frame's address; keep 4 KiB of it */",
-   "  size_t room = (size_t)(uintptr_t)__builtin_frame_address(0);",
+   "  size_t room = (size_t)(uintptr_t)buf;",
    "  room = room > 4096u ? room - 4096u : 0u;",
-   "  if (n > room) n = room;",
-   "  if (n == 0) return;"] else []) ++
-  ["  clv_zeroize(__builtin_alloca(n), n);",
+   "  if (n > room) n = room;"] else []) ++
+  ["  if (n > sizeof buf) clv_stack_scrub(n - sizeof buf);",
+   "  clv_zeroize(buf, sizeof buf);",
    "}"]
 
 /-- `clv_dit_enter()` / `clv_dit_leave(s)` (`--dit`): set PSTATE.DIT (ARMv8.4 FEAT_DIT: the

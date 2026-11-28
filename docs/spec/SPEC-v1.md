@@ -1462,9 +1462,10 @@ function that handles no secret data (not `@hw`, not `@musttail`).
 
 **Erasure (default on; `--no-zeroize-secrets` turns it off; `clever c`, `wasm`, `wasm-c`,
 `build`).** The C printer emits each entry `f` as `clv_s_f` (`noinline`) behind a wrapper with
-`f`'s own name that calls it and then `clv_stack_scrub(N)`: a `noinline` function that
-`alloca`s `N` bytes, i.e. the region below the caller's stack pointer where the frames of
-the call just were, and zeroes them with `clv_zeroize`. `clv_zeroize` is `memset_s` (Apple,
+`f`'s own name that calls it and then `clv_stack_scrub(N)`: a `noinline` function with a
+4 KiB frame that calls itself (not as a tail call) until its frames cover `N` bytes below the
+caller's stack pointer, where the frames of the call just were, zeroing each with
+`clv_zeroize` on the way back (no `alloca`, no heap: `clever gate`'s `c-heap` stays clean). `clv_zeroize` is `memset_s` (Apple,
 C11 Annex K) or `explicit_bzero` (glibc ≥ 2.25, the BSDs, musl) in hosted native C and
 `__builtin_memset` in freestanding and wasm32 C, followed by `__asm__ volatile("" : : "r"(p)
 : "memory")`, so no optimizer may treat the zeros as dead stores. `N` is the deepest call
