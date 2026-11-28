@@ -433,6 +433,12 @@ structure Module where
   sites   : Array Site := #[]
   /-- The heap and stack limits (SPEC-v3 §2.5); printed into C and wasm as constants. -/
   limits  : Limits := {}
+  /-- The functions that handle secret data (SPEC-v1 §9; a `Secret<..>` parameter, result,
+  binding or record field, as labelled after `Core.Secrecy`): the C printer erases their
+  stack buffers at every return (`--no-zeroize-secrets` turns it off) and, with `--dit`, runs
+  the exported ones with the DIT bit set. Set by `Lower`; not part of the Flow cache's
+  per-function entries (rebuilt from Core on every build). -/
+  secretFns : List String := []
   deriving Repr, BEq, Inhabited
 
 namespace Module

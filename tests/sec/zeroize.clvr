@@ -1,0 +1,20 @@
+// Secret erasure (SPEC-v1 §9.7, tests/sec/run.sh): `seal` copies a secret key into a local
+// array of 64 words (`Array<Secret<U64>, 64>`, too large for registers, so it lives in the
+// frame), mixes it and writes a digest. After the call the stack below the caller holds
+// the expanded key unless the build erases it: tests/sec/zeroize_driver.c scans that
+// region for the words `key[i] ^ (i * 0x9E3779B97F4A7C15)` the frame held.
+
+fun expand(key: &Array<Secret<U64>, 4>, i: U64): Secret<U64> = key[i & 3u64] ^ (i *% 0x9E3779B97F4A7C15u64)
+
+export fun seal(out: &mut Array<Secret<U64>, 4>, key: &Array<Secret<U64>, 4>) {
+  var t: Array<Secret<U64>, 64> = [0; 64]
+  for (i in 0u64 until 64u64) { t[i] = expand(key, i) }
+  var acc: Array<Secret<U64>, 4> = [0, 0, 0, 0]
+  for (r in 0u64 until 4u64) {
+    for (i in 0u64 until 64u64) {
+      val j = (i * 5u64 + r) & 63u64
+      acc[i & 3u64] = (acc[i & 3u64] ^ t[j]) +% rotr(t[i], 7u32)
+    }
+  }
+  for (k in 0u64 until 4u64) { out[k] = acc[k] }
+}

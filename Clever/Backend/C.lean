@@ -221,6 +221,14 @@ structure HostOpts where
   /-- `-g`: the name of the C file being written; the code that is not a Clever statement's
   (function prologues, the runtime) is mapped back to it. -/
   debugCFile : String := "clever.c"
+  /-- Erase the stack buffers of every function that handles secret data at each of its
+  returns (`Module.secretFns`, `clv_zeroize`; SPEC-v1 §9.7). On by default;
+  `--no-zeroize-secrets` turns it off. A module without secrets prints the same C either way. -/
+  zeroize : Bool := true
+  /-- `--dit`: every exported function that handles secret data sets the ARMv8.4 DIT bit
+  (data-independent timing) on entry and restores it on exit, on AArch64 CPUs that have
+  FEAT_DIT (`clv_dit_enter` / `clv_dit_leave`; a no-op elsewhere). -/
+  dit : Bool := false
   deriving Inhabited
 
 /-- The status an export returns after a trap with `--trap=return` (SPEC-v3 §2.4): the
@@ -290,6 +298,11 @@ structure MCtx where
   debugFile : Option String := none
   /-- The functions of the module, for `TailCall.normalize`; empty when none is `musttail`. -/
   funcList : List Func := []
+  /-- The entry points of secret computations (`secretEntries`) ↦ the bytes of stack their
+  wrapper erases after the call (0: no erasure, only DIT). -/
+  scrubFns : Std.HashMap String Nat := {}
+  /-- The entry points run with the DIT bit set (`HostOpts.dit`). -/
+  ditFns : Std.HashSet String := {}
 
 structure PState where
   out       : Array String := #[]
@@ -526,6 +539,10 @@ def retTyName (rs : List VTy) : String :=
 /-- The C function holding the body of a function with a stack check, which is printed as
 `cname` otherwise. No other name starts with `clv_g_` (`validSymbol`). -/
 def guardName (cname : String) : String := "clv_g_" ++ cname
+
+/-- The C function holding the body of an entry point of a secret computation, which is
+printed as `cname` otherwise (`emitFunc`, SPEC-v1 §9.7). No other name starts with `clv_s_`. -/
+def secretBodyName (cname : String) : String := "clv_s_" ++ cname
 
 /-- `return` with a zero value of the results (`--trap=return`: the value is never read). -/
 def zeroReturn (rs : List VTy) : String :=
@@ -1077,6 +1094,31 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     let call := s!"{guardName cname}({", ".intercalate args});"
     pure [(← signature cname f locals) ++ " {", (if f.results.isEmpty then "  " else "  return ") ++ call, "}"]
   let reference := entryLine ++ decls.toList ++ st.stackDecl.toList ++ check ++ voids.toList ++ st.out.toList
+  -- an entry point of a secret computation (SPEC-v1 §9.7): the function is printed under
+  -- `secretBodyName`, never inlined, behind a wrapper with its own name that sets the DIT bit,
+  -- calls it, erases the stack the call used and restores the DIT bit
+  let entry := (mc.scrubFns.get? f.name).isSome || mc.ditFns.contains f.name
+  if entry && f.hw.isNone && tailCalls.isEmpty then
+    let bname := secretBodyName cname
+    let bodyAttr := "static __attribute__((noinline, unused)) " ++ (if mc.freestanding then "CLV_FREESTANDING_FN " else "")
+    let (first, guardWrap) ← if fc.guarded then
+        let args := (f.params.filterMap fun p => (locals.get? p).map lname) ++ ["clv_stack_limit()"]
+        let call := s!"{guardName cname}({", ".intercalate args});"
+        pure ([hdr, sig ++ " {"] ++ reference ++ ["}"],
+          [bodyAttr ++ (← signature bname f locals) ++ " {", (if f.results.isEmpty then "  " else "  return ") ++ call, "}"])
+      else
+        pure ([hdr, bodyAttr ++ (← signature bname f locals) ++ " {"] ++ reference ++ ["}"], [])
+    let args := ", ".intercalate (f.params.filterMap fun p => (locals.get? p).map lname)
+    let dit := mc.ditFns.contains f.name
+    let scrub := (mc.scrubFns.get? f.name).getD 0
+    let wsig := (if mc.freestanding then "CLV_FREESTANDING_FN " else "") ++ (← signature cname f locals)
+    let wrap := [s!"/* {commentSafe f.name}: entry of a secret computation (SPEC-v1 §9.7) */", wsig ++ " {"] ++
+      (if dit then ["  uint64_t clv_dit_s = clv_dit_enter();"] else []) ++
+      [if f.results.isEmpty then s!"  {bname}({args});" else s!"  {retTyName f.results} clv_r = {bname}({args});"] ++
+      (if scrub > 0 then [s!"  clv_stack_scrub({scrub}u);"] else []) ++
+      (if dit then ["  clv_dit_leave(clv_dit_s);"] else []) ++
+      (if f.results.isEmpty then [] else ["  return clv_r;"]) ++ ["}"]
+    return first ++ (if mc.debugFile.isSome then [lineResetMarker] else []) ++ guardWrap ++ wrap ++ [""]
   match f.hw with
   | none => return [hdr, sig ++ " {"] ++ reference ++ ["}"] ++
       (if mc.debugFile.isSome then [lineResetMarker] else []) ++ wrapper ++ [""]
@@ -1904,6 +1946,133 @@ def funcDefLines (mc : MCtx) (funcs : Std.HashMap String (String × Func)) (wasm
   else
     return (← emitFunc mc cname f)
 
+/-! ## Secret data: erasure and DIT (SPEC-v1 §9.7) -/
+
+/-- Is the Flow function `n` one of `Module.secretFns` (or code outlined from one: an
+instance's `$impl` body, a `par` chunk `f$$par..`)? -/
+def isSecretFn (secret : Std.HashSet String) (n : String) : Bool :=
+  secret.contains n || secret.contains ((n.splitOn "$").headD n)
+
+/-- The bytes of stack a call of `f` may use: `frameEstimate` along its deepest call path in
+`m` (a recursive call counts once; `stackReserve` has the same walk). -/
+partial def chainEstimate (m : Flow.Module) (f : Func) : Nat := Id.run do
+  let byName : Std.HashMap String Func := m.funcs.foldl (fun h g => h.insert g.name g) {}
+  let rec chain (n : String) (path : List String) : StateM (Std.HashMap String Nat) Nat := do
+    if path.contains n then return 0
+    let some g := byName.get? n | return 0
+    if let some k := (← get).get? n then return k
+    let mut best := 0
+    for c in (CallGraph.callees g).eraseDups do best := max best (← chain c (n :: path))
+    let k := frameEstimate g + best
+    modify (·.insert n k)
+    return k
+  (chain f.name []).run' {}
+
+/-- The erasure after a secret computation: at least 4 KiB, at most 64 KiB of stack. -/
+def scrubBytes (est : Nat) : Nat := min 65536 (max 4096 (((est + 4095) / 4096) * 4096))
+
+/-- The entry points of secret computations (SPEC-v1 §9.7): the functions of
+`Module.secretFns` that are exported or called by a function that handles no secret data,
+except `@hw` intrinsics and `@musttail` functions (whose frames are handed on). Each maps to
+the bytes its wrapper erases after the call (`HostOpts.zeroize`, else 0); the second set is
+those run with the DIT bit (`HostOpts.dit`, where `dit` allows it: native hosted C). Inner
+secret functions need nothing of their own: their frames lie in the erased region. -/
+def secretEntries (m : Flow.Module) (host : HostOpts) (dit : Bool) :
+    Std.HashMap String Nat × Std.HashSet String :=
+  let secret : Std.HashSet String := m.secretFns.foldl (·.insert ·) {}
+  let isS (n : String) := isSecretFn secret n
+  let fromPublic : Std.HashSet String := m.funcs.foldl (fun h g =>
+    if isS g.name then h else (CallGraph.callees g).foldl (·.insert ·) h) {}
+  let es := m.funcs.filter fun f => isS f.name && f.hw.isNone && !f.musttail &&
+    (f.export_.isSome || fromPublic.contains f.name)
+  let useDit := host.dit && dit
+  if !host.zeroize && !useDit then ({}, {}) else
+  let z : Std.HashMap String Nat := es.foldl (fun h f =>
+    h.insert f.name (if host.zeroize then scrubBytes (chainEstimate m f) else 0)) {}
+  let d : Std.HashSet String := if useDit then es.foldl (fun h f => h.insert f.name) {} else {}
+  (z, d)
+
+/-- `clv_zeroize(p, n)`: `n` zero bytes at `p` that no optimizer may remove (the frame of a
+function that handled secret data, erased before it returns). Hosted native C calls the C
+library's erasure function, `memset_s` (Apple, C11 Annex K) or `explicit_bzero` (glibc ≥
+2.25, the BSDs, musl), which the compiler cannot treat as a dead store; freestanding and
+wasm32 C write the zeros with `__builtin_memset`. Either way an empty `asm` statement then
+takes the pointer and clobbers memory, so the zeros are observable and stay
+(`-DCLV_ZEROIZE_BUILTIN` forces the builtin route everywhere). -/
+def zeroizePrelude (wasm freestanding : Bool) : List String :=
+  let libc := !wasm && !freestanding
+  ["/* Secret data (SPEC-v1 §9.7): a function that handled Secret<..> values erases its stack",
+   "   buffers before every return. `clever c --no-zeroize-secrets` builds without it. */"] ++
+  (if libc then [
+   "#if !defined(CLV_ZEROIZE_BUILTIN) && defined(__APPLE__)",
+   "extern int memset_s(void *, size_t, int, size_t);",
+   "#define CLV_ZEROIZE_CALL(p, n) ((void)memset_s((p), (n), 0, (n)))",
+   "#elif !defined(CLV_ZEROIZE_BUILTIN) && ((defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 25))) || defined(__OpenBSD__) || defined(__FreeBSD__) || defined(__NetBSD__) || (defined(__linux__) && !defined(__GLIBC__)))",
+   "extern void explicit_bzero(void *, size_t);",
+   "#define CLV_ZEROIZE_CALL(p, n) explicit_bzero((p), (n))",
+   "#else",
+   "#define CLV_ZEROIZE_CALL(p, n) __builtin_memset((p), 0, (n))",
+   "#endif"] else [
+   "#define CLV_ZEROIZE_CALL(p, n) __builtin_memset((p), 0, (n))"]) ++
+  ["static inline __attribute__((always_inline, unused)) void clv_zeroize(void *p, size_t n) {",
+   "  CLV_ZEROIZE_CALL(p, n);",
+   "  __asm__ __volatile__(\"\" : : \"r\"(p) : \"memory\");",
+   "}",
+   "/* `n` bytes below the caller's stack pointer, where the frames of the call that just",
+   "   returned were (every frame, spilled register and buffer of the secret computation). */",
+   "static __attribute__((noinline, unused)) void clv_stack_scrub(size_t n) {"] ++
+  (if wasm then [
+   "  /* wasm32 (`--stack-first`): the stack is the bottom of linear memory, so the room left",
+   "     is the frame's address; keep 4 KiB of it */",
+   "  size_t room = (size_t)(uintptr_t)__builtin_frame_address(0);",
+   "  room = room > 4096u ? room - 4096u : 0u;",
+   "  if (n > room) n = room;",
+   "  if (n == 0) return;"] else []) ++
+  ["  clv_zeroize(__builtin_alloca(n), n);",
+   "}"]
+
+/-- `clv_dit_enter()` / `clv_dit_leave(s)` (`--dit`): set PSTATE.DIT (ARMv8.4 FEAT_DIT: the
+CPU executes the data-processing instructions in data-independent time) and put back the
+caller's value. The CPU's support is asked once (`hw.optional.arm.FEAT_DIT` on Apple
+platforms, `HWCAP_DIT` on Linux); without it, or off AArch64, both are no-ops. The state
+`s` is 0 when nothing was changed, else 1 plus the old DIT bit (bit 24). -/
+def ditPrelude : List String := [
+  "/* --dit (SPEC-v1 §9.7): exports that handle Secret<..> data run with PSTATE.DIT set. */",
+  "#if defined(__aarch64__) && !defined(CLV_NO_DIT)",
+  "#if defined(__APPLE__)",
+  "#include <sys/sysctl.h>",
+  "#elif defined(__linux__)",
+  "#include <sys/auxv.h>",
+  "#endif",
+  "static int clv_dit_ok = -1;",
+  "static __attribute__((noinline, cold, unused)) int clv_dit_probe(void) {",
+  "  int ok = 0;",
+  "#if defined(__APPLE__)",
+  "  int v = 0; size_t n = sizeof v;",
+  "  ok = sysctlbyname(\"hw.optional.arm.FEAT_DIT\", &v, &n, 0, 0) == 0 && v != 0;",
+  "#elif defined(__linux__)",
+  "  ok = (getauxval(AT_HWCAP) >> 24) & 1; /* HWCAP_DIT */",
+  "#endif",
+  "  __atomic_store_n(&clv_dit_ok, ok, __ATOMIC_RELAXED);",
+  "  return ok;",
+  "}",
+  "static inline __attribute__((always_inline, unused)) uint64_t clv_dit_enter(void) {",
+  "  int ok = __atomic_load_n(&clv_dit_ok, __ATOMIC_RELAXED);",
+  "  if (__builtin_expect(ok < 0, 0)) ok = clv_dit_probe();",
+  "  if (!ok) return 0;",
+  "  uint64_t old;",
+  "  __asm__ __volatile__(\"mrs %0, dit\" : \"=r\"(old) : : \"memory\");",
+  "  __asm__ __volatile__(\"msr dit, #1\" : : : \"memory\");",
+  "  return 1u | (old & (UINT64_C(1) << 24));",
+  "}",
+  "static inline __attribute__((always_inline, unused)) void clv_dit_leave(uint64_t s) {",
+  "  if (s == 1u) __asm__ __volatile__(\"msr dit, #0\" : : : \"memory\");",
+  "}",
+  "#else",
+  "static inline __attribute__((always_inline, unused)) uint64_t clv_dit_enter(void) { return 0; }",
+  "static inline __attribute__((always_inline, unused)) void clv_dit_leave(uint64_t s) { (void)s; }",
+  "#endif"]
+
 /-- Print a legalized module as one self-contained C11 translation unit.
 
 `.native` (`emitC`): the module must be legalized for `Target.c`; compiles with
@@ -1941,6 +2110,7 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
   else if m.target != some .c then throw "C backend: module not legalized for target c"
   -- only what an export reaches: the unit is entered through its exports alone
   let m := dropUnreachable m
+  let (scrubFns, ditFns) := secretEntries m host (dit := !wasm && !freestanding)
   -- `--trap=return` (SPEC-v3 §2.4): each export becomes an internal function behind a
   -- wrapper that returns the status; the heap ABI functions keep their signatures
   let abiNames := ["clv_bytes_new", "clv_bytes_data", "clv_bytes_len", "clv_drop"]
@@ -2005,7 +2175,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
                      debugFile := host.debugFile,
                      count := if count then some fidx else none,
                      trapRet := host.trapReturn, mayTrap, guarded
-                     funcList := if m.funcs.any (·.musttail) then m.funcs else [] }
+                     funcList := if m.funcs.any (·.musttail) then m.funcs else [],
+                     scrubFns, ditFns }
   -- structs for multi-result functions / imports
   let multi := (m.funcs.map (·.results) ++ m.imports.map (·.results)).filter (·.length ≥ 2)
   let mut structNames : List String := []
@@ -2131,6 +2302,9 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
     (if !wasm && m.funcs.any (·.musttail) && bodies.any (fun l => (l.splitOn "CLV_MUSTTAIL").length > 1) then
       musttailPrelude ++ [""] else []) ++
     (if host.trapReturn then trapPrelude wasm else []) ++
+    (if scrubFns.isEmpty || scrubFns.fold (fun z _ n => z && n == 0) true then [] else
+      zeroizePrelude wasm freestanding ++ [""]) ++
+    (if ditFns.isEmpty then [] else ditPrelude ++ [""]) ++
     (if allInsts.any (fun | .halloc .. | .hfree .. | .hrealloc .. => true | _ => false) then
       if host.trapReturn || host.heapHost then heapHostPrelude m host
       else (if tasksPar then ["#define CLV_HEAP_TASKS 1"] else []) ++ heapPrelude m
@@ -2251,6 +2425,7 @@ def emitCSplitWith (dialect : Dialect) (m : Flow.Module) (host : HostOpts := {})
   if host.debugFile.isSome then throw "split units: not with -g"
   if m.target != some .c then throw "C backend: module not legalized for target c"
   let m := dropUnreachable m
+  let (scrubFns, ditFns) := secretEntries m host (dit := !freestanding)
   let guarded := stackGuarded m
   if freestanding && !guarded.isEmpty then
     throw s!"C backend (--freestanding): recursion is forbidden in freestanding mode, there is no stack check (recursive: {", ".intercalate (CallGraph.recursiveNames m)})"
@@ -2287,7 +2462,8 @@ def emitCSplitWith (dialect : Dialect) (m : Flow.Module) (host : HostOpts := {})
     m.datas.foldl (fun h d => h.insert d.name (nextPow2 (max d.align 1))) {}
   let mc : MCtx := { funcs, imports, datas, dataAlign, wasm := false, freestanding,
                      count := none, trapRet := false, mayTrap := {}, guarded,
-                     funcList := if m.funcs.any (·.musttail) then m.funcs else [] }
+                     funcList := if m.funcs.any (·.musttail) then m.funcs else [],
+                     scrubFns, ditFns }
   let fsAttr := if freestanding then "CLV_FREESTANDING_FN " else ""
   let isVec (t : VTy) : Bool := t matches .vec ..
   -- functions copied into every unit that calls them
@@ -2362,6 +2538,9 @@ def emitCSplitWith (dialect : Dialect) (m : Flow.Module) (host : HostOpts := {})
     assumePrelude freestanding ++ [""] ++
     heapDecls ++ stackLines ++
     (if tasksPar then tasksPrelude ++ [""] else []) ++
+    (if scrubFns.isEmpty || scrubFns.fold (fun z _ n => z && n == 0) true then [] else
+      zeroizePrelude false freestanding ++ [""]) ++
+    (if ditFns.isEmpty then [] else ditPrelude ++ [""]) ++
     ["#endif"]
   let sharedH := "\n".intercalate sharedLines ++ "\n"
   -- the data unit

@@ -63,6 +63,8 @@ def usage : String :=
   clever wasm F -o out.wasm [--no-opt] [--opt-off P1,P2,...] [--via-c | --direct]
   clever wasm-c F [-o out.c] [--no-opt]
     c, wasm, wasm-c: [--caps=host] [--trap=return] [--heap=host (wasm)]
+    c, wasm, wasm-c: [--no-zeroize-secrets]  keep the stack of secret computations (erased by default, SPEC-v1 §9.7)
+    c: [--dit]  exports that handle Secret<..> data run with the ARMv8.4 DIT bit set
   clever c F --exe -o prog [--link host.c ...]    a native executable of main(io: Io)
     c, wasm, wasm-c, js: [-g]  debug information for the .clvr lines, unoptimized (docs/guides/DEBUGGING.md)
   clever run F main [--clock T] [--seed S]       main(io: Io) on this process's input

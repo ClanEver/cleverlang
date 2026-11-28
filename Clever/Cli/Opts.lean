@@ -106,6 +106,9 @@ where
     | "--heap=host" :: rest, pos, o => go rest pos { o with host := { o.host with heapHost := true } }
     | "--heap=builtin" :: rest, pos, o => go rest pos { o with host := { o.host with heapHost := false } }
     | "--freestanding" :: rest, pos, o => go rest pos { o with host := { o.host with freestanding := true } }
+    | "--no-zeroize-secrets" :: rest, pos, o => go rest pos { o with host := { o.host with zeroize := false } }
+    | "--zeroize-secrets" :: rest, pos, o => go rest pos { o with host := { o.host with zeroize := true } }
+    | "--dit" :: rest, pos, o => go rest pos { o with host := { o.host with dit := true } }
     | "--clock" :: s :: rest, pos, o =>
       go rest pos { o with clock := (Driver.parseNat? s).getD o.clock }
     | "--exe" :: rest, pos, o => go rest pos { o with exe := true }

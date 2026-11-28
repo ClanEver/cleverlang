@@ -13,6 +13,11 @@ keeps the branches of its loop and of the one count check; the bound is the numb
 was read and justified by hand (see the comment on the entry), so a compiler that adds a
 branch fails the test and prints the listing for a human to read.
 
+An export that handles secret data is printed as a wrapper (`NAME`) around its body
+(`clv_s_NAME`, never inlined) that erases the stack the call used (SPEC-v1 §9.7): the counts
+are of the body, and the wrapper must have no conditional branch and must still call
+`clv_stack_scrub` at every level (the erasure survived the optimizer).
+
 This is a check of the code clang produced for these functions on this machine, not a
 proof about clang.
 """
@@ -74,6 +79,12 @@ def sh(cmd):
 
 
 def native_function(asm, name):
+    """The body of `name`: `clv_s_NAME` when `name` is the wrapper of a secret entry."""
+    body = native_function1(asm, "clv_s_" + name)
+    return body if body else native_function1(asm, name)
+
+
+def native_function1(asm, name):
     lines, on = [], False
     for line in asm.splitlines():
         if line.startswith(f"_{name}:") or line.startswith(f"{name}:"):
@@ -93,7 +104,7 @@ def wasm_function(dis, name):
     for line in dis.splitlines():
         m = re.match(r"^[0-9a-f]+ func\[\d+\] <(.*)>:", line)
         if m:
-            on = m.group(1) == name or re.fullmatch(r"clv_f\d+_" + re.escape(name), m.group(1)) is not None
+            on = re.fullmatch(r"(clv_s_)?(clv_f\d+_)?" + re.escape(name), m.group(1)) is not None
             continue
         if on and "|" in line:
             lines.append(line.split("|", 1)[1].strip())
@@ -107,7 +118,7 @@ def control(built):
     if AGG not in built:
         return
     src = open(stem + ".c").read()
-    marker = '__asm__("" : "+r"(c)); '
+    marker = '__asm__ volatile("" : "+r"(c)); '
     if marker not in src:
         print("control: barrier text not found in the generated C")
         return
@@ -152,6 +163,14 @@ def main():
                                  + "; ".join(br))
                 if barriers is not None and nb != barriers:
                     notes.append(f"{lv}: {nb} barriers (want {barriers})")
+                # the wrapper of a secret entry: straight-line, and the erasure is still called
+                if native_function1(asms[lv], "clv_s_" + fn):
+                    wrap = native_function1(asms[lv], fn)
+                    wbr = [l for l in wrap if l.split() and l.split()[0].startswith(COND)]
+                    if wbr:
+                        notes.append(f"{lv}: the wrapper branches: " + "; ".join(wbr))
+                    if not any(re.match(r"b(l)?\s+_?clv_stack_scrub\b", l) for l in wrap):
+                        notes.append(f"{lv}: the wrapper does not call clv_stack_scrub")
         wbody = wasm_function(dis, fn)
         if not wbody:
             notes.append("wasm: function not found")

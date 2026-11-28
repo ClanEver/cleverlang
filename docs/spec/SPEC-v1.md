@@ -1399,7 +1399,8 @@ identity. The interpreter, the Lean model and the ABI do not know about labels.
 
 Not claimed, and listed as trusted or assumed in the report: that clang preserves this
 property; that the CPU's multiply, shift and vector instructions take data-independent time
-(Clever does not set the DIT bit); speculation; that secrets are erased from memory.
+(Clever sets the DIT bit only with `--dit`, §9.7); speculation. Erasure of the stack is §9.7
+(amended 2026-11-28; until then it was not claimed).
 
 ### 9.5 Implementation and lowering
 
@@ -1450,6 +1451,50 @@ conditional branch other than the loop back edge, natively and in the wasm-c out
 `if` / `br_if` besides the loop); the 5-limb `cswap` contains exactly one barrier.
 `Clever/Tests/Secrecy` holds the `emitLean` and `expand?` differentials of §2 F3 for
 `ctBool` and `ctSelect`.
+
+### 9.7 Erasure and DIT (2026-11-28)
+
+**Which code.** `Flow.Lower.secretFuncs`: every function with a secret parameter, result or
+binding (the labels `Secrecy` leaves, inferred ones included) or a parameter, result or `val`
+of a record type with a `Secret<..>` field; `Module.secretFns`. An *entry* of a secret
+computation (`Backend.C.secretEntries`) is such a function that is exported or called from a
+function that handles no secret data (not `@hw`, not `@musttail`).
+
+**Erasure (default on; `--no-zeroize-secrets` turns it off; `clever c`, `wasm`, `wasm-c`,
+`build`).** The C printer emits each entry `f` as `clv_s_f` (`noinline`) behind a wrapper with
+`f`'s own name that calls it and then `clv_stack_scrub(N)`: a `noinline` function that
+`alloca`s `N` bytes, i.e. the region below the caller's stack pointer where the frames of
+the call just were, and zeroes them with `clv_zeroize`. `clv_zeroize` is `memset_s` (Apple,
+C11 Annex K) or `explicit_bzero` (glibc ≥ 2.25, the BSDs, musl) in hosted native C and
+`__builtin_memset` in freestanding and wasm32 C, followed by `__asm__ volatile("" : : "r"(p)
+: "memory")`, so no optimizer may treat the zeros as dead stores. `N` is the deepest call
+path's `frameEstimate` sum, rounded up to 4 KiB and clamped to [4 KiB, 64 KiB]; on wasm32
+(`--stack-first`, 64 KiB stack) it is further clamped to the room left minus 4 KiB. Inner
+secret functions need nothing of their own: their frames, buffers and spilled registers lie in
+the erased region. A program without secret data prints the same C as before, byte for byte.
+Buffers on the heap cannot hold secrets (`Buf<Secret<T>>` is rejected, §2.13 of SPEC-v3).
+
+Not covered (stated in the report): registers that still hold secret values after the return
+(caller-saved general and vector registers); memory owned by the caller (the arguments and
+results, which the caller handed in or asked for); a frame deeper than `N`; a trap that
+aborts the process (`__builtin_trap`); the frame of a `@musttail` entry; copies the OS makes
+(swap, core dumps); erasure at an inner scope's exit (the frame is erased once, when control
+leaves the secret computation). Each of these is a later concern, not a claim.
+
+**DIT (`--dit`, `clever c` and `clever build`, hosted native C).** Every entry's wrapper calls
+`clv_dit_enter()` first and `clv_dit_leave(s)` last: on AArch64 with FEAT_DIT (asked once,
+`hw.optional.arm.FEAT_DIT` / `HWCAP_DIT`) they read PSTATE.DIT (`mrs x, dit`), set it
+(`msr dit, #1`) and restore the caller's value (`msr dit, #0` only if it was clear); elsewhere
+they are no-ops. DIT is the architecture's promise that the data-processing instructions it
+lists take data-independent time; Clever relies on Arm's list, it does not check timing.
+
+**Tests** (`tests/sec/run.sh`): the label erasure comparison of §9.6 under
+`--no-zeroize-secrets`, and the default build identical for code without secrets; a stack
+scan after `seal` (`tests/sec/zeroize.clvr`) finds all 64 words of the expanded key with
+`--no-zeroize-secrets` and none by default, at -O1, -O2, -O3, -Os; the scrub and its
+`memset_s` call survive `clang -O3` in x25519 and in ed25519's secret scalar multiplication;
+`--dit` reads DIT inside and after a call, and x25519 and ed25519 give their reference values
+with it. `clever secrets F --verify-bin` checks the same in the object code of any program.
 
 ---
 

@@ -3740,6 +3740,38 @@ def bytesLiterals (p : Core.Program) : List (List Nat) :=
       | .sliceOp _ _ (.bufLit bs) _ _ _ => acc ++ [bs]
       | _ => acc) [] e).eraseDups
 
+/-- Any secret label in `l`. -/
+partial def labelsSecret : Core.Labels → Bool
+  | .leaf s => s
+  | .elems e => labelsSecret e
+  | .tuple ls => ls.any labelsSecret
+
+/-- A type whose declaration labels some part secret: a record with a `Secret<..>` field, at
+any depth, or an array or tuple of one. -/
+partial def tySecret (env : Core.RecordEnv) (seen : List String := []) : Core.Ty → Bool
+  | .record n =>
+    if seen.contains n then false else
+    match env.find? n with
+    | some d => d.fields.any fun f => labelsSecret f.labels || tySecret env (n :: seen) f.ty
+    | none => false
+  | .array e _ | .slice e => tySecret env seen e
+  | .tuple ts => ts.any (tySecret env seen)
+  | _ => false
+
+/-- The functions of `p` that handle secret data (`Module.secretFns`): a secret parameter,
+result or binding (the labels `Core.Secrecy` leaves), or a parameter, result or `val` of a
+type with a secret field. -/
+def secretFuncs (p : Core.Program) : List String :=
+  let env := p.recordEnv
+  let letTys (e : Core.Expr) : List Core.Ty := Core.foldExpr (fun acc x => match x with
+    | .block _ ss _ => acc ++ ss.filterMap fun | .let _ _ t _ _ => some t | _ => none
+    | _ => acc) [] e
+  (p.funcs.filter fun f =>
+    f.params.any (fun q => labelsSecret q.labels || tySecret env [] q.ty) ||
+    labelsSecret f.retLabels || tySecret env [] f.ret ||
+    f.bindLabels.any (labelsSecret ·.2) ||
+    ((f.body.map letTys).getD []).any (tySecret env [])).map (·.name)
+
 /-- Lower an elaborated, ownership-checked program to Flow.
 
 Contract (see `Clever/Flow/IR.lean` for the IR rules):
@@ -3849,7 +3881,8 @@ def lowerProgramWith (p : Core.Program) (unroll : Bool := false) (unrollInnermos
     match p.heapLimit with
     | some h => { heap := h }
     | none => {}
-  let m : Module := { funcs := fs.map (·.1) |>.toList, imports := imps.toList, datas, sites, limits }
+  let m : Module := { funcs := fs.map (·.1) |>.toList, imports := imps.toList, datas, sites, limits,
+                      secretFns := secretFuncs p }
   -- SPEC-v3 §10.5: `suspend` functions become state machines run by the seeded scheduler
   let susp := (p.funcs.filter fun f => f.isSuspend && !f.isExtern).map (·.name)
   let tasks := susp.filter fun n => p.funcs.any (·.name == n ++ "$spawn")

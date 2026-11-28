@@ -10,6 +10,15 @@
 #      the expected number of value barriers in the arm64 assembly at -O1, -O2, -O3, -Os,
 #      and no `if` / `br_if` in the wasm from the LLVM route.
 #   4. tests/sec/check_tbl16.py: `tbl16` on every lowering (SKIP_TBL16=1 leaves it out).
+#   5. Secret erasure (SPEC-v1 §9.7): the label comparison of 1 is made with
+#      `--no-zeroize-secrets`; with the default, code without secrets is unchanged and code
+#      with them gets the entry wrappers; tests/sec/zeroize_driver.c finds the expanded key of
+#      tests/sec/zeroize.clvr on the stack after a `--no-zeroize-secrets` call and nothing
+#      after a default one (-O1, -O2, -O3, -Os); `clv_stack_scrub` and its `memset_s` /
+#      `explicit_bzero` survive -O3 in zeroize.clvr, x25519.clvr and ed25519.clvr.
+#   6. `--dit` (AArch64): tests/sec/dit_driver.c reads PSTATE.DIT around `clv_dit_enter` /
+#      `clv_dit_leave` and a `--dit` export; x25519 built with `--dit` gives RFC 7748's
+#      1000-iteration value; the export's code has `msr dit, #1`.
 #
 # 1 also covers the hardware intrinsics: the AES kernels of tests/hw/aes_kernel.clvr with every
 # byte array Secret compile to the same C.
@@ -32,9 +41,10 @@ for t in 'Secret<U64>' 'Array<Secret<U8>, 16>' ': Secret<Vec<U8, 16>> ='; do
   grep -qF "$t" "$OUT/labels_secret.clvr"
 done
 "$CLEVER" check "$OUT/labels_secret.clvr" > /dev/null
+# the labels alone, without the erasure that secret data gets by default (checked in 5)
 for cmd in c wasm-c; do
-  "$CLEVER" $cmd tests/sec/labels.clvr -o "$OUT/labels_public.$cmd.c"
-  "$CLEVER" $cmd "$OUT/labels_secret.clvr" -o "$OUT/labels_secret.$cmd.c"
+  "$CLEVER" $cmd tests/sec/labels.clvr --no-zeroize-secrets -o "$OUT/labels_public.$cmd.c"
+  "$CLEVER" $cmd "$OUT/labels_secret.clvr" --no-zeroize-secrets -o "$OUT/labels_secret.$cmd.c"
   if cmp -s "$OUT/labels_public.$cmd.c" "$OUT/labels_secret.$cmd.c"; then
     echo "ok   clever $cmd: byte-identical ($(wc -c < "$OUT/labels_public.$cmd.c" | tr -d ' ') bytes)"
   else
@@ -49,8 +59,8 @@ perl -pe 's/\bArray<U8,/Array<Secret<U8>,/g; s/\): Vec<U8, 16> =/): Secret<Vec<U
   tests/hw/aes_kernel.clvr > "$OUT/aes_secret.clvr"
 [[ $(grep -c 'Secret<U8>' "$OUT/aes_secret.clvr") -ge 4 ]]
 for cmd in c wasm-c; do
-  "$CLEVER" $cmd tests/hw/aes_kernel.clvr -o "$OUT/aes_public.$cmd.c"
-  "$CLEVER" $cmd "$OUT/aes_secret.clvr" -o "$OUT/aes_secret.$cmd.c"
+  "$CLEVER" $cmd tests/hw/aes_kernel.clvr --no-zeroize-secrets -o "$OUT/aes_public.$cmd.c"
+  "$CLEVER" $cmd "$OUT/aes_secret.clvr" --no-zeroize-secrets -o "$OUT/aes_secret.$cmd.c"
   if cmp -s "$OUT/aes_public.$cmd.c" "$OUT/aes_secret.$cmd.c"; then
     echo "ok   clever $cmd: the AES kernels on secrets are byte-identical"
   else
@@ -68,6 +78,73 @@ echo "ok   expand? and emitLean of ctBool / ctSelect agree with eval ($(grep -c 
 
 echo "== branches and barriers in the generated code"
 python3 tests/sec/check_ct.py
+
+echo "== secret erasure (default; --no-zeroize-secrets turns it off)"
+CC=${CC:-clang}
+for cmd in c wasm-c; do
+  # no secret data: the default build is the same C
+  "$CLEVER" $cmd tests/sec/labels.clvr -o "$OUT/labels_public_z.$cmd.c"
+  cmp -s "$OUT/labels_public.$cmd.c" "$OUT/labels_public_z.$cmd.c" \
+    || { echo "FAIL clever $cmd: erasure changed a program without secrets"; exit 1; }
+  # secret data: an entry wrapper with the erasure, and nothing else differs in kind
+  "$CLEVER" $cmd "$OUT/labels_secret.clvr" -o "$OUT/labels_secret_z.$cmd.c"
+  n=$(grep -c 'clv_stack_scrub([0-9]*u);' "$OUT/labels_secret_z.$cmd.c" || true)
+  [[ $n -ge 1 ]] && ! grep -q clv_stack_scrub "$OUT/labels_secret.$cmd.c" \
+    || { echo "FAIL clever $cmd: the secret-labelled copy has no erasure by default"; exit 1; }
+  echo "ok   clever $cmd: same C without secrets; $n secret entries erase their stack by default"
+done
+"$CLEVER" c tests/sec/zeroize.clvr -o "$OUT/zeroize.c"
+"$CLEVER" c tests/sec/zeroize.clvr --no-zeroize-secrets -o "$OUT/zeroize_off.c"
+for lv in -O1 -O2 -O3 -Os; do
+  "$CC" -std=c11 $lv -c "$OUT/zeroize.c" -o "$OUT/zeroize.o"
+  "$CC" -std=c11 $lv -c "$OUT/zeroize_off.c" -o "$OUT/zeroize_off.o"
+  "$CC" -O1 tests/sec/zeroize_driver.c "$OUT/zeroize.o" -o "$OUT/zeroize_drv"
+  "$CC" -O1 tests/sec/zeroize_driver.c "$OUT/zeroize_off.o" -o "$OUT/zeroize_off_drv"
+  a=$("$OUT/zeroize_off_drv" residue) || { echo "FAIL $lv control: $a"; exit 1; }
+  b=$("$OUT/zeroize_drv" clean) || { echo "FAIL $lv: $b"; exit 1; }
+  echo "ok   $lv: ${a%% below*}; ${b%% below*}"
+done
+if [[ $(uname -m) == arm64 || $(uname -m) == aarch64 ]]; then
+  # lib/crypto/ed25519.clvr exports only verification (public data): its C has no secret
+  # code, so its secret-scalar functions are audited through tests/sec/ed25519_secret.clvr
+  "$CLEVER" c lib/crypto/ed25519.clvr -o "$OUT/ed25519_pub.c"
+  ! grep -q clv_stack_scrub "$OUT/ed25519_pub.c" || { echo "FAIL ed25519.clvr: erasure in public code"; exit 1; }
+  echo "ok   lib/crypto/ed25519.clvr: no exported function handles secret data, no erasure emitted"
+  for src in tests/sec/zeroize.clvr lib/crypto/x25519.clvr tests/sec/ed25519_secret.clvr; do
+    stem="$OUT/$(basename "$src" .clvr)_z"
+    "$CLEVER" c "$src" -o "$stem.c"
+    "$CC" -std=c11 -O3 -S "$stem.c" -o "$stem.s"
+    calls=$(grep -cE '^\s*b(l)?\s+_?clv_stack_scrub$' "$stem.s" || true)
+    erase=$(awk '/^_?clv_stack_scrub:/{f=1} f&&/\.cfi_endproc/{exit} f' "$stem.s" | grep -cE 'bl\s+_?(memset_s|explicit_bzero)$' || true)
+    [[ $calls -ge 1 && $erase -ge 1 ]] \
+      || { echo "FAIL $src: clang -O3 dropped the erasure ($calls scrub calls, $erase memset_s calls)"; exit 1; }
+    echo "ok   $src -O3: $calls call(s) of clv_stack_scrub survive; it calls memset_s/explicit_bzero"
+  done
+  echo "== --dit"
+  "$CLEVER" c tests/sec/zeroize.clvr --dit -o "$OUT/zeroize_dit.c"
+  "$CC" -std=c11 -O2 -Wall -Wextra -DCLV_GENERATED="\"$PWD/$OUT/zeroize_dit.c\"" tests/sec/dit_driver.c -o "$OUT/dit_drv"
+  "$OUT/dit_drv" | sed 's/^/ok   /'
+  "$CLEVER" c lib/crypto/x25519.clvr --dit -o "$OUT/x25519_dit.c"
+  "$CC" -std=c11 -O3 -c "$OUT/x25519_dit.c" -o "$OUT/x25519_dit.o"
+  printf '#include <stdint.h>\n#include <stdio.h>\nvoid x25519_iter(uint8_t *, uint32_t);\nint main(void) { uint8_t o[32]; x25519_iter(o, 1000); for (int i = 0; i < 32; i++) printf("%%02x", o[i]); printf("\\n"); return 0; }\n' > "$OUT/x25519_iter.c"
+  "$CC" -O2 "$OUT/x25519_iter.c" "$OUT/x25519_dit.o" -o "$OUT/x25519_dit"
+  got=$("$OUT/x25519_dit")
+  [[ $got == 684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51 ]] \
+    || { echo "FAIL x25519 --dit: x25519_iter(1000) = $got"; exit 1; }
+  objdump -d --no-show-raw-insn "$OUT/x25519_dit.o" > "$OUT/x25519_dit.dis"
+  grep -qiE 'msr\s+dit, #(0x)?1' "$OUT/x25519_dit.dis" \
+    || { echo "FAIL x25519 --dit: no msr dit, #1 in the object"; exit 1; }
+  echo "ok   x25519 --dit: RFC 7748 x25519_iter(1000) = 684cf59b...; msr dit, #1 in the object"
+  # ed25519's secret scalar multiplication against an independent reference ([k]B, Python)
+  "$CLEVER" c tests/sec/ed25519_secret.clvr --dit -o "$OUT/ed25519_secret_dit.c"
+  printf '#include <stdint.h>\n#include <stdio.h>\nvoid edScalarMulBase(uint8_t *, uint8_t *, const uint64_t *);\nint main(void) { const uint64_t k[4] = {0x0123456789abcdefULL, 0xfedcba9876543210ULL, 0x0f1e2d3c4b5a6978ULL, 0x0796a5b4c3d2e1f0ULL}; uint8_t x[32], y[32]; edScalarMulBase(x, y, k); for (int i = 0; i < 32; i++) printf("%%02x", x[i]); printf(" "); for (int i = 0; i < 32; i++) printf("%%02x", y[i]); printf("\\n"); return 0; }\n' > "$OUT/ed25519_secret_drv.c"
+  "$CC" -std=c11 -O3 -w "$OUT/ed25519_secret_dit.c" "$OUT/ed25519_secret_drv.c" -o "$OUT/ed25519_secret_dit"
+  got=$("$OUT/ed25519_secret_dit")
+  [[ $got == "b3df30aa45453b9aafac4a98ec7cb1b5fbd08061b97a3d971cbe4f60da5b753c f1521390058b4b6ff5ed3c6546ee474c7b5368624c5a03b445cd486154028b09" ]] \
+    || { echo "FAIL ed25519_secret --dit: [k]B = $got"; exit 1; }
+  echo "ok   ed25519 edMulSecret --dit: [k]B matches the reference (x = b3df30aa...)"
+fi
+
 if [[ "${SKIP_TBL16:-0}" != 1 ]]; then  # tests/run.sh has it as a section of its own
   echo "== tbl16 on every lowering: values, branches, data-dependent addresses"
   python3 tests/sec/check_tbl16.py

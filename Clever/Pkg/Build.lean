@@ -326,7 +326,7 @@ def build (rq : Request) : IO Result := do
     linkKey := linkKey ++ l.toString ++ " " ++ Hash.Fast.hexBytes (← IO.FS.readBinFile l) ++ "\n"
   let wholeKey ← phase timing "whole-build key" <| IO.lazyPure fun _ => Hash.Fast.hexStr ("clever-build v1\n" ++ cid ++ "\n" ++ ccid ++ "\n" ++
     reprStr rq.profile ++ s!"\nlto={lto} kind={reprStr rq.kind} split={rq.split}/{rq.maxFnsPerUnit} opt={rq.optimize}\n" ++
-    Flow.Cache.optionsText opts ++ s!"\ncaps={host.caps} fs={host.freestanding}\n" ++ reprStr rq.proven ++ "\n" ++
+    Flow.Cache.optionsText opts ++ s!"\ncaps={host.caps} fs={host.freestanding} z={host.zeroize} dit={host.dit}\n" ++ reprStr rq.proven ++ "\n" ++
     linkKey ++ rq.extraKey ++ "\n" ++ Hash.Fast.hexStr rq.src)
   let artifactName := (rq.out.fileName.getD "out")
   let wholeEntry := root / "out" / (wholeKey.take 2).toString / wholeKey / artifactName
