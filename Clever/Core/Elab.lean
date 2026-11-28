@@ -3186,6 +3186,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
       if let some e ← elabStrUtf8? p r exp then return e
     if n == "len" then
       if let some e ← elabMapMethod? p r "len" [] exp then return e
+      if let some e ← elabViaTempRoot? p r (fun x => .field p x "len") exp then return e
       if let some e ← elabLen p r exp then return e
       -- the length of a heap value that is not in a variable: held in a temporary for the
       -- read, then dropped (SPEC-v3 §2.2)
@@ -3244,6 +3245,7 @@ partial def elabExprCore (e : Syntax.Expr) (exp : Option Ty) : ElabM Expr := do
   | .index p a i => do
     -- `a[i]` with an `operator fun H.get` for the type of `a` (SPEC-v3 §3.4)
     if let some e ← elabOperator? p "get" [a, i] exp then return e
+    if let some e ← elabViaTempRoot? p a (fun x => .index p x i) exp then return e
     if ← viaSliceSyntax a then
       -- an element of a slice place: evaluate the place, then load (Core invariant 10)
       let (pl, _) ← elabPlaceExpr e
@@ -5421,6 +5423,16 @@ partial def checkTyArg (p : Pos) (f v : String) (t : Ty) : ElabM Unit := do
   unless ok t do
     throwAt p s!"type argument {v} = {t} of `{f}` is not allowed: generic code takes Bool, integer, float, array, record, enum and buffer types"
 
+/-- A buffer or string field of a temporary record lent to a `&` parameter (`f(mk().body)`):
+a share of the field is lent instead (made where the argument is, so the evaluation order is
+unchanged; the record is dropped at once, the share after the call), since the field itself
+cannot be moved out of its record (SPEC-v3 §2.3). Any other argument is returned as it is. -/
+partial def lentTempField (v : Syntax.Expr) : ElabM Syntax.Expr := do
+  if (← tempFieldRoot? v).isNone then return v
+  let some t ← peekTy? v | return v
+  if t.isBuf || t == .str then return .methodCall v.pos v "share" []
+  return v
+
 /-- An argument whose parameter type still has unfixed type parameters: elaborated without
 an expected type (a borrow as a place). -/
 partial def elabCallArgOpen (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM CallArg := do
@@ -5433,7 +5445,7 @@ partial def elabCallArgOpen (fname : String) (prm : Param) (a : Syntax.Arg) : El
     pure (.val e)
   | .ref =>
     if ← isPlaceSyntax v then pure (.ref (← elabPlaceExpr v).1)
-    else pure (.refTemp (← elabExpr v none))
+    else pure (.refTemp (← elabExpr (← lentTempField v) none))
   | .refMut =>
     unless ← isPlaceSyntax v do
       throwAt v.pos s!"argument for `&mut` parameter `{prm.name}` of `{fname}` must be a `var` (or an element of one)"
@@ -5453,6 +5465,7 @@ partial def elabCallArg (fname : String) (prm : Param) (a : Syntax.Arg) : ElabM 
       let (pl, _) ← elabBorrow v prm.ty
       pure (.ref pl)
     else
+      let v ← lentTempField v
       if let .slice et := prm.ty then
         -- a heap temporary lent as a view (SPEC-v3 §2.3): made, lent, dropped after the call
         let e ← elabExpr v none
@@ -7064,9 +7077,50 @@ partial def bindMapView (n : String) (l : Local) : ElabM Unit := do
     | none => .buf .u8 }
   modifyF fun f => { f with scopes := ((n, v) :: f.scopes.headD []) :: f.scopes.tail }
 
+/-- A field chain `root.f1..fk` whose root is a record value that is not a place (a call
+result, an `if` expression), and whose selected field has a heap type: the root, and the
+chain rebuilt on another receiver. Reading through such a chain (`.len`, `[i]`, a method)
+binds the root to a block-scoped temporary first, so the heap field is read in place instead
+of being moved out of its record (SPEC-v3 §2.2, §2.3); the root is evaluated first either way. -/
+partial def tempFieldRoot? (e : Syntax.Expr) : ElabM (Option (Syntax.Expr × (Syntax.Expr → Syntax.Expr))) := do
+  let rec go (e : Syntax.Expr) : ElabM (Option (Syntax.Expr × (Syntax.Expr → Syntax.Expr))) := do
+    match e with
+    | .field p r n =>
+      if r matches .field .. then
+        match ← go r with
+        | some (root, rebuild) => return some (root, fun x => .field p (rebuild x) n)
+        | none => return none
+      if r matches .ident .. then return none
+      if ← isPlaceSyntax r then return none
+      let some t ← peekTy? r | return none
+      unless t matches .record _ do return none
+      return some (r, fun x => .field p x n)
+    | _ => return none
+  let some (root, rebuild) ← go e | return none
+  let some t ← peekTy? e | return none
+  unless ← heapTyE t do return none
+  return some (root, rebuild)
+
+/-- `consumer (root.f1..fk)` with the root of a `tempFieldRoot?` chain held in a temporary. -/
+partial def elabViaTempRoot? (p : Pos) (e : Syntax.Expr) (consumer : Syntax.Expr → Syntax.Expr)
+    (exp : Option Ty) : ElabM (Option Expr) := do
+  let some (root, rebuild) ← tempFieldRoot? e | return none
+  return some (← elabExpr (.block p [.valDecl p "rec$tmp" none root,
+    .expr p (consumer (rebuild (.ident p "rec$tmp")))]) exp)
+
 /-- The methods of a map or set variable; `none`: not one. -/
 partial def elabMapMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM (Option Expr) := do
+  -- a map or set that is not in a variable (`mk().len`, `mk().get(k)`): held in a
+  -- temporary for the call, then dropped (as the length of a heap temporary, SPEC-v3 §2.2)
+  if !(recv matches .ident ..) && !(← isPlaceSyntax recv) then
+    if let some t ← peekTy? recv then
+      if (MapGen.info? t).isSome then
+        if ["set", "remove", "add", "clear", "update"].contains m then
+          throwAt p s!"cannot change a temporary {t} with `{m}`: bind it to a `var` first"
+        return some (← elabExpr (.block p [.valDecl p "map$tmp" none recv,
+          .expr p (.methodCall p (.ident p "map$tmp") m args)]) exp)
+    return none
   let .ident rp x := recv | return none
   let some l ← lookupLocal? x | return none
   let some (pre, _) := MapGen.info? l.ty | return none
@@ -7504,6 +7558,8 @@ partial def elabFloatMethod? (p : Pos) (recv : Syntax.Expr) (m : String) (args :
 
 partial def elabMethod (p : Pos) (recv : Syntax.Expr) (m : String) (args : List Syntax.Arg)
     (exp : Option Ty) : ElabM Expr := do
+  -- a method of a heap field of a temporary record (`mk().body.share()`): read in place
+  if let some e ← elabViaTempRoot? p recv (fun x => .methodCall p x m args) exp then return e
   unless m.endsWith "$" do
     if let some e ← elabUserMethod? p recv m args exp then return e
   elabBuiltinMethod p recv (builtinCall m) args exp

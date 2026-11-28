@@ -650,7 +650,10 @@ partial def inst (mc : MCtx) (fc : FCtx) (ind : String) (encl : List String) : I
     let t ← opndTy fc src
     unless t == l.ty do
       fail s!"C backend: function {fc.fname}: mov of {t} into {lname l} : {l.ty}"
-    emit s!"{ind}{lname l} = {← plain fc src};"
+    -- `x = x` (a source self-assignment the optimizer keeps) changes nothing and is a
+    -- `-Wself-assign` warning, which optimized C must not have: print nothing
+    unless src == .local dst do
+      emit s!"{ind}{lname l} = {← plain fc src};"
   | .alloca dst size align => do
     let d ← expectDst fc dst .ptr "alloca"
     let st ← get

@@ -1,0 +1,65 @@
+// Regression (clever-torture bug 4, tools/torture): reading through a heap field of a
+// temporary record (`mkH(a).body.len`, `mkH(a).body[i]`, `mkO(a).inner.name.len`,
+// `mkH(a).body.share()`, `sumB(mkH(a).body)` with `sumB(b: &Bytes)`) was rejected with
+// "cannot move field body out of its record; ... or read through it (`r.body.len`)", the
+// very form written. The temporary record is now held in a block-scoped temporary for the
+// read (a lent argument gets a share of the field), then dropped; every heap byte is freed
+// exactly once (the interpreter checks; the heap limit catches a leak in the loop).
+
+@limits(heap = 64 KiB)
+
+data H(val tag: U64, val body: Bytes, val name: String)
+data Outer(val inner: H, val k: U32, val extra: Buf<U64>)
+
+fun <T> id(x: T): T = x
+
+fun mkH(a: U64): H {
+  var b = Bytes()
+  for (i in 0u64 until a % 4u64 + 1u64) { b.push((i + 5u64).truncU8()) }
+  H(a, b, "n$a")
+}
+
+fun mkO(a: U64): Outer {
+  var e = Buf<U64>()
+  e.push(a)
+  e.push(a +% 1u64)
+  Outer(mkH(a), 1u32, e)
+}
+
+fun sumB(b: &Bytes): U64 {
+  var s = 0u64
+  for (x in b) { s = s + x.toU64() }
+  s
+}
+
+fun strLen(s: &String): U64 = s.len
+
+export fun lenOf(a: U64): U64 = mkH(a).body.len * 100u64 + mkH(a).name.len
+
+export fun indexOf(a: U64, i: U64): U64 = mkH(a).body[i].toU64()
+
+export fun nested(a: U64): U64 = mkO(a).inner.body.len * 1000u64 + mkO(a).inner.name.len * 10u64 + mkO(a).extra.len
+
+export fun nestedIndex(a: U64): U64 = mkO(a).extra[1u64]
+
+export fun shared(a: U64): U64 {
+  var b = mkH(a).body.share()
+  b.push(1u8)
+  b.len
+}
+
+export fun lent(a: U64): U64 = sumB(mkH(a).body) * 100u64 + strLen(mkH(a).name)
+
+export fun viaIf(c: Bool, a: U64): U64 = (if (c) mkH(a) else mkH(a + 1u64)).body.len
+
+export fun viaGeneric(a: U64): U64 = id(mkH(a)).body.len
+
+// the index is evaluated after the record: an out-of-range index traps after both temporaries
+export fun indexAfter(a: U64): U64 = mkH(a).body[mkH(a +% 1u64).body.len].toU64()
+
+// 3000 temporaries of about 100 heap bytes each under a 64 KiB heap: each is dropped
+export fun loopNoLeak(n: U64): U64 {
+  var t = 0u64
+  for (i in 0u64 until n) { t = t + mkO(i).inner.body.len + sumB(mkH(i).body) }
+  t
+}

@@ -1,0 +1,20 @@
+>>> plain 0
+7
+>>> plain 5
+5010
+>>> plain 3
+3006
+>>> wide 3
+23
+>>> wide 6
+22
+>>> wide 18446744073709551615
+23
+>>> sets true 8
+204
+>>> sets false 8
+209
+>>> sets true 0
+100
+>>> sets true 1
+200

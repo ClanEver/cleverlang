@@ -1,0 +1,25 @@
+// Regression (clever-torture bug 3, tools/torture): a source self-assignment `v = v` that the
+// optimizer keeps was printed into the optimized C as `v4_v = v4_v;`, a `-Wself-assign`
+// warning (optimized C must compile under -Wall -Werror). The C backend now prints nothing for
+// a `mov` of a local into itself; the value is unchanged on every target.
+
+export fun selfI8(a: I32, c: Bool): U64 {
+  var v: I8 = if (c) 0i8 else a.truncI8()
+  v = v
+  v.toI64().truncU64()
+}
+
+export fun selfLoop(n: U64): U64 {
+  var acc = 1u64
+  for (i in 0u64 until n % 10u64) {
+    acc = acc
+    acc = acc *% 3u64 +% i
+  }
+  acc
+}
+
+export fun selfU128(x: U64): U128 {
+  var w = mulWide(x, x)
+  w = w
+  w
+}
