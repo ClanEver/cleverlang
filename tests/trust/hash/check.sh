@@ -10,9 +10,9 @@ cd "$(dirname "$0")"
 CLEVER=${CLEVER:-../../../.lake/build/bin/clever}
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 "$CLEVER" hash base.clvr > "$tmp/base"
-# the reformatted variant is kept as fmt.clvr.txt: every .clvr in the repository must be
+# the reformatted variant is kept as fmt.clv.txt: every .clvr in the repository must be
 # formatted (tests/fmt/run.sh), and this one deliberately is not
-cp fmt.clvr.txt "$tmp/fmt.clvr"
+cp fmt.clv.txt "$tmp/fmt.clvr"
 fail=0
 # changed <variant> <code|spec>: the names whose code (field 2) or spec (field 4) hash differs
 changed() {
