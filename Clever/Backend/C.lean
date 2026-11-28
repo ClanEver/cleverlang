@@ -1103,14 +1103,19 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
   let entry := (mc.scrubFns.get? f.name).isSome || mc.ditFns.contains f.name
   if entry && f.hw.isNone && tailCalls.isEmpty then
     let bname := secretBodyName cname
-    let bodyAttr := "static __attribute__((noinline, unused)) " ++ (if mc.freestanding then "CLV_FREESTANDING_FN " else "")
+    -- external, hidden linkage: a static body called once could have its signature rewritten
+    -- (clang's argument promotion), which no reader of the object code could follow
+    let fsAttr := if mc.freestanding then "CLV_FREESTANDING_FN " else ""
+    let bsig ← signature bname f locals
+    let bproto := fsAttr ++ bsig ++ " __attribute__((noinline, visibility(\"hidden\")));"
+    let bodyAttr := fsAttr
     let (first, guardWrap) ← if fc.guarded then
         let args := (f.params.filterMap fun p => (locals.get? p).map lname) ++ ["clv_stack_limit()"]
         let call := s!"{guardName cname}({", ".intercalate args});"
         pure ([hdr, sig ++ " {"] ++ reference ++ ["}"],
-          [bodyAttr ++ (← signature bname f locals) ++ " {", (if f.results.isEmpty then "  " else "  return ") ++ call, "}"])
+          [bproto, bodyAttr ++ bsig ++ " {", (if f.results.isEmpty then "  " else "  return ") ++ call, "}"])
       else
-        pure ([hdr, bodyAttr ++ (← signature bname f locals) ++ " {"] ++ reference ++ ["}"], [])
+        pure ([hdr, bproto, bodyAttr ++ bsig ++ " {"] ++ reference ++ ["}"], [])
     let args := ", ".intercalate (f.params.filterMap fun p => (locals.get? p).map lname)
     let dit := mc.ditFns.contains f.name
     let scrub := (mc.scrubFns.get? f.name).getD 0

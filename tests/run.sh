@@ -159,7 +159,7 @@ inputs: tools/check_asm.py tests/asm/ tests/cases/ tests/layout/layout.clvr
 python3 tools/check_asm.py
 
 @@ tbl16 with secret operands: values, branches and addresses of every lowering (tests/sec/check_tbl16.py)
-inputs: tests/sec/check_tbl16.py tests/cases/sec_tbl16.clvr tests/cases/vec_tbl16.clvr Clever/Prim/Vec.lean Clever/Flow/Scalarize.lean
+inputs: tests/sec/check_tbl16.py tests/cases/sec_tbl16.clvr tests/cases/vec_tbl16.clvr Clever/Prim/Vec.lean Clever/Flow/Scalarize.lean Clever/Backend/WasmDirect.lean Clever/Backend/C.lean
 python3 tests/sec/check_tbl16.py
 
 @@ secret data: labels leave the code alone, the checker's unit tests, barriers (tests/sec)

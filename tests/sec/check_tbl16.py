@@ -51,6 +51,13 @@ def sh(cmd, env=None, check=True):
 # ---- assembly ----------------------------------------------------------------------------
 
 def body_of(asm, name):
+    """The code of `name`: `clv_s_NAME` when `name` is the wrapper of a secret entry, which
+    calls the body and then erases the stack (SPEC-v1 §9.7, tests/sec/check_ct.py)."""
+    body = body_of1(asm, "clv_s_" + name)
+    return body if body else body_of1(asm, name)
+
+
+def body_of1(asm, name):
     lines, on = [], False
     for line in asm.splitlines():
         if re.match(rf"_?{re.escape(name)}:", line):
@@ -352,8 +359,12 @@ def wasm_module(wasm, what, need=None, names=FUNCS):
     fns = wasm_functions(wasm)
     notes = []
     for fn, nptr in names.items():
-        # the function itself and the body an export may only call
+        # the function itself and the body an export may only call; with a secret entry's
+        # body (`clv_s_..`, SPEC-v1 §9.7) the body alone (the wrapper calls it and the erasure)
         bodies = [(n, b) for n, b in fns.items() if n == fn or re.fullmatch(r"clv_f\d+_" + fn, n)]
+        secret = [(n, b) for n, b in fns.items() if re.fullmatch(r"clv_s_(clv_f\d+_)?" + fn, n)]
+        if secret:
+            bodies = secret
         if not bodies:
             notes.append(f"{fn}: not found among {sorted(fns)[:12]}")
         for n, b in bodies:

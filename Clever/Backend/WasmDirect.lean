@@ -436,6 +436,10 @@ def vecMixI : Inst → Nat × Nat
   | .prim _ (.vec p) _ =>
     match p with
     | .lane .. | .withLane .. | .cons .. | .splat .. => (1, 0)
+    -- one `i8x16.swizzle` stands for the 16 lanes of 16-way selects the scalar lowering
+    -- needs (`tbl16` must not index memory by a secret): a lookup of one lane is still
+    -- far faster as a vector, and SPEC-v1 §7.1's lowering is the swizzle
+    | .tbl16 => (0, 16)
     | _ => (0, 1)
   | .block _ b | .loop _ b => vecMixL b
   | .ite _ t e => let (a, b) := vecMixL t; let (c, d) := vecMixL e; (a + c, b + d)
