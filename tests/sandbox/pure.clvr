@@ -1,0 +1,19 @@
+// tests/sandbox/run.sh: a program that uses no capability but `Out`. With `--sandbox` the
+// kernel denies it every file outside the inherited descriptors, the network and new
+// processes; it still computes and prints.
+fun fib(n: U64): U64 {
+  var a = 0u64
+  var b = 1u64
+  for (i in 0u64 until n) {
+    val t = a +% b
+    a = b
+    b = t
+  }
+  a
+}
+
+fun main(io: Io) {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  out.write(b"fib(90) = ")
+  out.printU64(fib(90u64))
+}

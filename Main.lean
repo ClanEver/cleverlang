@@ -65,6 +65,7 @@ def usage : String :=
     c, wasm, wasm-c: [--caps=host] [--trap=return] [--heap=host (wasm)]
     c, wasm, wasm-c: [--no-zeroize-secrets]  keep the stack of secret computations (erased by default, SPEC-v1 §9.7)
     c: [--dit]  exports that handle Secret<..> data run with the ARMv8.4 DIT bit set
+  clever c F --exe --sandbox [--print-sandbox]      the kernel denies what main's reachable capabilities do not grant (Seatbelt / Landlock+seccomp)
   clever c F --exe -o prog [--link host.c ...]    a native executable of main(io: Io)
     c, wasm, wasm-c, js: [-g]  debug information for the .clvr lines, unoptimized (docs/guides/DEBUGGING.md)
   clever run F main [--clock T] [--seed S]       main(io: Io) on this process's input
@@ -460,6 +461,15 @@ def mainCompiler (argv : List String) : IO UInt32 := do
   if o.host.freestanding && countChecks then
     IO.eprintln "clever c: --freestanding cannot be combined with --count-checks"
     return 2
+  if (o.host.sandbox || o.printSandbox) && !(pos.head? == some "c" && o.exe) then
+    IO.eprintln "clever: --sandbox and --print-sandbox are options of `clever c F --exe` (and `clever build`): the kernel sandbox is installed by an executable's main"
+    return 2
+  if o.printSandbox then
+    let some file := (pos.drop 1).head? | IO.eprintln usage; return 2
+    let src ← Driver.loadSource file
+    match (do let core ← Driver.frontend src o.host.caps; Driver.toFlow core .c o.optimizes) with
+    | .error e => IO.eprintln (Driver.formatError file e); return 1
+    | .ok m => IO.print (Backend.Sandbox.describe (Backend.Sandbox.capsOf m)); return 0
   let debugCFile := match out with
     | some p => if p.endsWith ".c" then p else p ++ ".c"
     | none => "clever.c"

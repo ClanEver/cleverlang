@@ -23,6 +23,7 @@ import Clever.Flow.NoAbort
 import Clever.Flow.Interp
 import Clever.Flow.InterpFast
 import Clever.Backend.C
+import Clever.Backend.Sandbox
 import Clever.Backend.WasmDirect
 import Clever.Backend.WasmSound
 import Clever.Backend.LeanModel
@@ -1715,8 +1716,11 @@ def exeMainCheck (core : Core.Program) : Except String Unit := do
   if !f.ret.isUnit && !status then throw "--exe: `main` returns Unit, or its exit status as U8"
 
 /-- The C `main` of an executable (`clever c --exe`): builds the run's `Io` and the zero model
-value of every other capability parameter, calls `clever_main`, and exits. -/
-def exeEntryLines (core : Core.Program) : Except String (List String) := do
+value of every other capability parameter, calls `clever_main`, and exits. With `sandbox`
+(`--sandbox`, the capabilities the build can exercise) it first installs the kernel sandbox
+(`Backend.Sandbox`), before any Clever code runs. -/
+def exeEntryLines (core : Core.Program) (sandbox : Option Backend.Sandbox.Caps := none) :
+    Except String (List String) := do
   exeMainCheck core
   let some f := core.findFunc? "clever_main" | throw "--exe: no main"
   let status := f.ret == .uint .w8
@@ -1731,8 +1735,12 @@ def exeEntryLines (core : Core.Program) : Except String (List String) := do
     decls := decls ++ [s!"  static _Alignas(16) uint8_t {n}[{max size 1}] = \{" ++
       ", ".intercalate (bytes.toList.map (toString ·.toNat)) ++ "};"]
     names := names ++ [n]
-  pure (["", "/* clever c --exe (SPEC-v3 §4.5): the process entry point */",
-    "int main(int argc, char **argv) {", "  clv_io_argc = argc - 1;", "  clv_io_argv = argv + 1;"] ++ decls ++
+  let sb := match sandbox with
+    | some c => Backend.Sandbox.installLines c
+    | none => []
+  pure (sb ++ ["", "/* clever c --exe (SPEC-v3 §4.5): the process entry point */",
+    "int main(int argc, char **argv) {"] ++ (if sandbox.isSome then ["  clv_install_sandbox();"] else []) ++
+    ["  clv_io_argc = argc - 1;", "  clv_io_argv = argv + 1;"] ++ decls ++
     (if status then [s!"  int clv_status = (int)clever_main({", ".intercalate names});", "  fflush(stdout);", "  return clv_status;", "}", ""]
      else [s!"  clever_main({", ".intercalate names});", "  fflush(stdout);", "  return 0;", "}", ""]))
 
@@ -1747,7 +1755,7 @@ def compileExeCore (core : Core.Program) (optimize : Bool := true)
   let m ← toFlow core .c optimize proven opts
   if noabort then checkNoAbortBuild core m
   let c ← Backend.C.emitCWith .native m false host
-  let entry ← exeEntryLines core
+  let entry ← exeEntryLines core (if host.sandbox then some (Backend.Sandbox.capsOf m) else none)
   pure (c ++ "
 /* runtime/clever_io.c */
 " ++ ioRuntimeC ++ "

@@ -332,6 +332,10 @@ tests/caps/run.sh
 inputs: tests/heap/
 tests/heap/reset/run.sh
 
+@@ --sandbox: the kernel enforces main's reachable capabilities (macOS Seatbelt; Backend/Sandbox.lean)
+inputs: tests/sandbox/ Clever/Backend/Sandbox.lean runtime/clever_io.c
+tests/sandbox/run.sh
+
 @@ generic code shares borrowed heap values: keyList, toBuf, lambdas, ASan+UBSan, clv_heap_used == 0 (SPEC-v3 §2.13)
 inputs: tests/heap/ tests/cases/heap_generic_borrow_share.clvr Clever/Core/Mono.lean lib/std/hashmap.clvr
 tests/heap/borrow_share/run.sh

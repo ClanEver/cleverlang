@@ -1,0 +1,18 @@
+// tests/sandbox/run.sh: a program that uses `Fs` (and `Out`). With `--sandbox` it writes and
+// reads a file under its `Fs` root ($CLEVER_ROOT) as usual; the kernel denies files elsewhere,
+// the network and new processes.
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  val h = fs.open(b"note.txt", 1)
+  if (h == 0u64) { return 1u8 }
+  fs.write(h, b"sandboxed hello")
+  fs.close(h)
+  val r = fs.open(b"note.txt", 0)
+  if (r == 0u64) { return 2u8 }
+  var buf = Bytes.zeros(64)
+  val n = fs.read(r, buf)
+  fs.close(r)
+  out.write(b"read back: ")
+  out.println(buf.sub(0, n))
+  0u8
+}

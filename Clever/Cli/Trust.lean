@@ -9,7 +9,7 @@ import Clever.Sec.VerifyBin
     clever hash F.clv        name sha256:<code> spec sha256:<spec>, one line per definition
     clever trust F.clv [--target c|wasm] [--use-proofs M [--verify]] [--json] [--no-env]
                        [--no-opt] [--opt-off P1,..] [--check-elisions]
-                       [--dit] [--no-zeroize-secrets] [--verify-bin]
+                       [--dit] [--no-zeroize-secrets] [--verify-bin] [--sandbox]
     clever c F.clv ... --trust-report R [--no-env]
     clever wasm F.clv -o F.wasm ... --trust-report R [--no-env]
 
@@ -126,13 +126,13 @@ def makeReport (file : String) (o : Opts) : IO (Except String String) := do
 /-- The host-build options of a command line (SPEC-v3 §2.4, §4.6). -/
 def hostOf (args : List String) : Backend.C.HostOpts :=
   { caps := args.contains "--caps=host", trapReturn := args.contains "--trap=return",
-    heapHost := args.contains "--heap=host", dit := args.contains "--dit",
+    heapHost := args.contains "--heap=host", dit := args.contains "--dit", sandbox := args.contains "--sandbox",
     zeroize := !args.contains "--no-zeroize-secrets" }
 
 /-- `clever trust F ...`. -/
 def cmdTrust (args : List String) : IO UInt32 := do
   let host := hostOf args
-  let args := args.filter fun a => !["--caps=host", "--trap=return", "--heap=host", "--dit", "--no-zeroize-secrets"].contains a
+  let args := args.filter fun a => !["--caps=host", "--trap=return", "--heap=host", "--dit", "--no-zeroize-secrets", "--sandbox"].contains a
   let (t, args) := takeOpt "--target" args
   let (m, args) := takeOpt "--use-proofs" args
   let (off, args) := takeOpt "--opt-off" args

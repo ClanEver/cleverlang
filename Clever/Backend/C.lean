@@ -229,6 +229,9 @@ structure HostOpts where
   (data-independent timing) on entry and restores it on exit, on AArch64 CPUs that have
   FEAT_DIT (`clv_dit_enter` / `clv_dit_leave`; a no-op elsewhere). -/
   dit : Bool := false
+  /-- `--sandbox` (with `--exe`; `Backend.Sandbox`): the executable installs a kernel sandbox
+  of the capabilities the build can exercise before `main` runs. -/
+  sandbox : Bool := false
   deriving Inhabited
 
 /-- The status an export returns after a trap with `--trap=return` (SPEC-v3 §2.4): the

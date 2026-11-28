@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# `--sandbox` (Clever/Backend/Sandbox.lean): the kernel enforces the capabilities a build can
+# exercise. Four programs (pure.clvr: Out only; fs.clvr: Fs; net.clvr: Net; fsnet.clvr: Fs and
+# Net) are built with `clever c --exe --sandbox --link probe.c`; each does its own work, then
+# probe.c (run by atexit, so inside the sandbox) tries what the program has no capability for,
+# straight through libc. Expected, per program (the kernel's answer):
+#
+#               open /etc/passwd  create in root  socket  bind   connect  fork   exec
+#   pure        EPERM             EPERM           ok*     EPERM  EPERM    EPERM  EPERM
+#   fs          EPERM             ok              ok*     EPERM  EPERM    EPERM  EPERM
+#   net         EPERM             EPERM           ok      ok     ok       EPERM  EPERM
+#   fsnet       EPERM             ok              ok      ok     ok       EPERM  EPERM
+#
+#   * Seatbelt (macOS) does not mediate socket(AF_INET) itself; bind/connect/sendto on it fail.
+#     On Linux the seccomp filter makes socket() itself fail (tests/sandbox/linux.sh).
+#
+# Also: the same executables without --sandbox (the control: the probe succeeds everywhere);
+# fail-closed (an Fs root that does not exist: exit 70 before main); --print-sandbox;
+# `clever build --sandbox` and `sandbox = true` in a [[bin]]; the trust report's row.
+# macOS only (the Seatbelt run); tests/sandbox/linux.sh runs the Linux code in a container.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+CLEVER=${CLEVER:-.lake/build/bin/clever}
+OUT=out/sandbox
+rm -rf "$OUT"; mkdir -p "$OUT"
+if [[ $(uname -s) != Darwin ]]; then echo "tests/sandbox: the Seatbelt run needs macOS (skipped)"; exit 0; fi
+fail=0
+want_pure="probe open_outside=EPERM create_root=EPERM socket=ok bind=EPERM connect=EPERM fork=EPERM exec=EPERM"
+want_fs="probe open_outside=EPERM create_root=ok socket=ok bind=EPERM connect=EPERM fork=EPERM exec=EPERM"
+want_net="probe open_outside=EPERM create_root=EPERM socket=ok bind=ok connect=ok(ECONNREFUSED) fork=EPERM exec=EPERM"
+want_fsnet="probe open_outside=EPERM create_root=ok socket=ok bind=ok connect=ok(ECONNREFUSED) fork=EPERM exec=EPERM"
+work_pure="fib(90) = 2880067194370816120"
+work_fs="read back: sandboxed hello"
+work_net="echoed: ping over loopback"
+work_fsnet="stored 22"
+caps_pure="Out"; caps_fs="Fs, Out"; caps_net="Net, Out"; caps_fsnet="Fs, Net, Out"
+echo "== kernel enforcement (macOS $(sw_vers -productVersion) Seatbelt)"
+for p in pure fs net fsnet; do
+  "$CLEVER" c tests/sandbox/$p.clvr --exe --sandbox --link tests/sandbox/probe.c -o "$OUT/$p"
+  "$CLEVER" c tests/sandbox/$p.clvr --exe --link tests/sandbox/probe.c -o "$OUT/$p-open"
+  caps=$("$CLEVER" c tests/sandbox/$p.clvr --exe --print-sandbox | head -1 | sed 's/.*: //')
+  w="caps_$p"; [[ $caps == "${!w}" ]] || { echo "FAIL $p: capabilities $caps, want ${!w}"; fail=1; }
+  mkdir -p "$OUT/root-$p" "$OUT/root-$p-open"
+  set +e
+  got=$(CLEVER_ROOT="$OUT/root-$p" "$OUT/$p"); code=$?
+  open=$(CLEVER_ROOT="$OUT/root-$p-open" "$OUT/$p-open")
+  set -e
+  w="want_$p"; k="work_$p"
+  if [[ $code == 0 && $got == *"${!k}"* && $got == *"${!w}"* ]]; then
+    echo "ok   $p ($caps): ${!k} | ${!w#probe }"
+  else
+    echo "FAIL $p (exit $code): $got"; echo "     want: ${!k} ... ${!w}"; fail=1
+  fi
+  # the control: without --sandbox nothing is denied (fork and exec succeed: exec is silent)
+  [[ $open == *"probe open_outside=ok create_root=ok socket=ok bind=ok connect=ok(ECONNREFUSED) fork=ok"* ]] \
+    || { echo "FAIL $p without --sandbox: $open"; fail=1; }
+done
+echo "ok   control: without --sandbox the probe succeeds in all four (open, create, bind, connect, fork, exec)"
+# fail-closed: the sandbox cannot be installed (an Fs root that does not exist), main never runs
+set +e
+msg=$(CLEVER_ROOT="$OUT/no-such-dir" "$OUT/fs" 2>&1); code=$?
+set -e
+if [[ $code == 70 && $msg == *"--sandbox: cannot resolve the Fs root"* && $msg != *"read back"* ]]; then
+  echo "ok   fail-closed: exit 70 before main ($msg)"
+else echo "FAIL fail-closed: exit $code: $msg"; fail=1; fi
+# --sandbox belongs to executables
+if "$CLEVER" c tests/sandbox/pure.clvr --sandbox -o "$OUT/x.c" 2>/dev/null; then
+  echo "FAIL clever c --sandbox without --exe was accepted"; fail=1; fi
+# clever build: --sandbox, and sandbox = true in a [[bin]]
+mkdir -p "$OUT/pkg"
+printf 'package sbx\n\n' > "$OUT/pkg/main.clvr"
+sed -n '/^fun main/,$p' tests/sandbox/net.clvr >> "$OUT/pkg/main.clvr"
+printf '[package]\nname = "sbx"\n\n[[bin]]\nname = "flag"\nentry = "main.clvr"\n' > "$OUT/pkg/clever.toml"
+"$CLEVER" build "$OUT/pkg" --sandbox --no-lock > /dev/null
+printf '[package]\nname = "sbx"\n\n[[bin]]\nname = "toml"\nentry = "main.clvr"\nsandbox = true\n\n[[bin]]\nname = "plain"\nentry = "main.clvr"\n' > "$OUT/pkg/clever.toml"
+"$CLEVER" build "$OUT/pkg" --no-lock > /dev/null
+for b in flag toml plain; do
+  nm "$OUT/pkg/build/$b" | grep -q _sandbox_init && s=yes || s=no
+  out=$("$OUT/pkg/build/$b")
+  want=yes; [[ $b == plain ]] && want=no
+  [[ $s == "$want" && $out == *"echoed: ping over loopback"* ]] \
+    || { echo "FAIL clever build $b: sandbox_init linked: $s (want $want); $out"; fail=1; }
+done
+echo "ok   clever build: --sandbox and sandbox = true install the sandbox (sandbox_init linked), a plain [[bin]] does not"
+# the trust report names the sandbox and the capabilities
+"$CLEVER" trust tests/sandbox/fs.clvr --sandbox --no-env > "$OUT/trust.txt"
+grep -q "kernel sandbox .*Fs, Out" "$OUT/trust.txt" \
+  || { echo "FAIL clever trust --sandbox:"; grep -i sandbox "$OUT/trust.txt"; fail=1; }
+echo "ok   clever trust --sandbox: $(grep 'kernel sandbox' "$OUT/trust.txt" | sed 's/  */ /g' | cut -c1-110)..."
+if [[ "${SANDBOX_LINUX:-0}" == 1 ]]; then tests/sandbox/linux.sh 2> /dev/null || fail=1; fi
+[[ $fail == 0 ]] && echo "tests/sandbox: all checks passed"
+exit $fail

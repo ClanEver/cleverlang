@@ -86,6 +86,10 @@ structure Dep where
 structure Target where
   name  : String
   entry : String
+  /-- `sandbox = true` (`[[bin]]` only): the executable installs the kernel sandbox of the
+  capabilities it can exercise before `main` runs (`clever build --sandbox` for every target;
+  `Backend.Sandbox`). -/
+  sandbox : Bool := false
   deriving Repr, BEq, Inhabited
 
 structure Manifest where
@@ -304,7 +308,12 @@ def parseManifest (file text : String) : Except String Manifest := do
     | "[[bin]]" | "[[test]]" =>
       let mut name : Option String := none
       let mut entry : Option String := none
+      let mut sandbox := false
       for (k, v) in kvs do
+        if k == "sandbox" && sn == "[[bin]]" then
+          match v with
+          | .bool b => sandbox := b; continue
+          | _ => err s!"{sn} `sandbox` is `true` or `false`"
         let x ← (strOf sn k v).mapError (s!"{file}: " ++ ·)
         match k with
         | "name" =>
@@ -315,10 +324,10 @@ def parseManifest (file text : String) : Except String Manifest := do
           if x.startsWith "/" || (x.splitOn "/").contains ".." then
             err s!"{sn} entry `{x}` must be a path inside the package"
           entry := some x
-        | _ => err s!"unknown key `{k}` in {sn} (name, entry)"
+        | _ => err s!"unknown key `{k}` in {sn} (name, entry{if sn == "[[bin]]" then ", sandbox" else ""})"
       let some n := name | err s!"{sn} needs `name`"
       let some e := entry | err s!"{sn} `{n}` needs `entry`"
-      let t : Target := { name := n, entry := e }
+      let t : Target := { name := n, entry := e, sandbox }
       if sn == "[[bin]]" then
         if m.bins.any (·.name == n) then err s!"two [[bin]] targets are named `{n}`"
         m := { m with bins := m.bins ++ [t] }

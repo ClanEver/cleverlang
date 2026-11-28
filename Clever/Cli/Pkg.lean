@@ -51,7 +51,7 @@ open System (FilePath)
 open Clever.Pkg
 
 def usage : List String :=
-  ["clever build [DIR] [-o OUT] [--target c|exe|wasm|wasm-c] [--dev|--release|--asan|--freestanding] [--dit] [--no-zeroize-secrets] [--jobs N] [--package NAME] [--all] [--no-lock] [--no-cache] [--single-tu] [--tests]",
+  ["clever build [DIR] [-o OUT] [--target c|exe|wasm|wasm-c] [--dev|--release|--asan|--freestanding] [--dit] [--no-zeroize-secrets] [--sandbox] [--jobs N] [--package NAME] [--all] [--no-lock] [--no-cache] [--single-tu] [--tests]",
    "clever test-pkg [DIR] [--dev|--release|--asan] [--jobs N] [--package NAME]   (= clever build --tests)",
    "clever lock [DIR] [--accept]",
    "clever fetch [DIR]",
@@ -240,6 +240,8 @@ structure BuildOpts where
   zeroize : Bool := true
   /-- `--dit` (`Backend.C.HostOpts.dit`). -/
   dit : Bool := false
+  /-- `--sandbox`: every `[[bin]]` installs the kernel sandbox (`Backend.Sandbox`). -/
+  sandbox : Bool := false
 
 /-- Is this the legacy `clever build` (one C file of the package, SPEC-v3 §8.3)? -/
 def BuildOpts.legacy (o : BuildOpts) (m : Manifest) : Bool :=
@@ -323,7 +325,8 @@ def buildTargets (dir : FilePath) (m : Manifest) (o : BuildOpts) : IO UInt32 := 
     let rq : Build.Request := {
       name := t.name, src := src, out := out, kind := if isObj then .object else .exe,
       profile := prof, jobs := o.jobs, useCache := !o.noCache, split := !o.singleTU,
-      opts := opts, host := { freestanding := isObj, zeroize := o.zeroize, dit := o.dit },
+      opts := opts, host := { freestanding := isObj, zeroize := o.zeroize, dit := o.dit,
+                              sandbox := !isObj && (o.sandbox || t.sandbox) },
       links := if isObj then [] else objects,
       extraKey := s!"clever build {name} {t.name} {t.entry}" }
     let r ← try Build.build rq catch e =>
@@ -543,12 +546,13 @@ def buildArgs (rest : List String) (tests : Bool) : Option (IO UInt32) :=
   let (tst, rest) := flag "--tests" rest
   let (noZ, rest) := flag "--no-zeroize-secrets" rest
   let (dit, rest) := flag "--dit" rest
+  let (sbx, rest) := flag "--sandbox" rest
   let profs := (if dev then ["dev"] else []) ++ (if rel then ["release"] else []) ++
     (if asan then ["asan"] else []) ++ (if fs then ["freestanding"] else [])
   if profs.length > 1 then some (do IO.eprintln "clever build: give one of --dev, --release, --asan, --freestanding"; return 2) else
   let o : BuildOpts := { out, target := t, profile := profs.head?, jobs := (jobs.bind (·.toNat?)).getD 0,
                          package := pkg, all, noLock, noCache, singleTU := single, tests := tests || tst,
-                         zeroize := !noZ, dit }
+                         zeroize := !noZ, dit, sandbox := sbx }
   match rest with
   | [] => some (cmdBuildWith "." o)
   | [d] => some (cmdBuildWith d o)

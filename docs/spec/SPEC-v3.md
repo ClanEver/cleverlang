@@ -2594,6 +2594,28 @@ walker, Lower and the backends are right.
    cap class, or pure extern with a model`.
 4. Consequently a function whose parameters contain no capability performs no I/O,
    transitively, by typing: a dependency that is not passed a capability cannot use it.
+5. **The kernel enforces it too** (`--sandbox`, 2026-11-28, `Clever/Backend/Sandbox.lean`).
+   The capabilities a build *can exercise* are the classes whose runtime symbols
+   (`clever_fs_*`, `clever_net_*`, `clever_io_random*`, `clever_io_read*`, ...) occur in the
+   code reachable from `main` (`main` receives all of `Io`; what its code can reach is the
+   static fact). `clever c F --exe --sandbox`, `clever build --sandbox` and `sandbox = true`
+   in a `[[bin]]` print `clv_install_sandbox()` into the executable and call it first in
+   `main`. macOS: a Seatbelt profile, `(deny default)` plus, with `Fs`, read/write beneath the
+   real path of `$CLEVER_ROOT` (the directory `Fs` is confined to) and, with `Net`,
+   `network*` and the resolver's files; no `process-fork`/`process-exec` ever (no capability
+   starts a process). Linux: Landlock (every file right of the running ABI handled, allowed
+   beneath the root with `Fs`; TCP bind/connect handled without `Net`), `no_new_privs`, and a
+   seccomp filter (`execve`, `execveat`, `fork`, `vfork`, `clone` without `CLONE_THREAD`:
+   `EPERM`; `clone3`: `ENOSYS`; without `Net`, `socket` of anything but `AF_UNIX`: `EPERM`).
+   Fail-closed: if the sandbox cannot be installed the process exits 70 before `main`.
+   `--print-sandbox` prints the capabilities and the profile; the trust report lists them.
+   Tested: tests/sandbox/run.sh (macOS 27.3: a probe linked into four programs gets `EPERM`
+   for every operation its program has no capability for, and succeeds without
+   `--sandbox`; Seatbelt does not mediate `socket(AF_INET)` itself, only its use) and
+   tests/sandbox/linux.sh (the same programs on Linux 7.2 in a container, `SANDBOX_LINUX=1`).
+   Not covered: what the runtime opened before `main` (the standard descriptors); a custom
+   `cap class` linked with `--caps=host` gets no kernel permission of its own, so its host
+   code runs under the standard capabilities' profile; other platforms refuse to run.
 
 ### 4.6 State passing: `&mut Storage` is provable
 

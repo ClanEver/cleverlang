@@ -81,6 +81,9 @@ structure Opts where
   jobs : Nat := 0
   /-- `--dev`, `--release`, `--asan`: the build profile of the incremental build. -/
   profile : Option String := none
+  /-- `--print-sandbox` (with `--exe`): print the capabilities the build can exercise and the
+  kernel sandbox `--sandbox` derives from them, instead of building. -/
+  printSandbox : Bool := false
 
 /-- Split `-o path` / `--target t` / `--calls file` / `--no-opt` / `--via-c` options from
 positional arguments. -/
@@ -109,6 +112,8 @@ where
     | "--no-zeroize-secrets" :: rest, pos, o => go rest pos { o with host := { o.host with zeroize := false } }
     | "--zeroize-secrets" :: rest, pos, o => go rest pos { o with host := { o.host with zeroize := true } }
     | "--dit" :: rest, pos, o => go rest pos { o with host := { o.host with dit := true } }
+    | "--sandbox" :: rest, pos, o => go rest pos { o with host := { o.host with sandbox := true } }
+    | "--print-sandbox" :: rest, pos, o => go rest pos { o with printSandbox := true }
     | "--clock" :: s :: rest, pos, o =>
       go rest pos { o with clock := (Driver.parseNat? s).getD o.clock }
     | "--exe" :: rest, pos, o => go rest pos { o with exe := true }

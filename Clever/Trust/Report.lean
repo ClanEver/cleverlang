@@ -1,4 +1,5 @@
 import Clever.Driver
+import Clever.Backend.Sandbox
 import Clever.Proof.Prove
 import Clever.Flow.NoAbort
 import Clever.Hash.Canon
@@ -631,6 +632,12 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
     rs := add { sec := "tested", label := "secret erasure",
                 text := erase ++ "; machine code: `clever secrets F --verify-bin`",
                 items := names.map .str } rs
+  -- `--sandbox` (Backend.Sandbox): the kernel enforces the capabilities this build can exercise
+  if i.host.sandbox then
+    let caps := Backend.Sandbox.capsOf m
+    rs := add { sec := "tested", label := "kernel sandbox",
+                text := s!"{", ".intercalate caps.names}: what main's reachable code can call; the executable installs it before main (macOS Seatbelt, tests/sandbox/run.sh; Linux Landlock + seccomp-bpf, tests/sandbox/linux.sh) and exits 70 if it cannot",
+                items := caps.names.map .str } rs
   -- assumed
   let notProven := statuses.filter fun (_, st, _) => !isProven st && st != "failed"
   unless notProven.isEmpty do

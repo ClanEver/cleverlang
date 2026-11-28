@@ -1,0 +1,24 @@
+// tests/sandbox/run.sh: a program that uses `Fs` and `Net`. With `--sandbox` both work (a file
+// under the root, a loopback connection, the received bytes written to the file); the kernel
+// still denies files outside the root and new processes.
+fun main(io: Io): U8 {
+  val (out, err, inp, fs, clock, rng, net, args) = io
+  val l = net.listenOn(b"127.0.0.1", 0)
+  val port = net.port(l)
+  val c = net.connect(b"127.0.0.1", port)
+  val s = net.accept(l)
+  if (l == 0u64 || c == 0u64 || s == 0u64) { return 1u8 }
+  net.send(c, b"bytes from the network")
+  var buf = Bytes.zeros(64)
+  val n = net.recv(s, buf)
+  val h = fs.open(b"received.txt", 1)
+  if (h == 0u64) { return 2u8 }
+  fs.write(h, buf.sub(0, n))
+  fs.close(h)
+  out.write(b"stored ")
+  out.printU64(fs.size(b"received.txt"))
+  net.close(s)
+  net.close(c)
+  net.close(l)
+  0u8
+}
