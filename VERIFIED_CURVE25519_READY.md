@@ -153,7 +153,8 @@ Regressions (same compiler binary as the branch base; nothing it is built from c
 | `lake build clever` | `Build completed successfully (448 jobs).` |
 | `python3 tools/perf_expect.py --kinds static,count` | all 12 pass, incl. `ok checks: x25519 static trap sites: 0`; exit 0 |
 | `SKIP_BUILD=1 tests/run.sh x25519 ed25519` (RFC 7748 §5.2/§6.1, RFC 8032 §7.1, Wycheproof) | `lib/crypto/x25519.clvr` interp 102/102, C/wasm/JS 705/705; `lib/crypto/ed25519.clvr` interp 71/71, C/wasm/JS 484/484 |
-| — same run, other sections | 2 FAIL, both wasm `--direct` SIMD lowering (`tests/sec/check_tbl16.py`: "wasm --direct (SIMD): no i8x16.swizzle"; `tests/wasm_direct`), unrelated to Curve25519 and independent of this branch |
+| `SKIP_BUILD=1 tests/run.sh --targets lean x25519 ed25519` (the vectors on the Lean model the theorems are about) | `lib/crypto/x25519.clvr` lean 8/8, `lib/crypto/ed25519.clvr` lean 8/8, `tests/sched/x25519_hand.clvr` lean 102/102 |
+| — both runs, other sections | 2 FAIL, both wasm `--direct` SIMD lowering (`tests/sec/check_tbl16.py`: "wasm --direct (SIMD): no i8x16.swizzle"; `tests/wasm_direct`), unrelated to Curve25519 and independent of this branch |
 | `SKIP_BUILD=1 SKIP_TBL16=1 tests/sec/run.sh` (how `tests/run.sh` invokes it) | `tests/sec: all checks passed` (the full run without `SKIP_TBL16` hits the same tbl16 failure) |
 | `clever secrets` on both files | constant-time `Secret<T>` report, exit 0 |
 | `clever c … --require-noabort` on both files | exit 0 |
