@@ -1,6 +1,7 @@
 import Clever.Cli.Opts
 import Clever.Hash.Canon
 import Clever.Trust.Report
+import Clever.Sec.VerifyBin
 
 /-!
 # Clever.Cli.Trust — `clever trust`, `clever hash`, `--trust-report` (SPEC-v3 §6.1, §6.4)
@@ -8,6 +9,7 @@ import Clever.Trust.Report
     clever hash F.clv        name sha256:<code> spec sha256:<spec>, one line per definition
     clever trust F.clv [--target c|wasm] [--use-proofs M [--verify]] [--json] [--no-env]
                        [--no-opt] [--opt-off P1,..] [--check-elisions]
+                       [--dit] [--no-zeroize-secrets] [--verify-bin]
     clever c F.clv ... --trust-report R [--no-env]
     clever wasm F.clv -o F.wasm ... --trust-report R [--no-env]
 
@@ -124,12 +126,13 @@ def makeReport (file : String) (o : Opts) : IO (Except String String) := do
 /-- The host-build options of a command line (SPEC-v3 §2.4, §4.6). -/
 def hostOf (args : List String) : Backend.C.HostOpts :=
   { caps := args.contains "--caps=host", trapReturn := args.contains "--trap=return",
-    heapHost := args.contains "--heap=host" }
+    heapHost := args.contains "--heap=host", dit := args.contains "--dit",
+    zeroize := !args.contains "--no-zeroize-secrets" }
 
 /-- `clever trust F ...`. -/
 def cmdTrust (args : List String) : IO UInt32 := do
   let host := hostOf args
-  let args := args.filter fun a => !["--caps=host", "--trap=return", "--heap=host"].contains a
+  let args := args.filter fun a => !["--caps=host", "--trap=return", "--heap=host", "--dit", "--no-zeroize-secrets"].contains a
   let (t, args) := takeOpt "--target" args
   let (m, args) := takeOpt "--use-proofs" args
   let (off, args) := takeOpt "--opt-off" args
@@ -138,6 +141,7 @@ def cmdTrust (args : List String) : IO UInt32 := do
   let (noEnv, args) := takeFlag "--no-env" args
   let (noOpt, args) := takeFlag "--no-opt" args
   let (ce, args) := takeFlag "--check-elisions" args
+  let (vbin, args) := takeFlag "--verify-bin" args
   let [file] := args
     | IO.eprintln "usage: clever trust F [--target c|wasm] [--use-proofs M] [--json] [--no-env]"
       return 2
@@ -149,7 +153,13 @@ def cmdTrust (args : List String) : IO UInt32 := do
   let flow := ({ checkElisions := ce, optOff := off } : Cli.Opts).flow tv
   let o : Opts := { route, manifest := m, verify, json, noEnv, optimize := !noOpt, flow, host }
   match ← makeReport file o with
-  | .ok s => IO.print s; return 0
+  | .ok s =>
+    IO.print s
+    -- `--verify-bin` (SPEC-v1 §9.7): the AArch64 code of the secret functions, at -O3
+    if vbin && !json then
+      IO.println ""
+      return ← Sec.VerifyBin.cmd file ["O3"] host.dit false
+    return 0
   | .error e => IO.eprintln e; return 1
 
 /-- `clever c|wasm ... --trust-report R`: run the compile (`k`, the rest of the command

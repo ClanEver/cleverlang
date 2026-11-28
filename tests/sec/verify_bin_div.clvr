@@ -1,0 +1,5 @@
+// `clever secrets --verify-bin` must fail on this program (tests/sec/run.sh): a function with
+// a secret parameter that divides by a public divisor (the checker allows it: the trap and
+// its timing depend on public data). On AArch64 `udiv` takes operand-dependent time on many
+// cores, and the verifier's rule is no division at all in secret code.
+export fun scaled(k: Secret<U64>, n: U64): Secret<U64> = k ^ (1000003u64 / n)

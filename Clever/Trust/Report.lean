@@ -618,6 +618,19 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
   if heap then
     rs := add { sec := "tested", label := "heap runtime",
                 text := "refines the model (Flow helpers and allocator; differential and sanitizer builds)" } rs
+  -- secret data (SPEC-v1 §9.7): the erasure of this build's entries of secret computations
+  let secretLive := Backend.C.dropUnreachable m
+  let (secretScrub, secretDit) := Backend.C.secretEntries secretLive i.host (dit := i.route == .c)
+  unless m.secretFns.isEmpty do
+    let names := (secretLive.funcs.filter fun f =>
+      (secretScrub.get? f.name).isSome || secretDit.contains f.name).map (·.name)
+    let maxKiB := (secretScrub.fold (fun a _ n => max a n) 0) / 1024
+    let erase := if !i.host.zeroize then "off (--no-zeroize-secrets): secret values stay in freed stack memory"
+      else if names.isEmpty then "no entry of a secret computation in this build"
+      else s!"{names.length} {if names.length == 1 then "entry" else "entries"} of secret computations zero up to {maxKiB} KiB of the stack they used when they return (clv_stack_scrub: memset_s / explicit_bzero behind a barrier; not registers, caller memory or deeper frames)"
+    rs := add { sec := "tested", label := "secret erasure",
+                text := erase ++ "; machine code: `clever secrets F --verify-bin`",
+                items := names.map .str } rs
   -- assumed
   let notProven := statuses.filter fun (_, st, _) => !isProven st && st != "failed"
   unless notProven.isEmpty do
@@ -646,6 +659,9 @@ def rows (i : Input) (statuses : List (String × String × List String)) : List 
     rs := add { sec := "assumed", label := "host obligations",
                 text := s!"{hosts.length} exports: valid, non-overlapping buffers; discard `&mut` memory (and the wasm instance) after a trap",
                 items := hosts.map fun f => .str f.name } rs
+  if i.host.dit && !secretDit.isEmpty then
+    rs := add { sec := "assumed", label := "DIT",
+                text := s!"{secretDit.size} {if secretDit.size == 1 then "entry sets" else "entries set"} PSTATE.DIT where the CPU has FEAT_DIT; Arm's list of data-independent-time instructions is relied on" } rs
   if i.host.trapReturn then
     let exps := core.funcs.filter (·.isExport)
     rs := add { sec := "assumed", label := "reset after a trap",

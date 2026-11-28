@@ -16,6 +16,9 @@
 #      tests/sec/zeroize.clvr on the stack after a `--no-zeroize-secrets` call and nothing
 #      after a default one (-O1, -O2, -O3, -Os); `clv_stack_scrub` and its `memset_s` /
 #      `explicit_bzero` survive -O3 in zeroize.clvr, x25519.clvr and ed25519.clvr.
+#   7. `clever secrets --verify-bin` on lib/crypto/{x25519,ed25519,chacha20poly1305,aes,safegcd}
+#      and the secret test programs at -O1..-Os: PASS; on a udiv in secret code and on
+#      sec_agg with its barriers stripped (`--control strip-barriers`): FAIL.
 #   6. `--dit` (AArch64): tests/sec/dit_driver.c reads PSTATE.DIT around `clv_dit_enter` /
 #      `clv_dit_leave` and a `--dit` export; x25519 built with `--dit` gives RFC 7748's
 #      1000-iteration value; the export's code has `msr dit, #1`.
@@ -143,6 +146,30 @@ if [[ $(uname -m) == arm64 || $(uname -m) == aarch64 ]]; then
   [[ $got == "b3df30aa45453b9aafac4a98ec7cb1b5fbd08061b97a3d971cbe4f60da5b753c f1521390058b4b6ff5ed3c6546ee474c7b5368624c5a03b445cd486154028b09" ]] \
     || { echo "FAIL ed25519_secret --dit: [k]B = $got"; exit 1; }
   echo "ok   ed25519 edMulSecret --dit: [k]B matches the reference (x = b3df30aa...)"
+fi
+
+if [[ $(uname -m) == arm64 || $(uname -m) == aarch64 ]]; then
+  echo "== clever secrets --verify-bin (the AArch64 code of every secret function, -O1 -O2 -O3 -Os)"
+  for src in lib/crypto/x25519.clvr lib/crypto/ed25519.clvr lib/crypto/chacha20poly1305.clvr \
+             lib/crypto/aes.clvr lib/crypto/safegcd.clvr tests/sec/ed25519_secret.clvr \
+             tests/sec/zeroize.clvr tests/cases/sec_basic.clvr tests/cases/sec_agg.clvr tests/cases/sec_hw.clvr; do
+    "$CLEVER" secrets "$src" --verify-bin --opt O1,O2,O3,Os > "$OUT/verify-bin.txt" \
+      || { echo "FAIL clever secrets $src --verify-bin:"; cat "$OUT/verify-bin.txt"; exit 1; }
+    rows=$(grep -cE ' PASS$' "$OUT/verify-bin.txt" || true)
+    echo "ok   $src: PASS ($rows function x level rows)"
+  done
+  "$CLEVER" secrets lib/crypto/x25519.clvr --verify-bin --dit --json > "$OUT/verify-bin.json"
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["verify_bin"]; assert d["verdict"]=="PASS" and d["dit"]; fs=[f for x in d["files"] for f in x["functions"] if f["entry"]]; assert fs and all(f["wrapper"]["sets_dit"] and f["wrapper"]["calls_stack_scrub"] for f in fs), fs; print(f"ok   --json --dit: {len(fs)} entries set DIT and call the scrub")' "$OUT/verify-bin.json"
+  # it must fail where it should: a division in secret code, and the barriers stripped
+  if "$CLEVER" secrets tests/sec/verify_bin_div.clvr --verify-bin > "$OUT/verify-bin-neg.txt"; then
+    echo "FAIL --verify-bin passed a udiv in secret code"; exit 1
+  fi
+  grep -q "division instruction" "$OUT/verify-bin-neg.txt" || { cat "$OUT/verify-bin-neg.txt"; exit 1; }
+  echo "ok   tests/sec/verify_bin_div.clvr: FAIL as it must ($(grep -o 'udiv[^;]*' "$OUT/verify-bin-neg.txt" | head -1))"
+  if "$CLEVER" secrets tests/cases/sec_agg.clvr --verify-bin --control strip-barriers > "$OUT/verify-bin-neg.txt"; then
+    echo "FAIL --verify-bin passed the build without barriers"; exit 1
+  fi
+  echo "ok   sec_agg.clvr with the barriers stripped: FAIL as it must ($(grep -c 'has none' "$OUT/verify-bin-neg.txt") functions lost their barriers)"
 fi
 
 if [[ "${SKIP_TBL16:-0}" != 1 ]]; then  # tests/run.sh has it as a section of its own
