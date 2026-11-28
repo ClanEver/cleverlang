@@ -27,7 +27,7 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
 fi
 
 # The proof modules, in dependency order (each is compiled to $out/<Module>.olean).
-modules=(Prime1305Cert Rfc8439 Rfc8439Vectors PolyTac Bytes Poly1305 Fips180 Sha256Compress Sha256Main ChaChaDefs ChaChaLanes ChaChaStore ChaChaXor ChaCha4 ChaCha2s ChaCha9pLemmas ChaCha9p ChaCha20)
+modules=(Prime1305Cert Rfc8439 Rfc8439Vectors PolyTac Bytes Poly1305 Fips180 Sha256Compress Sha256Main ChaChaDefs ChaChaLanes ChaChaStore ChaChaXor ChaCha4 ChaCha2s ChaCha9pLemmas ChaCha9p ChaCha20 PolyMac AeadCommon AeadOpen AeadSealLemmas AeadSeal AeadMain)
 
 t0=$(date +%s)
 echo "== 1. models (clever lean)"
