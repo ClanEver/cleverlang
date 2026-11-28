@@ -1,496 +1,571 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="no-js" data-level="dev">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CleverLang — Optical Clarity + Raw Velocity</title>
-  <meta name="description" content="Verified systems speed without Rust's lifetimes. Zero unsafe. One source compiling to C, WebAssembly, JavaScript, Apple Metal, WebGPU WGSL, and Lean 4.">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CleverLang — systems code that proves it can't crash</title>
+<meta name="description" content="CleverLang is a systems language with checked arithmetic and bounds by default, ownership without lifetimes, zero unsafe, Secret<T> constant-time types, and proofs from in-file laws up to core Lean 4. Try the self-hosted compiler in your browser.">
+<meta property="og:title" content="CleverLang — systems code that proves it can't crash">
+<meta property="og:description" content="Checked by default. Proven when it matters. 615 core Lean 4 theorems, 0 sorry, on unmodified production crypto.">
+<meta name="theme-color" content="#ff4d00">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='8' y='8' width='16' height='16' rx='4' transform='rotate(45 16 16)' fill='%23ff4d00'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/site.css">
+<style>
+  /* ---------- hero ---------- */
+  .hero { padding-top: 92px; padding-bottom: 40px; text-align: center; }
+  @media (max-width: 640px) { .hero { padding-top: 56px; } }
+  .gpu-pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; font-family: var(--mono); font-size: 12px; color: var(--muted); margin-bottom: 26px; }
+  .gpu-pill .dot { color: var(--orange); box-shadow: 0 0 10px rgba(255, 77, 0, .7); }
+  .hero h1 { margin: 0 auto 22px; max-width: 15ch; }
+  .hero .lede { margin: 0 auto 30px; }
+  .hero-cta { justify-content: center; margin-bottom: 52px; }
+  .hero-card { max-width: 820px; margin: 0 auto; text-align: left; overflow: hidden; }
+  .hc-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px 12px 20px; border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .bug-btn { border: 1px solid var(--orange-line); background: var(--orange-soft); color: var(--orange-ink); padding: 6px 14px; border-radius: 999px; font-family: var(--mono); font-size: 12px; font-weight: 700; cursor: pointer; transition: all .15s; }
+  .bug-btn:hover { background: var(--orange); color: #fff; }
+  .bug-btn.broken { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .hc-code { padding: 20px 22px; font-size: 14px; }
+  .hc-code .guard { background: rgba(10, 122, 75, .12); border-radius: 5px; padding: 1px 3px; color: var(--green); font-weight: 650; transition: all .3s; }
+  .hc-code .gone { background: rgba(200, 16, 46, .10); color: var(--red); text-decoration: line-through; border-radius: 5px; padding: 1px 3px; }
+  .hc-code .hot { background: rgba(255, 77, 0, .18); outline: 1.5px solid rgba(255, 77, 0, .55); border-radius: 4px; }
+  .hc-strip { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; padding: 13px 20px; border-top: 1px solid var(--line); background: rgba(255, 255, 255, .7); font-family: var(--mono); font-size: 12.5px; }
+  .hc-strip .ok { color: var(--green); font-weight: 700; }
+  .hc-strip .bad { color: var(--red); font-weight: 700; }
+  .hc-counters { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); }
+  .hc-counters b { color: var(--ink); }
+  .hc-counters .z b { color: var(--green); }
+  .hc-counters .nz b { color: var(--red); }
+  .hc-term { margin: 0; border-radius: 0; box-shadow: none; font-size: 12px; max-height: 0; padding: 0 20px; transition: max-height .4s ease, padding .4s ease; overflow: hidden; }
+  .hc-term.open { max-height: 260px; padding: 14px 20px; overflow-x: auto; }
+  @media (max-width: 640px) { .hc-strip { grid-template-columns: minmax(0, 1fr); } .hc-code { font-size: 12px; padding: 16px 12px; } }
+  .kpi-wrap { margin-top: 44px; }
+
+  /* ---------- playground ---------- */
+  .pg { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); gap: 0; overflow: hidden; }
+  @media (max-width: 960px) { .pg { grid-template-columns: minmax(0, 1fr); } }
+  .pg-left { padding: 18px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .pg-right { padding: 18px; background: rgba(255, 255, 255, .5); display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .pg-blurb { font-size: 14px; color: var(--muted); min-height: 3em; }
+  .ed { position: relative; height: 430px; border-radius: 14px; background: rgba(255, 255, 255, .85); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; font-family: var(--mono); font-size: 13px; line-height: 20px; }
+  .ed-gutter { position: absolute; left: 0; top: 0; bottom: 0; width: 42px; padding: 12px 8px 12px 0; text-align: right; color: #b4b4be; background: rgba(17, 17, 20, .025); border-right: 1px solid var(--line); overflow: hidden; user-select: none; white-space: pre; }
+  .ed-gutter .e { color: #fff; background: var(--red); border-radius: 4px; padding: 0 3px; }
+  .ed-hl, .ed-ta { position: absolute; top: 0; left: 42px; right: 0; bottom: 0; margin: 0; padding: 12px 14px; font: inherit; line-height: inherit; white-space: pre; tab-size: 2; overflow: auto; border: 0; letter-spacing: 0; }
+  .ed-hl { pointer-events: none; color: #1d1d24; }
+  .ed-hl .eline { display: inline-block; min-width: calc(100% + 28px); margin: 0 -14px; padding: 0 14px; background: rgba(200, 16, 46, .10); }
+  .ed-ta { background: transparent; color: transparent; caret-color: var(--orange); resize: none; outline: none; }
+  .ed-ta::selection { background: rgba(255, 77, 0, .22); color: transparent; }
+  .pg-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pg-actions .grow { flex: 1; }
+  .brk { border: 1px dashed var(--orange-line); background: transparent; color: var(--orange-ink); padding: 6px 11px; border-radius: 999px; font-size: 12px; font-weight: 650; cursor: pointer; }
+  .brk:hover { background: var(--orange-soft); }
+  .pg-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-family: var(--mono); font-size: 12.5px; padding: 10px 12px; border-radius: 12px; background: rgba(17, 17, 20, .04); }
+  .pg-status.ok { background: var(--green-soft); color: var(--green); }
+  .pg-status.err { background: var(--red-soft); color: var(--red); }
+  .pg-status.busy { color: var(--muted); }
+  .pg-out { flex: 1; min-height: 300px; max-height: 470px; margin: 0; }
+  .pg-out .diag { color: #ff8f8f; }
+  .pg-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .pg-stats div { background: #fff; border-radius: 12px; padding: 10px; box-shadow: var(--shadow-sm); }
+  .pg-stats b { display: block; font-size: 20px; letter-spacing: -0.03em; }
+  .pg-stats span { font-size: 11px; color: var(--muted); }
+  @media (max-width: 520px) { .pg-stats { grid-template-columns: repeat(2, 1fr); } .ed { height: 360px; } }
+  .pg-foot { font-size: 12px; color: var(--subtle); font-family: var(--mono); }
+  select.sel { font: inherit; font-size: 12.5px; padding: 6px 10px; border-radius: 999px; border: 0; background: rgba(17, 17, 20, .05); color: var(--ink); }
+
+  /* ---------- trap machine ---------- */
+  .tm { display: grid; grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr); overflow: hidden; }
+  @media (max-width: 960px) { .tm { grid-template-columns: minmax(0, 1fr); } }
+  .tm-left { padding: 22px; border-right: 1px solid var(--line); }
+  .tm-right { padding: 22px; background: rgba(255, 255, 255, .45); }
+  .switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 650; font-size: 14px; user-select: none; }
+  .switch input { appearance: none; -webkit-appearance: none; width: 44px; height: 26px; border-radius: 999px; background: rgba(17, 17, 20, .15); position: relative; cursor: pointer; transition: background .2s; flex: none; }
+  .switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, .2); transition: transform .2s; }
+  .switch input:checked { background: var(--green); }
+  .switch input:checked::after { transform: translateX(18px); }
+  .site-tag { display: inline-block; font-size: 10px; font-weight: 800; color: #fff; background: var(--orange); border-radius: 4px; padding: 0 4px; margin: 0 2px; vertical-align: 1px; transition: all .35s; }
+  .site-tag.done { background: var(--green); }
+  .site-tag.kept { background: var(--red); }
+  .site-tag.absent { display: none; }
+  .steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 18px; }
+  .step { border: 0; cursor: pointer; text-align: left; padding: 10px 10px 9px; border-radius: 12px; background: rgba(17, 17, 20, .04); transition: all .2s; }
+  .step b { display: block; font-family: var(--mono); font-size: 11px; color: var(--subtle); }
+  .step span { display: block; font-size: 12px; font-weight: 650; line-height: 1.25; margin-top: 3px; }
+  .step.on { background: var(--ink); color: #fff; }
+  .step.on b { color: var(--orange); }
+  .step.past { background: rgba(255, 77, 0, .09); }
+  @media (max-width: 640px) { .steps { grid-template-columns: repeat(5, minmax(0, 1fr)); } .step span { font-size: 0; } .step span::first-letter { font-size: 12px; } }
+  .tm-count { display: flex; align-items: baseline; gap: 14px; margin: 6px 0 14px; }
+  .tm-count .big { font-size: 64px; font-weight: 780; letter-spacing: -0.06em; line-height: 1; transition: color .3s; }
+  .tm-sites { display: grid; gap: 7px; margin-top: 12px; }
+  .tm-site { display: grid; grid-template-columns: 26px 1fr auto; gap: 10px; align-items: center; padding: 9px 12px; border-radius: 12px; background: #fff; box-shadow: var(--shadow-sm); font-size: 13px; transition: opacity .35s, transform .35s; }
+  .tm-site .id { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-family: var(--mono); font-size: 11px; font-weight: 800; color: #fff; background: var(--orange); }
+  .tm-site.done { opacity: .55; }
+  .tm-site.done .id { background: var(--green); }
+  .tm-site.kept .id { background: var(--red); }
+  .tm-site code { font-size: 12px; }
+  .tm-site .why { font-size: 11.5px; color: var(--muted); }
+
+  /* ---------- verification dial ---------- */
+  .vd { overflow: hidden; }
+  .vd-top { padding: 26px 26px 8px; }
+  .vd-range { width: 100%; accent-color: var(--orange); margin: 10px 0 4px; height: 28px; }
+  .vd-ticks { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .vd-ticks button { border: 0; cursor: pointer; text-align: left; padding: 12px 14px; border-radius: 14px; background: rgba(17, 17, 20, .04); transition: all .2s; }
+  .vd-ticks button b { font-family: var(--mono); font-size: 11.5px; color: var(--orange); display: block; }
+  .vd-ticks button span { font-weight: 700; font-size: 14.5px; letter-spacing: -0.02em; }
+  .vd-ticks button small { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .vd-ticks button.on { background: #fff; box-shadow: var(--shadow-sm), 0 0 0 2px var(--orange); }
+  .vd-ticks button.lit { background: rgba(255, 77, 0, .07); }
+  @media (max-width: 760px) { .vd-ticks { grid-template-columns: repeat(2, 1fr); } }
+  .vd-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px; padding: 18px 26px 26px; }
+  @media (max-width: 860px) { .vd-body { grid-template-columns: minmax(0, 1fr); } }
+  .vd-body h3 { font-size: 26px; margin-bottom: 8px; }
+  .meter { height: 8px; border-radius: 999px; background: rgba(17, 17, 20, .07); overflow: hidden; margin: 6px 0 2px; }
+  .meter i { display: block; height: 100%; background: linear-gradient(90deg, #ff8a3d, var(--orange)); border-radius: 999px; transition: width .5s cubic-bezier(.2, .8, .2, 1); }
+  .users { display: grid; gap: 6px; margin-top: 12px; }
+  .user { display: flex; justify-content: space-between; gap: 12px; font-size: 13.5px; padding: 8px 12px; background: #fff; border-radius: 11px; box-shadow: var(--shadow-sm); }
+  .user b { font-family: var(--mono); color: var(--orange-ink); }
+
+  /* ---------- security lab ---------- */
+  .lab-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 18px; }
+  @media (max-width: 960px) { .lab-grid { grid-template-columns: minmax(0, 1fr); } }
+  .caps { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+  .cap { border: 0; cursor: pointer; padding: 9px 14px; border-radius: 12px; font-family: var(--mono); font-size: 13px; font-weight: 700; background: rgba(17, 17, 20, .05); color: var(--muted); transition: all .2s; }
+  .cap[aria-pressed="true"] { background: var(--ink); color: #fff; }
+  .cap.fixed { background: rgba(10, 122, 75, .1); color: var(--green); cursor: default; }
+  .mx { width: 100%; border-collapse: separate; border-spacing: 4px; font-size: 12px; }
+  .mx th { font-weight: 650; color: var(--subtle); font-size: 11px; text-align: center; font-family: var(--mono); }
+  .mx th:first-child { text-align: left; }
+  .mx td { text-align: center; padding: 7px 4px; border-radius: 8px; font-family: var(--mono); font-weight: 700; font-size: 11px; transition: background .3s, color .3s; }
+  .mx td:first-child { text-align: left; font-weight: 650; color: var(--muted); background: none; font-family: var(--sans); font-size: 12px; }
+  .mx .allow { background: var(--green-soft); color: var(--green); }
+  .mx .deny { background: var(--red-soft); color: var(--red); }
+  .scan { display: grid; grid-template-columns: repeat(16, 1fr); gap: 3px; margin: 10px 0 6px; }
+  .scan i { aspect-ratio: 1; border-radius: 3px; background: rgba(17, 17, 20, .06); transition: background .25s; }
+  .scan i.key { background: var(--red); }
+  .scan i.zero { background: rgba(10, 122, 75, .35); }
+  .asm { font-size: 11.5px; }
+
+  /* ---------- showcase ---------- */
+  .filters { margin-bottom: 20px; }
+  .proj { display: flex; flex-direction: column; padding: 24px; transition: transform .25s, box-shadow .25s; }
+  .proj:hover { transform: translateY(-3px); }
+  .proj.hide { display: none; }
+  .proj-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+  .proj h3 { font-size: 19px; font-family: var(--mono); letter-spacing: -0.02em; }
+  .proj .big { font-size: 34px; font-weight: 780; letter-spacing: -0.05em; color: var(--orange); line-height: 1; margin: 10px 0 2px; }
+  .proj .bigk { font-size: 12.5px; color: var(--muted); margin-bottom: 12px; }
+  .proj .kvs { margin-top: auto; }
+  .days { display: flex; gap: 3px; flex-wrap: wrap; margin-top: 16px; }
+  .days i { width: 14px; height: 14px; border-radius: 4px; background: rgba(255, 77, 0, .18); }
+  .days i.d { background: var(--orange); }
+
+  /* ---------- compare ---------- */
+  .cmp td:first-child { font-weight: 650; }
+  .cmp td { font-size: 13px; }
+  .cmp th.us, .cmp td.us { background: rgba(255, 77, 0, .06); }
+  .limits li { margin: 0 0 10px 18px; color: var(--ink-2); font-size: 14.5px; }
+  .limits li::marker { color: var(--orange); }
+</style>
 </head>
 <body>
-  <!-- Live Spring-Damped WebGPU / WebGL2 Refractive Crystal Prism -->
-  <canvas id="gpu-canvas" aria-hidden="true"></canvas>
+<canvas id="gpu-canvas" aria-hidden="true"></canvas>
+<div class="page">
 
-  <!-- Crisp Static SVG Optical Prism Fallback (non-GPU environments) -->
-  <div class="glass-fallback-bg" id="glass-fallback-bg" aria-hidden="true">
-    <svg width="100%" height="100%" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <radialGradient id="opt-caustic-1" cx="24%" cy="22%" r="36%">
-          <stop offset="0%" stop-color="#FFF1EB" stop-opacity="0.95"/>
-          <stop offset="65%" stop-color="#FF4D00" stop-opacity="0.07"/>
-          <stop offset="100%" stop-color="#FAFAFA" stop-opacity="0"/>
-        </radialGradient>
-        <radialGradient id="opt-caustic-2" cx="80%" cy="28%" r="32%">
-          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
-          <stop offset="70%" stop-color="#10B981" stop-opacity="0.06"/>
-          <stop offset="100%" stop-color="#FAFAFA" stop-opacity="0"/>
-        </radialGradient>
-      </defs>
-      <rect width="1440" height="900" fill="#FAFAFA"/>
-      <rect width="1440" height="900" fill="url(#opt-caustic-1)"/>
-      <rect width="1440" height="900" fill="url(#opt-caustic-2)"/>
-      <circle cx="320" cy="210" r="185" fill="none" stroke="#FF4D00" stroke-opacity="0.16" stroke-width="1.5"/>
-      <circle cx="1150" cy="260" r="215" fill="none" stroke="#E4E4E7" stroke-width="1.5"/>
-    </svg>
+<header class="site-head">
+  <nav class="nav pill" aria-label="Main">
+    <a class="brand" href="index.html"><span class="brand-mark"></span> CleverLang</a>
+    <div class="nav-links">
+      <a href="index.html#playground">Playground</a>
+      <a href="tour.html">Tour</a>
+      <a href="verification.html">Verification</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="zkair.html">zkAIR</a>
+      <a href="index.html#security">Security</a>
+    </div>
+    <span class="nav-spacer"></span>
+    <div class="dial" role="group" aria-label="Explain it for">
+      <button type="button" data-set-level="eli5" aria-pressed="false" title="Plain-language explanations (key 1)">ELI5<span class="dl-long">&nbsp;· Curious</span> <kbd>1</kbd></button>
+      <button type="button" data-set-level="dev" aria-pressed="true" title="Systems developer depth (key 2)"><span class="dl-long">Systems&nbsp;</span>Dev <kbd>2</kbd></button>
+      <button type="button" data-set-level="expert" aria-pressed="false" title="PL / crypto / ZK depth (key 3)">Expert <kbd>3</kbd></button>
+    </div>
+    <button class="nav-toggle" type="button" aria-label="Menu" aria-expanded="false"><span></span><span></span></button>
+  </nav>
+</header>
+
+<main>
+<!-- ================= HERO ================= -->
+<section class="hero wrap" id="top">
+  <div class="gpu-pill pill"><span class="dot"></span><span data-gpu-badge>Starting the GPU glass shader…</span></div>
+  <h1 class="h-xl">Systems code that <span class="accent">proves</span> it can't crash.</h1>
+  <p class="lede" data-l="eli5">Clever is a programming language for the software everything else stands on: databases, servers, cryptography. Its compiler checks your work like a strict maths teacher. If a crash is possible, the program does not build, and it tells you the exact line.</p>
+  <p class="lede" data-l="dev">A systems language with overflow and bounds checks on by default, ownership without lifetimes, and zero <code>unsafe</code>. It compiles to C, Wasm, JS, CUDA, Metal and Lean. A check is deleted only when the compiler can prove it never fires, and <code>@noabort(strict)</code> turns "can't crash" into a build failure.</p>
+  <p class="lede" data-l="expert">Checked semantics by default; trap elimination from Flow IR interval facts plus a linear engine whose refutations are Farkas certificates checked by a Lean-proven checker; per-function translation validation; in-file <code>proof by bv</code> laws checked by Clever's kernel; and <code>clever lean</code> models for full functional proofs in core Lean 4 (615 theorems on unmodified crypto, 0 <code>sorry</code>).</p>
+  <div class="row hero-cta">
+    <a class="btn btn-orange" href="#playground">Compile in your browser →</a>
+    <a class="btn btn-ghost" href="tour.html">5-minute tour</a>
+    <a class="btn btn-ghost" href="verification.html">How the proofs work</a>
   </div>
 
-  <!-- 6-Act Optical Scroll Progress Rail -->
-  <aside class="act-rail" aria-label="6-Act Optical Journey">
-    <a href="#act-optics" class="act-rail-link active"><span class="act-rail-dot"></span>01 Optics</a>
-    <a href="#act-proof" class="act-rail-link rail-proof"><span class="act-rail-dot"></span>02 Proof</a>
-    <a href="#act-velocity" class="act-rail-link"><span class="act-rail-dot"></span>03 Velocity</a>
-    <a href="#act-secrecy" class="act-rail-link rail-proof"><span class="act-rail-dot"></span>04 Secrecy</a>
-    <a href="#act-targets" class="act-rail-link"><span class="act-rail-dot"></span>05 Targets</a>
-    <a href="#act-trust" class="act-rail-link rail-proof"><span class="act-rail-dot"></span>06 Trust</a>
-  </aside>
+  <div class="hero-card glass strong" id="hero-card">
+    <div class="hc-top">
+      <span>wire.clvr · untrusted input · <span class="accent">@noabort(strict)</span></span>
+      <button class="bug-btn" id="bug-btn" type="button" aria-pressed="false">Inject bug: drop the length check</button>
+    </div>
+    <pre class="code hc-code" id="hero-code" aria-live="polite"></pre>
+    <div class="hc-strip">
+      <span id="hero-verdict"></span>
+      <span class="hc-counters" id="hero-counters"></span>
+    </div>
+    <pre class="term hc-term" id="hero-term"></pre>
+  </div>
+  <p class="tiny muted mt-s">Verdicts and counts are the real output of <code>clever c --require-noabort</code>, <code>clever checks</code>, clang <code>-O2</code> (arm64) and <code>clever wasm --direct</code> on this exact file, recorded Nov 28, 2026.</p>
 
-  <div class="page-shell">
-    <header class="site-header">
-      <nav class="nav-bar" aria-label="Primary">
-        <a href="index.html" class="brand" aria-label="CleverLang home">
-          <svg class="brand-mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-            <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" stroke="#FF4D00" stroke-width="2.2" fill="#FFF1EB"/>
-            <path d="M23.5 13.5L18 10.3L11.5 14V22L18 25.7L23.5 22.5" stroke="#0F1115" stroke-width="2.5" stroke-linecap="square"/>
-            <path d="M15.8 18.2L17.9 20.3L23.2 15" stroke="#059669" stroke-width="2.4" stroke-linecap="square"/>
-          </svg>
-          <span>CleverLang</span>
-          <span class="brand-ver">v0.1</span>
-        </a>
+  <div class="kpi-wrap glass kpis reveal" aria-label="Headline receipts">
+    <div class="kpi"><div class="v accent">615</div><div class="k">Lean 4 theorems · 0 sorry</div><div class="n">X25519, Ed25519 field, ChaCha20‑Poly1305, SHA‑256. Core Lean, no Mathlib</div></div>
+    <div class="kpi"><div class="v">0</div><div class="k"><code>unsafe</code> blocks</div><div class="n">in clever-redis, clever-sqlite, clever-llm and cleverc</div></div>
+    <div class="kpi"><div class="v">1.56<small>×</small></div><div class="k">Redis 7.4.2, pipelined</div><div class="n">best op; range 0.94–1.56× (clever-redis)</div></div>
+    <div class="kpi"><div class="v">113.7<small>%</small></div><div class="k">of llama.cpp decode</div><div class="n">Qwen3.5‑4B Q4_K_M, RTX PRO 6000 Blackwell</div></div>
+    <div class="kpi"><div class="v">63.7<small>×</small></div><div class="k">vs SP1 v6.10.0</div><div class="n">field-native @zk_chip vs RISC‑V fib; like-for-like RISC‑V 1.71×</div></div>
+    <div class="kpi"><div class="v">0.069<small>s</small></div><div class="k">cleverc compiles itself</div><div class="n">17k lines → C, 127× the Lean compiler</div></div>
+  </div>
+</section>
 
-        <div class="nav-links" id="nav-links">
-          <a href="index.html" class="nav-link active">Overview</a>
-          <a href="tour.html" class="nav-link">Language Tour</a>
-          <a href="benchmarks.html" class="nav-link">Benchmarks</a>
-          <a href="verification.html" class="nav-link">Verification</a>
-          <a href="https://github.com/betterclever/cleverlang/blob/main/docs/book/README.md" class="nav-link" target="_blank" rel="noopener">Book</a>
-        </div>
+<!-- ================= PLAYGROUND ================= -->
+<section class="block wrap" id="playground">
+  <div class="sec-head reveal">
+    <div class="eyebrow">Live · zero server</div>
+    <h2 class="h-l">The real compiler, <span class="accent">in your browser.</span></h2>
+    <p data-l="eli5">This is not a simulation. The actual Clever compiler has been turned into WebAssembly and downloaded into this page. Pick an example, press <b>Compile</b>, then press a red <b>Break it</b> button to watch the compiler catch a mistake.</p>
+    <p data-l="dev"><code>cleverc</code> is Clever's self-hosted compiler: pure <code>.clvr</code>, 0 <code>unsafe</code>, built to <code>wasm32</code> with no WASI and exactly two imports. Edit the code, compile locally, and read the C it emits. Ownership, typing and <code>Secret&lt;T&gt;</code> errors come with line numbers. <kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> compiles.</p>
+    <p data-l="expert"><code>cleverc</code> (self-hosted, stage2 C == stage3 C) runs here as an 844 KB freestanding wasm32 module: a size-class heap over <code>memory.grow</code>, an in-memory <code>Fs</code>, and imports limited to <code>env.host_write</code>/<code>env.host_exit</code>. It is the front end plus C emitter. Trap elimination, <code>--require-noabort</code> and proofs live in the full Lean-hosted <code>clever</code>, and the "Remove the guard" button shows that compiler's recorded verdict.</p>
+  </div>
 
-        <div class="nav-actions">
-          <a href="https://github.com/betterclever/cleverlang" class="btn btn-secondary btn-sm" target="_blank" rel="noopener">GitHub</a>
-          <a href="#install" class="btn btn-primary btn-sm">Try v0.1</a>
-          <button type="button" class="nav-menu-btn" id="nav-menu-btn" aria-label="Toggle navigation" aria-expanded="false">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path d="M4 7h16M4 12h16M4 17h16"/>
-            </svg>
-          </button>
-        </div>
-      </nav>
-    </header>
-
-    <main>
-      <!-- =================================================================
-           ACT I — OPTICAL CLARITY (Hero & First Jaw-Drop)
-           ================================================================= -->
-      <section class="hero" id="act-optics">
-        <div class="container hero-optical-stage">
-          <div class="engine-pill">
-            <span class="engine-dot" id="engine-dot"></span>
-            <span id="gpu-badge">Compiled from .clvr · clever wgsl + clever js</span>
-          </div>
-
-          <div class="hero-prism-overlay">
-            <h1>See straight through to the <span class="vermilion">proof.</span></h1>
-          </div>
-
-          <p class="hero-sub">
-            Verified systems speed without Rust's lifetimes. Checked arithmetic with zero runtime tax. One 0-<code>unsafe</code> source compiling to <strong>C11, WebAssembly, JavaScript, Apple Metal, WebGPU WGSL, and Lean 4</strong>.
-          </p>
-
-          <div class="hero-actions">
-            <a href="#act-proof" class="btn btn-primary">Enter the Compiler X-Ray</a>
-            <button type="button" class="btn btn-secondary" id="hero-shader-toggle" aria-expanded="false" aria-controls="hero-shader-drawer">
-              Inspect Live Shader (glass_field.clvr)
-            </button>
-            <a href="#act-velocity" class="btn btn-secondary">53.1&times; Proof Race</a>
-          </div>
-
-          <!-- Killer Hero Twist: Reveal actual 0-unsafe Clever -> WGSL + JS sources driving this page -->
-          <div class="hero-shader-drawer" id="hero-shader-drawer">
-            <div class="code-frame-bar">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <button type="button" class="frame-toggle-btn btn-trust active" role="tab" aria-selected="true" data-hero-shader="clv">glass_field.clvr (0 unsafe)</button>
-                <button type="button" class="frame-toggle-btn" role="tab" aria-selected="false" data-hero-shader="wgsl">glass_field.wgsl (clever wgsl)</button>
-                <button type="button" class="frame-toggle-btn" role="tab" aria-selected="false" data-hero-shader="engine">site_engine.clvr (clever js)</button>
-              </div>
-              <div class="ior-control" style="color:#A1A1AA;">
-                <label for="ior-slider">Live Prism IOR:</label>
-                <input type="range" id="ior-slider" min="1.10" max="2.00" step="0.02" value="1.48">
-                <span class="ior-val" id="ior-readout" style="color:#FFFFFF;">1.48</span>
-              </div>
-            </div>
-            <div class="pane-head pane-head-dark">
-              <span class="mono" style="font-size:12px;color:#A1A1AA;" id="hero-shader-file">website/clever/glass_field.clvr</span>
-              <div style="display:flex;gap:8px;">
-                <a href="clever/glass_field.clvr" class="copy-btn copy-btn-dark" target="_blank" rel="noopener">Raw .clvr</a>
-                <a href="generated/glass_field.wgsl" class="copy-btn copy-btn-dark" target="_blank" rel="noopener">Raw .wgsl</a>
-                <a href="generated/site_engine.mjs" class="copy-btn copy-btn-dark" target="_blank" rel="noopener">Raw .mjs</a>
-                <button type="button" class="copy-btn copy-btn-dark" id="hero-shader-copy">Copy</button>
-              </div>
-            </div>
-            <pre class="code-pre" style="max-height:380px;overflow:auto;"><code id="hero-shader-code"></code></pre>
-          </div>
-
-          <div class="hero-meta-strip" style="margin-top:28px;">
-            <div class="targets-strip" aria-label="6 targets from one 0-unsafe source">
-              <span class="targets-label">1 source · 0 unsafe &rarr;</span>
-              <a href="#act-targets" class="target-chip"><span class="chip-dot"></span>C11</a>
-              <a href="#act-targets" class="target-chip"><span class="chip-dot"></span>WebAssembly</a>
-              <a href="#act-targets" class="target-chip"><span class="chip-dot"></span>JavaScript</a>
-              <a href="#act-targets" class="target-chip"><span class="chip-dot"></span>Apple Metal</a>
-              <a href="#act-targets" class="target-chip"><span class="chip-dot"></span>WebGPU WGSL</a>
-              <a href="#act-trust" class="target-chip target-proof"><span class="chip-dot chip-dot-proof"></span>Lean 4.34</a>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- =================================================================
-           ACT II — THE COMPILER X-RAY ("Safe = Fast, Without Lifetimes")
-           ================================================================= -->
-      <section class="section" id="act-proof">
-        <div class="container">
-          <div class="section-head">
-            <span class="eyebrow eyebrow-emerald">Act II · The Compiler X-Ray</span>
-            <h2 class="section-title">Safe = Fast, <span class="accent-proof">without lifetimes.</span></h2>
-            <p class="section-lead">
-              Step through three beats under the microscope: watch pass-down borrows compile to C11 <code>restrict</code> pointers, watch proven <code>@noabort</code> checks vanish from emitted code, and plant a 1-token bug to fracture the optical prism in real time.
-            </p>
-          </div>
-
-          <div class="xray-shell" id="xray-shell">
-            <div class="playground-bar">
-              <div class="pill-tabs" role="tablist" aria-label="Compiler X-Ray Beats" style="box-shadow:none;">
-                <button type="button" class="pill-tab active" role="tab" aria-selected="true" data-xray-beat="ownership">01 · Owned Values</button>
-                <button type="button" class="pill-tab tab-proof" role="tab" aria-selected="false" data-xray-beat="erasure">02 · Trap Erasure (@noabort)</button>
-                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-xray-beat="bug">03 · Plant 1-Token Bug</button>
-              </div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                <div id="xray-extra-ctrl"></div>
-                <span class="badge badge-vermilion" id="xray-status-pill">0 lifetimes · 0 unsafe</span>
-              </div>
-            </div>
-
-            <div class="xray-split">
-              <div class="xray-pane">
-                <div class="pane-head pane-head-dark">
-                  <span class="mono" style="font-size:12px;color:#E4E4E7;" id="xray-left-title">Clever Source</span>
-                  <span class="mono" style="font-size:11px;color:#10B981;">#10B981 Proof · #FF6B2B Types</span>
-                </div>
-                <pre class="code-pre" style="flex:1;"><code id="xray-left-code"></code></pre>
-              </div>
-
-              <div class="xray-pane">
-                <div class="pane-head pane-head-dark">
-                  <span class="mono" style="font-size:12px;color:#E4E4E7;" id="xray-right-title">Lowered Output / Proof Kernel</span>
-                </div>
-                <pre class="code-pre" style="flex:1;"><code id="xray-right-code"></code></pre>
-              </div>
-            </div>
-
-            <div class="xray-foot">
-              <span id="xray-foot-text"></span>
-              <a href="tour.html#borrows" style="color:var(--accent-vermilion);font-weight:700;white-space:nowrap;">Deep-dive in Tour &rarr;</a>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- =================================================================
-           ACT III — THE GRAVITY WELL (Benchmarks That Shouldn't Exist)
-           ================================================================= -->
-      <section class="section" id="act-velocity">
-        <div class="container">
-          <div class="section-head">
-            <span class="eyebrow">Act III · The Gravity Well</span>
-            <h2 class="section-title">Benchmarks that <span class="accent">shouldn't exist.</span></h2>
-            <p class="section-lead">
-              Feel <strong>53.1&times;</strong> faster formal verification in real wall-clock time—then inspect verified Apple M5 Max numbers against Rust's fastest LTO/NEON/mimalloc crates, Valkey, Garnet, Plonky3, and Zakura.
-            </p>
-          </div>
-
-          <!-- Interactive 50.7 ms vs 2,694.6 ms Live Stopwatch Race -->
-          <div class="optical-card race-card" id="race-card">
-            <div class="race-head">
-              <div>
-                <span class="badge badge-emerald" style="margin-bottom:6px;">LIVE WALL-CLOCK RACE · lib/std/hash.clvr</span>
-                <h3 style="font-size:1.3rem;">Clever <code>proof by ring</code> vs Lean 4 Kernel Startup &amp; Check</h3>
-              </div>
-              <button type="button" class="btn btn-primary btn-sm" id="race-replay-btn">Replay 53.1&times; Race</button>
-            </div>
-
-            <div class="race-lanes">
-              <div class="race-lane">
-                <div class="race-label">
-                  <strong>Clever <code>proof by ring</code></strong>
-                  <span>Native ring kernel · zero Lean startup</span>
-                </div>
-                <div class="race-track"><div class="race-bar-clever" id="race-bar-clever"></div></div>
-                <div class="race-clock done-proof" id="race-clock-clever">50.7 ms &#10003;</div>
-              </div>
-
-              <div class="race-lane">
-                <div class="race-label">
-                  <strong>Lean 4 Kernel</strong>
-                  <span>Model check of same algebraic identities</span>
-                </div>
-                <div class="race-track"><div class="race-bar-lean" id="race-bar-lean"></div></div>
-                <div class="race-clock" id="race-clock-lean">2,694.6 ms</div>
-              </div>
-            </div>
-
-            <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border-hairline);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
-              <span class="mono" style="font-size:12px;color:var(--ink-muted);" id="live-hash-out">Running live Clever U64 hash in browser...</span>
-              <button type="button" class="btn btn-secondary btn-sm" id="live-hash-btn">Re-Run Live Clever U64 Hash (100k)</button>
-            </div>
-          </div>
-
-          <!-- Verified Benchmark Boast Tabs -->
-          <div class="boast-head" style="margin-top:36px;">
-            <div>
-              <h3 style="font-size:1.65rem;">Faster than <span style="color:var(--accent-vermilion);">Rust.</span> With proofs attached.</h3>
-              <p class="section-lead" style="margin-top:6px;font-size:0.95rem;">
-                Apple M5 Max, alternating processes, 0 lines of <code>unsafe</code> across all Clever crypto &amp; KV rows. Shorter bar is faster.
-              </p>
-            </div>
-
-            <div class="pill-tabs" role="tablist" aria-label="Benchmark domains">
-              <button type="button" class="pill-tab active" role="tab" aria-selected="true" data-boast-cat="data">B+Tree &amp; Buf</button>
-              <button type="button" class="pill-tab" role="tab" aria-selected="false" data-boast-cat="crypto">Crypto</button>
-              <button type="button" class="pill-tab" role="tab" aria-selected="false" data-boast-cat="kv">KV &amp; Async</button>
-              <button type="button" class="pill-tab" role="tab" aria-selected="false" data-boast-cat="text">Text &amp; JSON</button>
-            </div>
-          </div>
-
-          <div class="optical-card boast-panel">
-            <div id="boast-rows"></div>
-            <div class="boast-foot">
-              <span><strong>64/64</strong> clean Lean axioms · <code>Map&lt;String, Buf&lt;U64&gt;&gt;</code> 2.0–2.5&times; faster than mimalloc <code>BTreeMap</code> · Cold-start <code>Buf</code> at 1.00&times; Rust parity.</span>
-              <a href="benchmarks.html" style="color:var(--accent-vermilion);font-weight:700;">Full 37-Row Scoreboard &amp; Honest Gaps &rarr;</a>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- =================================================================
-           ACT IV — THE SECRET VAULT (Secret<T> Constant-Time Crypto)
-           ================================================================= -->
-      <section class="section" id="act-secrecy">
-        <div class="container">
-          <div class="section-head">
-            <span class="eyebrow eyebrow-emerald">Act IV · The Secret Vault</span>
-            <h2 class="section-title">Constant-time <span class="accent-proof">enforced by types,</span> not hope.</h2>
-            <p class="section-lead">
-              Toggle the live timing oscilloscope to see why Clever rejects secret-dependent branches at compile time—and explore all <strong>23/25 verified constant-time modules</strong> in <code>lib/crypto/</code> (100% of secret-handling cryptography).
-            </p>
-          </div>
-
-          <div class="vault-grid">
-            <!-- Left: Live Side-Channel Timing Oscilloscope -->
-            <div class="scope-card">
-              <div class="code-frame-bar">
-                <span>Side-Channel Timing Oscilloscope (ns / bit)</span>
-                <div class="code-frame-controls">
-                  <button type="button" class="frame-toggle-btn btn-trust active" data-scope-mode="secret" aria-pressed="true">Clever Secret&lt;T&gt;</button>
-                  <button type="button" class="frame-toggle-btn btn-bug" data-scope-mode="naive" aria-pressed="false">Naive secret branch</button>
-                </div>
-              </div>
-              <div class="scope-canvas-wrap">
-                <canvas id="timing-scope" aria-label="Side-channel timing waveform visualization"></canvas>
-              </div>
-              <div class="scope-bits" aria-hidden="true">
-                <span>k[0]=1</span><span>k[1]=0</span><span>k[2]=1</span><span>k[3]=1</span><span>k[4]=0</span><span>k[5]=1</span><span>k[6]=0</span><span>k[7]=0</span><span>k[8]=1</span><span>k[9]=1</span><span>k[10]=0</span><span>k[11]=1</span>
-              </div>
-              <div class="terminal-frame" style="border:none;border-top:1px solid var(--code-border);border-radius:0;" id="scope-diag"></div>
-            </div>
-
-            <!-- Right: Interactive 24-Module Real lib/crypto/ Matrix -->
-            <div class="surface-card" style="padding:20px;display:flex;flex-direction:column;gap:14px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-                <h3 style="font-size:1.1rem;"><code>lib/crypto/</code> Verified Matrix</h3>
-                <span class="badge badge-emerald">23 / 25 Secret&lt;T&gt; · 100% Secret Paths</span>
-              </div>
-              <div class="crypto-matrix" id="crypto-matrix"></div>
-              <div class="note-box" id="crypto-detail" style="margin-top:auto;"></div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- =================================================================
-           ACT V — THE PRISM SPLITS (1 Source -> 5 Targets, 0 unsafe)
-           ================================================================= -->
-      <section class="section" id="act-targets">
-        <div class="container">
-          <div class="section-head">
-            <span class="eyebrow">Act V · The Prism Splits</span>
-            <h2 class="section-title">One 0-<code>unsafe</code> source. <span class="accent">Five</span> native targets.</h2>
-            <p class="section-lead">
-              Hover any line in the Clever Goldilocks field multiply on the left to highlight its exact lowered sequence across <strong>C11, WebAssembly, JavaScript, Apple Metal, and WebGPU WGSL</strong>—each legalization backed by a Lean bitvector lemma.
-            </p>
-          </div>
-
-          <div class="surface-card" style="overflow:hidden;">
-            <!-- Crisp Optical Beam-Split SVG -->
-            <div class="prism-beam-wrap">
-              <svg viewBox="0 0 960 72" width="100%" height="64" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Optical prism splitting one Clever source into five compilation targets">
-                <line x1="20" y1="36" x2="310" y2="36" stroke="#0F1115" stroke-width="2.5"/>
-                <polygon points="325,8 375,36 325,64" fill="#FFF1EB" stroke="#FF4D00" stroke-width="2"/>
-                <line x1="375" y1="36" x2="640" y2="10" stroke="#FF4D00" stroke-width="1.8" stroke-opacity="0.9"/>
-                <line x1="375" y1="36" x2="640" y2="23" stroke="#FF4D00" stroke-width="1.6" stroke-opacity="0.7"/>
-                <line x1="375" y1="36" x2="640" y2="36" stroke="#0F1115" stroke-width="1.6" stroke-opacity="0.65"/>
-                <line x1="375" y1="36" x2="640" y2="49" stroke="#059669" stroke-width="1.6" stroke-opacity="0.75"/>
-                <line x1="375" y1="36" x2="640" y2="62" stroke="#FF4D00" stroke-width="1.8" stroke-opacity="0.85"/>
-                <text x="24" y="25" fill="#0F1115" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">1 CLEVER SOURCE (0 unsafe)</text>
-                <text x="656" y="14" fill="#0F1115" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700">C11 · __uint128_t (native)</text>
-                <text x="656" y="27" fill="#52525B" font-family="JetBrains Mono, monospace" font-size="10.5">Wasm · 4-limb mul.hi (no __multi3)</text>
-                <text x="656" y="40" fill="#52525B" font-family="JetBrains Mono, monospace" font-size="10.5">JS · w32 Math.imul ES module</text>
-                <text x="656" y="53" fill="#059669" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700">Metal · AOT .metallib mulhi</text>
-                <text x="656" y="66" fill="#FF4D00" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700">WebGPU · Core WGSL 1.0</text>
-              </svg>
-            </div>
-
-            <div class="playground-bar">
-              <div class="pill-tabs" role="tablist" aria-label="Target outputs" style="box-shadow:none;">
-                <button type="button" class="pill-tab active" role="tab" aria-selected="true" data-prism-target="c11">C11</button>
-                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-prism-target="wasm">WebAssembly</button>
-                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-prism-target="js">JavaScript</button>
-                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-prism-target="metal">Apple Metal</button>
-                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-prism-target="wgsl">WebGPU WGSL</button>
-              </div>
-              <span class="badge badge-vermilion" id="prism-tgt-badge">Native __uint128_t · 0 traps</span>
-            </div>
-
-            <div class="xray-split">
-              <div class="xray-pane">
-                <div class="pane-head pane-head-dark">
-                  <span class="mono" style="font-size:12px;color:#E4E4E7;">Clever Source (hover lines to trace lowering)</span>
-                </div>
-                <pre class="code-pre" style="flex:1;"><code id="prism-src-code"></code></pre>
-              </div>
-              <div class="xray-pane">
-                <div class="pane-head pane-head-dark">
-                  <span class="mono" style="font-size:12px;color:#FF6B2B;" id="prism-tgt-cmd">$ clever c goldilocks.clvr -o goldilocks.c</span>
-                </div>
-                <pre class="code-pre" style="flex:1;"><code id="prism-tgt-code"></code></pre>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- =================================================================
-           ACT VI — THE FINAL GRAVITY DROP (`clever trust` Audit Explorer)
-           ================================================================= -->
-      <section class="section" id="act-trust">
-        <div class="container">
-          <div class="section-head">
-            <span class="eyebrow eyebrow-emerald">Act VI · The Final Gravity Drop</span>
-            <h2 class="section-title">Nothing hidden. <span class="accent-proof">Audited to the silicon.</span></h2>
-            <p class="section-lead">
-              Pure Lean 4.34 core · zero Mathlib · zero <code>sorry</code> · zero custom axioms (<code>64/64</code> clean) · per-function Translation Validation on by default. Filter a real <code>clever trust</code> report below:
-            </p>
-          </div>
-
-          <div class="surface-card" style="padding:24px;">
-            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;">
-              <div class="pill-tabs" role="tablist" aria-label="Filter trust audit" style="box-shadow:none;">
-                <button type="button" class="pill-tab tab-proof active" role="tab" aria-selected="true" data-audit-filter="all">All Rows</button>
-                <button type="button" class="pill-tab tab-proof" role="tab" aria-selected="false" data-audit-filter="proven">Proven</button>
-                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-audit-filter="checked">Checked</button>
-                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-audit-filter="assumed">Assumed</button>
-                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-audit-filter="unsafe">Unsafe: 0</button>
-                <button type="button" class="pill-tab" role="tab" aria-selected="false" data-audit-filter="trusted">Trusted TCB</button>
-              </div>
-              <a href="verification.html" style="color:var(--accent-emerald);font-family:var(--font-mono);font-size:12.5px;font-weight:700;">Full Pipeline &amp; Mutant Lab &rarr;</a>
-            </div>
-
-            <div class="trust-audit-list" id="trust-audit-list"></div>
-          </div>
-
-          <!-- 1-Click-Copy Obsidian CLI Install Block + 8-Chapter Book Grid -->
-          <div class="dark-code-card" id="install" style="margin-top:32px;">
-            <div class="code-frame-bar">
-              <span>Install &amp; Prove in 60 Seconds · Core Lean 4.34 (Zero Mathlib)</span>
-              <button type="button" class="copy-btn copy-btn-dark" data-copy="#cli-install-block">Copy Commands</button>
-            </div>
-            <pre class="code-pre"><code id="cli-install-block">git clone https://github.com/betterclever/cleverlang.git &amp;&amp; cd cleverlang
-lake build
-.lake/build/bin/clever prove examples/goldilocks_laws.clvr -o goldilocks.proofs.json
-.lake/build/bin/clever trust examples/goldilocks_laws.clvr --use-proofs goldilocks.proofs.json
-.lake/build/bin/clever wgsl tests/wgsl/glass_field.clvr -o glass_field.wgsl</code></pre>
-          </div>
-
-          <div class="book-grid" aria-label="The 8-Chapter v0.1 Book">
-            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/01-quickstart.md" target="_blank" rel="noopener"><span>CH 01</span><strong>Quickstart</strong></a>
-            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/02-language-tour.md" target="_blank" rel="noopener"><span>CH 02</span><strong>Language Tour</strong></a>
-            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/03-second-class-borrows.md" target="_blank" rel="noopener"><span>CH 03</span><strong>Second-Class Borrows</strong></a>
-            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/04-proving-and-trust.md" target="_blank" rel="noopener"><span>CH 04</span><strong>Proving &amp; Trust</strong></a>
-            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/05-capabilities-concurrency-gpu.md" target="_blank" rel="noopener"><span>CH 05</span><strong>Caps, Par &amp; GPU</strong></a>
-            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/06-constant-time-crypto.md" target="_blank" rel="noopener"><span>CH 06</span><strong>Constant-Time Crypto</strong></a>
-            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/07-coming-from-rust-kotlin-lean.md" target="_blank" rel="noopener"><span>CH 07</span><strong>From Rust/Kotlin/Lean</strong></a>
-            <a class="book-chip" href="https://github.com/betterclever/cleverlang/blob/main/docs/book/08-v01-reference.md" target="_blank" rel="noopener"><span>CH 08</span><strong>v0.1 Reference</strong></a>
-          </div>
-        </div>
-      </section>
-    </main>
-
-    <footer class="site-footer">
-      <div class="container">
-        <div class="footer-grid">
-          <div class="footer-brand">
-            <a href="index.html" class="brand">
-              <svg class="brand-mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-                <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" stroke="#FF4D00" stroke-width="2.2" fill="#FFF1EB"/>
-                <path d="M23.5 13.5L18 10.3L11.5 14V22L18 25.7L23.5 22.5" stroke="#0F1115" stroke-width="2.5" stroke-linecap="square"/>
-                <path d="M15.8 18.2L17.9 20.3L23.2 15" stroke="#059669" stroke-width="2.4" stroke-linecap="square"/>
-              </svg>
-              <span>CleverLang</span>
-            </a>
-            <p>Verified systems speed without Rust's lifetimes. Compiler written in Core Lean 4.34 (zero Mathlib).</p>
-          </div>
-
-          <div class="footer-col">
-            <h4>Explore</h4>
-            <ul>
-              <li><a href="index.html">6-Act Optical Journey</a></li>
-              <li><a href="tour.html">Language Tour</a></li>
-              <li><a href="benchmarks.html">Full 37-Row Scoreboard</a></li>
-              <li><a href="verification.html">Verification &amp; TCB</a></li>
-            </ul>
-          </div>
-
-          <div class="footer-col">
-            <h4>Repository Docs</h4>
-            <ul>
-              <li><a href="https://github.com/betterclever/cleverlang/blob/main/README.md" target="_blank" rel="noopener">README.md</a></li>
-              <li><a href="https://github.com/betterclever/cleverlang/blob/main/docs/book/README.md" target="_blank" rel="noopener">The v0.1 Book</a></li>
-              <li><a href="https://github.com/betterclever/cleverlang/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a></li>
-              <li><a href="https://github.com/betterclever/cleverlang/blob/main/CHANGELOG.md" target="_blank" rel="noopener">CHANGELOG.md</a></li>
-            </ul>
-          </div>
-
-          <div class="footer-col">
-            <h4>Clever Engine &amp; Audit</h4>
-            <ul>
-              <li><a href="clever/site_engine.clvr" target="_blank" rel="noopener">clever/site_engine.clvr</a></li>
-              <li><a href="generated/site_engine.mjs" target="_blank" rel="noopener">generated/site_engine.mjs</a></li>
-              <li><a href="clever/glass_field.clvr" target="_blank" rel="noopener">clever/glass_field.clvr</a></li>
-              <li><a href="generated/glass_field.wgsl" target="_blank" rel="noopener">generated/glass_field.wgsl</a></li>
-            </ul>
-          </div>
-        </div>
-
-        <div class="footer-bottom">
-          <span>CleverLang v0.1 · Optical Clarity + Raw Velocity · Zero-Dependency Static Site</span>
-          <span>All code excerpts &amp; metrics sourced directly from README.md, docs/perf/, and tests/trust/golden/</span>
-        </div>
+  <div class="glass strong pg reveal" id="pg">
+    <div class="pg-left">
+      <div class="seg" role="tablist" id="pg-tabs" aria-label="Examples"></div>
+      <div class="pg-blurb" id="pg-blurb"></div>
+      <div class="ed" id="pg-ed">
+        <div class="ed-gutter" id="pg-gutter" aria-hidden="true"></div>
+        <pre class="ed-hl" id="pg-hl" aria-hidden="true"></pre>
+        <textarea class="ed-ta" id="pg-src" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="CleverLang source"></textarea>
       </div>
-    </footer>
+      <div class="pg-actions">
+        <button class="btn btn-orange" id="pg-run" type="button">Compile in browser</button>
+        <select class="sel" id="pg-mode" aria-label="Mode">
+          <option value="auto">emit C</option>
+          <option value="check">check only</option>
+        </select>
+        <span class="grow"></span>
+        <span id="pg-breaks" class="row"></span>
+        <button class="btn btn-ghost btn-sm" id="pg-reset" type="button">Reset</button>
+        <button class="btn btn-ghost btn-sm" id="pg-share" type="button">Copy link</button>
+      </div>
+    </div>
+    <div class="pg-right">
+      <div class="pg-status busy" id="pg-status">cleverc.wasm loads when you get here…</div>
+      <div class="pg-stats" id="pg-stats">
+        <div><b id="st-ms">–</b><span>compile time</span></div>
+        <div><b id="st-lines">–</b><span>lines of C</span></div>
+        <div><b id="st-fns">–</b><span>functions</span></div>
+        <div><b id="st-chk">–</b><span>runtime checks in the C</span></div>
+      </div>
+      <div class="seg" role="tablist" id="pg-outtabs">
+        <button type="button" data-out="c" aria-selected="true">Generated C</button>
+        <button type="button" data-out="diag" aria-selected="false">Diagnostics</button>
+        <button type="button" data-out="checks" aria-selected="false">Checks</button>
+        <button type="button" data-out="h" aria-selected="false">Header</button>
+      </div>
+      <pre class="term pg-out" id="pg-out" tabindex="0"><span class="dim">// output appears here</span></pre>
+      <div class="pg-foot" id="pg-foot">cleverc.wasm · 843,832 bytes · runs locally, nothing is uploaded</div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= TRAP MACHINE ================= -->
+<section class="block wrap" id="traps">
+  <div class="sec-head reveal">
+    <div class="eyebrow">How traps disappear</div>
+    <h2 class="h-l">Checked by default. <span class="accent">Deleted by proof.</span></h2>
+    <p data-l="eli5">Clever puts a safety net under every risky step, like reading past the end of a list. Then it works out which nets can never be needed and removes them. A net it can't remove means a real bug, and the build stops on that exact line.</p>
+    <p data-l="dev">Every <code>+</code>, <code>-</code> and <code>[i]</code> starts out checked. The optimizer turns branch conditions into facts and deletes the checks those facts make dead. Each deletion is validated, and <code>@noabort(strict)</code> fails the build if any trap site survives. Toggle the guard and step through.</p>
+    <p data-l="expert">Paranoid Flow IR → dominating branch facts and unsigned intervals → relational obligations to the linear engine, whose untrusted search emits Farkas certificates for a checker proven in Lean (<code>Clever.Flow.Linear.Cert</code>) → per-function refinement check (<code>--tv=strict</code>) → the <code>@noabort(strict)</code> audit over what survives.</p>
   </div>
 
-  <script type="module" src="assets/app.js"></script>
+  <div class="glass strong tm reveal">
+    <div class="tm-left">
+      <label class="switch"><input type="checkbox" id="tm-guard" checked> Length guard <code>buf.len - off &gt;= 2</code></label>
+      <pre class="code mt-m" id="tm-code" style="font-size:13px"></pre>
+      <div class="note mt-s small" id="tm-note"></div>
+    </div>
+    <div class="tm-right">
+      <div class="steps" id="tm-steps" role="tablist" aria-label="Pipeline stages"></div>
+      <div class="row between">
+        <div class="tm-count"><span class="big" id="tm-big">4</span><span class="muted small" id="tm-biglabel">trap sites</span></div>
+        <div class="row"><button class="btn btn-ghost btn-sm" id="tm-prev" type="button">←</button><button class="btn btn-ink btn-sm" id="tm-play" type="button">▶ Play</button><button class="btn btn-ghost btn-sm" id="tm-next" type="button">→</button></div>
+      </div>
+      <h3 class="h-m" id="tm-title"></h3>
+      <p class="muted small mt-s" id="tm-desc"></p>
+      <div class="tm-sites" id="tm-sites"></div>
+      <pre class="term mt-m" id="tm-term" style="font-size:12px"></pre>
+      <p class="tiny muted mt-s">Measured: trap-site counts before optimization (<code>clever flow --no-opt</code>: 4 with the guard, 3 without) and after (<code>clever checks</code>: 0 and 1), <code>CLEVER_TV=strict</code> acceptance, and the audit text. Which internal pass removes which site is illustrative; the before/after counts and verdicts are real.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ================= VERIFICATION DIAL ================= -->
+<section class="block wrap" id="levels">
+  <div class="sec-head reveal">
+    <div class="eyebrow">One language, four levels of assurance</div>
+    <h2 class="h-l">Turn the dial <span class="accent">only where it pays.</span></h2>
+    <p data-l="eli5">Most code just needs to be safe, and Clever gives you that for free. A few critical pieces, like the part that reads data from strangers or the part that guards your passwords, deserve more. You turn the dial up only there.</p>
+    <p data-l="dev">Level 1 is free. Level 2 is one attribute. Level 3 is a one-line law next to the code. Level 4 is a Lean proof of the exact function you ship. You pay for assurance per function, not per project, and all four levels are in production code today.</p>
+    <p data-l="expert">The levels share one semantics. The same Flow IR feeds the C/Wasm backends, the kernel used by <code>proof by bv</code>, and the Lean model <code>clever lean</code> emits, so a level-4 theorem is about the model of the unmodified production source. Model-to-binary agreement is the compiler's obligation (translation validation and differential tests), stated as a boundary.</p>
+  </div>
+
+  <div class="glass strong vd reveal">
+    <div class="vd-top">
+      <input type="range" min="1" max="4" step="1" value="1" class="vd-range" id="vd-range" aria-label="Verification level">
+      <div class="vd-ticks" id="vd-ticks"></div>
+    </div>
+    <div class="vd-body" id="vd-body"></div>
+  </div>
+</section>
+
+<!-- ================= SECURITY LAB ================= -->
+<section class="block wrap" id="security">
+  <div class="sec-head reveal">
+    <div class="eyebrow">Security lab</div>
+    <h2 class="h-l">Types the <span class="accent">kernel</span> enforces.</h2>
+    <p data-l="eli5">Clever knows which "keys" each program was given: files, network. With <code>--sandbox</code> it asks the operating system to lock every other door. Even if an attacker took over the program, it couldn't open them.</p>
+    <p data-l="dev"><code>clever c --exe --sandbox</code> derives a macOS Seatbelt or Linux Landlock+seccomp policy from the capabilities reachable from <code>main</code>. Toggle them and watch the real generated policy and the measured EPERM/EACCES matrix change.</p>
+    <p data-l="expert">The policy is computed from the set of capability classes whose host symbols are reachable from <code>main</code> (<code>Backend/Sandbox.lean</code>, <code>capsOf</code>), which is finer than <code>main</code>'s signature. There is no <code>Proc</code> capability, so fork/exec are always denied. The sandbox is installed before <code>main</code> and fails closed (exit 70).</p>
+  </div>
+
+  <div class="lab-grid">
+    <div class="glass strong card reveal">
+      <h3>Capabilities reachable from <code>main</code></h3>
+      <div class="caps" id="caps">
+        <button class="cap" type="button" data-cap="Fs" aria-pressed="false">Fs</button>
+        <button class="cap" type="button" data-cap="Net" aria-pressed="false">Net</button>
+        <span class="cap fixed" title="stdout is always available">Out</span>
+        <span class="cap fixed" style="background:var(--red-soft);color:var(--red)" title="Clever has no process capability">Proc: never</span>
+      </div>
+      <pre class="code" id="cap-src" style="font-size:12.5px"></pre>
+      <h4 class="mt-m small">Measured: what the probe can do inside the sandbox</h4>
+      <table class="mx mt-s" id="cap-mx" aria-label="Sandbox matrix"></table>
+      <p class="tiny muted mt-s">From <code>tests/sandbox/run.sh</code>: macOS 27.3 Seatbelt on the M5 Max; Linux 7.2.12 Landlock+seccomp in an OrbStack container (not bare metal). Control without <code>--sandbox</code>: every probe succeeds.</p>
+    </div>
+    <div class="glass strong card reveal">
+      <div class="row between"><h3>Generated policy</h3><span class="chip" id="cap-label">pure</span></div>
+      <pre class="term mt-s" id="cap-policy" style="font-size:11.5px;max-height:330px"></pre>
+      <p class="tiny muted mt-s">Verbatim <code>clever c tests/sandbox/&lt;variant&gt;.clvr --exe --print-sandbox</code>. Caveat: Seatbelt does not mediate <code>socket(AF_INET)</code> itself (bind/connect then fail with EPERM); <code>sandbox_init</code> is deprecated but working.</p>
+    </div>
+  </div>
+
+  <div class="grid g3 mt-m">
+    <div class="glass strong card reveal">
+      <div class="eyebrow">Secret erasure · default on</div>
+      <h3>0 / 64 key words left</h3>
+      <p data-l="eli5 dev">When a function that touched a secret returns, Clever wipes the stack memory it used. A scan of 64 KiB after AES key expansion finds none of the key's 64 words. With erasure switched off, all 64 are still sitting there.</p>
+      <p data-l="expert">Each entry to a secret computation calls <code>clv_stack_scrub</code> (<code>memset_s</code>/<code>explicit_bzero</code> behind a barrier, ≤ 64 KiB) on return. It survives -O1…-Os. Registers, caller memory and deeper frames are not covered.</p>
+      <div class="row between mt-m small"><b>default build</b><span class="chip g" id="scan-a-n">0 / 64</span></div>
+      <div class="scan" id="scan-a" aria-hidden="true"></div>
+      <div class="row between mt-s small"><b>--no-zeroize-secrets (control)</b><span class="chip r" id="scan-b-n">64 / 64</span></div>
+      <div class="scan" id="scan-b" aria-hidden="true"></div>
+      <button class="btn btn-ghost btn-sm mt-s" id="scan-run" type="button">Replay stack scan</button>
+      <p class="src">tests/sec/run.sh at -O1, -O2, -O3, -Os: "64 words of the expanded key left in the 65536 bytes; default build: 0 words"</p>
+    </div>
+    <div class="glass strong card reveal">
+      <div class="eyebrow">ARMv8.4 FEAT_DIT</div>
+      <h3><code>msr DIT, #1</code></h3>
+      <p data-l="eli5 dev">With <code>--dit</code>, exported secret functions switch the CPU into "data-independent timing" mode on entry and restore it on exit, so supported instructions take the same time whatever the secret is.</p>
+      <p data-l="expert">The wrapper probes FEAT_DIT (sysctl/HWCAP), saves PSTATE.DIT, sets it, calls the body, scrubs, restores. The test checks before 0, inside 1, after 0, and that a caller already running with DIT keeps it. Arm's DIT instruction list is relied on; timing was not measured.</p>
+      <pre class="term asm mt-m">3c80:  mrs  x19, DIT
+3c84:  <span class="hl">msr  DIT, #0x1</span>
+3c88:  bl   _clv_s_x25519
+3c8c:  mov  w0, #0x10000
+3c90:  bl   _clv_stack_scrub
+3c94:  tbnz w19, #0x18, …
+3c98:  <span class="hl">msr  DIT, #0x0</span></pre>
+      <p class="src">clever c lib/crypto/x25519.clvr --dit; clang -O3; objdump -dr</p>
+    </div>
+    <div class="glass strong card reveal">
+      <div class="eyebrow">clever secrets --verify-bin</div>
+      <h3>Audit the machine code</h3>
+      <p data-l="eli5 dev">Type rules are only half the story: the C compiler could still sneak in a slow division or a branch. <code>--verify-bin</code> reads the AArch64 code clang produced and fails if it finds one.</p>
+      <p data-l="expert">For each -O level: any <code>udiv</code>/<code>sdiv</code> fails; branches are classified as loop back edges, the stack protector's check, or forward branches (fail when every input is secret). Barrier count and erasure calls are checked. It audits one build and is not a proof about clang.</p>
+      <pre class="term asm mt-m"><span class="dim">function     opt  insts  div  erasure  verdict</span>
+x25519       -Os  3402   0    scrub    <span class="ok">PASS</span>
+x25519_base  -Os  35     0    scrub    <span class="ok">PASS</span>
+x25519_iter  -Os  46     0    scrub    <span class="ok">PASS</span>
+<span class="dim">chacha20poly1305 · aes · ed25519 secret-scalar:</span> <span class="ok">PASS</span>
+<span class="dim">planted udiv / stripped barrier:</span> <span class="bad">FAIL</span></pre>
+      <p class="src">SECURITY_HARDENING_READY.md §4 (excerpt), O1/O2/O3/Os</p>
+    </div>
+  </div>
+</section>
+
+<!-- ================= SHOWCASE ================= -->
+<section class="block wrap" id="showcase">
+  <div class="sec-head reveal">
+    <div class="eyebrow">Built in Clever</div>
+    <h2 class="h-l">19 days. <span class="accent">Real software. Real receipts.</span></h2>
+    <p>The first commit landed on Nov 9, 2026. By Nov 28 there were 2,572 commits across the compiler and the projects below. Every number links back to a receipt file, and every card carries its caveat.</p>
+    <div class="days" aria-label="19 days" id="days"></div>
+  </div>
+  <div class="seg filters" id="filters" role="tablist" aria-label="Filter projects">
+    <button type="button" class="on" data-f="all">All</button>
+    <button type="button" data-f="systems">Systems</button>
+    <button type="button" data-f="crypto">Crypto</button>
+    <button type="button" data-f="ai">AI / GPU</button>
+    <button type="button" data-f="zk">ZK</button>
+    <button type="button" data-f="tooling">Compiler &amp; tooling</button>
+  </div>
+  <div class="grid g3" id="projects">
+    <article class="glass strong proj reveal" data-tags="systems">
+      <div class="proj-head"><h3>clever-redis</h3><span class="chip g">0 unsafe</span></div>
+      <p class="muted small">A Redis-compatible server. 5,033 lines; RESP, AOF, 122,749 differential commands, 0 diverging from both Redis and Valkey.</p>
+      <div class="big">0.94–1.56×</div><div class="bigk">Redis 7.4.2 throughput, pipelined (-P 16)</div>
+      <div class="kvs"><div class="kv"><span>laws (proof by bv)</span><b>59 / 59</b></div><div class="kv"><span>@noabort(strict) exports</span><b>22 / 22</b></div><div class="kv"><span>vs Valkey 9.1.3, pipelined</span><b>0.97–2.40×</b></div></div>
+      <div class="caveat">Peak RSS ~12× Redis (310.6 vs 25.5 MiB). Single-threaded; no replication, cluster, Lua, streams or RDB. Proofs cover the core, not the server. Shared machine under load.</div>
+      <p class="src">clever-redis/CLEVER_REDIS_READY.md</p>
+    </article>
+    <article class="glass strong proj reveal" data-tags="systems">
+      <div class="proj-head"><h3>clever-sqlite</h3><span class="chip g">0 unsafe</span></div>
+      <p class="muted small">Reads and writes real SQLite 3 database files: 9/9 two-way interop scenarios with <code>sqlite3</code> 3.54.0, <code>integrity_check ok</code>. 10,909 lines.</p>
+      <div class="big">2.2×</div><div class="bigk">faster primary-key lookups than sqlite3 3.54.0</div>
+      <div class="kvs"><div class="kv"><span>laws / @noabort exports</span><b>74 / 30</b></div><div class="kv"><span>crash recoveries</span><b>48 / 48</b></div><div class="kv"><span>malformed-file fuzz runs</span><b>20,000, 0 crashes</b></div></div>
+      <div class="caveat">CLI vs CLI with process start-up included. 2.5–7.7× slower on inserts, scans, GROUP BY and joins. No CTEs, views, triggers, window functions, locking; WAL read-only.</div>
+      <p class="src">clever-sqlite/CLEVER_SQLITE_READY.md</p>
+    </article>
+    <article class="glass strong proj reveal" data-tags="ai">
+      <div class="proj-head"><h3>clever-llm</h3><span class="chip g">0 unsafe</span></div>
+      <p class="muted small">A Qwen inference engine written in Clever and compiled to CUDA with <code>clever cuda</code>. No hand-written CUDA kernels; CPU and CUDA logits are bit-identical.</p>
+      <div class="big">113.7%</div><div class="bigk">of llama.cpp decode tok/s · Qwen3.5‑4B Q4_K_M</div>
+      <div class="kvs"><div class="kv"><span>Qwen3.8‑27B Q4_K_M</span><b>104.1%</b></div><div class="kv"><span>GPU</span><b>RTX PRO 6000 Blackwell</b></div><div class="kv"><span>build flag</span><b>CLEVER_TV=strict</b></div></div>
+      <div class="caveat">Decode only, batch 1, greedy, 512-token context; no prefill comparison. Speculative decoding loses to llama.cpp's best on code (97.9%) and prose (92.8%).</div>
+      <p class="src">clever-llm/BENCHMARKS.md (llama.cpp 8d60873, llama-bench tg128)</p>
+    </article>
+    <article class="glass strong proj reveal" data-tags="crypto">
+      <div class="proj-head"><h3>lib/crypto</h3><span class="chip o">Level 4</span></div>
+      <p class="muted small">The unmodified production X25519, Ed25519, ChaCha20‑Poly1305 and SHA‑256, proven against RFC 7748, RFC 8439 and FIPS 180‑4 in core Lean 4.34.0, without Mathlib.</p>
+      <div class="big">615</div><div class="bigk">theorems · 0 sorry · axioms ⊆ {propext, Classical.choice, Quot.sound}</div>
+      <div class="kvs"><div class="kv"><span>Curve25519 / AEAD + SHA-256</span><b>304 / 311</b></div><div class="kv"><span>verify-bin (O1–Os)</span><b>PASS</b></div><div class="kv"><span>no native_decide / bv_decide</span><b>✓</b></div></div>
+      <div class="caveat">X25519 is proven with one explicit hypothesis (safegcd inversion = z^(p−2)). Ed25519's public verify path is not proven. Theorems are about the emitted Lean model; model ≡ binary is the compiler's obligation.</div>
+      <p class="src">VERIFIED_CURVE25519_READY.md · VERIFIED_AEAD_SHA256_READY.md</p>
+    </article>
+    <article class="glass strong proj reveal" data-tags="tooling">
+      <div class="proj-head"><h3>cleverc</h3><span class="chip g">0 unsafe</span></div>
+      <p class="muted small">The self-hosted compiler, written in Clever. Stage 2 C == stage 3 C, byte for byte. It builds clever-redis, clever-sqlite, clever-sat, clever-json, clever-browser and zeclever identically to the Lean compiler.</p>
+      <div class="big">13–127×</div><div class="bigk">faster <code>.clvr → C</code> than the Lean-hosted compiler</div>
+      <div class="kvs"><div class="kv"><span>self-compile (17k lines)</span><b>0.069 s</b></div><div class="kv"><span>as wasm32</span><b>843,832 B</b></div><div class="kv"><span>wasm C == native C</span><b>byte-identical</b></div></div>
+      <div class="caveat">Front end + C emitter: it rejects 318 of 644 negative test cases (the Lean compiler rejects all). Native-executable speedups are only 2.1–22.6× because clang dominates. Measured at load 15–120.</div>
+      <p class="src">cleverc/CLEVERC_READY.md · receipts/bench.txt · receipts/wasm.txt</p>
+    </article>
+    <article class="glass strong proj reveal" data-tags="systems crypto">
+      <div class="proj-head"><h3>zeclever</h3><span class="chip">44k lines</span></div>
+      <p class="muted small">Zcash in Clever: wire decoding, transaction digests, block validation, fork-aware replay, peer sync and serving. It speaks Zakura's QUIC v1 + TLS 1.3 P2P v2 transport, with interop passing in both directions.</p>
+      <div class="big">3,614,037</div><div class="bigk">headers verified (PoW, difficulty, MTP, history commitments)</div>
+      <div class="kvs"><div class="kv"><span>from-genesis validation</span><b>60–70 blk/s</b></div><div class="kv"><span>cleverc vs Lean build</span><b>48 / 48 identical</b></div></div>
+      <div class="caveat">Header count is from importing a pruned Zakura snapshot, not P2P sync from genesis. QUIC P2P v2 is on a feature branch (no Retry, no migration, single CID).</div>
+      <p class="src">zeclever SNAPSHOT_WIZARD_READY.md · P2P_V2_QUIC_READY.md (branches)</p>
+    </article>
+    <article class="glass strong proj reveal" data-tags="zk">
+      <div class="proj-head"><h3>clever-zkvm-v3 · @zk_chip</h3><span class="chip o">STARK</span></div>
+      <p class="muted small">Pure <code>@noabort(strict)</code> functions compile straight to a degree-≤3 AIR over KoalaBear31, with FRI or WHIR commitments and a zero-import Wasm verifier. <a href="zkair.html">How it works →</a></p>
+      <div class="big">63.7×</div><div class="bigk">vs SP1 v6.10.0 · 257.2 ms vs 16,377.5 ms · FRI v5, 100-bit proven UDR</div>
+      <div class="kvs"><div class="kv"><span>like-for-like RV32IM</span><b>1.71×</b></div><div class="kv"><span>Wasm verify, v5 FRI (Node)</span><b>13.58 ms</b></div></div>
+      <div class="caveat">Different workloads: a field-native Fibonacci chip (524,287 steps) vs SP1's RISC‑V fib(500,000). CPU only, no recursion, and proofs are not zero-knowledge (unblinded).</div>
+      <p class="src">clever-zkvm-v3/BENCHMARKS_V3_KB31.md</p>
+    </article>
+    <article class="glass strong proj reveal" data-tags="tooling">
+      <div class="proj-head"><h3>pkg.cleverlang.org</h3><span class="chip a">not deployed</span></div>
+      <p class="muted small">A package registry that compiles every upload at the edge with <code>cleverc.wasm</code> and records each package's capability budget, so a dependency cannot quietly start using <code>Net</code>.</p>
+      <div class="big">76 / 76</div><div class="bigk">end-to-end tests under <code>wrangler dev</code></div>
+      <div class="kvs"><div class="kv"><span>target cost</span><b>$0 / month</b></div><div class="kv"><span>registry's cleverc.wasm</span><b>611,277 B</b></div></div>
+      <div class="caveat">Built and tested locally, not deployed. The free tier's 10 ms CPU per request is too little for large packages ($5/month plan). "Edge-verified" means cleverc accepted it, and cleverc's checks are partial.</div>
+      <p class="src">clever-registry/REGISTRY_READY.md</p>
+    </article>
+    <article class="glass strong proj reveal" data-tags="tooling">
+      <div class="proj-head"><h3>torture fuzzer &amp; build system</h3><span class="chip">tooling</span></div>
+      <p class="muted small">A differential fuzzer across interpreter, C, Wasm and JS backends, and a content-addressed build system with split units and a parallel clang.</p>
+      <div class="big">5</div><div class="bigk">compiler bugs found and fixed · 1,705 programs · 0 divergences after</div>
+      <div class="kvs"><div class="kv"><span>clever-browser, 1-line edit</span><b>62.8 s → 2.45 s</b></div><div class="kv"><span>clever-browser, no-op build</span><b>69.2 s → 0.21 s</b></div><div class="kv"><span>zeclever, cold build</span><b>140.9 s → 43.6 s</b></div></div>
+      <div class="caveat">Fuzzer short of its 2,000–5,000-seed goal; no floats, closures or tasks in the generator. Build targets (&lt;1.5 s / &lt;2.0 s edits) were not met; shared machine at load 12–51.</div>
+      <p class="src">TORTURE_FUZZER_READY.md · BUILD_SYSTEM_READY.md</p>
+    </article>
+  </div>
+</section>
+
+<!-- ================= COMPARE ================= -->
+<section class="block wrap" id="compare">
+  <div class="sec-head reveal">
+    <div class="eyebrow">Brutally honest</div>
+    <h2 class="h-l">Where Clever leads, <span class="accent">and where it doesn't.</span></h2>
+    <p data-l="eli5">No language is best at everything. The table shows what each one guarantees out of the box. The list below it is what Clever can't do yet.</p>
+    <p data-l="dev">What each language gives you by default or with its standard toolchain. "Proven" means a machine-checked guarantee; "runtime" means a check that panics or traps.</p>
+    <p data-l="expert">The comparison is about guarantees, not expressiveness. SPARK and F*/Low* are the closest relatives: both prove absence of runtime errors and functional correctness, with more mature tooling and a longer record. Clever's differences are default-on checked semantics, opt-in per-function no-trap audits, and capability-derived sandboxes.</p>
+  </div>
+  <div class="glass strong tbl-wrap reveal">
+    <table class="tbl cmp">
+      <thead><tr><th>Guarantee</th><th class="us">Clever</th><th>C / C++</th><th>Rust</th><th>SPARK Ada</th><th>Wuffs</th><th>F* / Low*</th></tr></thead>
+      <tbody>
+        <tr><td>Memory safety without GC</td><td class="us"><span class="y">Yes</span>, 0 <code>unsafe</code> in the language</td><td><span class="n">No</span></td><td><span class="y">Yes</span>, <code>unsafe</code> escape hatch</td><td><span class="y">Yes</span>, SPARK subset</td><td><span class="y">Yes</span></td><td><span class="y">Yes</span>, proven</td></tr>
+        <tr><td>Integer overflow</td><td class="us">checked by default; removed when proven</td><td>UB (signed) / wraps</td><td>panics in debug, wraps in release</td><td><span class="y">proven absent</span> (AoRTE)</td><td><span class="y">proven at compile time</span></td><td><span class="y">proven</span></td></tr>
+        <tr><td>Out-of-bounds access</td><td class="us">checked; removed when proven</td><td><span class="n">undefined</span></td><td>runtime panic</td><td><span class="y">proven absent</span></td><td><span class="y">proven</span></td><td><span class="y">proven</span></td></tr>
+        <tr><td>"Cannot crash" per function</td><td class="us"><span class="y">@noabort(strict)</span>, build fails otherwise</td><td><span class="n">No</span></td><td><span class="n">No</span> (panics possible)</td><td><span class="y">Yes</span> (silver level)</td><td><span class="y">whole language</span></td><td><span class="y">Yes</span></td></tr>
+        <tr><td>Constant-time secret types</td><td class="us"><span class="y">Secret&lt;T&gt;</span> checked, plus binary audit</td><td>libraries, unchecked</td><td>crates (e.g. subtle), unchecked</td><td><span class="n">No</span></td><td><span class="n">No</span></td><td><span class="y">Yes</span> (HACL* secret ints)</td></tr>
+        <tr><td>Full functional proofs</td><td class="us"><span class="p">via Lean 4</span> (615 theorems on crypto)</td><td>external tools</td><td>external tools (Kani, Verus, Aeneas…)</td><td><span class="y">Yes</span> (gold/platinum)</td><td><span class="n">No</span></td><td><span class="y">Yes</span>, native</td></tr>
+        <tr><td>OS sandbox derived from types</td><td class="us"><span class="y">--sandbox</span> (Seatbelt / Landlock+seccomp)</td><td><span class="n">No</span></td><td><span class="n">No</span></td><td><span class="n">No</span></td><td>no I/O at all</td><td><span class="n">No</span></td></tr>
+        <tr><td>General-purpose (I/O, heap, async, GPU)</td><td class="us"><span class="y">Yes</span></td><td><span class="y">Yes</span></td><td><span class="y">Yes</span></td><td><span class="y">Yes</span> (embedded focus)</td><td><span class="n">No</span>, codecs only</td><td><span class="p">mostly libraries</span></td></tr>
+        <tr><td>Ecosystem &amp; track record</td><td class="us"><span class="n">Brand new</span> (Nov 2026)</td><td><span class="y">decades</span></td><td><span class="y">mature</span></td><td><span class="y">decades, certified</span></td><td><span class="y">in Chrome</span></td><td><span class="y">in Firefox, Linux, Windows</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="grid g2 mt-m">
+    <div class="glass strong card reveal">
+      <h3>Current limitations, plainly</h3>
+      <ul class="limits mt-s">
+        <li><b>Young.</b> One compiler, no stable release, a small standard library, and no third-party ecosystem yet. The registry is built but not deployed.</li>
+        <li><b>Proofs cover cores, not whole programs.</b> Laws and <code>@noabort</code> cover clever-sqlite's 30 exports, not a 10k-line SQL planner. Full functional proofs exist for the four crypto primitives.</li>
+        <li><b>Trusted base.</b> Level-4 theorems are about the Lean model; that the C/Wasm matches it rests on translation validation and differential testing. Clang is trusted.</li>
+        <li><b>Constant time is checked, not proven.</b> The <code>Secret&lt;T&gt;</code> checker is tested, not proven; speculation and cache state are out of scope.</li>
+        <li><b>GPU and ZK.</b> CUDA results are decode-only; WGSL is shader output only and is not run on a device in the suite. zkVM proofs are not zero-knowledge (unblinded) and have no recursion.</li>
+        <li><b>cleverc (the browser compiler) is partial.</b> It misses some errors the Lean compiler catches, for example moving a field out of a borrowed record.</li>
+      </ul>
+    </div>
+    <div class="glass strong card reveal">
+      <h3>Methodology</h3>
+      <p class="mt-s">Numbers come from <code>*_READY.md</code> receipt files in each repository. Each one records the command, machine, versions and date (Nov 2026; mostly an Apple M5 Max, 18 cores, often shared and under load). Where a comparison is lopsided, the card says so. Where we lose, the <a href="benchmarks.html">benchmarks page</a> shows the losses next to the wins.</p>
+      <div class="note mt-m small">Not compared here: Ada/SPARK's certification story, Rust's ecosystem, or C's portability. Those are real advantages, and Clever doesn't have them yet.</div>
+      <div class="row mt-m"><a class="btn btn-ink" href="benchmarks.html">All benchmarks →</a><a class="btn btn-ghost" href="verification.html">Proof boundaries →</a></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div>
+        <a class="brand" href="index.html" style="padding:0;color:var(--ink)"><span class="brand-mark"></span> CleverLang</a>
+        <p class="small muted mt-s">Checked by default. Proven when it matters.</p>
+        <div class="install pill mt-m"><code id="install-cmd">git clone https://github.com/cleverlang/cleverlang &amp;&amp; cd cleverlang &amp;&amp; lake build</code><button class="btn btn-ink btn-sm" type="button" data-copy="#install-cmd">Copy</button></div>
+        <p class="tiny muted mt-s">Needs elan (Lean 4.34.0, read from <code>lean-toolchain</code>), clang and Node 24.</p>
+      </div>
+      <div><h4>Learn</h4><a href="tour.html">Language tour</a><a href="index.html#playground">Playground</a><a href="verification.html">Verification</a><a href="zkair.html">zkAIR explainer</a></div>
+      <div><h4>Evidence</h4><a href="benchmarks.html">Benchmarks</a><a href="verification.html#ledger">Proof ledger</a><a href="index.html#security">Security lab</a><a href="index.html#compare">Comparison</a></div>
+      <div><h4>Explain it for</h4><a href="#" data-set-level="eli5">1 · ELI5 / Curious</a><a href="#" data-set-level="dev">2 · Systems Dev</a><a href="#" data-set-level="expert">3 · PL / Crypto / ZK</a></div>
+    </div>
+    <p class="tiny muted mt-l">CleverLang · launch Dec 3, 2026 · static site, no trackers, no cookies · the glass behind this page is a live <span data-gpu-badge>GPU</span> shader.</p>
+  </div>
+</footer>
+</div>
+
+<script src="assets/glass.js"></script>
+<script src="assets/site.js"></script>
+<script src="assets/home.js"></script>
+<script type="module" src="assets/playground.js"></script>
 </body>
 </html>

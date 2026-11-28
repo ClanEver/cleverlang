@@ -1,301 +1,255 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="no-js" data-level="dev">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Verification &amp; Trust Architecture — CleverLang</title>
-  <meta name="description" content="Explore CleverLang's verification stack: Surface -> Core -> Word/Rec/Linear/Ring Kernels + Lean 4.34 -> Flow -> Translation Validation -> 5 Targets + Trust Report, TCB breakdown, and mutation-tested proofs.">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CleverLang Verification — what is proven, and what is trusted</title>
+<meta name="description" content="CleverLang's four-level verification stack: checked semantics, Farkas-certified trap elimination, translation validation, in-file bv laws and 615 core Lean 4 theorems on unmodified X25519, Ed25519, ChaCha20-Poly1305 and SHA-256 — with exact boundaries.">
+<meta name="theme-color" content="#ff4d00">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='8' y='8' width='16' height='16' rx='4' transform='rotate(45 16 16)' fill='%23ff4d00'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/site.css">
+<style>
+  .stack { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 0; overflow: hidden; }
+  @media (max-width: 900px) { .stack { grid-template-columns: minmax(0, 1fr); } }
+  .stack-l { padding: 22px; border-right: 1px solid var(--line); }
+  .stack-r { padding: 24px; background: rgba(255,255,255,.5); }
+  .pipe { display: grid; gap: 8px; }
+  .pipe-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .node { border: 0; cursor: pointer; text-align: left; padding: 12px 14px; border-radius: 14px; background: #fff; box-shadow: var(--shadow-sm); transition: all .2s; position: relative; }
+  .node b { display: block; font-size: 14px; letter-spacing: -0.01em; }
+  .node small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 2px; font-family: var(--mono); }
+  .node .tag { position: absolute; top: 10px; right: 10px; }
+  .node.on { box-shadow: 0 0 0 2px var(--orange), var(--shadow-sm); }
+  .node.wide { grid-column: span 3; }
+  .node.two { grid-column: span 2; }
+  .arrow { text-align: center; color: var(--subtle); font-size: 13px; line-height: 1; }
+  .lbl { display: inline-block; font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: 999px; font-family: var(--mono); }
+  .lbl.proven { background: var(--green-soft); color: var(--green); }
+  .lbl.checked { background: var(--orange-soft); color: var(--orange-ink); }
+  .lbl.tested { background: var(--amber-soft); color: var(--amber); }
+  .lbl.trusted { background: rgba(17,17,20,.07); color: var(--ink-2); }
+  .farkas { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px; }
+  @media (max-width: 860px) { .farkas { grid-template-columns: minmax(0, 1fr); } }
+  .hyp { display: grid; grid-template-columns: 90px 1fr; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 12px; background: #fff; box-shadow: var(--shadow-sm); margin-bottom: 8px; font-family: var(--mono); font-size: 13px; }
+  .hyp input { width: 100%; accent-color: var(--orange); }
+  .hyp .lam { font-weight: 800; color: var(--orange-ink); }
+  .sum { font-family: var(--mono); font-size: 13.5px; padding: 14px; border-radius: 14px; background: rgba(17,17,20,.04); line-height: 1.9; }
+  .verdict { margin-top: 12px; padding: 12px 14px; border-radius: 12px; font-weight: 700; font-size: 14px; }
+  .verdict.ok { background: var(--green-soft); color: var(--green); }
+  .verdict.no { background: var(--red-soft); color: var(--red); }
+  .ledger td code { font-size: 12px; }
+  .ax { font-size: 11.5px; }
+  .bnd li { margin: 0 0 9px 18px; font-size: 14px; color: var(--ink-2); }
+  .bnd li::marker { color: var(--orange); }
+  .tcb { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  @media (max-width: 860px) { .tcb { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .tcb div { padding: 14px; border-radius: 14px; background: #fff; box-shadow: var(--shadow-sm); font-size: 13px; }
+  .tcb b { display: block; margin: 6px 0 4px; font-size: 14px; }
+</style>
 </head>
 <body>
-  <canvas id="gpu-canvas" aria-hidden="true"></canvas>
-  <div class="glass-fallback-bg" id="glass-fallback-bg" aria-hidden="true"></div>
+<canvas id="gpu-canvas" aria-hidden="true"></canvas>
+<div class="page">
+<header class="site-head">
+  <nav class="nav pill" aria-label="Main">
+    <a class="brand" href="index.html"><span class="brand-mark"></span> CleverLang</a>
+    <div class="nav-links">
+      <a href="index.html#playground">Playground</a>
+      <a href="tour.html">Tour</a>
+      <a href="verification.html" aria-current="page">Verification</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="zkair.html">zkAIR</a>
+      <a href="index.html#security">Security</a>
+    </div>
+    <span class="nav-spacer"></span>
+    <div class="dial" role="group" aria-label="Explain it for">
+      <button type="button" data-set-level="eli5" aria-pressed="false" title="Plain-language explanations (key 1)">ELI5<span class="dl-long">&nbsp;· Curious</span> <kbd>1</kbd></button>
+      <button type="button" data-set-level="dev" aria-pressed="true" title="Systems developer depth (key 2)"><span class="dl-long">Systems&nbsp;</span>Dev <kbd>2</kbd></button>
+      <button type="button" data-set-level="expert" aria-pressed="false" title="PL / crypto / ZK depth (key 3)">Expert <kbd>3</kbd></button>
+    </div>
+    <button class="nav-toggle" type="button" aria-label="Menu" aria-expanded="false"><span></span><span></span></button>
+  </nav>
+</header>
 
-  <div class="page-shell">
-    <header class="site-header">
-      <nav class="nav-bar" aria-label="Primary">
-        <a href="index.html" class="brand" aria-label="CleverLang home">
-          <svg class="brand-mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-            <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" stroke="#FF4D00" stroke-width="2.2" fill="#FFF1EB"/>
-            <path d="M23.5 13.5L18 10.3L11.5 14V22L18 25.7L23.5 22.5" stroke="#0F1115" stroke-width="2.5" stroke-linecap="square"/>
-            <path d="M15.8 18.2L17.9 20.3L23.2 15" stroke="#059669" stroke-width="2.4" stroke-linecap="square"/>
-          </svg>
-          <span>CleverLang</span>
-          <span class="brand-ver">v0.1</span>
-        </a>
+<main class="wrap">
+  <section class="page-hero">
+    <div class="eyebrow">Verification</div>
+    <h1 class="h-l">What is <span class="accent">proven</span>, what is <span class="accent">checked</span>, and what is <span class="accent">trusted</span>.</h1>
+    <p class="lede" data-l="eli5">"Verified" can mean many things. This page sorts every safety claim Clever makes into four bins: proven by maths, checked by a program, tested a lot, or simply trusted. You can see exactly which is which.</p>
+    <p class="lede" data-l="dev">Each layer below is labelled <span class="lbl proven">proven</span>, <span class="lbl checked">checked</span>, <span class="lbl tested">tested</span> or <span class="lbl trusted">trusted</span>. Click a stage for the mechanism and the receipt. The crypto ledger at the bottom lists the headline theorems and every stated boundary.</p>
+    <p class="lede" data-l="expert">Trap elimination is certificate-based (untrusted search, Lean-proven checker). Optimization is translation-validated per function. Laws are LRAT-checked by Clever's kernel. Full functional correctness lives in core Lean 4 over the model <code>clever lean</code> emits: 615 theorems on unmodified sources, axioms ⊆ {propext, Classical.choice, Quot.sound}.</p>
+  </section>
 
-        <div class="nav-links" id="nav-links">
-          <a href="index.html" class="nav-link">Overview</a>
-          <a href="tour.html" class="nav-link">Language Tour</a>
-          <a href="benchmarks.html" class="nav-link">Benchmarks</a>
-          <a href="verification.html" class="nav-link active">Verification</a>
-          <a href="https://github.com/betterclever/cleverlang/blob/main/docs/book/README.md" class="nav-link" target="_blank" rel="noopener">Book</a>
-        </div>
-
-        <div class="nav-actions">
-          <a href="https://github.com/betterclever/cleverlang" class="btn btn-secondary btn-sm" target="_blank" rel="noopener">GitHub</a>
-          <a href="index.html#install" class="btn btn-primary btn-sm">Try v0.1</a>
-          <button type="button" class="nav-menu-btn" id="nav-menu-btn" aria-label="Toggle navigation" aria-expanded="false">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path d="M4 7h16M4 12h16M4 17h16"/>
-            </svg>
-          </button>
-        </div>
-      </nav>
-    </header>
-
-    <main>
-      <section class="sub-hero">
-        <div class="container">
-          <span class="eyebrow eyebrow-emerald">Architecture of Trust</span>
-          <h1>A tiny kernel, proven rewrites, zero hidden assumptions.</h1>
-          <p>
-            Rooted in Core Lean 4.34 (zero Mathlib), Clever separates formal proofs from compilation heuristics and emits a content-hashed <code>clever trust</code> report for every build—separating <strong>Proven</strong>, <strong>Checked</strong>, <strong>Tested</strong>, <strong>Assumed</strong>, and <strong>Trusted</strong>.
-          </p>
-        </div>
-      </section>
-
-      <!-- ================= INTERACTIVE SVG PIPELINE ================= -->
-      <section class="section" id="pipeline">
-        <div class="container">
-          <div class="section-head">
-            <span class="eyebrow">Interactive Compiler Pipeline</span>
-            <h2 class="section-title">From 0-<code>unsafe</code> Source to 5 Verified Targets</h2>
-            <p class="section-lead">
-              Click any stage below to inspect its invariants, source modules, and role in the Trusted Computing Base.
-            </p>
+  <!-- ============ STACK ============ -->
+  <section class="block tight">
+    <div class="glass strong stack reveal">
+      <div class="stack-l">
+        <div class="pipe" id="pipe">
+          <button class="node wide" data-n="src" type="button"><b>.clvr source</b><small>checked semantics · Secret&lt;T&gt; · capabilities</small><span class="tag lbl checked">checked</span></button>
+          <div class="arrow">↓ parse · type · ownership · secrecy</div>
+          <button class="node wide" data-n="flow" type="button"><b>Flow IR (paranoid)</b><small>every partial op is a trap site</small><span class="tag lbl proven">semantics</span></button>
+          <div class="arrow">↓ Optimize</div>
+          <div class="pipe-row">
+            <button class="node" data-n="facts" type="button"><b>Facts</b><small>intervals, branches</small><span class="tag lbl proven">rules</span></button>
+            <button class="node" data-n="linear" type="button"><b>Linear</b><small>Farkas certs</small><span class="tag lbl proven">checker</span></button>
+            <button class="node" data-n="tv" type="button"><b>--tv=strict</b><small>refinement</small><span class="tag lbl checked">checked</span></button>
           </div>
-
-          <div class="surface-card pipeline-shell">
-            <div class="pipeline-svg-wrap">
-              <svg class="pipeline-svg" viewBox="0 0 1040 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="CleverLang compiler and verification pipeline">
-                <defs>
-                  <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#71717A"/>
-                  </marker>
-                  <marker id="arr-proof" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
-                  </marker>
-                </defs>
-
-                <line x1="152" y1="68" x2="188" y2="68" class="pipe-arrow" marker-end="url(#arr)"/>
-                <line x1="342" y1="68" x2="378" y2="68" class="pipe-arrow" marker-end="url(#arr)"/>
-                <line x1="538" y1="68" x2="574" y2="68" class="pipe-arrow" marker-end="url(#arr)"/>
-                <line x1="734" y1="68" x2="770" y2="68" class="pipe-arrow" marker-end="url(#arr)"/>
-
-                <path d="M 265 112 L 265 164 L 328 164" stroke="#059669" stroke-width="1.8" fill="none" marker-end="url(#arr-proof)"/>
-                <path d="M 716 185 L 856 185 L 856 116" stroke="#059669" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#arr-proof)"/>
-
-                <g class="pipe-node" data-stage="surface" tabindex="0" role="button" aria-label="Inspect Surface stage">
-                  <rect x="8" y="24" width="144" height="88" rx="10"/>
-                  <text x="20" y="45" class="pipe-tag pipe-tag-speed">01 · PARSE + ELAB</text>
-                  <text x="20" y="68" class="pipe-title">Surface (.clvr)</text>
-                  <text x="20" y="87" class="pipe-sub">Kotlin-like syntax</text>
-                  <text x="20" y="101" class="pipe-sub">Local, zero search</text>
-                </g>
-
-                <g class="pipe-node" data-stage="core" tabindex="0" role="button" aria-label="Inspect Core IR stage">
-                  <rect x="192" y="24" width="150" height="88" rx="10"/>
-                  <text x="204" y="45" class="pipe-tag">02 · AFFINE CORE</text>
-                  <text x="204" y="68" class="pipe-title">Core IR</text>
-                  <text x="204" y="87" class="pipe-sub">Borrows -&gt; state</text>
-                  <text x="204" y="101" class="pipe-sub">23/25 Secret&lt;T&gt;</text>
-                </g>
-
-                <g class="pipe-node" data-stage="flow" tabindex="0" role="button" aria-label="Inspect Flow and Legalize stage">
-                  <rect x="382" y="24" width="156" height="88" rx="10"/>
-                  <text x="394" y="45" class="pipe-tag pipe-tag-speed">03 · LOWER + OPT</text>
-                  <text x="394" y="68" class="pipe-title">Flow + Legalize</text>
-                  <text x="394" y="87" class="pipe-sub">Structured SSA</text>
-                  <text x="394" y="101" class="pipe-sub">108 proven lemmas</text>
-                </g>
-
-                <g class="pipe-node" data-stage="tv" tabindex="0" role="button" aria-label="Inspect Translation Validation stage">
-                  <rect x="578" y="24" width="156" height="88" rx="10"/>
-                  <text x="590" y="45" class="pipe-tag">04 · REFINE CHECK</text>
-                  <text x="590" y="68" class="pipe-title">Translation Val.</text>
-                  <text x="590" y="87" class="pipe-sub">Cert check + Sched</text>
-                  <text x="590" y="101" class="pipe-sub">+18.5% build cost</text>
-                </g>
-
-                <g class="pipe-node" data-stage="targets" tabindex="0" role="button" aria-label="Inspect Targets stage">
-                  <rect x="774" y="24" width="256" height="88" rx="10"/>
-                  <text x="786" y="45" class="pipe-tag pipe-tag-speed">05 · EMIT + AUDIT</text>
-                  <text x="786" y="68" class="pipe-title">5 Targets + Trust Report</text>
-                  <text x="786" y="87" class="pipe-sub">C · Wasm · JS · Metal · WGSL</text>
-                  <text x="786" y="101" class="pipe-sub">Diffable TCB + @budget</text>
-                </g>
-
-                <g class="pipe-node proof-node active" data-stage="kernels" tabindex="0" role="button" aria-label="Inspect Proof Kernels stage">
-                  <rect x="332" y="142" width="384" height="86" rx="10"/>
-                  <text x="346" y="164" class="pipe-tag">PROOF ENGINE · TRUST ROOT</text>
-                  <text x="346" y="187" class="pipe-title">Word / Rec / Linear / Ring + Lean 4.34</text>
-                  <text x="346" y="205" class="pipe-sub">LRAT certs · 50.7 ms Ring kernel (53.1x faster than Lean)</text>
-                  <text x="346" y="219" class="pipe-sub">Axiom audit: propext, Classical.choice, Quot.sound only</text>
-                </g>
-              </svg>
-            </div>
-
-            <div class="pipeline-detail" id="pipeline-detail" aria-live="polite"></div>
+          <div class="arrow">↓ audit · emit</div>
+          <div class="pipe-row">
+            <button class="node" data-n="noabort" type="button"><b>@noabort</b><small>0 sites left</small><span class="tag lbl checked">checked</span></button>
+            <button class="node two" data-n="backends" type="button"><b>C · Wasm · JS · CUDA · Metal</b><small>clang / own wasm emitter</small><span class="tag lbl tested">tested</span></button>
           </div>
-        </div>
-      </section>
-
-      <!-- ================= INTERACTIVE TCB BREAKDOWN ================= -->
-      <section class="section" id="tcb">
-        <div class="container">
-          <div class="section-head">
-            <span class="eyebrow eyebrow-emerald">Trusted Computing Base</span>
-            <h2 class="section-title">Proven, Checked, Tested, Assumed, and Trusted</h2>
-            <p class="section-lead">
-              Every build classifies its exact guarantees into five auditable buckets (pinned in <code>clever.lock</code> and <code>SECURITY.md</code>).
-            </p>
+          <div class="arrow">↘ the same source, two proof routes ↙</div>
+          <div class="pipe-row">
+            <button class="node" data-n="laws" type="button"><b>proof by bv</b><small>LRAT kernel</small><span class="tag lbl proven">proven</span></button>
+            <button class="node two" data-n="lean" type="button"><b>clever lean → Lean 4 theorems</b><small>RFC / FIPS equivalence</small><span class="tag lbl proven">proven</span></button>
           </div>
-
-          <div class="tcb-grid">
-            <div class="tcb-tabs" role="tablist" aria-label="TCB Categories">
-              <button type="button" class="tcb-tab active" data-tcb="proven">
-                <span class="tcb-tab-title"><span>1. Proven</span><span class="badge badge-emerald">Math</span></span>
-                <span class="tcb-tab-desc">Laws, LRAT/ring certs, 108 lemmas</span>
-              </button>
-              <button type="button" class="tcb-tab" data-tcb="checked">
-                <span class="tcb-tab-title"><span>2. Checked</span><span class="badge badge-neutral">Build</span></span>
-                <span class="tcb-tab-desc">TV, Secret&lt;T&gt;, scheduler, traps</span>
-              </button>
-              <button type="button" class="tcb-tab" data-tcb="tested">
-                <span class="tcb-tab-title"><span>3. Tested</span><span class="badge badge-neutral">Diff</span></span>
-                <span class="tcb-tab-desc">847/847 diff suite, rec-diff, fuzz</span>
-              </button>
-              <button type="button" class="tcb-tab" data-tcb="assumed">
-                <span class="tcb-tab-title"><span>4. Assumed</span><span class="badge badge-amber">Pinned</span></span>
-                <span class="tcb-tab-desc">CPU intrinsics, ABI, externs</span>
-              </button>
-              <button type="button" class="tcb-tab" data-tcb="trusted">
-                <span class="tcb-tab-title"><span>5. Trusted</span><span class="badge badge-crimson">TCB</span></span>
-                <span class="tcb-tab-desc">Lean 4.34 kernel, clang, silicon</span>
-              </button>
-            </div>
-
-            <div class="surface-card tcb-panel" id="tcb-panel" aria-live="polite"></div>
+          <div class="arrow">↓ the binary</div>
+          <div class="pipe-row">
+            <button class="node" data-n="secrets" type="button"><b>verify-bin</b><small>AArch64 audit</small><span class="tag lbl checked">checked</span></button>
+            <button class="node" data-n="sandbox" type="button"><b>--sandbox</b><small>kernel policy</small><span class="tag lbl checked">enforced</span></button>
+            <button class="node" data-n="trust" type="button"><b>clever trust</b><small>the report</small><span class="tag lbl trusted">report</span></button>
           </div>
-        </div>
-      </section>
-
-      <!-- ================= MUTATION-TESTED PROOFS ================= -->
-      <section class="section" id="mutations">
-        <div class="container">
-          <div class="section-head">
-            <span class="eyebrow eyebrow-crimson">Mutation-Tested Proofs</span>
-            <h2 class="section-title">Every proof is verified to kill real bugs.</h2>
-            <p class="section-lead">
-              <code>proofs/check.sh</code> plants real one-token bugs into Goldilocks, SHA-256, SHA-512, ML-KEM-768, Poseidon2, and UTF-8 and fails CI if any mutant survives. Click a mutant below to trigger the Crimson optical fracture state and inspect the counterexample:
-            </p>
-          </div>
-
-          <div class="surface-card" style="overflow:hidden;">
-            <div class="playground-bar">
-              <div class="pill-tabs" role="group" aria-label="Planted mutants" style="box-shadow:none;">
-                <button type="button" class="pill-tab active" data-mutant="goldilocks-canon">Goldilocks: &gt;= to &gt;</button>
-                <button type="button" class="pill-tab" data-mutant="sha256-window">SHA-256: Window Index</button>
-                <button type="button" class="pill-tab" data-mutant="mlkem-round">ML-KEM: Rounding</button>
-                <button type="button" class="pill-tab" data-mutant="utf8-mask">UTF-8: 3-Byte Mask</button>
-              </div>
-              <span class="badge badge-emerald">proofs/check.sh</span>
-            </div>
-            <div class="mutant-grid" id="mutant-grid" aria-live="polite"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ================= PROOF LEDGER ================= -->
-      <section class="section">
-        <div class="container">
-          <div class="section-head">
-            <span class="eyebrow eyebrow-emerald">Repository Proof Ledger</span>
-            <h2 class="section-title">What is proven in the tree today</h2>
-          </div>
-
-          <div class="data-table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Module</th>
-                  <th>Clever Kernel</th>
-                  <th>Lean 4</th>
-                  <th>Mutants / Secrecy</th>
-                  <th>Proven Properties</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td class="mono">examples/goldilocks_laws.clvr</td>
-                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">8 (bv)</td>
-                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">2</td>
-                  <td class="mono">0 sorry · checked</td>
-                  <td>Canonical add/sub/mul/reduce128 over Nat, trap freedom</td>
-                </tr>
-                <tr>
-                  <td class="mono">examples/poseidon2_lazy.clvr</td>
-                  <td class="mono">0</td>
-                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">23</td>
-                  <td class="mono">9 / 9 killed</td>
-                  <td>Lazy Goldilocks arithmetic, M4/M_E/M_I bounds, S-box x<sup>7</sup></td>
-                </tr>
-                <tr>
-                  <td class="mono">lib/crypto/sha256 &amp; sha512</td>
-                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">14 (bv)</td>
-                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">6</td>
-                  <td class="mono">28 / 28 killed · Secret&lt;T&gt;</td>
-                  <td>Whole-algorithm compress == FIPS 180-4 spec == Arm SHA2 hw</td>
-                </tr>
-                <tr>
-                  <td class="mono">lib/crypto/mlkem768.clvr</td>
-                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">5 (bv)</td>
-                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">2</td>
-                  <td class="mono">7 / 7 killed · Secret&lt;T&gt;</td>
-                  <td>Barrett, Montgomery, Shoup (q=3329) &amp; FIPS 203 Compress<sub>d</sub></td>
-                </tr>
-                <tr>
-                  <td class="mono">lib/crypto/* (23 / 25 modules)</td>
-                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">clever secrets</td>
-                  <td class="mono">—</td>
-                  <td class="mono">100% secret paths</td>
-                  <td>Compiler-verified constant-time Secret&lt;T&gt; + explicit declassify</td>
-                </tr>
-                <tr>
-                  <td class="mono">lib/std/hash &amp; hashmap</td>
-                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">25 (bv/ring)</td>
-                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">4</td>
-                  <td class="mono">50.7 ms ring (53.1&times;)</td>
-                  <td>Bijective finalizer, SipRound, SWAR masks, triangular probe coverage</td>
-                </tr>
-                <tr>
-                  <td class="mono">apps/kv/resp.clvr</td>
-                  <td class="mono" style="color:var(--accent-emerald);font-weight:700;">4 @noabort</td>
-                  <td class="mono">—</td>
-                  <td class="mono">7 laws + --net oracle</td>
-                  <td>Zero trap sites on arbitrary untrusted byte streams</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-    </main>
-
-    <footer class="site-footer">
-      <div class="container">
-        <div class="footer-bottom" style="padding-top:0;">
-          <span>CleverLang Verification Architecture · Source: docs/guides/PROOF_STATUS.md &amp; SECURITY.md</span>
-          <span><a href="index.html" style="color:var(--accent-vermilion);font-weight:600;">Overview</a> · <a href="tour.html" style="color:var(--accent-vermilion);font-weight:600;">Tour</a> · <a href="benchmarks.html" style="color:var(--accent-vermilion);font-weight:600;">Benchmarks</a></span>
         </div>
       </div>
-    </footer>
-  </div>
+      <div class="stack-r" id="stack-detail" aria-live="polite"></div>
+    </div>
+  </section>
 
-  <script type="module" src="assets/app.js"></script>
+  <!-- ============ FARKAS ============ -->
+  <section class="block tight" id="farkas">
+    <div class="sec-head reveal">
+      <div class="eyebrow">Interactive · certificate checking</div>
+      <h2 class="h-l">Be the <span class="accent">certificate checker.</span></h2>
+      <p data-l="eli5">To prove "this can never go wrong", the compiler assumes it does go wrong and shows that leads to nonsense, like 0 &lt; 0. A solver finds the right recipe; a small proven checker only has to follow it. Try finding the recipe yourself with the sliders.</p>
+      <p data-l="dev">To delete the bounds check on <code>buf[off + 1]</code>, the engine must show <code>off + 1 &lt; buf.len</code> whenever the guard holds. It negates the goal and looks for non-negative multipliers λ that sum the facts into a contradiction. The checker just does the arithmetic.</p>
+      <p data-l="expert">Farkas' lemma: a system <i>Ax ≥ b</i> is infeasible iff there is λ ≥ 0 with λᵀA = 0 and λᵀb &gt; 0. The search (<code>Clever.Flow.Linear.Search</code>) is untrusted; <code>Clever.Flow.Linear.Cert</code> validates λ and is proven sound in Lean, so a wrong search can only fail to delete a check, never delete a live one.</p>
+    </div>
+    <div class="glass strong card farkas reveal">
+      <div>
+        <p class="small muted">Facts over integers (inside the guarded branch), plus the <b>negated goal</b>:</p>
+        <div class="hyp"><span>λ₁ = <span class="lam" id="l1v">0</span></span><span><code>buf.len − off − 2 ≥ 0</code> <span class="muted">(guard)</span><input type="range" id="l1" min="0" max="3" value="0" aria-label="lambda 1"></span></div>
+        <div class="hyp"><span>λ₂ = <span class="lam" id="l2v">0</span></span><span><code>off ≥ 0</code> <span class="muted">(U64)</span><input type="range" id="l2" min="0" max="3" value="0" aria-label="lambda 2"></span></div>
+        <div class="hyp"><span>λ₃ = <span class="lam" id="l3v">0</span></span><span><code>off + 1 − buf.len ≥ 0</code> <span class="muted">(¬ goal)</span><input type="range" id="l3" min="0" max="3" value="0" aria-label="lambda 3"></span></div>
+        <button class="btn btn-ghost btn-sm mt-s" id="fk-solve" type="button">Show the solver's certificate</button>
+      </div>
+      <div>
+        <div class="sum" id="fk-sum"></div>
+        <div class="verdict no" id="fk-verdict"></div>
+        <p class="tiny muted mt-s">The combination must cancel every variable and leave a negative constant (<code>c ≥ 0</code> with <code>c &lt; 0</code>). This is the shape of certificate behind the deleted site D in the homepage's trap machine.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ LEDGER ============ -->
+  <section class="block tight" id="ledger">
+    <div class="sec-head reveal">
+      <div class="eyebrow">Proof ledger · level 4</div>
+      <h2 class="h-l">615 theorems. <span class="accent">0 sorry.</span> Exact boundaries.</h2>
+      <p data-l="eli5">The four building blocks that keep internet traffic private (key exchange, signatures' maths, encryption, hashing) were checked against their official rulebooks by a proof assistant, for every possible input. The list below also says plainly which parts haven't been checked yet.</p>
+      <p data-l="dev">Proofs are about the Lean model <code>clever lean</code> emits for the <b>unmodified</b> production files in <code>lib/crypto/</code>. <code>check.sh</code> regenerates the models on every run, so the generated C/Wasm is byte-identical to what was proven about. Core Lean 4.34.0, no Mathlib.</p>
+      <p data-l="expert">304 theorems (<code>proofs/curve25519/</code>) + 311 (<code>proofs/aead_sha256/</code>). Audit: one <code>#print axioms</code> per theorem; none mentions <code>sorryAx</code>, <code>Lean.ofReduceBool</code> or a <code>kernel.*</code> law axiom; source grep finds no <code>sorry</code>/<code>axiom</code>/<code>native_decide</code>/<code>bv_decide</code>.</p>
+    </div>
+
+    <div class="glass strong tbl-wrap reveal">
+      <table class="tbl ledger">
+        <thead><tr><th>Claim</th><th>Theorem</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td><b>X25519 is RFC 7748</b></td><td><code>X25519.C25519.x25519_correct</code></td><td><span class="chip a">proven, 1 hypothesis</span> safegcd inversion</td></tr>
+          <tr><td>Production ladder = RFC 7748 ladder (all clamped k, all u incl. 0)</td><td><code>X25519Spec.cfinal_eq_ladder</code></td><td><span class="chip g">proven</span></td></tr>
+          <tr><td>p = 2²⁵⁵ − 19 is prime (Pratt certificate, 52 nodes)</td><td><code>C25519Prime.prime_p25519</code></td><td><span class="chip g">proven</span></td></tr>
+          <tr><td>Montgomery x-only differential add / double</td><td><code>Montgomery.diffadd</code>, <code>ladder_add_x</code>, <code>ladder_dbl_x</code></td><td><span class="chip g">proven</span></td></tr>
+          <tr><td>ed25519.clvr secret-path field ops incl. inversion = z^(p−2)</td><td>Layer C (<code>feMul_spec</code>, <code>feInvert_spec</code>, …)</td><td><span class="chip g">proven</span></td></tr>
+          <tr><td><code>edAddCompleteSecret</code> is the complete Edwards group law</td><td><code>edAddCompleteSecret_group_law</code></td><td><span class="chip g">proven</span></td></tr>
+          <tr><td><b>chacha20poly1305_seal is RFC 8439 §2.8 AEAD</b> (never traps)</td><td><code>ChaChaPoly.AE.seal_spec</code></td><td><span class="chip g">proven</span></td></tr>
+          <tr><td><b>open</b> = RFC decryption; forgeries rejected; round trip</td><td><code>open_spec</code>, <code>open_rejects</code>, <code>seal_open</code></td><td><span class="chip g">proven</span> within ct ≤ (2³²−1)·64</td></tr>
+          <tr><td>Every ChaCha20 kernel (scalar ×2, vector ×4, 9-block) = RFC block</td><td><code>chacha2s_spec</code>, <code>chacha4_spec</code>, <code>chacha9p_spec</code></td><td><span class="chip g">proven</span></td></tr>
+          <tr><td>One Poly1305 block, no 64/128-bit wrap; RFC clamp</td><td><code>P1305.polyBlock_spec</code>, <code>clamp_eq</code></td><td><span class="chip g">proven</span></td></tr>
+          <tr><td><b>sha256 is FIPS 180-4 SHA-256</b> (len &lt; 2⁶¹)</td><td><code>Sha256.sha256_eq_fips</code></td><td><span class="chip g">proven</span></td></tr>
+          <tr><td>sha256 traps exactly from 2⁶¹ bytes on</td><td><code>Sha256.sha256_overflow</code></td><td><span class="chip g">proven</span></td></tr>
+          <tr><td>Specs reproduce RFC 8439's own test vectors</td><td><code>Rfc8439.Vectors.*</code> (<code>decide +kernel</code>)</td><td><span class="chip g">proven</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid g2 mt-m">
+      <div class="glass strong card reveal">
+        <h3>Verbatim receipts</h3>
+<pre class="term mt-s" style="font-size:11.5px"><span class="p">$</span> SKIP_BUILD=1 proofs/curve25519/check.sh
+== 1. models (clever lean)
+  Functions: 81, laws: 4, unproved laws (by sorry): none       (x25519.clvr)
+  Functions: 116, laws: 2, unproved laws (by sorry): none      (ed25519.clvr)
+== 4. axiom audit
+  <span class="ok">304 theorems</span>, axioms ⊆ {propext, Classical.choice, Quot.sound}
+== 5. source grep
+  no sorry / axiom / native_decide / bv_decide
+<span class="ok">OK</span> (54 s)
+
+<span class="p">$</span> proofs/aead_sha256/check.sh
+== 4. axiom audit
+  <span class="ok">311 theorems</span>, axioms ⊆ {propext, Classical.choice, Quot.sound}
+== 5. source grep
+  no sorry / axiom / native_decide / bv_decide
+<span class="ok">OK</span> (386 s)</pre>
+<pre class="term mt-s ax">'X25519.C25519.x25519_correct' depends on axioms: [propext, Classical.choice, Quot.sound]
+'P1305Prime.prime_p1305' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Rfc8439.aeadDecrypt_aeadEncrypt' depends on axioms: [propext, Classical.choice, Quot.sound]</pre>
+        <p class="tiny muted mt-s">Curve25519 breakdown: 174 use all three axioms, 94 [propext, Quot.sound], 16 [propext], 18 none. AEAD: 288 within the three, 23 none.</p>
+      </div>
+      <div class="glass strong card reveal">
+        <h3>The headline statement</h3>
+<pre class="code mt-s" style="font-size:12px;white-space:pre-wrap"><span class="tok-kw">theorem</span> seal_spec (ct0 : Array UInt8) (tag0 : Vector UInt8 16)
+    (key : Vector UInt8 32) (nonce : Vector UInt8 12) (aad pt : Array UInt8)
+    (hsz : ct0.size = pt.size) (hpt : pt.size &lt; 2^64) (haad : aad.size &lt; 2^64) :
+    chacha20poly1305_seal ct0 tag0 key nonce aad pt
+      = .ok (Rfc8439.aeadEncrypt key nonce aad pt)</pre>
+        <p class="small muted mt-s" data-l="eli5">Read it as: for every key, nonce, header and message, Clever's encryption function gives exactly the answer the official standard defines, and it never crashes.</p>
+        <p class="small muted mt-s" data-l="dev expert">The left side is the model of the exported production function (bytes in, bytes out, <code>Except Trap</code>), so <code>.ok</code> also proves it never traps. The right side is <code>Rfc8439.lean</code>, written by hand from the standard and checked against the RFC's vectors in the kernel.</p>
+        <h4 class="mt-m small">Boundaries, stated exactly</h4>
+        <ul class="bnd mt-s">
+          <li><b>The model.</b> Theorems are about the Lean model; model ≡ C/Wasm/JS is the compiler's obligation (TV, differential tests).</li>
+          <li><b>X25519</b> carries one hypothesis: <code>Inv.invSecret z = z^(p−2)</code> (safegcd). Everything else in X25519 is unconditional.</li>
+          <li><b>No group associativity</b> is formalized, so "the ladder computes x([k]P)" is not stated. The ladder refines RFC 7748's normative ladder exactly.</li>
+          <li><b>Ed25519's public verify path</b> (double-scalar mult, decoding, SHA-512, mod L) is not proven, so there's no <code>ed25519_verify</code> = RFC 8032 theorem.</li>
+          <li><b>SHA-256 hardware instructions</b> are taken as their reference bodies (tested: 10,000 records, hw = no-hw = x86 = model).</li>
+          <li><b>Streaming SHA-256</b> (<code>init/update/final</code>) has no theorem.</li>
+          <li><b>Constant time</b> is not a Lean theorem; it is the <code>Secret&lt;T&gt;</code> checker's (tested) claim plus <code>--verify-bin</code>.</li>
+          <li><b>Specifications</b> <code>Rfc8439.lean</code> and <code>Fips180.lean</code> are hand-written and trusted, checked against RFC vectors and NIST/<code>shasum</code> answers.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ TCB ============ -->
+  <section class="block tight">
+    <div class="sec-head reveal">
+      <div class="eyebrow">Trusted computing base</div>
+      <h2 class="h-m">What you still have to believe</h2>
+    </div>
+    <div class="tcb reveal">
+      <div><span class="lbl trusted">trusted</span><b>Lean 4.34.0 kernel</b>incl. GMP-accelerated <code>Nat</code>, with propext, Classical.choice, Quot.sound</div>
+      <div><span class="lbl trusted">trusted</span><b>clang</b>for C → machine code; <code>--verify-bin</code> audits one build of the secret functions</div>
+      <div><span class="lbl tested">tested</span><b>model ≡ binary</b>translation validation (proven walker on scalar code), differential tests across interp/C/Wasm/JS, a torture fuzzer</div>
+      <div><span class="lbl trusted">trusted</span><b>specs &amp; hardware</b>hand-written RFC/FIPS specs; Arm SHA-256 and DIT instruction semantics</div>
+    </div>
+    <div class="glass strong card mt-m reveal">
+      <div class="row between"><h3>See it for one build</h3><a class="btn btn-ghost btn-sm" href="index.html#security">Security lab →</a></div>
+<pre class="term mt-s" style="font-size:11.5px"><span class="p">$</span> clever trust lib/crypto/x25519.clvr --no-env --dit | grep -E "secret erasure|DIT"
+           secret erasure           3 entries of secret computations zero up to 64 KiB of the stack they used when they return (clv_stack_scrub: memset_s / explicit_bzero behind a barrier; not registers, caller memory or deeper frames); machine code: `clever secrets F --verify-bin`
+           DIT                      3 entries set PSTATE.DIT where the CPU has FEAT_DIT; Arm's list of data-independent-time instructions is relied on</pre>
+    </div>
+  </section>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap row between">
+    <a class="brand" href="index.html"><span class="brand-mark"></span> CleverLang</a>
+    <span class="tiny muted">Sources: VERIFIED_CURVE25519_READY.md · VERIFIED_AEAD_SHA256_READY.md · SECURITY_HARDENING_READY.md · docs/guides/OPTIMIZER.md · <span data-gpu-badge>GPU</span></span>
+  </div>
+</footer>
+</div>
+<script src="assets/glass.js"></script>
+<script src="assets/site.js"></script>
+<script src="assets/verification.js"></script>
 </body>
 </html>

@@ -1,215 +1,132 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="no-js" data-level="dev">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Benchmarks &amp; SOTA Scoreboard — CleverLang</title>
-  <meta name="description" content="Complete transparent benchmark scoreboard for CleverLang vs Rust, OpenSSL, AWS-LC, Plonky3, Zakura, Valkey, Garnet, rayon, and tokio on Apple M5 Max.">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CleverLang Benchmarks — wins, losses and methodology</title>
+<meta name="description" content="Every CleverLang benchmark receipt in one explorer: clever-redis vs Redis/Valkey, clever-sqlite vs SQLite 3.54.0, clever-llm vs llama.cpp, @zk_chip vs SP1, cleverc vs the Lean compiler, and the build system — with methodology and caveats on every chart.">
+<meta name="theme-color" content="#ff4d00">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='8' y='8' width='16' height='16' rx='4' transform='rotate(45 16 16)' fill='%23ff4d00'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/site.css">
+<style>
+  .bx { overflow: hidden; }
+  .bx-head { padding: 22px 24px 0; }
+  .bx-body { padding: 18px 24px 24px; }
+  .bx-meta { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: baseline; margin-top: 16px; }
+  .lg { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); margin-left: 12px; }
+  .lg i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+  .br { display: grid; grid-template-columns: minmax(150px, 0.9fr) minmax(0, 2fr) 76px; gap: 14px; align-items: center; padding: 10px 6px; border-top: 1px solid var(--line); border-radius: 8px; }
+  .br:first-child { border-top: 0; }
+  .br:hover, .br:focus { background: rgba(255, 77, 0, .04); outline: none; }
+  .br-l { font-size: 13.5px; font-weight: 600; line-height: 1.3; }
+  .br-bars { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; }
+  .bar { height: 10px; border-radius: 0 4px 4px 0; transition: width .5s cubic-bezier(.2, .8, .2, 1); }
+  .bar.c { background: var(--orange); }
+  .bar.b { background: #55555f; }
+  .bv { font-family: var(--mono); font-size: 11.5px; font-weight: 700; min-width: 64px; }
+  .bv.m { color: var(--muted); font-weight: 600; }
+  .br-r { font-family: var(--mono); font-weight: 800; font-size: 14px; text-align: right; }
+  .br-r.win { color: var(--green); }
+  .br-r.loss { color: var(--red); }
+  .br-r.tie { color: var(--muted); }
+  @media (max-width: 640px) { .br { grid-template-columns: 1fr 64px; } .br-bars { grid-column: 1 / -1; grid-row: 2; } }
+  #bx-views { margin-top: 12px; }
+  .tip { position: fixed; z-index: 70; pointer-events: none; opacity: 0; transition: opacity .12s; padding: 8px 11px; border-radius: 10px; background: var(--ink); color: #fff; font-size: 12px; max-width: 340px; box-shadow: 0 10px 30px -10px rgba(0,0,0,.4); }
+  .mc { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 18px; }
+  @media (max-width: 760px) { .mc { grid-template-columns: minmax(0, 1fr); } }
+  .mc .note b { display: block; color: var(--ink); margin-bottom: 4px; }
+  .scoreboard td:nth-child(3) { font-family: var(--mono); font-weight: 700; white-space: nowrap; }
+</style>
 </head>
 <body>
-  <canvas id="gpu-canvas" aria-hidden="true"></canvas>
-  <div class="glass-fallback-bg" id="glass-fallback-bg" aria-hidden="true"></div>
+<canvas id="gpu-canvas" aria-hidden="true"></canvas>
+<div class="page">
+<header class="site-head">
+  <nav class="nav pill" aria-label="Main">
+    <a class="brand" href="index.html"><span class="brand-mark"></span> CleverLang</a>
+    <div class="nav-links">
+      <a href="index.html#playground">Playground</a>
+      <a href="tour.html">Tour</a>
+      <a href="verification.html">Verification</a>
+      <a href="benchmarks.html" aria-current="page">Benchmarks</a>
+      <a href="zkair.html">zkAIR</a>
+      <a href="index.html#security">Security</a>
+    </div>
+    <span class="nav-spacer"></span>
+    <div class="dial" role="group" aria-label="Explain it for">
+      <button type="button" data-set-level="eli5" aria-pressed="false" title="Plain-language explanations (key 1)">ELI5<span class="dl-long">&nbsp;· Curious</span> <kbd>1</kbd></button>
+      <button type="button" data-set-level="dev" aria-pressed="true" title="Systems developer depth (key 2)"><span class="dl-long">Systems&nbsp;</span>Dev <kbd>2</kbd></button>
+      <button type="button" data-set-level="expert" aria-pressed="false" title="PL / crypto / ZK depth (key 3)">Expert <kbd>3</kbd></button>
+    </div>
+    <button class="nav-toggle" type="button" aria-label="Menu" aria-expanded="false"><span></span><span></span></button>
+  </nav>
+</header>
 
-  <div class="page-shell">
-    <header class="site-header">
-      <nav class="nav-bar" aria-label="Primary">
-        <a href="index.html" class="brand" aria-label="CleverLang home">
-          <svg class="brand-mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-            <polygon points="18,2 32,10 32,26 18,34 4,26 4,10" stroke="#FF4D00" stroke-width="2.2" fill="#FFF1EB"/>
-            <path d="M23.5 13.5L18 10.3L11.5 14V22L18 25.7L23.5 22.5" stroke="#0F1115" stroke-width="2.5" stroke-linecap="square"/>
-            <path d="M15.8 18.2L17.9 20.3L23.2 15" stroke="#059669" stroke-width="2.4" stroke-linecap="square"/>
-          </svg>
-          <span>CleverLang</span>
-          <span class="brand-ver">v0.1</span>
-        </a>
+<main class="wrap">
+  <section class="page-hero">
+    <div class="eyebrow">Benchmarks</div>
+    <h1 class="h-l">The wins, <span class="accent">the losses</span>, and how we measured.</h1>
+    <p class="lede" data-l="eli5">Orange bars are Clever and grey bars are the well-known program it's compared with. A green ▲ means Clever was faster; a red ▼ means it was slower. We show both, because a page that only shows wins isn't telling you the truth.</p>
+    <p class="lede" data-l="dev">Each panel reproduces a receipt table verbatim: medians, the same hardware for both sides, and the exact command. Hover a row for the raw numbers, or switch to the table view. Caveats sit under every chart, not in a footnote.</p>
+    <p class="lede" data-l="expert">Ratios are oriented so &gt;1 favours Clever (throughput: clever/base; time: base/clever). Log scale is used where values span decades. Most rows ran on a shared M5 Max; each receipt records its load average, and the zkVM rows were serialized under a load gate (max-load 5.0).</p>
+  </section>
 
-        <div class="nav-links" id="nav-links">
-          <a href="index.html" class="nav-link">Overview</a>
-          <a href="tour.html" class="nav-link">Language Tour</a>
-          <a href="benchmarks.html" class="nav-link active">Benchmarks</a>
-          <a href="verification.html" class="nav-link">Verification</a>
-          <a href="https://github.com/betterclever/cleverlang/blob/main/docs/book/README.md" class="nav-link" target="_blank" rel="noopener">Book</a>
-        </div>
-
-        <div class="nav-actions">
-          <a href="https://github.com/betterclever/cleverlang" class="btn btn-secondary btn-sm" target="_blank" rel="noopener">GitHub</a>
-          <a href="index.html#install" class="btn btn-primary btn-sm">Try v0.1</a>
-          <button type="button" class="nav-menu-btn" id="nav-menu-btn" aria-label="Toggle navigation" aria-expanded="false">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path d="M4 7h16M4 12h16M4 17h16"/>
-            </svg>
-          </button>
-        </div>
-      </nav>
-    </header>
-
-    <main>
-      <section class="sub-hero">
-        <div class="container">
-          <span class="eyebrow">Full Interactive Scoreboard</span>
-          <h1>Raw velocity, measured honestly.</h1>
-          <p>
-            Every competitor runs in its fastest native configuration (<code>-C target-cpu=native</code>, fat LTO, single codegen unit, NEON/asm, mimalloc where faster). Clever runs checked builds with translation validation on by default—showing wins, ties, and every remaining loss openly.
-          </p>
-        </div>
-      </section>
-
-      <section class="section-compact" style="padding-top:16px;border-top:none;">
-        <div class="container">
-          <div class="kpi-strip">
-            <div class="surface-card kpi-card">
-              <div class="kpi-val vermilion">0.29&times; – 0.67&times;</div>
-              <div class="kpi-label">Headline wins: itoa, Map&lt;String&gt;, serde_json, ryu, libcrux, dalek, Valkey</div>
-            </div>
-            <div class="surface-card kpi-card">
-              <div class="kpi-val emerald">53.1&times;</div>
-              <div class="kpi-label"><code>proof by ring</code> on <code>hash.clvr</code>: 50.7 ms vs 2,694.6 ms in Lean</div>
-            </div>
-            <div class="surface-card kpi-card">
-              <div class="kpi-val vermilion">0.94&times; – 1.00&times;</div>
-              <div class="kpi-label">Cold-start <code>Buf</code> pushes at full Rust <code>Vec</code> parity (Wave 3)</div>
-            </div>
-            <div class="surface-card kpi-card">
-              <div class="kpi-val crimson">9 Tracked</div>
-              <div class="kpi-label">Remaining losses published transparently below with causes</div>
-            </div>
-          </div>
-
-          <div class="bench-controls">
-            <div class="pill-tabs" role="group" aria-label="Filter by category">
-              <button type="button" class="pill-tab active" data-bench-cat="all">All</button>
-              <button type="button" class="pill-tab" data-bench-cat="crypto">Crypto</button>
-              <button type="button" class="pill-tab" data-bench-cat="text">Text &amp; JSON</button>
-              <button type="button" class="pill-tab" data-bench-cat="collections">Collections</button>
-              <button type="button" class="pill-tab" data-bench-cat="concurrency">KV &amp; Async</button>
-              <button type="button" class="pill-tab" data-bench-cat="gpu">Metal GPU</button>
-              <button type="button" class="pill-tab tab-proof" data-bench-cat="proofs">Proofs</button>
-            </div>
-
-            <div class="bench-tools">
-              <div class="pill-tabs" role="group" aria-label="Filter by verdict">
-                <button type="button" class="pill-tab active" data-bench-verdict="all">All</button>
-                <button type="button" class="pill-tab" data-bench-verdict="win">Wins</button>
-                <button type="button" class="pill-tab" data-bench-verdict="tie">Ties</button>
-                <button type="button" class="pill-tab" data-bench-verdict="loss">Trailing</button>
-              </div>
-              <input type="search" id="bench-search" class="search-input" placeholder="Search workload or competitor..." aria-label="Search benchmarks">
-              <select id="bench-sort" class="select-input" aria-label="Sort benchmarks">
-                <option value="default">Sort: Category</option>
-                <option value="fastest">Sort: Fastest ratio first</option>
-                <option value="slowest">Sort: Slowest ratio first</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="bench-legend">
-            <span id="bench-count">Loading scoreboard...</span>
-            <div class="legend-items">
-              <span class="legend-item"><span class="legend-swatch" style="background:var(--accent-vermilion);"></span>Win (&lt; 0.95&times;)</span>
-              <span class="legend-item"><span class="legend-swatch" style="background:var(--status-amber);"></span>Tie (0.95&times;–1.05&times;)</span>
-              <span class="legend-item"><span class="legend-swatch" style="background:var(--status-crimson);"></span>Trail (&gt; 1.05&times;)</span>
-            </div>
-          </div>
-
-          <div class="bench-list" id="bench-list"></div>
-        </div>
-      </section>
-
-      <!-- ================= WHERE WE STILL TRAIL ================= -->
-      <section class="section" id="trailing">
-        <div class="container">
-          <div class="section-head">
-            <span class="eyebrow eyebrow-crimson">Transparent Gaps</span>
-            <h2 class="section-title">Where we still trail—and why.</h2>
-            <p class="section-lead">
-              Notice how Wave 2 &amp; 3 already eliminated two former gaps (<code>Map&lt;String, Buf&lt;U64&gt;&gt;</code> flipped from 1.71&times; behind to <strong>0.38–0.65&times; faster</strong> via inline 8-byte prefixes, and cold-start <code>Buf</code> pushes hit <strong>0.94–1.00&times;</strong> parity). Here is what remains open today:
-            </p>
-          </div>
-
-          <div class="cards-grid-2">
-            <article class="trail-card">
-              <div class="trail-head">
-                <h3>Hand-Written Assembly Curves (P-256, X25519, BLS12-381)</h3>
-                <span class="badge badge-crimson">1.07&times; – 1.62&times; vs asm</span>
-              </div>
-              <p>
-                Clever beats Rust's <code>dalek</code>, <code>k256</code>, and <code>p256</code> (0.49&times;–0.87&times;), while quiet-run main trails AWS-LC's hand-written Arm64 assembly by 6.7% on X25519 and 1.62&times; on P-256, and <code>blst</code> assembly by 1.28&times; on BLS12-381 pairing (our curve optimization branch already narrowed P-256 to 1.12&times; and BLS12-381 to ~1.00&times;).
-              </p>
-            </article>
-
-            <article class="trail-card">
-              <div class="trail-head">
-                <h3>SIMD JSON Parse vs <code>sonic-rs</code></h3>
-                <span class="badge badge-crimson">1.11&times; – 1.57&times; vs sonic-rs</span>
-              </div>
-              <p>
-                Clever's node-arena <code>JsonValue</code> parser beats <code>serde_json</code> by 1.9&times;–2.3&times; (0.43–0.52&times;) and beats <code>sonic-rs</code> on stringify (0.59–0.68&times; on twitter/citm), but still trails <code>sonic-rs</code>'s SIMD structural indexer on general JSON parsing.
-              </p>
-            </article>
-
-            <article class="trail-card">
-              <div class="trail-head">
-                <h3><code>HashMap</code> Removal &amp; Large Byte Keys</h3>
-                <span class="badge badge-crimson">1.25&times; – 1.47&times; vs hashbrown</span>
-              </div>
-              <p>
-                <code>HashMap&lt;U64, U64&gt;</code> beats <code>hashbrown + FxHash</code> on 1M insert (0.875&times;) and iterate (0.898&times;), while 10<sup>5</sup> remove (1.47&times;) and 10<sup>6</sup> byte keys (1.25&times;) remain open targets.
-              </p>
-            </article>
-
-            <article class="trail-card">
-              <div class="trail-head">
-                <h3>SCALE Codec, Short SHA-256 &amp; GPU Launch Overhead</h3>
-                <span class="badge badge-crimson">1.06&times; – 1.41&times;</span>
-              </div>
-              <p>
-                SCALE encode trails <code>parity-scale-codec</code> (1.22&times;), 64 B SHA-256 trails Rust <code>sha2</code> hw by 6.3% (tying OpenSSL EVP at 0.994&times;), and on a quiet 18-core M5 Max the CPU beats Metal GPU launch overhead on a 2<sup>24</sup> U64 reduction (0.83 ms vs 1.17 ms).
-              </p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <!-- ================= METHODOLOGY ================= -->
-      <section class="section" id="methodology">
-        <div class="container">
-          <div class="section-head">
-            <span class="eyebrow eyebrow-emerald">Reproducible Protocol</span>
-            <h2 class="section-title">Apple M5 Max Benchmark Methodology</h2>
-          </div>
-
-          <div class="cards-grid-3">
-            <article class="surface-card feature-card">
-              <h3>Hardware &amp; Toolchains</h3>
-              <p>Apple M5 Max (6 P + 12 E cores), macOS 27.3, Apple clang 21.0.0 (<code>-O3 -mcpu=native</code>), Rust 1.98.1 (<code>--release</code>, fat LTO, <code>codegen-units = 1</code>, <code>-C target-cpu=native</code>, <code>panic = "abort"</code>).</p>
-            </article>
-            <article class="surface-card feature-card">
-              <h3>Alternating Paired Samples</h3>
-              <p>Fresh process per sample under a single-host benchmark lock. Run order alternates and reverses every round (15 rounds crypto, 7–9 rounds std). Ratios are medians of paired ratios; within &plusmn;5% is a tie.</p>
-            </article>
-            <article class="surface-card feature-card">
-              <h3>Exact Checksum Parity</h3>
-              <p>Every workload verifies exact output checksum equality before timing counts. Load averages, commit hashes, and full tables live in <code>docs/perf/</code>.</p>
-            </article>
-          </div>
-        </div>
-      </section>
-    </main>
-
-    <footer class="site-footer">
-      <div class="container">
-        <div class="footer-bottom" style="padding-top:0;">
-          <span>CleverLang Scoreboard · Sources: README.md, docs/perf/{SCOREBOARD,TEXT,MAP,HASHMAP}.md, apps/kv/README.md</span>
-          <span><a href="index.html" style="color:var(--accent-vermilion);font-weight:600;">Overview</a> · <a href="tour.html" style="color:var(--accent-vermilion);font-weight:600;">Tour</a> · <a href="verification.html" style="color:var(--accent-vermilion);font-weight:600;">Verification</a></span>
-        </div>
+  <section class="glass strong bx reveal" aria-label="Benchmark explorer">
+    <div class="bx-head">
+      <div class="seg" role="tablist" id="bx-tabs"></div>
+      <div class="seg" id="bx-views"></div>
+      <div class="bx-meta">
+        <div><h2 class="h-m" id="bx-title"></h2><div class="small muted mt-s" id="bx-unit"></div></div>
+        <div class="row"><span id="bx-legend"></span><button class="btn btn-ghost btn-sm" id="bx-table" type="button">Table view</button></div>
       </div>
-    </footer>
-  </div>
+      <div class="note mt-m small" id="bx-summary"></div>
+    </div>
+    <div class="bx-body">
+      <div id="bx-chart"></div>
+      <div class="mc">
+        <div class="note small"><b>Methodology</b><span id="bx-method"></span></div>
+        <div class="caveat" id="bx-caveat"></div>
+      </div>
+      <p class="src" id="bx-src"></p>
+    </div>
+  </section>
+  <div class="tip" id="bx-tip" role="tooltip"></div>
 
-  <script type="module" src="assets/app.js"></script>
+  <section class="block tight">
+    <div class="sec-head reveal">
+      <div class="eyebrow">Scoreboard</div>
+      <h2 class="h-m">Every headline, with its fine print</h2>
+    </div>
+    <div class="glass strong tbl-wrap reveal">
+      <table class="tbl scoreboard">
+        <thead><tr><th>Project</th><th>Against</th><th>Result</th><th>Read it as</th></tr></thead>
+        <tbody>
+          <tr><td>clever-redis</td><td>Redis 7.4.2, pipelined</td><td class="y">0.94–1.56×</td><td>parity or better on 11 of 12 ops; RPUSH 0.94×; 12× the memory</td></tr>
+          <tr><td>clever-redis</td><td>Redis 7.4.2, unpipelined</td><td>0.90–1.26×</td><td>parity</td></tr>
+          <tr><td>clever-sqlite</td><td>sqlite3 3.54.0, PK lookups</td><td class="y">2.2× faster</td><td>CLI vs CLI with start-up; lookups only</td></tr>
+          <tr><td>clever-sqlite</td><td>sqlite3 3.54.0, writes / scans / joins</td><td class="n">2.5–7.7× slower</td><td>the honest other half</td></tr>
+          <tr><td>clever-llm</td><td>llama.cpp, Qwen3.5-4B decode</td><td class="y">113.7%</td><td>decode only, batch 1</td></tr>
+          <tr><td>clever-llm</td><td>llama.cpp, speculative best/best</td><td class="n">92.8–101.7%</td><td>loses on code and prose</td></tr>
+          <tr><td>@zk_chip</td><td>SP1 v6.10.0</td><td class="y">63.7×</td><td>field-native chip vs RISC-V guest: different work</td></tr>
+          <tr><td>clever-zkvm-v3</td><td>SP1 v6.10.0, RV32IM fib(500,000)</td><td class="y">1.71×</td><td>like-for-like; CPU only, no recursion</td></tr>
+          <tr><td>cleverc</td><td>Lean-hosted clever, .clvr → C</td><td class="y">13–127×</td><td>a partial front end vs the full compiler</td></tr>
+          <tr><td>buildsys-v2</td><td>pre-build-system compiler</td><td class="y">26× (browser edit)</td><td>targets not met for zeclever</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="tiny muted mt-s">Earlier micro-benchmarks (crypto, JSON, maps) live in <code>docs/perf/SCOREBOARD.md</code> in the compiler repository and are not repeated here.</p>
+  </section>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap row between">
+    <a class="brand" href="index.html"><span class="brand-mark"></span> CleverLang</a>
+    <span class="tiny muted">All numbers: receipts named under each chart · <span data-gpu-badge>GPU</span></span>
+  </div>
+</footer>
+</div>
+<script src="assets/glass.js"></script>
+<script src="assets/site.js"></script>
+<script src="assets/benchmarks.js"></script>
 </body>
 </html>

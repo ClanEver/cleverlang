@@ -1,468 +1,200 @@
-// Spring-Damped 6-Act Optical Refractive Crystal Prism Engine
-// Driven live by Clever-compiled JS physics (`website/generated/site_engine.mjs` -> `api.stepSpring`)
-// AND Clever-compiled WebGPU WGSL compute (`website/generated/glass_field.wgsl` -> `glassField`)!
-// Fallback chain: WebGPU (Clever WGSL Compute + Composite) -> WebGL2 -> Static Optical SVG
+/* CleverLang live refractive glass field.
+   WebGPU (WGSL fragment shader) first, WebGL2/WebGL fallback, static CSS gradient last.
+   API: window.CleverGlass.stress(0..1)  — fractures the glass (e.g. when a bug is injected)
+        window.CleverGlass.pulse()       — a short ripple (e.g. when a compile succeeds)
+        window.CleverGlass.mode          — "webgpu" | "webgl2" | "webgl" | "css"           */
+(function () {
+  'use strict';
+  const canvas = document.getElementById('gpu-canvas');
+  const state = { stressTarget: 0, stress: 0, pulse: 0, mx: 0.5, my: 0.35, mode: 'css' };
+  const api = {
+    stress(v) { state.stressTarget = Math.max(0, Math.min(1, +v || 0)); },
+    pulse() { state.pulse = 1; },
+    get mode() { return state.mode; },
+  };
+  window.CleverGlass = api;
+  if (!canvas) return;
 
-import { instantiate } from '../generated/site_engine.mjs';
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const badges = () => document.querySelectorAll('[data-gpu-badge]');
+  const setBadge = (t) => { badges().forEach((b) => { b.textContent = t; }); document.documentElement.dataset.gpu = state.mode; };
 
-const { api: clvPhysics } = instantiate();
+  window.addEventListener('pointermove', (e) => {
+    state.mx = e.clientX / window.innerWidth;
+    state.my = e.clientY / window.innerHeight;
+  }, { passive: true });
 
-const COMPOSITE_WGSL = `
-struct Uniforms {
-  res: vec2<f32>,
-  mouse: vec2<f32>,
-  time: f32,
-  verified: f32,
-  fracture: f32,
-  ior: f32,
-  scroll: f32,
-  fieldW: f32,
-  fieldH: f32,
-  hasCompute: f32,
-};
+  let visible = true;
+  document.addEventListener('visibilitychange', () => { visible = !document.hidden; });
 
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(0) @binding(1) var<storage, read> clvField: array<f32>;
+  const WGSL = /* wgsl */ `
+struct U { res: vec2<f32>, mouse: vec2<f32>, time: f32, stress: f32, pulse: f32, pad: f32, };
+@group(0) @binding(0) var<uniform> u: U;
 
 @vertex
-fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4<f32> {
-  var pos = array<vec2<f32>, 3>(
-    vec2<f32>(-1.0, -3.0),
-    vec2<f32>( 3.0,  1.0),
-    vec2<f32>(-1.0,  1.0)
-  );
-  return vec4<f32>(pos[idx], 0.0, 1.0);
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+  var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -3.0), vec2<f32>(3.0, 1.0), vec2<f32>(-1.0, 1.0));
+  return vec4<f32>(p[i], 0.0, 1.0);
 }
 
-fn prismField(p: vec2<f32>, t: f32, m: vec2<f32>, scr: f32, frac: f32) -> f32 {
-  let drift = scr * 1.45;
-  let c1 = vec2<f32>(0.24 + 0.14 * sin(t * 0.34 + drift), 0.22 + 0.10 * cos(t * 0.29 + drift * 0.7));
-  let c2 = vec2<f32>(0.78 + 0.12 * cos(t * 0.27 - drift * 0.9), 0.30 + 0.12 * sin(t * 0.33 + drift * 0.5));
-  let c3 = mix(vec2<f32>(0.50 + 0.14 * sin(t * 0.21 + drift * 1.2), 0.72 + 0.09 * cos(t * 0.25 - drift)), m, 0.32);
-  var v = 0.044 / (dot(p - c1, p - c1) + 0.046)
-        + 0.042 / (dot(p - c2, p - c2) + 0.054)
-        + 0.054 / (dot(p - c3, p - c3) + 0.046);
-  return v + sin(p.x * 14.0 + t * 0.6 + drift * 2.0) * cos(p.y * 11.0 - t * 0.45) * (0.020 + 0.14 * frac);
-}
-
-fn sampleClvCompute(uv: vec2<f32>) -> vec3<f32> {
-  let fw = u32(max(u.fieldW, 1.0));
-  let fh = u32(max(u.fieldH, 1.0));
-  let x = min(fw - 1u, u32(clamp(uv.x, 0.0, 0.999) * u.fieldW));
-  let y = min(fh - 1u, u32(clamp(uv.y, 0.0, 0.999) * u.fieldH));
-  let base = (y * fw + x) * 4u;
-  return vec3<f32>(clvField[base], clvField[base + 1u], clvField[base + 2u]);
+fn field(p: vec2<f32>, t: f32, m: vec2<f32>, s: f32, pu: f32) -> f32 {
+  let c1 = vec2<f32>(0.20 + 0.14 * sin(t * 0.45), 0.24 + 0.10 * cos(t * 0.37));
+  let c2 = vec2<f32>(0.82 + 0.12 * cos(t * 0.33), 0.30 + 0.14 * sin(t * 0.41));
+  let c3 = mix(vec2<f32>(0.50 + 0.16 * sin(t * 0.27), 0.74 + 0.10 * cos(t * 0.31)), m, 0.35);
+  var v = 0.055 / (dot(p - c1, p - c1) + 0.045);
+  v += 0.050 / (dot(p - c2, p - c2) + 0.055);
+  v += 0.060 / (dot(p - c3, p - c3) + 0.048);
+  let d = length(p - m);
+  let ring = sin(d * 38.0 - t * 9.0) * exp(-d * 5.0) * pu * 0.25;
+  return v + sin(p.x * 11.0 + t * 0.8) * cos(p.y * 9.0 - t * 0.6) * (0.04 + 0.16 * s) + ring;
 }
 
 @fragment
 fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
   let uv = frag.xy / u.res;
-  let aspect = u.res.x / max(u.res.y, 1.0);
-  let p = vec2<f32>((uv.x - 0.5) * aspect + 0.5, uv.y);
-  let m = vec2<f32>((u.mouse.x - 0.5) * aspect + 0.5, u.mouse.y);
-
-  let eps = 0.0032;
-  let f  = prismField(p, u.time, m, u.scroll, u.fracture);
-  let fx = (prismField(p + vec2<f32>(eps, 0.0), u.time, m, u.scroll, u.fracture) - f) / eps;
-  let fy = (prismField(p + vec2<f32>(0.0, eps), u.time, m, u.scroll, u.fracture) - f) / eps;
-  let nrm = normalize(vec3<f32>(-fx * 0.17, -fy * 0.17, 1.0));
-  let grad = length(vec2<f32>(fx, fy));
-
-  let ior = clamp(u.ior, 1.10, 2.00);
-  let f0s = (ior - 1.0) / (ior + 1.0);
-  let f0 = f0s * f0s;
-  let fresnel = f0 + (1.0 - f0) * pow(clamp(1.0 - nrm.z, 0.0, 1.0), 4.6);
-  let disp = (1.0 - 1.0 / ior) * 0.019;
-  let dispEdge = clamp(abs(prismField(p + nrm.xy * disp, u.time, m, u.scroll, u.fracture) - prismField(p - nrm.xy * disp, u.time, m, u.scroll, u.fracture)) * 0.9, 0.0, 1.0);
-
-  let beamDist = length(p - m);
-  let cursorBeam = exp(-beamDist * beamDist * 5.8) * smoothstep(0.60, 1.55, f);
-  let caustic = smoothstep(0.96, 2.35, f);
-  let rim = smoothstep(0.85, 3.65, grad) * smoothstep(0.65, 1.38, f);
-  let sharpSpec = pow(clamp(1.0 - abs(f - 1.30) * 2.8, 0.0, 1.0), 4.5);
-  let crack = smoothstep(0.80, 0.97, abs(sin((p.x * 28.0 - p.y * 22.0) + f * 8.0))) * u.fracture;
-
-  let canvasCol = vec3<f32>(0.9804, 0.9804, 0.9804);
-  let warmTint  = vec3<f32>(1.0000, 0.9451, 0.9216);
-  let vermilion = vec3<f32>(1.0000, 0.3020, 0.0000);
-  let emerald   = vec3<f32>(0.0627, 0.7255, 0.5059);
-  let crimson   = vec3<f32>(0.8627, 0.1490, 0.1490);
-
-  // Blend in the real Clever-compiled WGSL glassField compute buffer when active
-  var baseCanvas = canvasCol;
-  if (u.hasCompute > 0.5) {
-    let computed = sampleClvCompute(uv);
-    baseCanvas = mix(canvasCol, computed, 0.55);
-  }
-
-  let activeBeam = mix(mix(vermilion, emerald, clamp(u.verified, 0.0, 1.0)), crimson, clamp(u.fracture, 0.0, 1.0));
-  var col = mix(baseCanvas, warmTint, clamp(caustic * 0.40 * (1.0 - u.verified * 0.55), 0.0, 0.42));
-  col = mix(col, activeBeam, clamp(rim * 0.17 + fresnel * 0.10 + dispEdge * 0.20 + cursorBeam * 0.16, 0.0, 0.30));
-  col = mix(col, crimson, clamp(crack * 0.32, 0.0, 0.34));
-  col = mix(col, vec3<f32>(1.0, 1.0, 1.0), clamp(sharpSpec * 0.44, 0.0, 0.44));
+  let asp = u.res.x / max(u.res.y, 1.0);
+  let p = vec2<f32>((uv.x - 0.5) * asp + 0.5, uv.y);
+  let m = vec2<f32>((u.mouse.x - 0.5) * asp + 0.5, u.mouse.y);
+  let e = 0.004;
+  let f = field(p, u.time, m, u.stress, u.pulse);
+  let fx = field(p + vec2<f32>(e, 0.0), u.time, m, u.stress, u.pulse) - f;
+  let fy = field(p + vec2<f32>(0.0, e), u.time, m, u.stress, u.pulse) - f;
+  let g = length(vec2<f32>(fx, fy)) / e;
+  let caustic = smoothstep(0.95, 2.55, f);
+  let rim = smoothstep(0.8, 3.8, g) * smoothstep(0.65, 1.4, f);
+  let frac = abs(sin((p.x * 24.0 - p.y * 18.0) + f * 6.0)) * u.stress * 0.24;
+  var col = mix(vec3<f32>(0.996, 0.994, 0.990), vec3<f32>(1.0, 0.84, 0.74), clamp(caustic * 0.42, 0.0, 0.48));
+  col = mix(col, vec3<f32>(1.0, 0.30, 0.0), clamp(rim * 0.26 + frac, 0.0, 0.44));
+  let spec = pow(clamp(1.0 - abs(f - 1.35) * 2.2, 0.0, 1.0), 3.0) * 0.35;
+  col = mix(col, vec3<f32>(1.0, 1.0, 1.0), spec);
   return vec4<f32>(col, 1.0);
 }`;
 
-const state = {
-  mouseTargetX: 0.5,
-  mouseTargetY: 0.32,
-  mouseX: 0.5,
-  mouseY: 0.32,
-  scrollTarget: 0.0,
-  scrollCurr: 0.0,
-  verifiedTarget: 0.0,
-  verifiedCurr: 0.0,
-  fractureTarget: 0.0,
-  fractureCurr: 0.0,
-  iorTarget: 1.48,
-  iorCurr: 1.48,
-  reducedMotion: false
-};
+  const GLSL_FS = `
+precision highp float;
+uniform vec2 u_res, u_mouse; uniform float u_time, u_stress, u_pulse;
+float field(vec2 p, float t, vec2 m, float s, float pu) {
+  vec2 c1 = vec2(0.20 + 0.14*sin(t*0.45), 0.76 - 0.10*cos(t*0.37));
+  vec2 c2 = vec2(0.82 + 0.12*cos(t*0.33), 0.70 - 0.14*sin(t*0.41));
+  vec2 c3 = mix(vec2(0.50 + 0.16*sin(t*0.27), 0.26 - 0.10*cos(t*0.31)), m, 0.35);
+  float v = 0.055/(dot(p-c1,p-c1)+0.045) + 0.050/(dot(p-c2,p-c2)+0.055) + 0.060/(dot(p-c3,p-c3)+0.048);
+  float d = length(p - m);
+  float ring = sin(d*38.0 - t*9.0) * exp(-d*5.0) * pu * 0.25;
+  return v + sin(p.x*11.0+t*0.8)*cos(p.y*9.0-t*0.6)*(0.04+0.16*s) + ring;
+}
+void main() {
+  vec2 uv = gl_FragCoord.xy / u_res;
+  float asp = u_res.x / max(u_res.y, 1.0);
+  vec2 p = vec2((uv.x - 0.5)*asp + 0.5, uv.y);
+  vec2 m = vec2((u_mouse.x - 0.5)*asp + 0.5, 1.0 - u_mouse.y);
+  float e = 0.004, f = field(p, u_time, m, u_stress, u_pulse);
+  float fx = field(p + vec2(e,0.0), u_time, m, u_stress, u_pulse) - f;
+  float fy = field(p + vec2(0.0,e), u_time, m, u_stress, u_pulse) - f;
+  float g = length(vec2(fx, fy)) / e;
+  float caustic = smoothstep(0.95, 2.55, f);
+  float rim = smoothstep(0.8, 3.8, g) * smoothstep(0.65, 1.4, f);
+  float frac = abs(sin((p.x*24.0 - p.y*18.0) + f*6.0)) * u_stress * 0.24;
+  vec3 col = mix(vec3(0.996,0.994,0.990), vec3(1.0,0.84,0.74), clamp(caustic*0.42, 0.0, 0.48));
+  col = mix(col, vec3(1.0,0.30,0.0), clamp(rim*0.26 + frac, 0.0, 0.44));
+  float spec = pow(clamp(1.0 - abs(f - 1.35)*2.2, 0.0, 1.0), 3.0) * 0.35;
+  gl_FragColor = vec4(mix(col, vec3(1.0), spec), 1.0);
+}`;
 
-export function setGlassMode(mode) {
-  if (mode === 'trap') {
-    state.fractureTarget = 1.0;
-    state.verifiedTarget = 0.0;
-  } else if (mode === 'verified') {
-    state.fractureTarget = 0.0;
-    state.verifiedTarget = 1.0;
-  } else {
-    state.fractureTarget = 0.0;
-    state.verifiedTarget = 0.0;
+  const t0 = performance.now();
+  function tick() {
+    state.stress += (state.stressTarget - state.stress) * 0.08;
+    state.pulse *= 0.965;
   }
-  const dot = document.getElementById('engine-dot');
-  if (dot) {
-    dot.classList.toggle('mode-verified', mode === 'verified');
-    dot.classList.toggle('mode-trap', mode === 'trap');
+  function size() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = Math.max(1, Math.floor(window.innerWidth * dpr)), h = Math.max(1, Math.floor(window.innerHeight * dpr));
+    const changed = canvas.width !== w || canvas.height !== h;
+    if (changed) { canvas.width = w; canvas.height = h; }
+    return [w, h, changed];
   }
-}
+  // reduced motion: draw a still frame, re-draw only on state changes (cheap)
+  const timeNow = (now) => reduced ? 6.0 : (now - t0) * 0.001;
 
-export function setGlassIor(ior) {
-  const num = Number(ior);
-  if (!Number.isNaN(num)) {
-    state.iorTarget = Math.max(1.10, Math.min(2.00, num));
-  }
-}
-
-// Every frame calls the REAL Clever-compiled `stepSpring` function from `site_engine.mjs`!
-function stepSprings() {
-  const k = state.reducedMotion ? 1.0 : 0.085;
-  const fk = state.reducedMotion ? 1.0 : 0.11;
-  state.mouseX = clvPhysics.stepSpring(state.mouseX, state.mouseTargetX, k);
-  state.mouseY = clvPhysics.stepSpring(state.mouseY, state.mouseTargetY, k);
-  state.scrollCurr = clvPhysics.stepSpring(state.scrollCurr, state.scrollTarget, k);
-  state.verifiedCurr = clvPhysics.stepSpring(state.verifiedCurr, state.verifiedTarget, k);
-  state.fractureCurr = clvPhysics.stepSpring(state.fractureCurr, state.fractureTarget, fk);
-  state.iorCurr = clvPhysics.stepSpring(state.iorCurr, state.iorTarget, k);
-}
-
-const f32View = new Float32Array(1);
-const u32View = new Uint32Array(f32View.buffer);
-function floatToU32Bits(val) {
-  f32View[0] = val;
-  return u32View[0];
-}
-
-async function startWebGPU(canvas, badge) {
-  if (!navigator.gpu) return false;
-  const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) return false;
-  const device = await adapter.requestDevice();
-  const ctx = canvas.getContext('webgpu');
-  if (!ctx) return false;
-
-  const format = navigator.gpu.getPreferredCanvasFormat();
-  ctx.configure({ device, format, alphaMode: 'opaque' });
-
-  // Load real compiler-emitted WGSL (`website/generated/glass_field.wgsl`)
-  const FW = 128;
-  const FH = 72;
-  const TOTAL_PX = FW * FH;
-  const OUT_FLOATS = TOTAL_PX * 4;
-  let computePipeline = null;
-  let computeBindGroup = null;
-  let computeParamsBuf = null;
-  let hasCompute = 0.0;
-
-  const fieldBuf = device.createBuffer({
-    size: OUT_FLOATS * 4,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-  });
-
-  try {
-    const res = await fetch('generated/glass_field.wgsl');
-    if (res.ok) {
-      const clvWgsl = await res.text();
-      const compMod = device.createShaderModule({ code: clvWgsl });
-      computePipeline = device.createComputePipeline({
+  async function initWebGPU() {
+    if (!navigator.gpu) return false;
+    try {
+      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'low-power' });
+      if (!adapter) return false;
+      const device = await adapter.requestDevice();
+      const ctx = canvas.getContext('webgpu');
+      if (!ctx) return false;
+      const format = navigator.gpu.getPreferredCanvasFormat();
+      ctx.configure({ device, format, alphaMode: 'opaque' });
+      const module = device.createShaderModule({ code: WGSL });
+      const pipeline = device.createRenderPipeline({
         layout: 'auto',
-        compute: { module: compMod, entryPoint: 'glassField' }
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+        primitive: { topology: 'triangle-list' },
       });
-      computeParamsBuf = device.createBuffer({
-        size: 32,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-      });
-      const entries = [
-        { binding: 0, resource: { buffer: fieldBuf } },
-        { binding: 1, resource: { buffer: computeParamsBuf } }
-      ];
-      if (clvWgsl.includes('@binding(2)')) {
-        const trapBuf = device.createBuffer({
-          size: 4,
-          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-        });
-        entries.push({ binding: 2, resource: { buffer: trapBuf } });
-      }
-      computeBindGroup = device.createBindGroup({
-        layout: computePipeline.getBindGroupLayout(0),
-        entries
-      });
-      hasCompute = 1.0;
+      const ubuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: ubuf } }] });
+      const ud = new Float32Array(8);
+      state.mode = 'webgpu';
+      setBadge('Live WebGPU · WGSL refractive glass');
+      const frame = (now) => {
+        requestAnimationFrame(frame);
+        if (!visible) return;
+        const [w, h] = size();
+        tick();
+        ud[0] = w; ud[1] = h; ud[2] = state.mx; ud[3] = state.my; ud[4] = timeNow(now); ud[5] = state.stress; ud[6] = state.pulse;
+        device.queue.writeBuffer(ubuf, 0, ud);
+        const enc = device.createCommandEncoder();
+        const pass = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 1, g: 1, b: 1, a: 1 } }] });
+        pass.setPipeline(pipeline); pass.setBindGroup(0, bind); pass.draw(3); pass.end();
+        device.queue.submit([enc.finish()]);
+      };
+      requestAnimationFrame(frame);
+      return true;
+    } catch (e) {
+      return false;
     }
-  } catch (_) {
-    hasCompute = 0.0;
   }
 
-  const renderMod = device.createShaderModule({ code: COMPOSITE_WGSL });
-  const renderPipeline = device.createRenderPipeline({
-    layout: 'auto',
-    vertex: { module: renderMod, entryPoint: 'vs' },
-    fragment: { module: renderMod, entryPoint: 'fs', targets: [{ format }] },
-    primitive: { topology: 'triangle-list' }
-  });
-
-  const uBuf = device.createBuffer({
-    size: 48,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-  });
-  const renderBindGroup = device.createBindGroup({
-    layout: renderPipeline.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: uBuf } },
-      { binding: 1, resource: { buffer: fieldBuf } }
-    ]
-  });
-
-  const uData = new Float32Array(12);
-  const cParams = new Uint32Array(8);
-  const start = performance.now();
-
-  if (badge) {
-    badge.textContent = hasCompute > 0.5
-      ? 'Compiled from .clvr · Live clever wgsl + clever js'
-      : 'WebGPU Optical Prism · clever js physics active';
-  }
-
-  function frame(now) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.floor(window.innerWidth * dpr));
-    const h = Math.max(1, Math.floor(window.innerHeight * dpr));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-    }
-
-    stepSprings();
-    const tSec = state.reducedMotion ? 1.2 : (now - start) * 0.001;
-
-    const enc = device.createCommandEncoder();
-
-    if (computePipeline && computeBindGroup && computeParamsBuf) {
-      cParams[0] = TOTAL_PX;
-      cParams[1] = OUT_FLOATS;
-      cParams[2] = 0;
-      cParams[3] = FW;
-      cParams[4] = FH;
-      cParams[5] = floatToU32Bits(tSec);
-      cParams[6] = floatToU32Bits(state.iorCurr);
-      cParams[7] = 0;
-      device.queue.writeBuffer(computeParamsBuf, 0, cParams);
-
-      const cPass = enc.beginComputePass();
-      cPass.setPipeline(computePipeline);
-      cPass.setBindGroup(0, computeBindGroup);
-      cPass.dispatchWorkgroups(Math.ceil(TOTAL_PX / 64));
-      cPass.end();
-    }
-
-    uData[0] = w;
-    uData[1] = h;
-    uData[2] = state.mouseX;
-    uData[3] = state.mouseY;
-    uData[4] = tSec;
-    uData[5] = state.verifiedCurr;
-    uData[6] = state.fractureCurr;
-    uData[7] = state.iorCurr;
-    uData[8] = state.scrollCurr;
-    uData[9] = FW;
-    uData[10] = FH;
-    uData[11] = hasCompute;
-    device.queue.writeBuffer(uBuf, 0, uData);
-
-    const pass = enc.beginRenderPass({
-      colorAttachments: [{
-        view: ctx.getCurrentTexture().createView(),
-        loadOp: 'clear',
-        storeOp: 'store',
-        clearValue: { r: 0.9804, g: 0.9804, b: 0.9804, a: 1.0 }
-      }]
-    });
-    pass.setPipeline(renderPipeline);
-    pass.setBindGroup(0, renderBindGroup);
-    pass.draw(3);
-    pass.end();
-    device.queue.submit([enc.finish()]);
+  function initGL() {
+    let gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
+    let mode = 'webgl2';
+    if (!gl) { gl = canvas.getContext('webgl', { antialias: false, alpha: false }); mode = 'webgl'; }
+    if (!gl) return false;
+    const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return gl.getShaderParameter(o, gl.COMPILE_STATUS) ? o : null; };
+    const vs = sh(gl.VERTEX_SHADER, 'attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }');
+    const fs = sh(gl.FRAGMENT_SHADER, GLSL_FS);
+    if (!vs || !fs) return false;
+    const pr = gl.createProgram();
+    gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr);
+    if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) return false;
+    gl.useProgram(pr);
+    const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    const U = (n) => gl.getUniformLocation(pr, n);
+    const uRes = U('u_res'), uMouse = U('u_mouse'), uTime = U('u_time'), uStress = U('u_stress'), uPulse = U('u_pulse');
+    state.mode = mode;
+    setBadge(mode === 'webgl2' ? 'Live WebGL2 glass (WebGPU unavailable here)' : 'Live WebGL glass');
+    const frame = (now) => {
+      requestAnimationFrame(frame);
+      if (!visible) return;
+      const [w, h, changed] = size();
+      if (changed) gl.viewport(0, 0, w, h);
+      tick();
+      gl.uniform2f(uRes, w, h); gl.uniform2f(uMouse, state.mx, state.my);
+      gl.uniform1f(uTime, timeNow(now)); gl.uniform1f(uStress, state.stress); gl.uniform1f(uPulse, state.pulse);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
     requestAnimationFrame(frame);
+    return true;
   }
 
-  requestAnimationFrame(frame);
-  return true;
-}
-
-function startWebGL2(canvas, badge) {
-  const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-  if (!gl) return false;
-
-  const vsSrc = `attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }`;
-  const fsSrc = `
-    precision highp float;
-    uniform vec2 u_res, u_mouse;
-    uniform float u_time, u_verified, u_fracture, u_ior, u_scroll;
-
-    float pf(vec2 p, float t, vec2 m, float scr, float frac) {
-      float drift = scr * 1.45;
-      vec2 c1 = vec2(0.24 + 0.14*sin(t*0.34 + drift), 0.78 - 0.10*cos(t*0.29 + drift*0.7));
-      vec2 c2 = vec2(0.78 + 0.12*cos(t*0.27 - drift*0.9), 0.70 - 0.12*sin(t*0.33 + drift*0.5));
-      vec2 c3 = mix(vec2(0.50 + 0.14*sin(t*0.21 + drift*1.2), 0.28 - 0.09*cos(t*0.25 - drift)), vec2(m.x, 1.0 - m.y), 0.32);
-      float v = 0.044/(dot(p-c1,p-c1)+0.046) + 0.042/(dot(p-c2,p-c2)+0.054) + 0.054/(dot(p-c3,p-c3)+0.046);
-      return v + sin(p.x*14.0+t*0.6+drift*2.0)*cos(p.y*11.0-t*0.45)*(0.020 + 0.14*frac);
-    }
-
-    void main() {
-      vec2 uv = gl_FragCoord.xy / u_res;
-      float asp = u_res.x / max(u_res.y, 1.0);
-      vec2 p = vec2((uv.x - 0.5)*asp + 0.5, uv.y);
-      vec2 m = vec2((u_mouse.x - 0.5)*asp + 0.5, u_mouse.y);
-      float eps = 0.0032;
-      float f = pf(p, u_time, m, u_scroll, u_fracture);
-      float fx = (pf(p + vec2(eps, 0.0), u_time, m, u_scroll, u_fracture) - f) / eps;
-      float fy = (pf(p + vec2(0.0, eps), u_time, m, u_scroll, u_fracture) - f) / eps;
-      vec3 nrm = normalize(vec3(-fx * 0.17, -fy * 0.17, 1.0));
-      float grad = length(vec2(fx, fy));
-      float ior = clamp(u_ior, 1.10, 2.00);
-      float f0s = (ior - 1.0) / (ior + 1.0);
-      float f0 = f0s * f0s;
-      float fresnel = f0 + (1.0 - f0) * pow(clamp(1.0 - nrm.z, 0.0, 1.0), 4.6);
-      float disp = (1.0 - 1.0 / ior) * 0.019;
-      float dispEdge = clamp(abs(pf(p + nrm.xy*disp, u_time, m, u_scroll, u_fracture) - pf(p - nrm.xy*disp, u_time, m, u_scroll, u_fracture)) * 0.9, 0.0, 1.0);
-      vec2 mFlip = vec2(m.x, 1.0 - m.y);
-      float beamDist = length(p - mFlip);
-      float cursorBeam = exp(-beamDist * beamDist * 5.8) * smoothstep(0.60, 1.55, f);
-      float caustic = smoothstep(0.96, 2.35, f);
-      float rim = smoothstep(0.85, 3.65, grad) * smoothstep(0.65, 1.38, f);
-      float spec = pow(clamp(1.0 - abs(f - 1.30)*2.8, 0.0, 1.0), 4.5);
-      float crack = smoothstep(0.80, 0.97, abs(sin((p.x*28.0 - p.y*22.0) + f*8.0))) * u_fracture;
-      vec3 canvasCol = vec3(0.9804, 0.9804, 0.9804);
-      vec3 warmTint  = vec3(1.0000, 0.9451, 0.9216);
-      vec3 vermilion = vec3(1.0000, 0.3020, 0.0000);
-      vec3 emerald   = vec3(0.0627, 0.7255, 0.5059);
-      vec3 crimson   = vec3(0.8627, 0.1490, 0.1490);
-      vec3 activeBeam = mix(mix(vermilion, emerald, clamp(u_verified, 0.0, 1.0)), crimson, clamp(u_fracture, 0.0, 1.0));
-      vec3 col = mix(canvasCol, warmTint, clamp(caustic * 0.46 * (1.0 - u_verified * 0.55), 0.0, 0.46));
-      col = mix(col, activeBeam, clamp(rim * 0.17 + fresnel * 0.10 + dispEdge * 0.20 + cursorBeam * 0.16, 0.0, 0.30));
-      col = mix(col, crimson, clamp(crack * 0.32, 0.0, 0.34));
-      col = mix(col, vec3(1.0), clamp(spec * 0.44, 0.0, 0.44));
-      gl_FragColor = vec4(col, 1.0);
-    }`;
-
-  const compile = (type, src) => {
-    const s = gl.createShader(type);
-    gl.shaderSource(s, src);
-    gl.compileShader(s);
-    return s;
-  };
-  const prog = gl.createProgram();
-  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
-  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
-  gl.linkProgram(prog);
-  gl.useProgram(prog);
-
-  const buf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-  const loc = gl.getAttribLocation(prog, 'p');
-  gl.enableVertexAttribArray(loc);
-  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-
-  const uRes = gl.getUniformLocation(prog, 'u_res');
-  const uMouse = gl.getUniformLocation(prog, 'u_mouse');
-  const uTime = gl.getUniformLocation(prog, 'u_time');
-  const uVer = gl.getUniformLocation(prog, 'u_verified');
-  const uFrac = gl.getUniformLocation(prog, 'u_fracture');
-  const uIor = gl.getUniformLocation(prog, 'u_ior');
-  const uScr = gl.getUniformLocation(prog, 'u_scroll');
-
-  if (badge) badge.textContent = 'Compiled from .clvr · clever js physics + WebGL2 fallback';
-  const start = performance.now();
-
-  function frame(now) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.floor(window.innerWidth * dpr));
-    const h = Math.max(1, Math.floor(window.innerHeight * dpr));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-      gl.viewport(0, 0, w, h);
-    }
-    stepSprings();
-    gl.uniform2f(uRes, w, h);
-    gl.uniform2f(uMouse, state.mouseX, state.mouseY);
-    gl.uniform1f(uTime, state.reducedMotion ? 1.2 : (now - start) * 0.001);
-    gl.uniform1f(uVer, state.verifiedCurr);
-    gl.uniform1f(uFrac, state.fractureCurr);
-    gl.uniform1f(uIor, state.iorCurr);
-    gl.uniform1f(uScr, state.scrollCurr);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    requestAnimationFrame(frame);
+  function initCSS() {
+    state.mode = 'css';
+    canvas.style.background = 'radial-gradient(ellipse 60% 40% at 18% 12%, rgba(255,77,0,.10), transparent 60%), radial-gradient(ellipse 50% 40% at 85% 25%, rgba(255,140,80,.10), transparent 60%), #fff';
+    setBadge('Static glass (no GPU context available)');
   }
-  requestAnimationFrame(frame);
-  return true;
-}
 
-export function initGlassCanvas() {
-  const canvas = document.getElementById('gpu-canvas');
-  const badge = document.getElementById('gpu-badge');
-  const fallback = document.getElementById('glass-fallback-bg');
-  if (!canvas) return;
-
-  state.reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  window.addEventListener('pointermove', (e) => {
-    state.mouseTargetX = e.clientX / Math.max(1, window.innerWidth);
-    state.mouseTargetY = e.clientY / Math.max(1, window.innerHeight);
-  }, { passive: true });
-
-  const updateScroll = () => {
-    const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-    state.scrollTarget = Math.max(0, Math.min(1, window.scrollY / maxScroll));
-  };
-  window.addEventListener('scroll', updateScroll, { passive: true });
-  updateScroll();
-
-  startWebGPU(canvas, badge)
-    .then((ok) => {
-      if (ok) return;
-      if (!startWebGL2(canvas, badge)) {
-        canvas.style.display = 'none';
-        if (fallback) fallback.classList.add('active');
-        if (badge) badge.textContent = 'Compiled from .clvr · clever js active (SVG optical fallback)';
-      }
-    })
-    .catch(() => {
-      if (!startWebGL2(canvas, badge)) {
-        canvas.style.display = 'none';
-        if (fallback) fallback.classList.add('active');
-        if (badge) badge.textContent = 'Compiled from .clvr · clever js active (SVG optical fallback)';
-      }
-    });
-}
+  initWebGPU().then((ok) => { if (!ok && !initGL()) initCSS(); });
+})();
