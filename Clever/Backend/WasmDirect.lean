@@ -480,6 +480,8 @@ def keepVecFns (m : Flow.Module) (simd : Bool) : Std.HashSet String :=
       if coupledOk then s.insert f.name else s
     else
       let (moves, ops) := vecMixL f.body
-      if vecOkFunc f && 2 * moves ≤ ops then s.insert f.name else s) {}
+      -- one or two lane moves (an `extract_lane` feeding a `splat` or a `replace_lane`) are no
+      -- chain of them, which is what `vecWorthIt` is about: such a function keeps `simd128`
+      if vecOkFunc f && (2 * moves ≤ ops || (moves ≤ 2 && ops ≥ 1)) then s.insert f.name else s) {}
 
 end Clever.Backend.WasmDirect
