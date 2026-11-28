@@ -1,0 +1,2 @@
+// SPEC-v3 §3.7: a total `fun` still needs a structural argument or a measure
+fun down(x: U64): U64 = if (x == 0u64) { 0u64 } else { down(x - 1u64) }

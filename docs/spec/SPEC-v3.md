@@ -2122,6 +2122,13 @@ check with `clever checks`.
      clause may not call a member of its own group.
 - Without either: error `recursive function needs a structural argument or decreases (..);
   or make it partial fun` (§4.2).
+- **The program fragment** (fixed 2026-11-28, `Recursion.check`): a recursive SCC whose
+  functions are all `partial fun` needs neither justification (§4.2: it may diverge). A
+  `decreases` on them is still checked. An SCC mixing `fun` and `partial fun` is the error
+  `fun f is logic and cannot call partial fun g` at the call from logic into program. Such
+  recursion is still a stack check point (§2.5), so `@noabort(strict)` fails on it, and laws,
+  contracts and total functions still cannot call it (`tests/cases/partial_recursion`,
+  `err_partial_rec_*`, `tests/effects/noabort_partial_recursion.clvr`).
 - Recursive functions are stack check points (§2.5): `decreases` bounds termination, not
   depth, and a recursion deeper than the stack traps `stack overflow`.
 

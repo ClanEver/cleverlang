@@ -1,0 +1,1 @@
+2:56: `down` calls itself; a recursive function needs a structural argument or `decreases (..)`, or must be a `partial fun` (SPEC-v3 §3.7)

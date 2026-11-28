@@ -1,0 +1,4 @@
+// SPEC-v3 §4.2: a law is logic, so it cannot mention a recursive partial fun
+partial fun down(x: U64): U64 = if (x == 0u64) { 0u64 } else { down(x - 1u64) }
+
+law downZero(x: U64): down(x) == 0u64

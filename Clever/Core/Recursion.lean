@@ -28,6 +28,10 @@ functions are recursive and whether each recursive group is justified:
   check is syntactic (`structuralAt`); Lower emits no guard and the Lean model's definition is
   structural recursion, which Lean checks again.
 
+* **The program fragment** (SPEC-v3 §4.2): a group whose members are all `partial fun`s
+  needs neither; a group mixing `fun` and `partial fun` is the error ``fun f is logic and
+  cannot call partial fun g``.
+
 Elab elaborates the measures (`Func.decreases`); `check` runs once all functions are
 elaborated and fills in `Func.recGroup`. A function in no cycle keeps `recGroup = []`; its
 `decreases` clause is an error (it would never be checked).
@@ -245,6 +249,28 @@ def check (funcs : List Func) (norm : String → String := id) (env : RecordEnv 
             throw (p.errorAt s!"a recursive call (`{c}`) cannot be inside a `par(gpu) for` body")
       for f in members do groups := (f.name, comp) :: groups
       continue
+    -- the program fragment (SPEC-v3 §4.2): a group of `partial fun`s may recurse without a
+    -- justification (it may diverge anyway); it is still a stack check point (§2.5), so
+    -- `@noabort(strict)` rejects it, and logic never calls it (a group mixing logic and
+    -- program functions is the error of `Effects`, given here at a call from logic into
+    -- program, since that check runs later)
+    if members.any (·.isPartial) then
+      if let some f := members.find? (!·.isPartial) then
+        let into := (bodyCalls f).find? fun (c, _) =>
+          comp.contains c && (find c).any (·.isPartial)
+        let (c, p) := into.getD ((callIn f).getD (f.name, f.pos))
+        throw (p.errorAt s!"fun {f.name} is logic and cannot call partial fun {c}")
+      if members.all (·.decreases.isEmpty) then
+        for f in members do
+          if f.isInline then
+            throw (f.pos.errorAt s!"`inline fun {f.name}` is recursive; an inline function cannot be")
+          if f.hw.isSome then
+            throw (f.pos.errorAt s!"`@hw fun {f.name}` is recursive; an intrinsic cannot be")
+          for (c, p) in ((f.body.map parCallsE).getD []) do
+            if comp.contains (norm c) then
+              throw (p.errorAt s!"a recursive call (`{c}`) cannot be inside a `par(gpu) for` body")
+        for f in members do groups := (f.name, comp) :: groups
+        continue
     -- every member needs a measure
     if let some f := members.find? (·.decreases.isEmpty) then
       -- a structural candidate whose call is not on a subterm: say which call

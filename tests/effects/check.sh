@@ -69,6 +69,10 @@ expect_exit 1 c tests/effects/noabort_recursion.clvr --require-noabort -o "$OUT/
 expect_exit 1 wasm tests/effects/noabort_recursion.clvr --require-noabort -o "$OUT/nr.wasm"
 expect_exit 1 wasm tests/effects/noabort_recursion.clvr --direct --require-noabort -o "$OUT/nr.wasm"
 expect_exit 2 js tests/effects/noabort_ensures.clvr --require-noabort -o "$OUT/ne.js"
+# a recursive `partial fun` needs no measure, but `@noabort(strict)` still fails on it
+expect_exit 0 check tests/effects/noabort_partial_recursion.clvr
+expect_exit 1 c tests/effects/noabort_partial_recursion.clvr --require-noabort -o "$OUT/npr.c"
+expect_exit 1 wasm tests/effects/noabort_partial_recursion.clvr --require-noabort -o "$OUT/npr.wasm"
 # the arithmetic `ensures` of noabort_ensures_expr is assumed at the call site
 expect_exit 0 c tests/effects/noabort_ensures_expr.clvr --use-proofs "$OUT/noabort_ensures_expr.proofs.json" --require-noabort -o "$OUT/nx.c"
 expect_exit 1 c tests/effects/noabort_ensures_expr.clvr --require-noabort -o "$OUT/nx.c"

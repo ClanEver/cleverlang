@@ -1,0 +1,4 @@
+// SPEC-v3 §4.2: logic never calls program, also when the program function recurses
+partial fun down(x: U64): U64 = if (x == 0u64) { 0u64 } else { down(x - 1u64) }
+
+export fun f(n: U64): U64 = down(n) + 1u64

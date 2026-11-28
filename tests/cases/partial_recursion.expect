@@ -1,0 +1,12 @@
+>>> runDown 1000
+0
+>>> steps 27
+111
+>>> parity 1001
+false
+>>> parity 500
+true
+>>> count 300
+300
+>>> built 50
+51275

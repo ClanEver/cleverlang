@@ -1,0 +1,40 @@
+// SPEC-v3 §4.2: a `partial fun` may recurse without a structural argument or a
+// `decreases` measure (it is in the program fragment, so it may diverge anyway). Direct
+// recursion, mutual recursion between two `partial fun`s, a generic one, and a group with a
+// heap argument; every target runs them, and recursion is still a stack check point (§2.5).
+
+partial fun down(x: U64): U64 = if (x == 0u64) { 0u64 } else { down(x - 1u64) }
+
+// the Collatz step count, recursively (no known measure)
+partial fun collatz(n: U64, k: U64): U64 =
+  if (n <= 1u64) { k } else if (n % 2u64 == 0u64) { collatz(n / 2u64, k + 1u64) }
+  else { collatz(3u64 * n + 1u64, k + 1u64) }
+
+// mutual recursion, declared in either order
+partial fun isEven(n: U64): Bool = if (n == 0u64) { true } else { isOdd(n - 1u64) }
+partial fun isOdd(n: U64): Bool = if (n == 0u64) { false } else { isEven(n - 1u64) }
+
+partial fun <T> nth(xs: &Buf<T>, i: U64, acc: U64): U64 =
+  if (i >= xs.len) { acc } else { nth(xs, i + 1u64, acc + 1u64) }
+
+partial fun build(b: Bytes, n: U64): Bytes {
+  if (n == 0u64) { return b }
+  var c = b
+  c.push(n.truncU8())
+  build(c, n - 1u64)
+}
+
+export partial fun runDown(x: U64): U64 = down(x)
+export partial fun steps(n: U64): U64 = collatz(n, 0u64)
+export partial fun parity(n: U64): Bool = isEven(n)
+export partial fun count(n: U64): U64 {
+  var b = Buf<U64>()
+  for (i in 0u64 until n) { b.push(i) }
+  nth(b, 0u64, 0u64)
+}
+export partial fun built(n: U64): U64 {
+  val b = build(Bytes(), n)
+  var s = 0u64
+  for (x in b) { s = s + x.toU64() }
+  s + b.len * 1000u64
+}

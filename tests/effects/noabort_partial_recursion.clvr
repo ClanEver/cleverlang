@@ -1,0 +1,5 @@
+// SPEC-v3 §4.2, §4.3: a recursive `partial fun` (no measure, legal in the program fragment)
+// is a stack check point, so `@noabort(strict)` fails on it (tests/effects/check.sh)
+@noabort(strict)
+partial fun down(x: U64): U64 = if (x == 0u64) { 0u64 } else { down(x -% 1u64) }
+export partial fun runDown(x: U64): U64 = down(x)

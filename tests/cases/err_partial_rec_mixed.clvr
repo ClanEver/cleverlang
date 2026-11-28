@@ -1,0 +1,6 @@
+// SPEC-v3 §4.2, §3.7: a recursive group mixing `fun` and `partial fun` is logic calling
+// program; the total member does not become partial by sharing a cycle
+partial fun ping(n: U64): U64 = if (n == 0u64) { 0u64 } else { pong(n - 1u64) }
+fun pong(n: U64): U64 = if (n == 0u64) { 1u64 } else { ping(n - 1u64) }
+
+export partial fun run(n: U64): U64 = ping(n)
