@@ -457,4 +457,114 @@ def resolvePlain (p : Program) : Program :=
     laws := p.laws.map fun l => { l with claim := mapExprX id id fx l.claim }
     ctFuncs := p.ctFuncs.map fun (n, f) => (n, fixF f) }
 
+/-! ## Borrowed heap values read by generic code (SPEC-v3 §2.13)
+
+Elab rejects reading a borrowed heap variable as a value (``cannot move `x` out of a borrowed
+parameter``), but in a generic body the type of `x : &K` is the type parameter `K`, which is
+not a heap type until Mono substitutes it. `fun <K, V> HashMap<K, V>.keyList(&this)` pushes
+each borrowed key of `forEach { k, v -> b.push(k) }` into a `Buf<K>`: at `K = Bytes` that
+was the map's own handle stored a second time without a second reference, so dropping the
+list freed the map's keys (a use after free in safe code).
+
+The rule of §2.13 ("generic code reads elements by sharing") covers it: in an instance of
+a generic function or a copy of a generic template, a borrowed variable (`&` / `&mut`)
+read as a value at a heap type is a second reference, exactly `x.share()` in user code — a
+handle or heap enum `clv$buf$share`d, a heap record rebuilt from second references to its
+heap fields. The positions are the ones `Moves` treats as moves of an owned variable (a
+`val` initializer, an assigned value, a result, a by-value argument, a field of a new
+record, enum or tuple, an operand of a `Buf` operation); a receiver of a field read, the
+subject of `when`, an indexed array and an expression statement are read in place and stay
+as they are. Monomorphic code never reaches here with such a read (Elab rejects it). -/
+
+/-- `x.share()` of the place `pl` (a borrowed variable or a field of one) at type `t`, as
+Elab's `shareOwned` builds it. -/
+partial def shareOfPlace (env : RecordEnv) (pos : Pos) (pl : Place) : Expr :=
+  let t := pl.ty
+  if t.isHeap || env.isHeapEnum t then .sliceOp t pos .bufShare [pl] [] false
+  else match t with
+    | .record rn =>
+      match env.find? rn with
+      | some dd =>
+        if dd.isEnum || !env.isHeapRecord t then placeE pl
+        else .record t rn (dd.fields.zipIdx.map fun (f, k) =>
+          shareOfPlace env pos (.field f.ty pl rn f.name k))
+      | none => placeE pl
+    | _ => placeE pl
+where
+  placeE : Place → Expr
+    | .var t n m => .var t n m
+    | .field t b rn n k => .field t (placeE b) rn n k
+    | pl => .ofPlace pl.ty pl
+
+mutual
+/-- `e` in a position whose value is moved (`val = true`) or read in place. -/
+partial def shareE (env : RecordEnv) (pos : Pos) (val : Bool) (e : Expr) : Expr :=
+  let v := shareE env pos true
+  let r := shareE env pos false
+  match e with
+  | .var t n m =>
+    if val && m != .own && env.isHeapTy t then shareOfPlace env pos (.var t n m) else e
+  | .lit .. | .boolLit .. | .unit _ | .const .. | .unreachable _ | .unwrapFail .. => e
+  | .unary t op a => .unary t op (r a)
+  | .binary t q op a b => .binary t q op (r a) (r b)
+  | .cast t k a => .cast t k (r a)
+  | .intrinsic t op as => .intrinsic t op (as.map r)
+  | .prim t p as => .prim t p (as.map r)
+  | .call t q c as => .call t q c (as.map (shareArg env (if q.isNone then pos else q)))
+  | .field t a rn n i => .field t (r a) rn n i
+  | .variantField t a vi k => .variantField t (r a) vi k
+  | .index t q a i c => .index t q (r a) (r i) c
+  | .record t n fs => .record t n (fs.map v)
+  | .construct t vi as => .construct t vi (as.map v)
+  | .tuple t es => .tuple t (es.map v)
+  | .arrayLit t es => .arrayLit t (es.map v)
+  | .arrayRepeat t a n => .arrayRepeat t (r a) n
+  | .ite t c a b => .ite t (r c) (shareE env pos val a) (shareE env pos val b)
+  | .block t ss x => .block t (ss.map (shareS env pos)) (shareE env pos val x)
+  | .ofPlace t pl => .ofPlace t (shareP env pos pl)
+  | .sliceOp t q op ps as c =>
+    let q' := if q.isNone then pos else q
+    .sliceOp t q op (ps.map (shareP env q')) (as.map (shareE env q' op.isBuf)) c
+  | .cases t sc arms d =>
+    .cases t (r sc) (arms.map fun | .mk vs b => .mk vs (shareE env pos val b))
+      (d.map (shareE env pos val))
+
+partial def shareArg (env : RecordEnv) (pos : Pos) : CallArg → CallArg
+  | .val e => .val (shareE env pos true e)
+  | .refTemp e => .refTemp (shareE env pos false e)
+  | .ref pl => .ref (shareP env pos pl)
+  | .refMut pl => .refMut (shareP env pos pl)
+
+partial def shareP (env : RecordEnv) (pos : Pos) : Place → Place
+  | pl@(.var ..) | pl@(.const ..) => pl
+  | .index t q b i c => .index t q (shareP env pos b) (shareE env pos false i) c
+  | .field t b rn n k => .field t (shareP env pos b) rn n k
+  | .variantField t b vi k => .variantField t (shareP env pos b) vi k
+  | .sub t q b o n c => .sub t q (shareP env pos b) (shareE env pos false o) (shareE env pos false n) c
+  | .records t q b o n c => .records t q (shareP env pos b) (shareE env pos false o) (shareE env pos false n) c
+
+partial def shareS (env : RecordEnv) (pos : Pos) (s : Stmt) : Stmt :=
+  let q := if s.pos.isNone then pos else s.pos
+  match s with
+  | .let p n t m e => .let p n t m (shareE env q true e)
+  | .letTuple p ns e => .letTuple p ns (shareE env q true e)
+  | .assign p pl e => .assign p (shareP env q pl) (shareE env q true e)
+  | .ret p e => .ret p (shareE env q true e)
+  | .expr p e => .expr p (shareE env q false e)
+  | .brk p => .brk p
+  | .forRange p x w lo hi b => .forRange p x w (shareE env q false lo) (shareE env q false hi) (b.map (shareS env q))
+  | .while p c m b => .while p (shareE env q false c) (m.map (shareE env q false)) (b.map (shareS env q))
+  | .forChunks p par i srcs b =>
+    .forChunks p par i (srcs.map fun | .mk n src el k m => .mk n (shareP env q src) el k m) (b.map (shareS env q))
+end
+
+/-- Every borrowed heap variable read as a value in an instance of a generic function or a
+copy of a generic template becomes a second reference (see above). -/
+def shareBorrowedReads (p : Program) : Program :=
+  let env : RecordEnv := p.datas
+  let fixF (f : Func) : Func :=
+    if f.instOf.isNone && !f.genericBody then f else
+    { f with body := f.body.map (shareE env f.pos true) }
+  { p with funcs := p.funcs.map fixF }
+
 end Clever.Core.Mono

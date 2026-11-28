@@ -332,6 +332,10 @@ tests/caps/run.sh
 inputs: tests/heap/
 tests/heap/reset/run.sh
 
+@@ generic code shares borrowed heap values: keyList, toBuf, lambdas, ASan+UBSan, clv_heap_used == 0 (SPEC-v3 §2.13)
+inputs: tests/heap/ tests/cases/heap_generic_borrow_share.clvr Clever/Core/Mono.lean lib/std/hashmap.clvr
+tests/heap/borrow_share/run.sh
+
 @@ C and Rust call Clever: clever header, clever rust (SPEC-v3 §4.8)
 inputs: tests/interop/ tests/heap/
 tests/interop/run.sh

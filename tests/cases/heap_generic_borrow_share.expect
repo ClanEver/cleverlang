@@ -1,0 +1,12 @@
+>>> keyValueLists 5
+5077748
+>>> keyValueLists 0
+3051765
+>>> setToBuf 5
+49840
+>>> nested 5
+46072
+>>> closures 5
+53150
+>>> audit 3
+179

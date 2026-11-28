@@ -488,6 +488,9 @@ fun <K, V> HashMap<K, V>.forEach(&this, f: (&K, &V) -> Unit) {
   }
 }
 
+// The keys (values) as a new list. `b.push(k)` of the borrowed `k: &K` is a second reference
+// to each heap key in generic code (SPEC-v3 §2.13), so the list and the map own their
+// handles independently and either may be dropped first.
 fun <K, V> HashMap<K, V>.keyList(&this): Buf<K> {
   var b = Buf<K>.withCapacity(this.len())
   this.forEach { k, v -> b.push(k) }

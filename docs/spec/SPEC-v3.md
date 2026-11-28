@@ -1499,6 +1499,15 @@ capacity `⌈32 / esz⌉`. `Buf<P>` for a 24-byte record is an array of 24-byte 
   `T` is a second reference (`clv$buf$share` of each handle), so the algorithms of
   `lib/std/collections.clvr`, written once over `T`, are correct for every `T`: a copy is a
   share, an overwrite a drop. Their cost is reference-count traffic, not copies.
+  The same holds for a **borrowed** variable (`x: &K`, `x: &mut K`, a lambda's `&K`
+  parameter) read as a value at a heap `K` (a `val` initializer, an assigned value, a result,
+  a by-value argument, an operand of a `Buf` operation, a field of a new record, enum or
+  tuple): it is `x.share()` (`Core.Mono.shareBorrowedReads`, 2026-11-28). Elab cannot reject
+  the move there (at the definition `K` is not a heap type), and before this rule
+  `HashMap<Bytes, V>.keyList()` (`forEach { k, v -> b.push(k) }`) stored the map's handles
+  without a second reference, so dropping the list freed the map's keys
+  (`tests/cases/heap_generic_borrow_share`, `tests/heap/borrow_share/run.sh`: ASan + UBSan,
+  `clv_heap_used == 0` after every call).
 - **Drop.** The last reference to a `Buf` of heap elements drops every element and then
   frees the block: the generated function `clv$hrel$i` of the type (`Flow/HeapEnum.lean`, the
   family of the heap enums of §1.7), a loop over the elements releasing each one's handles

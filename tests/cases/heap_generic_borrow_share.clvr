@@ -1,0 +1,170 @@
+// A borrowed heap value read as a value in generic code is a second reference (SPEC-v3
+// §2.13): `HashMap<K, V>.keyList()` pushes each borrowed `&K` of `forEach` into a `Buf<K>`,
+// which at `K = Bytes` used to store the map's own handle without a second reference, so
+// dropping the list freed the map's keys (a use after free in safe code, 0 unsafe). Every
+// call below drops the copies while the original stays alive and is mutated, at nested heap
+// types; the interpreter reports a leak or a double free on every call, and
+// tests/heap/borrow_share/run.sh runs the C build under ASan + UBSan with `clv_heap_used == 0`
+// after each call.
+import std.*
+
+fun bs(k: U64): Bytes {
+  var b = Bytes()
+  for (i in 0u64 until k + 1u64) { b.push((i + k).truncU8()) }
+  b
+}
+
+fun sumBytes(b: &Bytes): U64 {
+  var s = 0u64
+  for (x in b) { s = s + x.toU64() }
+  s
+}
+
+fun sumAll(b: &Buf<Bytes>): U64 {
+  var s = 0u64
+  for (i in 0u64 until b.len) { s = s + sumBytes(b[i]) + 1000u64 }
+  s
+}
+
+// keys and values listed three times, each list dropped while the map stays alive and is
+// mutated between the rounds
+export fun keyValueLists(n: U64): U64 {
+  var m = hashMapOf<Bytes, Bytes>()
+  for (i in 0u64 until n) { m.set(bs(i), bs(i + 7u64)) }
+  var t = 0u64
+  for (r in 0u64 until 3u64) {
+    val ks = m.keyList()
+    val vs = m.valueList()
+    t = t + sumAll(ks) + sumAll(vs)
+    val ks2 = m.keyList()
+    t = t + ks2.len
+    m.set(bs(100u64 + r), bs(r))
+    val _ = m.remove(bs(r))
+  }
+  var s = 0u64
+  for (i in 0u64 until 3u64) { s = s + ((m.get(bs(100u64 + i)) ?: Bytes()).len) }
+  t + m.len() * 1000000u64 + s
+}
+
+export fun setToBuf(n: U64): U64 {
+  var st = hashSetOf<Bytes>()
+  for (i in 0u64 until n) { val _ = st.add(bs(i)) }
+  var t = 0u64
+  for (r in 0u64 until 4u64) {
+    val b = st.toBuf()
+    t = t + sumAll(b)
+    val c = st.toBuf()
+    t = t + c.len
+    val _ = st.add(bs(50u64 + r))
+  }
+  t + st.len()
+}
+
+data WithBytes(val tag: U64, val body: Bytes, val name: String)
+
+// a value with handles at nesting depth two, and a record with two heap fields
+export fun nested(n: U64): U64 {
+  var m = hashMapOf<Bytes, Buf<Bytes>>()
+  for (i in 0u64 until n) {
+    var inner = Buf<Bytes>()
+    for (j in 0u64 until i + 1u64) { inner.push(bs(j)) }
+    m.set(bs(i), inner)
+  }
+  var w = hashMapOf<String, WithBytes>()
+  for (i in 0u64 until n) { w.set("k$i", WithBytes(i, bs(i), "n$i")) }
+  var t = 0u64
+  for (r in 0u64 until 3u64) {
+    val vs = m.valueList()
+    for (i in 0u64 until vs.len) { t = t + sumAll(vs[i]) }
+    val ws = w.valueList()
+    for (i in 0u64 until ws.len) { t = t + ws[i].tag + sumBytes(ws[i].body) + ws[i].name.len }
+    val wk = w.keyList()
+    for (i in 0u64 until wk.len) { t = t + wk[i].len }
+    w.set("k0", WithBytes(99u64, bs(r), "again"))
+    var more = Buf<Bytes>()
+    more.push(bs(9u64))
+    m.set(bs(0u64), more)
+  }
+  t + m.len() + w.len()
+}
+
+// a generic template whose lambda receives `&K` and pushes it into a captured `&mut Buf<K>`
+fun <K> eachRef(xs: &Buf<K>, f: (&K) -> Unit) {
+  for (i in 0u64 until xs.len) { f(xs[i]) }
+}
+
+fun <K> copyAll(xs: &Buf<K>): Buf<K> {
+  var out = Buf<K>()
+  eachRef(xs) { x -> out.push(x) }
+  out
+}
+
+fun <K> pushRef(x: &K, out: &mut Buf<K>) { out.push(x) }
+
+// the other moving positions: a `val`, a result, an `Option`, a field of a new record
+fun <K> idRef(x: &K): K = x
+fun <K> viaVal(x: &K): K { val y = x; y }
+fun <K> someRef(x: &K): K? = x
+data Box<K>(val k: K, val n: U64)
+fun <K> boxRef(x: &K): Box<K> = Box(x, 1u64)
+
+export fun closures(n: U64): U64 {
+  var src = Buf<Bytes>()
+  for (i in 0u64 until n) { src.push(bs(i)) }
+  var t = 0u64
+  for (r in 0u64 until 3u64) {
+    val a = copyAll(src)
+    var b = Buf<Bytes>()
+    for (i in 0u64 until src.len) { pushRef(src[i], b) }
+    val c = idRef(src[0u64])
+    val d = viaVal(src[0u64])
+    val e = someRef(src[0u64]) ?: Bytes()
+    val f = boxRef(src[0u64])
+    t = t + sumAll(a) + sumAll(b) + sumBytes(c) + sumBytes(d) + sumBytes(e) + sumBytes(f.k) + f.n
+    src.push(bs(r))
+    src[0u64] = bs(r + 20u64)
+  }
+  var ws = Buf<WithBytes>()
+  for (i in 0u64 until n) { ws.push(WithBytes(i, bs(i), "w$i")) }
+  val wc = copyAll(ws)
+  val wb = boxRef(ws[0u64])
+  ws[0u64] = WithBytes(5u64, bs(3u64), "x")
+  t + sumAll(src) + wc.len + sumBytes(wc[0u64].body) + wb.k.name.len + ws[0u64].tag
+}
+
+// the remaining moving positions of a borrowed `&K` / `&mut K` in generic code: an element
+// assignment, a map insertion of key and value, `Ok(..)`, two pushes of one value, both arms
+// of an `if`, a `&mut` read, a user enum variant
+fun <K> setRef(x: &K, out: &mut Buf<K>) { out[0u64] = x }
+fun <K: Hash + Eq> mapRef(x: &K, m: &mut HashMap<K, K>) { m.set(x, x) }
+fun <K> okRef(x: &K): Result<K, U64> = Ok(x)
+fun <K> twiceRef(x: &K): Buf<K> { var b = Buf<K>(); b.push(x); b.push(x); b }
+fun <K> condRef(c: Bool, x: &K, y: &K): K = if (c) x else y
+fun <K> mutRef(x: &mut K): K = x
+enum Tagged<K> { A(val k: K), B }
+fun <K> enumRef(x: &K): Tagged<K> = Tagged.A(x)
+
+export fun audit(n: U64): U64 {
+  var src = Buf<Bytes>()
+  src.push(bs(n))
+  src.push(bs(n + 1u64))
+  var t = 0u64
+  for (r in 0u64 until 3u64) {
+    var o = Buf<Bytes>()
+    o.push(bs(1u64))
+    setRef(src[0u64], o)
+    var m = hashMapOf<Bytes, Bytes>()
+    mapRef(src[1u64], m)
+    mapRef(src[1u64], m)
+    val ok = okRef(src[0u64])
+    val okLen = when (ok) { is Result.Ok -> ok.value.len else -> 0u64 }
+    val p = twiceRef(src[0u64])
+    val c = condRef(r == 1u64, src[0u64], src[1u64])
+    val mm = mutRef(src[1u64])
+    val e = enumRef(src[0u64])
+    val eLen = when (e) { is Tagged.A -> e.k.len else -> 0u64 }
+    t = t + sumBytes(o[0u64]) + m.len() + okLen + p.len + sumBytes(p[1u64]) + c.len + mm.len + eLen
+    src[1u64] = bs(r + 5u64)
+  }
+  t + src[0u64].len
+}

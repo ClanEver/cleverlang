@@ -2632,7 +2632,7 @@ partial def evalAtCompileTime (c : String) (pos : Pos) (ty : Ty) (init : Expr)
                           generics := reached.filter (!·.tparams.isEmpty),
                           instances := s.instances, traits, impls, genericImpls }
     rounds := rounds + 1
-    match (Mono.run p0 >>= Mono.runData).map Mono.resolvePlain with
+    match (Mono.run p0 >>= Mono.runData).map (Mono.shareBorrowedReads ∘ Mono.resolvePlain) with
     | .ok p1 =>
       prog := { p1 with consts := s.consts.reverse }
       if !more then break
@@ -9139,7 +9139,7 @@ def elabProgramWith (prog : Syntax.Program) (index : Bool)
       reduces := s.reduces
       warnings := s.warnings }
     -- Mono (SPEC-v3 §3.2): one instance per use; Flow and the backends see no generics
-    let p1 ← match (Mono.run p0 >>= Mono.runData).map Mono.resolvePlain with
+    let p1 ← match (Mono.run p0 >>= Mono.runData).map (Mono.shareBorrowedReads ∘ Mono.resolvePlain) with
       | .ok p => pure p
       | .error e => throw e
     let funcs ← match Recursion.check p1.funcs id p1.datas with
