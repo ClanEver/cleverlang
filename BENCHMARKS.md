@@ -28,7 +28,7 @@ project's repository at the commit given.
 | clever-sqlite: a SQLite engine that reads SQLite database files | 6 of 7 workloads faster on the wall clock, at 0.14× to 0.72× SQLite's time | SQLite 3.54.0 (`/usr/bin/sqlite3`) | `insert10k`: 100.4 ms against 56.8 ms (1.77×), while retiring 185M instructions against 362M | `SQLITE_7OF7_FIX_RECEIPTS.md` @ `b349b27`, 2 Dec |
 | clever-llm: LLM inference on CPU and Metal | CPU: ahead of llama.cpp in 12 of 16 cases (5 of 8 prefill, 7 of 8 decode). Metal: ahead in 8 of 8 prefill cases | llama.cpp build 12774 (`llama-bench`) | Metal decode is ahead in 3 of 8 cases, the worst at 82.6% of llama-bench (Llama 3.2 1B, tg128). Worst CPU case: Qwen3.5 0.8B pp512, 189 against 352 tokens/s | `LLM_V03_UNIFIED_RECEIPTS.md` @ `5267f2e` and `METAL_DECODE_FIX_RECEIPTS.md` @ `9441016`, 2 Dec |
 | clever-zkvm: zero-knowledge proving | 7.40 ms to verify a WHIR v5 proof as Wasm through C, 5.90 ms on the direct Wasm route (Node 24.14.1) | its own previous commit `737008a`: 8.23 ms and 6.48 ms | The benchmark proofs are unblinded | `ZKVM_LOSS_FIX_RECEIPTS.md` @ `c686813` (clever-zkvm-v3), 2 Dec |
-| cleverc: the compiler written in CleverLang, compiled to Wasm | 843,832 bytes of Wasm, running in a browser tab | nothing | Experimental software | the site's `assets/cleverc.wasm` |
+| cleverc: the compiler written in CleverLang, compiled to Wasm | 1,836,378 bytes of Wasm, running in a browser tab | no baseline (a size) | experimental software; its compile speed is not compared yet | the site's `assets/cleverc.wasm` (build of 3 Dec) |
 
 The clever-redis, clever-sqlite and clever-llm runs shared the machine with other jobs
 (one-minute load between 11 and 54); each receipt gives the load per row. The Dec 1 release
