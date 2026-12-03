@@ -353,11 +353,6 @@ tier: full
 inputs: tests/io/ runtime/ Clever/Prelude/io.clvr
 bash tests/io/mapfile.sh
 
-@@ kv: the Redis-compatible server in Clever: laws, @noabort parser, network oracle on three hosts, TCP on localhost (apps/kv)
-tier: full
-inputs: apps/kv/ runtime/clever_io.c Clever/Prelude/io.clvr tests/io/main.mjs
-apps/kv/test.sh
-
 @@ concurrency: deterministic simulation, seeds replayed natively, parallel let under TSan (SPEC-v3 §10)
 tier: full
 inputs: tests/sim/ tests/cases/

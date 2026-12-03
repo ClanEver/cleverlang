@@ -51,7 +51,7 @@ clever run app.clvr main --clock 1000 --seed 42 --root ./sandbox --net transcrip
 - `--clock T` sets the initial monotonic clock value
 - `--seed S` seeds `Rng` and the deterministic task scheduler
 - `--root DIR` confines `Fs` to `DIR`
-- `--net FILE` replays a recorded network oracle transcript (used by `apps/kv` to verify byte-identical server transcripts across interpreter, C, and Wasm)
+- `--net FILE` replays a recorded network oracle transcript (for example, to check that a server writes byte-identical transcripts on the interpreter, C, and Wasm)
 - `--env K=V` exposes only the listed environment variables (nothing else from the host environment is visible)
 
 ---
@@ -105,7 +105,7 @@ For concurrent coordination across tasks, Clever provides four explicit primitiv
 
 1. **`Channel<T>(capacity)`** — bounded FIFO channel (`send`, `receive`). Deadlocks (every task blocked) trap deterministically with `trap: deadlock`.
 2. **`actor class`** — isolated mutable state accessed asynchronously via method messages (`.start()`).
-3. **`locked class` (`Locked<A>`)** — mutex-protected state whose member calls run synchronously on the calling thread, ensuring exclusive access to heap buffers (used by `apps/kv --threads` for 16 locked stripes).
+3. **`locked class` (`Locked<A>`)** — mutex-protected state whose member calls run synchronously on the calling thread, ensuring exclusive access to heap buffers (for example, a key space split into 16 locked stripes).
 4. **`Atomic<T>`** — lock-free sequentially consistent atomics (`load`, `store`, `swap`, `compareAndSwap`, `fetchAdd`, `fetchSub`, `fetchAnd`, `fetchOr`) for `U32`, `U64`, `I32`, `I64`.
 
 ```clever

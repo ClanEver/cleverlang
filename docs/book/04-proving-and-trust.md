@@ -87,7 +87,7 @@ Proofs in Clever are not just documentation — **proofs pay rent in speed**.
 - `requires P` states a caller precondition. Inside the body, the optimizer assumes `P` to eliminate redundant overflow and bounds checks.
 - `ensures Q` states a postcondition on `result`. Once proven (and passed via `--use-proofs manifest.json`), callers assume `Q` automatically, discharging downstream `requires` and bounds checks across function boundaries.
 - `invariant I` on a `while` loop states an inductive invariant proven by the kernel; with `--use-proofs`, it eliminates bounds checks inside the loop body (used by `lib/std/collections.clvr`'s `lowerBound` and `upperBound`).
-- `@noabort` asserts that **zero runtime trap sites survive optimization** (modulo out-of-memory resource traps). Enforce it in CI with `clever c F.clvr --require-noabort`. Note that an `export fun` with `requires` keeps a boundary precondition check for untrusted callers, so `@noabort` exports validate their inputs explicitly (as in `apps/kv/resp.clvr`).
+- `@noabort` asserts that **zero runtime trap sites survive optimization** (modulo out-of-memory resource traps). Enforce it in CI with `clever c F.clvr --require-noabort`. Note that an `export fun` with `requires` keeps a boundary precondition check for untrusted callers, so `@noabort` exports validate their inputs explicitly (as clever-redis's `src/core/api.clvr` does).
 
 ```clever prove
 const LIMIT: U64 = 1_000_000u64

@@ -24,7 +24,7 @@ Clever draws deliberately from three traditions: **Kotlin's surface ergonomics**
 
 ### Two Common Rust Habits to Adjust
 1. **Records are value-immutable:** you cannot write `r.x = 5` directly on a `data` record field; use `r = r.copy(x = 5)`, or mutate elements of `Array`/`Buf`/`Bytes` via `&mut`.
-2. **No returning slices:** instead of returning `&[u8]` from a parser, return `(offset: U64, len: U64)` spans into the caller's `&Bytes` (see [`apps/kv/resp.clvr`](../../apps/kv/resp.clvr)).
+2. **No returning slices:** instead of returning `&[u8]` from a parser, return `(offset: U64, len: U64)` spans into the caller's `&Bytes` (see the RESP parser of clever-redis, `src/core/resp.clvr`).
 
 ```clever
 data Span(val offset: U64, val len: U64)

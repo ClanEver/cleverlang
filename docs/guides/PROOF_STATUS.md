@@ -328,15 +328,12 @@ the data kernel (`proof by` scripts, `clever prove` reports `proven (clever kern
 Planted and refused in the same file: `bumpForgot`, `clampLt`, `whileWrong`, `firstWrong`,
 `idxAll` (index 4 of four traps), `loadPast` (a load past the end traps), `pushSame`, and `ifCondTraps`, `ifCondTrapsStmt`, `ifCondTrapsRet` (an `if` whose branches agree still traps in its condition: a fault of the translation, fixed).
 
-**Tested, not proven** (they translate: every `apps/kv` law and the heap laws of `lib/std`
-except the float ones): `apps/kv/cmd_laws.clvr` (`starAll`, `escapedExact`, `questionOne`,
-`prefixStar`, `intRoundTrip`), `apps/kv/table_laws.clvr` (`tableIsModel`, `getAfterSet`,
-`delRemoves`), `apps/kv/resp.clvr` (7 laws), and the tested laws of `lib/std` (the section
-`lib/std` below has each one). Each runs a loop over a run-time bound; loop `invariant`s exist
-since 2026-11-15 (SPEC-v3 §9.7) and prove `lib/std`'s searches, but none has been written for
-these loops yet; `starAll` and `questionOne` also overflow `globMatch`'s checked guard
-`(pl + 2) * (sl + 2)` at lengths near `2^64`, which a list type allows. `lib/std/json.clvr`'s
-laws read `F64`.
+**Tested, not proven** (they translate: the heap laws of `lib/std` except the float ones):
+the tested laws of `lib/std` (the section `lib/std` below has each one). Each runs a loop over a
+run-time bound; loop `invariant`s exist since 2026-11-15 (SPEC-v3 §9.7) and prove `lib/std`'s
+searches, but none has been written for these loops yet. `lib/std/json.clvr`'s laws read `F64`.
+(The 15 laws of `apps/kv` were in this list too; `apps/kv` moved to the clever-redis repository
+as `legacy/kv` on 2026-12-03.)
 
 ## `lib/std` (the standard library, SPEC-v3 §17; laws in the source)
 
