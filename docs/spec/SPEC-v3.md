@@ -2,8 +2,8 @@
 
 Status: **contract for implementers.** Nothing in this file is implemented unless §15 says
 so. It extends [`SPEC-v2.md`](SPEC-v2.md), [`SPEC-v1.md`](SPEC-v1.md) and
-[`SPEC-v0.md`](SPEC-v0.md); where they disagree about a v3 feature, this file wins. The
-reasons are in [`THESIS.md`](../vision/THESIS.md) and [`DESIGN.md`](../vision/DESIGN.md).
+the v0 language; where they disagree about a v3 feature, this file wins. The
+reasons are in [VISION.md](../VISION.md), which merged `THESIS.md` and `DESIGN.md`.
 
 v1 and v2 made Clever a fast, checkable language for register-resident cryptography: no
 heap, no sum types, no polymorphism, no effects, one file per program. v3 is everything else

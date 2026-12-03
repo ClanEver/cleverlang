@@ -1,8 +1,9 @@
 # Clever v1: specification
 
 Status: **contract for implementers.** Nothing in this file is implemented yet unless §1 says
-so. It extends the v0 language in [`SPEC-v0.md`](SPEC-v0.md); where the two disagree about a
-v1 feature, this file wins. The reason for every choice is in [`THESIS.md`](../vision/THESIS.md).
+so. It extends the v0 language (`SPEC-v0.md`, removed; its rules are in the book's
+[reference chapter](../book/08-v01-reference.md)); where the two disagree about a
+v1 feature, this file wins. The reason for every choice is in [VISION.md](../VISION.md).
 
 The goal of v1 is the smallest language that makes real cryptography fast and checkable:
 hashes over byte buffers, 255/256/381-bit field arithmetic, lattice NTTs and AEADs, measured

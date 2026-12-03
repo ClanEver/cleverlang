@@ -9,7 +9,7 @@ Three measurements, all in one session:
    every definition of lib/ and examples/ to kernel terms (the K1 input). Each file is run
    `--runs` times; the minimum of each figure is kept.
 2. **Bend's checker** on its own corpus (`bench/checker/defs_12800`, the 12,800-definition
-   figure of DESIGN.md), when a Bend checkout and `bun` are present (`--bend DIR`): best of
+   figure Clever's design started from), when a Bend checkout and `bun` are present (`--bend DIR`): best of
    three, as Bend's gates/perf.ts measures it.
 3. **Compile time without proofs** (`--compile-against OTHER_CLEVER`): `clever c` of every
    corpus program with this compiler and with another one (built from the commit before the

@@ -1,6 +1,6 @@
 # 8. v0.1 Single-Page Reference
 
-A concise cheatsheet for Clever v0.1 syntax, types, operators, attributes, proofs, and CLI commands. For full formal contracts, see [`docs/spec/`](../spec/).
+A concise cheatsheet for Clever v0.1 syntax, types, operators, attributes, proofs, and CLI commands. The implementer specifications are in [`docs/spec/`](../spec/README.md).
 
 ---
 
@@ -32,7 +32,7 @@ A concise cheatsheet for Clever v0.1 syntax, types, operators, attributes, proof
 | **Bitwise & shifts** | `&`, `\|`, `^`, `~`, `<<`, `>>` | Shifts trap if count `>= W` (`trap: shift`) |
 | **Comparisons & logic** | `==`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, `\|\|` | `&&` and `\|\|` short-circuit left-to-right |
 | **Null / Error ops** | `?.`, `?:`, `?`, `!!`, `is`, `!is` | `!!` traps (`trap: unwrap`); `?` propagates `null` / `Err` |
-| **Casts & intrinsics** | `.toU8()`..`.toU128()`, `.toI8()`..`.toI128()`, `.truncU8()`..`.truncU64()` | `to*` widens/converts; `trunc*` truncates low bits |
+| **Casts & intrinsics** | `.toU8()`..`.toU128()`, `.toI8()`..`.toI128()`, `.truncU8()`..`.truncU64()`, `.checkedU8()`..`.checkedU64()` | `to*` only widens (a narrowing `to*` is a compile error); `trunc*` keeps the low bits; `checked*` traps when the value does not fit (`trap: overflow`) |
 | **Math / bit helpers** | `addCarry`, `subBorrow`, `mulHi`, `mulWide`, `rotl`, `rotr`, `clz`, `ctz`, `popcnt`, `select`, `uabs` | Constant-time friendly where noted |
 | **Branch hints** | `likely(c)`, `unlikely(c)` | The condition itself; lays out the branch in C |
 
@@ -73,6 +73,8 @@ export fun sumTo(n: U64): U64 {
   acc
 }
 ```
+
+Evaluation is strict and left to right. A newline ends a statement. A `val` may reuse the name of a local from an enclosing scope; reusing the name of a `var` that way is a warning (`acc = acc +% i` updates the `var`, `val acc = ...` declares a new one).
 
 Other top-level declarations:
 - `package name` / `import pkg.item` / `private fun ...` (in packages)

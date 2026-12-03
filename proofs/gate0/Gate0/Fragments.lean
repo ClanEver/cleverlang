@@ -1,5 +1,5 @@
 /-
-Gate 0, part 6: the fragment rules of DESIGN.md §4.
+Gate 0, part 6: the fragment rules (docs/VISION.md, "Two fragments").
 
 * The **logic fragment** is the book of `Gate0.Kernel`: every term denotes (`den` is a total
   function), recursion only through `natRec` / `listRec`, calls only to earlier logic

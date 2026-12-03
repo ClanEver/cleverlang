@@ -1,5 +1,5 @@
 /-
-Gate 0, part 4: the "accelerate" step of DESIGN.md §3, and why it leaves consistency alone.
+Gate 0, part 4: the "accelerate" step of define / accelerate / represent (docs/VISION.md), and why it leaves consistency alone.
 
 The accelerated evaluator `denA` runs on a faster *representation* of values (`AVal`): naturals
 in binary (`Bin`), U64 values as machine words (`UInt64`, a `BitVec 64`), and byte strings as

@@ -3,7 +3,7 @@ Gate 0, part 1: the core logic.
 
 A small first-order logic fragment: natural numbers (zero/succ and numerals), booleans,
 unit, pairs and lists, with primitive recursion (`natRec`, `listRec`) as the only recursion,
-and calls to earlier definitions of a book. This is the "define" step of DESIGN.md §3: U64,
+and calls to earlier definitions of a book. This is the "define" step of define / accelerate / represent (docs/VISION.md): U64,
 Bytes and their operations are *defined* here (in `Gate0.Std`), not added as kernel types.
 
 `den` is the reference semantics: a total interpreter. It is also the *reference evaluator*:

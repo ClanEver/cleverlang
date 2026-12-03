@@ -25,7 +25,7 @@ Every `law` in the repository and how it is discharged. This is the ledger that
   kernel laws of `F` a second time in Lean, against the model, and fails if Lean refutes one
   (SPEC-v3 §9.7, K4).
 
-A law with no `proof by` is emitted as `theorem … := by sorry`; docs/spec/SPEC-v0.md allows that only for
+A law with no `proof by` is emitted as `theorem … := by sorry`; `proofs/check.sh` allows that only for
 laws listed here as **sorry**.
 
 `proofs/check.sh` keeps the first table honest: it fails if the model's set of `sorry` laws

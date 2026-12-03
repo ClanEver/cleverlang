@@ -32,8 +32,9 @@ proved) by [`tools/check_docs.py`](../../tools/check_docs.py) against `.lake/bui
 ## Going Deeper
 
 - [Security Policy & Explicit TCB](../../SECURITY.md)
-- [Proof Status of Every Repository Law](../guides/PROOF_STATUS.md)
+- [What Is Verified](../verification.md) and the [proof status of every law](../guides/PROOF_STATUS.md)
 - [Optimizer & `clever checks` Guide](../guides/OPTIMIZER.md)
 - [Debugging with `-g` and Source Maps](../guides/DEBUGGING.md)
-- [Performance Scoreboard](../perf/SCOREBOARD.md)
-- [Full Specifications (`SPEC-v0`..`SPEC-v3`, `GATE0`)](../spec/)
+- [Benchmarks](../../BENCHMARKS.md)
+- [Vision](../VISION.md)
+- [Implementer specifications](../spec/README.md)

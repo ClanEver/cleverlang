@@ -5,7 +5,7 @@ other components, so mismatches found at integration time can be attributed quic
 
 ## Surface syntax the programs rely on (Parser / Elab)
 
-All of it is in docs/spec/SPEC-v0.md or the AST/Core contracts; listed because each is easy to miss.
+All of it is in the book's reference chapter or the AST/Core contracts; listed because each is easy to miss.
 
 * Unsuffixed literals typed from context everywhere: binary operands (`x + 1`), `return 1`,
   `when` arm values (`x == 0 -> 100` in a `U32` function), array literal elements under a

@@ -1,5 +1,8 @@
 # Gate 0: metatheory of the fragments and of acceleration
 
+A record of the 2026-11 check. `DESIGN.md` and `ROADMAP.md`, cited below by section, were merged
+into [docs/VISION.md](../VISION.md) on 2026-12-03; the originals are in git at `c8cbad41`.
+
 ROADMAP Gate 0 asks for two checks before anything depends on them:
 
 1. the fragment rules of DESIGN.md §4: logic fragment against program fragment, programs may

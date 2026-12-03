@@ -1,9 +1,9 @@
 # Clever v2: specification
 
 Status: **contract for implementers.** Nothing in this file is implemented unless §11 says
-so. It extends [`SPEC-v1.md`](SPEC-v1.md) (and through it [`SPEC-v0.md`](SPEC-v0.md));
+so. It extends [`SPEC-v1.md`](SPEC-v1.md) (and through it the v0 language);
 where they disagree about a v2 feature, this file wins. The reasons are in
-[`THESIS.md`](../vision/THESIS.md) and in the measurements of §0.1.
+[VISION.md](../VISION.md) and in the measurements of §0.1.
 
 v1 made real cryptography fast where the work is register-resident: X25519 ties AWS-LC's
 assembly (0.975x) and the Pasta field multiply ties Zakura's aarch64 assembly. v2 is the

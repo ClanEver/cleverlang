@@ -1,5 +1,5 @@
 /-
-Gate 0, part 7: state-passing elaboration of `&mut` capabilities (DESIGN.md §4, §6).
+Gate 0, part 7: state-passing elaboration of `&mut` capabilities (docs/VISION.md, "Two fragments" and "Ownership without lifetimes").
 
 A function body over `n` `&mut` parameters is a statement (`Stmt`) that reads the current
 values of its parameters (`var i` in a logic expression is parameter `i`) and assigns them.
@@ -15,7 +15,7 @@ the meaning of the elaborated logic term. Laws proved about the logic term there
 the imperative code (`transfer_conserves_exec`).
 
 `aliasing_breaks_elab`: with two parameters at one address the two semantics disagree. So the
-no-aliasing rule is what makes state passing sound, which is DESIGN.md §6's claim that the
+no-aliasing rule is what makes state passing sound, which is the design's claim (docs/VISION.md) that the
 kernel's affine check, not a separate borrow checker, is the real safety check.
 -/
 import Gate0.Std

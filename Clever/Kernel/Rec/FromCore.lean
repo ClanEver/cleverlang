@@ -1347,7 +1347,7 @@ def fnIndex (fuel : Nat) (cx : Ctx) (name : String) : M Nat := do
     let some body := f.body | refuse s!"function {name} without a body"
     let ptys ← f.params.mapM fun q => tyOf p q.ty
     let ret0 ← tyOf p f.ret
-    -- state passing (DESIGN.md): a function with `&mut` parameters answers its result
+    -- state passing (docs/VISION.md): a function with `&mut` parameters answers its result
     -- together with their final values, in parameter order
     let muts := f.params.filter (·.mode == .refMut)
     let mutTys ← muts.mapM fun q => tyOf p q.ty

@@ -1,5 +1,5 @@
 /-
-Gate 0, part 2: the "define" step of DESIGN.md §3.
+Gate 0, part 2: the "define" step of define / accelerate / represent (docs/VISION.md).
 
 Machine words and byte strings are *defined* in the logic of `Gate0.Core`, from `natRec` and
 `listRec` alone; no kernel type is added:

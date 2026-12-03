@@ -21,7 +21,7 @@ Component files: `Clever/Backend/LeanModel.lean`, `Clever/Tests/LeanModel.lean`,
    (`lean` on its own works too: the model imports only `Std.Tactic.BVDecide`, which ships
    with Lean.)
 2. **Driver / `clever lean`**: you could also write `LeanModel.proofStatus core stem` next to
-   the `-o` file (e.g. `docs/guides/PROOF_STATUS.md`) so `sorry` laws are always listed, as docs/spec/SPEC-v0.md asks.
+   the `-o` file (e.g. `docs/guides/PROOF_STATUS.md`) so `sorry` laws are always listed, as `proofs/check.sh` requires.
    Suggested change in `Main.lean`, `["lean", file]` case: after writing the model, if `-o`
    is given, write `(System.FilePath.mk p).withFileName "docs/guides/PROOF_STATUS.md"`.
 
