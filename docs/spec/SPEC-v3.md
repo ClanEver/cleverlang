@@ -19,7 +19,7 @@ Contents: [0 Scope, ground rules, waves](#0-scope-ground-rules-waves) ·
 [5 gpu](#5-gpu-metal-first) · [6 trust](#6-trust-reports-proven-passes-identity-builds) ·
 [7 script](#7-script-cleverscript-comptime-tools) · [8 packages](#8-packages) ·
 [9 kernel](#9-kernel-gate-1) · [10 concurrency](#10-concurrency) ·
-[11 js](#11-js-target-unsafe-code-assembly-validation) ·
+[11 js](#11-js-js-target-unsafe-code-assembly-validation) ·
 [13 Acceptance and order of work](#13-acceptance-and-order-of-work) ·
 [14 Not in v3](#14-not-in-v3) · [15 Amendments](#15-amendments) ·
 [16 curvekit](#16-curvekit-fields-and-curves) · [17 std](#17-std-the-standard-library) ·
