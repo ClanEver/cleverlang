@@ -332,8 +332,8 @@ Planted and refused in the same file: `bumpForgot`, `clampLt`, `whileWrong`, `fi
 the tested laws of `lib/std` (the section `lib/std` below has each one). Each runs a loop over a
 run-time bound; loop `invariant`s exist since 2026-11-15 (SPEC-v3 §9.7) and prove `lib/std`'s
 searches, but none has been written for these loops yet. `lib/std/json.clvr`'s laws read `F64`.
-(The 15 laws of `apps/kv` were in this list too; `apps/kv` moved to the clever-redis repository
-as `legacy/kv` on 2026-12-03.)
+(The 15 laws of `apps/kv` were in this list too; `apps/kv` moved to its own repository
+on 2026-12-03.)
 
 ## `lib/std` (the standard library, SPEC-v3 §17; laws in the source)
 

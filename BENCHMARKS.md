@@ -15,25 +15,22 @@ Conventions:
   efficiency), macOS 27.3, Apple clang 21, one thread. The machine was often shared with other
   jobs; each source records the load.
 
-## Wave one
+## Wave one, and the language itself
 
-Each project lives in its own repository and was built with the Dec 3 release-candidate
-compiler. The figures are copied from the receipt named in the last column, a file in that
+Each project lives in its own repository. The figures are copied from the receipt named in the last column, a file in that
 project's repository at the commit given.
 
 | Project | Result | Against | Where it loses | Receipt |
 |---|---|---|---|---|
 | clever-nat: a native backend that writes ARM64 and x86-64 executables itself, with no LLVM | 0.9701× the CPU time of Clang over five suites on ARM64 (0.9765× wall); a repeat under heavier load gave 0.9803× (0.9850× wall) | Apple Clang 21, `-O3 -flto=thin` | Linux x86-64 (an Ubuntu guest on the same Mac, against Clang 18.1.3): 1.0121× CPU, 1.0543× wall. The SAT suite won the first ARM64 run (0.9438×) and lost the repeat (1.0611×) | `X64_AND_SAT_FIX_RECEIPTS.md` @ `0c66032`, 2 Dec |
-| clever-redis: a Redis server that answers the real `redis-cli` and `redis-benchmark` | 1.21× the requests per second of Redis on RPUSH at `-P 16` (1,562,500 against 1,289,491); unpipelined, 0.97× to 1.16× | Redis 7.4.2 | Peak memory 28.4 MiB against 26.8 MiB (1.06×); PING_MBULK at `-P 16` is 0.98× | `REDIS_SWEEP_RECEIPTS.md` @ `5ebcb9c`, 1 Dec |
-| clever-sqlite: a SQLite engine that reads SQLite database files | 6 of 7 workloads faster on the wall clock, at 0.14× to 0.72× SQLite's time | SQLite 3.54.0 (`/usr/bin/sqlite3`) | `insert10k`: 100.4 ms against 56.8 ms (1.77×), while retiring 185M instructions against 362M | `SQLITE_7OF7_FIX_RECEIPTS.md` @ `b349b27`, 2 Dec |
-| clever-llm: LLM inference on CPU and Metal | CPU: ahead of llama.cpp in 12 of 16 cases (5 of 8 prefill, 7 of 8 decode). Metal: ahead in 8 of 8 prefill cases | llama.cpp build 12774 (`llama-bench`) | Metal decode is ahead in 3 of 8 cases, the worst at 82.6% of llama-bench (Llama 3.2 1B, tg128). Worst CPU case: Qwen3.5 0.8B pp512, 189 against 352 tokens/s | `LLM_V03_UNIFIED_RECEIPTS.md` @ `5267f2e` and `METAL_DECODE_FIX_RECEIPTS.md` @ `9441016`, 2 Dec |
+| clever-pq: ML-KEM-768 and ML-KEM-1024 (FIPS 203), ML-DSA-44, 65 and 87 (FIPS 204) | 51 wins, 0 ties, 0 losses over 15 operations, 1.08× to 5.62× faster | OpenSSL 4.1.0 and liboqs 0.16.0 (Homebrew builds), RustCrypto `ml-kem 0.3.4` and `ml-dsa 0.1.2`, `libcrux-ml-kem 0.0.11` | Closest: ML-DSA-65 Sign, 1.08× liboqs. Direct Wasm is 1.22× to 2.12× slower than the LLVM route. Not yet compared with AWS-LC, BoringSSL or mlkem-native | `BENCHMARKS.md` @ `22bcedc` (clever-pq), 24 Nov |
+| clever-tls13: TLS 1.3 with the X25519MLKEM768 hybrid key exchange | Handshake at 2.17× OpenSSL's speed (101.5 µs against 220.2), 2.34× with the hybrid; 16 KiB records at 1,319 MB/s | OpenSSL 4.1.0 (Homebrew), rustls 0.23.46 with aws-lc-rs 1.19.0 | Both handshakes are 6 to 7% slower than rustls (93.9 µs and 119.6 µs) | `BENCHMARKS.md` @ `c18d7c3` (clever-tls13), 23 Nov |
 | clever-zkvm: zero-knowledge proving | 7.40 ms to verify a WHIR v5 proof as Wasm through C, 5.90 ms on the direct Wasm route (Node 24.14.1) | its own previous commit `737008a`: 8.23 ms and 6.48 ms | The benchmark proofs are unblinded | `ZKVM_LOSS_FIX_RECEIPTS.md` @ `c686813` (clever-zkvm-v3), 2 Dec |
 | cleverc: the compiler written in CleverLang, compiled to Wasm | 1,836,378 bytes of Wasm, running in a browser tab | no baseline (a size) | experimental software; its compile speed is not compared yet | the site's `assets/cleverc.wasm` (build of 3 Dec) |
 
-The clever-redis, clever-sqlite and clever-llm runs shared the machine with other jobs
-(one-minute load between 11 and 54); each receipt gives the load per row. The Dec 1 release
-manifest pins earlier clever-sqlite and clever-zkvm commits (`0b88c48`, `737008a`); the figures
-above come from the Dec 2 branches that supersede them.
+clever-pq and clever-tls13 ran on the same Apple M5 Max. The Dec 1 release manifest pins an
+earlier clever-zkvm commit (`737008a`); the figures above come from the Dec 2 branch that
+supersedes it. More projects follow in later waves, each with its own receipts.
 
 ## Standard library and compiler
 

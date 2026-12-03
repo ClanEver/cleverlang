@@ -71,7 +71,7 @@ Where Rust remains the better choice: raw-memory systems code (OS kernels, devic
 
 ## Headline Performance
 
-Measured on an Apple M5 Max (18 cores: 6 P + 12 E), macOS, `clever c` with `clang -O3 -mcpu=native` against each competitor's fastest configuration (Rust `--release` with fat LTO and `-C target-cpu=native`, single-threaded unless noted). Ratio = Clever's time / the competitor's (below 1 means Clever is faster; within 5% is a tie). Every table, with its date, method and losses, is in [BENCHMARKS.md](BENCHMARKS.md), which also has the programs built with CleverLang: a native backend, Redis and SQLite engines, LLM inference and a zkVM.
+Measured on an Apple M5 Max (18 cores: 6 P + 12 E), macOS, `clever c` with `clang -O3 -mcpu=native` against each competitor's fastest configuration (Rust `--release` with fat LTO and `-C target-cpu=native`, single-threaded unless noted). Ratio = Clever's time / the competitor's (below 1 means Clever is faster; within 5% is a tie). Every table, with its date, method and losses, is in [BENCHMARKS.md](BENCHMARKS.md), which also has the programs built with CleverLang so far: a native backend, post-quantum cryptography, TLS 1.3 and a zkVM.
 
 | Domain | Workload | Clever | Competitor | Ratio | Verdict |
 |---|---|---:|---|---:|---|
