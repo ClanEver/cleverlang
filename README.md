@@ -1,192 +1,120 @@
-# Clever
+<p align="center">
+  <a href="https://cleverlang.org">
+    <picture>
+      <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.jpg">
+      <img alt="CleverLang: the fast, proven systems language for you and your agents." src="docs/assets/hero-dark.jpg" width="100%">
+    </picture>
+  </a>
+</p>
 
-**Verified systems speed without Rust's lifetimes.**
-Clever pairs Kotlin ergonomics with second-class borrows (passed down, never stored or returned) and keeps machine-checked laws right beside the code they specify.
-Checked arithmetic and bounds are on by default and removed only where proven unnecessary. One source compiles to C, WebAssembly, JavaScript, Metal and CUDA GPU code, WGSL shaders and a Lean 4 model.
+<p align="center">
+  <a href="https://cleverlang.org">Website</a> ·
+  <a href="docs/book/README.md">Book</a> ·
+  <a href="https://cleverlang.org/lab.html#playground">Playground</a> ·
+  <a href="BENCHMARKS.md">Benchmarks</a> ·
+  <a href="https://cleverlang.org/blog/why-cleverlang.html">Why CleverLang</a>
+</p>
 
-[Read the v0.1 Book](docs/book/README.md) · [5-Minute Quickstart](#5-minute-quickstart) · [Benchmarks](BENCHMARKS.md) · [What is verified](docs/verification.md) · [Security & TCB](SECURITY.md) · [Changelog](CHANGELOG.md)
+<p align="center">
+  <img alt="version 0.1 beta" src="https://img.shields.io/badge/version-0.1_beta-ff7a1f?style=flat-square">
+  <img alt="license Apache-2.0 WITH LLVM-exception" src="https://img.shields.io/badge/license-Apache--2.0_WITH_LLVM--exception-ff4fa0?style=flat-square">
+  <img alt="proofs checked by Lean 4.34" src="https://img.shields.io/badge/proofs-Lean_4.34-2bd47d?style=flat-square">
+</p>
 
-**Beta.** CleverLang 0.1 is beta software. The language, standard library and tools are tested and
-used to build real programs, but names and interfaces may still change before 1.0.
+**CleverLang is a systems language that runs at the speed of C, is memory-safe without lifetime annotations, and proves what your code claims for every input.** It reads like Kotlin. Next to a function you write a `law`, and the build either proves it or hands you the input that breaks it. One source compiles to native code, WebAssembly, JavaScript, GPU kernels, bare metal and Lean 4.
 
----
+> **Beta.** CleverLang 0.1 is beta software. The language, standard library and tools are tested and used to build real programs, but names and interfaces may still change before 1.0.
 
-## Clever in 15 Lines
-
-Goldilocks field addition (`p = 2^64 - 2^32 + 1`): wrapping `+%` where modular wrap is intended, checked `+` where overflow must never happen, and machine-checked laws verified directly by Clever's kernel (`proof by bv`):
+## A law, proved
 
 ```clever prove
-const P: U64 = 0xFFFF_FFFF_0000_0001
-const EPSILON: U64 = 0xFFFF_FFFF      // 2^64 mod p
+fun average(a: U32, b: U32): U32 = a + (b - a) / 2
 
-fun canon(x: U64): U64 = if (x >= P) { x - P } else { x }
-
-export fun add(a: U64, b: U64): U64 {
-  val s = a +% b                      // +% wraps; plain + traps on overflow
-  if (s < a) { s + EPSILON } else { canon(s) }
-}
-
-law canon_lt(x: U64): canon(x) < P
-  proof by bv                         // bit-blasted + LRAT certificate checked by Clever's kernel
-
-law add_spec(a: U64, b: U64):
-  a >= P || b >= P || add(a, b).toU128() == (a.toU128() + b.toU128()) % P.toU128()
+law average_between(a: U32, b: U32):
+  a > b || (a <= average(a, b) && average(a, b) <= b)
   proof by bv
 ```
 
-Every build can emit an itemized **trust report** (`clever trust --use-proofs ...`) separating what was proven, what remains runtime-checked, what was only tested, what is assumed, and what is in the trusted computing base:
-
-```text
-build      program                  sha256:9f3a... (Core hash of the program)
-target     route                    c (native; C printed for the host's C compiler)
-proven     laws                     2 (2 by the Clever kernel)
-           kernel translation       2 of 2: fromCore preserves CoreSem (Lean: FromCoreSound)
-           removed checks           1 (overflow 1)
-checked    trap sites               1 (overflow 1)
-           optimizer                2 of 2 functions: output refines input (translation-validated)
-tested     passes                   Parser, Elab, Ownership, Moves, Lower, Legalize, C printer
-trusted    C compiler               clang ...
-           CPU                      executes the instructions as documented
+```console
+$ clever prove average.clvr
+proven (clever kernel)  average_between  [sha256:9d9b5024fa54…; bv]
 ```
 
----
+That is every one of the 2⁶⁴ input pairs. Write the body the usual way, `(a + b) / 2`, and the build answers with the input that breaks it:
 
-## Why Clever?
-
-Clever is designed for **value-oriented systems software** — cryptography, codecs, parsers, consensus state-transition functions, storage engines, and data-parallel kernels — where correctness and native speed both matter.
-
-| | Clever v0.1 | Rust | Zig | Lean 4 | Dafny / Verus |
-|---|---|---|---|---|---|
-| **Memory model** | Affine ownership + second-class borrows (no lifetimes); CoW `rc == 1` | Ownership + lifetime annotations; full pointer control | Manual + allocators | Functional + Perceus RC | GC (Dafny) / Rust lifetimes (Verus) |
-| **Default arithmetic** | Checked (`+`), explicit wrap (`+%`); proofs remove checks | Traps in debug, wraps in release | Traps in debug/ReleaseSafe, UB in ReleaseFast | Arbitrary-precision `Nat`/`Int` or wrapping `UInt64` | Checked / proof obligations |
-| **Proofs next to code** | Built-in `law` + `requires`/`ensures` (kernel `bv`/scripts + Lean 4) | External tools (Kani, Verus, Prusti) | Comptime assertions only | Full dependent type theory (prover first) | Built-in SMT (Z3) |
-| **Constant-time crypto** | Built-in `Secret<T>` + `declassify` + `clever secrets` | Library convention (`subtle`) | Manual | N/A | Manual / external |
-| **Capabilities / Supply chain** | No ambient authority (`main(io: Io)`); `clever.lock` pins trust surface | Ambient std I/O; build scripts (`build.rs`) | Allocator/IO params; build.zig | Ambient `IO` | Host language |
-| **Targets from one source** | C, Wasm (LLVM or Clever's own emitter), JS, Metal and CUDA GPUs, WGSL, Lean 4 | LLVM targets | LLVM / self-hosted | C (runtime) | C# / Go / JS / Rust (Verus) |
-| **Best fit** | Verified crypto, parsers, STFs, servers, GPU kernels | OS kernels, drivers, allocators, mature ecosystem | Low-level C interop, manual control | Formal mathematics & theorem proving | Deep functional verification (SMT) |
-
-Where Rust remains the better choice: raw-memory systems code (OS kernels, device drivers, intrusive linked lists, custom allocators), reference-graph designs that store long-lived borrows, and ecosystem maturity.
-
----
-
-## Headline Performance
-
-Measured on an Apple M5 Max (18 cores: 6 P + 12 E), macOS, `clever c` with `clang -O3 -mcpu=native` against each competitor's fastest configuration (Rust `--release` with fat LTO and `-C target-cpu=native`, single-threaded unless noted). Ratio = Clever's time / the competitor's (below 1 means Clever is faster; within 5% is a tie). Every table, with its date, method and losses, is in [BENCHMARKS.md](BENCHMARKS.md), which also has the programs built with CleverLang so far: a native backend, post-quantum cryptography, TLS 1.3 and a zkVM.
-
-| Domain | Workload | Clever | Competitor | Ratio | Verdict |
-|---|---|---:|---|---:|---|
-| Crypto | SHA-256 (1 MiB) | 334.8 us | Rust `sha2` hw / OpenSSL EVP (330.9 / 337.3 us) | 1.00× | tie |
-| Crypto | SHA3-256 (64 B / 1 MiB) | 123.9 ns / 974 us | Rust `sha3` asm (136.9 ns / 989 us) | 0.91× / 0.98× | win / tie |
-| Crypto | X25519 | 12.56 us | `curve25519-dalek` / AWS-LC asm (18.88 / 11.75 us) | 0.67× / 1.07× | win / loss |
-| Crypto | Ed25519 verify | 19.00 us | `ed25519-dalek` / AWS-LC asm (21.58 / 19.49 us) | 0.87× / 0.98× | win / tie |
-| Crypto | ML-KEM-768 keygen / encaps / decaps | 6.59 / 7.51 / 8.32 us | `libcrux-ml-kem` NEON (10.07 / 8.42 / 8.98 us) | 0.66× / 0.89× / 0.93× | win |
-| Crypto | Poseidon2 (lazy / canonical) | 590 ns / 2,334 ns | Plonky3 `p3-goldilocks` 0.8.0 (694–706 ns) | 0.85× / 3.31× | win / loss |
-| Crypto | Vesta MSM 16,384 (1 thread) | 24.3 ms | Zakura generic (28.0 ms) | 0.87× | win |
-| Crypto | secp256k1 ECDH | 23.12 us | RustCrypto `k256` / AWS-LC (19.38 / 74.89 us) | 1.20× / 0.31× | loss / win |
-| Crypto | P-256 ECDH | 22.53 us | RustCrypto `p256` / AWS-LC asm (64.68 / 19.67 us) | 0.35× / 1.15× | win / loss |
-| Crypto | BLS12-381 pairing | 262.4 us | `blst` 0.3.16 asm (290.8 us) | 0.90× | win |
-| Text | `F64` format (10^5 random) | 1,233 us | `ryu` / `zmij` (2,359 / 1,863 us) | 0.52× / 0.68× | win |
-| Text | `U64` format (10^5 mixed) | 308 us | `itoa` (1,052 us) | 0.29× | win |
-| Text | `U64` parse (10^5 uniform) | 981 us | `atoi_simd` / Rust `std` (1,155 / 1,675 us) | 0.86× / 0.59× | win |
-| Text | UTF-8 validate (1 MiB Latin/CJK/emoji) | 67–72 us | Rust `std` / `simdutf8` NEON (584–816 / 66–70 us) | 0.09–0.13× / 1.02× | win / tie |
-| Text | Base64 encode / decode (1 MiB) | 61.4 / 81.2 us | `base64-simd` NEON (82–89 / 117 us) | 0.72× / 0.69× | win |
-| JSON | `JsonValue` parse (twitter/canada/citm) | 0.43 / 1.69 / 0.93 ms | `serde_json` / `sonic-rs` | 0.43–0.52× / 1.11–1.57× | win / loss |
-| Map | `Map<U64, U64>` (10^4–10^6 keys) | B+tree | Rust `BTreeMap` (faster of sys / mimalloc) | 0.59–0.82× | win *(10^3 iter: 1.14×)* |
-| Map | `Map<String, Buf<U64>>` (10^3–10^6) | B+tree | Rust `BTreeMap`, system allocator (aarch64 Linux host, 2026-11-21) | 0.38–0.65× | win against the system allocator *(the 1.39–1.88× loss against mimalloc on the M5 Max predates this change and has not been re-measured)* |
-| Parallel | Fork-join (`par for`, 18 threads) | tree / queens / sort | Rust `rayon` (same algorithm) | 0.57–0.95× | win *(fib cut 22: 1.16×)* |
-| Async | `suspend` tasks (18 threads) | pipeline / fanout / crawl | Rust `tokio` | 0.48–1.00× | win / tie *(tiny crawl: 1.17×)* |
-| GPU | Metal n-body (16,384 bodies) | 10.5 ms (`F32`) / 2.3 ms (`FastF32`) | CPU single-core `clever c` (202 ms) | 19× / 88× faster | Exact `F32` bit-identical to CPU |
-
----
-
-## 5-Minute Quickstart
-
-### 1. Build the compiler
-
-Requirements: Lean `4.34.0` via [elan](https://github.com/leanprover/elan) (pinned by [`lean-toolchain`](lean-toolchain); no Mathlib), `clang`, Node 24+ (for Wasm/JS), Python 3.9+ (for test tools).
-
-```sh
-export PATH="$HOME/.elan/bin:$PATH"
-lake build                                        # builds .lake/build/bin/clever
-alias clever="$PWD/.lake/build/bin/clever"
+```console
+$ clever laws average.clvr --cex
+bv FAIL law average_between: the claim traps at a = 4294967295, b = 4294967295
 ```
 
-### 2. Check, run, prove, inspect trust, and compile
+## What's different
+
+- **No lifetimes.** A borrow (`&T`, `&mut T`) is passed down into a call, never stored or returned, so there is nothing to annotate.
+- **Checked by default.** Overflow and bounds are checked, and a check is removed only where it is proved unnecessary.
+- **`Secret<T>`.** Code whose timing depends on a secret doesn't compile, so side-channel leaks are compile errors.
+- **No ambient authority.** Files, network, clock and randomness enter at `main(io: Io)` and are passed down. A signature tells you what a function can touch.
+- **Packages built against supply-chain attacks.** Each dependency declares what it may touch (`caps = []` for a JSON library). If an update reaches further, the build stops and names the function. No build scripts, and updates are re-proved on your machine.
+- **One source, every target.** C, WebAssembly, JavaScript, Metal, CUDA, WGSL, freestanding C for bare metal, and a Lean 4 model of your code.
+
+```clever compile-fail
+export fun checkPin(pin: &Array<Secret<U8>, 8>, guess: &Array<U8, 8>): Bool {
+  for (i in 0u32 until 8u32) {
+    if (pin[i] != guess[i]) { return false }
+  }
+  true
+}
+```
+
+```console
+$ clever check pin-secret.clvr
+pin-secret.clvr:3:9: no secret control flow: secret condition of `if` / `when`; use `select(c, a, b)` (in `checkPin`)
+```
+
+## Fast
+
+| | CleverLang | Against |
+|---|---:|---|
+| Native backend, five suites, ARM64 | **0.970×** the CPU time | Apple Clang 21, ThinLTO |
+| ML-KEM-768 encapsulation | **6.70 µs** | liboqs 10.81 µs, OpenSSL 14.68 µs |
+| ML-DSA-65 signing | **85.25 µs** | liboqs 92.41 µs, OpenSSL 346.35 µs |
+| TLS 1.3 handshake | **101.5 µs** | OpenSSL 220.2 µs, rustls 93.9 µs |
+| `F64` formatting, 10⁵ values | **1,233 µs** | `ryu` 2,359 µs |
+| UTF-8 validation, 1 MiB | **67–72 µs** | Rust `std` 584–816 µs, `simdutf8` 66–70 µs |
+
+Measured on an Apple M5 Max. Where it loses: native code on Linux x86-64 trails Clang 18 at 1.012×, and the TLS handshake is 6–7% behind rustls. Every row, with its method and receipt, is in [BENCHMARKS.md](BENCHMARKS.md).
+
+## Wave one: post-quantum
+
+CleverLang launches in waves of real software, raced against what it replaces.
+
+| | |
+|---|---|
+| [clever-pq](https://github.com/cleverlang/clever-pq) | ML-KEM and ML-DSA (FIPS 203, 204): 51 wins and 0 losses across 15 operations against OpenSSL, liboqs, RustCrypto and libcrux |
+| [clever-tls13](https://github.com/cleverlang/clever-tls13) | TLS 1.3 with the X25519MLKEM768 hybrid key exchange, at 2.17× OpenSSL's handshake speed |
+
+More waves follow: the network, the foundations, data and media. The compiler itself is also written in CleverLang: [cleverc](https://github.com/cleverlang/cleverc) runs in your browser (experimental).
+
+## Get started
 
 ```sh
-# Parse, type-check, ownership-check, and secrecy-check
-clever check examples/goldilocks_laws.clvr
+curl -fsSL https://cleverlang.org/install.sh | sh      # macOS ARM64 and Linux x86-64
+```
 
-# Run a function in the interpreter (traps exit with code 3)
-clever run examples/goldilocks.clvr gl_mul 18446744069414584320 2
-clever run examples/goldilocks.clvr gl_add_raw 18446744073709551615 18446744073709551615
-# -> trap: overflow
+Or build from source with [Lean 4.34](lean-toolchain) (via [elan](https://github.com/leanprover/elan)), `clang` and Node 24:
 
-# Prove all laws (Clever kernel + Lean model) and write a proof manifest
-clever prove examples/goldilocks_laws.clvr -o goldilocks.proofs.json
-
-# Print the itemized trust report for the native C build
-clever trust examples/goldilocks_laws.clvr --use-proofs goldilocks.proofs.json
-
-# Every check at once, with a JSON receipt; and which changes the laws would not notice
-clever gate examples/goldilocks_laws.clvr -o receipt.json
-clever mutate examples/goldilocks_laws.clvr --fn canon
-
-# Compile to C, WebAssembly, JavaScript, or a standalone native executable
-clever c examples/goldilocks.clvr -o goldilocks.c
-clever wasm examples/goldilocks.clvr -o goldilocks.wasm
-clever js examples/goldilocks.clvr -o goldilocks.mjs
+```sh
+lake build                                   # .lake/build/bin/clever
+clever check examples/goldilocks_laws.clvr   # types, ownership, secrets
+clever prove examples/goldilocks_laws.clvr   # prove every law
 clever c tests/io/hello.clvr --exe -o hello && ./hello
 ```
 
----
+Then read [the book](docs/book/README.md): a [quickstart](docs/book/01-quickstart.md), a [language tour](docs/book/02-language-tour.md), and a guide [for Rust, Kotlin and Lean programmers](docs/book/07-coming-from-rust-kotlin-lean.md).
 
-## v0.1 Support Matrix
+## Learn more
 
-| Area | Status | Notes |
-|---|---|---|
-| **C backend (`clever c`)** | Supported | Linux & macOS (`clang` / `gcc`, C11); `--exe`, `--caps=host`, `--trap=return`, `-g`. |
-| **WebAssembly (`clever wasm`)** | Supported | Freestanding wasm32 C linked by `clang` + `wasm-ld`; `--heap=host`, `--trap=return`. |
-| **WebAssembly, direct (`clever wasm --direct`)** | Supported (opt-in) | Clever's own Wasm 2.0 emitter, no clang/LLVM/wasm-opt; proved (`emitWasm_sound`, [docs/perf/WASM-DIRECT.md](docs/perf/WASM-DIRECT.md)); no float primitives yet. |
-| **JavaScript (`clever js`)** | Supported | Standalone ES modules; 64/128-bit arithmetic legalized to 32-bit limbs (`w32`); `-g` source maps. |
-| **Lean 4 model (`clever lean`)** | Supported | Core Lean 4.34 model with `#eval` differential testing and `proof by lean:` theorem checking. |
-| **Metal GPU (`clever metal`)** | macOS only | `par(gpu) for` AOT `.metallib` (via `xcrun metal`) or `--msl-source`; exact soft-float `F32` & opt-in `FastF32`. |
-| **CUDA GPU (`clever cuda`)** | Supported (NVIDIA host) | `par(gpu) for` and `kernel fun` as CUDA C++: device buffers, queued launches, launch graphs, warp reductions; tested on a CUDA GPU by `tests/cuda/run.sh` (skipped without one, so not part of CI). |
-| **WGSL (`clever wgsl`)** | Shader output only | WebGPU WGSL compute shaders, checked structurally (and by `naga`/`tint` when installed); no host runtime, not run on a device in the suite. |
-| **Freestanding C (`clever c --freestanding`)** | Supported | C11 without libc, heap or runtime; the build fails if a heap operation or a trap remains. `Mmio` capability (register bounds and alignment proven), `std::dma`, and three drivers: PL011 UART, VirtIO ring, NVMe queues ([guide](docs/guides/freestanding-drivers.md)). |
-| **Async runtime (`suspend`)** | Linux & macOS | Work-stealing tasks (Chase–Lev deques) over a kqueue / epoll reactor: non-blocking `Net`, `Clock` timers, channels ([`lib/std/async.clvr`](lib/std/async.clvr)); `-DCLEVER_SIM` and `clever sim` run the same program deterministically. The suite runs it on macOS, with ASan, UBSan and TSan. |
-| **Clever kernel (`proof by bv` / scripts)** | Supported | Word kernel (`FromCoreSound` proven against `CoreSem`) & data kernel (enums, `&mut`, loops, `Bytes`, arrays; tested via `rec-diff`). |
-| **Translation validation (`--tv`)** | On by default | Per-function refinement check on `Optimize` + certificate-checked linear check elimination (`--tv=strict` in CI). |
-| **IDE & Developer Tools** | Supported | `clever fmt`, `clever lsp`, VS Code extension ([`editors/`](editors/)), `clever script` (`.clvs`), `clever header` / `clever rust`. |
-
----
-
-## Documentation Book (`docs/book/`)
-
-New to Clever? Read the unified v0.1 book in order — every code snippet is automatically checked by [`tools/check_docs.py`](tools/check_docs.py):
-
-1. [Quickstart](docs/book/01-quickstart.md) — Install, first verified program, and compiling to C / Wasm / JS
-2. [Language Tour](docs/book/02-language-tour.md) — `val`/`var`, checked arithmetic, `data`, `enum`, `when`, `Option`/`Result`, generics, traits, `@derive`, collections
-3. [Second-Class Borrows](docs/book/03-second-class-borrows.md) — Ownership without lifetimes, `&T`/`&mut T`, CoW `rc == 1`, state-passing equivalence
-4. [Proving & Trust Reports](docs/book/04-proving-and-trust.md) — `law`, contracts, `invariant`, `@noabort`, `bv`/scripts/Lean, `clever laws`, `clever trust`, `clever.lock`
-5. [Capabilities, Concurrency & GPU](docs/book/05-capabilities-concurrency-gpu.md) — `Io`/`Fs`/`Net`/`Clock`/`Rng`, deterministic simulation, `par for`, `suspend`/`Actor`/`Locked`/`Atomic`, Metal GPU
-6. [Constant-Time Cryptography](docs/book/06-constant-time-crypto.md) — `Secret<T>`, `declassify`, `clever secrets`, parametric modules, `const fun`, `@hw` & `@native`
-7. [Coming from Rust, Kotlin, or Lean](docs/book/07-coming-from-rust-kotlin-lean.md) — Mental-model Rosetta Stone
-8. [v0.1 Single-Page Reference](docs/book/08-v01-reference.md) — Concise syntax, operators, types, attributes, and CLI cheatsheet
-
----
-
-## Testing & Verification
-
-```sh
-tests/run.sh                    # Fast tier (< 5 min): interp, C, Wasm, JS, std laws, feature suites
-tests/run.sh --tier full        # Full tier: adds reference interp check, Lean model, ASan/TSan, kernel sweeps
-proofs/check.sh                 # Law model checks, axiom audits, planted mutants
-python3 tools/check_docs.py     # Doc-tests every Clever snippet & link in README.md and docs/book/
-```
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full architecture map and contributor workflow, [SECURITY.md](SECURITY.md) for the explicit TCB and threat model, and [docs/README.md](docs/README.md) for specifications (`docs/spec/`) and internals.
+[What is proved, and what is trusted](docs/verification.md) · [Security](SECURITY.md) · [Vision](docs/VISION.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 ## License
 
-CleverLang is licensed under the [Apache License 2.0 with LLVM Exceptions](LICENSE) (`Apache-2.0 WITH LLVM-exception`), the license LLVM uses. It covers every version of this repository, including commits made before the license file was added. Programs you compile with CleverLang carry no obligations from the parts of the standard library and runtime the compiler embeds in them. Third-party material and its licenses are listed in [NOTICE](NOTICE).
+CleverLang is licensed under the [Apache License 2.0 with LLVM Exceptions](LICENSE), the license LLVM uses. It covers every version of this repository, including commits made before the license file was added. Programs you compile with CleverLang carry no obligations from the parts of the standard library and runtime the compiler embeds in them. Third-party material is listed in [NOTICE](NOTICE).
