@@ -6,6 +6,9 @@ Checked arithmetic and bounds are on by default and removed only where proven un
 
 [Read the v0.1 Book](docs/book/README.md) · [5-Minute Quickstart](#5-minute-quickstart) · [Headline Performance](#headline-performance) · [Security & TCB](SECURITY.md) · [Changelog](CHANGELOG.md)
 
+**Beta.** CleverLang 0.1 is beta software. The language, standard library and tools are tested and
+used to build real programs, but names and interfaces may still change before 1.0.
+
 ---
 
 ## Clever in 15 Lines
