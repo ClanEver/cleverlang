@@ -184,3 +184,7 @@ python3 tools/check_docs.py     # Doc-tests every Clever snippet & link in READM
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full architecture map and contributor workflow, [SECURITY.md](SECURITY.md) for the explicit TCB and threat model, and [docs/README.md](docs/README.md) for specifications (`docs/spec/`) and internals.
+
+## License
+
+CleverLang is licensed under the [Apache License 2.0 with LLVM Exceptions](LICENSE) (`Apache-2.0 WITH LLVM-exception`), the license LLVM uses. It covers every version of this repository, including commits made before the license file was added. Programs you compile with CleverLang carry no obligations from the parts of the standard library and runtime the compiler embeds in them. Third-party material and its licenses are listed in [NOTICE](NOTICE).

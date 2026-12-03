@@ -165,3 +165,7 @@ When adding or editing laws:
   2. `tests/run.sh` (fast tier green)
   3. `python3 tools/check_docs.py` (if touching `README.md` or `docs/book/`)
   4. `proofs/check.sh` (if touching proofs, kernel, or `LeanModel`)
+
+## License
+
+By contributing you agree that your contributions are licensed under the [Apache License 2.0 with LLVM Exceptions](LICENSE), as section 5 of that license provides.

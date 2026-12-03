@@ -1,0 +1,36 @@
+CleverLang
+Copyright 2026 The CleverLang Authors
+
+Licensed under the Apache License, Version 2.0, with LLVM Exceptions
+(SPDX: Apache-2.0 WITH LLVM-exception). See LICENSE. The license applies to every
+version of this repository, including every commit made before LICENSE was added.
+
+Under the LLVM Exceptions, parts of the CleverLang standard library or runtime that
+the compiler embeds in your compiled program may be redistributed in that program
+without carrying this license or this notice. The third-party material below keeps
+its own license.
+
+
+Third-party material
+--------------------
+
+simdutf (MIT License, Copyright 2021 The simdutf authors)
+  The UTF-8 classification tables of the Keiser-Lemire lookup algorithm.
+  Used in Clever/Prelude/text.clvr (the standard library's vector UTF-8 validator),
+  bench/utf8/validate.clvr and bench/json/json.clvr. The MIT license text and the
+  source commit are in bench/utf8/NOTICE. A program that compiles in this validator
+  contains material under simdutf's MIT license.
+
+simdjson (MIT License, Copyright 2018-2025 The simdjson authors)
+  The stage 1 formulas and the two-table lane compaction followed in
+  bench/json/json.clvr. See bench/json/NOTICE.
+
+Test vectors (used by the test suite only; not part of the compiler, standard
+library or runtime). Sources and commits are listed in tests/crypto/README.md.
+  - Project Wycheproof (C2SP), Apache License 2.0: tests/vectors/crypto/*_test.json
+  - NIST ACVP-Server (U.S. Government work): tests/vectors/crypto/mlkem768_acvp.json
+  - RFC 8032 examples (IETF Trust): tests/vectors/crypto/rfc8032_*.json
+  - go-ethereum, GNU LGPL v3: tests/vectors/crypto/geth_bn256Pairing.json
+  - Plonky3 (p3-goldilocks 0.8.0) Poseidon2 constants and outputs, MIT or Apache 2.0:
+    tests/vectors/poseidon2_*
+  - NIST CAVP SHA test vectors (U.S. Government work): tests/vectors/nist-sha/
