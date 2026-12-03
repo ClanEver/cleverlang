@@ -69,7 +69,7 @@ Run `clever secrets F.clvr` to print every function touching `Secret<..>`, every
 clever secrets lib/crypto/x25519.clvr
 ```
 
-Remember the explicit boundary documented in [SECURITY.md](../../SECURITY.md): `Secret<T>` checks the source semantics and emits compiler barriers; it does not formally verify clang's backend, microarchitectural speculation, or automatic memory zeroization.
+Remember the boundary documented in [SECURITY.md](../../SECURITY.md): `Secret<T>` checks the source semantics and emits compiler barriers, and the stack a secret computation used is zeroed when it returns (on by default; `--no-zeroize-secrets` turns it off). None of this is a proof about clang's backend or about speculation in the CPU; `clever secrets F --verify-bin` checks the AArch64 code of one build.
 
 ---
 
