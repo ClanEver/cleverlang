@@ -6,9 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-## [0.1.0] — Initial Public Release
+## [0.1.0] — 2026-12-03
 
-First public release of **Clever**, a verified systems language implemented in Lean 4 (`v4.34.0`, core Lean only, no Mathlib).
+First public release of Clever, a verified systems language implemented in Lean 4 (`v4.34.0`, core Lean only, no Mathlib). 0.1 is a beta: the language, standard library and tools are tested and used to build real programs, but names and interfaces may still change before 1.0.
 
 ### Language & Type System
 - **Surface syntax:** Kotlin-inspired ergonomics with `val`/`var`, `fun`, `data` records with `copy`, algebraic `enum`s with exhaustive `when`, nullable `Option` (`T?`, `?.`, `?:`, `!!`, smart casts), `Result<T, E>` with `?`, tuples, string templates (`"$x"`), byte/hex literals (`b"..."`, `x"..."`), and extension methods.
@@ -28,21 +28,23 @@ First public release of **Clever**, a verified systems language implemented in L
   - **Lean 4 escape hatch** (`proof by lean:`) checked against the generated Lean model with strict axiom auditing (`propext`, `Classical.choice`, `Quot.sound` only).
 - **Proof-guided optimization (`--use-proofs`):** Proven `ensures` clauses and loop invariants feed into the optimizer to eliminate runtime checks, guarded by source content hashes.
 - **Translation validation (`--tv=on` / `--tv=strict`):** Per-function refinement validation of Flow optimizations and certificate-checked linear check elimination.
+- **Secret hygiene:** the stack used by a secret computation is erased when it returns (on by default, `--no-zeroize-secrets` turns it off); `--dit` sets the Arm DIT bit around secret exports; `clever secrets --verify-bin` checks the AArch64 code clang produced.
+- **Kernel sandbox (`--sandbox`):** an executable asks macOS Seatbelt or Linux Landlock and seccomp to deny what the capabilities reachable from `main` do not need.
 - **Per-build trust reports (`clever trust`, `--trust-report`):** Deterministic text and JSON breakdown of `proven`, `checked`, `tested`, `assumed`, and `trusted` items.
 - **Law quality & testing tools:** `clever test`, `clever laws --explain|--vacuity|--cex`, `clever spec-mutate`, and `clever equiv`.
-- **Packages & semantic lockfile:** `clever.toml` manifests, content-addressed `clever fetch`, hermetic `clever build`, and trust-surface-pinning `clever.lock` (`clever lock`, `clever update --review`).
+- **Packages & semantic lockfile:** `clever.toml` manifests and workspaces, content-addressed `clever fetch`, `clever build` with `--dev`, `--release`, `--asan` and `--freestanding` profiles and incremental caches, capability budgets on dependencies, and trust-surface-pinning `clever.lock` (`clever lock`, `clever update --review`).
 
 ### Compilation Targets & Tooling
-- **Five backends from one source:** Native C (`clever c`, `--exe`, `--caps=host`, `--trap=return`), WebAssembly (`clever wasm` via freestanding wasm32 C + clang/LLVM), ES-module JavaScript (`clever js` with 32-bit limb legalization), Apple Metal (`clever metal` AOT `.metallib` or `--msl-source`), and Lean 4 (`clever lean`).
+- **Targets from one source:** native C (`clever c`, `--exe`, `--caps=host`, `--trap=return`, `--freestanding` for code without libc), WebAssembly (`clever wasm` through freestanding wasm32 C and clang, or `--direct` through Clever's own proven emitter), ES-module JavaScript (`clever js` with 32-bit limb legalization), Apple Metal (`clever metal`, AOT `.metallib` or `--msl-source`), CUDA (`clever cuda`), WGSL compute shaders (`clever wgsl`, shader output only), and Lean 4 (`clever lean`).
 - **FFI & developer tooling:** `clever header` (C headers with `_Static_assert` layout checks), `clever rust` (`#[repr(C)]` Rust bindings), `clever fmt`, `clever lsp`, `clever script` / `clever promote` (`.clvs`), `clever checks`, `clever profile`, `clever asm`, and VS Code extension (`editors/`).
 
-### Libraries & Applications
+### Libraries
 - **`lib/std`:** Strings, Schubfach/fast `F64` & `U64` formatting/parsing, SIMD UTF-8 validation & Base64, `HashMap`, `collections` (sorting, binary search, `Deque`, `MinHeap`), `json` (arena `JsonValue` + typed `Codec<Json>`), `hash` (FoldHasher, SipHash), `math`, `path`, `time`, `io`, `log`, `bignum`.
 - **`lib/crypto`:** Constant-time and high-speed implementations of SHA-256, SHA-512, BLAKE2b, BLAKE2s, Keccak/SHA3, ChaCha20-Poly1305, X25519, Ed25519, X448, Ed448, ML-KEM-768, Goldilocks / Poseidon2, secp256k1, P-256, Pasta / Vesta MSM, BN254, BLS12-381, Groth16, and SafeGCD.
-- **`apps/kv`:** Full Redis-compatible RESP2 key-value server written in Clever with `@noabort`-verified incremental parser, single-loop, locked-stripe (`--threads`), share-nothing sharded (`--shards`), and AOF persistence modes.
 
 ### Known Limitations in v0.1
-- GPU target is macOS Metal only (`clever wgsl` and CUDA are planned post-v0.1).
+- CUDA output is run on a GPU only by `tests/cuda/run.sh`, which skips without one, so it is not part of CI. `clever wgsl` emits shaders with no host runtime, and they are not run on a device in the suite.
+- `clever wasm --direct` does not emit float primitives yet.
 - `Lower` loop expansion and target printers are differentially tested rather than formally verified.
-- `Map<String, Buf<U64>>` (byte-string keys) currently trails Rust `BTreeMap` + mimalloc; tracked in [docs/perf/MAP.md](docs/perf/MAP.md).
+- `Map<String, Buf<U64>>` trailed Rust `BTreeMap` with mimalloc (1.39–1.88×) before keys got inline prefixes; it now beats `BTreeMap` with the system allocator and has not been re-measured against mimalloc ([docs/perf/MAP.md](docs/perf/MAP.md)).
 - Some standard library and crypto laws remain property-tested (`clever test`) rather than kernel/Lean-proven; full itemized status is maintained in [docs/guides/PROOF_STATUS.md](docs/guides/PROOF_STATUS.md).

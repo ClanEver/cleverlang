@@ -1,4 +1,8 @@
-# docs/internals/lower.md — Lower + Legalize: conventions other components must match, requests
+# Lower and Legalize: conventions other parts of the compiler rely on
+
+Exported functions keep their source names as symbols. In C, `Bool` is `uint8_t`, `U128` is
+`unsigned __int128` and `Unit` is `void` (`clever header` writes the prototypes); the wasm and
+JS argument conventions are rule 5 below.
 
 ## Conventions decided by Lower (Interp `runFunction`, C, wasm emitter need these)
 
@@ -7,7 +11,7 @@
    to borrowed `Unit` too.)
 2. **sret for imports.** An `extern fun` with an aggregate result gets the same hidden first
    `ptr` parameter as `Func.sret`, but `Import` has no flag recording it.
-   *Request (IR.lean):* add `sret : Bool := false` to `structure Import` so backends need not
+   *Open (IR.lean):* add `sret : Bool := false` to `structure Import` so backends need not
    re-derive it from Core. Lower would set it. Diff:
    ```lean
    structure Import where

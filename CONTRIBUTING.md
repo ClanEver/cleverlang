@@ -56,8 +56,11 @@ Flow (Structured SSA)
   ▼
 Targets
      Clever/Backend/C.lean       Native C & freestanding wasm32 C
+     Clever/Backend/WasmDirect.lean, WasmIsel.lean, WasmPasses/   Wasm 2.0 directly (`--direct`), proofs in WasmProofs/
      Clever/Backend/Js.lean      ES module JS (32-bit limbs)
      Clever/Backend/Metal.lean   Metal Shading Language (.metallib / source)
+     Clever/Backend/Cuda.lean    CUDA C++
+     Clever/Backend/WGSL.lean    WebGPU compute shaders
 ```
 
 Top-level layout:
@@ -69,11 +72,10 @@ Top-level layout:
 | [`lib/std/`](lib/std/) | Standard library (strings, collections, JSON, Base64, HashMap, I/O, math, time, path, log) |
 | [`lib/crypto/`](lib/crypto/) | Cryptographic primitives and curve kit (SHA-2/3, BLAKE2, ChaCha20-Poly1305, X25519/Ed25519, ML-KEM-768, curves, pairings) |
 | [`examples/`](examples/) | Annotated starter programs (Goldilocks field, Poseidon2, parallel Merkle hashing) |
-| [`apps/kv/`](apps/kv/) | Redis-compatible RESP2 server written in Clever |
 | [`tests/`](tests/) | Differential test cases (`.clvr` / `.expect` / `.err`), feature suites, and Python reference models |
 | [`proofs/`](proofs/) | Proof verification scripts, Gate 0 metatheory (`proofs/gate0/`), and axiom audits |
 | [`tools/`](tools/) | Differential test runner (`difftest.py`), fuzzer (`tools/fuzz/`), doc-tester (`check_docs.py`), profiler/asm helpers |
-| [`docs/`](docs/) | v0.1 Book ([`docs/book/`](docs/book/)), specifications ([`docs/spec/`](docs/spec/)), guides, internals, and perf reports |
+| [`docs/`](docs/README.md) | The book, the vision, what is verified, guides, internals notes, measurement notes and the implementer specifications |
 
 ### Package builds and caches
 
@@ -121,7 +123,7 @@ tests/run.sh
 ```
 
 ### Full tier (comprehensive — before releases or after major batches)
-Adds the reference interpreter cross-check (`--interp=check`), Lean model `#eval` checks, ASan/UBSan/TSan runtime builds, heap poison tests, `apps/kv`, kernel sweeps, deterministic simulation, formatter perturbations, and trust golden checks:
+Adds the reference interpreter cross-check (`--interp=check`), Lean model `#eval` checks, ASan/UBSan/TSan runtime builds, heap poison tests, kernel sweeps, deterministic simulation, formatter perturbations, and trust golden checks:
 
 ```sh
 tests/run.sh --tier full
@@ -182,7 +184,7 @@ When adding or editing laws:
 
 - Benchmarks live under [`bench/`](bench/) and are never run as a per-commit gate.
 - Always compare against the fastest fair configuration of each competitor in the same run (e.g. Rust `--release` with fat LTO and `-C target-cpu=native`), alternating runs across fresh processes.
-- Commit summary tables to [`docs/perf/`](docs/perf/) — never raw JSON sample dumps.
+- Put the result in [`BENCHMARKS.md`](BENCHMARKS.md) with its date, machine, baseline and losses, replacing the older row; put the method in a note under [`docs/perf/`](docs/README.md) and only the raw data that note cites under `docs/perf/data/`.
 - Report ties and losses as plainly as wins, along with host load averages.
 
 ---

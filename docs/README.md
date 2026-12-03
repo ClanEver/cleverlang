@@ -1,20 +1,23 @@
-# Clever Documentation
+# Documentation
 
-Start with the **[Clever v0.1 Book](book/README.md)** — a unified, doc-tested guide covering
-installation, the language, second-class borrows, proofs and trust reports, capabilities,
-concurrency, GPU kernels, constant-time cryptography, and a single-page v0.1 reference.
+Start with the [book](book/README.md). Every Clever snippet in it is compiled, and every law
+proved, by `tools/check_docs.py`.
 
-| Section | What's inside |
+| Where | What |
 |---|---|
-| **[book/](book/README.md)** | **Start here.** The unified v0.1 book (8 chapters, every code snippet verified by `tools/check_docs.py`). |
-| **[guides/](guides/)** | Operational guides: [DEBUGGING](guides/DEBUGGING.md) (`-g`, source maps, lldb/gdb), [OPTIMIZER](guides/OPTIMIZER.md) (passes, `clever checks`, `--opt-off`), [GATE](guides/GATE.md) (`clever gate`, `clever mutate`), and [PROOF_STATUS](guides/PROOF_STATUS.md) (every repository law and how it is discharged). |
-| **[perf/](perf/)** | Measured comparisons against Rust, C, OpenSSL, AWS-LC, Valkey, and Plonky3: [SCOREBOARD](perf/SCOREBOARD.md), [TEXT](perf/TEXT.md), [MAP](perf/MAP.md), and [PERF](perf/PERF.md). |
-| **[internals/](internals/)** | Compiler design notes: [lower](internals/lower.md) (Core → Flow), [leanmodel](internals/leanmodel.md) (Lean 4 model generation), and [programs](internals/programs.md) (program structure & driver). |
-| **[spec/](spec/)** | Formal engineering contracts in chronological order: [SPEC-v0](spec/SPEC-v0.md), [SPEC-v1](spec/SPEC-v1.md), [SPEC-v2](spec/SPEC-v2.md), [SPEC-v3](spec/SPEC-v3.md), and [GATE0](spec/GATE0.md) (kernel metatheory). Each section records what was built. |
-| **[vision/](vision/)** | Why Clever exists and design rationale: [THESIS](vision/THESIS.md), [PITCH](vision/PITCH.md), [DESIGN](vision/DESIGN.md), and [ROADMAP](vision/ROADMAP.md). |
+| [book/](book/README.md) | The language, chapter by chapter, ending with a one-page reference |
+| [VISION.md](VISION.md) | Why Clever exists and the rules its design is judged by |
+| [verification.md](verification.md) | What is proven, about what, and how to check it again |
+| [guides/GATE.md](guides/GATE.md) | `clever gate` (every check, one receipt) and `clever mutate` |
+| [guides/DEBUGGING.md](guides/DEBUGGING.md) | Error messages, `-g`, source maps, lldb and gdb |
+| [guides/OPTIMIZER.md](guides/OPTIMIZER.md) | The Flow optimizer, `--no-opt`, `--opt-off`, translation validation |
+| [guides/freestanding-drivers.md](guides/freestanding-drivers.md) | `--freestanding`, `Mmio` and the three example drivers |
+| [guides/PROOF_STATUS.md](guides/PROOF_STATUS.md) | Every law in the repository and how it is discharged |
+| [internals/](internals/lower.md) | Notes on [Lower and Legalize](internals/lower.md), [the Lean model](internals/leanmodel.md) and [the two wasm routes](internals/wasm.md) |
+| [perf/](perf/SCOREBOARD.md) | The measurement notes behind [BENCHMARKS.md](../BENCHMARKS.md): [SCOREBOARD](perf/SCOREBOARD.md), [TEXT](perf/TEXT.md), [MAP](perf/MAP.md), [HASHMAP](perf/HASHMAP.md), [WASM-DIRECT](perf/WASM-DIRECT.md), [JS](perf/JS.md), [CUDA-BLACKWELL](perf/CUDA-BLACKWELL.md); and the records [X25519](perf/X25519.md) and [VESTA-GAP](perf/VESTA-GAP.md) that code comments cite |
+| [spec/](spec/README.md) | The implementer specifications the source cites by section |
 
-Also at the repository root:
-- **[README.md](../README.md)** — Overview, headline benchmarks, 5-minute quickstart, and v0.1 support matrix.
-- **[SECURITY.md](../SECURITY.md)** — Explicit Trusted Computing Base (TCB), guarantees, and vulnerability reporting.
-- **[CONTRIBUTING.md](../CONTRIBUTING.md)** — Build instructions, compiler architecture map, test tiers, and proof/mutant workflow.
-- **[CHANGELOG.md](../CHANGELOG.md)** — v0.1.0 release notes.
+At the repository root: [README.md](../README.md), [BENCHMARKS.md](../BENCHMARKS.md),
+[CONTRIBUTING.md](../CONTRIBUTING.md) (build, layout, tests, proofs, caches),
+[SECURITY.md](../SECURITY.md) (the trusted base and how to report a vulnerability) and
+[CHANGELOG.md](../CHANGELOG.md).

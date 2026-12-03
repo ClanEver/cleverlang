@@ -6,6 +6,8 @@ borrows (ownership without lifetimes), and machine-checked laws next to the code
 Every Clever code snippet in this book is automatically compiled and checked (and law blocks
 proved) by [`tools/check_docs.py`](../../tools/check_docs.py) against `.lake/build/bin/clever`.
 
+Clever 0.1 is beta software: names and interfaces may still change before 1.0.
+
 ---
 
 ## Chapters

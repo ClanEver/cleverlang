@@ -2,9 +2,9 @@
 
 **Verified systems speed without Rust's lifetimes.**
 Clever pairs Kotlin ergonomics with second-class borrows (passed down, never stored or returned) and keeps machine-checked laws right beside the code they specify.
-Checked arithmetic and bounds are on by default and removed only where proven unnecessary — compiled from one source to **C, WebAssembly, JavaScript, Metal GPU, and Lean 4**.
+Checked arithmetic and bounds are on by default and removed only where proven unnecessary. One source compiles to C, WebAssembly, JavaScript, Metal and CUDA GPU code, WGSL shaders and a Lean 4 model.
 
-[Read the v0.1 Book](docs/book/README.md) · [5-Minute Quickstart](#5-minute-quickstart) · [Headline Performance](#headline-performance) · [Security & TCB](SECURITY.md) · [Changelog](CHANGELOG.md)
+[Read the v0.1 Book](docs/book/README.md) · [5-Minute Quickstart](#5-minute-quickstart) · [Benchmarks](BENCHMARKS.md) · [What is verified](docs/verification.md) · [Security & TCB](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 **Beta.** CleverLang 0.1 is beta software. The language, standard library and tools are tested and
 used to build real programs, but names and interfaces may still change before 1.0.
@@ -62,7 +62,7 @@ Clever is designed for **value-oriented systems software** — cryptography, cod
 | **Proofs next to code** | Built-in `law` + `requires`/`ensures` (kernel `bv`/scripts + Lean 4) | External tools (Kani, Verus, Prusti) | Comptime assertions only | Full dependent type theory (prover first) | Built-in SMT (Z3) |
 | **Constant-time crypto** | Built-in `Secret<T>` + `declassify` + `clever secrets` | Library convention (`subtle`) | Manual | N/A | Manual / external |
 | **Capabilities / Supply chain** | No ambient authority (`main(io: Io)`); `clever.lock` pins trust surface | Ambient std I/O; build scripts (`build.rs`) | Allocator/IO params; build.zig | Ambient `IO` | Host language |
-| **Targets from one source** | C, Wasm (LLVM), JS, Metal GPU, Lean 4 | LLVM targets | LLVM / self-hosted | C (runtime) | C# / Go / JS / Rust (Verus) |
+| **Targets from one source** | C, Wasm (LLVM or Clever's own emitter), JS, Metal and CUDA GPUs, WGSL, Lean 4 | LLVM targets | LLVM / self-hosted | C (runtime) | C# / Go / JS / Rust (Verus) |
 | **Best fit** | Verified crypto, parsers, STFs, servers, GPU kernels | OS kernels, drivers, allocators, mature ecosystem | Low-level C interop, manual control | Formal mathematics & theorem proving | Deep functional verification (SMT) |
 
 Where Rust remains the better choice: raw-memory systems code (OS kernels, device drivers, intrusive linked lists, custom allocators), reference-graph designs that store long-lived borrows, and ecosystem maturity.
@@ -71,32 +71,31 @@ Where Rust remains the better choice: raw-memory systems code (OS kernels, devic
 
 ## Headline Performance
 
-Measured on **Apple M5 Max** (18 cores: 6 P + 12 E), macOS, `clever c` with `clang -O3 -mcpu=native` against each competitor's fastest configuration (Rust `--release` with fat LTO and `-C target-cpu=native`, single-threaded unless noted). Ratio = `Clever / competitor` (**< 1.00× means Clever is faster**; within 5% is a tie). Full protocols, load averages, and raw methodology live in [docs/perf/SCOREBOARD.md](docs/perf/SCOREBOARD.md), [docs/perf/TEXT.md](docs/perf/TEXT.md), [docs/perf/MAP.md](docs/perf/MAP.md), and [apps/kv/README.md](apps/kv/README.md).
+Measured on an Apple M5 Max (18 cores: 6 P + 12 E), macOS, `clever c` with `clang -O3 -mcpu=native` against each competitor's fastest configuration (Rust `--release` with fat LTO and `-C target-cpu=native`, single-threaded unless noted). Ratio = Clever's time / the competitor's (below 1 means Clever is faster; within 5% is a tie). Every table, with its date, method and losses, is in [BENCHMARKS.md](BENCHMARKS.md), which also has the programs built with CleverLang: a native backend, Redis and SQLite engines, LLM inference and a zkVM.
 
 | Domain | Workload | Clever | Competitor | Ratio | Verdict |
 |---|---|---:|---|---:|---|
-| **Crypto** | SHA-256 (1 MiB) | 334.8 us | Rust `sha2` hw / OpenSSL EVP (330.9 / 337.3 us) | 1.00× | Tie |
-| **Crypto** | SHA3-256 (64 B / 1 MiB) | 123.9 ns / 974 us | Rust `sha3` asm (136.9 ns / 989 us) | 0.91× / 0.98× | **Win** / Tie |
-| **Crypto** | X25519 | 12.56 us | `curve25519-dalek` / AWS-LC asm (18.88 / 11.75 us) | 0.67× / 1.07× | **Win** / Loss |
-| **Crypto** | Ed25519 verify | 19.00 us | `ed25519-dalek` / AWS-LC asm (21.58 / 19.49 us) | 0.87× / 0.98× | **Win** / Tie |
-| **Crypto** | ML-KEM-768 keygen / encaps / decaps | 6.59 / 7.51 / 8.32 us | `libcrux-ml-kem` NEON (10.07 / 8.42 / 8.98 us) | 0.66× / 0.89× / 0.93× | **Win** |
-| **Crypto** | Poseidon2 (lazy / canonical) | 590 ns / 2,334 ns | Plonky3 `p3-goldilocks` 0.8.0 (694–706 ns) | 0.85× / 3.31× | **Win** / Loss |
-| **Crypto** | Vesta MSM 16,384 (1 thread) | 24.3 ms | Zakura generic (28.0 ms) | 0.87× | **Win** |
-| **Crypto** | secp256k1 ECDH | 23.12 us | RustCrypto `k256` / AWS-LC (19.38 / 74.89 us) | 1.20× / 0.31× | Loss / **Win** |
-| **Crypto** | P-256 ECDH | 22.53 us | RustCrypto `p256` / AWS-LC asm (64.68 / 19.67 us) | 0.35× / 1.15× | **Win** / Loss |
-| **Crypto** | BLS12-381 pairing | 262.4 us | `blst` 0.3.16 asm (290.8 us) | 0.90× | **Win** |
-| **Text** | `F64` format (10^5 random) | 1,233 us | `ryu` / `zmij` (2,359 / 1,863 us) | 0.52× / 0.68× | **Win** |
-| **Text** | `U64` format (10^5 mixed) | 308 us | `itoa` (1,052 us) | 0.29× | **Win** |
-| **Text** | `U64` parse (10^5 uniform) | 981 us | `atoi_simd` / Rust `std` (1,155 / 1,675 us) | 0.86× / 0.59× | **Win** |
-| **Text** | UTF-8 validate (1 MiB Latin/CJK/emoji) | 67–72 us | Rust `std` / `simdutf8` NEON (584–816 / 66–70 us) | 0.09–0.13× / 1.02× | **Win** / Tie |
-| **Text** | Base64 encode / decode (1 MiB) | 61.4 / 81.2 us | `base64-simd` NEON (82–89 / 117 us) | 0.72× / 0.69× | **Win** |
-| **JSON** | `JsonValue` parse (twitter/canada/citm) | 0.43 / 1.69 / 0.93 ms | `serde_json` / `sonic-rs` | 0.43–0.52× / 1.11–1.57× | **Win** / Loss |
-| **Map** | `Map<U64, U64>` (10^4–10^6 keys) | B+tree | Rust `BTreeMap` (faster of sys / mimalloc) | 0.59–0.82× | **Win** *(10^3 iter: 1.14×)* |
-| **Map** | `Map<String, Buf<U64>>` (10^3–10^6) | B+tree | Rust `BTreeMap`, system allocator (aarch64 Linux host, 2026-11-21) | 0.38–0.65× | **Win** against the system allocator *(the 1.39–1.88× loss against mimalloc on the M5 Max predates this change and has not been re-measured)* |
-| **Parallel** | Fork-join (`par for`, 18 threads) | tree / queens / sort | Rust `rayon` (same algorithm) | 0.57–0.95× | **Win** *(fib cut 22: 1.16×)* |
-| **Async** | `suspend` tasks (18 threads) | pipeline / fanout / crawl | Rust `tokio` | 0.48–1.00× | **Win** / Tie *(tiny crawl: 1.17×)* |
-| **GPU** | Metal n-body (16,384 bodies) | 10.5 ms (`F32`) / 2.3 ms (`FastF32`) | CPU single-core `clever c` (202 ms) | 19× / 88× faster | Exact `F32` bit-identical to CPU |
-| **Server** | `apps/kv` RESP2 P16 (SET / GET / MGET) | 2.35M / 2.35M / 1.74M ops/s | Valkey 9.1.3 (1.60M / 1.82M / 0.71M ops/s) | 1.29–2.45× higher | **Win** *(RSS: 117 vs 85 B/key)* |
+| Crypto | SHA-256 (1 MiB) | 334.8 us | Rust `sha2` hw / OpenSSL EVP (330.9 / 337.3 us) | 1.00× | tie |
+| Crypto | SHA3-256 (64 B / 1 MiB) | 123.9 ns / 974 us | Rust `sha3` asm (136.9 ns / 989 us) | 0.91× / 0.98× | win / tie |
+| Crypto | X25519 | 12.56 us | `curve25519-dalek` / AWS-LC asm (18.88 / 11.75 us) | 0.67× / 1.07× | win / loss |
+| Crypto | Ed25519 verify | 19.00 us | `ed25519-dalek` / AWS-LC asm (21.58 / 19.49 us) | 0.87× / 0.98× | win / tie |
+| Crypto | ML-KEM-768 keygen / encaps / decaps | 6.59 / 7.51 / 8.32 us | `libcrux-ml-kem` NEON (10.07 / 8.42 / 8.98 us) | 0.66× / 0.89× / 0.93× | win |
+| Crypto | Poseidon2 (lazy / canonical) | 590 ns / 2,334 ns | Plonky3 `p3-goldilocks` 0.8.0 (694–706 ns) | 0.85× / 3.31× | win / loss |
+| Crypto | Vesta MSM 16,384 (1 thread) | 24.3 ms | Zakura generic (28.0 ms) | 0.87× | win |
+| Crypto | secp256k1 ECDH | 23.12 us | RustCrypto `k256` / AWS-LC (19.38 / 74.89 us) | 1.20× / 0.31× | loss / win |
+| Crypto | P-256 ECDH | 22.53 us | RustCrypto `p256` / AWS-LC asm (64.68 / 19.67 us) | 0.35× / 1.15× | win / loss |
+| Crypto | BLS12-381 pairing | 262.4 us | `blst` 0.3.16 asm (290.8 us) | 0.90× | win |
+| Text | `F64` format (10^5 random) | 1,233 us | `ryu` / `zmij` (2,359 / 1,863 us) | 0.52× / 0.68× | win |
+| Text | `U64` format (10^5 mixed) | 308 us | `itoa` (1,052 us) | 0.29× | win |
+| Text | `U64` parse (10^5 uniform) | 981 us | `atoi_simd` / Rust `std` (1,155 / 1,675 us) | 0.86× / 0.59× | win |
+| Text | UTF-8 validate (1 MiB Latin/CJK/emoji) | 67–72 us | Rust `std` / `simdutf8` NEON (584–816 / 66–70 us) | 0.09–0.13× / 1.02× | win / tie |
+| Text | Base64 encode / decode (1 MiB) | 61.4 / 81.2 us | `base64-simd` NEON (82–89 / 117 us) | 0.72× / 0.69× | win |
+| JSON | `JsonValue` parse (twitter/canada/citm) | 0.43 / 1.69 / 0.93 ms | `serde_json` / `sonic-rs` | 0.43–0.52× / 1.11–1.57× | win / loss |
+| Map | `Map<U64, U64>` (10^4–10^6 keys) | B+tree | Rust `BTreeMap` (faster of sys / mimalloc) | 0.59–0.82× | win *(10^3 iter: 1.14×)* |
+| Map | `Map<String, Buf<U64>>` (10^3–10^6) | B+tree | Rust `BTreeMap`, system allocator (aarch64 Linux host, 2026-11-21) | 0.38–0.65× | win against the system allocator *(the 1.39–1.88× loss against mimalloc on the M5 Max predates this change and has not been re-measured)* |
+| Parallel | Fork-join (`par for`, 18 threads) | tree / queens / sort | Rust `rayon` (same algorithm) | 0.57–0.95× | win *(fib cut 22: 1.16×)* |
+| Async | `suspend` tasks (18 threads) | pipeline / fanout / crawl | Rust `tokio` | 0.48–1.00× | win / tie *(tiny crawl: 1.17×)* |
+| GPU | Metal n-body (16,384 bodies) | 10.5 ms (`F32`) / 2.3 ms (`FastF32`) | CPU single-core `clever c` (202 ms) | 19× / 88× faster | Exact `F32` bit-identical to CPU |
 
 ---
 
@@ -137,7 +136,7 @@ clever mutate examples/goldilocks_laws.clvr --fn canon
 clever c examples/goldilocks.clvr -o goldilocks.c
 clever wasm examples/goldilocks.clvr -o goldilocks.wasm
 clever js examples/goldilocks.clvr -o goldilocks.mjs
-clever c apps/kv/main.clvr --exe -o kv
+clever c tests/io/hello.clvr --exe -o hello && ./hello
 ```
 
 ---
@@ -181,7 +180,7 @@ New to Clever? Read the unified v0.1 book in order — every code snippet is aut
 
 ```sh
 tests/run.sh                    # Fast tier (< 5 min): interp, C, Wasm, JS, std laws, feature suites
-tests/run.sh --tier full        # Full tier: adds reference interp check, Lean model, ASan/TSan, kv, kernel sweeps
+tests/run.sh --tier full        # Full tier: adds reference interp check, Lean model, ASan/TSan, kernel sweeps
 proofs/check.sh                 # Law model checks, axiom audits, planted mutants
 python3 tools/check_docs.py     # Doc-tests every Clever snippet & link in README.md and docs/book/
 ```
