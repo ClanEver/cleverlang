@@ -92,7 +92,7 @@ Clever faster), with the rounds Clever won. Within 5% of 1 is a tie.
 
 What changed against the provisional table: SHA3-256 (was 1.23-1.29, a loss) and ML-KEM-768
 (was 1.52-1.60, a loss) are now a win or tie, after the work that landed since 2026-11-11
-(f651092 there, 46b599a here); the Pasta field rows are ties, as docs/perf/SOTA.md measured on
+(f651092 there, 46b599a here); the Pasta field rows are ties, as measured before on
 a quiet host; X25519 is 12.56 us as there. The losses that remain: SHA-256 at 64 B and
 SHA-512 at 1 MiB against Rust's hardware `sha2` (5.8-6.3%), X25519 against AWS-LC's
 assembly (6.7%), canonical Poseidon2 (3.5x; the lazy form wins), P-256 against AWS-LC's

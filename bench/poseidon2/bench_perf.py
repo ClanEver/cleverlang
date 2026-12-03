@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Poseidon2 benchmark behind docs/perf/PERF.md: Clever against Rust, in one run.
+"""The Poseidon2 benchmark: Clever against Rust, native and wasm, in one run.
 
 Sources: examples/poseidon2.clvr (canonical field elements) and examples/poseidon2_lazy.clvr
 (noncanonical words, proven field laws); more with `--variant name=path.clvr`.

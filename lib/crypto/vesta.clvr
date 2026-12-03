@@ -447,7 +447,7 @@ inline fun backStep(pend: &Slice<Pending>, nxt: &mut Slice<Point>, i: U64,
 // pre-scaled in the forward pass, which keeps the slope one multiply from the lane's
 // running inverse. An odd last addition joins lane 0 outside the loops. The lane bodies
 // spell out fwdStep and backStep: the scheduler moves an inlined call only as a whole, and
-// calling them there measured 4% slower (docs/perf/SOTA.md).
+// calling them there measured 4% slower (2026-11-10, OrbStack Linux VM on the M5 Max).
 fun finishLevel(pend: &mut Slice<Pending>, nxt: &mut Slice<Point>, m: U64,
   checked: Bool = false): Bool
   requires m <= pend.len

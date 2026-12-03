@@ -1054,7 +1054,7 @@ def wasmCExtraFlags (csrc : String) : List String :=
 /-- Default optimization flags of the LLVM wasm route (`CLEVER_WASM_CFLAGS` replaces them).
 The `__int128` C route was fastest with `-O3 -mllvm -inline-threshold=100`. On this route,
 plain `-O3` ties on noncanonical Poseidon2 and is 9-13% faster on canonical Poseidon2, at the
-same size (docs/perf/PERF.md). -/
+same size (docs/internals/wasm.md). -/
 def wasmCOptFlags : List String := ["-O3"]
 
 /-- `clever metal`: the host C with the launch stubs appended. Link it with
