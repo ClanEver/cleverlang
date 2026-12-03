@@ -83,3 +83,30 @@ package imports (`std.*`), closures. Leaks are checked on the interpreter and th
 builds, not inside the wasm / JS instances (no host-visible heap counter there). Trap
 *reasons* are compared on `iopt`, `iw32` and `js` only (C and wasm report only that a trap
 happened).
+
+## Results so far (2026-11-28)
+
+Five compiler bugs found and fixed, each with a regression test:
+
+| Commit | Fix |
+|---|---|
+| `d1021a67` | elaborator: methods and `.len` on Map/Set temporaries |
+| `3be6e586` | Lean model: name Map/Set type arguments by their representation |
+| `fd6001a5` | C: print nothing for a `mov` of a local into itself (`-Wself-assign`) |
+| `246b02b7` | elaborator: read through heap fields of temporary records |
+| `51d82ae9` | validator: fold `a + 0` to the constant a path pins (a false rejection under `--tv=strict`) |
+
+One false rejection is open: `known/tv_loop_dead_arm_write.clvr` (seed 338). A write in a dead
+arm inside a `while` makes the loop walker of the translation validator reject a correct
+optimization. Under `--tv=strict` it is a compile error; under the default `--tv=on` the
+function falls back to unoptimized code. The fix belongs in `loopRound`/`loopBoth`, which are
+inside the proven fragment, so it waits for those proofs to be reworked.
+
+As a check of the fuzzer, on the compiler built just before the 2026-11-27 fix `7db9a290`,
+48 of 300 generated programs exposed that bug and the shrinker reduced one to the exact
+`false && mkOpt(true, a2) == null` shape.
+
+Campaigns on the fixed compilers: 1,705 programs, 16,995 calls and 13,623 backend-program runs,
+with no divergence, sanitizer report or leak on any target. That is short of the 2,000–5,000
+seed goal; the last campaign stopped at seed 10135 when the machine ran out of memory. To
+continue it: `python3 tools/torture/run.py --seeds 10136:14000 --jobs 6`.

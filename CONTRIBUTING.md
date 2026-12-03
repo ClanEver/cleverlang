@@ -75,6 +75,37 @@ Top-level layout:
 | [`tools/`](tools/) | Differential test runner (`difftest.py`), fuzzer (`tools/fuzz/`), doc-tester (`check_docs.py`), profiler/asm helpers |
 | [`docs/`](docs/) | v0.1 Book ([`docs/book/`](docs/book/)), specifications ([`docs/spec/`](docs/spec/)), guides, internals, and perf reports |
 
+### Package builds and caches
+
+`clever build` builds a package or workspace (`clever.toml`); `clever test-pkg` builds and runs
+its `[[test]]` entries. Profiles:
+
+| Profile | C flags | Also |
+|---|---|---|
+| `--dev` (default for executables) | `-O1` | split C units compiled in parallel, all caches |
+| `--release` | `-O3 -flto=thin` | translation validator `strict` |
+| `--asan` | `-O1 -g -fsanitize=address,undefined` | split units |
+| `--freestanding` | `-O2 -ffreestanding -fno-builtin`, one relocatable object | no traps, no undefined symbols |
+
+`[profile.NAME]` in `clever.toml` may set only `opt-level`, `lto`, `debug`, `tv` and
+`require-noabort`. A dependency's `caps = [...]` is a budget: the build fails if the dependency
+uses a capability it was not given.
+
+Three caches live in `$CLEVER_BUILD_CACHE` (else `$CLEVER_CACHE/build`, else
+`~/.clever/build`): a whole-build key (compiler, C compiler, flags, every source), a
+per-function Flow cache keyed by a Merkle hash over call-graph components (positions are not in
+the key, so an edit that shifts lines still hits), and an object cache per C unit. An entry is
+written only if decoding it reproduces what the optimizer returned. `--no-cache` reads and
+writes none of them; `CLEVER_FLOW_SEQUENTIAL=1` forces the sequential optimizer order;
+`CLEVER_BUILD_TIMING=1` prints the phases. `tests/buildsys/run.sh` checks that cached and
+`--no-cache` builds write byte-identical C, also after edits that change a signature, an effect,
+a generic or line positions.
+
+On a 2,001-function program, a one-line `--dev` edit rebuilds in about 2.5 s (62.8 s before
+the caches; 2026-11-28, M5 Max under load). The whole program is still elaborated on every
+build, which dominates edits of large programs; a per-function elaboration cache and a
+`clever watch` mode are not built.
+
 ---
 
 ## 3. Running Tests

@@ -1,6 +1,7 @@
 # Proof status
 
-Every `law` in the repository and how it is discharged. Two checkers exist (SPEC-v3 §9):
+Every `law` in the repository and how it is discharged. This is the ledger that
+`proofs/check.sh` compares with the models; the summary is [docs/verification.md](../verification.md). Two checkers exist (SPEC-v3 §9):
 
 * **proven**: `proof by lean: …`, Lean tactic text checked by Lean's kernel against the
   generated Lean model (`clever lean`, core Lean 4.34, no Mathlib);

@@ -3,7 +3,7 @@
 Lean 4 proofs, in core Lean only (no Mathlib), about the models `clever lean` emits for the
 production sources `lib/crypto/x25519.clvr` and `lib/crypto/ed25519.clvr`. Nothing is copied:
 `check.sh` re-exports both models, so the theorems are about the code that compiles to C and
-wasm. Results, receipts and remaining boundaries: `../../VERIFIED_CURVE25519_READY.md`.
+wasm. Results, the last run and the remaining boundaries are below.
 
 ```
 proofs/curve25519/check.sh             # ~30 s after `lake build clever`
@@ -28,3 +28,56 @@ with a fresh cache, (3) compiles the models and the modules below with `lake env
 | `Ed25519Field` | Layer C: the 5×51-bit field of `ed25519.clvr` (multiply, square, add, subtract, carry, inversion chain) |
 | `Edwards` | `edAddCompleteSecret` is the HWCD unified addition; the affine Edwards law; d is a non-square, so the law is complete; closure |
 | `EdwardsMul` | `edMulSecret` keeps every table entry and accumulator a valid curve point |
+
+## Results
+
+| Claim | Theorem | Status |
+|---|---|---|
+| p = 2^255 − 19 is prime | `C25519Prime.prime_p25519` | proven (Pratt certificate, 52 nodes, kernel-checked) |
+| Fermat's little theorem | `C25519Prime.fermat` | proven, for every prime |
+| X25519 is RFC 7748 | `X25519.C25519.x25519_correct` | proven, with one explicit hypothesis: safegcd's `Inv.invSecret z = z^(p−2)` for canonical z |
+| The production ladder is RFC 7748's ladder (all clamped k, all u including u = 0) | `X25519Spec.cfinal_eq_ladder` | proven, no hypothesis |
+| Every field operation of `x25519.clvr` except the inversion is correct mod p | `X25519Field` | proven |
+| Montgomery x-only differential addition and doubling; the RFC step computes x(2P), x(P+Q) | `Montgomery.diffadd`, `dbl_x`, `ladder_add_x`, `ladder_dbl_x` | proven |
+| Every field operation on the secret path of `ed25519.clvr`, including inversion = z^(p−2), is correct mod p | `Ed25519Field` | proven |
+| `edAddCompleteSecret` is the complete Edwards group law | `Ed25519.E25519.edAddCompleteSecret_group_law` | proven (with `complete`, `d_nonsquare`, closure) |
+| Every intermediate of `edMulSecret` is a valid curve point | `Ed25519.E25519.edMulSecret_valid` | proven; [k]P itself is not stated |
+
+```lean
+theorem x25519_correct (out k u : Vector UInt8 32)
+    (hinv : ∀ z : V, val4 z < P → fe (Inv.invSecret z) = fe z ^ (pp - 2)) :
+    x25519 out k u = .ok (X25519Spec.x25519 k u)
+```
+
+`X25519Spec.x25519` is RFC 7748 §5 written as a Lean function over F_p. The left side is the
+model of the exported production function, so the statement also shows that it never traps.
+
+## Last run
+
+`SKIP_BUILD=1 proofs/curve25519/check.sh` on 2026-11-28 (an Apple M-series Mac, Lean 4.34.0): both
+models with no `sorry` laws, the six in-file laws `proven (clever kernel)`, 304 theorems whose
+axioms are a subset of `{propext, Classical.choice, Quot.sound}` (no `sorryAx`, no
+`Lean.ofReduceBool`, no `kernel.*` law), no `sorry`/`axiom`/`native_decide`/`bv_decide` in the
+sources, 54 s in all. The Pratt certificate and the curve constants are evaluated by the Lean
+kernel (`decide`, `decide +kernel`), not by compiled code. The RFC 7748, RFC 8032 and Wycheproof
+vectors pass on the interpreter, C, wasm, JS and the Lean model (`tests/run.sh x25519 ed25519`,
+`tests/run.sh --targets lean x25519 ed25519`).
+
+## Not proven
+
+1. **X25519's inversion.** `feInvert` calls `Inv.invSecret` (`lib/crypto/safegcd.clvr`,
+   Bernstein–Yang, 10 batches of 59 divsteps). That 590 divsteps suffice for 256-bit inputs is a
+   computer-assisted convex-hull bound that is not formalized here, so `x25519_correct` takes it
+   as the hypothesis above. Everything else in X25519 is unconditional.
+2. **Group associativity.** No elliptic-curve group is formalized, so neither "the ladder
+   computes x([k]P)" nor "`edMulSecret` computes [k]P" is stated.
+3. **Ed25519 verification.** The public path (`edDoubleScalarMul`, `edAdd`/`edSub`/`edDouble`,
+   `edDecodePoint`, `fePow22523`, `feToBytes`, scalar reduction mod L, SHA-512) has no theorem,
+   so there is no `ed25519_verify` = RFC 8032 theorem.
+4. **The model.** The theorems are about the Lean model of the source. That the model matches
+   the interpreter and the compiled C and wasm is the compiler's obligation (its own proofs,
+   translation validation, differential tests). Lean's kernel and `propext`, `Classical.choice`,
+   `Quot.sound` are trusted.
+5. **Constant time** is the `Secret<T>` checker's claim (`clever secrets`), not part of these proofs.
+6. `ed25519.clvr`'s `feSub` comment allows limbs of b below 2^55, but limb 0 of 16p is
+   2^55 − 304; `feSub_spec` assumes b below 2^54. Every caller passes values below 2^52.

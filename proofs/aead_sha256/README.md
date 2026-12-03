@@ -3,7 +3,7 @@
 Lean 4 proofs, in core Lean only (no Mathlib), about the models `clever lean` emits for the
 production sources `lib/crypto/chacha20poly1305.clvr` and `lib/crypto/sha256.clvr`. Nothing is
 copied: `check.sh` re-exports both models, so the theorems are about the code that compiles to C,
-wasm and JS. Results, receipts and remaining boundaries: `../../VERIFIED_AEAD_SHA256_READY.md`.
+wasm and JS. Results, the last run and the remaining boundaries are below.
 
 ```
 proofs/aead_sha256/check.sh             # ~6.5 min after `lake build clever`
@@ -40,3 +40,62 @@ axioms in the models; no theorem here uses them.
 | `AeadOpen` | `open_spec`, `open_eq_aeadDecrypt` |
 | `AeadSeal` | `seal_spec` |
 | `AeadMain` | `seal_open` (round trip), `open_rejects`, `open_accepts_iff`, `no_trap` |
+
+## Results
+
+| Claim | Theorem | Status |
+|---|---|---|
+| `chacha20poly1305_seal` is RFC 8439 §2.8 AEAD encryption (every key, nonce, aad; plaintext below 2^64 bytes; never traps) | `ChaChaPoly.AE.seal_spec` | proven |
+| `chacha20poly1305_open` is RFC 8439 §2.8 decryption: `(true, ChaCha20(ct))` iff the tag is right, else `(false, pt)` with the buffer untouched | `open_spec`, `open_eq_aeadDecrypt` | proven, within `open`'s precondition `ct.len ≤ (2^32−1)·64` |
+| Round trip: `open (seal pt) = (true, pt)` | `seal_open` | proven (pt ≤ (2^32−1)·64 bytes) |
+| Forgeries are rejected; `open` accepts exactly the valid tag | `open_rejects`, `open_accepts_iff` | proven |
+| No traps (`seal` always, `open` within its precondition) | `no_trap` | proven |
+| The tag comparison `diff != 0` holds exactly when the tags differ | `AE.tag_diff` | proven (the predicate; timing is not a theorem) |
+| The production Poly1305 tag is `Rfc8439.poly1305Mac (polyKey) (macData aad ct)` | `P1305.mac_eq` | proven |
+| p = 2^130 − 5 is prime | `P1305Prime.prime_p1305` | proven (Pratt certificate, 25 nodes) |
+| Every ChaCha20 kernel (scalar ×2, vector ×4, 9-block interleaved, xor) is the RFC block function | `chacha2s_spec`, `chacha4Ks_spec`, `chacha4_spec`, `chacha9p_spec`, `xorPart_spec` | proven, all inputs |
+| `sha256` (the one-shot export) is FIPS 180-4 SHA-256 | `Sha256.sha256_eq_fips` | proven, every message below 2^61 bytes |
+| `sha256` traps `overflow` exactly from 2^61 bytes on | `Sha256.sha256_overflow` | proven |
+| `sha256CompressHw`, `compress` and `specCompress` equal the FIPS compression | `compressHw_eq_fips`, `compress_eq_fips`, `specCompress_eq_fips` | proven, with the hardware intrinsics as their reference bodies |
+| The specifications reproduce RFC 8439's own vectors | `Rfc8439.Vectors.*` | proven by kernel evaluation |
+
+```lean
+theorem seal_spec (ct0 : Array UInt8) (tag0 : Vector UInt8 16) (key : Vector UInt8 32) (nonce : Vector UInt8 12) (aad pt : Array UInt8)
+    (hsz : ct0.size = pt.size) (hpt : pt.size < 2^64) (haad : aad.size < 2^64) :
+    chacha20poly1305_seal ct0 tag0 key nonce aad pt = .ok (Rfc8439.aeadEncrypt key nonce aad pt)
+
+theorem sha256_eq_fips (out : Vector UInt8 32) (msg : Array UInt8) (hs : msg.size < 2 ^ 61) :
+    sha256 out msg = .ok (FIPS.fipsSha256 msg.toList)
+```
+
+The left side of each statement is the model of the exported production function. The right side
+is `Rfc8439.*` or `Sha256.FIPS.*`, written from the standards and importing nothing from the model.
+
+## Last run
+
+`SKIP_BUILD=1 proofs/aead_sha256/check.sh` on 2026-11-28 (Lean 4.34.0): both
+models with no `sorry` laws, every in-file law proven, 311 theorems whose axioms are a subset of
+`{propext, Classical.choice, Quot.sound}` (no `sorryAx`, `Lean.ofReduceBool` or `kernel.*` law),
+386 s in all, of which `AeadSeal` takes 176 s and `Rfc8439Vectors` 74 s. The vectors pass on the
+interpreter, C, wasm, JS and the Lean model (`tests/run.sh chacha20poly1305 sha256`, also with
+`--targets lean`); `sha256Rounds4` and `sha256Sched4` agree on 10,000 records across hardware,
+portable, x86 and model builds.
+
+## Not proven
+
+1. **The model.** The theorems are about the Lean model. That it agrees with the generated C, wasm
+   and JS is the compiler's obligation, not shown here.
+2. **SHA-256 hardware instructions.** That Arm SHA256H/H2/SU0/SU1 compute the reference bodies of
+   `sha256Rounds4` / `sha256Sched4` is assumed; it is tested on 10,000 records.
+3. **Lengths.** `seal_spec` needs `pt.len < 2^64` and `aad.len < 2^64`; `open_spec` needs
+   `ct.len ≤ (2^32−1)·64` (the source's `requires`); both need `pt.len == ct.len`. The 32-bit block
+   counter wraps in both the code and the specification. `sha256_eq_fips` needs `len < 2^61`.
+4. **SHA-256 exports.** The streaming API (`sha256_init`, `_update`, `_final`) and the test-only
+   exports `sha256_portable` and `sha256_spec` have no export-level theorem.
+5. **Poly1305 on arbitrary messages.** Production code only MACs `macData` (all blocks 16 bytes), so
+   general Poly1305 with a short last block is specified but not covered by a production theorem.
+6. **Timing** is the `Secret<T>` checker's claim (`clever secrets`), not a Lean theorem.
+7. **Specifications.** `Rfc8439.lean` and `Fips180.lean` are the trusted statement of "correct";
+   they are checked against the RFC's vectors and NIST known answers.
+8. **Trusted base.** The Lean 4.34.0 kernel (with GMP-accelerated `Nat`), `propext`,
+   `Classical.choice`, `Quot.sound`.
