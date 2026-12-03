@@ -311,7 +311,7 @@ Source: [`docs/perf/WASM-DIRECT.md`](docs/perf/WASM-DIRECT.md#L170-L176) (2026-1
 
 Every clear loss currently open across the codebase:
 
-1. **Native crypto vs hand-written assembly:** Canonical Poseidon2 (`3.31×` Plonky3; lazy wins at `0.85×`), P-256 ECDH vs AWS-LC asm (`1.62×`; beats RustCrypto `p256` at `0.49×`), BLS12-381 pairing vs `blst` asm (`1.28×`), X25519 vs AWS-LC asm (`1.07×`), SHA-256 64 B / SHA-512 1 MiB vs Rust hw `sha2` (`1.06×`).
+1. **Native crypto vs hand-written assembly:** Canonical Poseidon2 (`3.31×` Plonky3; lazy wins at `0.85×`), P-256 ECDH vs AWS-LC asm (`1.15×`; beats RustCrypto `p256` at `0.35×`), secp256k1 ECDH vs RustCrypto `k256` (`1.20×`; beats AWS-LC at `0.31×`), X25519 vs AWS-LC asm (`1.07×`), SHA-256 64 B / SHA-512 1 MiB vs Rust hw `sha2` (`1.06×`).
 2. **Native stdlib & data structures:** `HashMap` vs `hashbrown` + `foldhash`/`FxHash` (`1.07–1.79×` slower), `JsonValue` parse vs `sonic-rs` (`1.11–1.57×`), SCALE encode (`1.22×`), `Buf` push at small sizes (`1.15–1.83×`), `Map<U64,U64>` 1k iterate (`1.14×`), dense `String.find` (`1.25×`), `apps/kv` RSS memory (`117` vs `85 B/key` for Valkey).
 3. **Parallelism / Async edge cases:** `par for` merge sort vs `rayon::par_sort_unstable` (`3.81×`, different algorithm), `fib` cut 22 (`1.16×`), tiny `crawl` (`1.17×`).
 4. **Verified Direct Wasm (`--direct`):** `Buf<String>` sort (`1.56×` LLVM), `Buf<Rec>` sort (`1.37×` LLVM), `HashMap` (`1.13–1.18×` LLVM), Ed25519 (`1.13×` LLVM / `1.90×` Rust), ML-KEM (`1.09–1.15×` LLVM / `1.40–1.54×` Rust `+simd128`), BLAKE2b (`1.08×` LLVM), SHA-512 intrinsic (`1.07×` LLVM), module size larger than LLVM, no float primitives yet.

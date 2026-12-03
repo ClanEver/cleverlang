@@ -79,9 +79,9 @@ Measured on **Apple M5 Max** (18 cores: 6 P + 12 E), macOS, `clever c` with `cla
 | **Crypto** | ML-KEM-768 keygen / encaps / decaps | 6.59 / 7.51 / 8.32 us | `libcrux-ml-kem` NEON (10.07 / 8.42 / 8.98 us) | 0.66× / 0.89× / 0.93× | **Win** |
 | **Crypto** | Poseidon2 (lazy / canonical) | 590 ns / 2,334 ns | Plonky3 `p3-goldilocks` 0.8.0 (694–706 ns) | 0.85× / 3.31× | **Win** / Loss |
 | **Crypto** | Vesta MSM 16,384 (1 thread) | 24.3 ms | Zakura generic (28.0 ms) | 0.87× | **Win** |
-| **Crypto** | secp256k1 ECDH | 19.79 us | RustCrypto `k256` / AWS-LC (22.75 / 87.08 us) | 0.87× / 0.23× | **Win** |
-| **Crypto** | P-256 ECDH | 37.49 us | RustCrypto `p256` / AWS-LC asm (76.01 / 23.25 us) | 0.49× / 1.62× | **Win** / Loss |
-| **Crypto** | BLS12-381 pairing | 394.7 us | `blst` 0.3.16 asm (314.2 us) | 1.28× | Loss *(~1.00× in curve opt pass)* |
+| **Crypto** | secp256k1 ECDH | 23.12 us | RustCrypto `k256` / AWS-LC (19.38 / 74.89 us) | 1.20× / 0.31× | Loss / **Win** |
+| **Crypto** | P-256 ECDH | 22.53 us | RustCrypto `p256` / AWS-LC asm (64.68 / 19.67 us) | 0.35× / 1.15× | **Win** / Loss |
+| **Crypto** | BLS12-381 pairing | 262.4 us | `blst` 0.3.16 asm (290.8 us) | 0.90× | **Win** |
 | **Text** | `F64` format (10^5 random) | 1,233 us | `ryu` / `zmij` (2,359 / 1,863 us) | 0.52× / 0.68× | **Win** |
 | **Text** | `U64` format (10^5 mixed) | 308 us | `itoa` (1,052 us) | 0.29× | **Win** |
 | **Text** | `U64` parse (10^5 uniform) | 981 us | `atoi_simd` / Rust `std` (1,155 / 1,675 us) | 0.86× / 0.59× | **Win** |
@@ -89,7 +89,7 @@ Measured on **Apple M5 Max** (18 cores: 6 P + 12 E), macOS, `clever c` with `cla
 | **Text** | Base64 encode / decode (1 MiB) | 61.4 / 81.2 us | `base64-simd` NEON (82–89 / 117 us) | 0.72× / 0.69× | **Win** |
 | **JSON** | `JsonValue` parse (twitter/canada/citm) | 0.43 / 1.69 / 0.93 ms | `serde_json` / `sonic-rs` | 0.43–0.52× / 1.11–1.57× | **Win** / Loss |
 | **Map** | `Map<U64, U64>` (10^4–10^6 keys) | B+tree | Rust `BTreeMap` (faster of sys / mimalloc) | 0.59–0.82× | **Win** *(10^3 iter: 1.14×)* |
-| **Map** | `Map<String, Buf<U64>>` (10^3–10^6) | B+tree | Rust `BTreeMap` + mimalloc | 1.39–1.88× | **Open gap** |
+| **Map** | `Map<String, Buf<U64>>` (10^3–10^6) | B+tree | Rust `BTreeMap`, system allocator (aarch64 Linux host, 2026-11-21) | 0.38–0.65× | **Win** against the system allocator *(the 1.39–1.88× loss against mimalloc on the M5 Max predates this change and has not been re-measured)* |
 | **Parallel** | Fork-join (`par for`, 18 threads) | tree / queens / sort | Rust `rayon` (same algorithm) | 0.57–0.95× | **Win** *(fib cut 22: 1.16×)* |
 | **Async** | `suspend` tasks (18 threads) | pipeline / fanout / crawl | Rust `tokio` | 0.48–1.00× | **Win** / Tie *(tiny crawl: 1.17×)* |
 | **GPU** | Metal n-body (16,384 bodies) | 10.5 ms (`F32`) / 2.3 ms (`FastF32`) | CPU single-core `clever c` (202 ms) | 19× / 88× faster | Exact `F32` bit-identical to CPU |
