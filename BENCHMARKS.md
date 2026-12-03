@@ -1,319 +1,210 @@
-# Clever Benchmarks
+# Benchmarks
 
-A consolidated, unvarnished record of every benchmark currently measured across Clever's backends (**native C**, **verified direct Wasm 2.0**, **LLVM Wasm**, **JavaScript**, **CUDA**, and **Metal**).
+Current results for the programs built with CleverLang (wave one) and for this repository's
+standard library and compiler targets. Every row names what it was measured against, where it
+was measured and where it loses. Older runs are in git history, not here.
 
-**Conventions & honesty policy:**
-- **Every measured row is included — wins, ties, and losses alike.** Nothing is cherry-picked or omitted.
-- Unless stated otherwise, **Ratio = `Clever / competitor`**: **< 1.00× means Clever is faster**, **> 1.00× means Clever is slower**, and within **±5%** (`0.95–1.05×`) is called a **tie**.
-- All baselines use each competitor's fastest configuration (e.g., Rust `--release` with fat LTO, `codegen-units=1`, `-C target-cpu=native`; AWS-LC/OpenSSL/blst/libcrux assembly where available).
-- Non-like-for-like comparisons (different algorithm, canonical-only decoder, or in-repo C++ baselines vs third-party assembly libraries) are explicitly flagged in place.
-- Deep-dive protocols, load averages, and historical A/B logs live in [`docs/perf/`](docs/perf/).
+Conventions:
 
----
+- **Ratio** is Clever's time divided by the other's time, so below 1 means Clever is faster.
+  Within 5% of 1 is a tie. Throughput figures are converted to time ratios.
+- Every baseline runs in the same session as Clever, alternating with it, in its fastest
+  configuration (Rust `--release` with fat LTO, one codegen unit and `-C target-cpu=native`;
+  OpenSSL, AWS-LC, blst and libcrux with their assembly).
+- **Machine**, unless a row says otherwise: Apple M5 Max (18 cores: 6 performance, 12
+  efficiency), macOS 27.3, Apple clang 21, one thread. The machine was often shared with other
+  jobs; each source records the load.
 
-## 1. Native C (`clever c`) — Cryptography
+## Wave one
 
-**Host:** Apple M5 Max (18 cores: 6 P + 12 E), macOS 27.3, Apple clang 21.0.0 (`-O3 -mcpu=native`), single-threaded, quiet host (load 4.4–5.9).
-**Protocol:** 15 alternating fresh-process rounds, medians (`python3 bench/scoreboard.py --competitors --rounds 15`). Source: [`docs/perf/SCOREBOARD.md`](docs/perf/SCOREBOARD.md) (2026-11-13; Poseidon2 rows 2026-11-18).
+Each project lives in its own repository and was built with the Dec 3 release-candidate
+compiler. The figures are copied from the receipt named in the last column, a file in that
+project's repository at the commit given.
 
-| Workload | Clever | Competitor | Competitor Time | Ratio | Clever Won | Verdict |
-|---|---:|---|---:|---:|---:|---|
-| SHA-256, 64 B | 50.49 ns | Rust `sha2` hw / OpenSSL EVP | 47.45 / 50.95 ns | 1.063 / 0.994 | 0/15 / 13/15 | **Loss** / Tie |
-| SHA-256, 1 KiB | 355.5 ns | Rust `sha2` hw / OpenSSL EVP | 352.9 / 358.1 ns | 1.007 / 0.997 | 3/15 / 8/15 | Tie / Tie |
-| SHA-256, 1 MiB | 334.8 µs | Rust `sha2` hw / OpenSSL EVP | 330.9 / 337.3 µs | 1.001 / 1.000 | 7/15 / 8/15 | Tie / Tie |
-| SHA-512, 64 B | 81.77 ns | Rust `sha2` hw / OpenSSL EVP | 83.30 / 81.44 ns | 0.977 / 1.010 | 15/15 / 4/15 | Tie / Tie |
-| SHA-512, 1 KiB | 664.8 ns | Rust `sha2` hw / OpenSSL EVP | 647.4 / 657.2 ns | 1.035 / 1.019 | 1/15 / 1/15 | Tie / Tie |
-| SHA-512, 1 MiB | 624.5 µs | Rust `sha2` hw / OpenSSL EVP | 596.9 / 608.7 µs | 1.058 / 1.038 | 0/15 / 1/15 | **Loss** / Tie |
-| BLAKE2b-512, 64 B | 89.93 ns | `blake2b_simd` | 86.48 ns | 1.046 | 0/15 | Tie (edge) |
-| BLAKE2b-512, 1 KiB | 696.6 ns | `blake2b_simd` | 661.3 ns | 1.035 | 2/15 | Tie |
-| BLAKE2b-512, 1 MiB | 677.9 µs | `blake2b_simd` | 656.8 µs | 1.028 | 0/15 | Tie |
-| SHA3-256, 64 B | 123.9 ns | Rust `sha3` (`asm`) | 136.9 ns | 0.905 | 15/15 | **Win** |
-| SHA3-256, 1 KiB | 1,001 ns | Rust `sha3` (`asm`) | 1,026 ns | 0.974 | 15/15 | Tie |
-| SHA3-256, 1 MiB | 974.3 µs | Rust `sha3` (`asm`) | 989.5 µs | 0.978 | 14/15 | Tie |
-| X25519 | 12.56 µs | `curve25519-dalek` / AWS-LC `_alt` | 18.88 / 11.75 µs | 0.666 / 1.067 | 15/15 / 1/15 | **Win** / **Loss** |
-| Ed25519 verify | 19.00 µs | `ed25519-dalek` / AWS-LC `_alt` | 21.58 / 19.49 µs | 0.870 / 0.979 | 15/15 / 14/15 | **Win** / Tie |
-| ChaCha20-Poly1305 seal (64 B / 1 KiB / 1 MiB) | 131.6 ns / 717.6 ns / 350.7 µs | *(no competitor wired yet)* | — | — | — | — |
-| ML-KEM-768 keygen | 6.59 µs | `libcrux-ml-kem` 0.0.11 NEON | 10.07 µs | 0.659 | 15/15 | **Win** |
-| ML-KEM-768 encaps | 7.51 µs | `libcrux-ml-kem` 0.0.11 NEON | 8.42 µs | 0.894 | 15/15 | **Win** |
-| ML-KEM-768 decaps | 8.32 µs | `libcrux-ml-kem` 0.0.11 NEON | 8.98 µs | 0.925 | 15/15 | **Win** |
-| Poseidon2, canonical | 2,334 ns | Plonky3 `p3-goldilocks` 0.8.0 | 705.6 ns | 3.307 | 0/15 | **Loss** |
-| Poseidon2, lazy reduction | 590.2 ns | Plonky3 `p3-goldilocks` 0.8.0 | 694.0 ns | 0.851 | 15/15 | **Win** |
-| Pasta `Fp` mul latency | 11.34 ns | Zakura (aarch64 asm) | 11.65 ns | 0.974 | 13/15 | Tie |
-| Pasta `Fp` sqr latency | 11.16 ns | Zakura (aarch64 asm) | 11.74 ns | 0.950 | 15/15 | Tie (edge) |
-| Pasta `Fp` mul throughput | 7.53 ns | Zakura (aarch64 asm) | 7.43 ns | 1.023 | 3/15 | Tie |
-| Pasta `Fq` mul latency | 12.02 ns | Zakura (aarch64 asm) | 12.22 ns | 0.968 | 13/15 | Tie |
-| Pasta `Fq` sqr latency | 10.38 ns | Zakura (aarch64 asm) | 10.89 ns | 0.948 | 15/15 | **Win** |
-| Pasta `Fq` mul throughput | 6.98 ns | Zakura (aarch64 asm) | 6.85 ns | 1.029 | 1/15 | Tie |
-| Vesta MSM 256 (1 thread) | 623 µs | Zakura generic | 838 µs | 0.742 | 15/15 | **Win** |
-| Vesta MSM 2,048 (1 thread) | 3,792 µs | Zakura generic | 4,569 µs | 0.833 | 15/15 | **Win** |
-| Vesta MSM 16,384 (1 thread) | 24,319 µs | Zakura generic | 28,016 µs | 0.874 | 15/15 | **Win** |
-| Fixed-base MSM 256 / 2,048 / 16,384 | 621 / 4,170 / 21,858 µs | Zakura prepared (256 / 2,048) | 717 / 4,619 µs / — | 0.857 / 0.904 / — | 15 / 13 / — | **Win** |
-| secp256k1 ECDH (2026-11-22, `Secret<..>`, `936db3a7`) | 23.12 µs | RustCrypto `k256` / AWS-LC | 19.38 / 74.89 µs | 1.195 / **0.310** | 0/15 / 15/15 | **Loss** *(was 0.869 pre-`Secret`)* / **Win** |
-| P-256 ECDH (2026-11-22, `Secret<..>`, `936db3a7`) | 22.53 µs | RustCrypto `p256` / AWS-LC asm | 64.68 / 19.67 µs | **0.349** / 1.153 | 15/15 / 0/15 | **Win** / **Loss** *(cut from 2.84× post-`Secret`)* |
-| BLS12-381 pairing (2026-11-22, `936db3a7`) | **262.41 µs** | `blst` 0.3.16 asm | 290.80 µs | **0.902** | **15/15** | **Win** *(was 1.276× loss)* |
-
----
-
-## 2. Native C (`clever c`) — Text, Numbers, UTF-8, Search, Base64, JSON, Hashing & SCALE
-
-**Host:** Apple M5 Max, macOS 27.3, single-threaded, clang `-O3 -mcpu=native` vs Rust `--release` (fat LTO, `codegen-units=1`, `-C target-cpu=native`).
-Sources: [`docs/perf/TEXT.md`](docs/perf/TEXT.md) (2026-11-17 / 2026-11-18) and [`docs/perf/SCOREBOARD.md`](docs/perf/SCOREBOARD.md) (2026-11-17 / 2026-11-18).
-
-### Numbers, UTF-8, Search & Base64
-
-| Workload | Clever | Competitor(s) | Ratio (Clever / Comp) | Verdict |
-|---|---:|---|---:|---|
-| `F64` format, random bits (`10^5`) | 1,233 µs | `ryu` 2,359 µs / `zmij` 1,863 µs | **0.52×** / **0.68×** | **Win** / **Win** |
-| `F64` format, cents (`10^5`) | 822 µs | `ryu` 2,325 µs / `zmij` 881 µs | **0.35×** / **0.94×** | **Win** / **Win** |
-| `U64` format, uniform (`10^5`) | 328 µs | `itoa` 769 µs | **0.43×** | **Win** |
-| `U64` format, mixed lengths (`10^5`) | 308 µs | `itoa` 1,052 µs | **0.29×** | **Win** |
-| `F64` parse, random bits (`10^5`) | 2,086 µs | Rust `std` 2,341 µs / `fast-float2` 2,249 µs | **0.90×** / **0.94×** | **Win** / **Win** |
-| `F64` parse, cents (`10^5`) | 808 µs | Rust `std` 868 µs / `fast-float2` 787 µs | **0.91×** / 1.03× | **Win** / Tie |
-| `U64` parse, uniform (`10^5`) | 981 µs | Rust `std` 1,675 µs / `atoi_simd` 1,155 µs | **0.59×** / **0.86×** | **Win** / **Win** |
-| `U64` parse, mixed (`10^5`) | 996 µs | Rust `std` 1,173 µs / `atoi_simd` 1,032 µs | **0.85×** / 0.96× | **Win** / Tie |
-| UTF-8 validate, ASCII 16 KiB | 0.08 µs | Rust `std` / `simdutf8` NEON (0.08 µs) | **0.32×** / **0.94×** | **Win** / **Win** |
-| UTF-8 validate, ASCII 1 MiB | 9.0 µs | Rust `std` / `simdutf8` NEON (8.2–8.8 µs) | **0.56×** / 1.02–1.07× | **Win** / Tie (1.01× warm) |
-| UTF-8 validate, Latin / CJK / emoji 1 MiB | 67–72 µs | Rust `std` 584–816 µs / `simdutf8` 66–70 µs | **0.09–0.13×** / 1.02× | **Win** / Tie |
-| String `find`, rare 6 B in 1 MiB | — | `memchr::memmem` NEON | **0.70–0.75×** | **Win** *(synthetic word haystack)* |
-| String `find`, common 4 B (`the `) in 1 MiB | — | `memchr::memmem` NEON | **0.37–0.43×** | **Win** |
-| String `find`, common 1 B in 1 MiB | — | `memchr::memmem` NEON | **0.75–0.80×** | **Win** |
-| String `find`, dense 6 B (`needle ` repeated) | — | `memchr::memmem` NEON | 1.25–1.26× | **Loss** |
-| Base64 encode, 1 MiB | 61.4 µs | `base64` 242 µs / `base64-simd` 82–89 µs | **0.25×** / **0.72×** | **Win** / **Win** |
-| Base64 decode, 1 MiB | 81.2 µs | `base64` 240 µs / `base64-simd` 117 µs | **0.33×** / **0.69×** | **Win** / **Win** |
-
-### JSON, Hashers & SCALE
-
-| Workload | Clever | Competitor(s) | Ratio | Verdict / Caveat |
-|---|---:|---|---:|---|
-| Typed JSON encode, 10k records | 1.02 ms | `serde_json` 1.20 ms / `sonic-rs` 0.976 ms | **0.85×** / 1.05× | **Win** / Tie |
-| Typed JSON decode, 10k records | 1.68 ms | `serde_json` 3.16 ms / `sonic-rs` 2.45 ms | 0.53× / 0.68× | **Not like-for-like:** Clever accepts canonical JSON only (no whitespace, fixed key order) |
-| `JsonValue` parse (twitter / canada / citm) | 0.426 / 1.689 / 0.934 ms | `serde_json` 0.990 / 3.725 / 1.788 ms | **0.43×** / **0.45×** / **0.52×** | **Win** |
-| `JsonValue` parse (twitter / canada / citm) | 0.426 / 1.689 / 0.934 ms | `sonic-rs` 0.272 / 1.522 / 0.625 ms | 1.57× / 1.11× / 1.49× | **Loss** |
-| `JsonValue` stringify (twitter / canada / citm) | 0.078 / 1.472 / 0.183 ms | `serde_json` 0.239 / 1.379 / 0.285 ms | **0.33×** / 1.07× / **0.64×** | **Win** / **Loss** / **Win** |
-| `JsonValue` stringify (twitter / canada / citm) | 0.078 / 1.472 / 0.183 ms | `sonic-rs` 0.132 / 1.430 / 0.271 ms | **0.59×** / 1.03× / **0.68×** | **Win** / Tie / **Win** |
-| `FoldHasher`, 4–16 B, 1–4 KiB, `u64` | 0.21–58.3 ns | `foldhash` 0.2 fast | 0.95–1.06× | Tie |
-| `FoldHasher`, 32–256 B | 1.67–4.94 ns | `foldhash` 0.2 fast | 1.06–1.10× | **Loss** |
-| `SipHash-1-3`, 4–64 B | 4.15–12.2 ns | `siphasher` 1 / Rust `std` DefaultHasher | 1.19–1.53× / 0.88–1.02× | **Loss** / Tie–Win |
-| `SipHash-1-3`, 256 B–4 KiB | 43–725 ns | `siphasher` 1 | 1.09× | **Loss** |
-| SCALE encode / decode, 10k txns | 217 / 506 µs | `parity-scale-codec` 3.7.5 | 1.22× / 1.06× | **Loss** / **Loss** (edge) |
-
----
-
-## 3. Native C (`clever c`) — Containers (`Map`, `HashMap`, `Buf`)
-
-### Ordered `Map<K, V>` (B+tree) vs Rust `BTreeMap`
-Sources: [`docs/perf/MAP.md`](docs/perf/MAP.md) (2026-11-17 macOS vs faster of sys/mimalloc; 2026-11-21 aarch64 Linux after inline 8-byte key prefixes, vs sys allocator).
-
-| Workload | `n = 10^3` | `n = 10^4` | `n = 10^5` | `n = 10^6` | Notes |
-|---|---:|---:|---:|---:|---|
-| `Map<U64, U64>` insert (macOS vs best sys/mimalloc) | 0.94× (tie) | **0.59×** | **0.80×** | **0.75×** | **Win** at `≥10^4` |
-| `Map<U64, U64>` lookup (incl. build) | 1.00× (tie) | **0.77×** | **0.79×** | **0.72×** | Derived lookup-only at `10^6`: **0.68×** |
-| `Map<U64, U64>` remove (incl. build) | 1.03× (tie) | **0.78×** | **0.82×** | **0.74×** | Derived remove-only at `10^6`: **0.74×** |
-| `Map<U64, U64>` iterate (incl. build) | **1.14× (Loss)** | **0.92×** | **0.78×** | **0.62×** | 1k cursor loop reloads header; derived `10^6` iter-only: **0.46×** |
-| `Map<U64, U64>` fresh-key insert / lookup / remove (`10^6`) | — | — | — | **0.74× / 0.62× / 0.75×** | **Win** |
-| `Map<String, Buf<U64>>` insert (after 2026-11-21 inline prefix, Linux vs Rust sys) | **0.38×** | **0.54×** | **0.57×** | **0.57×** | Was 1.49–1.88× loss vs mimalloc before inline-prefix; not yet re-tested vs mimalloc |
-| `Map<String, Buf<U64>>` lookup (after inline prefix, Linux vs Rust sys) | **0.42×** | **0.51×** | **0.51×** | **0.65×** | 2.03–2.15× speedup over pre-prefix Clever |
-| Long-key `Map<String, U64>` (18–22 B keys, Linux vs Rust sys) | — | **0.59×** ins / **0.60×** lkp | **0.67×** ins / **0.61×** lkp | — | Blob-backed keys (`>8 B`) |
-
-### `HashMap<U64, U64>` vs Rust `hashbrown` 0.16 / `std`
-Source: [`docs/perf/HASHMAP.md`](docs/perf/HASHMAP.md) (`2026-11-22`, `936db3a7`, macOS, locked host load 5.1–5.3, 11 alternating rounds vs faster of `hashbrown` + `FxHash`/`foldhash`; `SipHash` rows from `2026-11-17` + `0.80×` remove `10^5`).
-
-| Workload | Clever `FoldHasher` / Fastest `hashbrown 0.16` (`10^5` / `10^6`) | Clever `SipHash` / Rust `std` (`10^5` / `10^6`) | Verdict vs fastest `hashbrown` |
-|---|---:|---:|---|
-| insert (`10^5` / `10^6`) | **0.938×** (10/11) / **0.916×** (11/11) | **0.69×** / **0.79×** | **Win** / **Win** |
-| lookup (`10^5` / `10^6`) | 1.009× (5/11) / 1.067× (0/11) | **0.66×** / — | Tie / **Loss** |
-| remove (`10^5` / `10^6`) | 1.038× *(was 1.458×)* / 1.142× | **0.80×** / **0.84×** | Tie / **Loss** |
-| iterate (`10^5` / `10^6`) | **0.752×** (11/11) / **0.896×** (11/11) | **0.59×** / 0.97× | **Win** / **Win** |
-| pre-reserved insert (`10^5` / `10^6`) | 1.221× / 1.070× | **0.57–0.67×** | **Loss** / **Loss** |
-| `HashMap<Bytes, U64>` (`10^5` / `10^6`) | 1.296× / 1.587× | 1.02× / 1.93× | **Loss** / **Loss** |
-
-### `Buf<T>` Growth vs Rust `Vec<T>` (after 2026-11-21 small-alloc slab fix)
-Source: [`docs/perf/HASHMAP.md`](docs/perf/HASHMAP.md#L516-L596) (aarch64 Linux VM, fresh process, best of 15).
-
-| Workload | `10^4` | `10^5` | `10^6` | `10^7` | Verdict |
-|---|---:|---:|---:|---:|---|
-| `u64Push` (Clever / Rust `Vec`) | 1.15× | 1.20× | 1.09× | 1.05× | **Loss** (small) / Tie (`10^7`) |
-| `bytePush` (Clever / Rust `Vec`) | 1.83× | 1.32× | 1.18× | 1.07× | **Loss** |
-| `recPush` (Clever / Rust `Vec`) | 1.00× | 1.05× | **0.94×** | **0.94×** | Tie / **Win** |
-| `capPush` (pre-reserved) | 1.38× | 1.20× | 1.04× | 1.00× | **Loss** (small) / Tie (`≥10^6`) |
-| `strPush` (`Buf<String>`) | **0.41×** | **0.38×** | **0.40×** | **0.40×** | **Win** (2.5–3.2× faster) |
-
----
-
-## 4. Parallelism & Structured Async (18 Cores)
-
-**Host:** Apple M5 Max (18 cores), macOS, quiet host. Source: [`docs/perf/SCOREBOARD.md`](docs/perf/SCOREBOARD.md#L98-L139) (2026-11-13).
-
-### Fork-Join (`par for`) vs Rust `rayon` (best of 7)
-
-| Program | Size / Cut | Rust Side | Clever 18T | `rayon` 18T | Clever / `rayon` | Verdict |
-|---|---|---|---:|---:|---:|---|
-| `fib` | 30 / 0 | `fib` | 0.64 ms | 0.65 ms | 0.98× | Tie |
-| `fib` | 35 / 0 | `fib` | 6.36 ms | 7.09 ms | **0.90×** | **Win** |
-| `fib` | 35 / 22 | `fib` | 1.28 ms | 1.11 ms | 1.16× | **Loss** |
-| `sort` (same alg) | 1M / 8192 | `sort` | 10.03 ms | 11.24 ms | **0.89×** | **Win** |
-| `sort` (same alg) | 10M / 16384 | `sort` | 109.64 ms | 115.85 ms | **0.95×** | **Win** (edge) |
-| `sort` vs library | 10M / 16384 | `par_sort_unstable` | 115.27 ms | 30.23 ms | 3.81× | **Loss** *(different algorithm: pdqsort vs merge sort)* |
-| `tree` | 22 / 10 | `tree` | 0.30 ms | 0.53 ms | **0.57×** | **Win** |
-| `tree` | 24 / 10 | `tree` / `boxtree` | 1.14 / 1.11 ms | 1.85 / 5.09 ms | **0.62×** / **0.22×** | **Win** |
-| `enumtree` | 22 / 24 | `boxtree` | 1.21 / 4.19 ms | 1.44 / 4.44 ms | **0.84×** / **0.94×** | **Win** |
-| `queens` | 12 / 13 / 14 | `queens` | 0.28 / 1.41 / 8.21 ms | 0.41 / 1.65 / 8.64 ms | **0.69×** / **0.85×** / **0.95×** | **Win** |
-
-### Structured `suspend` Tasks vs Rust `tokio` (best of 5)
-
-| Program | Params (`a, b, c`) | `sim` (1T) | Clever 18T | `tokio` 18T | Clever / `tokio` | Verdict |
-|---|---|---:|---:|---:|---:|---|
-| `crawl` | `20000, 16, 2000` | 44.39 ms | 32.81 ms | 53.54 ms | **0.61×** | **Win** |
-| `crawl` (tiny work ~0.2 µs) | `20000, 16, 200` | 11.86 ms | 20.79 ms | 17.83 ms | 1.17× | **Loss** *(both slower on 18T than 1T)* |
-| `pipeline` | `20000, 2000, 0` | 159.79 ms | 40.53 ms | 83.69 ms | **0.48×** | **Win** |
-| `fanout` | `2000, 20000, 0` | 37.72 ms | 2.50 ms | 2.50 ms | 1.00× | Tie |
-| `fanout` | `20000, 200, 0` | 252.86 ms | 8.51 ms | 11.29 ms | **0.75×** | **Win** |
-
----
-
-## 5. Application Benchmark — `apps/kv` (RESP2 Server) vs Valkey 9.1.3 & Garnet 2.2.11
-
-**Host:** Apple M5 Max (18 cores), macOS, `redis-benchmark` (`-c 50 --threads 4`) & `memtier_benchmark` (`-t 8 -c 25`, 200 conns, 1M keys). Source: [`apps/kv/README.md`](apps/kv/README.md) (2026-11-13).
-
-| Benchmark | Clever `kv` (best mode) | Valkey 9.1.3 (best) | Garnet 2.2.11 | Notes |
+| Project | Result | Against | Where it loses | Receipt |
 |---|---|---|---|---|
-| `redis-benchmark` **P1** (SET / GET / INCR / LPUSH / MGET) | **142.8k / 153.8k / 148.1k** / 137.9k / **148.1k** ops/s | 117.6k / 121.2k / 133.3k / **142.8k** / 142.8k ops/s | — | `kv` wins 4/5; Valkey wins LPUSH (142.8k vs 137.9k) |
-| `redis-benchmark` **P16** (SET / GET / INCR / LPUSH / MGET) | **2.35M / 2.35M / 2.22M / 2.35M / 1.74M** ops/s | 1.67M / 1.90M / 1.90M / 1.67M / 0.71M ops/s | — | **Win** across all 5 (**1.17–2.45×** higher) |
-| `memtier` 1:10 **P1** / **P16** | 199k / **2.47M** (`--shards 2`) | **204k** / 1.77M | 104k / 1.61M | Valkey wins P1 (204k vs 199k); `kv` hits macOS loopback ceiling (~2.5M) at P16 |
-| `memtier` 1:1 **P1** / **P16** | **208k** / **2.45M** (`--shards 2`) | 201k / 1.53M | 102k / 1.64M | **Win** |
-| **Memory RSS (1M keys × 16 B)** | **117 B/key** (67 B logical) | **85 B/key** (65 B `used_memory`) | — | **Loss (+38% RSS)** due to arena doubling keeping outgrown blocks resident |
+| clever-nat: a native backend that writes ARM64 and x86-64 executables itself, with no LLVM | 0.9701× the CPU time of Clang over five suites on ARM64 (0.9765× wall); a repeat under heavier load gave 0.9803× (0.9850× wall) | Apple Clang 21, `-O3 -flto=thin` | Linux x86-64 (an Ubuntu guest on the same Mac, against Clang 18.1.3): 1.0121× CPU, 1.0543× wall. The SAT suite won the first ARM64 run (0.9438×) and lost the repeat (1.0611×) | `X64_AND_SAT_FIX_RECEIPTS.md` @ `0c66032`, 2 Dec |
+| clever-redis: a Redis server that answers the real `redis-cli` and `redis-benchmark` | 1.21× the requests per second of Redis on RPUSH at `-P 16` (1,562,500 against 1,289,491); unpipelined, 0.97× to 1.16× | Redis 7.4.2 | Peak memory 28.4 MiB against 26.8 MiB (1.06×); PING_MBULK at `-P 16` is 0.98× | `REDIS_SWEEP_RECEIPTS.md` @ `5ebcb9c`, 1 Dec |
+| clever-sqlite: a SQLite engine that reads SQLite database files | 6 of 7 workloads faster on the wall clock, at 0.14× to 0.72× SQLite's time | SQLite 3.54.0 (`/usr/bin/sqlite3`) | `insert10k`: 100.4 ms against 56.8 ms (1.77×), while retiring 185M instructions against 362M | `SQLITE_7OF7_FIX_RECEIPTS.md` @ `b349b27`, 2 Dec |
+| clever-llm: LLM inference on CPU and Metal | CPU: ahead of llama.cpp in 12 of 16 cases (5 of 8 prefill, 7 of 8 decode). Metal: ahead in 8 of 8 prefill cases | llama.cpp build 12774 (`llama-bench`) | Metal decode is ahead in 3 of 8 cases, the worst at 82.6% of llama-bench (Llama 3.2 1B, tg128). Worst CPU case: Qwen3.5 0.8B pp512, 189 against 352 tokens/s | `LLM_V03_UNIFIED_RECEIPTS.md` @ `5267f2e` and `METAL_DECODE_FIX_RECEIPTS.md` @ `9441016`, 2 Dec |
+| clever-zkvm: zero-knowledge proving | 7.40 ms to verify a WHIR v5 proof as Wasm through C, 5.90 ms on the direct Wasm route (Node 24.14.1) | its own previous commit `737008a`: 8.23 ms and 6.48 ms | The benchmark proofs are unblinded | `ZKVM_LOSS_FIX_RECEIPTS.md` @ `c686813` (clever-zkvm-v3), 2 Dec |
+| cleverc: the compiler written in CleverLang, compiled to Wasm | 843,832 bytes of Wasm, running in a browser tab | nothing | Experimental software | the site's `assets/cleverc.wasm` |
 
----
+The clever-redis, clever-sqlite and clever-llm runs shared the machine with other jobs
+(one-minute load between 11 and 54); each receipt gives the load per row. The Dec 1 release
+manifest pins earlier clever-sqlite and clever-zkvm commits (`0b88c48`, `737008a`); the figures
+above come from the Dec 2 branches that supersede them.
 
-## 6. Verified Direct WebAssembly (`clever wasm --direct`) vs Clang/LLVM Wasm & Rust
+## Standard library and compiler
 
-**Host:** Apple Silicon, Node v24.14.1 / V8 13.6, 15 alternating rounds, medians (`bench/wasm_direct/run.sh`). Ratio < 1.00× means `clever wasm --direct` (zero Clang/LLVM, **813 Lean soundness theorems** in `proofs/wasm_audit.lean`, including proved `Peephole`) is faster. Source: [`docs/perf/WASM-DIRECT.md`](docs/perf/WASM-DIRECT.md) (2026-11-22, commit `20bb0c4f`).
+Measured from this repository. The method, load and raw data of each table are in the note it
+cites under `docs/perf/`.
 
-| Workload | `wasm --direct` | LLVM Wasm | Best Rust (`wasm32`) | Direct / LLVM (wins) | Direct / Best Rust |
+### Cryptography, native C
+
+`clever c`, clang `-O3 -mcpu=native`; 15 alternating fresh-process rounds, medians
+(`python3 bench/scoreboard.py --competitors --rounds 15`). Rounds won are out of 15. Source:
+[SCOREBOARD.md](docs/perf/SCOREBOARD.md): 13 Nov; Poseidon2 18 Nov; secp256k1, P-256 and
+BLS12-381 22 Nov at `936db3a7`.
+
+| Workload | Clever | Against | Their time | Ratio | Rounds won | Verdict |
+|---|---:|---|---:|---:|---:|---|
+| SHA-256, 64 B | 50.49 ns | Rust `sha2` (hardware) / OpenSSL EVP | 47.45 / 50.95 ns | 1.063 / 0.994 | 0 / 13 | loss / tie |
+| SHA-256, 1 KiB | 355.5 ns | Rust `sha2` / OpenSSL EVP | 352.9 / 358.1 ns | 1.007 / 0.997 | 3 / 8 | tie |
+| SHA-256, 1 MiB | 334.8 µs | Rust `sha2` / OpenSSL EVP | 330.9 / 337.3 µs | 1.001 / 1.000 | 7 / 8 | tie |
+| SHA-512, 64 B | 81.77 ns | Rust `sha2` / OpenSSL EVP | 83.30 / 81.44 ns | 0.977 / 1.010 | 15 / 4 | tie |
+| SHA-512, 1 KiB | 664.8 ns | Rust `sha2` / OpenSSL EVP | 647.4 / 657.2 ns | 1.035 / 1.019 | 1 / 1 | tie |
+| SHA-512, 1 MiB | 624.5 µs | Rust `sha2` / OpenSSL EVP | 596.9 / 608.7 µs | 1.058 / 1.038 | 0 / 1 | loss / tie |
+| BLAKE2b-512, 64 B / 1 KiB / 1 MiB | 89.93 ns / 696.6 ns / 677.9 µs | `blake2b_simd` | 86.48 ns / 661.3 ns / 656.8 µs | 1.046 / 1.035 / 1.028 | 0 / 2 / 0 | tie |
+| SHA3-256, 64 B | 123.9 ns | Rust `sha3` (`asm`) | 136.9 ns | 0.905 | 15 | win |
+| SHA3-256, 1 KiB / 1 MiB | 1,001 ns / 974.3 µs | Rust `sha3` (`asm`) | 1,026 ns / 989.5 µs | 0.974 / 0.978 | 15 / 14 | tie |
+| X25519 | 12.56 µs | `curve25519-dalek` / AWS-LC (`_alt`) | 18.88 / 11.75 µs | 0.666 / 1.067 | 15 / 1 | win / loss |
+| Ed25519 verify | 19.00 µs | `ed25519-dalek` / AWS-LC (`_alt`) | 21.58 / 19.49 µs | 0.870 / 0.979 | 15 / 14 | win / tie |
+| ML-KEM-768 keygen / encaps / decaps | 6.59 / 7.51 / 8.32 µs | `libcrux-ml-kem` 0.0.11 (NEON) | 10.07 / 8.42 / 8.98 µs | 0.659 / 0.894 / 0.925 | 15 / 15 / 15 | win |
+| Poseidon2 (Goldilocks, width 12), canonical | 2,334 ns | Plonky3 `p3-goldilocks` 0.8.0 | 705.6 ns | 3.307 | 0 | loss |
+| Poseidon2, lazy reduction | 590.2 ns | Plonky3 `p3-goldilocks` 0.8.0 | 694.0 ns | 0.851 | 15 | win |
+| Pasta `Fp` / `Fq` multiply and square | 6.98–12.02 ns | Zakura (aarch64 assembly) | 6.85–12.22 ns | 0.948–1.029 | 1–15 | tie |
+| Vesta MSM, 256 / 2,048 / 16,384 terms | 623 / 3,792 / 24,319 µs | Zakura (generic) | 838 / 4,569 / 28,016 µs | 0.742 / 0.833 / 0.874 | 15 | win |
+| secp256k1 ECDH | 23.12 µs | RustCrypto `k256` / AWS-LC | 19.38 / 74.89 µs | 1.195 / 0.310 | 0 / 15 | loss / win |
+| P-256 ECDH | 22.53 µs | RustCrypto `p256` / AWS-LC (assembly) | 64.68 / 19.67 µs | 0.349 / 1.153 | 15 / 0 | win / loss |
+| BLS12-381 pairing | 262.4 µs | `blst` 0.3.16 (assembly) | 290.8 µs | 0.902 | 15 | win |
+
+ChaCha20-Poly1305 seal takes 131.6 ns (64 B), 717.6 ns (1 KiB) and 350.7 µs (1 MiB); no
+competitor is wired into the scoreboard yet. The ML-KEM rows are `lib/crypto/mlkem768.clvr`;
+the separate clever-pq project has its own, faster implementation and its own receipts.
+
+### Text, numbers, JSON and hashing, native C
+
+Against Rust crates built `--release` with fat LTO and `-C target-cpu=native`. Sources:
+[TEXT.md](docs/perf/TEXT.md) and [SCOREBOARD.md](docs/perf/SCOREBOARD.md), 17–18 Nov.
+
+| Workload | Clever | Against | Ratio | Verdict |
+|---|---:|---|---:|---|
+| `F64` format, random bits / cents (10^5) | 1,233 / 822 µs | `ryu` 2,359 / 2,325 µs; `zmij` 1,863 / 881 µs | 0.52 / 0.35; 0.68 / 0.94 | win |
+| `U64` format, uniform / mixed lengths (10^5) | 328 / 308 µs | `itoa` 769 / 1,052 µs | 0.43 / 0.29 | win |
+| `F64` parse, random bits (10^5) | 2,086 µs | Rust `std` 2,341 µs / `fast-float2` 2,249 µs | 0.90 / 0.94 | win |
+| `F64` parse, cents (10^5) | 808 µs | Rust `std` 868 µs / `fast-float2` 787 µs | 0.91 / 1.03 | win / tie |
+| `U64` parse, uniform / mixed (10^5) | 981 / 996 µs | `atoi_simd` 1,155 / 1,032 µs | 0.86 / 0.96 | win / tie |
+| UTF-8 validate, ASCII 1 MiB | 9.0 µs | `simdutf8` (NEON) 8.2–8.8 µs | 1.02–1.07 | tie |
+| UTF-8 validate, Latin / CJK / emoji 1 MiB | 67–72 µs | `simdutf8` 66–70 µs | 1.02 | tie |
+| String `find` in 1 MiB: rare 6 B / common 4 B / common 1 B | | `memchr::memmem` (NEON) | 0.70–0.75 / 0.37–0.43 / 0.75–0.80 | win |
+| String `find`, dense 6 B needle | | `memchr::memmem` | 1.25–1.26 | loss |
+| Base64 encode / decode, 1 MiB | 61.4 / 81.2 µs | `base64-simd` 82–89 / 117 µs | 0.72 / 0.69 | win |
+| Typed JSON encode, 10k records | 1.02 ms | `serde_json` 1.20 ms / `sonic-rs` 0.976 ms | 0.85 / 1.05 | win / tie |
+| Typed JSON decode, 10k records | 1.68 ms | `serde_json` 3.16 ms / `sonic-rs` 2.45 ms | 0.53 / 0.68 | not like for like: Clever accepts canonical JSON only |
+| `JsonValue` parse (twitter / canada / citm) | 0.426 / 1.689 / 0.934 ms | `serde_json` 0.990 / 3.725 / 1.788 ms | 0.43 / 0.45 / 0.52 | win |
+| `JsonValue` parse (same files) | 0.426 / 1.689 / 0.934 ms | `sonic-rs` 0.272 / 1.522 / 0.625 ms | 1.57 / 1.11 / 1.49 | loss |
+| `JsonValue` stringify (same files) | 0.078 / 1.472 / 0.183 ms | `serde_json` 0.239 / 1.379 / 0.285 ms | 0.33 / 1.07 / 0.64 | win / loss / win |
+| `FoldHasher`, 4–16 B, 1–4 KiB, `u64` | 0.21–58.3 ns | `foldhash` 0.2 | 0.95–1.06 | tie |
+| `FoldHasher`, 32–256 B | 1.67–4.94 ns | `foldhash` 0.2 | 1.06–1.10 | loss |
+| SipHash-1-3, 4 B to 4 KiB | 4.15–725 ns | `siphasher` 1 | 1.09–1.53 | loss |
+| SCALE encode / decode, 10k transactions | 217 / 506 µs | `parity-scale-codec` 3.7.5 | 1.22 / 1.06 | loss |
+
+### Collections, native C
+
+Sources: [MAP.md](docs/perf/MAP.md) (17 Nov on macOS against the faster of the system allocator
+and mimalloc; 21 Nov on aarch64 Linux against the system allocator) and
+[HASHMAP.md](docs/perf/HASHMAP.md) (22 Nov at `936db3a7`, 11 alternating rounds; the `Buf` rows
+on aarch64 Linux, best of 15).
+
+| Workload | Against | 10^3 | 10^4 | 10^5 | 10^6 | Verdict |
+|---|---|---:|---:|---:|---:|---|
+| `Map<U64, U64>` insert | Rust `BTreeMap` | 0.94 | 0.59 | 0.80 | 0.75 | win from 10^4 |
+| `Map<U64, U64>` lookup / remove (including the build) | Rust `BTreeMap` | 1.00 / 1.03 | 0.77 / 0.78 | 0.79 / 0.82 | 0.72 / 0.74 | win from 10^4 |
+| `Map<U64, U64>` iterate (including the build) | Rust `BTreeMap` | 1.14 | 0.92 | 0.78 | 0.62 | loss at 10^3 |
+| `Map<String, Buf<U64>>` insert / lookup (Linux) | Rust `BTreeMap`, system allocator | 0.38 / 0.42 | 0.54 / 0.51 | 0.57 / 0.51 | 0.57 / 0.65 | win; not re-measured against mimalloc, which won before |
+| `HashMap<U64, U64>` insert | `hashbrown` 0.16 with `foldhash` or `FxHash` | | | 0.938 | 0.916 | win |
+| `HashMap<U64, U64>` lookup / remove | `hashbrown` 0.16 | | | 1.009 / 1.038 | 1.067 / 1.142 | tie at 10^5, loss at 10^6 |
+| `HashMap<U64, U64>` iterate | `hashbrown` 0.16 | | | 0.752 | 0.896 | win |
+| `HashMap<U64, U64>` pre-reserved insert | `hashbrown` 0.16 | | | 1.221 | 1.070 | loss |
+| `HashMap<Bytes, U64>` | `hashbrown` 0.16 | | | 1.296 | 1.587 | loss |
+| `Buf<U64>` push (Linux) | Rust `Vec` | | 1.15 | 1.20 | 1.09 | loss (1.05 at 10^7) |
+| `Buf<U8>` push (Linux) | Rust `Vec` | | 1.83 | 1.32 | 1.18 | loss (1.07 at 10^7) |
+| `Buf<U64>` pre-reserved push (Linux) | Rust `Vec` | | 1.38 | 1.20 | 1.04 | loss below 10^6 |
+| `Buf<String>` push (Linux) | Rust `Vec` | | 0.41 | 0.38 | 0.40 | win |
+
+### Parallelism and structured tasks
+
+18 threads. Source: [SCOREBOARD.md](docs/perf/SCOREBOARD.md), 13 Nov.
+
+| Program | Against | Ratio | Verdict |
+|---|---|---:|---|
+| `par for`: `fib` 35, `tree` 22 and 24, `enumtree`, `queens` 12 to 14, merge sort of 1M and 10M | `rayon`, same algorithm | 0.22–0.95 | win |
+| `par for`: `fib` 30 / `fib` 35 with cutoff 22 | `rayon` | 0.98 / 1.16 | tie / loss |
+| merge sort, 10M | `rayon` `par_sort_unstable` (pdqsort, a different algorithm) | 3.81 | loss |
+| `suspend` tasks: `crawl`, `pipeline`, `fanout` of 20,000 | `tokio` | 0.48–0.75 | win |
+| `crawl` with 0.2 µs of work per task / `fanout` of 2,000 | `tokio` | 1.17 / 1.00 | loss / tie |
+
+### WebAssembly
+
+Node 24.14.1 (V8 13.6), 15 alternating rounds, medians (`bench/wasm_direct/run.sh`).
+`--direct` is Clever's verified emitter; LLVM Wasm is `clever wasm` through clang. Source:
+[WASM-DIRECT.md](docs/perf/WASM-DIRECT.md), 22 Nov at `20bb0c4f`.
+
+| Workload | `--direct` | LLVM Wasm | Rust `wasm32` | Direct / LLVM | Direct / Rust |
 |---|---:|---:|---:|---:|---:|
-| Poseidon2 perm (lazy) | **1,338 ns** | 1,491 ns | 1,204 ns | **0.901× (15/15, Win)** | 1.114× |
-| SHA-256 1 MiB (hw-intrinsic export) | 535 MiB/s | 554 MiB/s | 598 MiB/s | 1.035× (Tie) | 1.118× |
-| SHA-256 1 KiB / 64 B | 500 / 243 MiB/s | 516 / 259 MiB/s | 553 / 261 MiB/s | 1.035× (Tie) / 1.067× (**Loss**) | 1.108× / 1.073× |
-| SHA-256 portable 1 MiB | **535 MiB/s** | 499 MiB/s | — | **0.930× (15/15, Win)** | — |
-| SHA-512 1 MiB (hw-intrinsic export) | 845 MiB/s | 904 MiB/s | 937 MiB/s | 1.069× (**Loss**) | 1.107× |
-| SHA-512 1 KiB / 64 B | 736 / 337 MiB/s | 783 / 373 MiB/s | 807 / 354 MiB/s | 1.063× / 1.105× (**Loss**) | 1.098× / 1.049× |
-| SHA-512 portable 1 MiB | **878 MiB/s** | 738 MiB/s | — | **0.841× (15/15, Win)** | — |
-| BLAKE2b-512 1 MiB / 1 KiB | 1,459 / 1,380 MiB/s | 1,574 / 1,514 MiB/s | 1,604 / 1,559 MiB/s | 1.080× / 1.098× (**Loss**) | 1.100× / 1.130× |
-| SHA3-256 1 KiB | 777 MiB/s | 787 MiB/s | 813 MiB/s | 1.016× (Tie) | 1.047× (Tie) |
-| Keccak-f[1600] | 165 ns | 159 ns | — | 1.036× (Tie) | — |
-| X25519 scalar mult | **51.2 µs** | 52.6 µs | 38.1 µs | **0.975× (14/15, Win)** | 1.358× (**Loss**) |
-| Ed25519 verify (64 B) | 71.0 µs | 62.6 µs | 37.4 µs | 1.133× (**Loss**) | 1.895× (**Loss**) |
-| ML-KEM-768 keygen | 18.9 µs | 17.4 µs | 12.3 µs (`+simd128`) | 1.088× (**Loss**) | 1.539× (**Loss**) |
-| ML-KEM-768 encaps | 21.9 µs | 19.6 µs | 15.5 µs (`+simd128`) | 1.116× (**Loss**) | 1.404× (**Loss**) |
-| ML-KEM-768 decaps | 28.1 µs | 24.5 µs | 18.4 µs (`+simd128`) | 1.150× (**Loss**) | 1.533× (**Loss**) |
-| `HashMap` insert / lookup (`10^5`) | 2.41 / 3.61 ms | 2.14 / 3.05 ms | — | 1.129× / 1.178× (**Loss**) | — |
-| `Map` (B+tree) insert (`10^5`) | **6.88 ms** | 10.82 ms | — | **0.636× (15/15, Win)** | — |
-| `Buf<Rec>` `sortBy` (`10^5`) | 3.29 ms | 2.40 ms | — | 1.368× (**Loss**) | — |
-| `Buf<String>` `sort` (`10^5`) | 24.56 ms | 16.06 ms | — | 1.556× (**Loss**) | — |
-| `Map<String, Buf>` insert (`10^5`) | 11.95 ms | 10.52 ms | — | 1.171× (**Loss**) | — |
+| Poseidon2 permutation (lazy) | 1,338 ns | 1,491 ns | 1,204 ns | 0.901 | 1.114 |
+| SHA-256, 1 MiB (hardware-intrinsic export) | 535 MiB/s | 554 MiB/s | 598 MiB/s | 1.035 | 1.118 |
+| SHA-512, 1 MiB (hardware-intrinsic export) | 845 MiB/s | 904 MiB/s | 937 MiB/s | 1.069 | 1.107 |
+| BLAKE2b-512, 1 MiB | 1,459 MiB/s | 1,574 MiB/s | 1,604 MiB/s | 1.080 | 1.100 |
+| SHA3-256, 1 KiB | 777 MiB/s | 787 MiB/s | 813 MiB/s | 1.016 | 1.047 |
+| X25519 | 51.2 µs | 52.6 µs | 38.1 µs | 0.975 | 1.358 |
+| Ed25519 verify | 71.0 µs | 62.6 µs | 37.4 µs | 1.133 | 1.895 |
+| ML-KEM-768 keygen / encaps / decaps | 18.9 / 21.9 / 28.1 µs | 17.4 / 19.6 / 24.5 µs | 12.3 / 15.5 / 18.4 µs (`+simd128`) | 1.09–1.15 | 1.40–1.54 |
+| `Map` insert (10^5) | 6.88 ms | 10.82 ms | | 0.636 | |
+| `HashMap` insert / lookup (10^5) | 2.41 / 3.61 ms | 2.14 / 3.05 ms | | 1.13 / 1.18 | |
+| `Buf<Rec>` / `Buf<String>` sort (10^5) | 3.29 / 24.56 ms | 2.40 / 16.06 ms | | 1.37 / 1.56 | |
 
-**Code size caveat:** `wasm --direct` modules are still larger than LLVM's (Binaryen `wasm-opt -O3` shrinks them 2–4× for at most 2–6.5% speed). Float primitives are not yet emitted on `--direct`.
+`--direct` modules are larger than LLVM's, and it does not emit float primitives yet.
 
----
+### JavaScript
 
-## 7. JavaScript (`clever js`) vs Wasm & `@noble`
+`clever js` against `@noble` 2.4 (pure JS), Node 24.14.1, 7 alternating rounds on a loaded
+machine. Source: [JS.md](docs/perf/JS.md), 11 Nov.
 
-**Host:** Apple M5 Max, Node v24.14.1, 7 alternating rounds (`bench/js/run.sh`, loaded host). Source: [`docs/perf/JS.md`](docs/perf/JS.md) (2026-11-11).
+| Workload | Clever JS | `@noble` | Ratio | Verdict |
+|---|---:|---:|---:|---|
+| SHA-256, 1 KiB | 4.21 µs | 3.99 µs | 1.06 | tie |
+| BLAKE2b-512, 1 KiB | 13.68 µs | 14.56 µs | 0.94 | win |
+| SHA3-256, 1 KiB | 10.55 µs | 17.73 µs | 0.59 | win |
+| Keccak-f[1600] | 1.36 µs | 2.51 µs | 0.54 | win |
+| X25519 | 1.19 ms | 682 µs | 1.74 | loss (32-bit limbs against `bigint`) |
+| Ed25519 verify | 3.74 ms | 727 µs | 5.14 | loss (32-bit limbs against `bigint`) |
 
-| Workload | Clever Wasm | Clever JS | `@noble` (pure JS) | JS / Wasm | JS / `@noble` | Verdict vs `@noble` |
-|---|---:|---:|---:|---:|---:|---|
-| SHA-256, 1 KiB | 2.56 µs | 4.21 µs | 3.99 µs | 1.65× | 1.06× | Tie (edge) |
-| BLAKE2b-512, 1 KiB | 0.90 µs | 13.68 µs | 14.56 µs | 15.2× | **0.94×** | **Win** |
-| SHA3-256, 1 KiB | 1.60 µs | 10.55 µs | 17.73 µs | 6.6× | **0.59×** | **Win** |
-| Keccak-f[1600] | 0.22 µs | 1.36 µs | 2.51 µs | 6.3× | **0.54×** | **Win** |
-| X25519 scalar mult | 75.1 µs | 1.19 ms | 682 µs | 15.8× | 1.74× | **Loss** *(32-bit limbs vs `@noble` `bigint`)* |
-| Ed25519 verify, 64 B | 82.9 µs | 3.74 ms | 727 µs | 45× | 5.14× | **Loss** *(32-bit limbs vs `@noble` `bigint`)* |
-| Poseidon2 `perm_chain_xor(100)` | 435 µs | 2.27 ms | — | 5.2× | — | — |
+The same sources compiled to Wasm are 1.6 to 45 times faster than their JS.
 
----
+### GPU
 
-## 8. GPU — CUDA (`clever cuda`) vs Real 3rd-Party SOTA (`supranational/sppark`, NVIDIA `cuda-samples`) & Silicon Roofline
+CUDA: RTX PRO 6000 Blackwell (`sm_120`, CUDA 13.0) and L4 (`sm_89`), at `54faae87`. Source:
+[CUDA-BLACKWELL.md](docs/perf/CUDA-BLACKWELL.md), 22 Nov. Metal: the M5 Max GPU. Source:
+[SCOREBOARD.md](docs/perf/SCOREBOARD.md), 13 Nov.
 
-**Hardware:**
-- **RTX PRO 6000 Blackwell (`sm_120`, 96 GB, CUDA 13.0, Driver 580.82.07)** + 48-thread AMD EPYC 9B45 host (`54faae87`, compiled under `CLEVER_TV=strict`, **14/14 GPU differential tests / 826/826 calls passing**, **0 stack frame & 0 register spills**).
-- **L4 (`sm_89`, 58 SMs, 2,040 MHz):** measured `231.9 GB/s` GDDR6 · `29.06 TFLOPS` FP32 FMA · `7.57 TIMAD/s` INT32 (`100.0%` spec) · `721.7 Bmul64/s`.
-- **A100-SXM4-40GB (`sm_80`, 108 SMs, 1,410 MHz):** measured `1,365.3 GB/s` HBM2e · `15.95 TFLOPS` FP32 FMA · `9.72 TIMAD/s` INT32 (`99.7%` spec) · `1,069.6 Bmul64/s`.
+| Workload | Clever | Against | Ratio | Verdict |
+|---|---:|---|---:|---|
+| Pasta `Fq` Montgomery multiply, 268M (Blackwell / L4) | 2.422 / 9.447 ms | `supranational/sppark` `mont_t<255>`: 2.691 / 9.776 ms | 0.90 / 0.97 | win / tie |
+| Poseidon2 Goldilocks-12, 16.8M permutations (L4) | 45.12 ms | `sppark` `gl64_t` with partial reduction: 50.40 ms | 0.90 | win; not yet timed on Blackwell |
+| N-body, 65,536 bodies, fast `rsqrt` (Blackwell / L4) | 2.633 / 8.135 ms | NVIDIA `cuda-samples`, tiled: 2.830 / 9.815 ms | 0.93 / 0.83 | win |
+| N-body, exact `F32` (Blackwell / L4) | 7.110 / 18.146 ms | NVIDIA `cuda-samples`, tiled exact: 6.514 / 17.468 ms | 1.09 / 1.04 | loss / tie |
+| Metal N-body, 16,384 bodies, exact / `FastF32` | 10.47–10.80 / 2.28–2.32 ms | Clever on one CPU core: 202–204 ms | 0.05 / 0.011 | |
+| Metal `par reduce`, max of 2^24 `U64` | 1.13–2.38 ms | Clever on 18 CPU cores: 0.82–0.83 ms | 1.4–2.9 | loss |
 
-Full report, `ptxas -v` register/occupancy tables, and `cuobjdump --dump-sass` counts: [`docs/perf/CUDA-BLACKWELL.md`](docs/perf/CUDA-BLACKWELL.md) (2026-11-22, commit `54faae87`).
+### Compile time
 
-### 256-bit Pasta `Fq` Montgomery Mul (`1,048,576 × 256` = 268.44M muls, bit-exact `354f99dd905b6879`)
+| What | Result | Source |
+|---|---|---|
+| Translation validation (`--tv=on`, the default) on the 20 files of `lib/crypto` | +19.1% over `--tv=off` (39.06 s against 32.81 s) | [SCOREBOARD.md](docs/perf/SCOREBOARD.md), 13 Nov |
+| `clever wasm --direct` against the LLVM route, slowest `lib/crypto` modules | faster on `x448`, `ed448`, `vesta` (2.0×), `montfield` and `ecdsa`; slower on `bn254`, `groth16` and `bls12381` (up to 2.2×) | [WASM-DIRECT.md](docs/perf/WASM-DIRECT.md), 22 Nov |
 
-| Implementation | Blackwell (`sm_120`) | L4 (`sm_89`) | Regs / Spills (`sm_89`/`120`) | Clever vs SOTA |
-|---|---:|---:|---|---|
-| **Clever CUDA (`54faae87`, CIOS + `IMAD.WIDE.U32` row fusion)** | **2.422 ms (`110.84 B/s`)** | **9.447 ms (`28.42 B/s`)** | **34 / 36 regs · 0 B spill** (328 SASS `sm_89`) | **111.1% of `sppark` (Blackwell)** · **103.5% (L4 = 98.4% silicon mul peak!)** |
-| **`supranational/sppark` (`0803310`, `mont_t<255>` hand PTX)** | 2.691 ms (`99.74 B/s`) | 9.776 ms (`27.46 B/s`) | 40 regs · 0 B spill | Baseline SOTA |
-| Idiomatic CUDA C++ (`ref_fq.cu`, `nvcc -O3`) | 4.673 ms (`57.45 B/s`) | 15.525 ms (`17.29 B/s`) | 40 regs · 0 B spill | Clever is **1.93× faster** on Blackwell |
+## Open losses
 
-### N-body (`N = 65,536`, 4.29B pairs) vs NVIDIA `cuda-samples` (`__shared__`-tiled + `rsqrtf`)
-
-| Variant | Blackwell (`sm_120`) | L4 (`sm_89`) | Regs / Smem (`sm_89`/`120`) | Clever vs `cuda-samples` |
-|---|---:|---:|---|---|
-| **Clever CUDA Tiled FastF32 + `rsqrt`** (`54faae87`) | **2.633 ms (`32.62 TFLOPS`)** | **8.135 ms (`10.56 TFLOPS`)** | **40 / 48 regs · 4 KiB smem · 0 B spill** | **107.5% (Blackwell)** · **120.7% (L4)** — **BEATS `cuda-samples`!** |
-| **NVIDIA `cuda-samples` `tiled_fast_rsqrt`** | 2.830 ms (`30.36 TFLOPS`) | 9.815 ms (`8.75 TFLOPS`) | 40 regs · 4 KiB smem · 0 B spill | Baseline SOTA |
-| **Clever CUDA Tiled Exact F32 (`max_ulp = 0`)** | 7.110 ms (`12.08 TFLOPS`) | 18.146 ms (`4.73 TFLOPS`) | **40 / 48 regs · 4 KiB smem · 0 B spill** | **91.6% (Blackwell)** · **96.3% (L4)** (**Loss** by 4–8%; `max_ulp = 0`) |
-| **NVIDIA `cuda-samples` `tiled_exact`** | **6.514 ms (`13.19 TFLOPS`)** | **17.468 ms (`4.92 TFLOPS`)** | 40 regs · 4 KiB smem · 0 B spill | Baseline SOTA |
-
-### Poseidon2 Goldilocks-12 (`16.78M` perms, bit-exact `2957ff9798d57db8`) & Vesta MSM
-
-| Implementation | L4 (`sm_89`) | Blackwell (`sm_120`) | Regs / Spills / SASS | Clever vs SOTA |
-|---|---:|---:|---|---|
-| **Clever CUDA `p2gl64`** (`54faae87`, 64-bit folded state + `IMAD.WIDE`) | **45.122 ms (`371.8 M/s`)** | *(v3 G4 pool 503; 4,576 SASS)* | **54 regs · 0 B spill · 4,616 / 4,576 SASS** | **111.7% of `sppark` partial** · **144.5% of `sppark` canon** |
-| **`supranational/sppark` `gl64_t` (partial)** | 50.401 ms (`332.9 M/s`) | — | 42 regs · 0 B spill | Baseline SOTA |
-| **`supranational/sppark` `gl64_t` (canonical)** | 65.182 ms (`257.4 M/s`) | — | 44 regs · 0 B spill | Baseline SOTA |
-| **Vesta MSM Bucket Sums** (`2.10M` EC adds) | — | **0.963 ms (`2,178 M/s`)** | 128 regs · 0 B spill | **33.2× faster** than 48-core EPYC CPU (bit-exact) |
-
----
-
-## 9. GPU — Metal (`clever metal`) on Apple M5 Max
-
-**Host:** Apple M5 Max, macOS, quiet host (load 3.8–5.5). Source: [`docs/perf/SCOREBOARD.md`](docs/perf/SCOREBOARD.md#L140-L167) (2026-11-13).
-
-| Workload | Clever Metal | Clever CPU | Notes |
-|---|---:|---:|---|
-| **N-body** (`16,384` bodies, exact `F32`) | **10.47–10.80 ms** (25 pairs/ns) | 202–204 ms (1 core) | **19× faster** than 1-core CPU; bit-identical checksum |
-| **N-body** (`16,384` bodies, `FastF32`) | **2.28–2.32 ms** (117 pairs/ns) | 202–204 ms (1 core) | **88× faster** than 1-core CPU (up to 20,224 ULP diff) |
-| **`par reduce` max of `2^24` `U64`** | 1.13–2.38 ms median (0.96 ms best) | **0.82–0.83 ms** median (0.69 ms best, 18 cores) | **Loss on quiet host:** 18-core CPU beats Metal (memory-bandwidth bound + dispatch overhead) |
-
----
-
-## 10. Compile Times
-
-### `clever c` Translation Validation Overhead (`lib/crypto`, 20 files, 3 runs)
-Source: [`docs/perf/SCOREBOARD.md`](docs/perf/SCOREBOARD.md#L168-L183) (2026-11-13).
-
-| Metric | `--tv=off` | `--tv=on` (default) | Overhead |
-|---|---:|---:|---:|
-| Sum of per-file means (20 files) | 32.81 s | 39.06 s | **+19.1%** |
-| Sum of per-file best (20 files) | 30.71 s | 36.38 s | **+18.5%** |
-
-### `clever wasm --direct` vs `clever wasm` (LLVM) Compile Time (slowest `lib/crypto` modules)
-Source: [`docs/perf/WASM-DIRECT.md`](docs/perf/WASM-DIRECT.md#L170-L176) (2026-11-22, `20bb0c4f`).
-
-| Module | `wasm --direct` | LLVM Wasm | Winner |
-|---|---:|---:|---|
-| `x448.clvr` | **2.1 s** | 2.7 s | Direct |
-| `ed448.clvr` | **3.5 s** | 4.5 s | Direct |
-| `vesta.clvr` | **5.6 s** | 11.4 s | Direct (2.0× faster) |
-| `montfield.clvr` | **10.6 s** | 16.4 s | Direct (1.5× faster) |
-| `ecdsa.clvr` | **30.7 s** | 31.7 s | Direct |
-| `bn254.clvr` | 24.3 s | **11.2 s** | LLVM |
-| `groth16.clvr` | 29.7 s | **19.2 s** | LLVM |
-| `bls12381.clvr` | 29.9 s | **19.2 s** | LLVM |
-
----
-
-## Summary of Open Performance Gaps (No Sugarcoating)
-
-Every clear loss currently open across the codebase:
-
-1. **Native crypto vs hand-written assembly:** Canonical Poseidon2 (`3.31×` Plonky3; lazy wins at `0.85×`), P-256 ECDH vs AWS-LC asm (`1.15×`; beats RustCrypto `p256` at `0.35×`), secp256k1 ECDH vs RustCrypto `k256` (`1.20×`; beats AWS-LC at `0.31×`), X25519 vs AWS-LC asm (`1.07×`), SHA-256 64 B / SHA-512 1 MiB vs Rust hw `sha2` (`1.06×`).
-2. **Native stdlib & data structures:** `HashMap` vs `hashbrown` + `foldhash`/`FxHash` (`1.07–1.79×` slower), `JsonValue` parse vs `sonic-rs` (`1.11–1.57×`), SCALE encode (`1.22×`), `Buf` push at small sizes (`1.15–1.83×`), `Map<U64,U64>` 1k iterate (`1.14×`), dense `String.find` (`1.25×`), `apps/kv` RSS memory (`117` vs `85 B/key` for Valkey).
-3. **Parallelism / Async edge cases:** `par for` merge sort vs `rayon::par_sort_unstable` (`3.81×`, different algorithm), `fib` cut 22 (`1.16×`), tiny `crawl` (`1.17×`).
-4. **Verified Direct Wasm (`--direct`):** `Buf<String>` sort (`1.56×` LLVM), `Buf<Rec>` sort (`1.37×` LLVM), `HashMap` (`1.13–1.18×` LLVM), Ed25519 (`1.13×` LLVM / `1.90×` Rust), ML-KEM (`1.09–1.15×` LLVM / `1.40–1.54×` Rust `+simd128`), BLAKE2b (`1.08×` LLVM), SHA-512 intrinsic (`1.07×` LLVM), module size larger than LLVM, no float primitives yet.
-5. **JavaScript target:** Elliptic curves X25519 (`1.74×`) and Ed25519 (`5.14×`) vs `@noble` (32-bit limbs vs `bigint`).
-6. **GPU:** Metal `par reduce` loses to 18-core CPU on a quiet host. On CUDA ([`docs/perf/CUDA-BLACKWELL.md`](docs/perf/CUDA-BLACKWELL.md)): Clever now beats `sppark` on Pasta `Fq` (**111.1%** Blackwell / **103.5%** L4) and Poseidon2 `p2gl64` (**111.7%** partial / **144.5%** canon on L4) and beats NVIDIA `cuda-samples` on N-body FastF32 (**107.5%** Blackwell / **120.7%** L4); the remaining small CUDA gap is Tiled Exact IEEE-754 N-body (**91.6%** Blackwell / **96.3%** L4 vs `cuda-samples` `tiled_exact`), plus `p2gl64` v3 has not yet been timed live on Blackwell (G4 returned 503 after the `#pragma unroll 1` fix; verified on L4).
+- Native crypto against hand-written assembly: canonical Poseidon2 (3.31× Plonky3; the lazy
+  form wins), P-256 against AWS-LC (1.15×), secp256k1 against `k256` (1.20×), X25519 against
+  AWS-LC (1.07×), SHA-256 at 64 B and SHA-512 at 1 MiB against Rust's hardware `sha2` (1.06×).
+- Standard library: `HashMap` lookups and removes at 10^6 and `HashMap<Bytes, _>` against
+  `hashbrown`, `JsonValue` parse against `sonic-rs` (1.11–1.57×), SCALE encode (1.22×),
+  SipHash, small `Buf` pushes (up to 1.83×), dense `String.find` (1.25×).
+- Wasm `--direct` against LLVM: sorting, `HashMap`, Ed25519 and ML-KEM (1.09–1.56×); against
+  Rust on X25519, Ed25519 and ML-KEM; larger modules; no floats.
+- JS: X25519 and Ed25519 against `@noble`.
+- GPU: exact-`F32` N-body against `cuda-samples` on Blackwell; Metal `par reduce` against the CPU.
+- Wave one: the "Where it loses" column above.
