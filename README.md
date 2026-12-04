@@ -2,7 +2,7 @@
   <a href="https://cleverlang.org">
     <picture>
       <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.jpg">
-      <img alt="CleverLang: the fast, proven systems language for you and your agents." src="docs/assets/hero-dark.jpg" width="100%">
+      <img alt="CleverLang: the fast systems language with formal verification built in." src="docs/assets/hero-dark.jpg" width="100%">
     </picture>
   </a>
 </p>
@@ -21,7 +21,9 @@
   <img alt="proofs checked by Lean 4.34" src="https://img.shields.io/badge/proofs-Lean_4.34-2bd47d?style=flat-square">
 </p>
 
-**CleverLang is a systems language that runs at the speed of C, is memory-safe without lifetime annotations, and proves what your code claims for every input.** It reads like Kotlin. Next to a function you write a `law`, and the build either proves it or hands you the input that breaks it. One source compiles to native code, WebAssembly, JavaScript, GPU kernels, bare metal and Lean 4.
+**Agents write code faster than anyone can review. CleverLang is a fast systems language with formal verification built in.**
+
+Next to a function you, or your agent, write a `law`: what the function must do. The compiler either proves it for every input or hands back the exact input that breaks it, so the agent can fix the code before anyone reads it. CleverLang reads like Kotlin, is memory-safe without lifetime annotations, and one source compiles to native code, WebAssembly, JavaScript, GPU kernels, bare metal and Lean 4.
 
 > **Beta.** CleverLang 0.1 is beta software. The language, standard library and tools are tested and used to build real programs, but names and interfaces may still change before 1.0.
 
@@ -74,14 +76,13 @@ pin-secret.clvr:3:9: no secret control flow: secret condition of `if` / `when`; 
 
 | | CleverLang | Against |
 |---|---:|---|
-| Native backend, five suites, ARM64 | **0.970×** the CPU time | Apple Clang 21, ThinLTO |
 | ML-KEM-768 encapsulation | **6.70 µs** | liboqs 10.81 µs, OpenSSL 14.68 µs |
 | ML-DSA-65 signing | **85.25 µs** | liboqs 92.41 µs, OpenSSL 346.35 µs |
 | TLS 1.3 handshake | **101.5 µs** | OpenSSL 220.2 µs, rustls 93.9 µs |
 | `F64` formatting, 10⁵ values | **1,233 µs** | `ryu` 2,359 µs |
 | UTF-8 validation, 1 MiB | **67–72 µs** | Rust `std` 584–816 µs, `simdutf8` 66–70 µs |
 
-Measured on an Apple M5 Max. Where it loses: native code on Linux x86-64 trails Clang 18 at 1.012×, and the TLS handshake is 6–7% behind rustls. Every row, with its method and receipt, is in [BENCHMARKS.md](BENCHMARKS.md).
+Measured on an Apple M5 Max. Where it loses: the TLS handshake is 6–7% behind rustls. Every row, with its method and receipt, is in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Wave one: post-quantum
 
@@ -96,11 +97,13 @@ More waves follow: the network, the foundations, data and media. The compiler it
 
 ## Get started
 
-```sh
-curl -fsSL https://cleverlang.org/install.sh | sh      # macOS ARM64 and Linux x86-64
+Hand it to your agent. Paste this into any coding agent:
+
+```text
+Set up CleverLang and try it out. Clone https://github.com/cleverlang/cleverlang and follow docs/book/01-quickstart.md: install Lean with elan if it's missing, run `lake build`, and use .lake/build/bin/clever. Then write a small function of your own with a law (like the clamp example in the quickstart), run `clever check` and `clever prove` on it, and show me what was proved, or the input that breaks it.
 ```
 
-Or build from source with [Lean 4.34](lean-toolchain) (via [elan](https://github.com/leanprover/elan)), `clang` and Node 24:
+Or build it yourself from source with [Lean 4.34](lean-toolchain) (via [elan](https://github.com/leanprover/elan)), `clang` and Node 24:
 
 ```sh
 lake build                                   # .lake/build/bin/clever

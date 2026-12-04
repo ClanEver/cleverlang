@@ -22,15 +22,12 @@ project's repository at the commit given.
 
 | Project | Result | Against | Where it loses | Receipt |
 |---|---|---|---|---|
-| clever-nat: a native backend that writes ARM64 and x86-64 executables itself, with no LLVM | 0.9701× the CPU time of Clang over five suites on ARM64 (0.9765× wall); a repeat under heavier load gave 0.9803× (0.9850× wall) | Apple Clang 21, `-O3 -flto=thin` | Linux x86-64 (an Ubuntu guest on the same Mac, against Clang 18.1.3): 1.0121× CPU, 1.0543× wall. The SAT suite won the first ARM64 run (0.9438×) and lost the repeat (1.0611×) | `X64_AND_SAT_FIX_RECEIPTS.md` @ `0c66032`, 2 Dec |
 | clever-pq: ML-KEM-768 and ML-KEM-1024 (FIPS 203), ML-DSA-44, 65 and 87 (FIPS 204) | 51 wins, 0 ties, 0 losses over 15 operations, 1.08× to 5.62× faster | OpenSSL 4.1.0 and liboqs 0.16.0 (Homebrew builds), RustCrypto `ml-kem 0.3.4` and `ml-dsa 0.1.2`, `libcrux-ml-kem 0.0.11` | Closest: ML-DSA-65 Sign, 1.08× liboqs. Direct Wasm is 1.22× to 2.12× slower than the LLVM route. Not yet compared with AWS-LC, BoringSSL or mlkem-native | `BENCHMARKS.md` @ `22bcedc` (clever-pq), 24 Nov |
 | clever-tls13: TLS 1.3 with the X25519MLKEM768 hybrid key exchange | Handshake at 2.17× OpenSSL's speed (101.5 µs against 220.2), 2.34× with the hybrid; 16 KiB records at 1,319 MB/s | OpenSSL 4.1.0 (Homebrew), rustls 0.23.46 with aws-lc-rs 1.19.0 | Both handshakes are 6 to 7% slower than rustls (93.9 µs and 119.6 µs) | `BENCHMARKS.md` @ `c18d7c3` (clever-tls13), 23 Nov |
-| clever-zkvm: zero-knowledge proving | 7.40 ms to verify a WHIR v5 proof as Wasm through C, 5.90 ms on the direct Wasm route (Node 24.14.1) | its own previous commit `737008a`: 8.23 ms and 6.48 ms | The benchmark proofs are unblinded | `ZKVM_LOSS_FIX_RECEIPTS.md` @ `c686813` (clever-zkvm-v3), 2 Dec |
 | cleverc: the compiler written in CleverLang, compiled to Wasm | 1,836,378 bytes of Wasm, running in a browser tab | no baseline (a size) | experimental software; its compile speed is not compared yet | the site's `assets/cleverc.wasm` (build of 3 Dec) |
 
-clever-pq and clever-tls13 ran on the same Apple M5 Max. The Dec 1 release manifest pins an
-earlier clever-zkvm commit (`737008a`); the figures above come from the Dec 2 branch that
-supersedes it. More projects follow in later waves, each with its own receipts.
+clever-pq and clever-tls13 ran on the same Apple M5 Max. More projects follow in later waves,
+each with its own receipts.
 
 ## Standard library and compiler
 

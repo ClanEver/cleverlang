@@ -255,9 +255,9 @@ twitter); its loop is about 130 instructions per 64 bytes.
 
 ```
 python3 bench/json/run.py --compiler .lake/build/bin/clever \
-  --simdjson /tmp/clever-json-deps/simdjson \
-  --data /tmp/clever-json-deps/simdjson-data/jsonexamples \
-  --suite /tmp/clever-json-deps/JSONTestSuite/test_parsing --lock ../.hostbench.lock
+  --simdjson /tmp/json-bench-deps/simdjson \
+  --data /tmp/json-bench-deps/simdjson-data/jsonexamples \
+  --suite /tmp/json-bench-deps/JSONTestSuite/test_parsing --lock ../.hostbench.lock
 ```
 
 Dependencies, not vendored: simdjson v5.1.1 (commit
