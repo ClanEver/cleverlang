@@ -160,8 +160,60 @@ uint64_t clever_io_term(uint8_t *log) {
  * to how it was; the original mode is restored at exit. 0, or fsFail when it is not a terminal */
 static struct termios clv_tty_orig;
 static int clv_tty_saved;
+static volatile sig_atomic_t clv_tty_raw;
 static void clv_tty_restore(void) {
   if (clv_tty_saved) tcsetattr(0, TCSAFLUSH, &clv_tty_orig);
+}
+
+/* A trap (`__builtin_trap()`: SIGTRAP on arm64, SIGILL on x86-64) or a terminating signal
+ * while standard input is raw. The handler restores the terminal: its original mode, and,
+ * since raw mode is for full-screen programs, the main screen and a visible cursor. On a trap
+ * it says so on standard error (the heap runtime marks a trap at its limit as out of memory).
+ * Then the signal's default action: the exit status is unchanged. Only async-signal-safe
+ * calls. Installed by an executable's `main` (clever c --exe), never in an embedder's
+ * process. */
+/* set by the heap runtime (clever_heap.h); weak there and here: one variable */
+__attribute__((weak)) volatile int clv_trap_reason;
+static void clv_io_say(const char *s) {
+  size_t n = strlen(s);
+  while (n > 0) {
+    ssize_t r = write(2, s, n);
+    if (r <= 0) return;
+    s += r;
+    n -= (size_t)r;
+  }
+}
+static void clv_on_fatal(int sig) {
+  if (clv_tty_raw && clv_tty_saved) {
+    tcsetattr(0, TCSAFLUSH, &clv_tty_orig);
+    static const char leave[] = "\x1b[0m\x1b[?25h\x1b[?1049l";
+    if (isatty(1)) { ssize_t r = write(1, leave, sizeof leave - 1); (void)r; }
+    clv_tty_raw = 0;
+  }
+  if (sig == SIGTRAP || sig == SIGILL) {
+    if (clv_trap_reason == 1)
+      clv_io_say("trap: out of memory (the program's heap limit, @limits(heap = ..), was reached)\n");
+    else
+      clv_io_say("trap: a run-time check failed (index out of bounds, overflow, division by zero, a "
+                 "shift, a precondition or a measure); build with -g and run it in a debugger to "
+                 "see where\n");
+  }
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+static void clv_on_signal(int sig, int only_default) {
+  struct sigaction old;
+  if (only_default && (sigaction(sig, 0, &old) != 0 || old.sa_handler != SIG_DFL)) return;
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = clv_on_fatal;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = SA_RESETHAND;
+  sigaction(sig, &sa, 0);
+}
+void clv_install_trap_report(void) {
+  clv_on_signal(SIGTRAP, 0);
+  clv_on_signal(SIGILL, 0);
 }
 uint64_t clever_io_raw(uint8_t *in, uint64_t on) {
   (void)in;
@@ -171,7 +223,17 @@ uint64_t clever_io_raw(uint8_t *in, uint64_t on) {
     clv_tty_saved = 1;
     atexit(clv_tty_restore);
   }
-  if (!on) return tcsetattr(0, TCSAFLUSH, &clv_tty_orig) == 0 ? 0 : UINT64_MAX;
+  if (!on) {
+    clv_tty_raw = 0;
+    return tcsetattr(0, TCSAFLUSH, &clv_tty_orig) == 0 ? 0 : UINT64_MAX;
+  }
+  /* a terminating signal now leaves the terminal as it was (a handler the program set, as
+   * Net.trapSignals does, is kept) */
+  clv_on_signal(SIGTERM, 1);
+  clv_on_signal(SIGHUP, 1);
+  clv_on_signal(SIGQUIT, 1);
+  clv_on_signal(SIGINT, 1);
+  clv_tty_raw = 1;
   struct termios r = clv_tty_orig;
   r.c_iflag &= ~(tcflag_t)(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
   r.c_oflag &= ~(tcflag_t)OPOST;
