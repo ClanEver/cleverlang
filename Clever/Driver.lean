@@ -1787,3 +1787,7 @@ def compileLeanWithCalls (src : String) (moduleName : String) (calls : List Stri
   pure (model ++ "\n/-! ## Calls (`clever lean --calls`) -/\n\n" ++ "\n".intercalate evals)
 
 end Clever.Driver
+
+  
+-- rebuild: 1796435792
+-- rebuild: 1796436242
