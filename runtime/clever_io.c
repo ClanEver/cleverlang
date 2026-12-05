@@ -1756,10 +1756,11 @@ uint64_t clever_fs_scan_read(uint8_t *fs, uint64_t h, uint8_t *buf, uint64_t m) 
   }
 #endif
   if (!s.dir) {
-    int dfd = dup(s.fd);
-    if (dfd < 0) return CLV_FAIL;
-    s.dir = fdopendir(dfd);
-    if (!s.dir) { close(dfd); return CLV_FAIL; }
+    /* the handle's own descriptor: still the base of `*at` calls below it (as `dirfd` would
+     * give), closed by `closedir` in clever_fs_scan_close. A `dup` here would hold a second
+     * descriptor for every open folder (and leak the first one at close). */
+    s.dir = fdopendir(s.fd);
+    if (!s.dir) return errno == EMFILE || errno == ENFILE ? CLV_FAIL - 1 : CLV_FAIL;
   }
   for (;;) {
     if (w + CLV_SCAN_HDR + 1024 > m) break;

@@ -1705,7 +1705,7 @@ def runWorld (core : Core.Program) (clock seed : Nat) (engine : Flow.InterpFast.
     | .error reason => IO.eprintln s!"trap: {reason}"; return .ok 3
 
 /-- `runtime/clever_io.c`: the C host of the standard capabilities. Lake does not track
-`include_str`: change this comment when the file changes (rev 13). -/
+`include_str`: change this comment when the file changes (rev 14). -/
 def ioRuntimeC : String := include_str "../runtime/clever_io.c"
 
 /-- The checks of `main` that `clever c --exe` makes before it builds. -/
@@ -1790,5 +1790,3 @@ def compileLeanWithCalls (src : String) (moduleName : String) (calls : List Stri
 end Clever.Driver
 
   
--- rebuild: 1796435792
--- rebuild: 1796436242
