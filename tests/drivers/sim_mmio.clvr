@@ -3,7 +3,7 @@
 @noabort(strict)
 export fun mmio_sim_roundtrip(mmio: &mut Mmio): U64 {
   mmio.withWindowU64(0u64, 0x40u64, 0u64) { dev ->
-    dev.write8(0x00u64, 0x5Au8)
+      dev.write8(0x00u64, 0x5Au8)
     dev.write32(0x08u64, 0xDEAD_BEEFu32)
     dev.write64(0x10u64, 0x0123_4567_89AB_CDEFu64)
     dev.fenceFull()
@@ -23,12 +23,12 @@ export fun mmio_sim_roundtrip(mmio: &mut Mmio): U64 {
 export fun mmio_sim_subwindow(mmio: Mmio): U32 {
   var m = mmio
   val ok = m.withWindowBool(0u64, 0x40u64, false) { dev ->
-    dev.write32(0x18u64, 0xCAFE_1234u32)
+      dev.write32(0x18u64, 0xCAFE_1234u32)
     dev.fenceWrite()
     true
   }
   if (!ok) { return 0u32 }
   m.withWindowU32(0x18u64, 4u64, 0u32) { sub ->
-    sub.read32(0u64)
+      sub.read32(0u64)
   }
 }

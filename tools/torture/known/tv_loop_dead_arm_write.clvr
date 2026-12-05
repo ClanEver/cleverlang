@@ -11,13 +11,11 @@
 // default --tv=on the function falls back to its unoptimized form; the --tv=off build of the
 // full seed agreed with the interpreter on 135 calls.
 
-
 fun mkBytes(n: U64, s: U64): Bytes {
   var b = Bytes()
   b
 }
 fun <T> id(x: T): T = x
-
 
 export fun e0(a0: U128, a1: I64): U64 {
   var h = 14695981039346656037u64
@@ -25,13 +23,10 @@ export fun e0(a0: U128, a1: I64): U64 {
   var fuel4 = 1u32
   while (id(mkBytes(9223372036854775808u64, 1u64)).len == 3u64) decreases (fuel4) {
     if ((1u32.toU64() == 0u64)) {
-        v3 = 0u64
+      v3 = 0u64
     }
     if (((((v3 & 255u64) + 1u64) & 1u64) == 0u64)) {
     }
   }
   h
 }
-
-
-

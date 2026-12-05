@@ -38,7 +38,8 @@ export fun lenOf(a: U64): U64 = mkH(a).body.len * 100u64 + mkH(a).name.len
 
 export fun indexOf(a: U64, i: U64): U64 = mkH(a).body[i].toU64()
 
-export fun nested(a: U64): U64 = mkO(a).inner.body.len * 1000u64 + mkO(a).inner.name.len * 10u64 + mkO(a).extra.len
+export fun nested(a: U64): U64 =
+  mkO(a).inner.body.len * 1000u64 + mkO(a).inner.name.len * 10u64 + mkO(a).extra.len
 
 export fun nestedIndex(a: U64): U64 = mkO(a).extra[1u64]
 

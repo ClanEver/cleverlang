@@ -13,7 +13,8 @@ trait from {
 impl from for open {
   fun pure(&this, x: U64): U64 = this.at +% x
 }
-fun <this1: from> theorem(x: &this1, n: U64): U64 decreases (n) = if (n == 0u64) { x.have(1u64) } else { theorem(x, n - 1u64) }
+fun <this1: from> theorem(x: &this1, n: U64): U64 decreases (n) =
+  if (n == 0u64) { x.have(1u64) } else { theorem(x, n - 1u64) }
 fun mkOpen(x: U64): open = open(aidxU(x), x)
 fun j(x: U64): Json = Json.Array(Json.String(x), Json.rec)
 fun size(v: &Json): U64 = when (v) {

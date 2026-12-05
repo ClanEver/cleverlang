@@ -590,7 +590,8 @@ private inline fun jsonDigitRun(t: &Bytes, p0: U64, w0: U64): (U64, U64, U64) {
     } else {
       if (c > 0u64) {
         val sh = c << 3
-        w = w *% JSON_POW10[c] +% jsonEightValue((x << (64u64 - sh)) | (0x3030_3030_3030_3030u64 >> sh))
+        w = w *% JSON_POW10[c] +%
+          jsonEightValue((x << (64u64 - sh)) | (0x3030_3030_3030_3030u64 >> sh))
         p = p + c
         n = n + c
       }
@@ -1076,7 +1077,11 @@ private fun jsonParse(
       tn = tn + 2u64
       j = j + 4u64
     } else if (c == 102u8) {
-      if ((t.loadLe64(j) & 0xFF_FFFF_FFFFu64) != 0x65_736C_6166u64) { return (j, JE_UNEXPECTED, tn) }
+      if ((t.loadLe64(j) & 0xFF_FFFF_FFFFu64) != 0x65_736C_6166u64) { return (
+        j,
+        JE_UNEXPECTED,
+        tn
+      ) }
       nodes[tn] = JN_FALSE
       nodes[tn + 1u64] = 0u64
       tn = tn + 2u64
@@ -1131,7 +1136,13 @@ private fun jsonParse(
 // A member's key at `j0` (whitespace before it skipped), as the node at words `tn` and
 // `tn + 1` of `nodes`, and its colon: (the offset after the colon, 0), or (0, 16 * the
 // offset of the error + its code).
-private inline fun jsonKey(t: &mut Bytes, n: U64, j0: U64, nodes: &mut Slice<U64>, tn: U64): (U64, U64) {
+private inline fun jsonKey(
+  t: &mut Bytes,
+  n: U64,
+  j0: U64,
+  nodes: &mut Slice<U64>,
+  tn: U64
+): (U64, U64) {
   val j = jsonWs(t, j0)
   if (j >= n) { return (0u64, (j << 4) | JE_EOF) }
   if (t[j] != 34u8) { return (0u64, (j << 4) | JE_UNEXPECTED) }
@@ -1660,8 +1671,25 @@ private inline fun jsonDigitsPoint(o: &mut Bytes, p0: U64, x: U64, n: U64, ku: U
   val top = x / 10_000_000_000_000_000u64
   val v = jsonDigits16(x - top * 10_000_000_000_000_000u64)
   val first = Vec<U8, 16>.splat(0u8).withLane(15, (top + 48u64).truncU8())
-  val from = Vec<U8, 16>(0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8) +%
-      Vec<U8, 16>.splat((32u64 - n).truncU8())
+  val from = Vec<U8, 16>(
+    0u8,
+    1u8,
+    2u8,
+    3u8,
+    4u8,
+    5u8,
+    6u8,
+    7u8,
+    8u8,
+    9u8,
+    10u8,
+    11u8,
+    12u8,
+    13u8,
+    14u8,
+    15u8
+  ) +%
+    Vec<U8, 16>.splat((32u64 - n).truncU8())
   val d = lookup32(concat(first, v), from)
   d.storeLe(o, p0 + 1u64)
   o[p0 + n] = v.lane(15)
@@ -1819,7 +1847,7 @@ private fun jsonQuoteAt(o: &mut Bytes, p0: U64, b: &Bytes): U64 {
     } else {
       o[p] = 92u8
       val s = if (c == 10u8) { 110u8 } else if (c == 13u8) { 114u8 } else if (c == 9u8) { 116u8 }
-        else if (c == 8u8) { 98u8 } else if (c == 12u8) { 102u8 } else { 117u8 }
+      else if (c == 8u8) { 98u8 } else if (c == 12u8) { 102u8 } else { 117u8 }
       o[p + 1u64] = s
       p = p + 2u64
       if (s == 117u8) {
@@ -1905,7 +1933,8 @@ private fun jsonWriteSome(
     // (no room in `o`, or none in `st` for a bracket this step may open)
     val full = depth + 3u64 > st.len
     if (o.len - p < need || full) {
-      st[0u64] = (left << 2) | (if (obj) { 2u64 } else { 0u64 }) | (if (first) { 1u64 } else { 0u64 })
+      st[0u64] =
+        (left << 2) | (if (obj) { 2u64 } else { 0u64 }) | (if (first) { 1u64 } else { 0u64 })
       st[1u64] = depth
       return (i, p, if (full) { 0u64 } else { need })
     }
@@ -2070,7 +2099,8 @@ private fun jsonTextAt(text: &Bytes, off: U64, len: U64): String {
 inline fun JsonValue.node(&this): U64 = this.at
 
 // The value at node `n` as a handle of its own.
-fun JsonValue.valueOf(&this, n: U64): JsonValue = JsonValue(this.nodes.share(), this.text.share(), n)
+fun JsonValue.valueOf(&this, n: U64): JsonValue =
+  JsonValue(this.nodes.share(), this.text.share(), n)
 
 fun JsonValue.kindOf(&this, n: U64): JsonKind {
   val k = this.nodes[n << 1] & 7u64

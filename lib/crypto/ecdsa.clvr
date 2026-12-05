@@ -101,5 +101,5 @@ export fun p384_mulg(out: &mut Array<U8, 97>, k: &Array<Secret<U8>, 48>): Bool {
 // Big-endian 32-byte and 48-byte scalar unpacking keeps limb indices and bit shifts in bounds.
 law ecdsa_scalar_unpack_bounds(i: U32):
   (i >= 32u32 || ((31u32 - i) / 8u32 < 4u32 && 8u32 * ((31u32 - i) % 8u32) < 64u32)) &&
-    (i >= 48u32 || ((47u32 - i) / 8u32 < 6u32 && 8u32 * ((47u32 - i) % 8u32) < 64u32))
+  (i >= 48u32 || ((47u32 - i) / 8u32 < 6u32 && 8u32 * ((47u32 - i) % 8u32) < 64u32))
   proof by bv

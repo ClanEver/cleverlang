@@ -39,7 +39,8 @@ export fun lenOfId(k: U64): U64 {
 }
 
 export fun setOps(k: U64): U64 =
-  mkSet(k).len * 100u64 + (mkSet(k).first() ?: 7u64) + (if (mkSet(k).contains(k +% 5u64)) 1000u64 else 0u64)
+  mkSet(k).len * 100u64 + (mkSet(k).first() ?: 7u64) +
+  (if (mkSet(k).contains(k +% 5u64)) 1000u64 else 0u64)
 
 export fun lenOfIf(c: Bool, k: U64): U64 = (if (c) mkMap(k) else mkMap(k + 1u64)).len
 

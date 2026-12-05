@@ -8,7 +8,7 @@ partial fun down(x: U64): U64 = if (x == 0u64) { 0u64 } else { down(x - 1u64) }
 // the Collatz step count, recursively (no known measure)
 partial fun collatz(n: U64, k: U64): U64 =
   if (n <= 1u64) { k } else if (n % 2u64 == 0u64) { collatz(n / 2u64, k + 1u64) }
-  else { collatz(3u64 * n + 1u64, k + 1u64) }
+else { collatz(3u64 * n + 1u64, k + 1u64) }
 
 // mutual recursion, declared in either order
 partial fun isEven(n: U64): Bool = if (n == 0u64) { true } else { isOdd(n - 1u64) }

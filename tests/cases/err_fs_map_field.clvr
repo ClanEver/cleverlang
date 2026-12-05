@@ -4,7 +4,7 @@ fun main(io: Io): U8 {
   val (out, err, inp, fs, clock, rng, net, args) = io
   var keep = Keep(Bytes())
   fs.withMappedFile(b"f") { b ->
-    keep = Keep(b)
+      keep = Keep(b)
     0u64
   }
   0u8

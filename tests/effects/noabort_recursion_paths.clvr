@@ -3,7 +3,8 @@
 // `let`, the body of a `par for`, a function with `requires`, an `inline fun`, a recursive
 // export, a private function, a `suspend` function that is not exported.
 
-fun deep(n: U64): U64 decreases (n) = if (n == 0u64) { 0u64 } else { deep(n - 1u64) *% 3u64 +% 1u64 }
+fun deep(n: U64): U64 decreases (n) =
+  if (n == 0u64) { 0u64 } else { deep(n - 1u64) *% 3u64 +% 1u64 }
 
 fun <T> gdeep(x: T, n: U64): T decreases (n) = if (n == 0u64) x else gdeep(x, n - 1u64)
 fun <T> gping(x: T, n: U64): T decreases (n) = if (n == 0u64) x else gpong(x, n - 1u64)
@@ -21,7 +22,8 @@ export fun viaMutualGeneric(n: U64): U64 = gping(n, n)
 trait Go { fun go(this, n: U64): U64 }
 data R(val a: U64)
 impl Go for R {
-  fun go(this, n: U64): U64 decreases (n) = if (n == 0u64) { this.a } else { this.go(n - 1u64) +% 1u64 }
+  fun go(this, n: U64): U64 decreases (n) =
+    if (n == 0u64) { this.a } else { this.go(n - 1u64) +% 1u64 }
 }
 fun <T: Go> callGo(x: T, n: U64): U64 = x.go(n)
 
@@ -58,7 +60,8 @@ inline fun inlined(n: U64): U64 = deep(n)
 export fun viaInline(n: U64): U64 = inlined(n)
 
 @noabort(strict)
-export fun itself(n: U64): U64 decreases (n) = if (n == 0u64) { 1u64 } else { itself(n - 1u64) *% 5u64 +% n }
+export fun itself(n: U64): U64 decreases (n) =
+  if (n == 0u64) { 1u64 } else { itself(n - 1u64) *% 5u64 +% n }
 
 @noabort(strict)
 fun private(n: U64): U64 = deep(n)

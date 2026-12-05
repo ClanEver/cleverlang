@@ -142,7 +142,7 @@ fun bf16ToF32(h: U16): F32 = F32.fromBits(h.toU32() << 16)
 fun f32ToBF16(x: F32): U16 {
   val b = x.toBits()
   val r = if ((b & 0x7fffffffu32) > 0x7f800000u32) { 0x7fc0u32 }
-    else { (b +% 0x7fffu32 +% ((b >> 16) & 1u32)) >> 16 }
+  else { (b +% 0x7fffu32 +% ((b >> 16) & 1u32)) >> 16 }
   r.truncU16()
 }
 

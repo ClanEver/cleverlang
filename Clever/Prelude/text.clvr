@@ -326,7 +326,7 @@ inline fun strUtf8Block64(a: Vec<U8, 16>, b: Vec<U8, 16>, c: Vec<U8, 16>, d: Vec
     if (ascii) { return (previous, incomplete, errors | incomplete) }
     (d, strUtf8Unfinished(d),
       errors | strUtf8Check16(a, previous) | strUtf8Check16(b, a) | strUtf8Check16(c, b) |
-      strUtf8Check16(d, c))
+        strUtf8Check16(d, c))
   }
 
 // Is `b` UTF-8? What strIsUtf8 computes (law utf8_native_ref), for the C target and its
@@ -352,7 +352,8 @@ fun strIsUtf8Vec(b: &Bytes): Bool {
     if (maxLane(lo | hi) < 128) {
       errors = errors | incomplete
     } else {
-      val (p1, i1, e1) = strUtf8Block64(v0, v1, v2, v3, maxLane(lo) < 128, previous, incomplete, errors)
+      val (p1, i1, e1) =
+        strUtf8Block64(v0, v1, v2, v3, maxLane(lo) < 128, previous, incomplete, errors)
       val (p2, i2, e2) = strUtf8Block64(v4, v5, v6, v7, maxLane(hi) < 128, p1, i1, e1)
       previous = p2
       incomplete = i2

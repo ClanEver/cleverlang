@@ -27,14 +27,14 @@ import std.dmaCountsConserved
 const VIRTQ_SIZE: U16 = 16u16
 
 // VirtIO v1.2 §2.7.5 descriptor flags
-const VIRTQ_DESC_F_NEXT: U16  = 1u16
+const VIRTQ_DESC_F_NEXT: U16 = 1u16
 const VIRTQ_DESC_F_WRITE: U16 = 2u16
 
 // VirtIO MMIO v2 (§4.2.2) register offsets
-const VIRTIO_MMIO_QUEUE_NOTIFY: U64     = 0x50u64
+const VIRTIO_MMIO_QUEUE_NOTIFY: U64 = 0x50u64
 const VIRTIO_MMIO_INTERRUPT_STATUS: U64 = 0x60u64
-const VIRTIO_MMIO_INTERRUPT_ACK: U64    = 0x64u64
-const VIRTIO_MMIO_WINDOW_MIN: U64       = 0x68u64
+const VIRTIO_MMIO_INTERRUPT_ACK: U64 = 0x64u64
+const VIRTIO_MMIO_WINDOW_MIN: U64 = 0x68u64
 
 // Exact VirtIO v1.2 §2.7.5 16-byte split descriptor.
 @align(16)
@@ -136,23 +136,23 @@ export fun virtq_submit_buf(
 ): Bool {
   if (slot >= 16u32 || len == 0u32) { return false }
   mmio.withWindowBool(0u64, VIRTIO_MMIO_WINDOW_MIN, false) { dev ->
-    if (!dmaPoolSubmit(q.pool, slot)) {
-      false
-    } else {
-      val flags = if (deviceWritable) { VIRTQ_DESC_F_WRITE } else { 0u16 }
-      val idx = slot.toU64()
-      q.desc[idx] = VirtqDesc(bufPhysAddr, len, flags, 0u16)
-      val ringPos = (q.avail.idx & 15u16).toU64()
-      q.avail.ring[ringPos] = slot.truncU16()
-      // Release barrier ensures descriptor and avail.ring writes are visible before avail.idx update
-      dev.fenceWrite()
-      q.avail.idx = q.avail.idx +% 1u16
-      // Full barrier before MMIO doorbell notification
-      dev.fenceFull()
-      dev.write32(VIRTIO_MMIO_QUEUE_NOTIFY, q.queueIdx)
-      q.submitted = q.submitted +% 1u64
-      true
-    }
+      if (!dmaPoolSubmit(q.pool, slot)) {
+        false
+      } else {
+        val flags = if (deviceWritable) { VIRTQ_DESC_F_WRITE } else { 0u16 }
+        val idx = slot.toU64()
+        q.desc[idx] = VirtqDesc(bufPhysAddr, len, flags, 0u16)
+        val ringPos = (q.avail.idx & 15u16).toU64()
+        q.avail.ring[ringPos] = slot.truncU16()
+        // Release barrier ensures descriptor and avail.ring writes are visible before avail.idx update
+        dev.fenceWrite()
+        q.avail.idx = q.avail.idx +% 1u16
+        // Full barrier before MMIO doorbell notification
+        dev.fenceFull()
+        dev.write32(VIRTIO_MMIO_QUEUE_NOTIFY, q.queueIdx)
+        q.submitted = q.submitted +% 1u64
+        true
+      }
   }
 }
 
@@ -172,29 +172,29 @@ export fun virtq_submit_chain2(
   if (headSlot >= 16u32 || tailSlot >= 16u32 || headSlot == tailSlot) { return false }
   if (headLen == 0u32 || tailLen == 0u32) { return false }
   mmio.withWindowBool(0u64, VIRTIO_MMIO_WINDOW_MIN, false) { dev ->
-    if (!dmaCanCpuAccess(q.pool, headSlot) || !dmaCanCpuAccess(q.pool, tailSlot)) {
-      false
-    } else {
-      val ok1 = dmaPoolSubmit(q.pool, headSlot)
-      val ok2 = dmaPoolSubmit(q.pool, tailSlot)
-      if (!ok1 || !ok2) {
+      if (!dmaCanCpuAccess(q.pool, headSlot) || !dmaCanCpuAccess(q.pool, tailSlot)) {
         false
       } else {
-        val hIdx = headSlot.toU64()
-        val tIdx = tailSlot.toU64()
-        val tFlags = if (tailDeviceWritable) { VIRTQ_DESC_F_WRITE } else { 0u16 }
-        q.desc[hIdx] = VirtqDesc(headAddr, headLen, VIRTQ_DESC_F_NEXT, tailSlot.truncU16())
-        q.desc[tIdx] = VirtqDesc(tailAddr, tailLen, tFlags, 0u16)
-        val ringPos = (q.avail.idx & 15u16).toU64()
-        q.avail.ring[ringPos] = headSlot.truncU16()
-        dev.fenceWrite()
-        q.avail.idx = q.avail.idx +% 1u16
-        dev.fenceFull()
-        dev.write32(VIRTIO_MMIO_QUEUE_NOTIFY, q.queueIdx)
-        q.submitted = q.submitted +% 1u64
-        true
+        val ok1 = dmaPoolSubmit(q.pool, headSlot)
+        val ok2 = dmaPoolSubmit(q.pool, tailSlot)
+        if (!ok1 || !ok2) {
+          false
+        } else {
+          val hIdx = headSlot.toU64()
+          val tIdx = tailSlot.toU64()
+          val tFlags = if (tailDeviceWritable) { VIRTQ_DESC_F_WRITE } else { 0u16 }
+          q.desc[hIdx] = VirtqDesc(headAddr, headLen, VIRTQ_DESC_F_NEXT, tailSlot.truncU16())
+          q.desc[tIdx] = VirtqDesc(tailAddr, tailLen, tFlags, 0u16)
+          val ringPos = (q.avail.idx & 15u16).toU64()
+          q.avail.ring[ringPos] = headSlot.truncU16()
+          dev.fenceWrite()
+          q.avail.idx = q.avail.idx +% 1u16
+          dev.fenceFull()
+          dev.write32(VIRTIO_MMIO_QUEUE_NOTIFY, q.queueIdx)
+          q.submitted = q.submitted +% 1u64
+          true
+        }
       }
-    }
   }
 }
 
@@ -240,7 +240,7 @@ export fun virtq_release_slot(q: &mut VirtqDriver, slot: U32): Bool =
 @noabort(strict)
 export fun virtq_ack_irq(mmio: &mut Mmio): U32 {
   mmio.withWindowU32(0u64, VIRTIO_MMIO_WINDOW_MIN, 0u32) { dev ->
-    val status = dev.read32(VIRTIO_MMIO_INTERRUPT_STATUS)
+      val status = dev.read32(VIRTIO_MMIO_INTERRUPT_STATUS)
     if (status != 0u32) {
       dev.write32(VIRTIO_MMIO_INTERRUPT_ACK, status)
       dev.fenceWrite()

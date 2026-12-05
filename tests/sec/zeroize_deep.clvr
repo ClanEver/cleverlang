@@ -4,7 +4,8 @@
 // static erasure covers. The deepest level holds the expanded key; tests/sec/zeroize_driver.c
 // (built with -DSEAL=sealDeep -DSCAN_BYTES=262144) looks for its words below the caller.
 
-fun expandDeep(key: &Array<Secret<U64>, 4>, i: U64): Secret<U64> = key[i & 3u64] ^ (i *% 0x9E3779B97F4A7C15u64)
+fun expandDeep(key: &Array<Secret<U64>, 4>, i: U64): Secret<U64> =
+  key[i & 3u64] ^ (i *% 0x9E3779B97F4A7C15u64)
 
 fun level4(key: &Array<Secret<U64>, 4>): Secret<U64> {
   var t: Array<Secret<U64>, 64> = [0; 64]

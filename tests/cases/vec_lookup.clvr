@@ -80,7 +80,24 @@ export fun constTables(out: &mut Slice<U8>, idx: &Slice<U8>) {
 export fun pickTable(out: &mut Slice<U8>, idx: &Slice<U8>, which: U64) {
   val i = Vec<U8, 16>.load(idx, 0)
   var t = Vec<U8, 16>(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
-  if (which != 0u64) { t = Vec<U8, 16>(116, 115, 114, 113, 112, 111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101) }
+  if (which != 0u64) { t = Vec<U8, 16>(
+    116,
+    115,
+    114,
+    113,
+    112,
+    111,
+    110,
+    109,
+    108,
+    107,
+    106,
+    105,
+    104,
+    103,
+    102,
+    101
+  ) }
   lookup16(t, i).store(out, 0)
   val u = if (which == 2u64) {
     Vec<U8, 16>(31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46)
