@@ -29,6 +29,9 @@ def perturb(text, seed):
                 # would join the block (the lexer ends the block by indentation)
                 proof_indent = None
                 out.append(line)
+                # it may start the next proof block itself (`law .. proof by bv` after another)
+                if re.search(r"\b(proof|exists)\s+by\b", line) or re.search(r"(^|\s)proof\s*$", line):
+                    proof_indent = indent
                 continue
             else:
                 out.append(line)

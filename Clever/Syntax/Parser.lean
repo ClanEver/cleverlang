@@ -1443,8 +1443,9 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
   let ensures := enss.toList
   let (n, j) ← peekPastNl
   if isExtern then
+    let st ← get
     let symForm := n.tok == .assign && recv.isSome &&
-      (match (tokAt (← get) (j + 1)).tok with | .strLit .. => true | _ => false)
+      (match (tokAt st (skipNlFrom st (j + 1))).tok with | .strLit .. => true | _ => false)
     if n.tok == .lbrace || (n.tok == .assign && !symForm) then
       failAt n.pos s!"`extern fun {name}` cannot have a body"
     return { pos := start, name, params, ret, body := .none, isExport, isExtern, requires, ensures,
@@ -1994,7 +1995,9 @@ partial def parseDecl : P Decl := do
       -- `extern fun m(..) = "sym"`
       let (a, k) ← peekPastNl
       if ext && a.tok == .assign then
+        -- the symbol may go on the next line (as `clever fmt` breaks a long member)
         jumpTo (k + 1)
+        skipNls
         let st ← peek
         let .strLit [txt] [] := st.tok
           | failAt st.pos "expected the host symbol as a string literal after `=`: `extern fun m(..) = \"sym\"`"
