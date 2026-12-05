@@ -8,7 +8,8 @@ law clz_bound(x: U64): bitLen(x) <= 64u64
   proof by bv
 law clz_spec(x: U64): x == 0u64 || (x >> (bitLen(x) - 1u64)) == 1u64
   proof by bv
-law ctz_spec(x: U32): x == 0u32 || (x & ((1u32 << ctz(x)) - 1u32)) == 0u32 && ((x >> ctz(x)) & 1u32) == 1u32
+law ctz_spec(x: U32): x == 0u32 ||
+  (x & ((1u32 << ctz(x)) - 1u32)) == 0u32 && ((x >> ctz(x)) & 1u32) == 1u32
   proof by bv
 law clz_bound_false(x: U64): bitLen(x) <= 63u64
   proof by bv
@@ -31,10 +32,12 @@ inline fun bitLenSearch(x: U64): U64 {
 }
 
 law search_spec(x: U64): x == 0u64
-    || (bitLenSearch(x) >= 1u64 && bitLenSearch(x) <= 64u64 && (x >> (bitLenSearch(x) -% 1u64)) == 1u64)
+  ||
+  (bitLenSearch(x) >= 1u64 && bitLenSearch(x) <= 64u64 && (x >> (bitLenSearch(x) -% 1u64)) == 1u64)
   proof by bv
 law search_clz(x: U64): bitLenSearch(x) == bitLen(x)
   proof by bv
 law search_false(x: U64): x == 0u64
-    || (bitLenSearch(x) >= 1u64 && bitLenSearch(x) <= 63u64 && (x >> (bitLenSearch(x) -% 1u64)) == 1u64)
+  ||
+  (bitLenSearch(x) >= 1u64 && bitLenSearch(x) <= 63u64 && (x >> (bitLenSearch(x) -% 1u64)) == 1u64)
   proof by bv

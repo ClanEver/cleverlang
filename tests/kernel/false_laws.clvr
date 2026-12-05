@@ -45,7 +45,8 @@ law cond_trap(x: U8): pick(x) == 5u8
   proof by bv
 
 // `b.truncate(f(b))` runs `f` before it reads `b`, so the length is 2: the data kernel once
-// read `b` first and proved this (it now refuses an argument that writes the place)
+// read `b` first and proved this. The checker now refuses that call (an argument that writes
+// the place), so the argument is computed first here and the kernel must still find 2
 fun pushTwo(out: &mut Buf<U8>): U64 {
   out.push(1u8)
   out.push(2u8)
@@ -54,7 +55,8 @@ fun pushTwo(out: &mut Buf<U8>): U64 {
 
 fun truncAfter(): U64 {
   var b = Buf<U8>()
-  b.truncate(pushTwo(b))
+  val n = pushTwo(b)
+  b.truncate(n)
   b.len
 }
 
