@@ -7,7 +7,8 @@ Owner: `packages`. Works on a file's token stream before `Parser.parseTokens` se
 shared parser is unchanged (SPEC-v3 §0.9: wave-2 grammar lives in `Parse/<Owner>.lean`).
 
 * The **header** is an optional `package a.b` line followed by any number of import lines:
-  `import a.b.name`, `import a.b.{x, y}` and `import a.b.*`. `splitHeader` removes it and
+  `import a.b.name`, `import a.b.{x, y}` and `import a.b.*`, each of which may be
+  `public import ..` (a re-export). `splitHeader` removes it and
   returns the remaining tokens. Which prefix of an import path is the package is decided
   later, against the packages the build knows (`Pkg.Resolve`).
 * A **modifier** `private`, `internal` or `transparent` (contextual words) directly before a
@@ -24,6 +25,9 @@ structure Import where
   path : List String
   /-- `none` is `.*`; `some xs` the names of `.x` or `.{x, y}` with their positions. -/
   names : Option (List (Pos × String))
+  /-- `public import ..`: the names are also this module's, for whoever imports it
+  (a re-export, SPEC-v1 §8.1). -/
+  pub : Bool := false
   deriving Repr, Inhabited
 
 structure Header where
@@ -82,7 +86,10 @@ def splitHeader (ts : Array Token) : Except String (Header × Array Token) := do
     if sel then throw (p.errorAt "a package name has no `*` or `{..}`")
     h := { h with pkg := some (p, ".".intercalate segs) }
     k := skipNl ts (← endOfLine ts k' "the package name")
-  while (tokAt ts k).tok == .ident "import" do
+  while (tokAt ts k).tok == .ident "import" ||
+      ((tokAt ts k).tok == .ident "public" && (tokAt ts (k + 1)).tok == .ident "import") do
+    let pub := (tokAt ts k).tok == .ident "public"
+    if pub then k := k + 1
     let p := (tokAt ts k).pos
     let (segs, k', sel) ← dotted ts (k + 1) "a package path after `import`"
     let mut k2 := k'
@@ -116,7 +123,7 @@ def splitHeader (ts : Array Token) : Except String (Header × Array Token) := do
         throw (p.errorAt s!"`import {".".intercalate segs}` names a package only; write `import {".".intercalate segs}.*` or `import {".".intercalate segs}.{"{"}x, y}`")
       names := some [(p, segs.getLast!)]
     let path := if sel then segs else segs.dropLast
-    h := { h with imports := h.imports ++ [{ pos := p, path, names }] }
+    h := { h with imports := h.imports ++ [{ pos := p, path, names, pub }] }
     k := skipNl ts (← endOfLine ts k2 "the import")
   -- a `package` or `import` line after the header is an error, not a declaration
   return (h, ts.extract k ts.size)

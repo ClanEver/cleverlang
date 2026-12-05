@@ -21,7 +21,10 @@
 #   7. lib/crypto as a dependency: the surface of ws/app lists the crypto definitions it
 #      uses (sha256 and what it calls, with its hardware intrinsics) and nothing else;
 #   8. opacity/check.sh: the Lean module system hides a body from every tactic (PK2's
-#      feasibility test).
+#      feasibility test);
+#   9. modules (SPEC-v1 §8.1): modules/mlib keeps its sources in src/ (modules as
+#      directories, re-exports); modules/app uses it on every target; content hashes (a
+#      flat package's as before modules), the store, and the errors of module imports.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 C=${CLEVER:-.lake/build/bin/clever}
@@ -154,5 +157,64 @@ echo "crypto surface: $(grep -c '^  def crypto::' "$T/ws.lock") crypto definitio
 
 # 8. opacity
 tests/packages/opacity/check.sh || fail=1
+
+# 9. modules (SPEC-v1 §8.1): a package with its sources in src/, modules as directories
+M=tests/packages/modules
+mods=0
+expect_run() { # file fn arg want
+  for tgt in "" "--target c" "--target wasm"; do
+    got=$({ "$C" run "$1" "$2" "$3" $tgt 2>&1 || true; } | tail -1)
+    [[ "$got" == "$4" ]] || { echo "FAIL modules: $2($3) ${tgt:-interp} gave $got, want $4"; fail=1; }
+  done
+  mods=$((mods + 1))
+}
+expect_run "$M/app/main.clvr" run 3 1078
+expect_run "$M/app/arch.clvr" archive 5 19
+# content hashes: a flat package's is what it was before modules; one with src/ covers its tree
+hash_of() { # dir name
+  rm -rf "$T/hc"; mkdir -p "$T/hc/store" "$T/ha"
+  cp -R "$1" "$T/hc/store/sha256-$(printf '1%.0s' $(seq 64))"
+  printf 'package ha\nfun f(): U64 = 1u64\n' > "$T/ha/main.clvr"
+  printf '[package]\nname = "ha"\n[deps]\n%s = { hash = "sha256:%s" }\n' "$2" "$(printf '1%.0s' $(seq 64))" > "$T/ha/clever.toml"
+  (cd "$T/ha" && { CLEVER_CACHE="$T/hc" "$OLDPWD/$C" lock . 2>&1 || true; } | sed -n 's/.*has content hash \(sha256:[0-9a-f]*\).*/\1/p')
+}
+for pair in "tests/packages/ws/geom geom sha256:8b34c466221477bf6040578a6c2460a14f969a1acf6e7da9eed8ab54a75c30bb" \
+            "$M/mlib mlib sha256:0bee78d7c743e2783e1620f980e2e8f2f4be0dd31d37e3cb0712f6bedf452258"; do
+  set -- $pair
+  got=$(hash_of "$1" "$2")
+  [[ "$got" == "$3" ]] || { echo "FAIL modules: content hash of $1 is $got, want $3"; fail=1; }
+done
+# the store keeps the tree, and a package named by hash builds from it
+export CLEVER_CACHE="$T/mcache"
+rm -rf "$T/mods"; mkdir -p "$T/mods"; cp -r "$M/mlib" "$M/app" "$T/mods/"
+"$C" fetch "$T/mods/app" > "$T/mfetch.log"
+mh=$(sed -n 's/^fetched mlib \(sha256:[0-9a-f]*\)$/\1/p' "$T/mfetch.log")
+[[ -f "$T/mcache/store/sha256-${mh#sha256:}/src/archive/deep/d.clvr" ]] || { echo "FAIL modules: the store copy lacks src/archive/deep/d.clvr"; fail=1; }
+printf '[package]\nname = "app"\n[deps]\nmlib = { hash = "%s" }\n' "$mh" > "$T/mods/app/clever.toml"
+"$C" lock --accept "$T/mods/app" > /dev/null && "$C" build "$T/mods/app" -o "$T/mods/out" > /dev/null \
+  || { echo "FAIL modules: a package with modules named by hash does not build from the store"; fail=1; }
+grep -q 'mlib::/net::fetch' "$T/mods/app/clever.lock" || { echo "FAIL modules: the lock does not name mlib::/net::fetch"; fail=1; }
+unset CLEVER_CACHE
+rm -rf "$T/mlibb"; cp -r "$M/mlib" "$T/mlibb"
+"$C" lock --accept "$T/mlibb" > /dev/null && "$C" build "$T/mlibb" -o "$T/mlib-out" > /dev/null \
+  || { echo "FAIL modules: mlib does not build as a package"; fail=1; }
+# errors: each edit to a copy of the fixture, and the message it must give
+merr() { # file (in the copy) old new message
+  rm -rf "$T/me"; mkdir -p "$T/me"; cp -r "$M/mlib" "$M/app" "$T/me/"
+  python3 -c 'import sys; p,o,n=sys.argv[1:4]; s=open(p).read(); assert o in s, o; open(p,"w").write(s.replace(o,n,1))' "$T/me/$1" "$2" "$3"
+  set +e; out=$("$C" check "$T/me/app/main.clvr" 2>&1); code=$?; set -e
+  if [[ $code == 0 || "$out" != *"$4"* ]]; then echo "FAIL modules: $4"; echo "  got: $out"; fail=1; fi
+  mods=$((mods + 1))
+}
+merr app/main.clvr 'import mlib.net.{connect}' 'import mlib.net.{netSecret}' '`netSecret` is internal to package `mlib`'
+merr app/main.clvr 'import mlib.net.{connect}' 'import mlib.nope.{connect}' 'package `mlib` has no module `nope`'
+merr mlib/src/lib.clvr 'import mlib.net.{connect}' '' '`connect` is declared in module `mlib.net`: import it'
+merr mlib/src/net/conn.clvr 'data Conn' $'import mlib.net.{scale}\ndata Conn' 'is this file'"'"'s own module'
+merr mlib/src/lib.clvr 'public import mlib.net.{fetch, Conn}' 'public import mlib.net.{fetch, Conn, netSecret}' 'only public declarations are re-exported'
+merr mlib/src/net/util.clvr 'fun scale' $'fun connect(p: U64): U64 = p\nfun scale' 'a public or internal name is declared once per module'
+mkdir -p "$T/me/mlib/src/Bad"; cp "$M/mlib/src/net/util.clvr" "$T/me/mlib/src/Bad/x.clvr"
+set +e; out=$("$C" check "$T/me/app/main.clvr" 2>&1); set -e
+[[ "$out" == *"is not a module name"* ]] || { echo "FAIL modules: src/Bad/x.clvr is accepted ($out)"; fail=1; }
+echo "modules: $mods runs and errors, content hashes, the store, a package build"
 
 exit $fail

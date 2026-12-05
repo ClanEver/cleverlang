@@ -201,7 +201,8 @@ def entries (path : String) : IO (List String) := do
   | none => pure [path]
   | some d =>
     let m ← Pkg.readManifest d
-    if m.bins.isEmpty then pure [(d / "main.clvr").toString]
+    if m.bins.isEmpty then
+      pure [(if ← Pkg.srcMode d then d / "src" / "main.clvr" else d / "main.clvr").toString]
     else pure (m.bins.map fun t => (d / t.entry).toString)
 
 def run (cmd : String) (args : Array String) : IO (UInt32 × String × String) := do

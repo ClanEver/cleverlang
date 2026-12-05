@@ -1,0 +1,6 @@
+package mlib
+
+import mlib.{version}
+
+// A module two directories down, importing the root module.
+fun depth(): U64 = version()

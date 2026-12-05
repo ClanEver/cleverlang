@@ -1,1 +1,1 @@
-a public or internal name is declared once per package (make one `private`)
+a public or internal name is declared once per module (make one `private`)

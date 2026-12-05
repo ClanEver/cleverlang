@@ -42,8 +42,10 @@ structure PkgInfo where
   name : String
   dir : FilePath
   manifest : Manifest
-  /-- The `.clv` files directly in `dir`, sorted. -/
+  /-- Its source files (`sourcesOf`), sorted. -/
   files : List FilePath
+  /-- Each source file's module (`""`: the root module). -/
+  mods : List (FilePath × String) := []
   /-- The package's `deps=` list in the combined source: each dependency's name, or
   `name=isolated` when that dependency resolved to an isolated version (`collect`). -/
   depEntries : List String := []
@@ -71,11 +73,54 @@ def clvFiles (dir : FilePath) : IO (List FilePath) := do
   let fs := es.toList.filter (fun e => isSourceFile e.fileName) |>.map (·.path)
   return fs.mergeSort (fun a b => a.toString ≤ b.toString)
 
-/-- The files that make up a package: `clever.toml`, the `.clvr`/`.clv` files of its directory and
-the `[link] objects` its manifest lists, as paths relative to the directory, sorted. -/
+/-- Is `s` a module name (a directory below `src/`): a lower-case letter or `_`, then
+letters, digits and `_`? -/
+def isModuleName (s : String) : Bool :=
+  match s.toList with
+  | c :: rest => (c.isLower || c == '_') && rest.all (fun c => c.isAlphanum || c == '_')
+  | [] => false
+
+/-- Does the package in `dir` keep its sources in `src/` (SPEC-v1 §8.1)? It does when it has a
+`src` directory and no source file of its own beside `clever.toml`; otherwise it is a flat
+package, as before modules: the source files directly in `dir`, all in the root module. -/
+def srcMode (dir : FilePath) : IO Bool := do
+  unless ← (dir / "src").isDir do return false
+  return (← clvFiles dir).isEmpty
+
+/-- The source files below `src/` of a package (paths relative to the package directory, as
+`src/a/b.clvr`) with their modules (`a/b`), sorted by path. A directory whose name is not a
+module name may hold other files, but no source file. -/
+partial def srcTree (dir : FilePath) : IO (List (String × String)) := do
+  let rec go (rel : String) (mod : List String) (bad : Option String) : IO (List (String × String)) := do
+    let es ← (dir / rel).readDir
+    let es := es.toList.mergeSort (fun a b => a.fileName ≤ b.fileName)
+    let mut out : List (String × String) := []
+    for e in es do
+      let r := rel ++ "/" ++ e.fileName
+      if ← e.path.isDir then
+        if e.fileName.startsWith "." then continue
+        let bad' := bad <|> (if isModuleName e.fileName then none else some r)
+        out := out ++ (← go r (mod ++ [e.fileName]) bad')
+      else if isSourceFile e.fileName then
+        if let some b := bad then
+          throw (IO.userError s!"{← display (dir / r)}: {b} is not a module name (lower-case letters, digits and `_`, starting with a letter), so it cannot hold source files")
+        out := out ++ [(r, "/".intercalate mod)]
+    return out
+  let all ← go "src" [] none
+  return all.mergeSort (fun a b => a.1 ≤ b.1)
+
+/-- The source files of the package in `dir` with their modules, sorted by path. -/
+def sourcesOf (dir : FilePath) : IO (List (FilePath × String)) := do
+  if ← srcMode dir then return (← srcTree dir).map fun (r, m) => (dir / r, m)
+  return (← clvFiles dir).map (·, "")
+
+/-- The files that make up a package: `clever.toml`, its source files (those directly in its
+directory, or every one below `src/`, `srcMode`) and the `[link] objects` its manifest lists,
+as paths relative to the directory, sorted. -/
 def packageFiles (dir : FilePath) : IO (List String) := do
   let es ← dir.readDir
   let mut names := (es.toList.map (·.fileName)).filter (fun n => isSourceFile n || n == manifestFile)
+  if ← srcMode dir then names := names ++ (← srcTree dir).map (·.1)
   if names.contains manifestFile then
     if let .ok m := parseManifest manifestFile (← IO.FS.readFile (dir / manifestFile)) then
       for o in m.objects do
@@ -112,7 +157,7 @@ def storeDir (hash : String) : IO FilePath := do
 
 /-- Does a source of `dir` import `std`? -/
 def importsStd (dir : FilePath) : IO Bool := do
-  for f in ← clvFiles dir do
+  for (f, _) in ← sourcesOf dir do
     let t ← IO.FS.readFile f
     if t.startsWith "import std" || (t.splitOn "\nimport std").length > 1 then return true
   return false
@@ -201,7 +246,8 @@ partial def collect (dir : FilePath) (m : Manifest)
     (override : List (String × FilePath) := []) : IO (List PkgInfo) := do
   let mut out : Array PkgInfo := #[]
   if let some n := m.name then
-    out := out.push { name := n, dir, manifest := m, files := ← clvFiles dir }
+    let srcs ← sourcesOf dir
+    out := out.push { name := n, dir, manifest := m, files := srcs.map (·.1), mods := srcs }
   -- the root's `[override]`s, resolved against the root
   let mut ovs : List (String × FilePath) := override
   for o in m.overrides do
@@ -236,7 +282,8 @@ partial def collect (dir : FilePath) (m : Manifest)
       if chosen.isNone then
         -- layer 3: an isolated version (layer 2, `[override]`, was applied above)
         let (p0, _) := versions.head!
-        let files ← clvFiles ddir
+        let srcs ← sourcesOf ddir
+        let files := srcs.map (·.1)
         if d.name == "std" || (← declaresExtern files) || (← declaresExtern p0.files) then
           let why := if d.name == "std" then "the standard library has one version per build"
             else "it declares an `extern` (a link symbol shared by every version)"
@@ -247,7 +294,7 @@ partial def collect (dir : FilePath) (m : Manifest)
         unless dm.name == some d.name do
           throw (IO.userError s!"dependency `{d.name}`: {← display (ddir / manifestFile)} declares package `{dm.name.getD "(none)"}`")
         let iso := isolatedName d.name h
-        out := out.push { name := iso, dir := ddir, manifest := dm, files, hash := some h }
+        out := out.push { name := iso, dir := ddir, manifest := dm, files, mods := srcs, hash := some h }
         let k := out.size - 1
         chosen := some k
         queue := queue ++ dm.deps.map (some k, ddir, ·)
@@ -257,7 +304,8 @@ partial def collect (dir : FilePath) (m : Manifest)
         let dm ← readManifest ddir
         unless dm.name == some d.name do
           throw (IO.userError s!"dependency `{d.name}`: {← display (ddir / manifestFile)} declares package `{dm.name.getD "(none)"}`")
-        out := out.push { name := d.name, dir := ddir, manifest := dm, files := ← clvFiles ddir }
+        let srcs ← sourcesOf ddir
+        out := out.push { name := d.name, dir := ddir, manifest := dm, files := srcs.map (·.1), mods := srcs }
         let k := out.size - 1
         queue := queue ++ dm.deps.map (some k, ddir, ·)
         pure k
@@ -319,7 +367,7 @@ def refuseTextual (file : FilePath) (text : String) : IO Unit := do
 /-- The files of a build as a combined source (`Pkg.Resolve`). `entry` is the program's
 first file; `rootPkg` its package (`""` for a single file); `pkgs` every package. -/
 def combine (entry : FilePath) (rootPkg : String) (rootDeps : List String) (mode : String)
-    (pkgs : List PkgInfo) : IO String := do
+    (pkgs : List PkgInfo) (entryMod : String := "") : IO String := do
   let entryReal ← try IO.FS.realPath entry catch _ => pure entry
   let mut out := ← IO.FS.readFile entry
   refuseTextual entry out
@@ -330,9 +378,25 @@ def combine (entry : FilePath) (rootPkg : String) (rootDeps : List String) (mode
       let text ← IO.FS.readFile f
       refuseTextual f text
       -- real paths (when not below the working directory), so paths in one build compare
-      out := out ++ "\n" ++ fileMarker p.name p.depEntries (← display real) p.hash ++ "\n" ++ text
-  out := out ++ "\n" ++ entryMarker rootPkg rootDeps mode (← display entryReal) ++ "\n"
+      let mod := ((p.mods.find? (·.1 == f)).map (·.2)).getD ""
+      out := out ++ "\n" ++ fileMarker p.name p.depEntries (← display real) p.hash mod ++ "\n" ++ text
+  out := out ++ "\n" ++ entryMarker rootPkg rootDeps mode (← display entryReal) entryMod ++ "\n"
   return out
+
+/-- When `dir` is `src/` of a package (`srcMode`) or below it: the package's directory and
+the module `dir` is. -/
+partial def srcRootOf (dir : FilePath) : IO (Option (FilePath × String)) := do
+  let real ← try IO.FS.realPath dir catch _ => pure dir
+  let rec up (d : FilePath) (mod : List String) (fuel : Nat) : IO (Option (FilePath × String)) := do
+    if fuel == 0 then return none
+    if d.fileName == some "src" then
+      if let some p := d.parent then
+        if (← (p / manifestFile).pathExists) && (← srcMode p) then return some (p, "/".intercalate mod)
+    match d.parent, d.fileName with
+    | some p, some n => if p == d then return none else up p (n :: mod) (fuel - 1)
+    | _, _ => return none
+  if ← (real / manifestFile).pathExists then return none
+  up real [] 64
 
 /-- Read the program rooted at `file`: the file itself when it uses no package, else the
 combined source of its build. `override` replaces dependency directories (update review). -/
@@ -343,9 +407,13 @@ def loadSource (file : String) (override : List (String × FilePath) := []) : IO
   if h.pkg.isNone && h.imports.isEmpty then
     refuseTextual path text
     return text
-  let dir := path.parent.getD "."
+  let dir0 := path.parent.getD "."
   match h.pkg with
   | some (_, name) =>
+    -- the package: `clever.toml` beside the file, or above the `src/` the file is below
+    let (dir, entryMod) ← match ← srcRootOf dir0 with
+      | some r => pure r
+      | none => pure (dir0, "")
     unless ← (dir / manifestFile).pathExists do
       throw (IO.userError s!"{← display path}: `package {name}` needs a {manifestFile} with `name = \"{name}\"` in {← display dir}")
     let m ← readManifest dir
@@ -354,11 +422,12 @@ def loadSource (file : String) (override : List (String × FilePath) := []) : IO
     let t0 ← IO.monoNanosNow
     let pkgs ← collect dir m override
     let t1 ← IO.monoNanosNow
-    let r ← combine path name (m.deps.map (·.name)) "file" pkgs
+    let r ← combine path name (m.deps.map (·.name)) "file" pkgs entryMod
     if (← IO.getEnv "CLEVER_LOAD_TIMING") == some "1" then
       IO.eprintln s!"  [load] collect {(t1 - t0) / 1000000} ms, combine {((← IO.monoNanosNow) - t1) / 1000000} ms"
     return r
   | none =>
+    let dir := dir0
     let found ← findManifestUp dir
     -- a single file that imports only `std` needs no manifest: the toolchain's `std` is its dependency
     let (mdir, m) ← match found with
@@ -389,7 +458,8 @@ def loadPackage (dir : FilePath) (override : List (String × FilePath) := []) :
   let pkgs ← collect real m override
   let some first := (pkgs.headD default).files.head?
     | throw (IO.userError s!"package `{name}` in {← display dir} has no .clvr file")
-  let src ← combine first name (m.deps.map (·.name)) "package" pkgs
+  let firstMod := (((pkgs.headD default).mods.find? (·.1 == first)).map (·.2)).getD ""
+  let src ← combine first name (m.deps.map (·.name)) "package" pkgs firstMod
   return (src, m, pkgs)
 
 end Clever.Pkg

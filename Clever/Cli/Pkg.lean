@@ -303,8 +303,10 @@ def buildTargets (dir : FilePath) (m : Manifest) (o : BuildOpts) : IO UInt32 := 
   let prof ← profileFor m profName
   let hasClvr ← (dir / "main.clvr").pathExists
   let hasClv ← (dir / "main.clv").pathExists
+  let hasSrc ← (do if ← srcMode dir then (dir / "src" / "main.clvr").pathExists else pure false)
   let defaultBin : List Target :=
-    if hasClvr then [{ name := name.replace "." "_", entry := "main.clvr" }]
+    if hasSrc then [{ name := name.replace "." "_", entry := "src/main.clvr" }]
+    else if hasClvr then [{ name := name.replace "." "_", entry := "main.clvr" }]
     else if hasClv then [{ name := name.replace "." "_", entry := "main.clv" }]
     else []
   let targets := if o.tests then m.tests else if m.bins.isEmpty then defaultBin else m.bins

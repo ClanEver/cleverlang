@@ -1,0 +1,10 @@
+package mlib
+
+// Module `mlib.net`: two files sharing one namespace.
+data Conn(val port: U64)
+
+fun connect(p: U64): Conn = Conn(scale(p))
+
+fun fetch(p: U64): U64 = connect(p).port + 1u64
+
+internal fun netSecret(): U64 = 7u64
