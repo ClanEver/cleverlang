@@ -77,9 +77,9 @@ limit, else the trap `stack overflow` (`__builtin_trap()`, status 14 with `--tra
 The limit is a hidden last parameter: the function's body is the C function `clv_g_NAME`, and
 `NAME` itself is a wrapper that passes `clv_stack_limit()` (`stackPrelude`), so that a call
 from one recursive function to another is one compare and no thread-local access. Every other
-function is printed as without the check. The wasm32 dialect has none (the engine's own call
-stack limit traps, and the shadow stack is placed first), and freestanding C rejects
-recursion. The check is tested, not proven: the reserve below the limit (`stackReserve`) is an
+function is printed as without the check. In the wasm32 dialect the limit is the bottom of
+the module's own stack, which the linker places first (`stackPreludeWasm`); the engine's call
+stack limit may end a recursion before it. Freestanding C rejects recursion. The check is tested, not proven: the reserve below the limit (`stackReserve`) is an
 estimate of the frames clang makes.
 
 ## Checks
@@ -1972,6 +1972,26 @@ def stackPrelude (reserve : Nat) : List String := [
   "}",
   ""]
 
+/-- The stack check of the wasm32 dialect: the linker puts the stack first in linear memory
+(`--stack-first`, `[__stack_low, __stack_high)`), so a stack that ran past its bottom would
+reach address 0 and wrap, a memory fault. The engine's own call stack limit usually ends a deep
+recursion first, but not when frames are large (`-g`, unoptimized): the check ends it with the
+trap. The limit is the bottom plus the reserve, at most a 64th of the stack (1 KiB of 64 KiB:
+programs that used nearly all of it before the check still run; a frame below the last check
+larger than that is a memory fault, as without the check); the frame address
+is the stack pointer (`global.get __stack_pointer`), so the check adds no frame. -/
+def stackPreludeWasm (reserve : Nat) : List String := [
+  "/* stack checks of recursive functions (SPEC-v3 §2.5): the module's own stack, placed first",
+  "   in linear memory by the linker */",
+  s!"#define CLV_STACK_RESERVE ((size_t){reserve}u)",
+  "#define CLV_STACK_LOW(limit) __builtin_expect((__UINTPTR_TYPE__)__builtin_frame_address(0) < (limit), 0)",
+  "extern unsigned char __stack_low, __stack_high;",
+  "static inline __attribute__((unused)) __UINTPTR_TYPE__ clv_stack_limit(void) {",
+  "  __UINTPTR_TYPE__ low = (__UINTPTR_TYPE__)&__stack_low, size = (__UINTPTR_TYPE__)&__stack_high - low;",
+  "  return low + (CLV_STACK_RESERVE < size / 64 ? CLV_STACK_RESERVE : size / 64);",
+  "}",
+  ""]
+
 /-- The trap flag of a `--trap=return` unit (SPEC-v3 §2.4). -/
 def trapPrelude (wasm : Bool) : List String :=
   ["/* --trap=return (SPEC-v3 §2.4): a trap stores its status in clv_trapped and returns; every",
@@ -2379,7 +2399,7 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
     { m with funcs := m.funcs.map fun f =>
         if (wrapped.lookup f.name).isSome then { f with export_ := none } else f }
   -- the recursive functions: each gets a stack check in native code (SPEC-v3 §2.5)
-  let guarded := if wasm then {} else stackGuarded m
+  let guarded := stackGuarded m
   if freestanding && !guarded.isEmpty then
     throw s!"C backend (--freestanding): recursion is forbidden in freestanding mode, there is no stack check (recursive: {", ".intercalate (CallGraph.recursiveNames m)})"
   let mayTrap := if host.trapReturn then trapClosure m guarded else {}
@@ -2571,7 +2591,8 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
       ["#ifndef CLEVER_CHECK_ASSUMES",
        "#error \"built with --check-elisions: compile with -DCLEVER_CHECK_ASSUMES\"",
        "#endif", ""] else []) ++
-    (if guarded.isEmpty then [] else stackPrelude (stackReserve m guarded)) ++
+    (if guarded.isEmpty then [] else
+      if wasm then stackPreludeWasm (stackReserve m guarded) else stackPrelude (stackReserve m guarded)) ++
     (if parNames.isEmpty || wasm then [] else parPrelude ++ [""]) ++
     (if tasksPar then tasksPrelude ++ [""] else []) ++
     (let hws := (m.funcs.filterMap (·.hw)).eraseDups.filterMap Prim.Hw.find?
