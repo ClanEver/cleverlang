@@ -30,11 +30,22 @@ def check(name, ok, detail=""):
         failures.append(name)
 
 
+def examples_copy(name):
+    """A path for a copy of a file of package `examples` (`package examples`): alone in a
+    directory whose clever.toml names that package."""
+    d = os.path.join(OUT, "examples", os.path.splitext(name)[0])
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "clever.toml"), "w").write('[package]\nname = "examples"\n')
+    # the round constants poseidon2_lazy.clvr calls are another file of the package
+    shutil.copy(os.path.join(ROOT, "examples", "poseidon2_rc.clvr"), d)
+    return os.path.join(d, name)
+
+
 def mutate(src, name, old, new):
     """A copy of `src` with the one line `old` replaced by `new`."""
     text = open(os.path.join(ROOT, src)).read()
     assert text.count(old + "\n") == 1, f"pattern not found exactly once: {old!r}"
-    path = os.path.join(OUT, name)
+    path = examples_copy(name)
     open(path, "w").write(text.replace(old + "\n", new + "\n"))
     return path
 
@@ -128,7 +139,7 @@ def strip_spec_laws(src, name):
             skip = False
         if not skip:
             out.append(line)
-    path = os.path.join(OUT, name)
+    path = examples_copy(name)
     open(path, "w").write("\n".join(out))
     return path
 
