@@ -251,6 +251,8 @@ fun FsAt.openDir(&mut this, path: &Bytes): U64 = this.answer()
 fun FsAt.scanOpen(&mut this, h: U64, name: &Bytes): U64 = this.answer()
 fun FsAt.scanRead(&mut this, h: U64, buf: &mut Bytes): U64 = this.answerInto(buf)
 fun FsAt.scanClose(&mut this, h: U64): U64 = this.answer()
+fun FsAt.scanUnlink(&mut this, h: U64, name: &Bytes, dir: U64): U64 = this.answer()
+fun FsAt.moveTo(&mut this, from: &Bytes, to: &mut FsAt, name: &Bytes): U64 = this.answer()
 fun FsAt.readAt(&mut this, h: U64, off: U64, buf: &mut Bytes): U64 = this.answerInto(buf)
 fun FsAt.writeAt(&mut this, h: U64, off: U64, src: &Bytes): U64 = this.answer()
 fun FsAt.seek(&mut this, h: U64, off: U64): U64 = this.answer()
@@ -317,6 +319,16 @@ cap class Fs models FsAt {
   // the end, fsFail on failure.
   extern fun scanRead(&mut this, h: U64, buf: &mut Bytes): U64 = "clever_fs_scan_read"
   extern fun scanClose(&mut this, h: U64): U64 = "clever_fs_scan_close"
+  // the entry `name` in the directory of scan handle `h` (0: the view's own directory) removed:
+  // a directory (empty) when `dir` is 1, else anything but a directory (a symbolic link
+  // itself, never what it points to). 0, or fsFail (also when the entry is of the other kind,
+  // or the view is read-only).
+  extern fun scanUnlink(&mut this, h: U64, name: &Bytes, dir: U64): U64 = "clever_fs_scan_unlink"
+  // the entry `from` (below this view; a file, directory or symbolic link) moved into the
+  // directory of the view `to` as `name` (one component), never replacing anything there.
+  // Both views must be writable. 0; fsFail - 1 when `name` exists in `to`; fsFail - 2 when
+  // the two are on different file systems; fsFail otherwise.
+  extern fun moveTo(&mut this, from: &Bytes, to: &mut Fs, name: &Bytes): U64 = "clever_fs_move_to"
 
   // random access (SPEC-v3 §4.13, 2026-11-15): up to `buf.len` bytes at offset `off` of a
   // file opened to read (mode 0 or 3) into `buf`, as far as the file goes; how many. The

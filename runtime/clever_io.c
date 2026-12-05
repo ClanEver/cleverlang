@@ -86,6 +86,7 @@
 #ifdef __linux__
 #include <sys/epoll.h>
 #include <sys/sendfile.h>
+#include <sys/syscall.h>
 #else
 #include <sys/event.h>
 #endif
@@ -709,6 +710,15 @@ static int clv_fs_open_subdir_owned(uint64_t dir, const uint8_t *p, uint64_t n) 
   int pfd = clv_fs_resolve_parent(dir, p, n, lstack, sizeof lstack, &leaf, &own_pfd);
   if (pfd < 0) return -1;
   int dfd = openat(pfd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  /* a folder that may be entered but not listed (mode 0311, or macOS's ~/.Trash without Full
+   * Disk Access): a search-only handle, enough for names below it, not for listing it */
+#if defined(O_SEARCH)
+  if (dfd < 0 && (errno == EACCES || errno == EPERM))
+    dfd = openat(pfd, leaf, O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+#elif defined(O_PATH)
+  if (dfd < 0 && (errno == EACCES || errno == EPERM))
+    dfd = openat(pfd, leaf, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+#endif
   int saved = errno;
   if (leaf != lstack) free(leaf);
   if (own_pfd) close(pfd);
@@ -1633,6 +1643,64 @@ static unsigned clv_scan_kind(mode_t m) {
 
 /* records of the next entries of scan `h` into `buf` (`.` and `..` left out): how many bytes, 0
  * at the end, fsFail on failure. `buf` must hold at least 4096 bytes. */
+static int clv_fs_one_name(const uint8_t *p, uint64_t n, char *out) {
+  if (n == 0 || n > 1023 || memchr(p, '/', (size_t)n) || memchr(p, 0, (size_t)n) ||
+      (n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) return 0;
+  memcpy(out, p, (size_t)n);
+  out[n] = 0;
+  return 1;
+}
+
+uint64_t clever_fs_scan_unlink(uint8_t *fs, uint64_t h, uint8_t *p, uint64_t n, uint64_t dir) {
+  uint64_t ro = clv_fs_op(fs);
+  if (ro || dir > 1) return CLV_FAIL;
+  char nm[1024];
+  if (!clv_fs_one_name(p, n, nm)) return CLV_FAIL;
+  uint64_t view = clv_io_ld(fs);
+  int base;
+  if (h == 0) {
+    base = clv_fs_pin_dirfd(view);
+    if (base < 0) return CLV_FAIL;
+  } else {
+    clv_scan_t s; size_t slot;
+    if (!clv_scan_get(h, view, &s, &slot)) return CLV_FAIL;
+    base = s.fd;
+  }
+  struct stat st;
+  if (fstatat(base, nm, &st, AT_SYMLINK_NOFOLLOW) != 0) return CLV_FAIL;
+  if ((S_ISDIR(st.st_mode) ? 1u : 0u) != dir) return CLV_FAIL;
+  if (unlinkat(base, nm, dir ? AT_REMOVEDIR : 0) != 0) return CLV_FAIL;
+  clv_fs_dcache_invalidate();
+  return 0;
+}
+
+uint64_t clever_fs_move_to(uint8_t *fs, uint8_t *p, uint64_t n, uint8_t *to, uint8_t *q, uint64_t m) {
+  uint64_t ro = clv_fs_op(fs);
+  uint64_t ro2 = clv_fs_op(to);
+  if (ro || ro2) return CLV_FAIL;
+  char nm[1024];
+  if (!clv_fs_one_name(q, m, nm)) return CLV_FAIL;
+  int tdir = clv_fs_pin_dirfd(clv_io_ld(to));
+  if (tdir < 0) return CLV_FAIL;
+  char fstack[256], *fleaf = 0;
+  int own_fdir = 0;
+  int fdir = clv_fs_resolve_parent(clv_io_ld(fs), p, n, fstack, sizeof fstack, &fleaf, &own_fdir);
+  if (fdir < 0) return CLV_FAIL;
+  int r;
+#if defined(__APPLE__)
+  r = renameatx_np(fdir, fleaf, tdir, nm, RENAME_EXCL);
+#elif defined(__linux__) && defined(SYS_renameat2)
+  r = (int)syscall(SYS_renameat2, fdir, fleaf, tdir, nm, 1u /* RENAME_NOREPLACE */);
+#else
+  r = -1; errno = ENOSYS;
+#endif
+  int err = errno;
+  if (fleaf != fstack) free(fleaf);
+  if (own_fdir) close(fdir);
+  if (r == 0) { clv_fs_dcache_invalidate(); return 0; }
+  return err == EEXIST ? CLV_FAIL - 1 : err == EXDEV ? CLV_FAIL - 2 : CLV_FAIL;
+}
+
 uint64_t clever_fs_scan_read(uint8_t *fs, uint64_t h, uint8_t *buf, uint64_t m) {
   clv_fs_op(fs);
   uint64_t view = clv_io_ld(fs);
