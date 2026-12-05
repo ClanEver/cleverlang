@@ -237,7 +237,7 @@ def isExternDecl : Decl → Bool
   | _ => false
 
 /-- `public import` in a file of module `scope`: the names (all public ones, for `.*`) of
-module `target` are also `scope`'s, for whoever imports `scope` (SPEC-v1 §8.1). -/
+module `target` are also `scope`'s, for whoever imports `scope` (SPEC-v3 §8.1). -/
 structure ReExp where
   scope : String × String
   target : String × String
@@ -273,23 +273,67 @@ def Tables.named (t : Tables) (n : String) : Array GDecl :=
 
 /-- The declaration that name `n` of module (`pkg`, `mod`) is for an importer: a public
 declaration of the module (or an `internal` one, with `allowInt`: an importer in the same
-package), else what the module re-exports under that name. -/
-partial def Tables.exported (t : Tables) (pkg mod n : String) (allowInt : Bool)
-    (seen : List (String × String) := []) : Option Nat :=
-  if seen.contains (pkg, mod) then none else
+package), else what the module re-exports under that name: a name its `public import ..{n}`
+lists, else one of its `public import ...*`. Two different declarations from wildcard
+re-exports are an error (at `p`), so the order of files and lines never picks one. -/
+partial def Tables.exported (t : Tables) (p : Pos) (pkg mod n : String) (allowInt : Bool)
+    (seen : List (String × String) := []) : Except String (Option Nat) := do
+  if seen.contains (pkg, mod) then return none
   let idx := if t.byName.isEmpty then (List.range t.decls.size).toArray.filter (t.decls[·]!.name == n)
     else t.byName.getD n #[]
   let direct := idx.find? fun i =>
     let d := t.decls[i]!
     d.pkg == pkg && d.mod == mod && d.name == n && (d.vis == .pub || (allowInt && d.vis == .internal))
-  match direct with
-  | some i => some i
-  | none =>
-    t.reexps.toList.findSome? fun r =>
-      if r.scope != (pkg, mod) then none
-      else match r.names with
-        | some ns => if ns.any (·.2 == n) then t.exported r.target.1 r.target.2 n false ((pkg, mod) :: seen) else none
-        | none => t.exported r.target.1 r.target.2 n false ((pkg, mod) :: seen)
+  if let some i := direct then return some i
+  let mine := t.reexps.toList.filter (·.scope == (pkg, mod))
+  let seen' := (pkg, mod) :: seen
+  let mut explicit : List (Nat × ReExp) := []
+  for r in mine.filter (fun r => (r.names.map (·.any (·.2 == n))).getD false) do
+    if let some i ← t.exported p r.target.1 r.target.2 n false seen' then
+      unless explicit.any (·.1 == i) do explicit := explicit ++ [(i, r)]
+  if let some (i, _) := explicit.head? then return some i
+  let mut wild : List (Nat × ReExp) := []
+  for r in mine.filter (·.names.isNone) do
+    if let some i ← t.exported p r.target.1 r.target.2 n false seen' then
+      unless wild.any (·.1 == i) do wild := wild ++ [(i, r)]
+  match wild with
+  | [] => return none
+  | [(i, _)] => return some i
+  | hits =>
+    let from_ := hits.map fun (_, r) => s!"`{scopeName r.target.1 r.target.2}`"
+    let r0 := hits[0]!.2
+    throw (p.errorAt s!"`{n}` is re-exported by `{scopeName pkg mod}` from {" and ".intercalate from_}, two different declarations; re-export the one meant by name (`public import {scopeName r0.target.1 r0.target.2}.{"{"}{n}}`)")
+
+/-- Every declaration module (`pkg`, `mod`) offers its importers: its public declarations and,
+transitively, what it re-exports. -/
+partial def Tables.exportsOf (t : Tables) (pkg mod : String) (seen : List (String × String) := []) :
+    Except String (List Nat) := do
+  if seen.contains (pkg, mod) then return []
+  let mut out : List Nat := (List.range t.decls.size).filter fun i =>
+    let d := t.decls[i]!
+    d.pkg == pkg && d.mod == mod && d.vis == .pub
+  for r in t.reexps.toList.filter (·.scope == (pkg, mod)) do
+    match r.names with
+    | some ns =>
+      for (p, n) in ns do
+        if let some i ← t.exported p r.target.1 r.target.2 n false ((pkg, mod) :: seen) then out := out ++ [i]
+    | none => out := out ++ (← t.exportsOf r.target.1 r.target.2 ((pkg, mod) :: seen))
+  return out.eraseDups
+
+/-- `(k, gname)` for each declaration of another package that package `k` re-exports
+(`public import`): through `k`, an importer reaches it without listing its package, so the
+`caps` budget a manifest gives `k` covers it (`Cli.Pkg.checkBudgets`). -/
+def Tables.crossReexports (t : Tables) : Except String (List (String × String)) := do
+  let mut out : List (String × String) := []
+  for r in t.reexps do
+    if r.scope.1 == r.target.1 then continue
+    let idx ← match r.names with
+      | some ns => ns.filterMapM fun (p, n) => t.exported p r.target.1 r.target.2 n false [r.scope]
+      | none => t.exportsOf r.target.1 r.target.2 [r.scope]
+    for i in idx do
+      let d := t.decls[i]!
+      if d.pkg != r.scope.1 then out := out ++ [(r.scope.1, d.gname)]
+  return out.eraseDups
 
 /-- Names written in a file that resolve to a declaration (see the module doc). -/
 def Tables.lookup (t : Tables) (fi : Nat) (p : Pos) (n : String) : Except String (Option GDecl) := do
@@ -306,8 +350,10 @@ def Tables.lookup (t : Tables) (fi : Nat) (p : Pos) (n : String) : Except String
   if let some (_, i) := (t.explicit[fi]!).find? (·.1 == n) then return some t.decls[i]!
   -- wildcard imports
   let ws := t.wild[fi]!
-  let hits := (ws.filterMap fun (wp, wm) => (t.exported wp wm n (wp == pkg)).map (wp, wm, ·)).foldl
-    (fun acc h => if acc.any (·.2.2 == h.2.2) then acc else acc ++ [h]) []
+  let mut hits : List (String × String × Nat) := []
+  for (wp, wm) in ws do
+    if let some i ← t.exported p wp wm n (wp == pkg) then
+      unless hits.any (·.2.2 == i) do hits := hits ++ [(wp, wm, i)]
   if hits.length > 1 then
     let names := hits.map fun (wp, wm, _) => scopeName wp wm
     throw (p.errorAt s!"`{n}` is visible from two wildcard imports ({", ".intercalate names}); import it by name (`import {names[0]!}.{n}`)")
@@ -521,6 +567,9 @@ structure Resolved where
   /-- The tokens of every file (`parseFilesToks`): what lexing the combined source gives, up
   to newlines between files. -/
   toks : Array Token := #[]
+  /-- `(k, gname)`: package `k` re-exports `gname`, a declaration of another package
+  (`Tables.crossReexports`). -/
+  reexported : List (String × String) := []
   deriving Inhabited
 
 private def lexFile (s : Seg) : Except String (Array Token) := do
@@ -607,8 +656,15 @@ def gnameOf (opts : Options) (rootPkg : String) (f : PFile) (d : Decl) (vis : Vi
 def tables (opts : Options) (files : Array PFile) : Except String Tables := do
   let rootPkg := files[0]!.seg.pkg
   let mut decls : Array GDecl := #[]
+  -- `export fun`s of the root package, by name: an export is a C symbol, one per program
+  let mut exportsSeen : List (String × Nat) := []
   for f in files do
     for d in f.decls do
+      if isExportDecl d && f.seg.pkg == rootPkg then
+        if let some (_, j) := exportsSeen.find? (·.1 == d.name) then
+          if files[j]!.seg.mod != f.seg.mod then
+            throw (d.pos.errorAt s!"`export fun {d.name}` is also exported by {files[j]!.seg.path} (module `{scopeName rootPkg files[j]!.seg.mod}`); an exported name is a symbol of the program, one per package (rename one)")
+        exportsSeen := exportsSeen ++ [(d.name, f.idx)]
       unless namedDecl d do
         if !(modsOf f d).isEmpty then
           throw (d.pos.errorAt "visibility modifiers apply to named declarations (not to `impl`, extension functions or operators)")
@@ -683,19 +739,23 @@ def tables (opts : Options) (files : Array PFile) : Except String Tables := do
       | none => unless wl.contains (tp, rest) do wl := wl ++ [(tp, rest)]
       | some ns =>
         for (p, n) in ns do
-          match t0.exported tp rest n (tp == f.seg.pkg) with
+          match ← t0.exported p tp rest n (tp == f.seg.pkg) with
           | some i =>
             if let some (_, j) := ex.find? (·.1 == n) then
               if j != i then throw (p.errorAt s!"`{n}` is imported twice, from `{scopeName decls[j]!.pkg decls[j]!.mod}` and `{scopeName tp rest}`")
             if decls.any (fun d => d.pkg == f.seg.pkg && d.mod == f.seg.mod && d.name == n && (d.vis != .priv || d.file == f.idx)) then
               throw (p.errorAt s!"`{n}` is imported from `{scopeName tp rest}` and also declared in {if f.seg.mod.isEmpty then "package `" ++ f.seg.pkg ++ "`" else "module `" ++ scopeName f.seg.pkg f.seg.mod ++ "`"}")
-            if im.pub && (t0.exported tp rest n false).isNone then
+            if im.pub && (← t0.exported p tp rest n false).isNone then
               throw (p.errorAt s!"`{n}` is internal to package `{tp}`: only public declarations are re-exported")
             ex := ex ++ [(n, i)]
           | none =>
             match decls.find? (fun d => d.pkg == tp && d.mod == rest && d.name == n) with
             | some d => throw (p.errorAt s!"`{n}` is {d.vis.word} to {if d.vis == .priv then files[d.file]!.seg.path else "package `" ++ tp ++ "`"}")
-            | none => throw (p.errorAt s!"{what} has no declaration `{n}`")
+            | none =>
+              let sub := if rest.isEmpty then n else rest ++ "/" ++ n
+              if modules.contains (tp, sub) then
+                throw (p.errorAt s!"`{n}` is a module of {what}, not a declaration: import its names (`import {scopeName tp sub}.{"{"}..}` or `import {scopeName tp sub}.*`)")
+              throw (p.errorAt s!"{what} has no declaration `{n}`")
     explicit := explicit.push ex
     wild := wild.push wl
   let rootNames : Std.HashSet String := decls.foldl (fun acc g =>
@@ -996,6 +1056,7 @@ def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
       let txt := ((txt.splitOn " proof by").headD txt).trimAscii.toString
       some (l.name, txt)
     | _ => none
-  return { prog := ⟨out⟩, owner, transparent, segs, rootPkg, lawText, toks }
+  let reexported ← t.crossReexports
+  return { prog := ⟨out⟩, owner, transparent, segs, rootPkg, lawText, toks, reexported }
 
 end Clever.Pkg

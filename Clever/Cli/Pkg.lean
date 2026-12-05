@@ -128,14 +128,17 @@ def checkBudgets (pkgs : List PkgInfo) (r : Resolved) (core : Core.Program) : IO
       let k := target p d.name
       let shown := if pkgBase k == k then k else s!"{d.name} ({k})"
       for (pk, c, fn) in uses do
+        -- a function of another package that `k` re-exports (`public import`) is part of
+        -- what `k` offers: its classes count against `k`'s budget too
+        let reexp := r.reexported.contains (k, fn)
         let governed := if c == "extern" || c == "unsafe" then
             (closure k).contains pk && pk != "std"
-          else pk == k
+          else pk == k || reexp
         if governed && !budget.contains c then
           let what := if c == "extern" then s!"declares `extern fun {fn}`"
             else if c == "unsafe" then s!"uses unsafe code (`{fn}`)"
             else s!"uses capability `{c}` (`{fn}` takes it)"
-          let via := if pk == k then "" else s!" through its dependency `{pk}`"
+          let via := if pk == k then "" else if reexp then s!" (it re-exports `{fn}` of `{pk}`)" else s!" through its dependency `{pk}`"
           errs := errs ++ [s!"capability budget: dependency `{shown}` of {if p.manifest.name.isSome then "package `" ++ p.name ++ "`" else "the workspace"} is declared with caps = [{", ".intercalate (budget.map (s!"\"{·}\""))}] in {← display (p.dir / manifestFile)}, but it {what}{via}; add \"{c}\" to its caps if that is intended"]
   let errs' := errs.eraseDups
   unless errs'.isEmpty do

@@ -281,8 +281,8 @@ def assignOpOf : Tok → Option (Option BinOp)
   | _ => none
 
 def canStartExpr : Tok → Bool
-  | .ident _ | .intLit .. | .floatLit .. | .kw .true | .kw .false | .kw .if | .kw .when
-  | .lparen | .lbracket | .lbrace | .minus | .bang | .tilde | .kw .null => true
+  | .ident _ | .intLit .. | .floatLit .. | .strLit .. | .bytesLit _ | .kw .true | .kw .false
+  | .kw .if | .kw .when | .lparen | .lbracket | .lbrace | .minus | .bang | .tilde | .kw .null => true
   | _ => false
 
 /-- The next binary operator and its token index, looking past newlines when the operator

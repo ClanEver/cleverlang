@@ -215,6 +215,36 @@ merr mlib/src/net/util.clvr 'fun scale' $'fun connect(p: U64): U64 = p\nfun scal
 mkdir -p "$T/me/mlib/src/Bad"; cp "$M/mlib/src/net/util.clvr" "$T/me/mlib/src/Bad/x.clvr"
 set +e; out=$("$C" check "$T/me/app/main.clvr" 2>&1); set -e
 [[ "$out" == *"is not a module name"* ]] || { echo "FAIL modules: src/Bad/x.clvr is accepted ($out)"; fail=1; }
-echo "modules: $mods runs and errors, content hashes, the store, a package build"
+# re-exports, budgets and layouts (each on a fresh copy of the fixture)
+mfresh() { rm -rf "$T/mw"; mkdir -p "$T/mw"; cp -r "$M/mlib" "$M/app" "$T/mw/"; }
+msub() { python3 -c 'import sys; p,o,n=sys.argv[1:4]; s=open(p).read(); assert o in s, o; open(p,"w").write(s.replace(o,n,1))' "$@"; }
+mwant() { # what output want
+  if [[ "$2" != *"$3"* ]]; then echo "FAIL modules ($1): want $3"; echo "  got: $2"; fail=1; fi
+  mods=$((mods + 1))
+}
+mfresh; mkdir -p "$T/mw/mlib/src/zed"; printf 'package mlib\n\nfun depth(): U64 = 99u64\n' > "$T/mw/mlib/src/zed/z.clvr"
+msub "$T/mw/mlib/src/lib.clvr" 'public import mlib.archive.*' $'public import mlib.archive.*\npublic import mlib.zed.*\npublic import mlib.archive.deep.*'
+printf 'package app\nimport mlib.{depth}\nexport fun g(): U64 = depth()\n' > "$T/mw/app/g.clvr"
+mwant "two wildcard re-exports" "$("$C" check "$T/mw/app/g.clvr" 2>&1 || true)" 'is re-exported by `mlib` from `mlib.zed` and `mlib.archive.deep`'
+msub "$T/mw/mlib/src/lib.clvr" 'public import mlib.zed.*' $'public import mlib.zed.*\npublic import mlib.zed.{depth}'
+got=$({ "$C" run "$T/mw/app/g.clvr" g 2>&1 || true; } | tail -1)
+[[ "$got" == 99 ]] || { echo "FAIL modules: a re-export by name does not win over wildcards ($got)"; fail=1; }
+mfresh; mkdir -p "$T/mw/capdep"; printf '[package]\nname = "capdep"\n' > "$T/mw/capdep/clever.toml"
+printf 'package capdep\n\nfun say(out: &mut Out, x: U64): U64 = x\n' > "$T/mw/capdep/main.clvr"
+printf '[deps]\ncapdep = { path = "../capdep" }\n' >> "$T/mw/mlib/clever.toml"
+msub "$T/mw/mlib/src/lib.clvr" 'public import mlib.archive.*' $'public import mlib.archive.*\npublic import capdep.{say}'
+printf '[package]\nname = "app"\n[deps]\nmlib = { path = "../mlib", caps = [] }\n' > "$T/mw/app/clever.toml"
+printf 'package app\nimport mlib.{say}\nfun main(io: Io) { val n = say(io.out, 1u64) }\n' > "$T/mw/app/main.clvr"; rm -f "$T/mw/app/arch.clvr"
+mwant "a budget covers what a dependency re-exports" "$(cd "$T/mw/app" && "$OLDPWD/$C" lock . 2>&1 || true)" '(it re-exports `capdep::say` of `capdep`)'
+mfresh; printf 'package mlib\nfun stray(): U64 = 1u64\n' > "$T/mw/mlib/notes.clvr"
+mwant "sources beside clever.toml and in src/" "$("$C" check "$T/mw/app/main.clvr" 2>&1 || true)" 'the package has source files both beside clever.toml (notes.clvr) and below src/'
+mfresh; printf '\nexport fun api(): U64 = 1u64\n' >> "$T/mw/mlib/src/net/conn.clvr"; printf '\nexport fun api(): U64 = 2u64\n' >> "$T/mw/mlib/src/archive/util.clvr"
+mwant "one export name per package" "$(cd "$T/mw/mlib" && { "$OLDPWD/$C" lock --accept . > /dev/null 2>&1 || true; "$OLDPWD/$C" build . -o "$T/mw/o" 2>&1 || true; })" 'an exported name is a symbol of the program, one per package'
+mfresh; msub "$T/mw/app/main.clvr" 'import mlib.net.{connect}' 'import mlib.{net}'
+mwant "a module named as a declaration" "$("$C" check "$T/mw/app/main.clvr" 2>&1 || true)" '`net` is a module of package `mlib`, not a declaration'
+mfresh; mkdir -p "$T/mw/mlib/tests"; printf 'package mlib\nimport mlib.net.{fetch}\nexport fun t(): U64 = fetch(1u64) + version()\n' > "$T/mw/mlib/tests/t.clvr"
+got=$({ "$C" run "$T/mw/mlib/tests/t.clvr" t 2>&1 || true; } | tail -1)
+[[ "$got" == 13 ]] || { echo "FAIL modules: an entry outside src/ does not see the package ($got)"; fail=1; }
+echo "modules: $mods runs and errors, content hashes, the store, re-exports, budgets, layouts, a package build"
 
 exit $fail

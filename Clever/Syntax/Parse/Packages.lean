@@ -26,7 +26,7 @@ structure Import where
   /-- `none` is `.*`; `some xs` the names of `.x` or `.{x, y}` with their positions. -/
   names : Option (List (Pos × String))
   /-- `public import ..`: the names are also this module's, for whoever imports it
-  (a re-export, SPEC-v1 §8.1). -/
+  (a re-export, SPEC-v3 §8.1). -/
   pub : Bool := false
   deriving Repr, Inhabited
 

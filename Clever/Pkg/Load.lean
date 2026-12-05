@@ -80,12 +80,14 @@ def isModuleName (s : String) : Bool :=
   | c :: rest => (c.isLower || c == '_') && rest.all (fun c => c.isAlphanum || c == '_')
   | [] => false
 
-/-- Does the package in `dir` keep its sources in `src/` (SPEC-v1 §8.1)? It does when it has a
-`src` directory and no source file of its own beside `clever.toml`; otherwise it is a flat
-package, as before modules: the source files directly in `dir`, all in the root module. -/
-def srcMode (dir : FilePath) : IO Bool := do
-  unless ← (dir / "src").isDir do return false
-  return (← clvFiles dir).isEmpty
+/-- `dir / rel` is a directory reached without a symbolic link (a module is a real directory
+of the package, never a link out of it). -/
+def realDirBelow (dir : FilePath) (rel : String) : IO Bool := do
+  let p := dir / rel
+  unless ← p.isDir do return false
+  let base ← try IO.FS.realPath dir catch _ => pure dir
+  let real ← try IO.FS.realPath p catch _ => pure p
+  return real == base / rel
 
 /-- The source files below `src/` of a package (paths relative to the package directory, as
 `src/a/b.clvr`) with their modules (`a/b`), sorted by path. A directory whose name is not a
@@ -99,6 +101,9 @@ partial def srcTree (dir : FilePath) : IO (List (String × String)) := do
       let r := rel ++ "/" ++ e.fileName
       if ← e.path.isDir then
         if e.fileName.startsWith "." then continue
+        -- a link, or a package of its own (its clever.toml), is not a module of this one
+        unless ← realDirBelow dir r do continue
+        if ← (e.path / manifestFile).pathExists then continue
         let bad' := bad <|> (if isModuleName e.fileName then none else some r)
         out := out ++ (← go r (mod ++ [e.fileName]) bad')
       else if isSourceFile e.fileName then
@@ -108,6 +113,21 @@ partial def srcTree (dir : FilePath) : IO (List (String × String)) := do
     return out
   let all ← go "src" [] none
   return all.mergeSort (fun a b => a.1 ≤ b.1)
+
+/-- Does the package in `dir` keep its sources in `src/` (SPEC-v3 §8.1)? It does when it has a
+`src` directory (not a package of its own, with its own `clever.toml`) and no source file
+beside `clever.toml`; otherwise it is a flat package, as before modules: the source files
+directly in `dir`, all in the root module. Source files in both places are an error, so a
+stray file beside `clever.toml` cannot silently take the package out of `src/`. -/
+def srcMode (dir : FilePath) : IO Bool := do
+  unless ← realDirBelow dir "src" do return false
+  if ← (dir / "src" / manifestFile).pathExists then return false
+  let root ← clvFiles dir
+  if root.isEmpty then return true
+  let below ← srcTree dir
+  if below.isEmpty then return false
+  let name (p : FilePath) : String := p.fileName.getD p.toString
+  throw (IO.userError s!"{← display (dir / manifestFile)}: the package has source files both beside clever.toml ({name root.head!}) and below src/ ({below.head!.1}); a package keeps them in one place: move them into src/ (the root module is src/ itself)")
 
 /-- The source files of the package in `dir` with their modules, sorted by path. -/
 def sourcesOf (dir : FilePath) : IO (List (FilePath × String)) := do
@@ -413,7 +433,13 @@ def loadSource (file : String) (override : List (String × FilePath) := []) : IO
     -- the package: `clever.toml` beside the file, or above the `src/` the file is below
     let (dir, entryMod) ← match ← srcRootOf dir0 with
       | some r => pure r
-      | none => pure (dir0, "")
+      | none =>
+        -- a `[[bin]]` or `[[test]]` entry outside `src/` (tests/t.clvr) of a package that
+        -- keeps its sources in `src/`: a program of the root module, not a file of the package
+        if ← (dir0 / manifestFile).pathExists then pure (dir0, "") else
+        match ← findManifestUp dir0 with
+        | some up => if ← srcMode up then pure (up, "") else pure (dir0, "")
+        | none => pure (dir0, "")
     unless ← (dir / manifestFile).pathExists do
       throw (IO.userError s!"{← display path}: `package {name}` needs a {manifestFile} with `name = \"{name}\"` in {← display dir}")
     let m ← readManifest dir
