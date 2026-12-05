@@ -1935,65 +1935,115 @@ uint64_t clever_fs_close_dir(uint8_t *fs) {
 #include <sys/attr.h>
 #include <sys/vnode.h>
 #endif
+#define CLV_SCAN_ALIVE (1ull << 31)
+#define CLV_SCAN_USES  0x7fffffffull
 typedef struct {
-  int fd;            /* -1: free */
-  uint32_t gen;
-  uint64_t view;     /* the view directory id it was opened through */
-  DIR *dir;          /* fallback listing (readdir + fstatat), opened on first use */
+  int fd;            /* -1: free (immutable while CLV_SCAN_ALIVE) */
+  uint32_t gen;      /* bits 32..62 of st (1..0x7fffffff) */
+  uint64_t view;     /* the view directory id it was opened through (immutable while ALIVE) */
+  DIR *dir;          /* fallback listing (readdir + fstatat), opened on first use (under clv_scan_mu) */
   int bulk;          /* macOS: 1 getattrlistbulk works, 0 untried, -1 unsupported here */
   int done;
-  uint32_t busy;     /* operations using its descriptor now (given back at their thread's next) */
-  int closing;       /* closed by `scanClose` while in use: the last use closes it */
 } clv_scan_t;
+typedef struct {
+  _Atomic uint64_t st[CLV_FD_CHUNK_SIZE]; /* (gen << 32) | CLV_SCAN_ALIVE | busy */
+  clv_scan_t s[CLV_FD_CHUNK_SIZE];
+} clv_scan_chunk_t;
 static pthread_mutex_t clv_scan_mu = PTHREAD_MUTEX_INITIALIZER;
-static clv_scan_t *clv_scans;
-static size_t clv_nscans, clv_capscans, *clv_scan_free, clv_nfree;
+static _Atomic(clv_scan_chunk_t *) clv_scan_chunks[CLV_FD_MAX_CHUNKS];
+static _Atomic size_t clv_nscans = 0;
+static size_t *clv_scan_free, clv_nfree, clv_capfree; /* under clv_scan_mu */
 
-/* scan `h` through the view `view`: a copy of its state, used by this thread's operation until
- * its next one (so that its descriptor stays open meanwhile, whatever other threads close) */
-static int clv_scan_get(uint64_t h, uint64_t view, clv_scan_t *out, size_t *slot) {
-  uint32_t s = (uint32_t)h, g = (uint32_t)(h >> 32);
-  if (s == 0 || !clv_fs_dir_live(view)) return 0;
-  pthread_mutex_lock(&clv_scan_mu);
-  int ok = s - 1 < clv_nscans && clv_scans[s - 1].fd >= 0 && !clv_scans[s - 1].closing &&
-           clv_scans[s - 1].gen == g && clv_scans[s - 1].view == view &&
-           clv_scans[s - 1].busy < UINT32_MAX;
-  if (ok) {
-    clv_scans[s - 1].busy++;
-    *out = clv_scans[s - 1];
-    *slot = s - 1;
-  }
-  pthread_mutex_unlock(&clv_scan_mu);
-  if (ok) clv_fs_hold((uint64_t)(s - 1), 1);
-  return ok;
+static clv_scan_chunk_t *clv_scan_chunk(size_t idx) {
+  size_t c = idx >> CLV_FD_CHUNK_SHIFT;
+  if (c >= CLV_FD_MAX_CHUNKS) return 0;
+  return atomic_load_explicit(&clv_scan_chunks[c], memory_order_acquire);
 }
-/* the listing state of a scan in use written back */
-static void clv_scan_put(size_t slot, const clv_scan_t *v) {
-  pthread_mutex_lock(&clv_scan_mu);
-  clv_scans[slot].dir = v->dir;
-  clv_scans[slot].bulk = v->bulk;
-  clv_scans[slot].done = v->done;
-  pthread_mutex_unlock(&clv_scan_mu);
-}
-/* slot freed (clv_scan_mu held): the descriptor to close, by `closedir` when `*d` */
+
+/* slot freed (clv_scan_mu held, CLV_SCAN_ALIVE == 0 and busy == 0): descriptor to close */
 static int clv_scan_free_locked(size_t slot, DIR **d) {
-  int fd = clv_scans[slot].fd;
-  *d = clv_scans[slot].dir;
-  clv_scans[slot].fd = -1;
-  clv_scans[slot].dir = 0;
-  clv_scans[slot].closing = 0;
-  clv_scan_free[clv_nfree++] = slot;
+  clv_scan_chunk_t *ch = clv_scan_chunk(slot);
+  if (!ch) return -1;
+  clv_scan_t *e = &ch->s[slot & CLV_FD_CHUNK_MASK];
+  int fd = e->fd;
+  *d = e->dir;
+  e->fd = -1;
+  e->dir = 0;
+  if (clv_nfree == clv_capfree) {
+    size_t nc = clv_capfree ? clv_capfree * 2 : 256;
+    size_t *nf = realloc(clv_scan_free, nc * sizeof *nf);
+    if (nf) { clv_scan_free = nf; clv_capfree = nc; }
+  }
+  if (clv_nfree < clv_capfree) clv_scan_free[clv_nfree++] = slot;
   return fd;
 }
+
 static void clv_scan_unuse(uint64_t slot) {
+  clv_scan_chunk_t *ch = clv_scan_chunk((size_t)slot);
+  if (!ch) return;
+  size_t i = (size_t)slot & CLV_FD_CHUNK_MASK;
+  uint64_t old = atomic_fetch_sub_explicit(&ch->st[i], 1, memory_order_acq_rel);
+  if ((old & CLV_SCAN_USES) != 1 || (old & CLV_SCAN_ALIVE)) return;
   DIR *d = 0;
-  int fd = -1;
   pthread_mutex_lock(&clv_scan_mu);
-  if (slot < clv_nscans && clv_scans[slot].busy > 0 && --clv_scans[slot].busy == 0 &&
-      clv_scans[slot].closing && clv_scans[slot].fd >= 0)
-    fd = clv_scan_free_locked((size_t)slot, &d);
+  int fd = clv_scan_free_locked((size_t)slot, &d);
   pthread_mutex_unlock(&clv_scan_mu);
   if (d) closedir(d); else if (fd >= 0) close(fd);
+}
+
+/* Lock-free lookup of scan `h` through `view`: pins its descriptor until this thread's next
+ * file operation (so it stays open whatever other threads close). Returns fd >= 0, or -1. */
+static int clv_scan_get_fd(uint64_t h, uint64_t view, size_t *slot) {
+  uint32_t sl = (uint32_t)h;
+  uint64_t g = h >> 32;
+  if (sl == 0 || g == 0 || g > 0x7fffffffu || !clv_fs_dir_live(view)) return -1;
+  size_t idx = (size_t)(sl - 1);
+  if (idx >= atomic_load_explicit(&clv_nscans, memory_order_acquire)) return -1;
+  clv_scan_chunk_t *ch = clv_scan_chunk(idx);
+  if (!ch) return -1;
+  size_t i = idx & CLV_FD_CHUNK_MASK;
+  uint64_t st = atomic_load_explicit(&ch->st[i], memory_order_acquire);
+  for (;;) {
+    if ((st >> 32) != g || !(st & CLV_SCAN_ALIVE) || (st & CLV_SCAN_USES) == CLV_SCAN_USES)
+      return -1;
+    if (atomic_compare_exchange_weak_explicit(&ch->st[i], &st, st + 1, memory_order_acq_rel,
+                                              memory_order_acquire))
+      break;
+  }
+  clv_scan_t *e = &ch->s[i];
+  if (e->view != view || e->fd < 0) {
+    clv_scan_unuse((uint64_t)idx);
+    return -1;
+  }
+  int fd = e->fd;
+  clv_fs_hold((uint64_t)idx, 1);
+  if (slot) *slot = idx;
+  return fd;
+}
+
+/* scan `h` through `view` with its mutable listing state (used by scanRead) */
+static int clv_scan_get(uint64_t h, uint64_t view, clv_scan_t *out, size_t *slot) {
+  size_t idx = 0;
+  int fd = clv_scan_get_fd(h, view, &idx);
+  if (fd < 0) return 0;
+  clv_scan_chunk_t *ch = clv_scan_chunk(idx);
+  pthread_mutex_lock(&clv_scan_mu);
+  *out = ch->s[idx & CLV_FD_CHUNK_MASK];
+  pthread_mutex_unlock(&clv_scan_mu);
+  *slot = idx;
+  return 1;
+}
+
+/* the listing state of a scan in use written back */
+static void clv_scan_put(size_t slot, const clv_scan_t *v) {
+  clv_scan_chunk_t *ch = clv_scan_chunk(slot);
+  if (!ch) return;
+  size_t i = slot & CLV_FD_CHUNK_MASK;
+  pthread_mutex_lock(&clv_scan_mu);
+  ch->s[i].dir = v->dir;
+  ch->s[i].bulk = v->bulk;
+  ch->s[i].done = v->done;
+  pthread_mutex_unlock(&clv_scan_mu);
 }
 
 /* the directory `name` (one component) in the scan `h` (0: the view's own directory): a handle,
@@ -2019,9 +2069,8 @@ uint64_t clever_fs_scan_open(uint8_t *fs, uint64_t h, uint8_t *p, uint64_t n) {
     base = clv_fs_pin_dirfd(view);
     if (base < 0) return CLV_FAIL;
   } else {
-    clv_scan_t s; size_t slot;
-    if (!clv_scan_get(h, view, &s, &slot)) return CLV_FAIL;
-    base = s.fd;
+    base = clv_scan_get_fd(h, view, 0);
+    if (base < 0) return CLV_FAIL;
   }
   int fd;
   if (n == 1 && p[0] == '.') {
@@ -2036,26 +2085,33 @@ uint64_t clever_fs_scan_open(uint8_t *fs, uint64_t h, uint8_t *p, uint64_t n) {
   if (fd < 0) return (errno == EMFILE || errno == ENFILE) ? CLV_FAIL - 1 : CLV_FAIL;
   pthread_mutex_lock(&clv_scan_mu);
   size_t slot;
-  if (clv_nfree) slot = clv_scan_free[--clv_nfree];
-  else {
-    if (clv_nscans == clv_capscans) {
-      size_t nc = clv_capscans ? clv_capscans * 2 : 256;
-      clv_scan_t *ns = realloc(clv_scans, nc * sizeof *ns);
-      size_t *nf = realloc(clv_scan_free, nc * sizeof *nf);
-      if (!ns || !nf) {
-        if (ns) clv_scans = ns;
-        if (nf) clv_scan_free = nf;
-        pthread_mutex_unlock(&clv_scan_mu); close(fd); return CLV_FAIL;
-      }
-      clv_scans = ns; clv_scan_free = nf; clv_capscans = nc;
+  int fresh = 0;
+  if (clv_nfree) {
+    slot = clv_scan_free[--clv_nfree];
+  } else {
+    slot = atomic_load_explicit(&clv_nscans, memory_order_relaxed);
+    size_t c = slot >> CLV_FD_CHUNK_SHIFT;
+    if (c >= CLV_FD_MAX_CHUNKS) {
+      pthread_mutex_unlock(&clv_scan_mu); close(fd); return CLV_FAIL;
     }
-    slot = clv_nscans++;
-    clv_scans[slot].gen = 0;
+    clv_scan_chunk_t *ch = atomic_load_explicit(&clv_scan_chunks[c], memory_order_relaxed);
+    if (!ch) {
+      ch = calloc(1, sizeof(clv_scan_chunk_t));
+      if (!ch) { pthread_mutex_unlock(&clv_scan_mu); close(fd); return CLV_FAIL; }
+      for (size_t k = 0; k < CLV_FD_CHUNK_SIZE; k++) ch->s[k].fd = -1;
+      atomic_store_explicit(&clv_scan_chunks[c], ch, memory_order_release);
+    }
+    fresh = 1;
   }
-  clv_scan_t *s = &clv_scans[slot];
-  s->fd = fd; s->gen = s->gen + 1; s->view = view; s->dir = 0; s->bulk = 0; s->done = 0;
-  s->busy = 0; s->closing = 0;
-  uint64_t r = ((uint64_t)s->gen << 32) | (uint64_t)(slot + 1);
+  clv_scan_chunk_t *ch = atomic_load_explicit(&clv_scan_chunks[slot >> CLV_FD_CHUNK_SHIFT], memory_order_relaxed);
+  size_t i = slot & CLV_FD_CHUNK_MASK;
+  clv_scan_t *s = &ch->s[i];
+  uint32_t gen = (s->gen + 1u) & 0x7fffffffu;
+  if (gen == 0) gen = 1;
+  s->fd = fd; s->gen = gen; s->view = view; s->dir = 0; s->bulk = 0; s->done = 0;
+  atomic_store_explicit(&ch->st[i], ((uint64_t)gen << 32) | CLV_SCAN_ALIVE, memory_order_release);
+  if (fresh) atomic_store_explicit(&clv_nscans, slot + 1, memory_order_release);
+  uint64_t r = ((uint64_t)gen << 32) | (uint64_t)(slot + 1);
   pthread_mutex_unlock(&clv_scan_mu);
   return r;
 }
@@ -2064,20 +2120,31 @@ uint64_t clever_fs_scan_open(uint8_t *fs, uint64_t h, uint8_t *p, uint64_t n) {
 uint64_t clever_fs_scan_close(uint8_t *fs, uint64_t h) {
   clv_fs_op(fs);
   uint64_t view = clv_io_ld(fs);
-  uint32_t sl = (uint32_t)h, g = (uint32_t)(h >> 32);
-  if (sl == 0) return CLV_FAIL;
-  size_t slot = sl - 1;
+  uint32_t sl = (uint32_t)h;
+  uint64_t g = h >> 32;
+  if (sl == 0 || g == 0 || g > 0x7fffffffu) return CLV_FAIL;
+  size_t slot = (size_t)(sl - 1);
+  if (slot >= atomic_load_explicit(&clv_nscans, memory_order_acquire)) return CLV_FAIL;
+  clv_scan_chunk_t *ch = clv_scan_chunk(slot);
+  if (!ch) return CLV_FAIL;
+  size_t i = slot & CLV_FD_CHUNK_MASK;
   DIR *d = 0;
   int fd = -1;
   pthread_mutex_lock(&clv_scan_mu);
-  int ok = slot < clv_nscans && clv_scans[slot].fd >= 0 && !clv_scans[slot].closing &&
-           clv_scans[slot].gen == g && clv_scans[slot].view == view;
-  if (ok) {
-    if (clv_scans[slot].busy == 0) fd = clv_scan_free_locked(slot, &d);
-    else clv_scans[slot].closing = 1;
+  uint64_t st = atomic_load_explicit(&ch->st[i], memory_order_acquire);
+  if ((st >> 32) != g || !(st & CLV_SCAN_ALIVE) || ch->s[i].view != view) {
+    pthread_mutex_unlock(&clv_scan_mu);
+    return CLV_FAIL;
   }
+  while (!atomic_compare_exchange_weak_explicit(&ch->st[i], &st, st & ~CLV_SCAN_ALIVE,
+                                                memory_order_acq_rel, memory_order_acquire)) {
+    if ((st >> 32) != g || !(st & CLV_SCAN_ALIVE)) {
+      pthread_mutex_unlock(&clv_scan_mu);
+      return CLV_FAIL;
+    }
+  }
+  if ((st & CLV_SCAN_USES) == 0) fd = clv_scan_free_locked(slot, &d);
   pthread_mutex_unlock(&clv_scan_mu);
-  if (!ok) return CLV_FAIL;
   if (d) closedir(d); else if (fd >= 0) close(fd);
   return 0;
 }
@@ -2121,9 +2188,8 @@ uint64_t clever_fs_scan_unlink(uint8_t *fs, uint64_t h, uint8_t *p, uint64_t n, 
     base = clv_fs_pin_dirfd(view);
     if (base < 0) return CLV_FAIL;
   } else {
-    clv_scan_t s; size_t slot;
-    if (!clv_scan_get(h, view, &s, &slot)) return CLV_FAIL;
-    base = s.fd;
+    base = clv_scan_get_fd(h, view, 0);
+    if (base < 0) return CLV_FAIL;
   }
   struct stat st;
   if (fstatat(base, nm, &st, AT_SYMLINK_NOFOLLOW) != 0) return CLV_FAIL;
@@ -2148,9 +2214,8 @@ uint64_t clever_fs_scan_open_file(uint8_t *fs, uint64_t h, uint8_t *p, uint64_t 
     base = clv_fs_pin_dirfd(view);
     if (base < 0) return CLV_FAIL;
   } else {
-    clv_scan_t s; size_t slot;
-    if (!clv_scan_get(h, view, &s, &slot)) return CLV_FAIL;
-    base = s.fd;
+    base = clv_scan_get_fd(h, view, 0);
+    if (base < 0) return CLV_FAIL;
   }
   int fd;
   do fd = openat(base, nm, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
