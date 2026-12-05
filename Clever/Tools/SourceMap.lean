@@ -43,7 +43,10 @@ def sourceFiles (file src : String) : List SrcFile :=
     segs.map fun s =>
       let isRoot := s.isEntry || (root != "" && s.pkg == root)
       { path := if s.isEntry then file else s.path
-        label := if isRoot then baseName s.path else s!"{s.pkg}/{baseName s.path}"
+        -- a module's files are labelled by module path (`net/util.clvr`): two modules may
+        -- each have a `util.clvr`, and receipts and `declassify.expect` must tell them apart
+        label := let b := (if s.mod.isEmpty then "" else s.mod ++ "/") ++ baseName s.path
+          if isRoot then b else s!"{s.pkg}/{b}"
         start := s.start, text := s.text, isEntry := s.isEntry, isRoot }
   else
     let mark := s!"\n// ---- generated: {Driver.genFileOf file} ----\n"

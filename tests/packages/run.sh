@@ -245,6 +245,23 @@ mwant "a module named as a declaration" "$("$C" check "$T/mw/app/main.clvr" 2>&1
 mfresh; mkdir -p "$T/mw/mlib/tests"; printf 'package mlib\nimport mlib.net.{fetch}\nexport fun t(): U64 = fetch(1u64) + version()\n' > "$T/mw/mlib/tests/t.clvr"
 got=$({ "$C" run "$T/mw/mlib/tests/t.clvr" t 2>&1 || true; } | tail -1)
 [[ "$got" == 13 ]] || { echo "FAIL modules: an entry outside src/ does not see the package ($got)"; fail=1; }
+mfresh; mkdir -p "$T/mw/mlib/src/zed"; printf 'package mlib\n\nfun depth(): U64 = 99u64\n' > "$T/mw/mlib/src/zed/z.clvr"
+printf 'package mlib\n\npublic import mlib.zed.{depth}\n' > "$T/mw/mlib/src/more.clvr"
+msub "$T/mw/mlib/src/lib.clvr" 'public import mlib.archive.*' $'public import mlib.archive.*\npublic import mlib.archive.deep.{depth}'
+printf 'package app\nimport mlib.{depth}\nexport fun g(): U64 = depth()\n' > "$T/mw/app/g.clvr"
+mwant "a name re-exported by name in two files" "$("$C" check "$T/mw/app/g.clvr" 2>&1 || true)" 'by name from both'
+mfresh; printf '\nexport fun parse(x: U64): U64 = x\n' >> "$T/mw/mlib/src/net/conn.clvr"
+mwant "a module's export with a root-module name" "$(cd "$T/mw/mlib" && { "$OLDPWD/$C" lock --accept . > /dev/null 2>&1 || true; "$OLDPWD/$C" build . -o "$T/mw/o" 2>&1 || true; })" 'has the name of `parse` in the root module'
+mfresh; ln -s "$PWD/$M/mlib/src/net/util.clvr" "$T/mw/mlib/src/archive/link.clvr"
+mwant "a source file that is a link" "$("$C" check "$T/mw/app/main.clvr" 2>&1 || true)" 'is a symbolic link'
+mfresh; mkdir -p "$T/mw/mlib/src/Up"; printf 'package mlib\n' > "$T/mw/mlib/src/Up/x.clvr"
+mwant "an upper-case directory" "$("$C" check "$T/mw/app/main.clvr" 2>&1 || true)" 'Up is not a module name'
+# declassify inventory: two modules' util.clvr are two files
+mfresh; printf '\nfun peek(s: Secret<U64>): U64 = declassify(s)\n' >> "$T/mw/mlib/src/net/util.clvr"; printf '\nfun peek2(s: Secret<U64>): U64 = declassify(s) + 1u64\n' >> "$T/mw/mlib/src/archive/util.clvr"
+(cd "$T/mw/mlib" && "$OLDPWD/$C" gate src/lib.clvr --write-declassify > "$T/mw/gate.log" 2>&1 || true)
+inv=$(cat "$T/mw/mlib/tests/declassify.expect" 2>/dev/null || true)
+mwant "declassify rows of net/util.clvr" "$inv" 'net/util.clvr peek'
+mwant "declassify rows of archive/util.clvr" "$inv" 'archive/util.clvr peek2'
 echo "modules: $mods runs and errors, content hashes, the store, re-exports, budgets, layouts, a package build"
 
 exit $fail

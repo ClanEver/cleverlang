@@ -291,7 +291,11 @@ partial def Tables.exported (t : Tables) (p : Pos) (pkg mod n : String) (allowIn
   for r in mine.filter (fun r => (r.names.map (·.any (·.2 == n))).getD false) do
     if let some i ← t.exported p r.target.1 r.target.2 n false seen' then
       unless explicit.any (·.1 == i) do explicit := explicit ++ [(i, r)]
-  if let some (i, _) := explicit.head? then return some i
+  match explicit with
+  | [(i, _)] => return some i
+  | (_, r0) :: (_, r1) :: _ =>
+    throw (p.errorAt s!"`{n}` is re-exported by `{scopeName pkg mod}` by name from both `{scopeName r0.target.1 r0.target.2}` and `{scopeName r1.target.1 r1.target.2}`, two different declarations; keep one `public import ..{"{"}{n}}`")
+  | [] => pure ()
   let mut wild : List (Nat × ReExp) := []
   for r in mine.filter (·.names.isNone) do
     if let some i ← t.exported p r.target.1 r.target.2 n false seen' then
@@ -665,6 +669,13 @@ def tables (opts : Options) (files : Array PFile) : Except String Tables := do
           if files[j]!.seg.mod != f.seg.mod then
             throw (d.pos.errorAt s!"`export fun {d.name}` is also exported by {files[j]!.seg.path} (module `{scopeName rootPkg files[j]!.seg.mod}`); an exported name is a symbol of the program, one per package (rename one)")
         exportsSeen := exportsSeen ++ [(d.name, f.idx)]
+        -- the root module's names keep their source name in a package build, as an export
+        -- does: a module's `export fun parse` and the root module's `parse` would be one name
+        unless f.seg.mod.isEmpty do
+          for g in files do
+            if g.seg.pkg == rootPkg && g.seg.mod.isEmpty then
+              if let some d2 := g.decls.find? (fun d2 => namedDecl d2 && d2.name == d.name && !(modsOf g d2).contains .priv) then
+                throw (d.pos.errorAt s!"`export fun {d.name}` of module `{scopeName rootPkg f.seg.mod}` has the name of `{d.name}` in the root module ({g.seg.path}); an exported name is a symbol of the program, and the root module's names keep theirs (rename one, or make the root one `private`)")
       unless namedDecl d do
         if !(modsOf f d).isEmpty then
           throw (d.pos.errorAt "visibility modifiers apply to named declarations (not to `impl`, extension functions or operators)")
@@ -900,6 +911,14 @@ that version's types in its public API (a public function's parameter or result,
 type's field). Otherwise the build fails, naming both content hashes, who requested each, the
 exposed type and the `[override]` that unifies them. -/
 def checkIsolation (files : Array PFile) (rootPkg : String) : Except String Unit := do
+  -- the directory of a file's package: the file's own, less `src/` and its module path in a
+  -- package that keeps its sources in src/
+  let pkgDir (f : PFile) : List String :=
+    let d := (f.seg.path.splitOn "/").dropLast
+    let srcMode := files.any fun g => g.seg.pkg == f.seg.pkg && !g.seg.mod.isEmpty
+    if !srcMode then d else
+    let d := d.take (d.length - (if f.seg.mod.isEmpty then 0 else (f.seg.mod.splitOn "/").length))
+    if d.getLast? == some "src" then d.dropLast else d
   -- every package name that has an isolated version
   let isolated := (files.toList.map (·.seg.pkg)).eraseDups.filter fun p => pkgBase p != p
   for iso in isolated do
@@ -912,6 +931,7 @@ def checkIsolation (files : Array PFile) (rootPkg : String) : Except String Unit
       (files.toList.filter (·.seg.pkg == v)).flatMap fun f => f.decls.filterMap fun d =>
         match d with
         | .data dd => if (f.mods.any fun (p, m) => p == dd.pos && (m == .priv || m == .internal)) then none else some dd.name
+        | .enum ed => if (f.mods.any fun (p, m) => p == ed.pos && (m == .priv || m == .internal)) then none else some ed.name
         | _ => none
     let mut exposed : Option (String × String × String) := none
     for v in versions do
@@ -930,16 +950,23 @@ def checkIsolation (files : Array PFile) (rootPkg : String) : Except String Unit
             if dn.isEmpty then continue
             if let some t := tys.find? (fun t => (sig.splitOn s!"\"{t}\"").length > 1) then
               if exposed.isNone then exposed := some (r, dn, t)
+          -- `public import base.{T}` (or `.*`) hands the version's type to `r`'s importers
+          for im in f.hdr.imports do
+            if !im.pub || im.path.head? != some base then continue
+            let hit := match im.names with
+              | none => tys.head?
+              | some ns => tys.find? fun t => ns.any (·.2 == t)
+            if let some t := hit then
+              if exposed.isNone then exposed := some (r, "public import " ++ ".".intercalate im.path, t)
     if let some (r, dn, t) := exposed then
       let line (v : String) : String :=
         let h := ((files.toList.find? (·.seg.pkg == v)).map (·.seg.hash)).getD ""
-        let dir := ((files.toList.find? (·.seg.pkg == v)).map fun f =>
-          ((f.seg.path.splitOn "/").dropLast |> "/".intercalate)).getD ""
+        let dir := ((files.toList.find? (·.seg.pkg == v)).map fun f => "/".intercalate (pkgDir f)).getD ""
         let rs := reqs v
         s!"  {if h.isEmpty then "(hash)" else h} at {if dir.isEmpty then "." else dir}, required by {if rs.isEmpty then "-" else ", ".intercalate (rs.map fun x => "`" ++ (if x.isEmpty then "the program" else x) ++ "`")}"
       -- the override's path, relative to the root package's directory when both are
       -- written the same way (both relative to the working directory, or both absolute)
-      let rootDir := ((files[0]?.map fun f => (f.seg.path.splitOn "/").dropLast).getD [])
+      let rootDir := (files[0]?.map pkgDir).getD []
       let relTo (target : String) : String := Id.run do
         let ts := target.splitOn "/"
         if rootDir.isEmpty then return target
@@ -950,8 +977,7 @@ def checkIsolation (files : Array PFile) (rootPkg : String) : Except String Unit
         return if parts.isEmpty then "." else "/".intercalate parts
       let first := versions.headD base
       let fh := ((files.toList.find? (·.seg.pkg == first)).map (·.seg.hash)).getD ""
-      let fdir := ((files.toList.find? (·.seg.pkg == first)).map fun f =>
-          ((f.seg.path.splitOn "/").dropLast |> "/".intercalate)).getD "."
+      let fdir := ((files.toList.find? (·.seg.pkg == first)).map fun f => "/".intercalate (pkgDir f)).getD "."
       let key := if base.contains '.' then "\"" ++ base ++ "\"" else base
       throw (s!"dependency conflict: package `{base}` is required at {versions.length} different content hashes:\n" ++
         "\n".intercalate (versions.map line) ++ "\n" ++

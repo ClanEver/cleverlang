@@ -292,6 +292,10 @@ def findExpect (file : String) : IO (Option String) := do
   for p in [dir / s!"{stem}.declassify.expect", dir / "declassify.expect",
             dir / "tests" / "declassify.expect", dir / ".." / "tests" / "declassify.expect"] do
     if ← p.pathExists then return some p.toString
+  -- an entry in a module of a package with modules: the package's tests/
+  if let some (root, _) ← Clever.Pkg.srcRootOf dir then
+    let p := root / "tests" / "declassify.expect"
+    if ← p.pathExists then return some p.toString
   return none
 
 /-- The lines of an expectation: no blank lines, no `#` comments. -/
@@ -318,7 +322,11 @@ def declassifyCheck (e : Env) (o : Opts) (w : Except String Clever.Trust.SourceS
       | some p => pure (some p)
       | none => findExpect e.file
     if o.write then
-      let path := found.getD (dirOf e.file / "tests" / "declassify.expect").toString
+      -- an entry below src/ (a package with modules): the package's tests/, beside src/
+      let base ← match ← Clever.Pkg.srcRootOf (dirOf e.file) with
+        | some (root, _) => pure root
+        | none => pure (dirOf e.file)
+      let path := found.getD (base / "tests" / "declassify.expect").toString
       if let some d := (path : System.FilePath).parent then IO.FS.createDirAll d
       IO.FS.writeFile path (String.join (inv.map (· ++ "\n")))
       IO.eprintln s!"wrote {path}"

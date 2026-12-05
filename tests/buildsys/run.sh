@@ -73,6 +73,13 @@ ok "conflict: identical content at two paths is one package"
 grep -q '^\[codec__' "$T/conflict/private/app/clever.lock" || grep -q 'codec__' "$T/conflict/private/app/clever.lock" \
   || bad "conflict/private: the isolated version is not in the lock"
 ok "conflict: two private versions coexist (codec v1 -> 11, codec v2 -> 12)"
+cp -r tests/buildsys/conflict/private "$T/reexp"
+printf '\ndata Box(val v: U64)\n' >> "$T/reexp/codec2/codec.clvr"
+printf 'package right\n\nimport codec.code\npublic import codec.{Box}\n\nfun rightVal(x: U64): U64 = code(x)\n' > "$T/reexp/right/right.clvr"
+set +e; "$C" build "$T/reexp/app" --dev --no-lock > "$T/c.log" 2>&1; code=$?; set -e
+[[ $code != 0 ]] && grep -q "exposes \`codec\`'s type \`Box\` in its public API (\`public import codec\`)" "$T/c.log" \
+  && grep -q 'path = "../codec' "$T/c.log" || { bad "conflict: a re-exported type of an isolated version"; cat "$T/c.log"; }
+ok "conflict: re-exporting an isolated version's type is a public-API clash"
 set +e; "$C" build "$T/conflict/public/app" --dev --no-lock > "$T/c.log" 2>&1; code=$?; set -e
 h1=$(grep -o 'sha256:[0-9a-f]\{64\} at .*shape1' "$T/c.log" | head -1)
 h2=$(grep -o 'sha256:[0-9a-f]\{64\} at .*shape2' "$T/c.log" | head -1)

@@ -77,7 +77,7 @@ def clvFiles (dir : FilePath) : IO (List FilePath) := do
 letters, digits and `_`? -/
 def isModuleName (s : String) : Bool :=
   match s.toList with
-  | c :: rest => (c.isLower || c == '_') && rest.all (fun c => c.isAlphanum || c == '_')
+  | c :: rest => c.isLower && rest.all (fun c => c.isLower || c.isDigit || c == '_')
   | [] => false
 
 /-- `dir / rel` is a directory reached without a symbolic link (a module is a real directory
@@ -107,6 +107,10 @@ partial def srcTree (dir : FilePath) : IO (List (String × String)) := do
         let bad' := bad <|> (if isModuleName e.fileName then none else some r)
         out := out ++ (← go r (mod ++ [e.fileName]) bad')
       else if isSourceFile e.fileName then
+        -- a source file is the package's own bytes, never a link (to a file out of the tree,
+        -- or one the content hash would read through)
+        if (← e.path.symlinkMetadata).type == .symlink then
+          throw (IO.userError s!"{← display (dir / r)}: a source file below src/ is a symbolic link; copy the file into the package")
         if let some b := bad then
           throw (IO.userError s!"{← display (dir / r)}: {b} is not a module name (lower-case letters, digits and `_`, starting with a letter), so it cannot hold source files")
         out := out ++ [(r, "/".intercalate mod)]
@@ -175,11 +179,18 @@ def storeRoot : IO FilePath := do
 def storeDir (hash : String) : IO FilePath := do
   return (← storeRoot) / ("sha256-" ++ (hash.drop 7).toString)
 
-/-- Does a source of `dir` import `std`? -/
+/-- The header of a source text (`package`, imports), if it lexes. -/
+def headerOf (text : String) : Syntax.Parse.Packages.Header :=
+  match Syntax.Lexer.tokenize text with
+  | .ok toks => match Syntax.Parse.Packages.splitHeader toks with
+    | .ok (h, _) => h
+    | .error _ => {}
+  | .error _ => {}
+
+/-- Does a source of `dir` import `std` (`import std..` or `public import std..`)? -/
 def importsStd (dir : FilePath) : IO Bool := do
   for (f, _) in ← sourcesOf dir do
-    let t ← IO.FS.readFile f
-    if t.startsWith "import std" || (t.splitOn "\nimport std").length > 1 then return true
+    if (headerOf (← IO.FS.readFile f)).imports.any (·.path.head? == some "std") then return true
   return false
 
 /-- The toolchain's `std` (SPEC-v3 §8.1): one version per toolchain. When the toolchain has
@@ -345,14 +356,6 @@ def textualImport (line : String) : Option String :=
   | path :: _ :: [] => if path != "" then some path else none
   | _ => none
 
-/-- The header of a source text (`package`, imports), if it lexes. -/
-def headerOf (text : String) : Syntax.Parse.Packages.Header :=
-  match Syntax.Lexer.tokenize text with
-  | .ok toks => match Syntax.Parse.Packages.splitHeader toks with
-    | .ok (h, _) => h
-    | .error _ => {}
-  | .error _ => {}
-
 /-- Does `pat` (non-empty) occur in `b`? -/
 def hasBytes (b pat : ByteArray) : Bool := Id.run do
   if pat.size == 0 || b.size < pat.size then return pat.size == 0
@@ -460,7 +463,7 @@ def loadSource (file : String) (override : List (String × FilePath) := []) : IO
       | some mdir => pure (mdir, ← readManifest mdir)
       | none =>
         let std ← Toolchain.stdDir
-        if std.isSome && (text.startsWith "import std" || (text.splitOn "\nimport std").length > 1) then
+        if std.isSome && (headerOf text).imports.any (·.path.head? == some "std") then
           pure (dir, ← withToolchainStd dir {})
         else
           throw (IO.userError s!"{← display path}: `import` needs a {manifestFile} with [deps] in this directory or above")
