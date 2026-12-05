@@ -1018,7 +1018,7 @@ def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
       if !root then
         match d with
         | .limits .. | .budget .. | .sandbox .. | .consensus .. => continue
-        | .law _ => if !opts.depLaws then continue
+        | .law l => if !opts.depLaws || l.test then continue
         | _ => pure ()
       if root && opts.wholePackage then
         if let .law _ := d then continue

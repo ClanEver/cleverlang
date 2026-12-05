@@ -461,6 +461,11 @@ structure LawDecl where
   claim    : Expr
   proof    : Option String := none
   proofPos : Pos := {}
+  /-- `test "name" [(params)] { body }` (SPEC-v3 §11.4): an in-source test, carried as a law
+  through resolution so it sees its file's names; `name` is the test's text and `claim` its
+  body (a block, `Unit`). Builds drop it (`Syntax.Tests.strip`); `clever test` and
+  `clever spec-mutate` run it (`Syntax.Tests.lower`). Never in a lock, a model or the gate. -/
+  test     : Bool := false
   deriving Repr, BEq, Inhabited
 
 /-- `const NAME: T = expr` -/

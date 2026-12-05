@@ -1607,6 +1607,22 @@ def parseLaw : P LawDecl := do
     return { pos := t.pos, name, params, claim, proof := some txt, proofPos := n.pos }
   | _ => return { pos := t.pos, name, params, claim }
 
+/-- `test "name" [(params)] { body }` (SPEC-v3 §11.4; `test` is contextual: a top-level
+`test` followed by a string literal). The name is a plain string, without `${..}`. -/
+def parseTest : P LawDecl := do
+  let t ← bump
+  let n ← bump
+  let name ← match n.tok with
+    | .strLit [bytes] [] =>
+      match String.fromUTF8? (ByteArray.mk (bytes.map (·.toUInt8)).toArray) with
+      | some s => if s.trimAscii.isEmpty then failAt n.pos "a test needs a name: `test \"what it checks\" { .. }`" else pure s
+      | none => failAt n.pos "a test's name must be UTF-8 text"
+    | _ => failAt n.pos "a test's name is plain text, without `${..}`"
+  let params ← if (← peekTok) == .lparen then parseParams else pure []
+  skipNls
+  let (bp, ss) ← parseBlock
+  return { pos := t.pos, name, params, claim := .block bp ss, test := true }
+
 /-- `instance X = Name(e1, ..., ek)` (v2 §3.1; `instance` already seen, not consumed). -/
 def parseInstance : P InstanceDecl := do
   let t ← bump
@@ -1798,6 +1814,11 @@ partial def parseDecl : P Decl := do
     return .func (← parseFun t.pos true false)
   | .kw .extern => bump_; return .func (← parseFun t.pos false true)
   | .kw .law => return .law (← parseLaw)
+  | .ident "test" =>
+    let s ← get
+    match (tokAt s (s.i + 1)).tok with
+    | .strLit .. => return .law (← parseTest)
+    | _ => expected "a declaration (`test` starts a test only before its name, `test \"name\" { .. }`)"
   | .attr "hw" arg =>
     -- `@hw("name")` on the next `fun` (v1 §8; accepted only in the prelude, see `Driver.parse`)
     bump_
@@ -2123,6 +2144,7 @@ def startsDeclAt (s : PState) (k : Nat) : Bool :=
   | .ident "operator" | .ident "macro" | .ident "suspend" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
   | .ident "unsafe" => n == .kw .fun || n == .ident "partial"
   | .ident "type" => (n matches .ident _)
+  | .ident "test" => (n matches .strLit ..)
   | _ => false
 
 /-- After a syntax error in the declaration that starts at token `start` (the error at token
@@ -2176,6 +2198,7 @@ def startsDecl : P Bool := do
   | .ident "partial" | .ident "inline" | .ident "pure" | .ident "comptime"
   | .ident "operator" | .ident "macro" | .ident "suspend" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
   | .ident "unsafe" => n == .kw .fun || n == .ident "partial"
+  | .ident "test" => (n matches .strLit ..)
   | _ => false
 
 /-- Script mode (SPEC-v3 §7.1, owner `script`): declarations and top-level statements may

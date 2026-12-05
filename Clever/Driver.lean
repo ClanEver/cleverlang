@@ -1,5 +1,6 @@
 import Clever.Toolchain
 import Clever.Syntax.Parser
+import Clever.Syntax.Tests
 import Clever.Pkg.Load
 import Clever.Macro
 import Clever.Pkg.Lock
@@ -490,7 +491,9 @@ def withMmioPrelude (prog : Syntax.Program) (toks : Array Syntax.Token)
 declarations it uses, checked for `@hw` outside the prelude and for `@native` outside the
 prelude and package `std` (`Pkg.resolve` checked the packages of a combined source). -/
 def finishParse (prog : Syntax.Program) (src : String)
-    (toks? : Option (Array Syntax.Token) := none) : Except String Syntax.Program := do
+    (toks? : Option (Array Syntax.Token) := none) (keepTests := false) : Except String Syntax.Program := do
+  -- in-source tests (SPEC-v3 §11.4) are in no build; `clever test` lowers them
+  let prog := if keepTests then prog else Syntax.Tests.strip prog
   for d in prog.decls do
     if let .func f := d then
       if f.hw.isSome then
@@ -515,13 +518,13 @@ def finishParse (prog : Syntax.Program) (src : String)
 
 /-- `parse`, also returning the package resolution of a combined source (`sealPackages`
 needs it; resolving lexes and parses every file again). -/
-def parseResolved (src : String) : Except String (Syntax.Program × Option Pkg.Resolved) := do
+def parseResolved (src : String) (keepTests := false) : Except String (Syntax.Program × Option Pkg.Resolved) := do
   if Pkg.isCombined src then
     let r ← Pkg.resolve src
-    pure (← finishParse r.prog src r.toks, some r)
+    pure (← finishParse r.prog src r.toks keepTests, some r)
   else
     let toks ← Syntax.Lexer.tokenize src
-    pure (← finishParse (← Syntax.Parser.parseTokens toks) src toks, none)
+    pure (← finishParse (← Syntax.Parser.parseTokens toks) src toks keepTests, none)
 
 /-- Source → surface AST, with the prelude declarations the program uses. A combined
 package source (SPEC-v3 §8.1) is resolved by `Pkg.resolve` first. -/

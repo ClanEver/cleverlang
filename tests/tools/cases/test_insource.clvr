@@ -1,0 +1,41 @@
+// In-source tests (SPEC-v3 §11.4): `test "name" { .. }` with check, checkEq, checkNe and
+// checkTrap. Two tests fail on purpose (tests/tools/run.py reads the report).
+
+fun add(a: U64, b: U64): U64 = a + b
+
+fun twice(x: U64): U64 = x * 2u64
+
+fun mix(a: Secret<U64>, b: Secret<U64>): Secret<U64> = a ^ b
+
+law addComm(a: U64, b: U64): a > 1000u64 || b > 1000u64 || add(a, b) == add(b, a)
+
+test "adds small numbers" {
+  val x = add(2u64, 3u64)
+  checkEq(x, 5u64)
+  check(twice(x) == 10u64)
+  checkNe(x, 6u64)
+  for (i in 0u64 until 3u64) { check(add(i, 1u64) > i) }
+}
+
+test "fails with both values" {
+  val x = add(2u64, 3u64)
+  checkEq(twice(x), 11u64)
+}
+
+test "overflow traps" {
+  checkTrap(add(0xFFFFFFFFFFFFFFFFu64, 1u64))
+  checkTrap("overflow", add(0xFFFFFFFFFFFFFFFFu64, 1u64))
+}
+
+test "a value that does not trap" {
+  checkTrap(add(1u64, 1u64))
+}
+
+test "secrets compare without declassify" {
+  val s: Secret<U64> = 5u64
+  checkEq(mix(s, s), 0u64)
+}
+
+test "property over generated inputs" (a: U64) {
+  check(a ^ a == 0u64)
+}

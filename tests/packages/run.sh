@@ -291,6 +291,25 @@ mwant "a budget covers a re-exported generic's instances" "$out" '(`capdep::pick
 msub "$T/mw/mlib/src/lib.clvr" 'public import capdep.{mk, Link, pick}' 'public import capdep.{mk}'
 printf 'package app\nimport mlib.{mk}\nfun main(io: Io) {\n  val c = mk(1u64)\n  val a = c.send(io.out, 2u64)\n}\n' > "$T/mw/app/main.clvr"
 mwant "a budget covers methods of a type a re-exported function returns" "$(cd "$T/mw/app" && "$OLDPWD/$C" lock . 2>&1 || true)" '(a method of a type of `capdep`, which it re-exports from)'
+# in-source tests across modules: `clever test DIR` runs each file's tests (a private name of
+# its file and an internal one of the package in reach); `clever prove DIR` proves each
+# module's laws, and `clever test` then skips them; tests are in no lock and no build
+mfresh
+printf '\ntest "scale uses the private parse" {\n  checkEq(parse(3u64), 3u64)\n  checkEq(scale(2u64), 20u64)\n}\n\nlaw selfEq(p: U64): p == p\n  proof by simp\n' >> "$T/mw/mlib/src/net/util.clvr"
+printf '\ntest "internal names of the package" {\n  checkEq(netSecret(), 7u64)\n  checkEq(parse(1u64), 12u64)\n}\n' >> "$T/mw/mlib/src/archive/util.clvr"
+out=$(cd "$T/mw/mlib" && "$OLDPWD/$C" test . 2>&1 || true)
+mwant "clever test DIR: a module's test" "$out" 'ok test "scale uses the private parse"'
+mwant "clever test DIR: a failing test in another module" "$out" './src/archive/util.clvr:11:3: checkEq failed'
+mwant "clever test DIR: got/want" "$out" '  got  11'
+mwant "clever test DIR: a module's law" "$out" 'ok law selfEq'
+if command -v lean > /dev/null; then
+  pout=$(cd "$T/mw/mlib" && "$OLDPWD/$C" prove . 2>&1 || true)
+  mwant "clever prove DIR proves a module's law" "$pout" 'selfEq'
+  out=$(cd "$T/mw/mlib" && "$OLDPWD/$C" test . 2>&1 || true)
+  mwant "clever test skips a proven law" "$out" 'proven law selfEq (skipped; --all runs it)'
+fi
+(cd "$T/mw/mlib" && "$OLDPWD/$C" lock --accept . > /dev/null 2>&1 && "$OLDPWD/$C" build . -o "$T/mw/o" > /dev/null 2>&1) || { echo "FAIL modules: a package with tests does not build"; fail=1; }
+grep -q 'test' "$T/mw/mlib/clever.lock" && { echo "FAIL modules: a test is in the lock"; fail=1; }
 echo "modules: $mods runs and errors, content hashes, the store, re-exports, budgets, layouts, a package build"
 
 exit $fail
