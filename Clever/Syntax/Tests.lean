@@ -1,7 +1,7 @@
 import Clever.Syntax.AST
 
 /-!
-# Clever.Syntax.Tests — in-source tests (SPEC-v3 §11.4)
+# Clever.Syntax.Tests — in-source tests (SPEC-v3 §8.11)
 
 `test "name" [(params)] { body }` sits next to the code it checks and sees what that file
 sees (`private` and `internal` names included). The parser carries it as a `law` with `test`

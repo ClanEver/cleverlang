@@ -1,4 +1,4 @@
-// In-source tests (SPEC-v3 §11.4): `test "name" { .. }` with check, checkEq, checkNe and
+// In-source tests (SPEC-v3 §8.11): `test "name" { .. }` with check, checkEq, checkNe and
 // checkTrap. Two tests fail on purpose (tests/tools/run.py reads the report).
 
 fun add(a: U64, b: U64): U64 = a + b

@@ -246,7 +246,7 @@ def LawResult.json (r : LawResult) : String :=
      (if r.why.isEmpty then [] else [s!"\"message\": {jsonStr r.why}"]) ++
      (if r.cex.isEmpty then [] else ["\"counterexample\": { " ++ cex ++ " }"])) ++ " }"
 
-/-! ## In-source tests (SPEC-v3 §11.4) -/
+/-! ## In-source tests (SPEC-v3 §8.11) -/
 
 /-- The program of `src` with its tests lowered (`Syntax.Tests.lower`), checked, and the tests. -/
 def frontendTests (src : String) : Except String (Program × List Syntax.Tests.TestCase) :=

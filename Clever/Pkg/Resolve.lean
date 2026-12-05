@@ -807,10 +807,12 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
   let pkgNames : Std.HashSet String :=
     if !t.rootNames.isEmpty && t.files[0]?.any (·.seg.pkg == rootPkg) then t.rootNames
     else t.decls.foldl (fun acc g => if g.pkg == rootPkg then acc.insert g.name else acc) {}
+  -- and a proof that names a dependency's declaration (renamed `dep::..` here) is dropped too
   let keepEnsures (proof : String) : Bool :=
     !f.seg.isEntry && !opts.wholePackage && f.seg.pkg == rootPkg &&
       (proof.split (fun (c : Char) => !(c.isAlphanum || c == '_'))).all
-        (fun w => !pkgNames.contains w.toString)
+        (fun w => !pkgNames.contains w.toString &&
+          !(t.named w.toString).any (fun g => g.pkg != rootPkg && g.pkg != "std" && g.gname != g.name))
   -- the lock's surface (`depLaws`) records which laws have a proof where they are declared
   let derived : DerivedProofs :=
     { pkg := f.seg.pkg

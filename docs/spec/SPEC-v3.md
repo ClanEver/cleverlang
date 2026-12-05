@@ -4668,6 +4668,9 @@ Owner: `packages`.
   `import a.b.*` (a name visible from two wildcard imports is an error where used).
 - Visibility: declarations are public by default (Kotlin); `private` restricts to the
   file, `internal` to the package.
+- **Modules** (2026-12, §8.10): a package may keep its sources in `src/`, one module per
+  directory (`src/net/tls/` is module `net.tls`); `import pkg.net.tls.{x}`,
+  `import self.net.{x}`, `import a.{x as y}` and `public import` (re-exports).
 - **Private fields** (2026-11-17, stream `std-alloc-hashmap`): `data R(private val f: T, ..)`.
   Only code written in the file that declares `R` names `f` (reads it, borrows it, writes
   `r.f[i]`, `r.f.push(..)`), and only that code builds, copies (`copy`) or destructures an
@@ -4736,6 +4739,14 @@ uses, the capabilities requested by its exports, use of comptime/macros, floats 
 printing the difference (e.g. `codec: new extern ext_foo_version_1`, `std.map: law
 get_set changed from proven to tested`). `clever lock --accept` records the new surface;
 it is the only command that writes the lock.
+
+A public declaration of a module (§8.10) is named in the lock by its **public path**, the
+module nearest the package's root that offers it (`mlib::fetch` for `mlib::/net::fetch`
+re-exported by `mlib`); names inside signatures likewise. Moving it between modules behind
+the same re-export changes no lock. A definition that keeps its kind, code, spec and
+signature under another name is reported as moved (`mlib: definition mlib::/net::scale
+moved to mlib::/net/v2::scale (the same code, spec and signature)`), not as a new definition
+and a removed one. Keys of flat packages and of root modules are their names as before.
 
 ### 8.5 Hermetic builds, no install scripts
 
@@ -4894,6 +4905,95 @@ sources, the `[build]` limits and budget of the manifest (parsed, not applied).
   first.
 
 ---
+
+### 8.10 Modules
+
+2026-12, stream `modules` (`Clever/Pkg/Load.lean`, `Resolve.lean`, `Lock.lean`,
+`Cli/Pkg.lean`; `tests/packages/run.sh` section 9).
+
+- **Layouts.** A package is *flat* (its `.clvr`/`.clv` files beside `clever.toml`, all in
+  the root module, as before) or keeps its sources in **`src/`**: `src/` is the root module
+  and every directory below it is a module, named by its path (`src/net/tls/` is
+  `net.tls`). All files of one directory share one namespace. A package has one layout:
+  source files both beside `clever.toml` and below `src/` are an error naming the stray
+  file. Module directory names are `[a-z][a-z0-9_]*`; a directory with another name may hold
+  other files, never a source file. Symbolic links (to directories or to source files) are
+  errors; a directory with its own `clever.toml` is another package. The default binary is
+  `src/main.clvr` (then `src/main.clv`). A file outside `src/` (`tests/t.clvr`) whose
+  `clever.toml` is above it is an entry of the package.
+- **Imports.** `import P.M.{x, y}`, `import P.M.*` and `import P.M.x`, where `P` is a
+  dependency (or the file's own package, or `self`) and `M` a module path. The path is split
+  where a package ends; a path that could be split two ways (a dotted package name that is
+  also a module path) is an error. `import P.M` without `.{..}` or `.*` is an error saying
+  `M` is a module. `x as y` renames one name for this file. Qualified uses (`tls.connect`)
+  do not exist: `as` resolves every clash.
+- **Lookup** of a name in a file: the file's own declarations; its module's non-private
+  ones; explicit imports; wildcard imports (a name two wildcards offer is an error where
+  used). A name of a sibling module needs an import; the error names the module.
+- **Visibility.** Public (the default), `internal` (every module of the package), `private`
+  (the file). A public or internal name is declared once per module.
+- **Re-exports.** `public import P.M.{x}` / `public import P.M.*` in a file of module `S`:
+  whoever imports `S` sees those names. Only public declarations are re-exported. A
+  module's own declaration wins over its wildcard re-exports; two re-exports that offer
+  different declarations under one name (two wildcards, or by name in two files) are an
+  error where the name is used, never decided by file order.
+- **Names.** A module's declarations are `pkg::/net/tls::x` (private: `pkg::/net/tls::file::x`);
+  a flat package's and the root module's are as before (`pkg::x`), so their content hashes,
+  locks and proofs do not change. An `export fun` is a symbol of the program, one per
+  package: two modules exporting one name, or a module exporting a name the root module
+  declares, are errors. C units are split per module.
+- **Content hash** of a `src/` package: `clever.toml`, every source file below `src/` and
+  the `[link]` objects, by relative path (`path NUL size NUL bytes`, sorted).
+- **Budgets** (`caps = [..]` of a dependency `k`): `k`'s budget covers its own functions,
+  every function of another package that `k` re-exports with its generic instances
+  (`f<Net>`), the methods and trait impls of a type `k` re-exports (`T$m`), and the methods
+  of any type of a package `k` re-exports from (a value of the type can come from a
+  re-exported function). A function taking a record that holds a capability (`data
+  Env(val clk: Clock)`, transitively) uses that capability.
+- **Isolation** (two versions of one package): a `public import` of an isolated version's
+  type is a public-API clash like a signature that mentions it.
+- **Proofs.** `clever prove DIR` and `clever test DIR` take each source file of the package
+  that states a law (or a test) as the entry, so every module's laws are proven (and
+  tested). Lean modules per package module are later (§8.9).
+- **Labels.** Receipts, `clever gate` and `declassify.expect` name a module's file by its
+  module path (`net/util.clvr`, `mlib/net/util.clvr` for a dependency); a flat package's
+  labels are as before. The expectation of an entry below `src/` is the package's `tests/`.
+
+### 8.11 In-source tests
+
+2026-12 (`Clever/Syntax/Tests.lean`, `Clever/Tools/Test.lean`; `tests/tools/run.py`
+section `insource`).
+
+```
+test "clamp keeps small values" {
+  checkEq(clamp(7u64), 7u64)
+  check(clamp(500u64) <= 100u64)
+  checkTrap("overflow", add(0xFFFFFFFFFFFFFFFFu64, 1u64))
+}
+test "round trip" (x: U64) { checkEq(decode(encode(x)), x) }
+```
+
+- `test "name" [(params)] { body }` is a top-level declaration (`test` is contextual: only
+  followed by a string literal). It sees what its file sees, `private` names included.
+- Checks, as statements of a test body: `check(c)`, `checkEq(got, want)`, `checkNe(a, b)`,
+  `checkTrap(e)` / `checkTrap("reason", e)` (a statement of the test's own block: `e` must
+  trap, with a reason containing `reason`). A program's own function named like a check is
+  a call.
+- A failure prints the check's position and both values (`got 10`, `want 11`, or the
+  operands of a comparison in `check`), rendered by the interpreter: no `Show` or `String`
+  is needed, so tests work for records, arrays and `Secret` values. With parameters a test
+  runs on generated inputs like a law and prints the failing input; a capability is stated
+  by its model, as in a law (§4.6).
+- Secrets: a test body is checked like a law's claim (lenient): it compares `Secret` values
+  without `declassify`, and nothing of it reaches `clever secrets` or the gate.
+- Tests are in no build, no lock, no Lean model and not in `clever gate`'s law count; laws
+  stay the specification. `clever check` does not check test bodies; `clever test` does.
+- `clever test [F | DIR] [--all]` runs the tests, then the laws and `ensures` of each file
+  (each source file of the package for `DIR`). A law the manifest beside the file
+  (`F.proofs.json`) lists as proven for exactly this source is skipped (`proven law L
+  (skipped)`); `--all` runs it.
+- `clever spec-mutate` uses the tests too: a mutant no law kills but a test does is
+  *killed by a test only*, reported apart from the laws' kills.
 
 ## 9. kernel: Gate 1
 

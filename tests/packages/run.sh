@@ -22,7 +22,7 @@
 #      uses (sha256 and what it calls, with its hardware intrinsics) and nothing else;
 #   8. opacity/check.sh: the Lean module system hides a body from every tactic (PK2's
 #      feasibility test);
-#   9. modules (SPEC-v1 §8.1): modules/mlib keeps its sources in src/ (modules as
+#   9. modules (SPEC-v3 §8.10): modules/mlib keeps its sources in src/ (modules as
 #      directories, re-exports); modules/app uses it on every target; content hashes (a
 #      flat package's as before modules), the store, and the errors of module imports.
 set -euo pipefail
@@ -158,7 +158,7 @@ echo "crypto surface: $(grep -c '^  def crypto::' "$T/ws.lock") crypto definitio
 # 8. opacity
 tests/packages/opacity/check.sh || fail=1
 
-# 9. modules (SPEC-v1 §8.1): a package with its sources in src/, modules as directories
+# 9. modules (SPEC-v3 §8.10): a package with its sources in src/, modules as directories
 M=tests/packages/modules
 mods=0
 expect_run() { # file fn arg want
@@ -179,7 +179,7 @@ hash_of() { # dir name
   (cd "$T/ha" && { CLEVER_CACHE="$T/hc" "$OLDPWD/$C" lock . 2>&1 || true; } | sed -n 's/.*has content hash \(sha256:[0-9a-f]*\).*/\1/p')
 }
 for pair in "tests/packages/ws/geom geom sha256:8b34c466221477bf6040578a6c2460a14f969a1acf6e7da9eed8ab54a75c30bb" \
-            "$M/mlib mlib sha256:0bee78d7c743e2783e1620f980e2e8f2f4be0dd31d37e3cb0712f6bedf452258"; do
+            "$M/mlib mlib sha256:d4071ea865f6dafb5abe97e2d1f63374722045cad08064bc10ccbbcdb677fa51"; do
   set -- $pair
   got=$(hash_of "$1" "$2")
   [[ "$got" == "$3" ]] || { echo "FAIL modules: content hash of $1 is $got, want $3"; fail=1; }

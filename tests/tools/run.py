@@ -108,7 +108,7 @@ def section_test():
 
 
 def section_insource():
-    print("== in-source tests (SPEC-v3 §11.4)")
+    print("== in-source tests (SPEC-v3 §8.11)")
     f = f"{CASES}/test_insource.clvr"
     code, out, err = sh([CLEVER, "test", f])
     check("two tests fail: exit 4", code == 4, out + err)

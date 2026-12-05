@@ -296,7 +296,7 @@ inductive Fate where
   | stillborn (why : String)
   | killed (by_ : String)
   | killedByVector (call : String)
-  /-- No law fails, but an in-source `test` does (SPEC-v3 §11.4): a test pins it, no law. -/
+  /-- No law fails, but an in-source `test` does (SPEC-v3 §8.11): a test pins it, no law. -/
   | killedByTest (name : String)
   | survived (input original mutant : String)
   | equivalent

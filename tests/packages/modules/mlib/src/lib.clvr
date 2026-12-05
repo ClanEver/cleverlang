@@ -1,6 +1,6 @@
 package mlib
 
-// The root module of a package that keeps its sources in src/ (SPEC-v1 §8.1): it re-exports
+// The root module of a package that keeps its sources in src/ (SPEC-v3 §8.10): it re-exports
 // what the package offers from its modules, so `import mlib.{fetch}` works.
 public import mlib.net.{fetch, Conn}
 public import mlib.archive.*

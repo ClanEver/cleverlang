@@ -492,7 +492,7 @@ declarations it uses, checked for `@hw` outside the prelude and for `@native` ou
 prelude and package `std` (`Pkg.resolve` checked the packages of a combined source). -/
 def finishParse (prog : Syntax.Program) (src : String)
     (toks? : Option (Array Syntax.Token) := none) (keepTests := false) : Except String Syntax.Program := do
-  -- in-source tests (SPEC-v3 §11.4) are in no build; `clever test` lowers them
+  -- in-source tests (SPEC-v3 §8.11) are in no build; `clever test` lowers them
   let prog := if keepTests then prog else Syntax.Tests.strip prog
   for d in prog.decls do
     if let .func f := d then

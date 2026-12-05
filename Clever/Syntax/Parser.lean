@@ -1607,7 +1607,7 @@ def parseLaw : P LawDecl := do
     return { pos := t.pos, name, params, claim, proof := some txt, proofPos := n.pos }
   | _ => return { pos := t.pos, name, params, claim }
 
-/-- `test "name" [(params)] { body }` (SPEC-v3 §11.4; `test` is contextual: a top-level
+/-- `test "name" [(params)] { body }` (SPEC-v3 §8.11; `test` is contextual: a top-level
 `test` followed by a string literal). The name is a plain string, without `${..}`. -/
 def parseTest : P LawDecl := do
   let t ← bump
