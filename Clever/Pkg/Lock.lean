@@ -82,6 +82,25 @@ def sigOf (f : Func) : String :=
     (match q.mode with | .own => "" | .ref => "&" | .refMut => "&mut ") ++ toString q.ty
   s!"({", ".intercalate ps}): {f.ret}"
 
+/-- `s` with every occurrence of a gname `g` of `keys` (not inside a longer name) written as its
+key (`Resolved.publicKeys`). -/
+def withKeys (keys : List (String × String)) (s : String) : String := Id.run do
+  if keys.isEmpty || !(s.splitOn "::/").length > 1 then return s
+  let word (c : Char) := c.isAlphanum || c == '_'
+  let mut out := s
+  for (g, k) in keys do
+    let parts := out.splitOn g
+    if parts.length < 2 then continue
+    let mut acc := parts.headD ""
+    for p in parts.drop 1 do
+      -- a match ends where the name ends (`fetch` is not the start of `fetchAll`) and starts
+      -- where one starts
+      let endsOk := p.isEmpty || !word (p.get 0)
+      let startsOk := acc.isEmpty || !(word acc.back || acc.back == ':' || acc.back == '/')
+      acc := acc ++ (if endsOk && startsOk then k else g) ++ p
+    out := acc
+  return out
+
 /-- One line of the lock: its key (the first two words) and the rest. -/
 structure Item where
   kind : String
@@ -306,6 +325,9 @@ def surface (r : Resolved) (p : Program) : List (String × List Item) := Id.run 
     let st := if l.proof.isSome then "proven" else "tested"
     let rest := s!"{st} {oneLine text}"
     items := items ++ [(k, { kind := "law", name := l.name, rest })]
+  -- a module's public declaration under its public path (`Resolved.publicKeys`)
+  unless r.publicKeys.isEmpty do
+    items := items.map fun (k, i) => (k, { i with name := withKeys r.publicKeys i.name, rest := withKeys r.publicKeys i.rest })
   let pkgs := (items.map (·.1)).eraseDups.mergeSort (· ≤ ·)
   return pkgs.map fun k =>
     let its := (items.filter (·.1 == k)).map (·.2) |>.eraseDups
@@ -385,9 +407,18 @@ def diff (old new : LockFile) : List String := Id.run do
     let n := ((new.deps.find? (·.1 == k)).map (·.2)).getD []
     if o.isEmpty && !n.isEmpty then out := out ++ [s!"{k}: new dependency"]
     if n.isEmpty && !o.isEmpty then out := out ++ [s!"{k}: no longer used"]
+    -- a definition under another name with the same code, spec and signature: moved (to
+    -- another module), not a new definition and a removed one
+    let gone := o.filter fun j => !n.any fun i => j.kind == i.kind && j.name == i.name
+    let mut movedFrom : List String := []
     for i in n do
       match o.find? (fun j => j.kind == i.kind && j.name == i.name) with
-      | none => out := out ++ [s!"{k}: new {describe i}"]
+      | none =>
+        match gone.find? (fun j => j.kind == "def" && i.kind == "def" && j.rest == i.rest && !movedFrom.contains j.name) with
+        | some j =>
+          movedFrom := movedFrom ++ [j.name]
+          out := out ++ [s!"{k}: definition {j.name} moved to {i.name} (the same code, spec and signature)"]
+        | none => out := out ++ [s!"{k}: new {describe i}"]
       | some j =>
         if j.rest == i.rest then continue
         let msg := match i.kind with
@@ -404,7 +435,7 @@ def diff (old new : LockFile) : List String := Id.run do
           | _ => s!"{describe i} changed: {j.rest} -> {i.rest}"
         out := out ++ [s!"{k}: {msg}"]
     for j in o do
-      unless n.any (fun i => j.kind == i.kind && j.name == i.name) do
+      unless n.any (fun i => j.kind == i.kind && j.name == i.name) || movedFrom.contains j.name do
         out := out ++ [s!"{k}: {describe j} removed"]
   return out
 

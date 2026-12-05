@@ -193,7 +193,8 @@ mh=$(sed -n 's/^fetched mlib \(sha256:[0-9a-f]*\)$/\1/p' "$T/mfetch.log")
 printf '[package]\nname = "app"\n[deps]\nmlib = { hash = "%s" }\n' "$mh" > "$T/mods/app/clever.toml"
 "$C" lock --accept "$T/mods/app" > /dev/null && "$C" build "$T/mods/app" -o "$T/mods/out" > /dev/null \
   || { echo "FAIL modules: a package with modules named by hash does not build from the store"; fail=1; }
-grep -q 'mlib::/net::fetch' "$T/mods/app/clever.lock" || { echo "FAIL modules: the lock does not name mlib::/net::fetch"; fail=1; }
+grep -q '  def mlib::fetch ' "$T/mods/app/clever.lock" || { echo "FAIL modules: the lock does not name mlib::fetch (fetch's public path)"; fail=1; }
+grep -q '  def mlib::/net::connect ' "$T/mods/app/clever.lock" || { echo "FAIL modules: the lock does not name mlib::/net::connect"; fail=1; }
 unset CLEVER_CACHE
 rm -rf "$T/mlibb"; cp -r "$M/mlib" "$T/mlibb"
 "$C" lock --accept "$T/mlibb" > /dev/null && "$C" build "$T/mlibb" -o "$T/mlib-out" > /dev/null \
@@ -310,6 +311,22 @@ if command -v lean > /dev/null; then
 fi
 (cd "$T/mw/mlib" && "$OLDPWD/$C" lock --accept . > /dev/null 2>&1 && "$OLDPWD/$C" build . -o "$T/mw/o" > /dev/null 2>&1) || { echo "FAIL modules: a package with tests does not build"; fail=1; }
 grep -q 'test' "$T/mw/mlib/clever.lock" && { echo "FAIL modules: a test is in the lock"; fail=1; }
+# the lock names a module's public declaration by its public path: moving `fetch` to module
+# net.v2 behind the same re-export changes no lock; moving a declaration that is not re-exported
+# is reported as moved (the same code, spec and signature)
+mfresh; (cd "$T/mw/app" && "$OLDPWD/$C" lock --accept . > /dev/null)
+msub "$T/mw/mlib/src/net/conn.clvr" $'fun fetch(p: U64): U64 = connect(p).port + 1u64\n' ''
+mkdir -p "$T/mw/mlib/src/net/v2"
+printf 'package mlib\n\nimport mlib.net.{connect}\n\nfun fetch(p: U64): U64 = connect(p).port + 1u64\n' > "$T/mw/mlib/src/net/v2/f.clvr"
+msub "$T/mw/mlib/src/lib.clvr" 'public import mlib.net.{fetch, Conn}' $'public import mlib.net.{Conn}\npublic import mlib.net.v2.{fetch}'
+out=$(cd "$T/mw/app" && "$OLDPWD/$C" build . -o "$T/mw/o" 2>&1 || true)
+mwant "a public declaration moved behind its re-export: the same lock" "$out" 'built app'
+msub "$T/mw/mlib/src/net/conn.clvr" 'package mlib' $'package mlib\n\nimport mlib.net.v2.{scale}'
+msub "$T/mw/mlib/src/net/util.clvr" $'fun scale(p: U64): U64 = parse(p) * 10u64\n' ''
+printf 'package mlib\n\nimport mlib.net.util2.{parse}\n\nfun scale(p: U64): U64 = parse(p) * 10u64\n' > "$T/mw/mlib/src/net/v2/s.clvr"
+mkdir -p "$T/mw/mlib/src/net/util2"; printf 'package mlib\n\nfun parse(x: U64): U64 = x\n' > "$T/mw/mlib/src/net/util2/p.clvr"
+out=$(cd "$T/mw/app" && "$OLDPWD/$C" build . -o "$T/mw/o" 2>&1 || true)
+mwant "a declaration moved between modules" "$out" 'definition mlib::/net::scale moved to mlib::/net/v2::scale (the same code, spec and signature)'
 echo "modules: $mods runs and errors, content hashes, the store, re-exports, budgets, layouts, a package build"
 
 exit $fail

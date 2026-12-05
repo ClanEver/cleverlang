@@ -585,6 +585,11 @@ structure Resolved where
   /-- `(k, gname)`: package `k` re-exports `gname`, a declaration of another package
   (`Tables.crossReexports`). -/
   reexported : List (String × String) := []
+  /-- `(gname, key)`: the lock's name (SPEC-v3 §8.4) of a public declaration of a module of a
+  package, where it differs from its gname: its public path, the module nearest the package's
+  root that offers it (`mlib::/net::fetch` offered by `mlib` itself: `mlib::fetch`), so moving
+  it between modules behind a re-export changes no lock (`Tables.publicKeys`). -/
+  publicKeys : List (String × String) := []
   deriving Inhabited
 
 private def lexFile (s : Seg) : Except String (Array Token) := do
@@ -1000,6 +1005,31 @@ def checkIsolation (files : Array PFile) (rootPkg : String) : Except String Unit
         s!"`{r}` exposes `{base}`'s type `{t}` in its public API (`{dn}`), so the versions cannot be isolated.\n" ++
         s!"Unify them with an override in the root clever.toml (paths relative to it):\n[override]\n{key} = {"{"} path = \"{relTo fdir}\", hash = \"{fh}\" }")
 
+/-- `(gname, key)` for each public declaration of a module (not the root module) of a package
+that a module nearer the root offers too: its key is its name there (`pkg::name`, or
+`pkg::/a::name`), the shallowest module first, then by path; a key that is already another
+declaration's gname or key is not taken. -/
+def Tables.publicKeys (t : Tables) : Except String (List (String × String)) := do
+  let mods := (t.files.toList.map fun f => (f.seg.pkg, f.seg.mod)).eraseDups
+  let depth (m : String) : Nat := if m.isEmpty then 0 else (m.splitOn "/").length
+  let ordered := mods.mergeSort fun (p1, a) (p2, b) =>
+    p1 < p2 || (p1 == p2 && (depth a < depth b || (depth a == depth b && a ≤ b)))
+  let mut taken : Std.HashSet String := t.decls.foldl (fun s g => s.insert g.gname) {}
+  let mut keyed : Std.HashSet Nat := {}
+  let mut out : List (String × String) := []
+  for (k, m) in ordered do
+    if k == "std" then continue
+    for i in ← t.exportsOf k m do
+      let d := t.decls[i]!
+      if d.pkg != k || d.mod.isEmpty || d.vis != .pub || keyed.contains i then continue
+      if depth m ≥ depth d.mod then continue
+      let key := s!"{pkgPart k}::{modPart m}{d.name}"
+      if taken.contains key then continue
+      taken := taken.insert key
+      keyed := keyed.insert i
+      out := out ++ [(d.gname, key)]
+  return out
+
 /-- Resolve a combined source into one program (see the module doc). -/
 def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
   let (segs, mode) := segments src
@@ -1099,6 +1129,7 @@ def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
       some (l.name, txt)
     | _ => none
   let reexported ← t.crossReexports
-  return { prog := ⟨out⟩, owner, transparent, segs, rootPkg, lawText, toks, reexported }
+  let publicKeys ← t.publicKeys
+  return { prog := ⟨out⟩, owner, transparent, segs, rootPkg, lawText, toks, reexported, publicKeys }
 
 end Clever.Pkg
