@@ -1,7 +1,8 @@
 package app
 
 // AES-128 (FIPS 197 C.1) on the intrinsics, through split units: the key schedule and the
-// block cipher are dispatchers (SPEC-v1 §8.6); prints the ciphertext as two U64 words.
+// block cipher are dispatchers (SPEC-v1 §8.6); prints the ciphertext as two U64 words when a
+// secret entry reached from cloned code (`encryptVia`) agrees with it.
 private inline fun rk16(rk: &Array<U8, 176>, r: U64): Vec<U8, 16> = Vec<U8, 16>.loadLe(rk, 16u64 * r)
 
 fun expand(rk: &mut Array<U8, 176>, key: &Array<U8, 16>) {
@@ -33,6 +34,19 @@ fun encrypt(out: &mut Array<U8, 16>, rk: &Array<U8, 176>, inp: &Array<U8, 16>) {
   aesEncLastRound(s, rk16(rk, 10)).storeLe(out, 0)
 }
 
+// A secret computation called from cloned code: `encSecret$hw` is the entry of a secret
+// computation (SPEC-v1 §9.7), and its body keeps the AES target attribute.
+@cold fun encSecret(s0: Secret<Vec<U8, 16>>, rk: &Array<Secret<U8>, 176>): Secret<Vec<U8, 16>> {
+  var s = s0 ^ Vec<U8, 16>.loadLe(rk, 0)
+  for (r in 1u64 until 10u64) { s = aesEncRound(s, Vec<U8, 16>.loadLe(rk, 16u64 * r)) }
+  aesEncLastRound(s, Vec<U8, 16>.loadLe(rk, 160))
+}
+
+fun encryptVia(out: &mut Array<U8, 16>, rk: &Array<U8, 176>, inp: &Array<U8, 16>): Bool {
+  declassify(encSecret(Vec<U8, 16>.loadLe(inp, 0), rk)).storeLe(out, 0)
+  aesHardware()
+}
+
 fun main(io: Io) {
   var key: Array<U8, 16> = [0; 16]
   var pt: Array<U8, 16> = [0; 16]
@@ -41,6 +55,9 @@ fun main(io: Io) {
   expand(rk, key)
   var ct: Array<U8, 16> = [0; 16]
   encrypt(ct, rk, pt)
-  io.out.printU64(ct.loadBe64(0))
-  io.out.printU64(ct.loadBe64(8))
+  var ct2: Array<U8, 16> = [0; 16]
+  encryptVia(ct2, rk, pt)
+  val same = ct.loadBe64(0) == ct2.loadBe64(0) && ct.loadBe64(8) == ct2.loadBe64(8)
+  io.out.printU64(if (same) ct.loadBe64(0) else 0u64)
+  io.out.printU64(if (same) ct.loadBe64(8) else 0u64)
 }

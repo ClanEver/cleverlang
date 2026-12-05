@@ -593,7 +593,7 @@ def report (used : List Intrinsic) (rt : Bool := false) : List String :=
 def trustLine (i : Intrinsic) : String :=
   if i.query then
     let arms := " or ".intercalate (i.arms.map (·.features))
-    s!"assumed     intrinsic {i.name}: a build-time query, true under {arms} and false in its reference body in Clever/Prelude/hw.clvr (interpreter, Lean model, wasm, -DCLEVER_NO_HW), so proofs and the interpreter cover the false case only (tested by tests/hw/run.sh)"
+    s!"assumed     intrinsic {i.name}: a query of the build, or of the CPU at run time where the AES group is chosen at run time (SPEC-v1 §8.6), true under {arms} or when the CPU has the instructions, and false in its reference body in Clever/Prelude/hw.clvr (interpreter, Lean model, wasm, -DCLEVER_NO_HW), so proofs and the interpreter cover the false case only (tested by tests/hw/run.sh)"
   else
   let arms := " or ".intercalate (i.arms.map fun a => s!"{", ".intercalate a.uses} (under {a.features})")
   s!"assumed     intrinsic {i.name}: {arms} compute its reference body in Clever/Prelude/hw.clvr (tested by tests/hw/run.sh)"

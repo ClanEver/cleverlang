@@ -1401,7 +1401,15 @@ and `aesHardware` where it exists) the C backend chooses at run time instead
   before (the reference bodies), 2,830 to 3,460 MB/s with the probe, 63 MB/s with
   `-DCLEVER_HW_DETECT=0`, 3,320 MB/s for the same C built with `-march=armv8-a+crypto` (no
   dispatch); 1 KiB records 50 to 55, 1,480 to 1,610 and 1,620 MB/s. The linux-x86_64
-  executable under Rosetta 2: 38 MB/s before, about 1,500 MB/s with the probe.
+  executable under Rosetta 2: 38 MB/s before, about 1,500 MB/s with the probe. Baseline:
+  `-O2 -march=armv8-a` (no CPU named), as a `--platform` release build compiles. At
+  `6a51e7a`, which prefers ChaCha20-Poly1305 when `aesHardware()` is false, the probe build
+  negotiates AES-128-GCM (3,470 MB/s for 16 KiB records) and the forced reference
+  ChaCha20-Poly1305 (1,320 MB/s). Its handshake functions that call `aesHardware()` are
+  cloned with the rest (three more dispatchers): the object's text grows by 28.5 KB (5%).
+- **Entries.** A copy can be the entry of a secret computation (§9.7) when a public marked
+  function calls a secret one; its body keeps the target attribute (`tests/hw/rt_pkg`,
+  `encSecret`).
 
 ## 9. Secret data
 

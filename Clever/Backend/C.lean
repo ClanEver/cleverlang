@@ -1268,7 +1268,9 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
     let bname := secretBodyName cname
     -- external, hidden linkage: a static body called once could have its signature rewritten
     -- (clang's argument promotion), which no reader of the object code could follow
-    let fsAttr := if mc.freestanding then "CLV_FREESTANDING_FN " else ""
+    -- a `$hw` copy that is an entry keeps its target attribute on the body, which is what calls
+    -- the always-inline intrinsics (§8.6)
+    let fsAttr := (if mc.freestanding then "CLV_FREESTANDING_FN " else "") ++ hwA
     let bsig ← signature bname f locals
     let bproto := fsAttr ++ bsig ++ " __attribute__((noinline, visibility(\"hidden\")));"
     let bodyAttr := fsAttr
