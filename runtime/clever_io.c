@@ -14,9 +14,12 @@
  *
  * Files (`Fs`, model FsAt {dir, ro, ops}): confined to the run's root, CLEVER_ROOT or else the
  * current directory; a path is relative, its components neither empty, `.` nor `..` (as in the
- * interpreter). Directory handle 0 is the root, `under` adds one per directory. All path
- * traversal uses step-by-step openat(..., O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC) from pinned
- * directory fds so symlinks inside CLEVER_ROOT can never escape the sandbox.
+ * interpreter). Directory handle 0 is the root, `under` adds one per directory (one per
+ * distinct directory: the same directory again gives the same handle). All path traversal
+ * starts at pinned directory fds and follows no symbolic link: one openat with O_NOFOLLOW_ANY
+ * (macOS 11+) or openat2 RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS (Linux 5.6+), else step-by-step
+ * openat(..., O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC), so symlinks inside CLEVER_ROOT can never
+ * escape the sandbox.
  * Network (`Net`, model NetAt {stream, ops}): TCP over IPv4/IPv6, listeners on loopback or an
  * explicit address; handles are tracked file descriptors + 1. With CLEVER_NET=FILE set, the
  * network is the oracle the interpreter runs (`clever run --net FILE`): one peer per line of
@@ -484,6 +487,7 @@ typedef struct {
   int64_t ctime_sec, ctime_nsec;
   char **names;
   size_t count;
+  uint64_t last_k;  /* the entry answered last */
 } clv_fs_dir_cache_t;
 
 static _Atomic uint64_t clv_fs_dcache_gen = 1;
@@ -629,9 +633,90 @@ static char *clv_fs_copy_comp(const uint8_t *p, uint64_t len, char *stack_buf, s
   return buf;
 }
 
-/* Step-by-step traversal from `base_fd` to the parent dirfd of `rel` (n bytes), storing
- * the final component in *leaf_out (using leaf_stack if it fits).
- * Every intermediate component is opened with O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC.
+/* One directory component below `dir`: O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, and
+ * for a folder that may be entered but not listed (mode 0311, or macOS's ~/.Trash without Full
+ * Disk Access) a search-only handle, enough for names below it, not for listing it. */
+static int clv_fs_openat_dir(int dir, const char *comp) {
+  int fd = openat(dir, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+#if defined(O_SEARCH)
+  if (fd < 0 && (errno == EACCES || errno == EPERM))
+    fd = openat(dir, comp, O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+#elif defined(O_PATH)
+  if (fd < 0 && (errno == EACCES || errno == EPERM))
+    fd = openat(dir, comp, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+#endif
+  return fd;
+}
+
+/* A directory several components below `base` opened in one system call that refuses every
+ * symbolic link on the way, the last component included, and never leaves `base` (the path is
+ * relative and holds no `.` or `..`, clv_fs_valid_rel): O_NOFOLLOW_ANY on macOS 11 and later,
+ * openat2 with RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS on Linux 5.6 and later. It reaches what
+ * the component walk below reaches, with one open in place of one per component (and one
+ * close each). Answers the handle, or -1 with errno for an answer the walk would give too
+ * (missing, not a folder, a link, no permission, out of descriptors or memory), or -2 when the
+ * call is not there or answered otherwise (the caller walks: same answers as before). */
+#if defined(__APPLE__) && !defined(O_NOFOLLOW_ANY)
+#define O_NOFOLLOW_ANY 0x20000000
+#endif
+#if defined(__linux__) && !defined(SYS_openat2) && defined(__NR_openat2)
+#define SYS_openat2 __NR_openat2
+#endif
+#if defined(__APPLE__) || (defined(__linux__) && defined(SYS_openat2))
+#define CLV_FS_BENEATH 1
+#include <sys/utsname.h>
+static _Atomic int clv_fs_beneath_ok = -1; /* -1 untried, 0 unavailable, 1 available */
+static int clv_fs_beneath_avail(void) {
+  int ok = atomic_load_explicit(&clv_fs_beneath_ok, memory_order_relaxed);
+  if (ok >= 0) return ok;
+#if defined(__APPLE__)
+  /* an older kernel may ignore an unknown open flag: only Darwin 20 (macOS 11) and later */
+  struct utsname u;
+  ok = uname(&u) == 0 && atoi(u.release) >= 20;
+#else
+  ok = 1; /* the first ENOSYS turns it off */
+#endif
+  const char *w = getenv("CLEVER_FS_WALK"); /* tests: the component walk alone */
+  if (w && *w && *w != '0') ok = 0;
+  atomic_store_explicit(&clv_fs_beneath_ok, ok, memory_order_relaxed);
+  return ok;
+}
+static int clv_fs_beneath_once(int base, const char *path, int search) {
+#if defined(__APPLE__)
+  /* O_NOFOLLOW_ANY covers the last component too (with O_NOFOLLOW the call is refused) */
+  return openat(base, path, (search ? O_SEARCH : O_RDONLY) | O_DIRECTORY | O_NOFOLLOW_ANY |
+                O_CLOEXEC);
+#else
+  struct { uint64_t flags, mode, resolve; } how = {
+    (uint64_t)((search ? O_PATH : O_RDONLY) | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC), 0,
+    0x08 /* RESOLVE_BENEATH */ | 0x04 /* RESOLVE_NO_SYMLINKS */ | 0x02 /* RESOLVE_NO_MAGICLINKS */};
+  long r;
+  do r = syscall(SYS_openat2, base, path, &how, sizeof how);
+  while (r < 0 && errno == EINTR);
+  /* not this kernel's, or a filter refuses it (seccomp): the walk from now on */
+  if (r < 0 && (errno == ENOSYS || errno == E2BIG || errno == EPERM))
+    atomic_store_explicit(&clv_fs_beneath_ok, 0, memory_order_relaxed);
+  return (int)r;
+#endif
+}
+static int clv_fs_open_beneath(int base, const char *path) {
+  if (!clv_fs_beneath_avail()) return -2;
+  int fd = clv_fs_beneath_once(base, path, 0);
+  if (fd < 0 && errno == EACCES) fd = clv_fs_beneath_once(base, path, 1);
+  if (fd >= 0) return fd;
+  switch (errno) {
+  case ENOENT: case ENOTDIR: case ELOOP: case EACCES: case EMFILE: case ENFILE: case ENOMEM:
+    return -1;
+  default: /* EPERM (a sandbox or filter), EAGAIN (a rename raced it), ENAMETOOLONG, ... */
+    return -2;
+  }
+}
+#endif
+
+/* Traversal from `base_fd` to the parent dirfd of `rel` (n bytes), storing the final
+ * component in *leaf_out (using leaf_stack if it fits): the parent opened in one call
+ * (clv_fs_open_beneath) where it can be, else step by step, every intermediate component
+ * opened with O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC (search-only when it cannot be listed).
  * If `own_base` is non-zero, `base_fd` is owned and consumed; if 0, `base_fd` is borrowed
  * and never closed. Sets *own_out = 1 iff the caller must close the returned dirfd.
  * Returns parent dirfd >= 0 on success, or -1 (errno preserved) on error. */
@@ -648,6 +733,40 @@ static int clv_fs_resolve_parent_from(int base_fd, int own_base, const uint8_t *
   int cur = base_fd;
   int own = own_base;
   uint64_t start = 0;
+#ifdef CLV_FS_BENEATH
+  {
+    uint64_t slash = n;
+    while (slash > 0 && rel[slash - 1] != '/') slash--;
+    if (slash > 0) { /* two components or more: the parent `rel[0, slash - 1)` in one call */
+      char pstack[512];
+      char *par = clv_fs_copy_comp(rel, slash - 1, pstack, sizeof pstack);
+      if (!par) {
+        if (own) close(cur);
+        errno = ENOMEM;
+        return -1;
+      }
+      int pfd = clv_fs_open_beneath(cur, par);
+      int saved = errno;
+      if (par != pstack) free(par);
+      if (pfd != -2) {
+        if (own) close(cur);
+        if (pfd < 0) {
+          errno = saved;
+          return -1;
+        }
+        char *leaf = clv_fs_copy_comp(rel + slash, n - slash, leaf_stack, leaf_stack_sz);
+        if (!leaf) {
+          close(pfd);
+          errno = ENOMEM;
+          return -1;
+        }
+        *leaf_out = leaf;
+        *own_out = 1;
+        return pfd;
+      }
+    }
+  }
+#endif
   for (uint64_t i = 0; i <= n; i++) {
     if (i == n) {
       uint64_t len = i - start;
@@ -670,7 +789,7 @@ static int clv_fs_resolve_parent_from(int base_fd, int own_base, const uint8_t *
         errno = ENOMEM;
         return -1;
       }
-      int next = openat(cur, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      int next = clv_fs_openat_dir(cur, comp);
       int saved = errno;
       if (comp != cstack) free(comp);
       if (own) close(cur);
@@ -705,20 +824,31 @@ static int clv_fs_resolve_parent(uint64_t dir, const uint8_t *rel, uint64_t n,
 /* Open the directory at `p` (n bytes) strictly below `dir` with O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC.
  * Returns owned dirfd >= 0 or -1. */
 static int clv_fs_open_subdir_owned(uint64_t dir, const uint8_t *p, uint64_t n) {
+#ifdef CLV_FS_BENEATH
+  /* the whole path in one call (the walk below opens and closes one folder per component) */
+  if (n > 1 && clv_fs_valid_rel(p, n) && memchr(p, '/', (size_t)n)) {
+    int base = clv_fs_pin_dirfd(dir);
+    if (base < 0) return -1;
+    char pstack[512];
+    char *path = clv_fs_copy_comp(p, n, pstack, sizeof pstack);
+    if (!path) {
+      errno = ENOMEM;
+      return -1;
+    }
+    int fd = clv_fs_open_beneath(base, path);
+    int saved = errno;
+    if (path != pstack) free(path);
+    if (fd != -2) {
+      errno = saved;
+      return fd;
+    }
+  }
+#endif
   char lstack[256], *leaf = 0;
   int own_pfd = 0;
   int pfd = clv_fs_resolve_parent(dir, p, n, lstack, sizeof lstack, &leaf, &own_pfd);
   if (pfd < 0) return -1;
-  int dfd = openat(pfd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-  /* a folder that may be entered but not listed (mode 0311, or macOS's ~/.Trash without Full
-   * Disk Access): a search-only handle, enough for names below it, not for listing it */
-#if defined(O_SEARCH)
-  if (dfd < 0 && (errno == EACCES || errno == EPERM))
-    dfd = openat(pfd, leaf, O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-#elif defined(O_PATH)
-  if (dfd < 0 && (errno == EACCES || errno == EPERM))
-    dfd = openat(pfd, leaf, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-#endif
+  int dfd = clv_fs_openat_dir(pfd, leaf);
   int saved = errno;
   if (leaf != lstack) free(leaf);
   if (own_pfd) close(pfd);
@@ -1349,6 +1479,15 @@ static void clv_fs_stat_times(const struct stat *st, int64_t *ms, int64_t *mn,
 #endif
 }
 
+static uint64_t clv_fs_dcache_answer(clv_fs_dir_cache_t *c, uint64_t k, uint8_t *name, uint64_t m) {
+  c->last_k = k;
+  if (k >= c->count) return CLV_FAIL;
+  uint64_t r = strlen(c->names[k]);
+  size_t cp = (size_t)(r < m ? r : m);
+  if (cp) memcpy(name, c->names[k], cp);
+  return r;
+}
+
 static int clv_fs_dcache_lookup(clv_fs_dir_cache_t *c, uint64_t gen, uint64_t dir,
                                 const uint8_t *p, size_t n, const struct stat *st,
                                 int64_t ms, int64_t mn, int64_t cs, int64_t cn,
@@ -1359,13 +1498,7 @@ static int clv_fs_dcache_lookup(clv_fs_dir_cache_t *c, uint64_t gen, uint64_t di
       c->mtime_sec != ms || c->mtime_nsec != mn ||
       c->ctime_sec != cs || c->ctime_nsec != cn)
     return 0;
-  uint64_t r = CLV_FAIL;
-  if (k < c->count) {
-    r = strlen(c->names[k]);
-    size_t cp = (size_t)(r < m ? r : m);
-    if (cp) memcpy(name, c->names[k], cp);
-  }
-  *out = r;
+  *out = clv_fs_dcache_answer(c, k, name, m);
   return 1;
 }
 
@@ -1381,6 +1514,12 @@ uint64_t clever_fs_entry(uint8_t *fs, uint8_t *p, uint64_t n, uint64_t k, uint8_
   if (n == 1 && p && p[0] == '.') {
     int base = clv_fs_pin_dirfd(dir);
     if (base < 0) return CLV_FAIL;
+    /* the next entry of the listing just read through this view's own handle (a listing
+     * loop, k = 0, 1, 2, ...) comes from it without checking the folder again: k = 0, any
+     * other k, and any write by this program (the generation) read the folder afresh */
+    if (k > 0 && c && c->valid && c->gen == gen && c->dir == dir && c->path_len == 1 &&
+        c->path[0] == '.' && k == c->last_k + 1)
+      return clv_fs_dcache_answer(c, k, name, m);
     if (k > 0 && c && c->valid) {
       struct stat st;
       if (fstat(base, &st) == 0) {
@@ -1481,6 +1620,7 @@ uint64_t clever_fs_entry(uint8_t *fs, uint8_t *p, uint64_t n, uint64_t k, uint8_
       c->ctime_nsec = cn;
       c->names = names;
       c->count = count;
+      c->last_k = k;
       return r;
     }
   }
@@ -1489,18 +1629,90 @@ uint64_t clever_fs_entry(uint8_t *fs, uint8_t *p, uint64_t n, uint64_t k, uint8_
   return r;
 }
 
+/* The directories `openDir` (`under`, `withUnder`) has pinned, by (device, inode), under
+ * clv_fs_mu: a directory opened again gives the handle it already has, so a program that
+ * enters the same folders again and again (`withUnder` in a loop) holds one descriptor per
+ * folder, not one per call. The pinned descriptor keeps its inode in use, so (dev, ino) names
+ * no other directory while it is in the table. */
+typedef struct { dev_t dev; ino_t ino; size_t id; } clv_fs_pin_t;
+static clv_fs_pin_t *clv_fs_pins;
+static size_t clv_fs_npins, clv_fs_cappins; /* cap: 0 or a power of two */
+static size_t clv_fs_pin_slot(dev_t dev, ino_t ino) {
+  uint64_t h = ((uint64_t)ino * 0x9E3779B97F4A7C15u) ^ ((uint64_t)dev * 0xC2B2AE3D27D4EB4Fu);
+  return (size_t)(h ^ (h >> 29)) & (clv_fs_cappins - 1);
+}
+static int clv_fs_pin_find_locked(dev_t dev, ino_t ino, size_t *id) {
+  if (!clv_fs_cappins) return 0;
+  for (size_t i = clv_fs_pin_slot(dev, ino);; i = (i + 1) & (clv_fs_cappins - 1)) {
+    clv_fs_pin_t *e = &clv_fs_pins[i];
+    if (e->id == 0) return 0; /* id 0 is the root, never in the table: an empty slot */
+    if (e->dev == dev && e->ino == ino) { *id = e->id; return 1; }
+  }
+}
+static void clv_fs_pin_add_locked(dev_t dev, ino_t ino, size_t id) {
+  if (2 * (clv_fs_npins + 1) > clv_fs_cappins) {
+    size_t nc = clv_fs_cappins ? 2 * clv_fs_cappins : 64;
+    clv_fs_pin_t *nt = calloc(nc, sizeof *nt);
+    if (!nt) return; /* only the sharing is lost */
+    clv_fs_pin_t *old = clv_fs_pins;
+    size_t oc = clv_fs_cappins;
+    clv_fs_pins = nt;
+    clv_fs_cappins = nc;
+    for (size_t i = 0; i < oc; i++)
+      if (old[i].id) {
+        size_t j = clv_fs_pin_slot(old[i].dev, old[i].ino);
+        while (nt[j].id) j = (j + 1) & (nc - 1);
+        nt[j] = old[i];
+      }
+    free(old);
+  }
+  size_t j = clv_fs_pin_slot(dev, ino);
+  while (clv_fs_pins[j].id) j = (j + 1) & (clv_fs_cappins - 1);
+  clv_fs_pins[j] = (clv_fs_pin_t){dev, ino, id};
+  clv_fs_npins++;
+}
+
+static void clv_fs_raise_nofile_once(void);
+
 uint64_t clever_fs_open_dir(uint8_t *fs, uint8_t *p, uint64_t n) {
   clv_fs_op(fs);
+  clv_fs_raise_nofile_once(); /* a pinned directory holds a descriptor */
   uint64_t dir = clv_io_ld(fs);
+  struct stat st;
+  size_t id;
+#if defined(__APPLE__) && defined(CLV_FS_BENEATH)
+  /* already pinned? one stat that follows no link (AT_SYMLINK_NOFOLLOW_ANY) and no descriptor */
+  if (n < 1024 && clv_fs_valid_rel(p, n) && clv_fs_beneath_avail()) {
+    int base = clv_fs_pin_dirfd(dir);
+    if (base < 0) return CLV_FAIL;
+    char path[1024];
+    memcpy(path, p, (size_t)n);
+    path[n] = 0;
+    if (fstatat(base, path, &st, AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY) == 0 &&
+        S_ISDIR(st.st_mode)) {
+      pthread_mutex_lock(&clv_fs_mu);
+      int hit = clv_fs_pin_find_locked(st.st_dev, st.st_ino, &id);
+      pthread_mutex_unlock(&clv_fs_mu);
+      if (hit) return (uint64_t)id;
+    }
+  }
+#endif
   int fd = clv_fs_open_subdir_owned(dir, p, n);
   if (fd < 0) return CLV_FAIL;
+  int has_st = fstat(fd, &st) == 0;
   pthread_mutex_lock(&clv_fs_mu);
-  size_t id = atomic_load_explicit(&clv_fs_ndirs, memory_order_relaxed);
+  if (has_st && clv_fs_pin_find_locked(st.st_dev, st.st_ino, &id)) {
+    pthread_mutex_unlock(&clv_fs_mu);
+    close(fd);
+    return (uint64_t)id;
+  }
+  id = atomic_load_explicit(&clv_fs_ndirs, memory_order_relaxed);
   if (!clv_fs_dir_set_locked(id, fd)) {
     pthread_mutex_unlock(&clv_fs_mu);
     close(fd);
     return CLV_FAIL;
   }
+  if (has_st) clv_fs_pin_add_locked(st.st_dev, st.st_ino, id);
   atomic_store_explicit(&clv_fs_ndirs, id + 1, memory_order_release);
   pthread_mutex_unlock(&clv_fs_mu);
   return (uint64_t)id;
@@ -1558,8 +1770,9 @@ static void clv_scan_raise_nofile(void) { /* scans hold many directories open: a
     if (want > rl.rlim_cur) { rl.rlim_cur = want; setrlimit(RLIMIT_NOFILE, &rl); }
   }
 }
+static void clv_fs_raise_nofile_once(void) { pthread_once(&clv_scan_once, clv_scan_raise_nofile); }
 uint64_t clever_fs_scan_open(uint8_t *fs, uint64_t h, uint8_t *p, uint64_t n) {
-  pthread_once(&clv_scan_once, clv_scan_raise_nofile);
+  clv_fs_raise_nofile_once();
   clv_fs_op(fs);
   uint64_t view = clv_io_ld(fs);
   int base;

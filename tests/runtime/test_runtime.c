@@ -297,6 +297,106 @@ static void test_symlink_sandbox(void) {
   assert(clever_fs_remove(fs, (uint8_t *)"ok2.txt", 7) == 0);
 }
 
+/* ---- (a2) Paths of several components (one open where the system has it, else the walk:
+ * run again with CLEVER_FS_WALK=1), shared folder handles, listings read in order ---- */
+static void test_fs_paths(void) {
+  const char *root = getenv("CLEVER_ROOT"); /* the root of test_symlink_sandbox */
+  assert(root);
+  char path[600], outside[600];
+  snprintf(outside, sizeof outside, "%s/../outside", root);
+  uint8_t fs[24] = {0};
+  assert(clever_fs_mkdir(fs, (uint8_t *)"p", 1) == 0);
+  assert(clever_fs_mkdir(fs, (uint8_t *)"p/a", 3) == 0);
+  assert(clever_fs_mkdir(fs, (uint8_t *)"p/a/b", 5) == 0);
+  assert(clever_fs_mkdir(fs, (uint8_t *)"p/a/b/c", 7) == 0);
+  uint64_t h = fs_open_s(fs, "p/a/b/c/f.txt", 1);
+  assert(h != 0);
+  assert(clever_fs_write(fs, h, (uint8_t *)"abc", 3) == 3);
+  assert(clever_fs_close(fs, h) == 0);
+  snprintf(path, sizeof path, "%s/p/a/out", root);   /* a link out of the root */
+  assert(symlink(outside, path) == 0);
+  snprintf(path, sizeof path, "%s/p/a/in", root);    /* a link that stays inside */
+  assert(symlink("b", path) == 0);
+  snprintf(path, sizeof path, "%s/p/a/b/c/lf", root);
+  assert(symlink("f.txt", path) == 0);
+
+  /* found through several components */
+  assert(clever_fs_file_size(fs, (uint8_t *)"p/a/b/c/f.txt", 13) == 3);
+  assert(clever_fs_file_size(fs, (uint8_t *)"p/a/b/c/lf", 10) == 3); /* a confined last link */
+  assert(clever_fs_is_dir(fs, (uint8_t *)"p/a/b/c", 7) == 1);
+  assert(clever_fs_mtime(fs, (uint8_t *)"p/a/b/c/f.txt", 13) != CLV_FAIL);
+  /* missing (fileSize says so), and not a folder on the way (it does not) */
+  assert(clever_fs_file_size(fs, (uint8_t *)"p/a/nope/f.txt", 14) == CLV_FAIL - 1);
+  assert(clever_fs_file_size(fs, (uint8_t *)"p/a/b/c/f.txt/x", 15) == CLV_FAIL);
+  /* never through a link, wherever it is on the path, in or out of the root */
+  const char *through[] = {"p/a/out/secret.txt", "p/a/in/c/f.txt", "p/a/in/c"};
+  for (size_t i = 0; i < 3; i++) {
+    uint64_t n = strlen(through[i]);
+    for (uint64_t mode = 0; mode <= 3; mode++) assert(fs_open_s(fs, through[i], mode) == 0);
+    assert(clever_fs_file_size(fs, (uint8_t *)through[i], n) == CLV_FAIL);
+    assert(clever_fs_is_dir(fs, (uint8_t *)through[i], n) == 0);
+    assert(clever_fs_mtime(fs, (uint8_t *)through[i], n) == CLV_FAIL);
+    assert(clever_fs_open_dir(fs, (uint8_t *)through[i], n) == CLV_FAIL);
+    assert(clever_fs_mkdir(fs, (uint8_t *)through[i], n) == CLV_FAIL);
+    assert(clever_fs_remove(fs, (uint8_t *)through[i], n) == CLV_FAIL);
+    uint8_t nb[64];
+    assert(clever_fs_entry(fs, (uint8_t *)through[i], n, 0, nb, sizeof nb) == CLV_FAIL);
+  }
+  assert(clever_fs_open_dir(fs, (uint8_t *)"p/a/in", 6) == CLV_FAIL);
+  assert(clever_fs_open_dir(fs, (uint8_t *)"p/a/b/c/lf", 10) == CLV_FAIL);
+  assert(clever_fs_open_dir(fs, (uint8_t *)"p/a/b/c/f.txt", 13) == CLV_FAIL);
+  snprintf(path, sizeof path, "%s/secret.txt", outside);
+  assert_file_content(path, "TOPSECRET");
+
+  /* the same folder by any route is one handle; a view below it reaches only below it */
+  uint64_t d1 = clever_fs_open_dir(fs, (uint8_t *)"p/a/b", 5);
+  uint64_t d2 = clever_fs_open_dir(fs, (uint8_t *)"p/a/b", 5);
+  assert(d1 != CLV_FAIL && d1 == d2);
+  uint8_t va[24] = {0};
+  uint64_t da = clever_fs_open_dir(fs, (uint8_t *)"p/a", 3);
+  assert(da != CLV_FAIL && da != d1);
+  st64(va, da);
+  assert(clever_fs_open_dir(va, (uint8_t *)"b", 1) == d1);
+  uint8_t vb[24] = {0};
+  st64(vb, d1);
+  assert(clever_fs_file_size(vb, (uint8_t *)"c/f.txt", 7) == 3);
+  assert(clever_fs_open_dir(vb, (uint8_t *)"c", 1) != d1);
+  assert(fs_open_s(vb, "c/f.txt", 0) != 0 && fs_open_s(vb, "../a/b/c/f.txt", 0) == 0);
+  /* a read-only view stays read-only when it shares a handle */
+  uint8_t ro[24] = {0};
+  st64(ro, d1);
+  ro[8] = 1;
+  assert(clever_fs_mkdir(ro, (uint8_t *)"c/no", 4) == CLV_FAIL);
+  assert(fs_open_s(ro, "c/f.txt", 1) == 0);
+
+  /* a listing read in order, then changed by this program or by another: read afresh */
+  uint8_t nb[64];
+  for (int round = 0; round < 3; round++) {
+    uint64_t want = (uint64_t)(round == 0 ? 1 : round == 1 ? 2 : 3); /* c, then d, then e */
+    uint64_t k = 0;
+    while (clever_fs_entry(vb, (uint8_t *)".", 1, k, nb, sizeof nb) != CLV_FAIL) k++;
+    assert(k == want);
+    if (round == 0) assert(clever_fs_mkdir(vb, (uint8_t *)"d", 1) == 0);
+    if (round == 1) {
+      snprintf(path, sizeof path, "%s/p/a/b/e", root);
+      assert(mkdir(path, 0700) == 0);
+    }
+  }
+  assert(clever_fs_entry(vb, (uint8_t *)".", 1, 2, nb, sizeof nb) == 1 && nb[0] == 'e');
+  assert(clever_fs_entry(vb, (uint8_t *)".", 1, 0, nb, sizeof nb) == 1 && nb[0] == 'c');
+
+  /* a folder that may be entered but not listed, on the way: names below it are reached
+   * (both with one open and with the walk) */
+  if (geteuid() != 0) {
+    snprintf(path, sizeof path, "%s/p/a", root);
+    assert(chmod(path, 0311) == 0);
+    assert(clever_fs_file_size(fs, (uint8_t *)"p/a/b/c/f.txt", 13) == 3);
+    assert(fs_open_s(fs, "p/a/b/c/f.txt", 0) != 0);
+    assert(clever_fs_entry(fs, (uint8_t *)"p/a", 3, 0, nb, sizeof nb) == CLV_FAIL);
+    assert(chmod(path, 0700) == 0);
+  }
+}
+
 /* ---- (b) Invalid, arbitrary & 64->32 truncated FD rejection ---- */
 static void test_fd_validation(void) {
   uint8_t fs[24] = {0};
@@ -712,6 +812,7 @@ static void test_concurrent_io(void) {
 
 int main(void) {
   test_symlink_sandbox();
+  test_fs_paths();
   test_fd_validation();
   test_epoll_and_eintr();
   test_par_and_tasks_stress();
