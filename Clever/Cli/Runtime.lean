@@ -77,7 +77,3 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
   | _ => none
 
 end Clever.Cli.Runtime
-
- 
-  
-
