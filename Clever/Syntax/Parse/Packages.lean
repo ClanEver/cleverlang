@@ -28,7 +28,14 @@ structure Import where
   /-- `public import ..`: the names are also this module's, for whoever imports it
   (a re-export, SPEC-v3 §8.1). -/
   pub : Bool := false
+  /-- `x as y`: the name `x` of the target is `y` in this file (and, for `public import`, in
+  this module's exports): (source name, local name). -/
+  aliases : List (String × String) := []
   deriving Repr, Inhabited
+
+/-- The name an import's declaration `n` has in the importing file. -/
+def Import.localName (im : Import) (n : String) : String :=
+  ((im.aliases.find? (·.1 == n)).map (·.2)).getD n
 
 structure Header where
   /-- `package a.b`, with the position of the keyword. -/
@@ -94,6 +101,7 @@ def splitHeader (ts : Array Token) : Except String (Header × Array Token) := do
     let (segs, k', sel) ← dotted ts (k + 1) "a package path after `import`"
     let mut k2 := k'
     let mut names : Option (List (Pos × String)) := none
+    let mut aliases : List (String × String) := []
     if sel then
       let t := tokAt ts k2
       if t.tok == .star then
@@ -106,7 +114,14 @@ def splitHeader (ts : Array Token) : Except String (Header × Array Token) := do
           k2 := skipNl ts k2
           let t := tokAt ts k2
           match t.tok with
-          | .ident n => ns := ns.push (t.pos, n); k2 := k2 + 1
+          | .ident n =>
+            ns := ns.push (t.pos, n); k2 := k2 + 1
+            if (tokAt ts k2).tok == .ident "as" then
+              match (tokAt ts (k2 + 1)).tok with
+              | .ident a =>
+                if aliases.any (·.2 == a) then throw ((tokAt ts (k2 + 1)).pos.errorAt s!"`{a}` names two imports of this line")
+                aliases := aliases ++ [(n, a)]; k2 := k2 + 2
+              | _ => throw ((tokAt ts k2).pos.errorAt "expected a name after `as`")
           | .rbrace => break
           | _ => throw (t.pos.errorAt s!"expected a name in `import ..{"{"}..}`, got {t.tok.describe}")
           k2 := skipNl ts k2
@@ -122,8 +137,14 @@ def splitHeader (ts : Array Token) : Except String (Header × Array Token) := do
       if segs.length < 2 then
         throw (p.errorAt s!"`import {".".intercalate segs}` names a package only; write `import {".".intercalate segs}.*` or `import {".".intercalate segs}.{"{"}x, y}`")
       names := some [(p, segs.getLast!)]
+      if (tokAt ts k2).tok == .ident "as" then
+        match (tokAt ts (k2 + 1)).tok with
+        | .ident a => aliases := [(segs.getLast!, a)]; k2 := k2 + 2
+        | _ => throw ((tokAt ts k2).pos.errorAt "expected a name after `as`")
+    if sel && names.isNone && (tokAt ts k2).tok == .ident "as" then
+      throw ((tokAt ts k2).pos.errorAt "`import ..* as ..` has no single name to rename; rename names one by one (`import ..{x as y}`)")
     let path := if sel then segs else segs.dropLast
-    h := { h with imports := h.imports ++ [{ pos := p, path, names, pub }] }
+    h := { h with imports := h.imports ++ [{ pos := p, path, names, pub, aliases }] }
     k := skipNl ts (← endOfLine ts k2 "the import")
   -- a `package` or `import` line after the header is an error, not a declaration
   return (h, ts.extract k ts.size)

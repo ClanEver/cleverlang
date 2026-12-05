@@ -242,7 +242,18 @@ structure ReExp where
   scope : String × String
   target : String × String
   names : Option (List (Pos × String))
+  /-- `x as y`: (source name, exported name). -/
+  aliases : List (String × String) := []
   deriving Inhabited
+
+/-- The source name in the target of the name `n` a re-export offers (`x as n`: `x`). -/
+def ReExp.sourceOf (r : ReExp) (n : String) : Option String :=
+  match r.names with
+  | none => if r.aliases.any (·.1 == n) then none else some n
+  | some ns =>
+    match r.aliases.find? (·.2 == n) with
+    | some (x, _) => some x
+    | none => if ns.any (·.2 == n) && !r.aliases.any (·.1 == n) then some n else none
 
 /-- A module as written in an import and in messages: `pkg` or `pkg.a.b`. -/
 def scopeName (pkg mod : String) : String :=
@@ -288,8 +299,8 @@ partial def Tables.exported (t : Tables) (p : Pos) (pkg mod n : String) (allowIn
   let mine := t.reexps.toList.filter (·.scope == (pkg, mod))
   let seen' := (pkg, mod) :: seen
   let mut explicit : List (Nat × ReExp) := []
-  for r in mine.filter (fun r => (r.names.map (·.any (·.2 == n))).getD false) do
-    if let some i ← t.exported p r.target.1 r.target.2 n false seen' then
+  for r in mine.filter (fun r => r.names.isSome && (r.sourceOf n).isSome) do
+    if let some i ← t.exported p r.target.1 r.target.2 ((r.sourceOf n).getD n) false seen' then
       unless explicit.any (·.1 == i) do explicit := explicit ++ [(i, r)]
   match explicit with
   | [(i, _)] => return some i
@@ -711,11 +722,14 @@ def tables (opts : Options) (files : Array PFile) : Except String Tables := do
       for k in [1:segs.length + 1] do
         let q0 := ".".intercalate (segs.take k)
         let rest := "/".intercalate (segs.drop k)
-        let tp? := if !own.isEmpty && (q0 == own || q0 == pkgBase own) then some own else depTarget f.seg.deps q0
+        -- `self.a.b`: module `a.b` of this file's own package
+        let tp? := if !own.isEmpty && (q0 == own || q0 == pkgBase own || q0 == "self") then some own else depTarget f.seg.deps q0
         if let some tp := tp? then
           if rest.isEmpty || modules.contains (tp, rest) then found := found ++ [(tp, rest)]
           else missing := some (tp, rest)
       let q0 := ".".intercalate segs
+      if segs.head? == some "self" && own.isEmpty then
+        throw (im.pos.errorAt "`import self..` names a module of this file's package; this file is in none")
       match found with
       | [] =>
         if let some (tp, rest) := missing then
@@ -733,7 +747,7 @@ def tables (opts : Options) (files : Array PFile) : Except String Tables := do
         ts := ts ++ [(tp, rest)]
         if im.pub then
           if f.seg.pkg.isEmpty then throw (im.pos.errorAt "`public import` re-exports from a module of a package; this file is in none")
-          reexps := reexps.push { scope := (f.seg.pkg, f.seg.mod), target := (tp, rest), names := im.names }
+          reexps := reexps.push { scope := (f.seg.pkg, f.seg.mod), target := (tp, rest), names := im.names, aliases := im.aliases }
       | many =>
         throw (im.pos.errorAt s!"`import {q0}` could name {" or ".intercalate (many.map fun (tp, rest) => if rest.isEmpty then s!"package `{tp}`" else s!"module `{rest.replace "/" "."}` of package `{tp}`")}; rename one of them")
     targets := targets.push ts
@@ -750,15 +764,17 @@ def tables (opts : Options) (files : Array PFile) : Except String Tables := do
       | none => unless wl.contains (tp, rest) do wl := wl ++ [(tp, rest)]
       | some ns =>
         for (p, n) in ns do
+          -- `n as a`: the declaration is `a` in this file
+          let a := im.localName n
           match ← t0.exported p tp rest n (tp == f.seg.pkg) with
           | some i =>
-            if let some (_, j) := ex.find? (·.1 == n) then
-              if j != i then throw (p.errorAt s!"`{n}` is imported twice, from `{scopeName decls[j]!.pkg decls[j]!.mod}` and `{scopeName tp rest}`")
-            if decls.any (fun d => d.pkg == f.seg.pkg && d.mod == f.seg.mod && d.name == n && (d.vis != .priv || d.file == f.idx)) then
-              throw (p.errorAt s!"`{n}` is imported from `{scopeName tp rest}` and also declared in {if f.seg.mod.isEmpty then "package `" ++ f.seg.pkg ++ "`" else "module `" ++ scopeName f.seg.pkg f.seg.mod ++ "`"}")
+            if let some (_, j) := ex.find? (·.1 == a) then
+              if j != i then throw (p.errorAt s!"`{a}` is imported twice, from `{scopeName decls[j]!.pkg decls[j]!.mod}` and `{scopeName tp rest}`{if a == n then s!"; rename one (`import {scopeName tp rest}.{"{"}{n} as ..}`)" else ""}")
+            if decls.any (fun d => d.pkg == f.seg.pkg && d.mod == f.seg.mod && d.name == a && (d.vis != .priv || d.file == f.idx)) then
+              throw (p.errorAt s!"`{a}` is imported from `{scopeName tp rest}` and also declared in {if f.seg.mod.isEmpty then "package `" ++ f.seg.pkg ++ "`" else "module `" ++ scopeName f.seg.pkg f.seg.mod ++ "`"}")
             if im.pub && (← t0.exported p tp rest n false).isNone then
               throw (p.errorAt s!"`{n}` is internal to package `{tp}`: only public declarations are re-exported")
-            ex := ex ++ [(n, i)]
+            ex := ex ++ [(a, i)]
           | none =>
             match decls.find? (fun d => d.pkg == tp && d.mod == rest && d.name == n) with
             | some d => throw (p.errorAt s!"`{n}` is {d.vis.word} to {if d.vis == .priv then files[d.file]!.seg.path else "package `" ++ tp ++ "`"}")

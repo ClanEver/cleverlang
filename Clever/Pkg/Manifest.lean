@@ -283,6 +283,7 @@ def parseManifest (file text : String) : Except String Manifest := do
           let ok := !n.isEmpty && (n.splitOn ".").all fun s =>
             !s.isEmpty && s.all (fun c => c.isAlphanum || c == '_') && !(s.get 0).isDigit
           unless ok do err s!"package name `{n}` must be dotted identifiers (`a.b`)"
+          if (n.splitOn ".").head? == some "self" then err s!"package name `{n}`: `self` is reserved (`import self.net..` names this package's own modules)"
           m := { m with name := some n }
         | _ => err s!"unknown key `{k}` in [package] (only `name`)"
       if m.name.isNone then err "[package] needs `name`"
@@ -380,6 +381,7 @@ def parseManifest (file text : String) : Except String Manifest := do
   -- a dependency is named by its package name; each once
   let names := m.deps.map (·.name)
   if names.eraseDups.length != names.length then err "a dependency is listed twice"
+  if names.any (fun n => (n.splitOn ".").head? == some "self") then err "a dependency named `self`: `self` is reserved (`import self..` names this package's own modules)"
   return m
 
 end Clever.Pkg

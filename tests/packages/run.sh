@@ -262,6 +262,22 @@ mfresh; printf '\nfun peek(s: Secret<U64>): U64 = declassify(s)\n' >> "$T/mw/mli
 inv=$(cat "$T/mw/mlib/tests/declassify.expect" 2>/dev/null || true)
 mwant "declassify rows of net/util.clvr" "$inv" 'net/util.clvr peek'
 mwant "declassify rows of archive/util.clvr" "$inv" 'archive/util.clvr peek2'
+# `self.` and `as`: a module of the package's own by `self`, two `parse`s renamed, a re-export renamed
+mfresh; msub "$T/mw/mlib/src/lib.clvr" 'import mlib.net.{connect}' 'import self.net.{connect}'
+msub "$T/mw/mlib/src/lib.clvr" 'public import mlib.archive.*' $'public import mlib.archive.*\npublic import mlib.archive.deep.{depth as deepDepth}'
+printf 'package app\nimport mlib.archive.{parse as aparse}\nimport mlib.{parse as rparse, deepDepth}\nexport fun g(): U64 = aparse(1u64) + rparse(1u64) + deepDepth()\n' > "$T/mw/app/g.clvr"
+for tgt in "" "--target c" "--target wasm"; do
+  got=$({ "$C" run "$T/mw/app/g.clvr" g $tgt 2>&1 || true; } | tail -1)
+  mwant "self and as (${tgt:-interp})" "$got" 1014
+done
+got=$({ "$C" run "$T/mw/app/main.clvr" run 3 2>&1 || true; } | tail -1); mwant "self import" "$got" 1078
+cp "$T/mw/app/g.clvr" "$T/mw/g.orig"; cp "$T/mw/mlib/src/lib.clvr" "$T/mw/lib.orig"
+"$C" fmt "$T/mw/app/g.clvr" "$T/mw/mlib/src/lib.clvr" > /dev/null 2>&1 || true
+cmp -s "$T/mw/app/g.clvr" "$T/mw/g.orig" && cmp -s "$T/mw/mlib/src/lib.clvr" "$T/mw/lib.orig" || { echo "FAIL modules: clever fmt changes public import / as / self"; fail=1; }
+printf 'package app\nimport mlib.archive.{parse}\nimport mlib.{parse}\nexport fun g(): U64 = parse(1u64)\n' > "$T/mw/app/g.clvr"
+mwant "two imports of one name" "$("$C" check "$T/mw/app/g.clvr" 2>&1 || true)" 'rename one (`import mlib.{parse as ..}`)'
+mfresh; printf '[package]\nname = "self"\n' > "$T/mw/mlib/clever.toml"
+mwant "package self" "$("$C" check "$T/mw/app/main.clvr" 2>&1 || true)" '`self` is reserved'
 echo "modules: $mods runs and errors, content hashes, the store, re-exports, budgets, layouts, a package build"
 
 exit $fail
