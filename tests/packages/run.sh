@@ -278,6 +278,19 @@ printf 'package app\nimport mlib.archive.{parse}\nimport mlib.{parse}\nexport fu
 mwant "two imports of one name" "$("$C" check "$T/mw/app/g.clvr" 2>&1 || true)" 'rename one (`import mlib.{parse as ..}`)'
 mfresh; printf '[package]\nname = "self"\n' > "$T/mw/mlib/clever.toml"
 mwant "package self" "$("$C" check "$T/mw/app/main.clvr" 2>&1 || true)" '`self` is reserved'
+# a budget covers the methods of a type and the instances of a generic it re-exports
+mfresh; mkdir -p "$T/mw/capdep"; printf '[package]\nname = "capdep"\n' > "$T/mw/capdep/clever.toml"
+printf 'package capdep\n\ndata Link(val p: U64)\nfun Link.send(&this, out: &mut Out, x: U64): U64 = x + this.p\nfun <T> pick(x: T, out: &mut Out): T = x\nfun mk(p: U64): Link = Link(p)\n' > "$T/mw/capdep/main.clvr"
+printf '[deps]\ncapdep = { path = "../capdep" }\n' >> "$T/mw/mlib/clever.toml"
+msub "$T/mw/mlib/src/lib.clvr" 'public import mlib.archive.*' $'public import mlib.archive.*\npublic import capdep.{mk, Link, pick}'
+printf '[package]\nname = "app"\n[deps]\nmlib = { path = "../mlib", caps = [] }\n' > "$T/mw/app/clever.toml"
+printf 'package app\nimport mlib.{mk, pick}\nfun main(io: Io) {\n  val c = mk(1u64)\n  val a = c.send(io.out, 2u64)\n  val b = pick(3u64, io.out)\n}\n' > "$T/mw/app/main.clvr"; rm -f "$T/mw/app/arch.clvr"
+out=$(cd "$T/mw/app" && "$OLDPWD/$C" lock . 2>&1 || true)
+mwant "a budget covers a re-exported type's methods" "$out" '(`capdep::Link$send` comes with `capdep::Link`, which it re-exports from `capdep`)'
+mwant "a budget covers a re-exported generic's instances" "$out" '(`capdep::pick<U64>` comes with `capdep::pick`, which it re-exports from `capdep`)'
+msub "$T/mw/mlib/src/lib.clvr" 'public import capdep.{mk, Link, pick}' 'public import capdep.{mk}'
+printf 'package app\nimport mlib.{mk}\nfun main(io: Io) {\n  val c = mk(1u64)\n  val a = c.send(io.out, 2u64)\n}\n' > "$T/mw/app/main.clvr"
+mwant "a budget covers methods of a type a re-exported function returns" "$(cd "$T/mw/app" && "$OLDPWD/$C" lock . 2>&1 || true)" '(a method of a type of `capdep`, which it re-exports from)'
 echo "modules: $mods runs and errors, content hashes, the store, re-exports, budgets, layouts, a package build"
 
 exit $fail

@@ -1,4 +1,5 @@
 import Clever.Core.Walk
+import Clever.Core.Caps
 import Clever.Proof.Sha256
 import Clever.Hash.Canon
 import Clever.Pkg.Resolve
@@ -419,14 +420,32 @@ def capUses (r : Resolved) (p : Program) : List (String × String × String) := 
     | some k => if k == r.rootPkg || k == "" then none else some k
     | none => none
   let mut out : List (String × String × String) := []
+  -- a record that holds a capability (`data Env(val net: Net)`, transitively) hands it to
+  -- whoever takes the record: the classes each holder carries
+  let mentions (tys c m : String) : Bool :=
+    (tys.splitOn s!"\"{m}\"").length > 1 || (tys.splitOn s!"\"{c}\"").length > 1
+  let holders := Core.Caps.capHolders p.datas p.caps
+  let mut held : List (String × List String) := holders.map (·, [])
+  for _ in [0:holders.length + 1] do
+    for h in holders do
+      let some d := p.datas.find? (·.name == h) | continue
+      let tys := reprStr (d.fields.map (·.ty)) ++ reprStr (d.variants.map fun v => v.fields.map (·.ty))
+      let mut cs : List String := (p.caps.filter fun (c, m) => mentions tys c m).map (·.1)
+      if (tys.splitOn "\"Io\"").length > 1 then cs := cs ++ p.worldCaps
+      for (h2, cs2) in held do
+        if h2 != h && (tys.splitOn s!"\"{h2}\"").length > 1 then cs := cs ++ cs2
+      held := held.map fun (x, old) => if x == h then (x, (old ++ cs).eraseDups) else (x, old)
   for f in p.funcs ++ p.generics do
     let some k := dep f.name | continue
     let tys := reprStr (f.params.map (·.ty)) ++ reprStr f.ret
     for (c, m) in p.caps do
-      if (tys.splitOn s!"\"{m}\"").length > 1 || (tys.splitOn s!"\"{c}\"").length > 1 then
+      if mentions tys c m then
         out := out ++ [(k, c, f.name)]
     if (tys.splitOn "\"Io\"").length > 1 then
       for c in p.worldCaps do out := out ++ [(k, c, f.name)]
+    for (h, cs) in held do
+      if (tys.splitOn s!"\"{h}\"").length > 1 then
+        for c in cs do out := out ++ [(k, c, f.name)]
     if f.isExtern then out := out ++ [(k, "extern", f.name)]
   for (k, items) in surface r p do
     for i in items do
