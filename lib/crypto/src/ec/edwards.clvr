@@ -1,5 +1,7 @@
 package crypto
 
+import self.field.MontField
+
 // Twisted Edwards curves a x^2 + y^2 = 1 + d x^2 y^2 over a field F, with scalars in S:
 // `module TwistedEdwards(F, S, A, D, GX, GY)` (SPEC-v3 §16.4). Ed448's curve
 // (RFC 8032 §5.2, a = 1) is the acceptance instance (lib/crypto/ed448.clvr).

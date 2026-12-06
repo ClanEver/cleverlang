@@ -1,5 +1,8 @@
 package std
 
+import self.math.*
+import self.collections.zeroBytes
+
 // Strings (SPEC-v3 §17.2): UTF-8 decoding and validation, a builder, integer formatting in
 // any base and padding, parsing with `Result` errors, search, split/join, trim, replace.
 // Offsets are byte offsets into `s.utf8`; lengths in characters say so. Float text is in

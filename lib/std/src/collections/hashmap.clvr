@@ -1,5 +1,7 @@
 package std
 
+import self.hash.*
+
 // `HashMap<K, V>` and `HashSet<K>` (SPEC-v3 §17.11): open addressing in the SwissTable layout
 // (Abseil's flat_hash_map, Rust's hashbrown). Keys are any type with `Hash` and `Eq`, values
 // any type a `Buf` holds (§2.13: records, `String`, `Bytes`, buffers included).

@@ -1,5 +1,8 @@
 package crypto
 
+import self.field.{MontField, QuadExt, CubicExt}
+import self.ec.ShortWeierstrass
+
 // BLS12-381 (draft-irtf-cfrg-pairing-friendly-curves-11 §4.2.1; the curve of Zcash and
 // Ethereum's consensus layer): the fields Fp, Fr and the tower Fp2, Fp6, Fp12, the groups
 // G1 over Fp and G2 over Fp2, and the optimal ate pairing e: G1 x G2 -> GT, all from the

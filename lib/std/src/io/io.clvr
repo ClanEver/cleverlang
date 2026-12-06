@@ -1,5 +1,8 @@
 package std
 
+import self.strings.byteFindTo
+import self.time.{DateTime, dateTimeOfUnix}
+
 // Buffered I/O (SPEC-v3 §17.12) over the standard capabilities of Clever/Prelude/io.clvr.
 // `Read` and `Write` are the byte streams: a file of `Fs` (`h` its handle), a connection of
 // `Net` (`h` the connection), standard input `In` and an output stream `Out` (`h` unused), and

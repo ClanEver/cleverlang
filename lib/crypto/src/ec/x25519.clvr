@@ -1,5 +1,7 @@
 package crypto
 
+import self.field.Safegcd
+
 // X25519 (RFC 7748): the Diffie-Hellman function on Curve25519.
 //
 // Field elements mod p = 2^255 - 19 are four 64-bit limbs, value = sum l[i] * 2^(64 i).

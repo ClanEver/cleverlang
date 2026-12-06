@@ -1,5 +1,8 @@
 package std
 
+import self.math.{ftFormat, ftFormat64At}
+import self.strings.parseF64
+
 // Dynamic JSON (RFC 8259, SPEC-v3 §17.5): a value, a parser that accepts any JSON text
 // (whitespace, any key order, duplicate keys kept in order, `\u` escapes with surrogate
 // pairs, nesting up to 128 levels) and a compact printer. Numbers are F64: parsed correctly
