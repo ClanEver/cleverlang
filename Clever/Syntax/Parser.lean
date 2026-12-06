@@ -1337,7 +1337,8 @@ def parseTraitRef (what : String) : P (Pos × String) := do
 Contract clauses (`requires e`, `ensures e [proof by ...]`, v1 §6) sit between the signature
 and the body, one per line. -/
 def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
-    (recv : Option String := none) (inTrait : Bool := false) : P FunDecl := do
+    (recv : Option String := none) (inTrait : Bool := false)
+    (implRecvTy : Option TypeExpr := none) : P FunDecl := do
   let after := if isExport then "after `export`" else if isExtern then "after `extern`"
     else if isInline then "after `inline`" else ""
   expect_ (.kw .fun) s!"`fun` {after}"
@@ -1365,7 +1366,7 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
   -- a receiver type with arguments, `fun Array<U8, 32>.f(this)` (SPEC-v3 §1.2): the
   -- function `Array$f` whose receiver has exactly that type; `fun <T> Box<T>.m(this, ..)`
   -- (SPEC-v3 §3.11 P2): an extension of a generic type, a generic function
-  let recvTy ← if (← peekTok) == .lt then do
+  let recvTy ← if recv.isNone && (← peekTok) == .lt then do
       let s ← get
       jumpTo (s.i - 1)
       let rt ← parseType
@@ -1374,11 +1375,13 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
       pure (some rt)
     else pure none
   let (name, params) ← if (← peekTok) == .dot then do
+      if let some r := recv then
+        failAt np s!"inside `{r}`'s body or `impl {r}`, write `fun m(..)` without repeating `{name}.`"
       bump_
       let (_, m) ← expectIdent s!"a member name after `{name}.`"
       pure (name ++ "$" ++ m, ← parseRecvParams np name recvTy)
     else match recv with
-      | some r => pure (name, ← parseRecvParams np r)
+      | some r => pure (name, ← parseRecvParams np r implRecvTy)
       | none => pure (name, ← parseParams)
   -- the result type may start the next line (`fun f(...)\n    : (U64, Bool) {`)
   let (rt, rk) ← peekPastNl
@@ -1473,6 +1476,59 @@ def parseFun (start : Pos) (isExport isExtern : Bool) (isInline : Bool := false)
   modify fun s => { s with loopInvs := outerInvs }
   return { pos := start, name, params, ret, body, isExport, isExtern, isInline, requires, ensures,
            decreases := dec, decreasesPos := decPos, tparams, bounds, loopInvs }
+
+/-- One method of an inherent `impl Head { .. }` block: `fun`, `inline fun`, `partial fun`,
+`unsafe [partial] fun`, `suspend fun`, `const fun`, `comptime [partial] fun`, or
+`operator fun`. Expands to `headName$method` with the impl's type parameters and bounds. -/
+def parseInherentImplMethod (headName : String) (headTy : TypeExpr)
+    (implTps : List (Pos × String)) (implBounds : List (String × List String)) : P FunDecl := do
+  let n ← peek
+  let mut isInline := false
+  let mut isPartial := false
+  let mut isUnsafe := false
+  let mut isSuspend := false
+  let mut isConst := false
+  let mut isComptime := false
+  let mut isOperator := false
+  match n.tok with
+  | .ident "private" | .ident "internal" | .ident "transparent" =>
+    failAt n.pos s!"visibility modifier `{n.tok.describe}` applies to top-level named declarations, not to methods inside `impl`"
+  | .ident "inline" => bump_; isInline := true
+  | .ident "partial" => bump_; isPartial := true
+  | .ident "unsafe" =>
+    bump_; isUnsafe := true
+    if (← peekTok) == .ident "partial" then bump_; isPartial := true
+  | .ident "suspend" => bump_; isSuspend := true
+  | .kw .const => bump_; isConst := true
+  | .ident "comptime" =>
+    bump_; isComptime := true
+    if (← peekTok) == .ident "partial" then bump_; isPartial := true
+  | .ident "operator" => bump_; isOperator := true
+  | .kw .fun => pure ()
+  | _ =>
+    failAt n.pos s!"expected `fun` or `{"}"}` in `impl {headName}`, got {n.tok.describe}"
+  unless (← peekTok) == .kw .fun do
+    failAt (← peek).pos s!"expected `fun` in `impl {headName}`, got {(← peekTok).describe}"
+  let f ← withNl false (parseFun n.pos false false isInline (some headName) false (some headTy))
+  if isOperator then
+    if ["Bool", "U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128", "Vec"].contains headName then
+      failAt f.pos s!"no operator may be declared for the built-in type `{headName}` (SPEC-v3 §3.4)"
+    let ops := ["plus", "minus", "times", "div", "rem", "unaryMinus", "get", "set"]
+    unless ops.contains f.name do
+      failAt f.pos s!"`{f.name}` is not an overloadable operator; they are {ops} (`==` comes from `Eq`, `<` from `Ord`)"
+  for (mp, mn) in f.tparams do
+    if implTps.any (·.2 == mn) then
+      failAt mp s!"method `{f.name}` redeclares type parameter `{mn}` from `impl`"
+  return { f with
+    name := headName ++ "$" ++ f.name,
+    tparams := implTps ++ f.tparams,
+    bounds := implBounds ++ f.bounds,
+    isPartial := f.isPartial || isPartial,
+    isUnsafe := f.isUnsafe || isUnsafe,
+    isSuspend := f.isSuspend || isSuspend,
+    isConst := f.isConst || isConst,
+    isComptime := f.isComptime || isComptime,
+    isOperator := f.isOperator || isOperator }
 
 /-- One member function of a `data`, `enum` or `value class` body (SPEC-v3 §1.2): `fun f(this,
 ..)` (also `inline fun`), the function `Name$f` whose first parameter is the receiver. -/
@@ -1733,10 +1789,9 @@ partial def parseDecl : P Decl := do
       | _ => failAt n.pos s!"expected `fun`, `const`, `law` or `{"}"}` in trait `{name}`, got {n.tok.describe}"
     return .trait { pos := t.pos, name, methods := ms.toList, supers, laws := laws.toList, tparams := tps }
   | .ident "impl" =>
-    -- `impl Trait for Head { fun .. }` (SPEC-v3 §3.4)
+    -- `impl Trait for Head { fun .. }` (SPEC-v3 §3.4) or inherent `impl Head { fun .. }`
     bump_
-    -- `impl<T: B> Tr for H<T>` (SPEC-v3 §3.4): a generic impl; `impl<T> Tr for T` is a
-    -- blanket impl (never allowed)
+    -- `impl<T: B> Tr for H<T>` / `impl<T: B> H<T>`: a generic impl; blanket impls are never allowed
     let mut tps : List (Pos × String) := []
     let mut bounds : List (String × List String) := []
     let lt ← peek
@@ -1754,8 +1809,38 @@ partial def parseDecl : P Decl := do
           bounds := bounds ++ [(tn, bs)]
         if (← peekTok) == .comma then bump_ else break
       expectCloseAngle "`>` to close the impl's type parameters"
+    -- Distinguish inherent `impl Head { .. }` from trait `impl Trait for Head { .. }`.
+    let headStart ← get
+    let inherent? : Option TypeExpr ← try
+        let ty ← parseType
+        let (nx, _) ← peekPastNl
+        if nx.tok == .lbrace then pure (some ty) else pure none
+      catch _ => pure none
+    if let some head := inherent? then
+      let headName ← match head with
+        | .named hp h =>
+          if tps.any (·.2 == h) then
+            failAt hp s!"`impl<..> {h}` with `{h}` a type parameter is not allowed; implement methods on a concrete or generic type"
+          pure h
+        | .app _ h _ => pure h
+        | .array _ _ _ => pure "Array"
+        | _ => failAt head.pos "expected a type name (such as `Ui`, `Box<T>`, or `Array<U8, 32>`) in `impl`"
+      skipNls
+      let ob ← expect .lbrace s!"`{"{"}` and the methods of `impl {headName}`"
+      let ms ← withNl false do
+        let mut ms : Array FunDecl := #[]
+        repeat
+          skipSeps
+          let n ← peek
+          if n.tok == .rbrace then bump_; break
+          if n.tok == .eof then
+            failAt n.pos s!"expected `{"}"}` to close `impl {headName}` opened at {ob.pos}"
+          ms := ms.push (← parseInherentImplMethod headName head tps bounds)
+        return ms.toList
+      return .impl { pos := t.pos, trait := "", head, methods := ms, tparams := tps, bounds }
+    set headStart
     let (_, tr) ← parseTraitRef "a trait name after `impl`"
-    expect_ (.kw .for) s!"`for` and the implementing type in `impl {tr}`"
+    expect_ (.kw .for) s!"`for` (trait impl) or `{"{"}` (inherent impl) after `{tr}`"
     let head ← parseType
     if let .named _ h := head then
       if tps.any (·.2 == h) then
@@ -2141,7 +2226,8 @@ def startsDeclAt (s : PState) (k : Nat) : Bool :=
   match t with
   | .kw .const | .kw .data | .kw .fun | .kw .export | .kw .extern | .kw .law | .kw .enum => true
   | .attr a _ => a != "unroll" && a != "rolled"
-  | .ident "module" | .ident "instance" | .ident "trait" | .ident "impl" => (n matches .ident _)
+  | .ident "module" | .ident "instance" | .ident "trait" => (n matches .ident _)
+  | .ident "impl" => (n matches .ident _) || n == .lt
   | .ident "actor" | .ident "locked" | .ident "value" | .ident "cap" => n == .ident "class"
   | .ident "partial" | .ident "inline" | .ident "pure" | .ident "comptime" | .ident "kernel"
   | .ident "operator" | .ident "macro" | .ident "suspend" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
@@ -2196,7 +2282,8 @@ def startsDecl : P Bool := do
   return match t with
   | .kw .const | .kw .data | .kw .fun | .kw .export | .kw .extern | .kw .law | .kw .enum => true
   | .attr a _ => a != "unroll" && a != "rolled"
-  | .ident "module" | .ident "instance" | .ident "trait" | .ident "impl" => (n matches .ident _)
+  | .ident "module" | .ident "instance" | .ident "trait" => (n matches .ident _)
+  | .ident "impl" => (n matches .ident _) || n == .lt
   | .ident "actor" | .ident "locked" | .ident "value" => n == .ident "class"
   | .ident "partial" | .ident "inline" | .ident "pure" | .ident "comptime"
   | .ident "operator" | .ident "macro" | .ident "suspend" => n == .kw .fun || n == .kw .extern || n == .ident "partial"
