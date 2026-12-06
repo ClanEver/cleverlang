@@ -1047,9 +1047,17 @@ def wasmCFlags : List String :=
    "-Wl,--export=__heap_base", "-Wl,--export=__data_end"]
 
 /-- Extra clang flags a generated wasm32 C file asks for: `-msimd128` for a module that
-holds a `Vec` (SPEC-v1 §7.4); scalar modules stay wasm MVP. -/
+holds a `Vec` (SPEC-v1 §7.4; scalar modules stay wasm MVP), and `-Wl,-z,stack-size=N` when a
+module's static call-DAG shadow-stack depth exceeds the default 64 KiB. -/
 def wasmCExtraFlags (csrc : String) : List String :=
-  if (csrc.splitOn Backend.C.simd128Marker).length > 1 then ["-msimd128"] else []
+  let simd := if (csrc.splitOn Backend.C.simd128Marker).length > 1 then ["-msimd128"] else []
+  let stack := match csrc.splitOn Backend.C.wasmStackSizePrefix with
+    | _ :: rest :: _ =>
+      match rest.splitOn " */" with
+      | n :: _ => if !n.isEmpty && n.all Char.isDigit then [s!"-Wl,-z,stack-size={n}"] else []
+      | _ => []
+    | _ => []
+  simd ++ stack
 
 /-- Default optimization flags of the LLVM wasm route (`CLEVER_WASM_CFLAGS` replaces them).
 The `__int128` C route was fastest with `-O3 -mllvm -inline-threshold=100`. On this route,
