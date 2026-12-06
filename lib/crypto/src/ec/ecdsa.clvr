@@ -1,5 +1,7 @@
 package crypto
 
+import self.field.MontField
+
 // ECDSA verification and ECDH on secp256k1 (SEC 2 §2.4.1), P-256 and P-384 (FIPS 186-4
 // §D.1.2.3, §D.1.2.4; SEC 2 secp256r1 and secp384r1), as instances of the curve kit's
 // `ShortWeierstrass` (lib/crypto/weierstrass.clvr) over `MontField` base and scalar fields

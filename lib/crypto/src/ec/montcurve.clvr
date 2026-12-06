@@ -1,5 +1,7 @@
 package crypto
 
+import self.field.MontField
+
 // Montgomery curves B v^2 = u^3 + A u^2 + u over a field F and their x-only scalar
 // multiplication, the Montgomery ladder of RFC 7748 §5: `module MontgomeryLadder(F, A24,
 // BITS)` with A24 = (A - 2) / 4 (plain integer, F.W limbs) and BITS the number of scalar

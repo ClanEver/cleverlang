@@ -662,8 +662,8 @@ def isExportDecl : Decl → Bool
 
 def gnameOf (opts : Options) (rootPkg : String) (f : PFile) (d : Decl) (vis : Vis) : String :=
   if isExternDecl d then d.name
-  -- the standard library's names are the language's (`Monoid` is what `par reduce` looks
-  -- up, SPEC-v3 §5.4): package `std` keeps its public names
+  -- the standard library's public/internal names are the language's (`Monoid` for `par reduce`,
+  -- `Hash` for `@derive(Hash)`): visibility and imports are still enforced per module under `src/`
   else if f.seg.pkg == "std" && vis != .priv then d.name
   else if f.seg.isEntry && !opts.wholePackage then d.name
   else if opts.wholePackage && f.seg.pkg == rootPkg && vis != .priv && (f.seg.mod.isEmpty || isExportDecl d) then d.name
@@ -893,19 +893,22 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
       let m ← env.name i.modulePos i.module
       return .inst { i with name := gn i.name, module := m, args := ← i.args.mapM env.expr }
     | .trait tr => do
-      let inner := env.bind ["This"]
+      let supers ← tr.supers.mapM (env.name tr.pos)
+      let inner := env.bind ("This" :: tr.tparams.map (·.2))
       let methods ← tr.methods.mapM fun m => inner.func m m.name keepProofs
-      return .trait { tr with name := gn tr.name, methods }
+      return .trait { tr with name := gn tr.name, supers, methods }
     | .impl im => do
       let trait ← env.name im.pos im.trait
-      let head ← env.ty im.head
-      let inner := env.bind ["This"]
+      let tenv := env.bind (im.tparams.map (·.2))
+      let bounds ← im.bounds.mapM fun (tv, trs) => return (tv, ← trs.mapM (env.name im.pos))
+      let head ← tenv.ty im.head
+      let inner := tenv.bind ["This"]
       let methods ← im.methods.mapM fun m => inner.func m m.name keepProofs
       -- the proofs an impl gives for its trait's laws go like those of a `law`: another
       -- file's are dropped (its laws stay stated for this program, unproven), since the
       -- renamed and possibly sealed (SPEC-v3 §8.1) definitions they name do not unfold here
       let laws := if keepProofs || opts.depLaws then im.laws else []
-      return .impl { im with trait, head, methods, laws }
+      return .impl { im with trait, bounds, head, methods, laws }
   let (d', refs) ← act.run #[]
   return (d', refs.toList.eraseDups)
 
