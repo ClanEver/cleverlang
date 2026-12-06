@@ -59,7 +59,8 @@ capabilities (`Tuple$2<Net, Net>`, SPEC-v3 §4.4 `split`) is renamed argument by
 (`Tuple$2<NetAt, NetAt>`). -/
 def instName (m : List (String × String)) (n : String) : String :=
   if !n.contains '<' then (m.lookup n).getD n else Id.run do
-    let isId (c : Char) := c.isAlphanum || c == '_' || c == '$'
+    -- a global name of a package's or module's capability (`pkg::/net::C`) is one word
+    let isId (c : Char) := c.isAlphanum || c == '_' || c == '$' || c == ':' || c == '/'
     let flush (out w : String) : String := out ++ ((m.lookup w).getD w)
     let mut out := ""
     let mut w := ""
@@ -261,7 +262,9 @@ left out (a host build is code only; they are proven in model mode). -/
 
 /-- The host symbol of member `C$m`. -/
 def hostSymbol (c : String) (f : Func) : String :=
-  f.hostSymbol.getD (c ++ "_" ++ (f.name.drop (c.length + 1)).toString)
+  -- a capability of a package (`pkg::/net::C`): a C identifier (`pkg___net__C_m`)
+  let cId := String.ofList (c.toList.map fun ch => if ch.isAlphanum || ch == '_' then ch else '_')
+  f.hostSymbol.getD (cId ++ "_" ++ (f.name.drop (c.length + 1)).toString)
 
 /-- Does contract clause `e` of `f` read a capability? Contracts see a capability
 parameter as its model (§4.6), so this asks whether `e` names such a parameter. -/

@@ -1,0 +1,9 @@
+// spec-mutate with an in-source test: the condition mutated to `true` is caught by the test
+// only (the law holds either way).
+fun clamp(x: U64): U64 = if (x > 100u64) { 100u64 } else { x }
+
+law clampLe(x: U64): clamp(x) <= 100u64
+
+test "clamp keeps small values" {
+  checkEq(clamp(7u64), 7u64)
+}

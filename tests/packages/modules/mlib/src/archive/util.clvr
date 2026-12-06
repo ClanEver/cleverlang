@@ -1,0 +1,7 @@
+package mlib
+
+import mlib.net.{netSecret}
+import mlib.archive.deep.{depth}
+
+// Module `mlib.archive`: an `internal` name of a sibling module is visible here.
+fun parse(x: U64): U64 = x * 2u64 + netSecret() + depth()

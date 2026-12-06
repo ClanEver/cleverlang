@@ -1,0 +1,11 @@
+package app
+
+import mlib.{fetch, Conn, parse}
+import mlib.net.{connect}
+import mlib.archive.deep.*
+
+// A flat package using a package with modules: a re-exported name (`fetch` from `mlib.net`),
+// a module imported directly and one with `.*`. `parse` is the root module's own, which
+// wins over the `parse` its `public import mlib.archive.*` re-exports.
+// fetch(3) = 30 + 1 = 31; parse(5) = 1005; connect(4).port = 40; depth() = 2: 1078.
+export fun run(x: U64): U64 = fetch(x) + parse(x + 2u64) + connect(x + 1u64).port + depth()

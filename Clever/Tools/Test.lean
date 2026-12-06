@@ -1,5 +1,6 @@
 import Clever.Driver
 import Clever.Tools.Gen
+import Clever.Proof.Key
 
 /-!
 # Clever.Tools.Test — `clever test` (SPEC-v1 §11.1)
@@ -245,31 +246,188 @@ def LawResult.json (r : LawResult) : String :=
      (if r.why.isEmpty then [] else [s!"\"message\": {jsonStr r.why}"]) ++
      (if r.cex.isEmpty then [] else ["\"counterexample\": { " ++ cex ++ " }"])) ++ " }"
 
-/-- `clever test F.clv [--law NAME] [--n 1000] [--seed S] [--json]`. Exit 0 if no law
-fails, 4 if one does, 2 if a law could not be run at all. -/
-def cmdTest (file : String) (law : Option String) (n seed : Nat) (json : Bool) : IO UInt32 := do
-  let src ← try Driver.loadSource file catch e => IO.eprintln s!"clever: cannot read {file}: {e}"; return 2
-  let h ← match Driver.frontend src >>= (Harness.build ·) with
+/-! ## In-source tests (SPEC-v3 §8.11) -/
+
+/-- The program of `src` with its tests lowered (`Syntax.Tests.lower`), checked, and the tests. -/
+def frontendTests (src : String) : Except String (Program × List Syntax.Tests.TestCase) :=
+  (do
+    let (ast, r?) ← Driver.parseResolved src (keepTests := true)
+    let (ast', cases) ← Syntax.Tests.lower ast
+    let core ← Driver.checkAst ast'
+    pure (← Driver.sealPackages src core r?, cases)).mapError (Pkg.relocate src)
+
+/-- `line:col` of a position of the program's text, in its own file (`Pkg.relocate`). -/
+def placeOf (src : String) (p : Clever.Pos) (what : String) : String :=
+  Pkg.relocate src s!"{p.line}:{p.col}: {what}"
+
+/-- The outcome of one test. -/
+structure TestResult where
+  name   : String
+  /-- `ok`, `fail`, `untested` or `error`. -/
+  status : String
+  inputs : Nat := 0
+  lines  : List String := []
+  deriving Inhabited
+
+/-- Run test `t` (on `n` generated inputs of `seed` when it has parameters). -/
+def Harness.runTest (h : Harness) (src : String) (t : Syntax.Tests.TestCase) (n seed : Nat) :
+    TestResult := Id.run do
+  let base : TestResult := { name := t.name, status := "ok" }
+  let some f := h.core.findFunc? t.fn | return { base with status := "error", lines := ["the lowered test is missing (a compiler bug)"] }
+  if let some q := f.params.find? fun q => !h.gen.canGen q.ty then
+    return { base with status := "untested", lines := [s!"no generator for parameter `{q.name}: {q.ty}`"] }
+  let env := h.core.recordEnv
+  let inputs := if f.params.isEmpty then [[]] else h.gen.inputs (f.params.map (·.ty)) n seed
+  let shownArgs (args : List Value) : List String :=
+    (f.params.zip args).map fun (q, a) => s!"  {q.name} = {a.render}"
+  let mut ran := 0
+  for args0 in inputs do
+    let args := (f.params.zip args0).map fun (q, x) => fitTo env q.ty x
+    ran := ran + 1
+    match h.call t.fn args with
+    | .error e => return { base with status := "error", inputs := ran, lines := [e] }
+    | .ok r =>
+      match r.outcome with
+      | .error reason =>
+        return { base with status := "fail", inputs := ran,
+                           lines := [placeOf src t.pos s!"the test traps ({reason})"] ++ shownArgs args }
+      | .ok (.uint _ 0) => pure ()
+      | .ok (.uint _ code) =>
+        let c := (t.checks.find? (·.code == code)).getD default
+        let mut ls := [placeOf src c.pos s!"{c.kind} failed"]
+        if let some pr := c.probe then
+          match h.call pr args with
+          | .ok { outcome := .ok (.tuple [a, b]), .. } =>
+            ls := ls ++ (if c.kind == "checkEq" then [s!"  got  {a.render}", s!"  want {b.render}"]
+              else [s!"  left  {a.render}", s!"  right {b.render}"])
+          | _ => pure ()
+        return { base with status := "fail", inputs := ran, lines := ls ++ shownArgs args }
+      | .ok v => return { base with status := "error", inputs := ran, lines := [s!"the test returned {v.render} (a compiler bug)"] }
+    -- each `checkTrap`: its probe must trap
+    for c in t.checks.filter (·.kind == "checkTrap") do
+      let some pr := c.probe | continue
+      match h.call pr args with
+      | .error e => return { base with status := "error", inputs := ran, lines := [e] }
+      | .ok r =>
+        match r.outcome with
+        | .error reason =>
+          if let some want := c.reason then
+            unless (toString reason).contains want do
+              let ls := [placeOf src c.pos s!"checkTrap: it trapped with `{reason}`, not `{want}`"] ++ shownArgs args
+              return { base with status := "fail", inputs := ran, lines := ls }
+        | .ok v =>
+          let ls := [placeOf src c.pos s!"checkTrap: the expression did not trap (it gave {v.render})"] ++ shownArgs args
+          return { base with status := "fail", inputs := ran, lines := ls }
+  return { base with inputs := ran }
+
+/-- The laws `clever prove` proved for exactly this source: the proven entries of the
+manifest beside `file` (`F.proofs.json`) when its source hash is `src`'s. -/
+def provenLaws (file src : String) : IO (List String) := do
+  let m := Driver.stripSourceExt file ++ ".proofs.json"
+  unless ← System.FilePath.pathExists m do return []
+  let (_, h, entries) := Proof.parseManifestFull (← IO.FS.readFile m)
+  if h != Proof.sourceHash src then return []
+  return (entries.filter (·.status.startsWith "proven")).map (·.name)
+
+/-- Counts of a run of `clever test`. -/
+structure TestTotals where
+  laws    : Nat := 0
+  lawsOk  : Nat := 0
+  proven  : Nat := 0
+  tests   : Nat := 0
+  failed  : Nat := 0
+  errors  : Nat := 0
+  untested : Nat := 0
+
+/-- `clever test` of one file: its tests, then its laws (those `clever prove` proved for this
+source are skipped unless `all`). Prints the report; returns the counts. -/
+def testFile (file : String) (law : Option String) (n seed : Nat) (json all : Bool) :
+    IO (Option TestTotals) := do
+  let src ← try Driver.loadSource file catch e => IO.eprintln s!"clever: cannot read {file}: {e}"; return none
+  let (core, tests) ← match frontendTests src with
+    | .ok r => pure r
+    | .error e => IO.eprintln (Driver.formatError file e); return some { errors := 1 }
+  let h ← match Harness.build core with
     | .ok h => pure h
-    | .error e => IO.eprintln (Driver.formatError file e); return 1
+    | .error e => IO.eprintln (Driver.formatError file e); return some { errors := 1 }
   if let some l := law then
-    unless h.cases.any (·.name == l) do
-      IO.eprintln s!"clever test: {file} has no law named `{l}`"
-      return 2
-  let results := h.testAll n seed law
+    unless h.cases.any (·.name == l) || tests.any (·.name == l) do
+      IO.eprintln s!"clever test: {file} has no law named `{l}` (nor a test)"
+      return none
+  let proven ← if all then pure [] else provenLaws file src
+  let mut tot : TestTotals := {}
+  -- tests
+  let tests := tests.filter fun t => law.all (· == t.name)
+  let tres := tests.map (h.runTest src · n seed)
+  -- laws
+  let cases := h.cases.filter fun c => law.all (· == c.name) && !c.name.startsWith Syntax.Tests.fnPrefix
+  let skipped := cases.filter (proven.contains ·.name)
+  let results := (cases.filter (!proven.contains ·.name)).map (h.testLaw · n seed)
   if json then
-    IO.println ("{ \"source\": " ++ jsonStr file ++ s!", \"seed\": {seed}, \"n\": {n},\n  \"laws\": [\n    " ++
-      ",\n    ".intercalate (results.map (·.json)) ++ " ] }")
+    let tj := tres.map fun r =>
+      "{ " ++ s!"\"test\": {jsonStr r.name}, \"status\": {jsonStr r.status}, \"inputs\": {r.inputs}" ++
+      (if r.lines.isEmpty then "" else s!", \"message\": {jsonStr ("\n".intercalate r.lines)}") ++ " }"
+    IO.println ("{ \"source\": " ++ jsonStr file ++ s!", \"seed\": {seed}, \"n\": {n},\n  \"tests\": [\n    " ++
+      ",\n    ".intercalate tj ++ " ],\n  \"proven\": [" ++ ", ".intercalate (skipped.map (jsonStr ·.name)) ++
+      "],\n  \"laws\": [\n    " ++ ",\n    ".intercalate (results.map (·.json)) ++ " ] }")
   else
+    for r in tres do
+      match r.status with
+      | "ok" => IO.println s!"ok test \"{r.name}\"{if r.inputs > 1 then s!" ({r.inputs} inputs)" else ""}"
+      | "fail" =>
+        IO.println s!"FAIL test \"{r.name}\""
+        for l in r.lines do
+          -- a position in a file of its own (`3:5: ..`) gets the file's name
+          let l := if (l.get 0).isDigit then file ++ ":" ++ l else l
+          IO.println (if l.startsWith " " then l else "  " ++ l)
+      | st => IO.println s!"{st} test \"{r.name}\": {"; ".intercalate r.lines}"
+    for c in skipped do IO.println s!"proven law {c.name} (skipped; --all runs it)"
     for r in results do
       for l in r.lines file n seed do IO.println l
-    let count (s : String) := (results.filter (·.status == s)).length
-    IO.println (s!"{results.length} laws: {count "ok"} ok, {count "fail"} failed, " ++
-      s!"{count "untested"} untested" ++
-      (if count "error" > 0 then s!", {count "error"} could not be run" else "") ++
-      " (tested, not proven)")
-  if results.any (·.status == "fail") then return 4
-  if results.any (·.status == "error") then return 2
+  tot := { tot with tests := tres.length, laws := results.length, proven := skipped.length,
+                    lawsOk := (results.filter (·.status == "ok")).length,
+                    failed := (tres.filter (·.status == "fail")).length + (results.filter (·.status == "fail")).length,
+                    errors := (tres.filter (·.status == "error")).length + (results.filter (·.status == "error")).length,
+                    untested := (tres.filter (·.status == "untested")).length + (results.filter (·.status == "untested")).length }
+  return some tot
+
+/-- `clever test [F | DIR] [--law NAME] [--n 1000] [--seed S] [--json] [--all]`: the tests
+and laws of one file, or of every source file of the package in `DIR` (each file as the entry,
+so each module's tests and laws, SPEC-v3 §8.1). Exit 0 if nothing fails, 4 if something does,
+2 if something could not be run (1: a compile error). -/
+def cmdTest (path : String) (law : Option String) (n seed : Nat) (json : Bool) (all : Bool := false) :
+    IO UInt32 := do
+  let files ← if ← System.FilePath.isDir path then
+      let dir : System.FilePath := path
+      unless ← (dir / Pkg.manifestFile).pathExists do
+        IO.eprintln s!"clever test: {path} is a directory without {Pkg.manifestFile}"
+        return 2
+      pure ((← Pkg.sourcesOf dir).map (·.1.toString))
+    else pure [path]
+  let mut tot : TestTotals := {}
+  let mut compileErr := false
+  for f in files do
+    if files.length > 1 && !json then IO.println s!"== {f}"
+    match ← testFile f law n seed json all with
+    | none => return 2
+    | some t =>
+      if t.errors > 0 && t.tests + t.laws == 0 then compileErr := true
+      tot := { tot with laws := tot.laws + t.laws, lawsOk := tot.lawsOk + t.lawsOk, proven := tot.proven + t.proven, tests := tot.tests + t.tests,
+                        failed := tot.failed + t.failed, errors := tot.errors + t.errors, untested := tot.untested + t.untested }
+  unless json do
+    if tot.tests == 0 && tot.proven == 0 then
+      -- a file of laws only: the summary as before tests
+      IO.println (s!"{tot.laws} laws: {tot.lawsOk} ok, {tot.failed} failed, " ++
+        s!"{tot.untested} untested" ++
+        (if tot.errors > 0 then s!", {tot.errors} could not be run" else "") ++
+        " (tested, not proven)")
+    else
+    IO.println (s!"{tot.tests} tests, {tot.laws} laws tested, {tot.proven} proven laws skipped: {tot.failed} failed" ++
+      (if tot.untested > 0 then s!", {tot.untested} untested" else "") ++
+      (if tot.errors > 0 then s!", {tot.errors} could not be run" else "") ++ " (tested, not proven)")
+  if tot.failed > 0 then return 4
+  if compileErr then return 1
+  if tot.errors > 0 then return 2
   return 0
 
 end Clever.Tools

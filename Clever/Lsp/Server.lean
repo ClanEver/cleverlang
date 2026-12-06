@@ -158,6 +158,8 @@ def tokIndex (toks : Array Syntax.Token) : Std.HashMap Pos Nat := Id.run do
 
 /-- `X.get` → `get`, `Point$sum` → `sum`. -/
 def shortName (n : String) : String :=
+  -- a global name (`mlib::/net::fetch`): its last part
+  let n := ((n.splitOn "::").getLast?).getD n
   let a := ((n.splitOn "$").getLast?).getD n
   ((a.splitOn ".").getLast?).getD a
 
