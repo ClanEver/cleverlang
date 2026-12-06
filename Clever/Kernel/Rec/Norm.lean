@@ -44,6 +44,13 @@ theorem isVal_ok (c : Nat → Val → Res) (A : Env) :
 
 def norm1Op1Base (o : Op1) (a : Tm) : Tm :=
   match a with
+  | .trap T =>
+    match o with
+    | .bnot | .isTag _ => .trap .bool
+    | .not => .trap T
+    | .cast v => .trap (.bv v)
+    | .extract _ len => .trap (.bv len)
+    | _ => .op1 o a
   | .lit v =>
     match o.eval v with
     | some r => .lit r
@@ -68,6 +75,11 @@ def norm1Op1 (o : Op1) : Tm → Tm
 
 def norm1Op2Base (o : Op2) (a b : Tm) : Tm :=
   match a, b with
+  | .trap T, _ =>
+    match o with
+    | .eq | .cmp _ => .trap .bool
+    | .bin _ => .trap T
+    | _ => .op2 o a b
   | .lit x, .lit y =>
     match o.eval x y with
     | some r => .lit r
@@ -83,11 +95,18 @@ def norm1Op2Base (o : Op2) (a b : Tm) : Tm :=
     | _ => .op2 o a b
   | _, _ => if o = .eq ∧ a = b ∧ a.isVal = true then .lit (.bool true) else .op2 o a b
 
-/-- The normal form of a binary operation. Equality is not pushed into a left-hand `if`
-(`(if c then Some(i) else None) == None` to an `if` of two comparisons, `op2_ite`): splitting
-the comparison into branches kept `simp` from closing loop invariant steps whose claims compare
-such a term (`tests/kernel/facts.clvr`, `merge`), and no law needed it. -/
-def norm1Op2 (o : Op2) (a b : Tm) : Tm := norm1Op2Base o a b
+/-- Push equality against a small value term into a left-hand `if` (e.g. `(if c then Some(i)
+else None) == None`), deciding constructor comparisons per branch without unfolding callees.
+Because `norm1Op2Base` collapses `trap == b` to `trap`, checked-arithmetic assertions
+`(if c then x else trap) == b` normalize to `if c then (x == b) else trap`, which `toWord`
+still translates as `.assert`. -/
+def norm1Op2 (o : Op2) (a b : Tm) : Tm :=
+  match a with
+  | .ite c x y =>
+    if o == .eq && b.isVal && b.size ≤ 8 then
+      .ite c (norm1Op2 o x b) (norm1Op2 o y b)
+    else norm1Op2Base o (.ite c x y) b
+  | _ => norm1Op2Base o a b
 
 def norm1Ite (c a b : Tm) : Tm :=
   match c with
@@ -107,6 +126,7 @@ theorem norm1Op1Base_exact (c : Nat → Val → Res) (A : Env) (o : Op1) (a : Tm
     denWith c A (norm1Op1Base o a) = denWith c A (.op1 o a) := by
   unfold norm1Op1Base
   split
+  · split <;> simp [denWith, Res.bind]
   · rename_i v
     split
     · rename_i r hr; simp [denWith, Res.bind, hr, Res.ofOption]
@@ -179,6 +199,7 @@ theorem norm1Op2Base_exact (c : Nat → Val → Res) (A : Env) (o : Op2) (a b : 
     denWith c A (norm1Op2Base o a b) = denWith c A (.op2 o a b) := by
   unfold norm1Op2Base
   split
+  · split <;> simp [denWith, Res.bind]
   · rename_i x y
     split
     · rename_i r hr; simp [denWith, Res.bind, hr, Res.ofOption]
@@ -228,8 +249,15 @@ theorem norm1Op2Base_exact (c : Nat → Val → Res) (A : Env) (o : Op2) (a b : 
     · rfl
 
 theorem norm1Op2_exact (c : Nat → Val → Res) (A : Env) (o : Op2) (a b : Tm) :
-    denWith c A (norm1Op2 o a b) = denWith c A (.op2 o a b) :=
-  norm1Op2Base_exact c A o a b
+    denWith c A (norm1Op2 o a b) = denWith c A (.op2 o a b) := by
+  induction a with
+  | ite cnd x y _ ihx ihy =>
+    simp only [norm1Op2]
+    split
+    · rw [← op2_ite]
+      simp only [denWith, ihx, ihy]
+    · exact norm1Op2Base_exact c A o _ b
+  | _ => simp only [norm1Op2]; exact norm1Op2Base_exact c A o _ b
 
 theorem norm1Ite_exact (c : Nat → Val → Res) (A : Env) (cnd a b : Tm) :
     denWith c A (norm1Ite cnd a b) = denWith c A (.ite cnd a b) := by
