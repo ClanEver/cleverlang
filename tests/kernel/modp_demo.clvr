@@ -82,7 +82,11 @@ law mlkem_fqMontRed_spec(x: U32): x >= 3329u32 << 16 ||
 
 law mlkem_fqShoup_spec(a: U16, w: U16, ws: U16):
   w >= MLKEM_Q || ws.toU32() != (w.toU32() << 16) / 3329 ||
-  (fqShoup(a, w, ws) < MLKEM_2Q && fqShoup(a, w, ws).toU32() % 3329 == (a.toU32() * w.toU32()) % 3329)
+  (fqShoup(
+    a,
+    w,
+    ws
+  ) < MLKEM_2Q && fqShoup(a, w, ws).toU32() % 3329 == (a.toU32() * w.toU32()) % 3329)
   proof by modp
 
 law mlkem_fqBarrett_spec(x: U16): fqBarrett(x) == x % MLKEM_Q

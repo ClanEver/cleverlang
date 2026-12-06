@@ -221,10 +221,16 @@ export fun dequeGrowNamed(c: U64, mode: U64): U64 {
     }
     while (d.size() < c) decreases (c - d.size()) {
       v = v + 1u64
-      if ((mode & 2u64) != 0u64) { d.pushFront(Named(v, "n${v}")) } else { d.pushBack(Named(v, "n${v}")) }
+      if ((mode & 2u64) != 0u64) { d.pushFront(Named(
+        v,
+        "n${v}"
+      )) } else { d.pushBack(Named(v, "n${v}")) }
     }
     v = v + 1u64
-    if ((mode & 1u64) != 0u64) { d.pushFront(Named(v, "g${v}")) } else { d.pushBack(Named(v, "g${v}")) }
+    if ((mode & 1u64) != 0u64) { d.pushFront(Named(
+      v,
+      "g${v}"
+    )) } else { d.pushBack(Named(v, "g${v}")) }
     h = h *% 31u64 +% namedAll(d)
     h = h *% 31u64 +% namedOr(d.popFront())
     h = h *% 31u64 +% namedOr(d.popBack())

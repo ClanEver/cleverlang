@@ -893,7 +893,14 @@ private fun searchRank(c: U8): U8 {
   0u8
 }
 
-private inline fun bytesFind64(h: &Bytes, n: &Bytes, i: U64, last: U64, v1: Vec<U8, 64>, v2: Vec<U8, 64>): U64? {
+private inline fun bytesFind64(
+  h: &Bytes,
+  n: &Bytes,
+  i: U64,
+  last: U64,
+  v1: Vec<U8, 64>,
+  v2: Vec<U8, 64>
+): U64? {
   var m = maskBits(Vec<U8, 64>.loadLe(h, i).eq(v1) & Vec<U8, 64>.loadLe(h, i + last).eq(v2))
   while (m != 0u64) decreases (m) {
     val j = i + ctz(m).toU64()
@@ -1198,12 +1205,31 @@ fun hexEncode(b: &Bytes): String {
   val blocks = b.len / 16u64
   val table = Vec<U8, 16>(48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102)
   for (i, src in b.sub(0u64, blocks * 16u64).chunksExact(16),
-         dst in out.sub(0u64, blocks * 32u64).chunksExact(32)) {
+    dst in out.sub(0u64, blocks * 32u64).chunksExact(32)) {
     val v = Vec<U8, 16>.loadLe(src, 0u64)
     val hi = lookup16(table, v >> 4)
     val lo = lookup16(table, v & Vec<U8, 16>.splat(15u8))
     shuffle2(hi, lo, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23).storeLe(dst, 0u64)
-    shuffle2(hi, lo, 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31).storeLe(dst, 16u64)
+    shuffle2(
+      hi,
+      lo,
+      8,
+      24,
+      9,
+      25,
+      10,
+      26,
+      11,
+      27,
+      12,
+      28,
+      13,
+      29,
+      14,
+      30,
+      15,
+      31
+    ).storeLe(dst, 16u64)
   }
   var i = blocks * 16u64
   while (b.len - i >= 4u64) decreases (b.len - i) {
@@ -1235,7 +1261,7 @@ fun hexDecode(text: &Bytes): Result<Bytes, U64> {
   val blocks = text.len / 32u64
   var valid = true
   for (i, src in text.sub(0u64, blocks * 32u64).chunksExact(32),
-         dst in out.sub(0u64, blocks * 16u64).chunksExact(16)) {
+    dst in out.sub(0u64, blocks * 16u64).chunksExact(16)) {
     val first = hexDigits16(Vec<U8, 16>.loadLe(src, 0u64))
     val next = hexDigits16(Vec<U8, 16>.loadLe(src, 16u64))
     if (maxLane(first | next) >= 16u8) { valid = false; break }
@@ -1651,11 +1677,11 @@ law utf8_dec_4_bad2(b0: U8, b1: U8, b2: U8, b3: U8):
 // four bytes, the third a continuation byte, the fourth not
 law utf8_dec_4_bad3(b0: U8, b1: U8, b2: U8, b3: U8):
   if (!(b0 < 240u8) && !(b0 > 244u8) && !(b2 < 128u8) && !(b2 > 191u8) &&
-    (b3 < 128u8 || b3 > 191u8)) {
-    utf8DecodeCanonical(b0, b1, b2, b3)
-  } else {
-    true
-  }
+      (b3 < 128u8 || b3 > 191u8)) {
+  utf8DecodeCanonical(b0, b1, b2, b3)
+} else {
+  true
+}
   proof by
     cases b0 < 240u8
     cases b0 > 244u8
@@ -1668,11 +1694,11 @@ law utf8_dec_4_bad3(b0: U8, b1: U8, b2: U8, b3: U8):
 // four bytes, both continuation bytes in range
 law utf8_dec_4_cont(b0: U8, b1: U8, b2: U8, b3: U8):
   if (!(b0 < 240u8) && !(b0 > 244u8) && !(b2 < 128u8) && !(b2 > 191u8) && !(b3 < 128u8) &&
-    !(b3 > 191u8)) {
-    utf8DecodeCanonical(b0, b1, b2, b3)
-  } else {
-    true
-  }
+      !(b3 > 191u8)) {
+  utf8DecodeCanonical(b0, b1, b2, b3)
+} else {
+  true
+}
   proof by
     cases b0 < 240u8
     cases b0 > 244u8
@@ -1718,7 +1744,7 @@ private fun byteIsDigit(x: U64, shift: U64): Bool {
 
 law is_eight_digits_spec(x: U64):
   isEightDigits(x) ==
-    (byteIsDigit(x, 0u64) && byteIsDigit(x, 8u64) && byteIsDigit(x, 16u64) &&
+  (byteIsDigit(x, 0u64) && byteIsDigit(x, 8u64) && byteIsDigit(x, 16u64) &&
       byteIsDigit(x, 24u64) && byteIsDigit(x, 32u64) && byteIsDigit(x, 40u64) &&
       byteIsDigit(x, 48u64) && byteIsDigit(x, 56u64))
   proof by bv
@@ -1754,8 +1780,8 @@ law not_digit_mask_spec(w: U64): notDigitFirstOk(w)
 // d0 * 1000 + d1 * 100 + d2 * 10 + d3.
 law four_value_spec(d0: U8, d1: U8, d2: U8, d3: U8):
   d0 >= 10u8 || d1 >= 10u8 || d2 >= 10u8 || d3 >= 10u8 ||
-    fourValue(d0.toU64() | (d1.toU64() << 8) | (d2.toU64() << 16) | (d3.toU64() << 24)) ==
-      d0.toU64() *% 1000u64 +% d1.toU64() *% 100u64 +% d2.toU64() *% 10u64 +% d3.toU64()
+  fourValue(d0.toU64() | (d1.toU64() << 8) | (d2.toU64() << 16) | (d3.toU64() << 24)) ==
+  d0.toU64() *% 1000u64 +% d1.toU64() *% 100u64 +% d2.toU64() *% 10u64 +% d3.toU64()
   proof by bv
 
 law utf8_valid_ref(b: Bytes): utf8ValidAsRef(b)

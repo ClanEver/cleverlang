@@ -6,7 +6,7 @@ const TBL: Array<U64, 4> = [1u64, 2u64, 3u64, 4u64]
 fun wrong(x: U64): U64
   ensures result < 4u64
     proof by bv
-= x & 7u64
+  = x & 7u64
 
 fun noproof(x: U64): U64
   ensures result < 4u64

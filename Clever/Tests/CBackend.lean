@@ -560,7 +560,13 @@ open Clever.Core in
 #guard contains (outOf progsModule) "struct clv_ret_u64_u64 divmod2("
 #guard contains (outOf progsModule) "extern uint64_t host_mix(uint64_t a0, uint32_t a1);"
 #guard contains (outOf progsModule) "__builtin_trap(); /* index out of bounds */"
-#guard contains (outOf progsModule) "__builtin_trap(); /* unreachable: fell off the end */"
+-- a body that may fall off its end (it ends in a loop) gets a trap after it; one whose every
+-- path returns or traps (each function of `progsModule`) gets none (`mayFallOff`)
+def fallsOff : Func := fn "falls_off" [0] [u64]
+  [mkLocal 0 "x" u64, mkLocal 1 "big" bool_]
+  [.loop "l" [.bin 1 .ugt .w64 (lc 0) (i64 1), .ite (lc 1) [.ret [lc 0]] [], .br "l"]]
+#guard contains (outOf (one fallsOff)) "__builtin_trap(); /* unreachable: fell off the end */"
+#guard !contains (outOf progsModule) "fell off the end"
 #guard contains (outOf progsModule) "static _Alignas(2) __attribute__((unused)) const uint8_t clv_d0_tbl[32]"
 #guard !contains (outOf progsModule) "unused_seg"     -- unreferenced data is not printed
 #guard contains (outOf progsModule) "(uint64_t)(((clv_u128)v0_a * v1_b) >> 64)"

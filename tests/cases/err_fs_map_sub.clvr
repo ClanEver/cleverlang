@@ -3,7 +3,7 @@ fun main(io: Io): U8 {
   val (out, err, inp, fs, clock, rng, net, args) = io
   var keep = Bytes()
   fs.withMappedFile(b"f") { b ->
-    keep = b.sub(0u64, 1u64)
+      keep = b.sub(0u64, 1u64)
     0u64
   }
   0u8

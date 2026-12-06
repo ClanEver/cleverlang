@@ -61,7 +61,13 @@ suspend fun recvExactAsync(net: &mut Net, c: U64, buf: &mut Bytes): U64 {
 
 // Receive up to `buf.len` bytes from connection `c` with a deadline timeout in milliseconds.
 // Returns bytes received (0 on EOF), `netAgain` on timeout, or `fsFail` on error.
-suspend fun recvWithTimeoutAsync(net: &mut Net, clock: &mut Clock, c: U64, buf: &mut Bytes, ms: U64): U64 {
+suspend fun recvWithTimeoutAsync(
+  net: &mut Net,
+  clock: &mut Clock,
+  c: U64,
+  buf: &mut Bytes,
+  ms: U64
+): U64 {
   if (net.setNonBlock(c) == fsFail) { return fsFail }
   val dl = clock.deadlineMs(ms)
   while (true) {

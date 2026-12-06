@@ -77,9 +77,9 @@ limit, else the trap `stack overflow` (`__builtin_trap()`, status 14 with `--tra
 The limit is a hidden last parameter: the function's body is the C function `clv_g_NAME`, and
 `NAME` itself is a wrapper that passes `clv_stack_limit()` (`stackPrelude`), so that a call
 from one recursive function to another is one compare and no thread-local access. Every other
-function is printed as without the check. The wasm32 dialect has none (the engine's own call
-stack limit traps, and the shadow stack is placed first), and freestanding C rejects
-recursion. The check is tested, not proven: the reserve below the limit (`stackReserve`) is an
+function is printed as without the check. In the wasm32 dialect the limit is the bottom of
+the module's own stack, which the linker places first (`stackPreludeWasm`); the engine's call
+stack limit may end a recursion before it. Freestanding C rejects recursion. The check is tested, not proven: the reserve below the limit (`stackReserve`) is an
 estimate of the frames clang makes.
 
 ## Checks
@@ -267,6 +267,8 @@ structure FCtx where
   mayTrap : Std.HashMap String Unit := {}
   /-- The function has a stack check, so the limit is its parameter `clv_sl`. -/
   guarded : Bool := false
+  /-- The wasm32 function checks its own shadow-stack pointer (`CLV_WASM_STACK_OOB()`). -/
+  wasmStackCheck : Bool := false
   /-- Pointer locals whose every write is the address of a data segment, with the smallest
   alignment of those segments: a scaled index from them is printed as typed pointer
   arithmetic (`addrExpr`). -/
@@ -312,6 +314,8 @@ structure MCtx where
   mayTrap : Std.HashMap String Unit := {}
   /-- The functions with a stack check (module doc, "Stack checks"). -/
   guarded : Std.HashSet String := {}
+  /-- The wasm32 functions with a shadow-stack check (`wasmStackChecked`). -/
+  wasmStackCheck : Std.HashSet String := {}
   /-- `-g`: the file of the `#line` directives (`HostOpts.debugFile`). -/
   debugFile : Option String := none
   /-- The functions of the module, for `TailCall.normalize`; empty when none is `musttail`. -/
@@ -1205,6 +1209,7 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
                      freestanding := mc.freestanding,
                      readOnly := f.readOnly, trapRet := mc.trapRet, mayTrap := mc.mayTrap,
                      guarded := mc.guarded.contains f.name,
+                     wasmStackCheck := mc.wasmStackCheck.contains f.name,
                      aligned := dataAligned mc f, tailCalls,
                      flt := if mc.wasm then {} else floatLocals f }
   let body : M Unit := do
@@ -1242,11 +1247,13 @@ def emitFunc (mc : MCtx) (cname : String) (f : Func) : Except String (List Strin
   -- breakpoint on the function stops
   let entryLine := if mc.debugFile.isSome then (st.out.find? (·.startsWith "#line ")).toList else []
   -- the stack check and the wrapper that passes the limit (module doc, "Stack checks")
-  let check := if !fc.guarded then [] else
+  let check := if fc.guarded || fc.wasmStackCheck then
+    let cond := if fc.wasmStackCheck then "CLV_WASM_STACK_OOB()" else "CLV_STACK_LOW(clv_sl)"
     let trap := if fc.trapRet then
         s!"\{ clv_trap_set({TrapReason.stackOverflow.status}u); {zeroReturn f.results} }"
       else "__builtin_trap();"
-    [s!"  if (CLV_STACK_LOW(clv_sl)) {trap} /* {TrapReason.stackOverflow} */"]
+    [s!"  if ({cond}) {trap} /* {TrapReason.stackOverflow} */"]
+  else []
   let wrapper ← if !fc.guarded then pure [] else
     let args := (f.params.filterMap fun p => (locals.get? p).map lname) ++ ["clv_stack_limit()"]
     let call := s!"{guardName cname}({", ".intercalate args});"
@@ -1686,6 +1693,10 @@ def tasksPrelude : List String := [
 line). Modules without a `Vec` stay wasm MVP (SPEC-v1 §7.4). -/
 def simd128Marker : String := "/* clever: this module uses Vec; compile with -msimd128 */"
 
+/-- Marker comment prefix printed into wasm32 C when the module's static call-DAG shadow-stack
+frame depth exceeds the default 64 KiB (`Driver.wasmCExtraFlags` passes `-Wl,-z,stack-size=N`). -/
+def wasmStackSizePrefix : String := "/* clever:wasm-stack-size="
+
 /-- Every instruction of a body, nested ones included. -/
 partial def flatInsts (is : List Inst) : List Inst := is.flatMap fun i => match i with
   | .block _ b | .loop _ b => i :: flatInsts b
@@ -1894,6 +1905,52 @@ partial def stackReserve (m : Flow.Module) (guarded : Std.HashSet String) : Nat 
   let fixed := if host || m.funcs.any (·.name == "clv$sched$run") then 256 else 64
   return (2 * worst + 1023) / 1024 * 1024 + fixed * 1024
 
+/-- The wasm32 functions that get a shadow-stack check: when the module has recursion (`recs`
+non-empty), every function in `recs` and every callee reachable from `recs` (so a non-recursive
+helper with a large frame called from deep recursion traps cleanly before touching memory).
+Non-recursive modules (e.g. `@noabort`) have statically bounded stacks and get no checks. -/
+def wasmStackChecked (m : Flow.Module) (recs : Std.HashSet String) : Std.HashSet String := Id.run do
+  if recs.isEmpty then return {}
+  let byName : Std.HashMap String Func := m.funcs.foldl (fun h f => h.insert f.name f) {}
+  let mut seen := recs
+  let mut work := recs.toList
+  while !work.isEmpty do
+    let n :: rest := work | break
+    work := rest
+    if let some f := byName.get? n then
+      for c in CallGraph.callees f do
+        if !seen.contains c then
+          seen := seen.insert c
+          work := c :: work
+  return seen
+
+/-- Static wasm32 shadow-stack depth along the longest acyclic call path in `m` (bytes of
+`alloca`s rounded to 16 B plus alignment slack and 64 B per frame that allocates). -/
+partial def wasmStaticStack (m : Flow.Module) : Nat := Id.run do
+  let byName : Std.HashMap String Func := m.funcs.foldl (fun h f => h.insert f.name f) {}
+  let frameOf (f : Func) : Nat :=
+    let allocas := (flatInsts f.body).foldl (fun n i => match i with
+      | .alloca _ size al => n + ((size + 15) / 16) * 16 + (if al > 16 then al else 0)
+      | _ => n) 0
+    if allocas == 0 then 0 else allocas + 64
+  let rec depth (n : String) (path : List String) : StateM (Std.HashMap String Nat) Nat := do
+    if path.contains n then return 0
+    if let some k := (← get).get? n then return k
+    let some f := byName.get? n | return 0
+    let mut best := 0
+    for c in (CallGraph.callees f).eraseDups do
+      best := max best (← depth c (n :: path))
+    let k := frameOf f + best
+    modify (·.insert n k)
+    return k
+  let mut memo : Std.HashMap String Nat := {}
+  let mut worst := 0
+  for f in m.funcs do
+    let (k, memo') := (depth f.name []).run memo
+    memo := memo'
+    worst := max worst k
+  return worst
+
 /-- The stack limit of a unit with stack checks (module doc, "Stack checks"; SPEC-v3 §2.5):
 the bounds of the calling thread's stack, asked once per thread, plus the reserve. The entry
 of a recursion reads two thread-locals; the recursion itself compares with its parameter.
@@ -1994,6 +2051,25 @@ def stackPrelude (reserve : Nat) : List String := [
   "  __UINTPTR_TYPE__ sp = (__UINTPTR_TYPE__)__builtin_frame_address(0);",
   "  return __builtin_expect(sp - clv_stk_limit < clv_stk_size, 1) ? clv_stk_limit : clv_stack_limit_slow(sp);",
   "}",
+  ""]
+
+/-- The shadow-stack check of the wasm32 dialect: `wasm-ld --stack-first` places the module's
+linear-memory stack at `[__stack_low, __stack_high)`. Every function's prologue subtracts its
+exact frame size from `__stack_pointer` before running the body; if that subtraction crossed
+below `__stack_low`, unsigned 32-bit arithmetic wraps it above `__stack_high` (so
+`(sp - low) > (high - low)` is exact with zero reserve wasted and zero approximation for any
+frame size, catching overflow before the body touches stack memory). `__builtin_frame_address(0)`
+reads `global.get __stack_pointer` and allocates no frame of its own. -/
+def stackPreludeWasm : List String := [
+  "/* shadow-stack checks (SPEC-v3 §2.5): wasm-ld `--stack-first` places the module's",
+  "   linear-memory stack at [__stack_low, __stack_high). If a function's prologue",
+  "   subtracted past __stack_low, __stack_pointer wrapped above __stack_high (unsigned). */",
+  "extern unsigned char __stack_low, __stack_high;",
+  "static inline __attribute__((always_inline, unused)) int clv_wasm_stack_oob(__UINTPTR_TYPE__ sp) {",
+  "  __UINTPTR_TYPE__ low = (__UINTPTR_TYPE__)&__stack_low;",
+  "  return (sp - low) > ((__UINTPTR_TYPE__)&__stack_high - low);",
+  "}",
+  "#define CLV_WASM_STACK_OOB() __builtin_expect(clv_wasm_stack_oob((__UINTPTR_TYPE__)__builtin_frame_address(0)), 0)",
   ""]
 
 /-- The trap flag of a `--trap=return` unit (SPEC-v3 §2.4). -/
@@ -2502,11 +2578,15 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
   let m := if wrapped.isEmpty then m else
     { m with funcs := m.funcs.map fun f =>
         if (wrapped.lookup f.name).isSome then { f with export_ := none } else f }
-  -- the recursive functions: each gets a stack check in native code (SPEC-v3 §2.5)
-  let guarded := if wasm then {} else stackGuarded m
+  -- the recursive functions: each gets a stack check in native code (SPEC-v3 §2.5);
+  -- in wasm32, recursive functions and their callees check that `__stack_pointer` stayed in
+  -- `[__stack_low, __stack_high]` after the prologue (no wrapper or hidden parameter needed)
+  let recs := stackGuarded m
+  let guarded := if wasm then {} else recs
+  let wasmStackCheck := if wasm then wasmStackChecked m recs else {}
   if freestanding && !guarded.isEmpty then
     throw s!"C backend (--freestanding): recursion is forbidden in freestanding mode, there is no stack check (recursive: {", ".intercalate (CallGraph.recursiveNames m)})"
-  let mayTrap := if host.trapReturn then trapClosure m guarded else {}
+  let mayTrap := if host.trapReturn then trapClosure m (if wasm then wasmStackCheck else guarded) else {}
   let mut globals : Std.HashMap String Unit := {}
   let mut imports : Std.HashMap String (String × Import) := {}
   for (im, k) in m.imports.zipIdx do
@@ -2555,7 +2635,7 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
   let mc : MCtx := { funcs, imports, datas, dataAlign, wasm, freestanding,
                      debugFile := host.debugFile,
                      count := if count then some fidx else none,
-                     trapRet := host.trapReturn, mayTrap, guarded
+                     trapRet := host.trapReturn, mayTrap, guarded, wasmStackCheck,
                      funcList := if m.funcs.any (·.musttail) then m.funcs else [],
                      scrubFns, ditFns, scrubMeasured, scrubMarks := !scrubMeasured.isEmpty,
                      hw := hwPlan }
@@ -2696,7 +2776,17 @@ def emitCWith (dialect : Dialect) (m : Flow.Module) (count : Bool := false)
       ["#ifndef CLEVER_CHECK_ASSUMES",
        "#error \"built with --check-elisions: compile with -DCLEVER_CHECK_ASSUMES\"",
        "#endif", ""] else []) ++
-    (if guarded.isEmpty then [] else stackPrelude (stackReserve m guarded)) ++
+    (if !wasmStackCheck.isEmpty then stackPreludeWasm
+     else if !guarded.isEmpty then stackPrelude (stackReserve m guarded)
+     else []) ++
+    (if wasm then
+       let need := wasmStaticStack m
+       let eff := if host.debugFile.isSome then 2 * need else need
+       if eff > 65536 then
+         let pages := ((eff + 65535) / 65536) * 65536
+         [s!"{wasmStackSizePrefix}{pages} */", ""]
+       else []
+     else []) ++
     (if parNames.isEmpty || wasm then [] else parPrelude ++ [""]) ++
     (if tasksPar then tasksPrelude ++ [""] else []) ++
     (let hws := (m.funcs.filterMap (·.hw)).eraseDups.filterMap Prim.Hw.find?

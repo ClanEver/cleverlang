@@ -7,17 +7,17 @@
 
 // ---- NVMe 2.0 Opcodes ----
 const NVME_ADMIN_IDENTIFY: U8 = 0x06u8
-const NVME_NVM_FLUSH: U8      = 0x00u8
-const NVME_NVM_WRITE: U8      = 0x01u8
-const NVME_NVM_READ: U8       = 0x02u8
+const NVME_NVM_FLUSH: U8 = 0x00u8
+const NVME_NVM_WRITE: U8 = 0x01u8
+const NVME_NVM_READ: U8 = 0x02u8
 
 // Admin Identify CNS values
-const NVME_CNS_NAMESPACE: U32  = 0x00u32
+const NVME_CNS_NAMESPACE: U32 = 0x00u32
 const NVME_CNS_CONTROLLER: U32 = 0x01u32
 
 // NVM Read/Write CDW12 control bits
 const NVME_RW_FUA: U32 = 0x4000_0000u32  // Force Unit Access (bit 30)
-const NVME_RW_LR: U32  = 0x8000_0000u32  // Limited Retry (bit 31)
+const NVME_RW_LR: U32 = 0x8000_0000u32   // Limited Retry (bit 31)
 
 // NVMe Controller MMIO Doorbell Base (`0x1000` + stride * idx)
 const NVME_DOORBELL_BASE: U64 = 0x1000u64
@@ -94,9 +94,9 @@ inline fun getLe32_64(buf: &Array<U8, 64>, off: U64): U32
   requires off <= 60u64
 {
   buf[off].toU32() |
-  (buf[off + 1u64].toU32() << 8u32) |
-  (buf[off + 2u64].toU32() << 16u32) |
-  (buf[off + 3u64].toU32() << 24u32)
+    (buf[off + 1u64].toU32() << 8u32) |
+    (buf[off + 2u64].toU32() << 16u32) |
+    (buf[off + 3u64].toU32() << 24u32)
 }
 
 inline fun getLe64_64(buf: &Array<U8, 64>, off: U64): U64
@@ -118,9 +118,9 @@ inline fun getLe32_16(buf: &Array<U8, 16>, off: U64): U32
   requires off <= 12u64
 {
   buf[off].toU32() |
-  (buf[off + 1u64].toU32() << 8u32) |
-  (buf[off + 2u64].toU32() << 16u32) |
-  (buf[off + 3u64].toU32() << 24u32)
+    (buf[off + 1u64].toU32() << 8u32) |
+    (buf[off + 2u64].toU32() << 16u32) |
+    (buf[off + 3u64].toU32() << 24u32)
 }
 
 // ---- Pure Word-Level NVMe 2.0 Bit-Layout Codecs (kernel-verified by `proof by bv`) ----
@@ -263,7 +263,8 @@ export fun nvme_decode_sqe(raw: &NvmeSqeRaw): NvmeSqe {
 // Build an NVMe Admin Identify SQE (opcode 0x06).
 @noabort(strict)
 export fun nvme_build_identify(cid: U16, nsid: U32, prp1: U64, cns: U32): NvmeSqeRaw {
-  val cmd = NvmeSqe(NVME_ADMIN_IDENTIFY, 0u8, cid, nsid, prp1, 0u64, cns, 0u32, 0u32, 0u32, 0u32, 0u32)
+  val cmd =
+    NvmeSqe(NVME_ADMIN_IDENTIFY, 0u8, cid, nsid, prp1, 0u64, cns, 0u32, 0u32, 0u32, 0u32, 0u32)
   nvme_encode_sqe(cmd)
 }
 
@@ -364,7 +365,7 @@ export fun nvme_ring_doorbell(mmio: &mut Mmio, doorbellIdx: U64, val16: U16): Bo
   if (doorbellIdx > 1023u64) { return false }
   val off = NVME_DOORBELL_BASE + (doorbellIdx << 2u64)
   mmio.withWindowBool(off, 4u64, false) { db ->
-    db.fenceWrite()
+      db.fenceWrite()
     db.write32(0u64, val16.toU32())
     true
   }
@@ -401,12 +402,12 @@ law nvme_cqe_dw3_roundtrip(
 ):
   sct >= 8u8 || crd >= 4u8 || (
     nvme_cqe_dw3_cid(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == cid &&
-    nvme_cqe_dw3_phase(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == phase &&
-    nvme_cqe_dw3_sc(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == sc &&
-    nvme_cqe_dw3_sct(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == sct &&
-    nvme_cqe_dw3_crd(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == crd &&
-    nvme_cqe_dw3_more(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == more &&
-    nvme_cqe_dw3_dnr(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == dnr
+      nvme_cqe_dw3_phase(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == phase &&
+      nvme_cqe_dw3_sc(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == sc &&
+      nvme_cqe_dw3_sct(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == sct &&
+      nvme_cqe_dw3_crd(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == crd &&
+      nvme_cqe_dw3_more(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == more &&
+      nvme_cqe_dw3_dnr(nvme_cqe_pack_dw3(cid, phase, sc, sct, crd, more, dnr)) == dnr
   )
   proof by bv
 
@@ -416,7 +417,7 @@ law nvme_cqe_phase_and_status_exact(
   sct >= 8u8 || (
     (nvme_cqe_dw3_phase(nvme_cqe_pack_dw3(cid, phase, sc, sct, 0u8, false, false)) == expected) ==
       (phase == expected) &&
-    nvme_cqe_dw3_is_ok(nvme_cqe_pack_dw3(cid, phase, sc, sct, 0u8, false, false)) ==
+      nvme_cqe_dw3_is_ok(nvme_cqe_pack_dw3(cid, phase, sc, sct, 0u8, false, false)) ==
       (sc == 0u8 && sct == 0u8)
   )
   proof by bv

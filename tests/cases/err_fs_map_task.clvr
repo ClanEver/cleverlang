@@ -2,7 +2,7 @@
 suspend fun main(io: Io) {
   val (out, err, inp, fs, clock, rng, net, args) = io
   fs.withMappedFile(b"f") { b ->
-    scope { spawn { out.printU64(b.len) } }
+      scope { spawn { out.printU64(b.len) } }
     0u64
   }
 }

@@ -146,7 +146,8 @@ cap class Clock models ClockAt {
 
   // two clocks for two concurrent users (attenuation: consumes this one); the model gives
   // each its own sequence of readings. The hosts read the time; `next` counts readings.
-  fun split(this): (Clock, Clock) = (Clock(0, 2u64 *% this.stream +% 1u64), Clock(0, 2u64 *% this.stream +% 2u64))
+  fun split(this): (Clock, Clock) =
+    (Clock(0, 2u64 *% this.stream +% 1u64), Clock(0, 2u64 *% this.stream +% 2u64))
 }
 
 // suspend the current task for at least `ms` milliseconds (OS timer wheel natively,
@@ -193,7 +194,8 @@ cap class Rng models RngAt {
   extern fun fill(&mut this, buf: &mut Bytes): U64 = "clever_io_random_fill"
 
   // two independent random streams for two concurrent users (attenuation: consumes this one)
-  fun split(this): (Rng, Rng) = (Rng(0, 2u64 *% this.stream +% 1u64), Rng(0, 2u64 *% this.stream +% 2u64))
+  fun split(this): (Rng, Rng) =
+    (Rng(0, 2u64 *% this.stream +% 1u64), Rng(0, 2u64 *% this.stream +% 2u64))
 }
 
 // ---- files ------------------------------------------------------------------------------
@@ -384,7 +386,10 @@ cap class Fs models FsAt {
   // two file system views for two concurrent users (attenuation: consumes this one);
   // both keep this view's directory confinement and read-only flag with independent streams
   fun split(this): (Fs, Fs) =
-    (Fs(this.dir, this.ro, 0, 2u64 *% this.stream +% 1u64), Fs(this.dir, this.ro, 0, 2u64 *% this.stream +% 2u64))
+    (
+      Fs(this.dir, this.ro, 0, 2u64 *% this.stream +% 1u64),
+      Fs(this.dir, this.ro, 0, 2u64 *% this.stream +% 2u64)
+    )
   // `body` run with the view confined to the directory `path`, lent for the call; this view
   // is usable again afterwards (its operation count includes the lent view's)
   fun withUnder(&mut this, path: &Bytes, body: (&mut Fs) -> U64): U64 {
@@ -425,7 +430,8 @@ cap class Fs models FsAt {
     var r = 0u64
     // the view is dropped at the end of this block, before the host releases its memory
     val whole = {
-      val view = if (this.mapDirect(id) == 1u64) { this.mapView(id, n) } else { this.mapCopy(id, n) }
+      val view =
+        if (this.mapDirect(id) == 1u64) { this.mapView(id, n) } else { this.mapCopy(id, n) }
       val ok = view.len == n
       if (ok) { r = body(view) }
       ok
@@ -574,18 +580,21 @@ cap class Net models NetAt {
   extern fun udpBind(&mut this, addr: &Bytes, port: U64): U64 = "clever_net_udp_bind"
   // sends datagram `src` to `host`:`port` (IPv4, IPv6 or hostname): bytes sent, `netAgain`
   // when non-blocking and would block, or `fsFail` on error
-  extern fun udpSendTo(&mut this, s: U64, host: &Bytes, port: U64, src: &Bytes): U64 = "clever_net_udp_send_to"
+  extern fun udpSendTo(&mut this, s: U64, host: &Bytes, port: U64, src: &Bytes): U64 =
+    "clever_net_udp_send_to"
   // receives a datagram into `buf` and writes the sender's address (`1.2.3.4:5678` or
   // `[::1]:5678`, zero-padded) into `peer`: datagram bytes received, `netAgain` when
   // non-blocking and empty, or `fsFail` on error
-  extern fun udpRecvFrom(&mut this, s: U64, buf: &mut Bytes, peer: &mut Bytes): U64 = "clever_net_udp_recv_from"
+  extern fun udpRecvFrom(&mut this, s: U64, buf: &mut Bytes, peer: &mut Bytes): U64 =
+    "clever_net_udp_recv_from"
   // the port a UDP socket is bound to (0 on failure)
   extern fun udpPort(&mut this, s: U64): U64 = "clever_net_udp_port"
   // closes a UDP socket (0 on success, `fsFail` on error)
   extern fun udpClose(&mut this, s: U64): U64 = "clever_net_udp_close"
   // a listener bound with `SO_REUSEPORT` + `SO_REUSEADDR` (allows multiple worker loops to
   // accept directly on the same address and port; 0 on failure)
-  extern fun listenReusePort(&mut this, addr: &Bytes, port: U64): U64 = "clever_net_listen_reuseport"
+  extern fun listenReusePort(&mut this, addr: &Bytes, port: U64): U64 =
+    "clever_net_listen_reuseport"
   // non-blocking `accept`: connection handle, `netAgain` if none ready, 0 on error / EOF
   extern fun acceptNonBlock(&mut this, l: U64): U64 = "clever_net_accept_nb"
   // ensures handle `h` is non-blocking (lock-free no-op once set; 0 on success, `fsFail` on error)
@@ -610,7 +619,8 @@ cap class Net models NetAt {
 
   // two networks for two concurrent users (attenuation: consumes this one); the model
   // divides the answers into two independent sequences
-  fun split(this): (Net, Net) = (Net(2u64 *% this.stream +% 1u64, 0), Net(2u64 *% this.stream +% 2u64, 0))
+  fun split(this): (Net, Net) =
+    (Net(2u64 *% this.stream +% 1u64, 0), Net(2u64 *% this.stream +% 2u64, 0))
 }
 
 // ---- M:N async network operations (OS kqueue/epoll reactor in `clv_tasks_run`) ----------

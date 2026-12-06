@@ -119,7 +119,12 @@ fun radixLeaf(a: &mut Slice<U64>, t: &mut Slice<U64>) requires (a.len == t.len) 
   for (d in 0u64 until 8u64) {
     val shift = 8u64 * d
     if (counts[d][(first >> shift) & 255u64] != n) {
-      if (inScratch) { radixPass(t, a, counts[d], shift) } else { radixPass(a, t, counts[d], shift) }
+      if (inScratch) { radixPass(
+        t,
+        a,
+        counts[d],
+        shift
+      ) } else { radixPass(a, t, counts[d], shift) }
       inScratch = !inScratch
     }
   }

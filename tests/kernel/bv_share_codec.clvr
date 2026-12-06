@@ -97,8 +97,8 @@ fun lenIf(v: U64, n: U64): U64 {
 }
 
 law roundtrip_if(v: U64, n: U64): v >= 0x100000000u64 || n < 1u64 || n > 8u64
-    || decIf(encIf(v, n), n) == (v | (lenIf(v, n) << 56))
+  || decIf(encIf(v, n), n) == (v | (lenIf(v, n) << 56))
   proof by bv
 law roundtrip_if_false(v: U64, n: U64): v >= 0x100000000u64 || n < 1u64 || n > 8u64
-    || decIf(encIf(v, n), n) == (v | (lenIf(v, n) << 57))
+  || decIf(encIf(v, n), n) == (v | (lenIf(v, n) << 57))
   proof by bv

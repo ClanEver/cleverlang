@@ -8,6 +8,16 @@ OUT=out/runtime-tests
 mkdir -p "$OUT"
 
 export ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"
+# LeakSanitizer under ASan is Linux-only (Apple clang's ASan aborts on detect_leaks=1);
+# on macOS, leak checking runs below via `/usr/bin/leaks --atExit` on the non-ASan builds.
+if [[ $(uname -s) == Linux ]]; then LEAKS=1; else LEAKS=0; fi
+run_leaks() {
+  if [[ $(uname -s) == Darwin ]]; then
+    leaks -quiet --atExit -- "$@"
+  else
+    "$@"
+  fi
+}
 export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
 export TSAN_OPTIONS="halt_on_error=1 exitcode=66"
 
@@ -32,23 +42,29 @@ CLEVER_THREADS=4 "$OUT/test_runtime_tsan"
 echo "== 3. test_heap STD + POISON + MAX + HOST (ASan + LSan + UBSan)"
 "$CC" "${WFLAGS[@]}" "${ASAN_FLAGS[@]}" -DTEST_MODE_STD -DCLEVER_HEAP_POISON \
   tests/runtime/test_heap.c -o "$OUT/test_heap_std_asan"
-ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" "$OUT/test_heap_std_asan"
+ASAN_OPTIONS="detect_leaks=$LEAKS:halt_on_error=1" "$OUT/test_heap_std_asan"
 
 "$CC" "${WFLAGS[@]}" -O2 -DTEST_MODE_STD -DCLEVER_HEAP_POISON \
   tests/runtime/test_heap.c -o "$OUT/test_heap_std_slab"
-"$OUT/test_heap_std_slab"
+run_leaks "$OUT/test_heap_std_slab"
 
 "$CC" "${WFLAGS[@]}" "${ASAN_FLAGS[@]}" -DTEST_MODE_MAX \
   tests/runtime/test_heap.c -o "$OUT/test_heap_max_asan"
-ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" "$OUT/test_heap_max_asan"
+ASAN_OPTIONS="detect_leaks=$LEAKS:halt_on_error=1" "$OUT/test_heap_max_asan"
 
 "$CC" "${WFLAGS[@]}" -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -DTEST_MODE_MAX \
   tests/runtime/test_heap.c -o "$OUT/test_heap_max_ubsan_slab"
-"$OUT/test_heap_max_ubsan_slab"
+run_leaks "$OUT/test_heap_max_ubsan_slab"
 
 "$CC" "${WFLAGS[@]}" "${ASAN_FLAGS[@]}" -DTEST_MODE_HOST \
   tests/runtime/test_heap.c -o "$OUT/test_heap_host_asan" -lpthread
-ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" "$OUT/test_heap_host_asan"
+ASAN_OPTIONS="detect_leaks=$LEAKS:halt_on_error=1" "$OUT/test_heap_host_asan"
+
+if [[ $(uname -s) == Darwin ]]; then
+  "$CC" "${WFLAGS[@]}" -O2 -DTEST_MODE_HOST \
+    tests/runtime/test_heap.c -o "$OUT/test_heap_host_opt" -lpthread
+  run_leaks "$OUT/test_heap_host_opt"
+fi
 
 echo "== 4. test_heap HOST (TSan)"
 "$CC" "${WFLAGS[@]}" "${TSAN_FLAGS[@]}" -DTEST_MODE_HOST \
@@ -58,10 +74,10 @@ echo "== 4. test_heap HOST (TSan)"
 echo "== 5. test_seq (-DCLEVER_RT_SEQUENTIAL, no -lpthread, ASan+LSan+UBSan & -O2)"
 "$CC" "${WFLAGS[@]}" "${ASAN_FLAGS[@]}" -DCLEVER_RT_SEQUENTIAL \
   tests/runtime/test_seq.c runtime/clever_rt.c -o "$OUT/test_seq_asan"
-ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" "$OUT/test_seq_asan"
+ASAN_OPTIONS="detect_leaks=$LEAKS:halt_on_error=1" "$OUT/test_seq_asan"
 "$CC" "${WFLAGS[@]}" -O2 -DCLEVER_RT_SEQUENTIAL \
   tests/runtime/test_seq.c runtime/clever_rt.c -o "$OUT/test_seq_opt"
-"$OUT/test_seq_opt"
+run_leaks "$OUT/test_seq_opt"
 
 echo "== 6. clever_prof.c (CLEVER_PROF_HZ=1 + ASan+UBSan)"
 cat > "$OUT/prof_driver.c" <<'C'

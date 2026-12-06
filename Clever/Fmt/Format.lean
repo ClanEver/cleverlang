@@ -662,7 +662,12 @@ def tokShape (src : String) : Except String (Array Tok × Array Bool) := do
     if t.tok == .newline then
       if nlAfter.size > 0 then nlAfter := nlAfter.set! (nlAfter.size - 1) true
     else
-      ts := ts.push t.tok
+      -- the code pieces of `"..${e}.."` carry where they start, which a line break before the
+      -- string moves (as it moves every token): compare their text only
+      let tok := match t.tok with
+        | .strLit texts codes => .strLit texts (codes.map fun (c, _, _) => (c, 0, 0))
+        | tok => tok
+      ts := ts.push tok
       nlAfter := nlAfter.push false
   return (ts, nlAfter)
 

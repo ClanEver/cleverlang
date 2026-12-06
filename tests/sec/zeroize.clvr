@@ -4,7 +4,8 @@
 // the expanded key unless the build erases it: tests/sec/zeroize_driver.c scans that
 // region for the words `key[i] ^ (i * 0x9E3779B97F4A7C15)` the frame held.
 
-fun expand(key: &Array<Secret<U64>, 4>, i: U64): Secret<U64> = key[i & 3u64] ^ (i *% 0x9E3779B97F4A7C15u64)
+fun expand(key: &Array<Secret<U64>, 4>, i: U64): Secret<U64> =
+  key[i & 3u64] ^ (i *% 0x9E3779B97F4A7C15u64)
 
 export fun seal(out: &mut Array<Secret<U64>, 4>, key: &Array<Secret<U64>, 4>) {
   var t: Array<Secret<U64>, 64> = [0; 64]

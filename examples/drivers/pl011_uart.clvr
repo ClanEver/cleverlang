@@ -6,15 +6,15 @@
 // with `clever c --freestanding --require-noabort` and `clang -ffreestanding -nostdlib`.
 
 // ---- ARM PrimeCell PL011 Register Map ----
-const PL011_DR: U64    = 0x00u64  // Data Register
-const PL011_RSR: U64   = 0x04u64  // Receive Status / Error Clear Register
-const PL011_FR: U64    = 0x18u64  // Flag Register
-const PL011_IBRD: U64  = 0x24u64  // Integer Baud Rate Divisor (16-bit)
-const PL011_FBRD: U64  = 0x28u64  // Fractional Baud Rate Divisor (6-bit)
+const PL011_DR: U64 = 0x00u64     // Data Register
+const PL011_RSR: U64 = 0x04u64    // Receive Status / Error Clear Register
+const PL011_FR: U64 = 0x18u64     // Flag Register
+const PL011_IBRD: U64 = 0x24u64   // Integer Baud Rate Divisor (16-bit)
+const PL011_FBRD: U64 = 0x28u64   // Fractional Baud Rate Divisor (6-bit)
 const PL011_LCR_H: U64 = 0x2Cu64  // Line Control Register
-const PL011_CR: U64    = 0x30u64  // Control Register
-const PL011_IMSC: U64  = 0x38u64  // Interrupt Mask Set/Clear Register
-const PL011_ICR: U64   = 0x44u64  // Interrupt Clear Register
+const PL011_CR: U64 = 0x30u64     // Control Register
+const PL011_IMSC: U64 = 0x38u64   // Interrupt Mask Set/Clear Register
+const PL011_ICR: U64 = 0x44u64    // Interrupt Clear Register
 
 const PL011_WINDOW_MIN: U64 = 0x48u64
 
@@ -26,13 +26,13 @@ const PL011_FR_RXFF: U32 = 0x40u32
 const PL011_FR_TXFE: U32 = 0x80u32
 
 // Line Control Register (LCR_H) bits
-const PL011_LCR_FEN: U32    = 0x10u32
+const PL011_LCR_FEN: U32 = 0x10u32
 const PL011_LCR_WLEN_8: U32 = 0x60u32
 
 // Control Register (CR) bits
 const PL011_CR_UARTEN: U32 = 0x0001u32
-const PL011_CR_TXE: U32    = 0x0100u32
-const PL011_CR_RXE: U32    = 0x0200u32
+const PL011_CR_TXE: U32 = 0x0100u32
+const PL011_CR_RXE: U32 = 0x0200u32
 
 const PL011_ICR_ALL: U32 = 0x07FFu32
 const PL011_RX_NONE: U32 = 0x0100u32
@@ -103,7 +103,7 @@ export fun pl011_init(mmio: &mut Mmio, uartClk: U64, baud: U64): Bool {
   if (!cfg.valid) { return false }
   mmio.withWindowBool(0u64, PL011_WINDOW_MIN, false) { dev ->
     // 1. Disable UART before modifying line/baud control registers
-    dev.write32(PL011_CR, 0u32)
+      dev.write32(PL011_CR, 0u32)
     dev.fenceFull()
     // 2. Clear pending interrupts and mask all IRQs (polled mode)
     dev.write32(PL011_ICR, PL011_ICR_ALL)
@@ -125,7 +125,7 @@ export fun pl011_init(mmio: &mut Mmio, uartClk: U64, baud: U64): Bool {
 @noabort(strict)
 export fun pl011_try_tx(mmio: &mut Mmio, byte: U8): Bool {
   mmio.withWindowBool(0u64, PL011_WINDOW_MIN, false) { dev ->
-    val fr = dev.read32(PL011_FR)
+      val fr = dev.read32(PL011_FR)
     if (pl011_tx_full(fr)) {
       false
     } else {
@@ -171,7 +171,7 @@ export fun pl011_tx_buf(mmio: &mut Mmio, buf: &Slice<U8>, maxSpinsPerByte: U32):
 @noabort(strict)
 export fun pl011_try_rx(mmio: &mut Mmio): U32 {
   mmio.withWindowU32(0u64, PL011_WINDOW_MIN, PL011_RX_NONE) { dev ->
-    val fr = dev.read32(PL011_FR)
+      val fr = dev.read32(PL011_FR)
     if (pl011_rx_empty(fr)) {
       PL011_RX_NONE
     } else {
@@ -204,7 +204,7 @@ export fun pl011_rx_buf(mmio: &mut Mmio, dst: &mut Slice<U8>): U64 {
 @noabort(strict)
 export fun pl011_is_tx_idle(mmio: &mut Mmio): Bool {
   mmio.withWindowBool(0u64, PL011_WINDOW_MIN, false) { dev ->
-    val fr = dev.read32(PL011_FR)
+      val fr = dev.read32(PL011_FR)
     pl011_tx_empty(fr) && !pl011_is_busy(fr)
   }
 }
@@ -229,7 +229,7 @@ export fun pl011_flush(mmio: &mut Mmio, maxSpins: U32): Bool {
 export fun pl011_read_flags_attenuated(mmio: Mmio): U32 {
   var m = mmio
   m.withWindowU32(PL011_FR, 4u64, 0u32) { frWin ->
-    frWin.read32(0u64)
+      frWin.read32(0u64)
   }
 }
 

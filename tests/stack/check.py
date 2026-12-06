@@ -187,7 +187,8 @@ if shutil.which(NODE):
     ENGINE = "RangeError: Maximum call stack size exceeded"
     # `frames` and `reserve` exhaust the 64 KiB of stack in linear memory first
     for kind, cmd, ext, mem in (
-            ("wasm", ["wasm"], "wasm", "RuntimeError: memory access out of bounds"),
+            ("wasm", ["wasm"], "wasm", "RuntimeError: unreachable"),
+            ("wasm -g", ["wasm", "-g"], "g.wasm", "RuntimeError: unreachable"),
             ("wasm --direct", ["wasm", "--direct"], "direct.wasm", "RuntimeError: unreachable"),
             ("js", ["js"], "mjs", None)):
         out = os.path.join(OUT, "stack." + ext)

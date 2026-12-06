@@ -192,7 +192,8 @@ export fun whole(x: U64, k: U64): U64 {
   val b1 = r.b
   r.spin(k)
   r = R(r.a +% q.a, q.b, 3u32, true, 0u128)
-  b0 +% b1 *% 10u64 +% r.a *% 100u64 +% r.b *% 1000u64 +% q.a *% 10000u64 +% r.n.toU64() *% 100000u64
+  b0 +% b1 *% 10u64 +% r.a *% 100u64 +% r.b *% 1000u64 +% q.a *% 10000u64 +%
+    r.n.toU64() *% 100000u64
 }
 
 // ---- a buffer's length and block change -------------------------------------------------------
@@ -224,7 +225,8 @@ export fun lenChange(n: U64): U64 {
   val last = v[v.len -% 1u64]
   v.truncate(1u64)
   pushN(v, 2u64)
-  l0 +% l1 *% 10u64 +% l2 *% 1000u64 +% last *% 100000u64 +% v.len *% 1000000u64 +% v[v.len -% 1u64] *% 10000000u64
+  l0 +% l1 *% 10u64 +% l2 *% 1000u64 +% last *% 100000u64 +% v.len *% 1000000u64 +%
+    v[v.len -% 1u64] *% 10000000u64
 }
 
 // the first read after a call that grew the buffer is in an inlined helper (whose ghost

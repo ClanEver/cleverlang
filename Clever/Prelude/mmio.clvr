@@ -96,7 +96,13 @@ cap class Mmio models MmioRegion {
 
   // Checked borrowed attenuation: runs `body` on a local sub-window `[off, off + len)` of
   // statically known size `len`, returning `fallback` if out of bounds (zero traps).
-  fun withWindowBool(&mut this, off: U64, len: U64, fallback: Bool, body: (&mut Mmio) -> Bool): Bool {
+  fun withWindowBool(
+    &mut this,
+    off: U64,
+    len: U64,
+    fallback: Bool,
+    body: (&mut Mmio) -> Bool
+  ): Bool {
     val sz = this.size
     if (off > sz || len > sz -% off) { return fallback }
     val b = this.base

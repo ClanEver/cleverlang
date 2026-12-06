@@ -2,7 +2,7 @@
 fun main(io: Io): U8 {
   val (out, err, inp, fs, clock, rng, net, args) = io
   fs.withMappedFile(b"f") { b ->
-    par for (i, c in b.chunksExact(8)) { c[0] = 1u8 }
+      par for (i, c in b.chunksExact(8)) { c[0] = 1u8 }
     0u64
   }
   0u8

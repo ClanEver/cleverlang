@@ -3,7 +3,8 @@ package app
 // AES-128 (FIPS 197 C.1) on the intrinsics, through split units: the key schedule and the
 // block cipher are dispatchers (SPEC-v1 §8.6); prints the ciphertext as two U64 words when a
 // secret entry reached from cloned code (`encryptVia`) agrees with it.
-private inline fun rk16(rk: &Array<U8, 176>, r: U64): Vec<U8, 16> = Vec<U8, 16>.loadLe(rk, 16u64 * r)
+private inline fun rk16(rk: &Array<U8, 176>, r: U64): Vec<U8, 16> =
+  Vec<U8, 16>.loadLe(rk, 16u64 * r)
 
 fun expand(rk: &mut Array<U8, 176>, key: &Array<U8, 16>) {
   var w0 = key.loadLe32(0)

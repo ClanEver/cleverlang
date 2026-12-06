@@ -29,10 +29,10 @@ export fun orNonNull(a: Bool, flag: Bool): Bool =
   a || makeOpt(flag) != null
 
 export fun iteScalar(c: Bool, flag: Bool): U64 =
-  if (c) (if (makeOpt(flag) == null) 1u64 else 2u64) else 3u64
+  if (c)(if (makeOpt(flag) == null) 1u64 else 2u64) else 3u64
 
 export fun iteTuple(c: Bool, flag: Bool): U64 {
-  val (ok, n) = if (c) (makeOpt(flag) == null, 10u64) else (false, 20u64)
+  val (ok, n) = if (c)(makeOpt(flag) == null, 10u64) else (false, 20u64)
   if (ok) n + 1u64 else n
 }
 

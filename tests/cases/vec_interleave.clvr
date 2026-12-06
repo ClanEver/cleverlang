@@ -53,5 +53,10 @@ export fun roundTrips(inp: &Bytes): U64 {
   val (x, y, z, q) = deinterleave4(w)
   val v = Vec<U8, 48>.loadLe(inp, 16)
   val (r, s, t) = deinterleave3(v)
-  if (!anyNonZero(interleave4(x, y, z, q) ^ w) && !anyNonZero(interleave3(r, s, t) ^ v)) { 1u64 } else { 0u64 }
+  if (!anyNonZero(interleave4(
+    x,
+    y,
+    z,
+    q
+  ) ^ w) && !anyNonZero(interleave3(r, s, t) ^ v)) { 1u64 } else { 0u64 }
 }

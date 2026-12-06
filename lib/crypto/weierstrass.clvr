@@ -544,12 +544,12 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
   // Complete projective addition (RCB Algorithms 7, 4, 1) on secret-typed points.
   inline fun addSecret(p: SecretPoint, q: SecretPoint): SecretPoint =
     if (A_ZERO) { addA0Secret(p, q) }
-    else if (A_MINUS3) { addAm3Secret(p, q) }
-    else { addAnySecret(p, q) }
+  else if (A_MINUS3) { addAm3Secret(p, q) }
+  else { addAnySecret(p, q) }
   inline fun dblSecret(p: SecretPoint): SecretPoint =
     if (A_ZERO) { dblA0Secret(p) }
-    else if (A_MINUS3) { dblAm3Secret(p) }
-    else { dblAnySecret(p) }
+  else if (A_MINUS3) { dblAm3Secret(p) }
+  else { dblAnySecret(p) }
 
   fun addA0Secret(p: SecretPoint, q: SecretPoint): SecretPoint {
     var t0 = F.mulSecret(p.x, q.x)
@@ -810,7 +810,7 @@ module ShortWeierstrass(F: MontField, S: MontField, A: Array<U64, F.W>, B: Array
   // throughout where the group allows it (`JAC`), else by the complete projective formulas.
   fun mulSecret(p: SecretPoint, k: Array<Secret<U64>, S.W>): SecretPoint =
     if (HAS_GLV) { mulGlvSecret(p, k) } else if (JAC) { mulJacSecret(p, k) }
-    else { mulPlainSecret(p, k) }
+  else { mulPlainSecret(p, k) }
 
   // [k] p: signed 5-bit windows from the top, five doublings and one table addition per
   // window.

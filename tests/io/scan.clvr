@@ -47,7 +47,10 @@ partial fun tree(fs: &mut Fs, out: &mut Out, h: U64, prefix: &Bytes) {
   for (i in 0u64 until at.len) {
     var m = i
     for (j in i + 1u64 until at.len) {
-      if (less(recs.sub(at[j] + 43u64, ld16(recs, at[j] + 1u64)), recs.sub(at[m] + 43u64, ld16(recs, at[m] + 1u64)))) { m = j }
+      if (less(
+        recs.sub(at[j] + 43u64, ld16(recs, at[j] + 1u64)),
+        recs.sub(at[m] + 43u64, ld16(recs, at[m] + 1u64))
+      )) { m = j }
     }
     at.swap(i, m)
   }

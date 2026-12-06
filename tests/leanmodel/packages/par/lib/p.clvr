@@ -14,7 +14,10 @@ trait Run { fun <B: Op> run(&this, b: &B, out: &mut Slice<U64>) }
 data Two(val z: U64)
 impl Run for Two {
   fun <B: Op> run(&this, b: &B, out: &mut Slice<U64>) {
-    par for (c, ch in out.chunks(5u64)) { for (j in 0u64 until ch.len) { ch[j] = b.ap(this.z +% c) } }
+    par for (
+      c,
+      ch in out.chunks(5u64)
+    ) { for (j in 0u64 until ch.len) { ch[j] = b.ap(this.z +% c) } }
   }
 }
 private const K: U64 = 3
