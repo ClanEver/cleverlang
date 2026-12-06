@@ -1,0 +1,6 @@
+package mlib
+
+// a private name of this file; module `archive` has a public `parse` too
+private fun parse(x: U64): U64 = x
+
+fun scale(p: U64): U64 = parse(p) * 10u64

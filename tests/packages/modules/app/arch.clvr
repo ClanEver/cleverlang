@@ -1,0 +1,6 @@
+package app
+
+import mlib.archive.{parse}
+
+// The same name from module `mlib.archive`, imported in this file only: 5 * 2 + 7 + 2 = 19.
+export fun archive(x: U64): U64 = parse(x)

@@ -1,0 +1,7 @@
+// A program's own `fun check` is a call inside a test, not the built-in check.
+fun check(x: U64): U64 = x + 1u64
+
+test "own check is a call" {
+  val y = check(1u64)
+  checkEq(y, 2u64)
+}

@@ -30,11 +30,22 @@ def check(name, ok, detail=""):
         failures.append(name)
 
 
+def examples_copy(name):
+    """A path for a copy of a file of package `examples` (`package examples`): alone in a
+    directory whose clever.toml names that package."""
+    d = os.path.join(OUT, "examples", os.path.splitext(name)[0])
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "clever.toml"), "w").write('[package]\nname = "examples"\n')
+    # the round constants poseidon2_lazy.clvr calls are another file of the package
+    shutil.copy(os.path.join(ROOT, "examples", "poseidon2_rc.clvr"), d)
+    return os.path.join(d, name)
+
+
 def mutate(src, name, old, new):
     """A copy of `src` with the one line `old` replaced by `new`."""
     text = open(os.path.join(ROOT, src)).read()
     assert text.count(old + "\n") == 1, f"pattern not found exactly once: {old!r}"
-    path = os.path.join(OUT, name)
+    path = examples_copy(name)
     open(path, "w").write(text.replace(old + "\n", new + "\n"))
     return path
 
@@ -96,6 +107,34 @@ def section_test():
     check("a compile error exits 1", code == 1)
 
 
+def section_insource():
+    print("== in-source tests (SPEC-v3 §8.11)")
+    f = f"{CASES}/test_insource.clvr"
+    code, out, err = sh([CLEVER, "test", f])
+    check("two tests fail: exit 4", code == 4, out + err)
+    for want in ['ok test "adds small numbers"', 'FAIL test "fails with both values"',
+                 f"{f}:22:3: checkEq failed", "  got  10", "  want 11", 'ok test "overflow traps"',
+                 'FAIL test "a value that does not trap"', "checkTrap: the expression did not trap (it gave 2)",
+                 'ok test "secrets compare without declassify"', 'ok test "property over generated inputs" (',
+                 "ok law addComm", "6 tests, 1 laws tested, 0 proven laws skipped: 2 failed"]:
+        check(f"report has {want!r}", want in out, out)
+    code, out, err = sh([CLEVER, "check", f])
+    check("clever check leaves the tests out", code == 0 and "3 functions, 1 laws" in out, out + err)
+    os.makedirs(OUT, exist_ok=True)
+    cpath = os.path.join(OUT, "insource.c")
+    code, out, err = sh([CLEVER, "c", f, "-o", cpath])
+    check("the C has no test", code == 0 and "clvtest" not in open(cpath).read(), err)
+    code, out, err = sh([CLEVER, "test", f, "--law", "overflow traps"])
+    check("--law runs one test", code == 0 and 'ok test "overflow traps"' in out and "adds small" not in out, out + err)
+    code, out, err = sh([CLEVER, "test", f"{CASES}/test_shadow.clvr"])
+    check("a program's own `check` is a call", code == 0 and 'ok test "own check is a call"' in out, out + err)
+    code, out, err = sh([CLEVER, "fmt", "--check", f, f"{CASES}/test_shadow.clvr", f"{CASES}/test_mutate.clvr"])
+    check("clever fmt keeps test blocks as they are", code == 0, out + err)
+    code, out, err = sh([CLEVER, "spec-mutate", f"{CASES}/test_mutate.clvr", "--all"])
+    check("spec-mutate: a mutant killed by a test only", "killed by a test only 1" in out
+          and 'caught by test "clamp keeps small values"' in out, out + err)
+
+
 def section_heap():
     print("== clever test over heap values")
     # heap values (SPEC-v3 §2.12, §7.2): Bytes, String, records and optionals holding them,
@@ -128,7 +167,7 @@ def strip_spec_laws(src, name):
             skip = False
         if not skip:
             out.append(line)
-    path = os.path.join(OUT, name)
+    path = examples_copy(name)
     open(path, "w").write("\n".join(out))
     return path
 
@@ -406,7 +445,7 @@ def section_gate():
     check("a program with nothing to check does not pass", code == 4 and r["verdict"] == "nothing-checked", out)
 
 
-SECTIONS = {"prove-mutate": section_prove_mutate, "gate": section_gate, "test": section_test, "heap": section_heap, "mutate": section_mutate,
+SECTIONS = {"insource": section_insource, "prove-mutate": section_prove_mutate, "gate": section_gate, "test": section_test, "heap": section_heap, "mutate": section_mutate,
             "equiv": section_equiv}
 
 

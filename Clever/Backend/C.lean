@@ -2772,11 +2772,16 @@ structure SplitC where
   /-- Does it run suspend tasks on the multi-core executor (`CLV_TASKS_RUNTIME`)? -/
   tasksPar   : Bool := false
 
-/-- The unit group of a function: the package part of its global name. -/
+/-- The unit group of a function: the package part of its global name, with the module's
+path for a module of a package (`mlib::/net::f`: `pkg_mlib__net`), so editing one module
+leaves the other modules' objects cached. -/
 def splitGroup (name : String) : String :=
   if name.startsWith "clv$" then "rt_fns" else
   match name.splitOn "::" with
   | [_] => "main"
+  | p :: m :: _ :: _ =>
+    if m.startsWith "/" then "pkg_" ++ sanitize (p.replace "/" "_") ++ "_" ++ sanitize (m.replace "/" "_")
+    else "pkg_" ++ sanitize (p.replace "/" "_")
   | p :: _ => "pkg_" ++ sanitize (p.replace "/" "_")
   | [] => "main"
 

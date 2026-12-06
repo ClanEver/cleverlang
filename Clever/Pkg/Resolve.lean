@@ -79,6 +79,9 @@ open Clever.Syntax.Parse.Packages (Modifier Header Import)
 structure Seg where
   path : String
   pkg : String
+  /-- The file's module inside its package: its directory below the package's `src/`,
+  segments joined by `/`; `""` is the package's root module. -/
+  mod : String := ""
   deps : List String
   /-- Line of the combined source that is the file's line 1. -/
   start : Nat
@@ -106,12 +109,17 @@ def depTarget (deps : List String) (q : String) : Option String :=
 
 def markerPrefix : String := "// ---- clever "
 
-/-- The marker line for a file. -/
-def fileMarker (pkg : String) (deps : List String) (path : String) (hash : Option String := none) : String :=
-  s!"{markerPrefix}file pkg={pkg} deps={if deps.isEmpty then "-" else ",".intercalate deps}{(hash.map (" hash=" ++ ·)).getD ""} path={path} ----"
+/-- ` mod=a/b` in a marker; nothing for the root module (so a flat package's markers are as
+before modules). -/
+def modField (mod : String) : String := if mod.isEmpty then "" else s!" mod={mod}"
 
-def entryMarker (pkg : String) (deps : List String) (mode path : String) : String :=
-  s!"{markerPrefix}entry pkg={if pkg.isEmpty then "-" else pkg} deps={if deps.isEmpty then "-" else ",".intercalate deps} mode={mode} path={path} ----"
+/-- The marker line for a file. -/
+def fileMarker (pkg : String) (deps : List String) (path : String) (hash : Option String := none)
+    (mod : String := "") : String :=
+  s!"{markerPrefix}file pkg={pkg} deps={if deps.isEmpty then "-" else ",".intercalate deps}{(hash.map (" hash=" ++ ·)).getD ""}{modField mod} path={path} ----"
+
+def entryMarker (pkg : String) (deps : List String) (mode path : String) (mod : String := "") : String :=
+  s!"{markerPrefix}entry pkg={if pkg.isEmpty then "-" else pkg} deps={if deps.isEmpty then "-" else ",".intercalate deps} mode={mode}{modField mod} path={path} ----"
 
 /-- The error for `@native` outside the prelude and package `std` (SPEC-v1 §8.5). -/
 def nativeReserved : String :=
@@ -147,13 +155,13 @@ def segments (src : String) : List Seg × String := Id.run do
       match curHdr with
       | none => entryText := some (text, start)
       | some h =>
-        segs := segs.push { path := field h "path", pkg := field h "pkg", deps := listField h "deps",
-                            start, text, hash := field h "hash" }
+        segs := segs.push { path := field h "path", pkg := field h "pkg", mod := field h "mod",
+                            deps := listField h "deps", start, text, hash := field h "hash" }
       if l.startsWith (markerPrefix ++ "entry ") then
         let (t, s) := entryText.getD ("", 1)
         let pkg := field l "pkg"
         mode := field l "mode"
-        segs := #[{ path := field l "path", pkg := if pkg == "-" then "" else pkg,
+        segs := #[{ path := field l "path", pkg := if pkg == "-" then "" else pkg, mod := field l "mod",
                     deps := listField l "deps", start := s, text := t, isEntry := true }] ++ segs
         break
       curHdr := some l
@@ -194,6 +202,8 @@ structure GDecl where
   name : String
   gname : String
   pkg : String
+  /-- The module of the package it is declared in (`Seg.mod`). -/
+  mod : String := ""
   file : Nat
   vis : Vis
   transparent : Bool
@@ -226,20 +236,45 @@ def isExternDecl : Decl → Bool
   | .func f => f.isExtern
   | _ => false
 
+/-- `public import` in a file of module `scope`: the names (all public ones, for `.*`) of
+module `target` are also `scope`'s, for whoever imports `scope` (SPEC-v3 §8.1). -/
+structure ReExp where
+  scope : String × String
+  target : String × String
+  names : Option (List (Pos × String))
+  /-- `x as y`: (source name, exported name). -/
+  aliases : List (String × String) := []
+  deriving Inhabited
+
+/-- The source name in the target of the name `n` a re-export offers (`x as n`: `x`). -/
+def ReExp.sourceOf (r : ReExp) (n : String) : Option String :=
+  match r.names with
+  | none => if r.aliases.any (·.1 == n) then none else some n
+  | some ns =>
+    match r.aliases.find? (·.2 == n) with
+    | some (x, _) => some x
+    | none => if ns.any (·.2 == n) && !r.aliases.any (·.1 == n) then some n else none
+
+/-- A module as written in an import and in messages: `pkg` or `pkg.a.b`. -/
+def scopeName (pkg mod : String) : String :=
+  if mod.isEmpty then pkg else pkg ++ "." ++ mod.replace "/" "."
+
 /-- What resolution needs: every named declaration, and per file its imports. -/
 structure Tables where
   files : Array PFile
   decls : Array GDecl
   /-- Per file: explicitly imported names → declaration index. -/
   explicit : Array (List (String × Nat))
-  /-- Per file: packages imported with `.*`. -/
-  wild : Array (List String)
+  /-- Per file: modules (package, module) imported with `.*`. -/
+  wild : Array (List (String × String))
   /-- Name ↦ the indices in `decls` of the declarations of that name, ascending. Empty:
   `named` scans `decls`. -/
   byName : Std.HashMap String (Array Nat) := {}
   /-- The source names declared by the root package (`files[0]`'s), any visibility; built
   once by `tables` (`renameDecl` reads it for every declaration). -/
   rootNames : Std.HashSet String := {}
+  /-- Every `public import` of the build. -/
+  reexps : Array ReExp := #[]
   deriving Inhabited
 
 /-- The declarations named `n`, in `decls` order. -/
@@ -247,30 +282,106 @@ def Tables.named (t : Tables) (n : String) : Array GDecl :=
   if t.byName.isEmpty then t.decls.filter (·.name == n)
   else (t.byName.getD n #[]).filterMap (t.decls[·]?)
 
+/-- The declaration that name `n` of module (`pkg`, `mod`) is for an importer: a public
+declaration of the module (or an `internal` one, with `allowInt`: an importer in the same
+package), else what the module re-exports under that name: a name its `public import ..{n}`
+lists, else one of its `public import ...*`. Two different declarations from wildcard
+re-exports are an error (at `p`), so the order of files and lines never picks one. -/
+partial def Tables.exported (t : Tables) (p : Pos) (pkg mod n : String) (allowInt : Bool)
+    (seen : List (String × String) := []) : Except String (Option Nat) := do
+  if seen.contains (pkg, mod) then return none
+  let idx := if t.byName.isEmpty then (List.range t.decls.size).toArray.filter (t.decls[·]!.name == n)
+    else t.byName.getD n #[]
+  let direct := idx.find? fun i =>
+    let d := t.decls[i]!
+    d.pkg == pkg && d.mod == mod && d.name == n && (d.vis == .pub || (allowInt && d.vis == .internal))
+  if let some i := direct then return some i
+  let mine := t.reexps.toList.filter (·.scope == (pkg, mod))
+  let seen' := (pkg, mod) :: seen
+  let mut explicit : List (Nat × ReExp) := []
+  for r in mine.filter (fun r => r.names.isSome && (r.sourceOf n).isSome) do
+    if let some i ← t.exported p r.target.1 r.target.2 ((r.sourceOf n).getD n) false seen' then
+      unless explicit.any (·.1 == i) do explicit := explicit ++ [(i, r)]
+  match explicit with
+  | [(i, _)] => return some i
+  | (_, r0) :: (_, r1) :: _ =>
+    throw (p.errorAt s!"`{n}` is re-exported by `{scopeName pkg mod}` by name from both `{scopeName r0.target.1 r0.target.2}` and `{scopeName r1.target.1 r1.target.2}`, two different declarations; keep one `public import ..{"{"}{n}}`")
+  | [] => pure ()
+  let mut wild : List (Nat × ReExp) := []
+  for r in mine.filter (·.names.isNone) do
+    if let some i ← t.exported p r.target.1 r.target.2 n false seen' then
+      unless wild.any (·.1 == i) do wild := wild ++ [(i, r)]
+  match wild with
+  | [] => return none
+  | [(i, _)] => return some i
+  | hits =>
+    let from_ := hits.map fun (_, r) => s!"`{scopeName r.target.1 r.target.2}`"
+    let r0 := hits[0]!.2
+    throw (p.errorAt s!"`{n}` is re-exported by `{scopeName pkg mod}` from {" and ".intercalate from_}, two different declarations; re-export the one meant by name (`public import {scopeName r0.target.1 r0.target.2}.{"{"}{n}}`)")
+
+/-- Every declaration module (`pkg`, `mod`) offers its importers: its public declarations and,
+transitively, what it re-exports. -/
+partial def Tables.exportsOf (t : Tables) (pkg mod : String) (seen : List (String × String) := []) :
+    Except String (List Nat) := do
+  if seen.contains (pkg, mod) then return []
+  let mut out : List Nat := (List.range t.decls.size).filter fun i =>
+    let d := t.decls[i]!
+    d.pkg == pkg && d.mod == mod && d.vis == .pub
+  for r in t.reexps.toList.filter (·.scope == (pkg, mod)) do
+    match r.names with
+    | some ns =>
+      for (p, n) in ns do
+        if let some i ← t.exported p r.target.1 r.target.2 n false ((pkg, mod) :: seen) then out := out ++ [i]
+    | none => out := out ++ (← t.exportsOf r.target.1 r.target.2 ((pkg, mod) :: seen))
+  return out.eraseDups
+
+/-- `(k, gname)` for each declaration of another package that package `k` re-exports
+(`public import`): through `k`, an importer reaches it without listing its package, so the
+`caps` budget a manifest gives `k` covers it (`Cli.Pkg.checkBudgets`). -/
+def Tables.crossReexports (t : Tables) : Except String (List (String × String)) := do
+  let mut out : List (String × String) := []
+  for r in t.reexps do
+    if r.scope.1 == r.target.1 then continue
+    let idx ← match r.names with
+      | some ns => ns.filterMapM fun (p, n) => t.exported p r.target.1 r.target.2 n false [r.scope]
+      | none => t.exportsOf r.target.1 r.target.2 [r.scope]
+    for i in idx do
+      let d := t.decls[i]!
+      if d.pkg != r.scope.1 then out := out ++ [(r.scope.1, d.gname)]
+  return out.eraseDups
+
 /-- Names written in a file that resolve to a declaration (see the module doc). -/
 def Tables.lookup (t : Tables) (fi : Nat) (p : Pos) (n : String) : Except String (Option GDecl) := do
   let f := t.files[fi]!
   let pkg := f.seg.pkg
+  let mod := f.seg.mod
   let cands := t.named n
   -- the file itself
   if let some d := cands.find? (fun d => d.file == fi && d.name == n) then return some d
-  -- the rest of the package
-  let same := cands.filter fun d => d.pkg == pkg && d.file != fi && d.name == n
+  -- the rest of the module
+  let same := cands.filter fun d => d.pkg == pkg && d.mod == mod && d.file != fi && d.name == n
   if let some d := same.find? (·.vis != .priv) then return some d
   -- explicit imports
   if let some (_, i) := (t.explicit[fi]!).find? (·.1 == n) then return some t.decls[i]!
   -- wildcard imports
   let ws := t.wild[fi]!
-  let hits := cands.filter fun d => ws.contains d.pkg && d.vis == .pub && d.name == n
-  if hits.size > 1 then
-    throw (p.errorAt s!"`{n}` is visible from two wildcard imports ({", ".intercalate (hits.toList.map (·.pkg))}); import it by name (`import {hits[0]!.pkg}.{n}`)")
-  if let some d := hits[0]? then return some d
+  let mut hits : List (String × String × Nat) := []
+  for (wp, wm) in ws do
+    if let some i ← t.exported p wp wm n (wp == pkg) then
+      unless hits.any (·.2.2 == i) do hits := hits ++ [(wp, wm, i)]
+  if hits.length > 1 then
+    let names := hits.map fun (wp, wm, _) => scopeName wp wm
+    throw (p.errorAt s!"`{n}` is visible from two wildcard imports ({", ".intercalate names}); import it by name (`import {names[0]!}.{n}`)")
+  if let some (_, _, i) := hits[0]? then return some t.decls[i]!
   -- helpful errors for a name that exists but is not visible here
   if let some d := same[0]? then
     throw (p.errorAt s!"`{n}` is private to {t.files[d.file]!.seg.path}")
-  let hidden := cands.filter fun d => ws.contains d.pkg && d.vis != .pub && d.name == n
+  let hidden := cands.filter fun d => ws.contains (d.pkg, d.mod) && d.vis != .pub && d.name == n
   if let some d := hidden[0]? then
     throw (p.errorAt s!"`{n}` is {d.vis.word} to {if d.vis == .priv then t.files[d.file]!.seg.path else "package `" ++ d.pkg ++ "`"}")
+  if !pkg.isEmpty then
+    if let some d := cands.find? (fun d => d.pkg == pkg && d.mod != mod && d.vis != .priv) then
+      throw (p.errorAt s!"`{n}` is declared in module `{scopeName d.pkg d.mod}`: import it (`import {scopeName d.pkg d.mod}.{n}`)")
   return none
 
 /-! ## Renaming -/
@@ -471,6 +582,14 @@ structure Resolved where
   /-- The tokens of every file (`parseFilesToks`): what lexing the combined source gives, up
   to newlines between files. -/
   toks : Array Token := #[]
+  /-- `(k, gname)`: package `k` re-exports `gname`, a declaration of another package
+  (`Tables.crossReexports`). -/
+  reexported : List (String × String) := []
+  /-- `(gname, key)`: the lock's name (SPEC-v3 §8.4) of a public declaration of a module of a
+  package, where it differs from its gname: its public path, the module nearest the package's
+  root that offers it (`mlib::/net::fetch` offered by `mlib` itself: `mlib::fetch`), so moving
+  it between modules behind a re-export changes no lock (`Tables.publicKeys`). -/
+  publicKeys : List (String × String) := []
   deriving Inhabited
 
 private def lexFile (s : Seg) : Except String (Array Token) := do
@@ -534,22 +653,45 @@ def isRoot (opts : Options) (rootPkg : String) (f : PFile) : Bool :=
 resolution read a `.` in a name as an instance member (`X.d`) or a variant (`E.V`). -/
 def pkgPart (pkg : String) : String := pkg.replace "." "/"
 
+/-- A module inside a gname: `/a/b::`, nothing for the root module. -/
+def modPart (mod : String) : String := if mod.isEmpty then "" else "/" ++ mod ++ "::"
+
+def isExportDecl : Decl → Bool
+  | .func f => f.isExport
+  | _ => false
+
 def gnameOf (opts : Options) (rootPkg : String) (f : PFile) (d : Decl) (vis : Vis) : String :=
   if isExternDecl d then d.name
   -- the standard library's names are the language's (`Monoid` is what `par reduce` looks
   -- up, SPEC-v3 §5.4): package `std` keeps its public names
   else if f.seg.pkg == "std" && vis != .priv then d.name
   else if f.seg.isEntry && !opts.wholePackage then d.name
-  else if opts.wholePackage && f.seg.pkg == rootPkg && vis != .priv then d.name
-  else if vis == .priv then s!"{pkgPart f.seg.pkg}::{stem f.seg.path}::{d.name}"
-  else s!"{pkgPart f.seg.pkg}::{d.name}"
+  else if opts.wholePackage && f.seg.pkg == rootPkg && vis != .priv && (f.seg.mod.isEmpty || isExportDecl d) then d.name
+  -- a module's names carry its path, `/` first (a file stem has no `/`), so the same name in
+  -- two modules, or in a module and a file of the root module, are two names
+  else if vis == .priv then s!"{pkgPart f.seg.pkg}::{modPart f.seg.mod}{stem f.seg.path}::{d.name}"
+  else s!"{pkgPart f.seg.pkg}::{modPart f.seg.mod}{d.name}"
 
 /-- Build the tables: declarations with gnames, checked imports. -/
 def tables (opts : Options) (files : Array PFile) : Except String Tables := do
   let rootPkg := files[0]!.seg.pkg
   let mut decls : Array GDecl := #[]
+  -- `export fun`s of the root package, by name: an export is a C symbol, one per program
+  let mut exportsSeen : List (String × Nat) := []
   for f in files do
     for d in f.decls do
+      if isExportDecl d && f.seg.pkg == rootPkg then
+        if let some (_, j) := exportsSeen.find? (·.1 == d.name) then
+          if files[j]!.seg.mod != f.seg.mod then
+            throw (d.pos.errorAt s!"`export fun {d.name}` is also exported by {files[j]!.seg.path} (module `{scopeName rootPkg files[j]!.seg.mod}`); an exported name is a symbol of the program, one per package (rename one)")
+        exportsSeen := exportsSeen ++ [(d.name, f.idx)]
+        -- the root module's names keep their source name in a package build, as an export
+        -- does: a module's `export fun parse` and the root module's `parse` would be one name
+        unless f.seg.mod.isEmpty do
+          for g in files do
+            if g.seg.pkg == rootPkg && g.seg.mod.isEmpty then
+              if let some d2 := g.decls.find? (fun d2 => namedDecl d2 && d2.name == d.name && !(modsOf g d2).contains .priv) then
+                throw (d.pos.errorAt s!"`export fun {d.name}` of module `{scopeName rootPkg f.seg.mod}` has the name of `{d.name}` in the root module ({g.seg.path}); an exported name is a symbol of the program, and the root module's names keep theirs (rename one, or make the root one `private`)")
       unless namedDecl d do
         if !(modsOf f d).isEmpty then
           throw (d.pos.errorAt "visibility modifiers apply to named declarations (not to `impl`, extension functions or operators)")
@@ -560,52 +702,97 @@ def tables (opts : Options) (files : Array PFile) : Except String Tables := do
         match d with
         | .func fd => if fd.isExtern then throw (d.pos.errorAt "`transparent` applies to functions with a body")
         | _ => throw (d.pos.errorAt "`transparent` applies to functions (`transparent fun`)")
-      -- a public or internal name is declared once per package
+      -- a public or internal name is declared once per module
       if vis != .priv then
-        if let some o := decls.find? (fun o => o.pkg == f.seg.pkg && o.name == d.name && o.vis != .priv && o.file != f.idx) then
-          throw (d.pos.errorAt s!"`{d.name}` is also declared in {files[o.file]!.seg.path} (package `{f.seg.pkg}`); a public or internal name is declared once per package (make one `private`)")
+        if let some o := decls.find? (fun o => o.pkg == f.seg.pkg && o.mod == f.seg.mod && o.name == d.name && o.vis != .priv && o.file != f.idx) then
+          let where_ := if f.seg.mod.isEmpty then s!"package `{f.seg.pkg}`" else s!"module `{scopeName f.seg.pkg f.seg.mod}`"
+          throw (d.pos.errorAt s!"`{d.name}` is also declared in {files[o.file]!.seg.path} ({where_}); a public or internal name is declared once per module (make one `private`)")
       decls := decls.push { name := d.name, gname := gnameOf opts rootPkg f d vis, pkg := f.seg.pkg,
-                            file := f.idx, vis, transparent := ms.contains .transparent, pos := d.pos }
-  -- imports
+                            mod := f.seg.mod, file := f.idx, vis, transparent := ms.contains .transparent, pos := d.pos }
+  let byName : Std.HashMap String (Array Nat) := decls.zipIdx.foldl
+    (fun h (d, i) => h.insert d.name ((h.getD d.name #[]).push i)) {}
+  -- the modules of the build
+  let modules : Std.HashSet (String × String) := files.foldl (fun s f => s.insert (f.seg.pkg, f.seg.mod)) {}
   let pkgs := (files.toList.map (·.seg.pkg)).eraseDups
-  let mut explicit : Array (List (String × Nat)) := #[]
-  let mut wild : Array (List String) := #[]
+  -- imports, first their modules: a prefix of the path is the package, the rest the module
+  let mut targets : Array (List (String × String)) := #[]
+  let mut reexps : Array ReExp := #[]
   for f in files do
-    let mut ex : List (String × Nat) := []
-    let mut wl : List String := []
+    let mut ts : List (String × String) := []
     for im in f.hdr.imports do
-      let q0 := ".".intercalate im.path
-      if q0 == f.seg.pkg || q0 == pkgBase f.seg.pkg then
-        throw (im.pos.errorAt s!"`{q0}` is this file's own package: its declarations need no import")
-      -- an isolated version of the dependency (`Load.collect`) is imported by its own name
-      let q := (depTarget f.seg.deps q0).getD q0
-      unless (depTarget f.seg.deps q0).isSome do
+      let segs := im.path
+      let own := f.seg.pkg
+      let mut found : List (String × String) := []
+      let mut missing : Option (String × String) := none
+      for k in [1:segs.length + 1] do
+        let q0 := ".".intercalate (segs.take k)
+        let rest := "/".intercalate (segs.drop k)
+        -- `self.a.b`: module `a.b` of this file's own package
+        let tp? := if !own.isEmpty && (q0 == own || q0 == pkgBase own || q0 == "self") then some own else depTarget f.seg.deps q0
+        if let some tp := tp? then
+          if rest.isEmpty || modules.contains (tp, rest) then found := found ++ [(tp, rest)]
+          else missing := some (tp, rest)
+      let q0 := ".".intercalate segs
+      if segs.head? == some "self" && own.isEmpty then
+        throw (im.pos.errorAt "`import self..` names a module of this file's package; this file is in none")
+      match found with
+      | [] =>
+        if let some (tp, rest) := missing then
+          throw (im.pos.errorAt s!"package `{pkgBase tp}` has no module `{rest.replace "/" "."}` (a directory src/{rest} with .clvr files)")
+        let q := (depTarget f.seg.deps q0).getD q0
         let longer := pkgs.filter fun k => k.startsWith (q ++ ".")
         let hint := if pkgs.contains q then s!"; add it to [deps] in the clever.toml of package `{f.seg.pkg}`"
           else if longer.isEmpty then "" else s!" (did you mean `import {longer[0]!}.*`?)"
         throw (im.pos.errorAt s!"`{q}` is not a dependency of {if f.seg.pkg.isEmpty then "this program" else "package `" ++ f.seg.pkg ++ "`"}{hint}")
+      | [(tp, rest)] =>
+        if tp == own && rest == f.seg.mod then
+          if rest.isEmpty then
+            throw (im.pos.errorAt s!"`{q0}` is this file's own package: its declarations need no import")
+          throw (im.pos.errorAt s!"`{q0}` is this file's own module: its declarations need no import")
+        ts := ts ++ [(tp, rest)]
+        if im.pub then
+          if f.seg.pkg.isEmpty then throw (im.pos.errorAt "`public import` re-exports from a module of a package; this file is in none")
+          reexps := reexps.push { scope := (f.seg.pkg, f.seg.mod), target := (tp, rest), names := im.names, aliases := im.aliases }
+      | many =>
+        throw (im.pos.errorAt s!"`import {q0}` could name {" or ".intercalate (many.map fun (tp, rest) => if rest.isEmpty then s!"package `{tp}`" else s!"module `{rest.replace "/" "."}` of package `{tp}`")}; rename one of them")
+    targets := targets.push ts
+  let t0 : Tables := { files, decls, explicit := #[], wild := #[], byName, reexps }
+  -- then the names
+  let mut explicit : Array (List (String × Nat)) := #[]
+  let mut wild : Array (List (String × String)) := #[]
+  for f in files do
+    let mut ex : List (String × Nat) := []
+    let mut wl : List (String × String) := []
+    for (im, (tp, rest)) in f.hdr.imports.zip (targets[f.idx]!) do
+      let what := if rest.isEmpty then s!"package `{tp}`" else s!"module `{scopeName tp rest}`"
       match im.names with
-      | none => unless wl.contains q do wl := wl ++ [q]
+      | none => unless wl.contains (tp, rest) do wl := wl ++ [(tp, rest)]
       | some ns =>
         for (p, n) in ns do
-          match decls.findIdx? (fun d => d.pkg == q && d.name == n && d.vis == .pub) with
+          -- `n as a`: the declaration is `a` in this file
+          let a := im.localName n
+          match ← t0.exported p tp rest n (tp == f.seg.pkg) with
           | some i =>
-            if let some (_, j) := ex.find? (·.1 == n) then
-              if j != i then throw (p.errorAt s!"`{n}` is imported twice, from `{decls[j]!.pkg}` and `{q}`")
-            if decls.any (fun d => d.pkg == f.seg.pkg && d.name == n && (d.vis != .priv || d.file == f.idx)) then
-              throw (p.errorAt s!"`{n}` is imported from `{q}` and also declared in package `{f.seg.pkg}`")
-            ex := ex ++ [(n, i)]
+            if let some (_, j) := ex.find? (·.1 == a) then
+              if j != i then throw (p.errorAt s!"`{a}` is imported twice, from `{scopeName decls[j]!.pkg decls[j]!.mod}` and `{scopeName tp rest}`{if a == n then s!"; rename one (`import {scopeName tp rest}.{"{"}{n} as ..}`)" else ""}")
+            if decls.any (fun d => d.pkg == f.seg.pkg && d.mod == f.seg.mod && d.name == a && (d.vis != .priv || d.file == f.idx)) then
+              throw (p.errorAt s!"`{a}` is imported from `{scopeName tp rest}` and also declared in {if f.seg.mod.isEmpty then "package `" ++ f.seg.pkg ++ "`" else "module `" ++ scopeName f.seg.pkg f.seg.mod ++ "`"}")
+            if im.pub && (← t0.exported p tp rest n false).isNone then
+              throw (p.errorAt s!"`{n}` is internal to package `{tp}`: only public declarations are re-exported")
+            ex := ex ++ [(a, i)]
           | none =>
-            match decls.find? (fun d => d.pkg == q && d.name == n) with
-            | some d => throw (p.errorAt s!"`{n}` is {d.vis.word} to {if d.vis == .priv then files[d.file]!.seg.path else "package `" ++ q ++ "`"}")
-            | none => throw (p.errorAt s!"package `{q}` has no declaration `{n}`")
+            match decls.find? (fun d => d.pkg == tp && d.mod == rest && d.name == n) with
+            | some d => throw (p.errorAt s!"`{n}` is {d.vis.word} to {if d.vis == .priv then files[d.file]!.seg.path else "package `" ++ tp ++ "`"}")
+            | none =>
+              let sub := if rest.isEmpty then n else rest ++ "/" ++ n
+              if modules.contains (tp, sub) then
+                throw (p.errorAt s!"`{n}` is a module of {what}, not a declaration: import its names (`import {scopeName tp sub}.{"{"}..}` or `import {scopeName tp sub}.*`)")
+              throw (p.errorAt s!"{what} has no declaration `{n}`")
     explicit := explicit.push ex
     wild := wild.push wl
-  let byName : Std.HashMap String (Array Nat) := decls.zipIdx.foldl
-    (fun h (d, i) => h.insert d.name ((h.getD d.name #[]).push i)) {}
   let rootNames : Std.HashSet String := decls.foldl (fun acc g =>
     if g.pkg == rootPkg then acc.insert g.name else acc) {}
-  return { files, decls, explicit, wild, byName, rootNames }
+  return { files, decls, explicit, wild, byName, rootNames, reexps }
 
 /-- One declaration of file `f` renamed, with the gnames it references. -/
 def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d : Decl) :
@@ -620,10 +807,12 @@ def renameDecl (t : Tables) (opts : Options) (rootPkg : String) (f : PFile) (d :
   let pkgNames : Std.HashSet String :=
     if !t.rootNames.isEmpty && t.files[0]?.any (·.seg.pkg == rootPkg) then t.rootNames
     else t.decls.foldl (fun acc g => if g.pkg == rootPkg then acc.insert g.name else acc) {}
+  -- and a proof that names a dependency's declaration (renamed `dep::..` here) is dropped too
   let keepEnsures (proof : String) : Bool :=
     !f.seg.isEntry && !opts.wholePackage && f.seg.pkg == rootPkg &&
       (proof.split (fun (c : Char) => !(c.isAlphanum || c == '_'))).all
-        (fun w => !pkgNames.contains w.toString)
+        (fun w => !pkgNames.contains w.toString &&
+          !(t.named w.toString).any (fun g => g.pkg != rootPkg && g.pkg != "std" && g.gname != g.name))
   -- the lock's surface (`depLaws`) records which laws have a proof where they are declared
   let derived : DerivedProofs :=
     { pkg := f.seg.pkg
@@ -745,6 +934,14 @@ that version's types in its public API (a public function's parameter or result,
 type's field). Otherwise the build fails, naming both content hashes, who requested each, the
 exposed type and the `[override]` that unifies them. -/
 def checkIsolation (files : Array PFile) (rootPkg : String) : Except String Unit := do
+  -- the directory of a file's package: the file's own, less `src/` and its module path in a
+  -- package that keeps its sources in src/
+  let pkgDir (f : PFile) : List String :=
+    let d := (f.seg.path.splitOn "/").dropLast
+    let srcMode := files.any fun g => g.seg.pkg == f.seg.pkg && !g.seg.mod.isEmpty
+    if !srcMode then d else
+    let d := d.take (d.length - (if f.seg.mod.isEmpty then 0 else (f.seg.mod.splitOn "/").length))
+    if d.getLast? == some "src" then d.dropLast else d
   -- every package name that has an isolated version
   let isolated := (files.toList.map (·.seg.pkg)).eraseDups.filter fun p => pkgBase p != p
   for iso in isolated do
@@ -757,6 +954,7 @@ def checkIsolation (files : Array PFile) (rootPkg : String) : Except String Unit
       (files.toList.filter (·.seg.pkg == v)).flatMap fun f => f.decls.filterMap fun d =>
         match d with
         | .data dd => if (f.mods.any fun (p, m) => p == dd.pos && (m == .priv || m == .internal)) then none else some dd.name
+        | .enum ed => if (f.mods.any fun (p, m) => p == ed.pos && (m == .priv || m == .internal)) then none else some ed.name
         | _ => none
     let mut exposed : Option (String × String × String) := none
     for v in versions do
@@ -775,16 +973,23 @@ def checkIsolation (files : Array PFile) (rootPkg : String) : Except String Unit
             if dn.isEmpty then continue
             if let some t := tys.find? (fun t => (sig.splitOn s!"\"{t}\"").length > 1) then
               if exposed.isNone then exposed := some (r, dn, t)
+          -- `public import base.{T}` (or `.*`) hands the version's type to `r`'s importers
+          for im in f.hdr.imports do
+            if !im.pub || im.path.head? != some base then continue
+            let hit := match im.names with
+              | none => tys.head?
+              | some ns => tys.find? fun t => ns.any (·.2 == t)
+            if let some t := hit then
+              if exposed.isNone then exposed := some (r, "public import " ++ ".".intercalate im.path, t)
     if let some (r, dn, t) := exposed then
       let line (v : String) : String :=
         let h := ((files.toList.find? (·.seg.pkg == v)).map (·.seg.hash)).getD ""
-        let dir := ((files.toList.find? (·.seg.pkg == v)).map fun f =>
-          ((f.seg.path.splitOn "/").dropLast |> "/".intercalate)).getD ""
+        let dir := ((files.toList.find? (·.seg.pkg == v)).map fun f => "/".intercalate (pkgDir f)).getD ""
         let rs := reqs v
         s!"  {if h.isEmpty then "(hash)" else h} at {if dir.isEmpty then "." else dir}, required by {if rs.isEmpty then "-" else ", ".intercalate (rs.map fun x => "`" ++ (if x.isEmpty then "the program" else x) ++ "`")}"
       -- the override's path, relative to the root package's directory when both are
       -- written the same way (both relative to the working directory, or both absolute)
-      let rootDir := ((files[0]?.map fun f => (f.seg.path.splitOn "/").dropLast).getD [])
+      let rootDir := (files[0]?.map pkgDir).getD []
       let relTo (target : String) : String := Id.run do
         let ts := target.splitOn "/"
         if rootDir.isEmpty then return target
@@ -795,13 +1000,37 @@ def checkIsolation (files : Array PFile) (rootPkg : String) : Except String Unit
         return if parts.isEmpty then "." else "/".intercalate parts
       let first := versions.headD base
       let fh := ((files.toList.find? (·.seg.pkg == first)).map (·.seg.hash)).getD ""
-      let fdir := ((files.toList.find? (·.seg.pkg == first)).map fun f =>
-          ((f.seg.path.splitOn "/").dropLast |> "/".intercalate)).getD "."
+      let fdir := ((files.toList.find? (·.seg.pkg == first)).map fun f => "/".intercalate (pkgDir f)).getD "."
       let key := if base.contains '.' then "\"" ++ base ++ "\"" else base
       throw (s!"dependency conflict: package `{base}` is required at {versions.length} different content hashes:\n" ++
         "\n".intercalate (versions.map line) ++ "\n" ++
         s!"`{r}` exposes `{base}`'s type `{t}` in its public API (`{dn}`), so the versions cannot be isolated.\n" ++
         s!"Unify them with an override in the root clever.toml (paths relative to it):\n[override]\n{key} = {"{"} path = \"{relTo fdir}\", hash = \"{fh}\" }")
+
+/-- `(gname, key)` for each public declaration of a module (not the root module) of a package
+that a module nearer the root offers too: its key is its name there (`pkg::name`, or
+`pkg::/a::name`), the shallowest module first, then by path; a key that is already another
+declaration's gname or key is not taken. -/
+def Tables.publicKeys (t : Tables) : Except String (List (String × String)) := do
+  let mods := (t.files.toList.map fun f => (f.seg.pkg, f.seg.mod)).eraseDups
+  let depth (m : String) : Nat := if m.isEmpty then 0 else (m.splitOn "/").length
+  let ordered := mods.mergeSort fun (p1, a) (p2, b) =>
+    p1 < p2 || (p1 == p2 && (depth a < depth b || (depth a == depth b && a ≤ b)))
+  let mut taken : Std.HashSet String := t.decls.foldl (fun s g => s.insert g.gname) {}
+  let mut keyed : Std.HashSet Nat := {}
+  let mut out : List (String × String) := []
+  for (k, m) in ordered do
+    if k == "std" then continue
+    for i in ← t.exportsOf k m do
+      let d := t.decls[i]!
+      if d.pkg != k || d.mod.isEmpty || d.vis != .pub || keyed.contains i then continue
+      if depth m ≥ depth d.mod then continue
+      let key := s!"{pkgPart k}::{modPart m}{d.name}"
+      if taken.contains key then continue
+      taken := taken.insert key
+      keyed := keyed.insert i
+      out := out ++ [(d.gname, key)]
+  return out
 
 /-- Resolve a combined source into one program (see the module doc). -/
 def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
@@ -821,7 +1050,7 @@ def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
       if !root then
         match d with
         | .limits .. | .budget .. | .sandbox .. | .consensus .. => continue
-        | .law _ => if !opts.depLaws then continue
+        | .law l => if !opts.depLaws || l.test then continue
         | _ => pure ()
       if root && opts.wholePackage then
         if let .law _ := d then continue
@@ -901,6 +1130,8 @@ def resolve (src : String) (opts : Options := {}) : Except String Resolved := do
       let txt := ((txt.splitOn " proof by").headD txt).trimAscii.toString
       some (l.name, txt)
     | _ => none
-  return { prog := ⟨out⟩, owner, transparent, segs, rootPkg, lawText, toks }
+  let reexported ← t.crossReexports
+  let publicKeys ← t.publicKeys
+  return { prog := ⟨out⟩, owner, transparent, segs, rootPkg, lawText, toks, reexported, publicKeys }
 
 end Clever.Pkg

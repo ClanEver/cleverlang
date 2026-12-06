@@ -128,14 +128,28 @@ def checkBudgets (pkgs : List PkgInfo) (r : Resolved) (core : Core.Program) : IO
       let k := target p d.name
       let shown := if pkgBase k == k then k else s!"{d.name} ({k})"
       for (pk, c, fn) in uses do
+        -- a function of another package that `k` re-exports (`public import`) is part of
+        -- what `k` offers: its classes count against `k`'s budget too
+        -- (and so does what an importer reaches through a name it got that way: the
+        -- methods and trait impls of a re-exported type, `T$m`, and each instance of a
+        -- re-exported generic, `f<Net>`)
+        let via? := if pk == k then none else r.reexported.find? fun (k', g) =>
+          k' == k && (fn == g || fn.startsWith (g ++ "<") || fn.startsWith (g ++ "$"))
+        -- a method of any type of a package `k` re-exports from: a value of the type can
+        -- come from a re-exported function without the type being named (`mk(): Link`)
+        let viaPkg := pk != k && fn.contains '$' && r.reexported.any fun (k', g) =>
+          k' == k && (g.splitOn "::").head? == (fn.splitOn "::").head?
+        let reexp := via?.isSome || viaPkg
         let governed := if c == "extern" || c == "unsafe" then
             (closure k).contains pk && pk != "std"
-          else pk == k
+          else pk == k || reexp
         if governed && !budget.contains c then
           let what := if c == "extern" then s!"declares `extern fun {fn}`"
             else if c == "unsafe" then s!"uses unsafe code (`{fn}`)"
             else s!"uses capability `{c}` (`{fn}` takes it)"
-          let via := if pk == k then "" else s!" through its dependency `{pk}`"
+          let via := if pk == k then "" else match via? with
+            | some (_, g) => if g == fn then s!" (it re-exports `{fn}` of `{pk}`)" else s!" (`{fn}` comes with `{g}`, which it re-exports from `{pk}`)"
+            | none => if viaPkg then s!" (a method of a type of `{pk}`, which it re-exports from)" else s!" through its dependency `{pk}`"
           errs := errs ++ [s!"capability budget: dependency `{shown}` of {if p.manifest.name.isSome then "package `" ++ p.name ++ "`" else "the workspace"} is declared with caps = [{", ".intercalate (budget.map (s!"\"{·}\""))}] in {← display (p.dir / manifestFile)}, but it {what}{via}; add \"{c}\" to its caps if that is intended"]
   let errs' := errs.eraseDups
   unless errs'.isEmpty do
@@ -303,8 +317,13 @@ def buildTargets (dir : FilePath) (m : Manifest) (o : BuildOpts) : IO UInt32 := 
   let prof ← profileFor m profName
   let hasClvr ← (dir / "main.clvr").pathExists
   let hasClv ← (dir / "main.clv").pathExists
+  let src ← srcMode dir
+  let hasSrc ← (do if src then (dir / "src" / "main.clvr").pathExists else pure false)
+  let hasSrcClv ← (do if src then (dir / "src" / "main.clv").pathExists else pure false)
   let defaultBin : List Target :=
-    if hasClvr then [{ name := name.replace "." "_", entry := "main.clvr" }]
+    if hasSrc then [{ name := name.replace "." "_", entry := "src/main.clvr" }]
+    else if hasSrcClv then [{ name := name.replace "." "_", entry := "src/main.clv" }]
+    else if hasClvr then [{ name := name.replace "." "_", entry := "main.clvr" }]
     else if hasClv then [{ name := name.replace "." "_", entry := "main.clv" }]
     else []
   let targets := if o.tests then m.tests else if m.bins.isEmpty then defaultBin else m.bins

@@ -296,12 +296,14 @@ inductive Fate where
   | stillborn (why : String)
   | killed (by_ : String)
   | killedByVector (call : String)
+  /-- No law fails, but an in-source `test` does (SPEC-v3 §8.11): a test pins it, no law. -/
+  | killedByTest (name : String)
   | survived (input original mutant : String)
   | equivalent
   deriving Inhabited
 
 def Fate.tag : Fate → String
-  | .stillborn _ => "stillborn" | .killed _ => "killed" | .killedByVector _ => "vector"
+  | .stillborn _ => "stillborn" | .killed _ => "killed" | .killedByVector _ => "vector" | .killedByTest _ => "test"
   | .survived .. => "survived" | .equivalent => "equivalent"
 
 structure MutantResult where
@@ -318,6 +320,8 @@ structure Campaign where
   laws    : List (LawCase × List (List Value))
   /-- Vectors the unmutated program satisfies. -/
   vectors : List Vector
+  /-- In-source tests that pass on the unmutated program. -/
+  tests   : List Syntax.Tests.TestCase := []
   n       : Nat
   seed    : Nat
 
@@ -355,12 +359,17 @@ def Campaign.classify (c : Campaign) (fn : String) (d' : FunDecl) : Fate := Id.r
       | .ok (.fail ..) => return .killed lc.name
       | .error _ => return .killed lc.name
       | _ => pure ()
-  -- 2. recorded calls
+  -- 2. in-source tests
+  for t in c.tests do
+    unless (src.reach [t.fn]).contains fn do continue
+    let r := h.runTest "" t c.n c.seed
+    if r.status != "ok" then return .killedByTest t.name
+  -- 3. recorded calls
   for v in c.vectors do
     unless (src.reach [v.fn]).contains fn do continue
     if h.runVector v != some v.want then
       return .killedByVector (" ".intercalate (v.fn :: v.args))
-  -- 3. does it behave differently at all?
+  -- 4. does it behave differently at all?
   let some f := src.findFunc? fn | return .equivalent
   if f.params.any fun p => !c.base.gen.canGen p.ty then
     return .survived "(not compared: a parameter type has no generator)" "" ""
@@ -398,6 +407,7 @@ structure FnScore where
   mutants    : Nat := 0
   killed     : Nat := 0
   byVector   : Nat := 0
+  byTest     : Nat := 0
   equivalent : Nat := 0
   survived   : Nat := 0
   stillborn  : Nat := 0
@@ -409,12 +419,14 @@ def FnScore.add (s : FnScore) (f : Fate) : FnScore :=
   | .stillborn _ => { s with stillborn := s.stillborn + 1 }
   | .killed _ => { s with killed := s.killed + 1 }
   | .killedByVector _ => { s with byVector := s.byVector + 1 }
+  | .killedByTest _ => { s with byTest := s.byTest + 1 }
   | .survived .. => { s with survived := s.survived + 1 }
   | .equivalent => { s with equivalent := s.equivalent + 1 }
 
 def FnScore.json (s : FnScore) : String :=
   s!"\{ \"name\": {jsonStr s.name}, \"line\": {s.line}, \"mutants\": {s.mutants}, " ++
   s!"\"killed\": {s.killed}, \"killedByVectorOnly\": {s.byVector}, " ++
+  (if s.byTest > 0 then s!"\"killedByTestOnly\": {s.byTest}, " else "") ++
   s!"\"likelyEquivalent\": {s.equivalent}, \"survived\": {s.survived}, \"stillborn\": {s.stillborn} }"
 
 /-- `killed / (killed + not killed by a law)` in percent, one decimal; `-` with no mutant
@@ -431,7 +443,8 @@ ones. Exit 5 if a mutant survived the laws and the vectors. -/
 def cmdMutate (file : String) (only : Option String) (max n seed fuel : Nat)
     (vectorFile : Option String) (noVectors all_ : Bool) (out : Option String) : IO UInt32 := do
   let src ← try Driver.loadSource file catch e => IO.eprintln s!"clever: cannot read {file}: {e}"; return 2
-  let ast ← match Driver.parse src with
+  -- with its in-source tests lowered (they kill mutants; they are never mutated)
+  let (ast, tests) ← match (do Syntax.Tests.lower (← Driver.parseResolved src (keepTests := true)).1) with
     | .ok a => pure a
     | .error e => IO.eprintln (Driver.formatError file e); return 1
   -- every call runs on a small instruction budget (`--fuel`): a mutant that loops far
@@ -462,9 +475,15 @@ def cmdMutate (file : String) (only : Option String) (max n seed fuel : Nat)
     vectors := all.filter fun v => base.runVector v == some v.want
     unless vectors.length == all.length do
       IO.eprintln s!"note: {all.length - vectors.length} of {all.length} vectors in {vpath} do not hold on the unmutated program and are not used"
-  let c : Campaign := { ast, base, laws := laws.toList, vectors, n, seed }
+  -- tests that pass on the program as written
+  let mut okTests := #[]
+  for t in tests do
+    let r := base.runTest src t n seed
+    if r.status == "ok" then okTests := okTests.push t
+    else IO.eprintln s!"note: test \"{t.name}\" is not used ({r.status} on the unmutated program)"
+  let c : Campaign := { ast, base, laws := laws.toList, vectors, tests := okTests.toList, n, seed }
   let funs := ast.decls.filterMap fun
-    | .func d => if only.all (· == d.name) then some d else none
+    | .func d => if only.all (· == d.name) && !Syntax.Tests.isTestFn d.name then some d else none
     | _ => none
   let all := (funs.flatMap fun d => (mutFun d).map fun (ch, d') => (d, ch, d')).toArray
   let chosen := sample all max seed
@@ -480,6 +499,7 @@ def cmdMutate (file : String) (only : Option String) (max n seed fuel : Nat)
     scores := scores ++ [s]
     IO.println s!"function {d.name}  ({file}:{d.pos.line})"
     IO.println (s!"  mutants {s.mutants}: killed {s.killed}, killed by a vector only {s.byVector}, " ++
+      (if tests.isEmpty then "" else s!"killed by a test only {s.byTest}, ") ++
       s!"likely equivalent {s.equivalent}, survived {s.survived}, stillborn {s.stillborn}")
     for r in rs do
       match r.fate with
@@ -487,6 +507,8 @@ def cmdMutate (file : String) (only : Option String) (max n seed fuel : Nat)
         IO.println s!"  SURVIVED {r.change.pos}  {r.change.text}"
         IO.println (if o.isEmpty then s!"    {input}"
           else s!"    differs on: {input}\n    original: {o}\n    mutant:   {m}")
+      | .killedByTest name =>
+        if all_ then IO.println s!"  test     {r.change.pos}  {r.change.text}   (no law fails; caught by test \"{name}\")"
       | .killedByVector call =>
         if all_ then
           let call := if call.length > 60 then (call.take 57).toString ++ "..." else call
@@ -498,18 +520,19 @@ def cmdMutate (file : String) (only : Option String) (max n seed fuel : Nat)
       | _ => pure ()
   let tot := scores.foldl (fun (t : FnScore) s =>
     { t with mutants := t.mutants + s.mutants, killed := t.killed + s.killed,
-             byVector := t.byVector + s.byVector, equivalent := t.equivalent + s.equivalent,
+             byVector := t.byVector + s.byVector, byTest := t.byTest + s.byTest, equivalent := t.equivalent + s.equivalent,
              survived := t.survived + s.survived, stillborn := t.stillborn + s.stillborn })
     ({ name := "total", line := 0 } : FnScore)
-  let changing := tot.killed + tot.byVector + tot.survived
+  let changing := tot.killed + tot.byVector + tot.byTest + tot.survived
   IO.println (s!"total: {tot.mutants} mutants" ++
     (if all.size > chosen.size then s!" (sampled from {all.size})" else "") ++
     s!": killed {tot.killed}, killed by a vector only {tot.byVector}, " ++
+    (if tests.isEmpty then "" else s!"killed by a test only {tot.byTest}, ") ++
     s!"likely equivalent {tot.equivalent}, survived {tot.survived}, stillborn {tot.stillborn}")
   IO.println (s!"score: laws kill {tot.killed} of {changing} behaviour-changing mutants " ++
-    s!"({percent tot.killed changing}); laws and vectors {tot.killed + tot.byVector} of {changing} " ++
-    s!"({percent (tot.killed + tot.byVector) changing})")
-  IO.println s!"       {laws.size} laws, {vectors.length} vectors, {n} random inputs per law, seed {seed} (tested, not proven)"
+    s!"({percent tot.killed changing}); laws and {if tests.isEmpty then "" else "tests and "}vectors {tot.killed + tot.byVector + tot.byTest} of {changing} " ++
+    s!"({percent (tot.killed + tot.byVector + tot.byTest) changing})")
+  IO.println s!"       {laws.size} laws, {if tests.isEmpty then "" else s!"{c.tests.length} tests, "}{vectors.length} vectors, {n} random inputs per law, seed {seed} (tested, not proven)"
   if let some path := out then
     let survivors := results.toList.filterMap fun r => match r.fate with
       | .survived input o m => some (r, "survived", input, o, m)

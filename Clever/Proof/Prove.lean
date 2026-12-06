@@ -1164,6 +1164,25 @@ def verifyManifest (file src : String) (core : Core.Program) (m : String) : IO (
   let v ← prove cache src core (noabort := false)
   pure ((manifestDiff? core file src text v.leanVersion v.entries).map (s!"{m}: " ++ ·))
 
+/-- `clever prove DIR`: each source file of the package in `DIR` that states a law, an
+`ensures` or an invariant, as the entry (so the laws of every module are proven, SPEC-v3
+§8.1), each with its manifest beside it. The worst exit code. -/
+def cmdProveDir (dir : System.FilePath) (one : String → IO UInt32) : IO UInt32 := do
+  unless ← (dir / Pkg.manifestFile).pathExists do
+    IO.eprintln s!"clever prove: {dir} is a directory without {Pkg.manifestFile}"
+    return 2
+  let mut code : UInt32 := 0
+  let mut n := 0
+  for (f, _) in ← Pkg.sourcesOf dir do
+    let text ← IO.FS.readFile f
+    unless ["law ", "ensures", "invariant"].any (fun w => (text.splitOn w).length > 1) do continue
+    n := n + 1
+    IO.println s!"== {f}"
+    let c ← one f.toString
+    if c > code then code := c
+  if n == 0 then IO.println s!"no source file of {dir} states a law"
+  return code
+
 /-- `clever prove F.clv [-o M] [--cache DIR] [--verify M] [--incremental]`. Exit 0 if no law
 failed, 4 if one did (and, with `--verify`, if the manifest differs from what Lean says). `after`
 runs on the verdicts (`--via lean`, `Clever/Proof/ViaLean.lean`); `false` makes the exit code 4.

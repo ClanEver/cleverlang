@@ -1,0 +1,14 @@
+package mlib
+
+// The root module of a package that keeps its sources in src/ (SPEC-v3 §8.10): it re-exports
+// what the package offers from its modules, so `import mlib.{fetch}` works.
+public import mlib.net.{fetch, Conn}
+public import mlib.archive.*
+import mlib.net.{connect}
+
+fun version(): U64 = 2u64
+
+// a name declared in the root module and again in module `archive` (two names)
+fun parse(x: U64): U64 = x + 1000u64
+
+fun rootUsesNet(x: U64): U64 = connect(x).port

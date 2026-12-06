@@ -37,7 +37,11 @@ def dispatch (argv : List String) : Option (IO UInt32) :=
     -- what `--incremental` shows licenses nothing: no manifest, no check of one
     if inc && (out.isSome || verify.isSome || via.isSome) then none else
     match rest, via with
-    | [file], none => some (Proof.cmdProve file out cache verify (incremental := inc))
+    | [file], none => some do
+      -- a package directory: every module's laws (one run per file that states one)
+      if (← System.FilePath.isDir file) && out.isNone && verify.isNone then
+        Proof.cmdProveDir file fun f => Proof.cmdProve f none cache none (incremental := inc)
+      else Proof.cmdProve file out cache verify (incremental := inc)
     | [file], some "lean" => some (Proof.cmdProve file out cache verify Proof.ViaLean.report)
     | _, _ => none
   | _ => none
