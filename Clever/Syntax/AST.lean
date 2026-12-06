@@ -637,7 +637,7 @@ def Decl.name : Decl → String
   | .sandbox .. => "@sandbox"
   | .consensus .. => "@consensus"
   | .loopHints .. => "@unroll"
-  | .trait d => d.name | .impl d => s!"impl {d.trait}"
+  | .trait d => d.name | .impl d => if d.trait.isEmpty then "impl" else s!"impl {d.trait}"
   | .typeAlias _ n _ => n
 
 def Decl.pos : Decl → Pos
@@ -651,10 +651,12 @@ def Decl.pos : Decl → Pos
   | .typeAlias p .. => p
 
 /-- A declaration followed by its member functions as top-level functions `Name$f`
-(SPEC-v3 §1.2: members are extension functions of their type). -/
+(SPEC-v3 §1.2: members are extension functions of their type). Inherent `impl T { .. }` blocks
+(which carry an empty `trait` name) expand to their `T$f` methods here too. -/
 def Decl.expandMembers : Decl → List Decl
   | .data d => .data { d with members := [] } :: d.members.map .func
   | .enum d => .enum { d with members := [] } :: d.members.map .func
+  | .impl d => if d.trait.isEmpty then d.methods.map .func else [.impl d]
   | d => [d]
 
 /-- A parsed `.clv` file: declarations in source order (declarations may refer to later ones). -/
