@@ -18,7 +18,7 @@ namespace Clever.Toolchain
 
 open System
 
-def version : String := "0.1.1"
+def version : String := "0.2.0"
 
 /-- The running executable, symlinks resolved. -/
 def selfPath : IO FilePath := do
